@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -41,7 +42,7 @@ func TestAStoppedEventCoordinatorRefusesNewReservations(t *testing.T) {
 	request := guardianWaitForRequest(t, endpoint)
 	stopFailedCoordinator(abort, task)
 
-	if _, err := events.reserve(context.Background()); !errors.Is(err, errChannelClosed) {
+	if _, err := events.Reserve(context.Background()); !errors.Is(err, async.ErrChannelClosed) {
 		t.Fatalf("reserve after the coordinator stopped: %v, want the closed channel", err)
 	}
 	endpoint.Complete(core.GuardianReviewResult{

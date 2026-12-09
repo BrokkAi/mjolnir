@@ -16,23 +16,24 @@ import (
 
 	"github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // museRuntime runs the ACP runtime as Rust's `spawn(run(spec, receiver,
 // sender))` does and returns its command and event channels and its result.
-func museRuntime(spec LaunchSpec) (chan CommandRequest, <-chan core.RuntimeEvent, <-chan error) {
-	commands := make(chan CommandRequest, 16)
+func museRuntime(spec LaunchSpec) (*commandChannel, *async.MpscReceiver[core.RuntimeEvent], <-chan error) {
+	commands := newCommandChannel(16)
 	eventsQueue := newRuntimeEventQueue(128)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	result := make(chan error, 1)
-	go func() { result <- Run(spec, commands, RuntimeEventSenderFrom(eventsQueue)) }()
+	go func() { result <- Run(spec, commands.rx, RuntimeEventSenderFrom(eventsQueue)) }()
 	return commands, events, result
 }
 
 // awaitRuntime waits for the runtime's result; Rust's
 // `timeout(.., task).await.unwrap().unwrap()`.
-func awaitRuntime(t *testing.T, result <-chan error, wait time.Duration, events <-chan core.RuntimeEvent) error {
+func awaitRuntime(t *testing.T, result <-chan error, wait time.Duration, events *async.MpscReceiver[core.RuntimeEvent]) error {
 	t.Helper()
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
@@ -40,7 +41,8 @@ func awaitRuntime(t *testing.T, result <-chan error, wait time.Duration, events 
 		select {
 		case err := <-result:
 			return err
-		case <-events:
+		case <-events.Ready():
+			events.TryRecv()
 			// The runtime's final reports need a reader, as Rust's dropped
 			// receiver needs none.
 		case <-timer.C:
@@ -73,7 +75,8 @@ func nativeMuseTurn(t *testing.T, adapter, muse, home, cwd string, resume *strin
 	for finished := false; !finished; {
 		var event core.RuntimeEvent
 		select {
-		case event = <-events:
+		case <-events.Ready():
+			event, _, _ = events.TryRecv()
 		case <-time.After(120 * time.Second):
 			t.Fatal("native Muse timed out")
 		}
@@ -84,7 +87,7 @@ func nativeMuseTurn(t *testing.T, adapter, muse, home, cwd string, resume *strin
 			}
 			fmt.Fprintf(os.Stderr, "Native Muse session ready (resumed=%v)\n", event.Resumed)
 			sessionID = event.NativeSessionID
-			commands <- CommandRequestPrompt{RequestID: "native-smoke", Prompt: textPrompt(prompt)}
+			sendTestCommand(commands, CommandRequestPrompt{RequestID: "native-smoke", Prompt: textPrompt(prompt)})
 		case core.RuntimeEventSessionUpdate:
 			update := decodeJSONValue(t, event.Update)
 			if jsonAt(update, "sessionUpdate") == "agent_message_chunk" {
@@ -97,11 +100,11 @@ func nativeMuseTurn(t *testing.T, adapter, muse, home, cwd string, resume *strin
 			finished = true
 		case core.RuntimeEventElicitationRequested:
 			resolved := make(chan error, 1)
-			commands <- CommandRequestResolveElicitation{
+			sendTestCommand(commands, CommandRequestResolveElicitation{
 				ElicitationID: event.Request.ID,
 				Response:      core.ElicitationResponse{Action: core.ElicitationResponseCancel},
 				Resolved:      resolved,
-			}
+			})
 			if err := <-resolved; err != nil {
 				t.Fatal(err)
 			}
@@ -112,8 +115,8 @@ func nativeMuseTurn(t *testing.T, adapter, muse, home, cwd string, resume *strin
 		default:
 		}
 	}
-	commands <- CommandRequestClose{RequestID: "native-close"}
-	close(commands)
+	sendTestCommand(commands, CommandRequestClose{RequestID: "native-close"})
+	commands.rx.Close()
 	if err := awaitRuntime(t, result, 15*time.Second, events); err != nil {
 		t.Fatal(err)
 	}
@@ -126,10 +129,11 @@ func nativeMuseTurn(t *testing.T, adapter, muse, home, cwd string, resume *strin
 	return sessionID, reply.String()
 }
 
-func museNext(t *testing.T, events <-chan core.RuntimeEvent) core.RuntimeEvent {
+func museNext(t *testing.T, events *async.MpscReceiver[core.RuntimeEvent]) core.RuntimeEvent {
 	t.Helper()
 	select {
-	case event := <-events:
+	case <-events.Ready():
+		event, _, _ := events.TryRecv()
 		return event
 	case <-time.After(15 * time.Second):
 		t.Fatal("Muse event timed out")
@@ -226,7 +230,8 @@ func openMuse(t *testing.T, host string) museOpened {
 	stopped := false
 	for !configured && !stopped {
 		select {
-		case event := <-events:
+		case <-events.Ready():
+			event, _, _ := events.TryRecv()
 			switch event := event.(type) {
 			case core.RuntimeEventSessionConfigured:
 				configured = true
@@ -240,7 +245,7 @@ func openMuse(t *testing.T, host string) museOpened {
 			t.Fatal("the fake adapter must make progress")
 		}
 	}
-	close(commands)
+	commands.rx.Close()
 	if !stopped {
 		outcome = awaitRuntime(t, result, 15*time.Second, events)
 	}
@@ -401,7 +406,7 @@ func TestRealMuseAdapterChatSelectorsImagesPermissionsQuestionsAndResume(t *test
 			default:
 			}
 		}
-		commands <- CommandRequestSetConfig{RequestID: "effort", Key: "reasoning_effort", Value: "high"}
+		sendTestCommand(commands, CommandRequestSetConfig{RequestID: "effort", Key: "reasoning_effort", Value: "high"})
 		for {
 			if applied, ok := museNext(t, events).(core.RuntimeEventConfigApplied); ok {
 				if applied.Key != "reasoning_effort" || applied.Value != "high" {
@@ -410,10 +415,10 @@ func TestRealMuseAdapterChatSelectorsImagesPermissionsQuestionsAndResume(t *test
 				break
 			}
 		}
-		commands <- CommandRequestPrompt{RequestID: "prompt", Prompt: []schema.ContentBlock{
+		sendTestCommand(commands, CommandRequestPrompt{RequestID: "prompt", Prompt: []schema.ContentBlock{
 			{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "test Muse"}},
 			{Kind: schema.ContentBlockKindImage, Image: &schema.ImageContent{Data: strings.Repeat("QUJD", 32768), MimeType: "image/png"}},
-		}}
+		}})
 		if scenario.name == "quiet" {
 			// Wait for host admission, so cancellation tests an active turn.
 			for range 200 {
@@ -422,7 +427,7 @@ func TestRealMuseAdapterChatSelectorsImagesPermissionsQuestionsAndResume(t *test
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			commands <- CommandRequestCancel{RequestID: "cancel"}
+			sendTestCommand(commands, CommandRequestCancel{RequestID: "cancel"})
 		}
 		forms := 0
 		replied := false
@@ -477,7 +482,7 @@ func TestRealMuseAdapterChatSelectorsImagesPermissionsQuestionsAndResume(t *test
 						Content: map[string]core.ElicitationValue{field.ID: core.ElicitationValueString("First")}}
 				}
 				resolved := make(chan error, 1)
-				commands <- CommandRequestResolveElicitation{ElicitationID: request.ID, Response: response, Resolved: resolved}
+				sendTestCommand(commands, CommandRequestResolveElicitation{ElicitationID: request.ID, Response: response, Resolved: resolved})
 				if err := <-resolved; err != nil {
 					t.Fatal(err)
 				}
@@ -500,8 +505,8 @@ func TestRealMuseAdapterChatSelectorsImagesPermissionsQuestionsAndResume(t *test
 		if scenario.name == "question" && forms != 1 {
 			t.Fatalf("scenario %s must show exactly one form", scenario.name)
 		}
-		commands <- CommandRequestClose{RequestID: "close"}
-		close(commands)
+		sendTestCommand(commands, CommandRequestClose{RequestID: "close"})
+		commands.rx.Close()
 		if err := awaitRuntime(t, result, 15*time.Second, events); err != nil {
 			t.Fatal(err)
 		}

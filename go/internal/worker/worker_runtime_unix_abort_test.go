@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -190,7 +191,7 @@ func TestAnAbortedCredentialInstallLeavesTheRelayAlone(t *testing.T) {
 	}()
 	wake := newDispatchWakeChannel()
 	connection := defaultConnectionRuntime()
-	connection.preparation = core.NewWatch(preparationSnapshot{})
+	connection.preparation = async.NewWatchCell(preparationSnapshot{})
 	credentials := newSharedCredentials(credentialEndpointResult{endpoint: CredentialEndpoint{
 		Harness: core.HarnessKindCodex,
 		Home:    home,
@@ -245,13 +246,13 @@ func TestAnAbortedBackgroundTaskStopKeepsItsPendingClaudeStop(t *testing.T) {
 			commands := newCommandChannel(1)
 			if mode == "send" {
 				// A command the runtime has not taken fills the channel.
-				if err := commands.trySend(CommandRequestStopBackgroundTask{Resolved: make(chan error, 1)}); err != nil {
+				if err := commands.TrySend(CommandRequestStopBackgroundTask{Resolved: make(chan error, 1)}); err != nil {
 					t.Fatal(err)
 				}
 			}
 			connection := defaultConnectionRuntime()
 			connection.commands = commands
-			connection.preparation = core.NewWatch(preparationSnapshot{})
+			connection.preparation = async.NewWatchCell(preparationSnapshot{})
 			server := startControlServer(t, temp, relay, newDispatchWakeChannel(), connection,
 				newSharedCredentials(credentialEndpointResult{err: errors.New("fixture has no credentials")}))
 			server.request(t, "hello", preparationHello())
@@ -261,7 +262,7 @@ func TestAnAbortedBackgroundTaskStopKeepsItsPendingClaudeStop(t *testing.T) {
 				awaitGoroutineParkedIn(t, "the stop to wait for room in the command channel", "worker.backgroundTaskStopResponse(")
 			} else {
 				command := testSupportWaitFor("the stop to reach the ACP runtime", func() CommandRequest {
-					return <-commands.receiver()
+					return recvTest(commands.rx)
 				})
 				if _, ok := command.(CommandRequestStopBackgroundTask); !ok {
 					t.Fatalf("the runtime received %#v", command)
@@ -328,7 +329,7 @@ func TestAnAbortedAntigravityStopSampleLeavesTheRelayAlone(t *testing.T) {
 	makeAbortTestFifo(t, summary)
 	wake := newDispatchWakeChannel()
 	connection := defaultConnectionRuntime()
-	connection.preparation = core.NewWatch(preparationSnapshot{})
+	connection.preparation = async.NewWatchCell(preparationSnapshot{})
 	server := startControlServer(t, temp, relay, wake, connection,
 		newSharedCredentials(antigravityDispatchCredentialEndpoint(core.HarnessKindAntigravity, home)))
 	server.request(t, "hello", preparationHello())
@@ -388,7 +389,7 @@ func TestAnAbortedInPlaceRestartIsNotRecordedComplete(t *testing.T) {
 	commands := newCommandChannel(1)
 	connection := defaultConnectionRuntime()
 	connection.commands = commands
-	connection.preparation = core.NewWatch(preparationSnapshot{})
+	connection.preparation = async.NewWatchCell(preparationSnapshot{})
 	server := startControlServer(t, root, relay, newDispatchWakeChannel(), connection,
 		newSharedCredentials(credentialEndpointResult{endpoint: endpoint}))
 	server.request(t, "hello", preparationHello())
@@ -419,7 +420,7 @@ func TestAnAbortedInPlaceRestartIsNotRecordedComplete(t *testing.T) {
 		OperationID: "move-op", ExpectedStoreID: storeID, LaunchConfig: launch, CandidateID: &candidateID,
 	})
 	command := testSupportWaitFor("the restart to reach the ACP runtime", func() CommandRequest {
-		return <-commands.receiver()
+		return recvTest(commands.rx)
 	})
 	reload, ok := command.(CommandRequestReloadLaunchConfig)
 	if !ok || reload.OnRestart == nil {

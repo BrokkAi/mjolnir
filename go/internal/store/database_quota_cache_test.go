@@ -8,8 +8,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // quotaTestJSON is a report's encoding, which tests compare the way Rust
@@ -23,9 +23,9 @@ func quotaTestJSON(t *testing.T, quota any) string {
 	return string(encoded)
 }
 
-func quotaTestClone(t *testing.T, report client.ProfileQuota) client.ProfileQuota {
+func quotaTestClone(t *testing.T, report wiretypes.ProfileQuota) wiretypes.ProfileQuota {
 	t.Helper()
-	var clone client.ProfileQuota
+	var clone wiretypes.ProfileQuota
 	if err := json.Unmarshal([]byte(quotaTestJSON(t, report)), &clone); err != nil {
 		t.Fatal(err)
 	}
@@ -63,18 +63,18 @@ func TestQuotaHistoryRetainsRawProbesWhileTheCachePreservesResetTimes(t *testing
 	u8 := func(value uint8) *uint8 { return &value }
 	i64 := func(value int64) *int64 { return &value }
 	text := func(value string) *string { return &value }
-	report := client.ProfileQuota{
+	report := wiretypes.ProfileQuota{
 		MonthlyPriceUsd: u32(100),
 		ProfileID:       "test",
 		Harness:         core.HarnessKindClaude,
-		Windows: []client.QuotaWindow{{
+		Windows: []wiretypes.QuotaWindow{{
 			Label:                "5H",
 			RemainingPercent:     u8(0),
 			ResetsAtEpochSeconds: i64(12345),
 		}},
 		RefreshedAtEpochSeconds: 1,
 	}
-	load := func() *client.ProfileQuota {
+	load := func() *wiretypes.ProfileQuota {
 		t.Helper()
 		cached, err := quotaCacheLoad(connection, "account-a")
 		if err != nil {
@@ -88,13 +88,13 @@ func TestQuotaHistoryRetainsRawProbesWhileTheCachePreservesResetTimes(t *testing
 			t.Fatal(err)
 		}
 	}
-	observed := []client.ProfileQuota{quotaTestClone(t, report)}
+	observed := []wiretypes.ProfileQuota{quotaTestClone(t, report)}
 	save("account-a")
 	for _, banked := range []*uint64{func() *uint64 { v := uint64(2); return &v }(), func() *uint64 { v := uint64(0); return &v }(), func() *uint64 { v := uint64(1); return &v }(), nil} {
 		report.BankedResets = banked
 		report.PaidCredits = nil
 		if banked != nil {
-			report.PaidCredits = client.NewPaidCreditsLimited(float64(*banked))
+			report.PaidCredits = wiretypes.NewPaidCreditsLimited(float64(*banked))
 		}
 		save("account-a")
 		observed = append(observed, quotaTestClone(t, report))
@@ -113,7 +113,7 @@ func TestQuotaHistoryRetainsRawProbesWhileTheCachePreservesResetTimes(t *testing
 	report.RefreshedAtEpochSeconds += 600
 	report.MonthlyPriceUsd = u32(200)
 	report.Windows[0].ResetsAtEpochSeconds = nil
-	report.Windows = append(report.Windows, client.QuotaWindow{
+	report.Windows = append(report.Windows, wiretypes.QuotaWindow{
 		Label:           "Weekly (model)",
 		DurationSeconds: i64(7 * 24 * 3600),
 		ModelScope:      text("model"),
@@ -157,14 +157,14 @@ func TestQuotaHistoryRetainsRawProbesWhileTheCachePreservesResetTimes(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	var decoded []client.ProfileQuota
+	var decoded []wiretypes.ProfileQuota
 	for rows.Next() {
 		var profile, harness, body string
 		var at uint64
 		if err := rows.Scan(&profile, &harness, &at, &body); err != nil {
 			t.Fatal(err)
 		}
-		var stored client.ProfileQuota
+		var stored wiretypes.ProfileQuota
 		if err := json.Unmarshal([]byte(body), &stored); err != nil {
 			t.Fatal(err)
 		}
@@ -210,10 +210,10 @@ func TestQuotaHistoryBracketingBracketsASpanWithReadableProbesOnly(t *testing.T)
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	window := func(label string, scope *string) client.QuotaWindow {
+	window := func(label string, scope *string) wiretypes.QuotaWindow {
 		remaining := uint8(50)
 		resets := int64(1_000_000)
-		return client.QuotaWindow{
+		return wiretypes.QuotaWindow{
 			Label:                label,
 			RemainingPercent:     &remaining,
 			ModelScope:           scope,
@@ -223,22 +223,22 @@ func TestQuotaHistoryBracketingBracketsASpanWithReadableProbesOnly(t *testing.T)
 	fable := "fable"
 	// `w` weekly, `h` a 5-hour window only, `s` a model-scoped weekly only,
 	// `f` a failed probe.
-	probe := func(at uint64, kind rune) client.ProfileQuota {
-		windows := []client.QuotaWindow{}
+	probe := func(at uint64, kind rune) wiretypes.ProfileQuota {
+		windows := []wiretypes.QuotaWindow{}
 		switch kind {
 		case 'w':
-			windows = []client.QuotaWindow{window("5H", nil), window("Weekly", nil)}
+			windows = []wiretypes.QuotaWindow{window("5H", nil), window("Weekly", nil)}
 		case 'h':
-			windows = []client.QuotaWindow{window("5H", nil)}
+			windows = []wiretypes.QuotaWindow{window("5H", nil)}
 		case 's':
-			windows = []client.QuotaWindow{window("Weekly", &fable)}
+			windows = []wiretypes.QuotaWindow{window("Weekly", &fable)}
 		}
 		var failure *string
 		if kind == 'f' {
 			message := "provider down"
 			failure = &message
 		}
-		return client.ProfileQuota{
+		return wiretypes.ProfileQuota{
 			ProfileID:               "test",
 			Harness:                 core.HarnessKindClaude,
 			Windows:                 windows,
@@ -272,7 +272,7 @@ func TestQuotaHistoryBracketingBracketsASpanWithReadableProbesOnly(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	weekly := func(probe *client.ProfileQuota) bool {
+	weekly := func(probe *wiretypes.ProfileQuota) bool {
 		for index := range probe.Windows {
 			if probe.Windows[index].IsWeeklyPeriod() {
 				return true

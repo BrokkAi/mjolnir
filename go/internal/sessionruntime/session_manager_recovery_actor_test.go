@@ -14,11 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
@@ -69,13 +71,13 @@ func TestUnresponsiveLiveRelayWorkerIsRestartedAndReconnected(t *testing.T) {
 			}),
 		},
 	}
-	commandsTx, commandsRx := NewMpsc[ActorCommand](4)
+	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
 	_ = commandsTx
-	releases := core.NewUnbounded[ReturnedConnection]()
-	_, retirementRx := NewWatch(false)
-	viewTx, viewRx := NewWatch(client.ManagedSessionView{})
+	releases := async.NewUnbounded[ReturnedConnection]()
+	_, retirementRx := async.NewWatch(false)
+	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
-	_, recoveryRx := NewWatch(target.WorkerRecovery)
+	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	var cancelled atomic.Bool
 	foreground, err := updates.SessionGate.EnterForeground(context.Background(), core.LeasedRelaySession, "test reconnect lifecycle",
 		core.LifecycleOriginPerson, &cancelled, core.ProcessExecutor{})
@@ -93,7 +95,7 @@ func TestUnresponsiveLiveRelayWorkerIsRestartedAndReconnected(t *testing.T) {
 			t.Fatalf("actor recovery defers to its lifecycle owner without blocking the mailbox: %v", err)
 		}
 		view := viewRx.BorrowAndUpdate()
-		if view.Error != nil && view.Error.Kind == client.ViewErrorKindUnreachable &&
+		if view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindUnreachable &&
 			strings.Contains(view.Error.Detail(), "waiting for test reconnect lifecycle before worker recovery") {
 			break
 		}
@@ -172,7 +174,7 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 			t.Fatalf("the session never said its disk was full: %v", err)
 		}
 		view := actor.view.BorrowAndUpdate()
-		if view.Error != nil && view.Error.Kind == client.ViewErrorKindUnreachable && strings.HasPrefix(view.Error.Detail(), "disk full: ") {
+		if view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindUnreachable && strings.HasPrefix(view.Error.Detail(), "disk full: ") {
 			detail = view.Error.Detail()
 		}
 	}

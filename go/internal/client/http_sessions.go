@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // SessionWorkingContext is a session's working directory and branch.
@@ -19,7 +20,7 @@ type SessionWorkingContext struct {
 
 func (v *SessionWorkingContext) UnmarshalJSON(data []byte) error {
 	type plain SessionWorkingContext
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // WikiRestoreBody is the fields of a start request a restore needs. The
@@ -42,7 +43,7 @@ type WikiRestoreBody struct {
 
 func (v *WikiRestoreBody) UnmarshalJSON(data []byte) error {
 	type plain WikiRestoreBody
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 // WikiRestoreResponse answers a restore: the new session, and its full
@@ -54,7 +55,7 @@ type WikiRestoreResponse struct {
 
 func (v *WikiRestoreResponse) UnmarshalJSON(data []byte) error {
 	type plain WikiRestoreResponse
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // StopBackgroundTaskRequest is the body of
@@ -65,7 +66,7 @@ type StopBackgroundTaskRequest struct {
 
 func (v *StopBackgroundTaskRequest) UnmarshalJSON(data []byte) error {
 	type plain StopBackgroundTaskRequest
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 func sessionPath(id, suffix string) (string, error) {
@@ -103,7 +104,7 @@ type uploadedAttachment struct {
 
 func (v *uploadedAttachment) UnmarshalJSON(data []byte) error {
 	type plain uploadedAttachment
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 func (c *HttpDaemonClient) UploadAttachment(ctx context.Context, id string, bytes []byte, mimeType string) (core.AttachmentRef, error) {
@@ -125,7 +126,7 @@ type uploadedFile struct {
 
 func (v *uploadedFile) UnmarshalJSON(data []byte) error {
 	type plain uploadedFile
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 func (c *HttpDaemonClient) UploadFileAttachment(ctx context.Context, id, filename string, bytes []byte, mimeType string) (core.FileAttachmentRef, error) {
@@ -219,7 +220,7 @@ type wikiBrief struct {
 
 func (v *wikiBrief) UnmarshalJSON(data []byte) error {
 	type plain wikiBrief
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // WikiBrief is the markdown briefing for one indexed session; nil when the

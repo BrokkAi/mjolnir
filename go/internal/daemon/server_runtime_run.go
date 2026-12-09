@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -22,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -46,7 +48,7 @@ func (s *startupSteps) finished(step string) {
 	s.last = now
 }
 
-func installCapturedRecords(controllerArg *controller.Controller, runtimeArg *client.RuntimeProjection) {
+func installCapturedRecords(controllerArg *controller.Controller, runtimeArg *wiretypes.RuntimeProjection) {
 	controllerArg.State.Sessions = runtimeArg.Records
 	controllerArg.State.Subagents = runtimeArg.Subagents
 	controllerArg.State.EnvironmentOwners = runtimeArg.EnvironmentOwners
@@ -112,7 +114,7 @@ func cloneUpgradeWork(work *core.UpgradeWork) *core.UpgradeWork {
 	return work.Clone()
 }
 
-func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, termination context.Context, workerCommandsTx sessionruntime.SessionManagerControl, daemonRuntime *RuntimeState, services services) (options server.ServerOptions, task *core.JoinHandle[sessionruntime.Result[struct{}]], err error) {
+func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, termination context.Context, workerCommandsTx sessionruntime.SessionManagerControl, daemonRuntime *RuntimeState, services services) (options server.ServerOptions, task *core.JoinHandle[async.Result[struct{}]], err error) {
 	tcp, ok := listener.Addr().(*net.TCPAddr)
 	if !ok {
 		return server.ServerOptions{}, nil, fmt.Errorf("read the loopback API address: %s is not a TCP address", listener.Addr())
@@ -149,7 +151,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	if err != nil {
 		return server.ServerOptions{}, nil, err
 	}
-	actionTx, actionRx := sessionruntime.NewMpsc[server.ControllerRequest](32)
+	actionTx, actionRx := async.NewMpsc[server.ControllerRequest](32)
 	// Captured before `options` is moved into the server.
 	optionsSessionTTL := server.DefaultSessionTTL()
 	activitySnapshots := snapshotRx.Clone()
@@ -161,7 +163,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		server.ServerRequests{ActionTx: actionTx},
 		server.BrowserSource{
 			Revisions: daemonRuntime.revisions.subscribe(),
-			Views: func(cursor *client.RuntimeCursor) (server.BrowserViews, error) {
+			Views: func(cursor *wiretypes.RuntimeCursor) (server.BrowserViews, error) {
 				return daemonRuntime.browserViews(cursor)
 			},
 		},
@@ -242,18 +244,18 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		// first tick: that tick may run the archive job instead.
 		daemonRuntime.Wiki().RequestSync(true)
 		clientStateRetention := optionsSessionTTL
-		actionDone := core.NewUnbounded[phoneActionDone]()
-		actionStarted := core.NewUnbounded[phoneActionStarted]()
-		archiveJobs := sessionruntime.NewJoinSet[sessionruntime.Result[int]]()
+		actionDone := async.NewUnbounded[phoneActionDone]()
+		actionStarted := async.NewUnbounded[phoneActionStarted]()
+		archiveJobs := async.NewJoinSet[async.Result[int]]()
 		defer archiveJobs.AbortAll()
-		operatorActivityJobs := sessionruntime.NewJoinSet[struct{}]()
+		operatorActivityJobs := async.NewJoinSet[struct{}]()
 		activeActions := map[string]struct{}{}
 		closingActions := map[string]uint64{}
 		actionCancellations := map[uint64]phoneActionControl{}
 		actionSessions := map[uint64]string{}
 		actionReplies := pendingActionReplies{}
 		launchWorkspaces := map[uint64]string{}
-		conversationProjectionTx, conversationProjectionRx := sessionruntime.NewMpsc[conversationProjectionResult](conversationProjectionChannelCapacity)
+		conversationProjectionTx, conversationProjectionRx := async.NewMpsc[conversationProjectionResult](conversationProjectionChannelCapacity)
 		conversationProjections := newConversationProjectionDispatcher(conversationProjectionTx, projectionShutdown)
 		defer func() {
 			// The loop owns the probes: every one still running stops.
@@ -323,7 +325,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 						}
 					}
 				}
-				for id, tail := range transcripts.Changes(published.Transcripts, client.SessionTailEqual) {
+				for id, tail := range transcripts.Changes(published.Transcripts, wiretypes.SessionTailEqual) {
 					if record := published.Records.GetShared(id); tail != nil && record != nil && record.State.IsActive() {
 						conversationProjections.enqueue(tail.Materialized())
 					} else {
@@ -385,9 +387,9 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					// not wait for.
 					if !core.UpgradeIsDraining() {
 						days := *archiveAfterDays
-						archiveJobs.Spawn(ctx, func(jobCtx context.Context) sessionruntime.Result[int] {
+						archiveJobs.Spawn(ctx, func(jobCtx context.Context) async.Result[int] {
 							archived, err := daemonRuntime.archiveAgedSessions(jobCtx, days)
-							return sessionruntime.Result[int]{Value: archived, Err: err}
+							return async.Result[int]{Value: archived, Err: err}
 						})
 					}
 				case archiveAfterDays != nil:
@@ -405,10 +407,10 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				goLogged("phone client pruning", func() {
 					defer upgradeTask.Release()
 					upgradeBlocking := upgradeTask.Clone()
-					pruned, joinErr := core.SpawnBlocking(func() sessionruntime.Result[int] {
+					pruned, joinErr := core.SpawnBlocking(func() async.Result[int] {
 						defer upgradeBlocking.Release()
 						rows, err := store.PrunePhoneClientState(clientStateRetention)
-						return sessionruntime.Result[int]{Value: rows, Err: err}
+						return async.Result[int]{Value: rows, Err: err}
 					}).Join(context.Background())
 					switch {
 					case joinErr != nil:
@@ -607,7 +609,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 				if heldSession != nil {
 					actionSessions[actionID] = *heldSession
 				}
-				var admissionReply *sessionruntime.OneshotSender[server.ActionOutcome]
+				var admissionReply *async.OneshotSender[server.ActionOutcome]
 				switch action.(type) {
 				case server.ControllerActionSuspend, server.ControllerActionMove, server.ControllerActionResume,
 					server.ControllerActionPushSubscribe, server.ControllerActionPushRenew,
@@ -699,7 +701,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					outcome = server.ActionOutcomeRefused{Refusal: core.RefusalPrecondition(publication.Error())}
 				}
 				actionReplies.resolve(startedAction.actionID, outcome)
-				if !startedAction.published.Send(sessionruntime.Result[struct{}]{Err: publication}) {
+				if !startedAction.published.Send(async.Result[struct{}]{Err: publication}) {
 					slog.Debug("phone new-session publication reply dropped after client disconnect", "action_id", startedAction.actionID)
 				}
 			case <-actionDone.Ready():
@@ -791,7 +793,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		return failure
 	}
 
-	task = core.Spawn(func() sessionruntime.Result[struct{}] {
+	task = core.Spawn(func() async.Result[struct{}] {
 		// The server task is dropped with this one.
 		defer serve.Drop()
 		// The recorder runs beside the server, never as an arm of this select:
@@ -844,7 +846,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 			listenerResult = serve.stopped(ctx)
 		}
 		imageBuilds.Finish(context.WithoutCancel(ctx))
-		return sessionruntime.Result[struct{}]{Err: resultAnd(result, listenerResult)}
+		return async.Result[struct{}]{Err: resultAnd(result, listenerResult)}
 	})
 	started = true
 	return options, task, nil
@@ -861,7 +863,7 @@ type phoneActionSpawn struct {
 	// upgradeWork is the daemon-upgrade admission the action holds until it
 	// ends, or nil.
 	upgradeWork    *core.UpgradeWork
-	admissionReply *sessionruntime.OneshotSender[server.ActionOutcome]
+	admissionReply *async.OneshotSender[server.ActionOutcome]
 	// noticeAction names the action in the conversation notice of its
 	// failure; empty for an action that records none.
 	noticeAction string
@@ -869,8 +871,8 @@ type phoneActionSpawn struct {
 	lifecycleFailurePrefix string
 	sessions               sessionruntime.SessionManagerControl
 	daemonRuntime          *RuntimeState
-	started                *core.Unbounded[phoneActionStarted]
-	done                   *core.Unbounded[phoneActionDone]
+	started                *async.Unbounded[phoneActionStarted]
+	done                   *async.Unbounded[phoneActionDone]
 }
 
 // spawnPhoneAction runs one admitted phone action on a task of its own, as
@@ -971,7 +973,7 @@ func spawnPhoneAction(ctx context.Context, spawn phoneActionSpawn) {
 // runPhoneAction is the body one phone action runs on the blocking pool.
 // A lifecycle action (Move, Resume, Suspend) acknowledges its admission reply
 // once the daemon accepted it, so `admissionReply` is cleared there.
-func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply **sessionruntime.OneshotSender[server.ActionOutcome]) error {
+func runPhoneAction(ctx context.Context, spawn *phoneActionSpawn, admissionReply **async.OneshotSender[server.ActionOutcome]) error {
 	control := &spawn.control
 	// Move admission can probe an uncached host and load the
 	// store. Keep that preparation off the control loop,
@@ -1147,7 +1149,7 @@ func servePhone(ctx context.Context, args ServerArgs, options server.ServerOptio
 // On its own task the listener is scheduled independently, so a slow turn in
 // the control loop can only make an answer stale, never late.
 type viewerServer struct {
-	value *core.JoinHandle[sessionruntime.Result[struct{}]]
+	value *core.JoinHandle[async.Result[struct{}]]
 	// abort is Rust's `JoinHandle::abort`, run when the server is dropped.
 	abort context.CancelFunc
 }
@@ -1156,8 +1158,8 @@ type viewerServer struct {
 func viewerServerSpawn(serverArg func(ctx context.Context) error) viewerServer {
 	ctx, abort := context.WithCancel(context.Background())
 	return viewerServer{
-		value: core.Spawn(func() sessionruntime.Result[struct{}] {
-			return sessionruntime.Result[struct{}]{Err: serverArg(ctx)}
+		value: core.Spawn(func() async.Result[struct{}] {
+			return async.Result[struct{}]{Err: serverArg(ctx)}
 		}),
 		abort: abort,
 	}

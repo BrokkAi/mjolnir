@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -26,10 +27,10 @@ func SpawnSessionManager(ctx context.Context) (*SessionManagerChannels, error) {
 // feed and the executor that serves the sessions' history requests (nil
 // serves none).
 func SpawnSessionManagerObserved(ctx context.Context, delegation *DelegationSender, history HistoryExecutor) (*SessionManagerChannels, error) {
-	targets, targetsRx := NewWatch([]sessiontypes.RelaySessionTarget{})
-	commandsTx, commands := NewMpsc[ManagerCommand](32)
-	launches := core.NewUnbounded[StartingEvent]()
-	var committed *core.Watch[store.CommittedPublication]
+	targets, targetsRx := async.NewWatch([]sessiontypes.RelaySessionTarget{})
+	commandsTx, commands := async.NewMpsc[ManagerCommand](32)
+	launches := async.NewUnbounded[StartingEvent]()
+	var committed *async.WatchCell[store.CommittedPublication]
 	if store.DatabaseWriterInstalled() {
 		feed, err := store.SubscribeCommittedState()
 		if err != nil {
@@ -48,14 +49,14 @@ func SpawnSessionManagerObserved(ctx context.Context, delegation *DelegationSend
 	guardianStage1 := updatesTx.GuardianStage1
 	guardianStats := updatesTx.GuardianStats
 	syncRepositories := updatesTx.SyncRepositories
-	shutdownTx, shutdownRx := NewOneshot[struct{}]()
+	shutdownTx, shutdownRx := async.NewOneshot[struct{}]()
 	manager := &sessionManager{
 		ctx:       ctx,
 		starting:  NewStartingSessions(),
 		actors:    map[string]ActorRegistration{},
-		tasks:     NewJoinSet[string](),
+		tasks:     async.NewJoinSet[string](),
 		desired:   map[string]sessiontypes.RelaySessionTarget{},
-		waiters:   map[string][]*OneshotSender[Result[*ManagedSessionHandle]]{},
+		waiters:   map[string][]*async.OneshotSender[async.Result[*ManagedSessionHandle]]{},
 		targets:   targetsRx,
 		commands:  commands,
 		launches:  launches,
@@ -95,20 +96,20 @@ type sessionManager struct {
 	ctx      context.Context
 	starting *StartingSessions
 	actors   map[string]ActorRegistration
-	tasks    *JoinSet[string]
+	tasks    *async.JoinSet[string]
 	desired  map[string]sessiontypes.RelaySessionTarget
-	waiters  map[string][]*OneshotSender[Result[*ManagedSessionHandle]]
-	targets  *WatchReceiver[[]sessiontypes.RelaySessionTarget]
-	commands *MpscReceiver[ManagerCommand]
-	launches *core.Unbounded[StartingEvent]
+	waiters  map[string][]*async.OneshotSender[async.Result[*ManagedSessionHandle]]
+	targets  *async.WatchReceiver[[]sessiontypes.RelaySessionTarget]
+	commands *async.MpscReceiver[ManagerCommand]
+	launches *async.Unbounded[StartingEvent]
 	// committed is the durable state feed; nil when this process has no
 	// database writer.
-	committed *core.Watch[store.CommittedPublication]
+	committed *async.WatchCell[store.CommittedPublication]
 	updates   CoalescedUpdateSender
-	shutdown  *OneshotReceiver[struct{}]
+	shutdown  *async.OneshotReceiver[struct{}]
 	// wake is the receiver of the update feed; closing it tells the feed's
 	// consumer the manager stopped (Rust drops the last sender).
-	wake *MpscReceiver[struct{}]
+	wake *async.MpscReceiver[struct{}]
 }
 
 // reconcileToLatest reconciles the actors against targets, the newest value
@@ -171,7 +172,7 @@ func (m *sessionManager) run() {
 					return 0, false
 				}
 				view := actor.View.Borrow()
-				protocol := store.PublishedWorkerRelayProtocol(&view)
+				protocol := store.PublishedWorkerRelayProtocol(view.Snapshot)
 				if protocol == nil {
 					return 0, false
 				}
@@ -234,7 +235,7 @@ func (m *sessionManager) handleCommand(command ManagerCommand) {
 			m.reconcileToLatest(m.targets.BorrowAndUpdate())
 		}
 		if handle, ok := activeActorHandle(command.SessionID, m.actors, m.desired); ok {
-			if !command.Reply.Send(Result[*ManagedSessionHandle]{Value: handle}) {
+			if !command.Reply.Send(async.Result[*ManagedSessionHandle]{Value: handle}) {
 				slog.Debug("session waiter receiver was already closed", "session_id", command.SessionID, "operation", "wait_for_session_ready")
 			}
 		} else {
@@ -246,7 +247,7 @@ func (m *sessionManager) handleCommand(command ManagerCommand) {
 // actorTaskEnded handles one finished actor task: it leaves the table, and
 // the actors are reconciled against the newest targets, so an intermediate
 // replacement is never started.
-func (m *sessionManager) actorTaskEnded(joined JoinResult[string]) {
+func (m *sessionManager) actorTaskEnded(joined async.JoinResult[string]) {
 	removed, found := RemoveActorTask(m.actors, joined.ID)
 	switch {
 	case joined.Err == nil:
@@ -255,7 +256,7 @@ func (m *sessionManager) actorTaskEnded(joined JoinResult[string]) {
 				"completed_session_id", joined.Value, "registered_session_id", removed)
 		}
 		m.reconcileToLatest(m.targets.Borrow())
-	case errors.Is(joined.Err, ErrAborted):
+	case errors.Is(joined.Err, async.ErrAborted):
 		m.reconcileToLatest(m.targets.Borrow())
 		slog.Warn("cancelled session relay actor was replaced", "session_id", removed)
 	default:
@@ -326,7 +327,7 @@ func dropStartingEvent(event StartingEvent) {
 
 // ShutdownSessionActors asks every actor to retire, waits the shutdown grace
 // for them to end, and aborts what is left.
-func ShutdownSessionActors(ctx context.Context, actors map[string]ActorRegistration, tasks *JoinSet[string]) {
+func ShutdownSessionActors(ctx context.Context, actors map[string]ActorRegistration, tasks *async.JoinSet[string]) {
 	for _, actor := range actors {
 		actor.Retirement.SendReplace(true)
 	}
@@ -340,7 +341,7 @@ func ShutdownSessionActors(ctx context.Context, actors map[string]ActorRegistrat
 		if !ok {
 			break
 		}
-		if joined.Err != nil && !errors.Is(joined.Err, ErrAborted) {
+		if joined.Err != nil && !errors.Is(joined.Err, async.ErrAborted) {
 			slog.Error("session relay actor failed during shutdown", "error", joined.Err)
 		}
 	}
@@ -359,7 +360,7 @@ func ShutdownSessionActors(ctx context.Context, actors map[string]ActorRegistrat
 		if !ok {
 			break
 		}
-		if joined.Err != nil && !errors.Is(joined.Err, ErrAborted) {
+		if joined.Err != nil && !errors.Is(joined.Err, async.ErrAborted) {
 			slog.Error("session relay actor failed while being aborted", "error", joined.Err)
 		}
 	}
@@ -386,7 +387,7 @@ func activeActorHandle(sessionID string, actors map[string]ActorRegistration, de
 	}, true
 }
 
-func notifySessionWaiters(waiters map[string][]*OneshotSender[Result[*ManagedSessionHandle]], actors map[string]ActorRegistration, desiredTargets map[string]sessiontypes.RelaySessionTarget, prevDesired map[string]sessiontypes.RelaySessionTarget) {
+func notifySessionWaiters(waiters map[string][]*async.OneshotSender[async.Result[*ManagedSessionHandle]], actors map[string]ActorRegistration, desiredTargets map[string]sessiontypes.RelaySessionTarget, prevDesired map[string]sessiontypes.RelaySessionTarget) {
 	for sessionID := range prevDesired {
 		if _, wanted := desiredTargets[sessionID]; wanted {
 			continue
@@ -397,7 +398,7 @@ func notifySessionWaiters(waiters map[string][]*OneshotSender[Result[*ManagedSes
 		}
 		delete(waiters, sessionID)
 		for _, reply := range pending {
-			reply.Send(Result[*ManagedSessionHandle]{Err: fmt.Errorf("session %s was removed before its actor became ready", sessionID)})
+			reply.Send(async.Result[*ManagedSessionHandle]{Err: fmt.Errorf("session %s was removed before its actor became ready", sessionID)})
 		}
 	}
 	type readyWaiter struct {
@@ -414,7 +415,7 @@ func notifySessionWaiters(waiters map[string][]*OneshotSender[Result[*ManagedSes
 		pending := waiters[waiter.sessionID]
 		delete(waiters, waiter.sessionID)
 		for _, reply := range pending {
-			reply.Send(Result[*ManagedSessionHandle]{Value: waiter.handle.Clone()})
+			reply.Send(async.Result[*ManagedSessionHandle]{Value: waiter.handle.Clone()})
 		}
 		waiter.handle.View.Close()
 	}

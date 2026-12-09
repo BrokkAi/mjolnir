@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // terminalRecorder records the session-scoped terminal operations it is asked.
@@ -143,7 +144,7 @@ func TestTerminalRoutesPassTheirPathArgumentsToTheOperationTheyNameAndMapAnIdent
 
 	// An id the startup prompt was already queued under with a different
 	// payload is a conflict the client tells apart by its code.
-	recorded.queueFailure = fmt.Errorf("queue: %w", client.StartupPromptIdentityConflict{})
+	recorded.queueFailure = fmt.Errorf("queue: %w", wiretypes.StartupPromptIdentityConflict{})
 	response := request(app, http.MethodPost, "/api/v1/sessions/session-1/startup-prompts", terminal,
 		`{"command_id":"id","text":"other","prompt":[],"encoded_draft":"other"}`)
 	if response.Code != http.StatusConflict {

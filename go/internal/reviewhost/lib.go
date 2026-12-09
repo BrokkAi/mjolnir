@@ -21,6 +21,6 @@
 // spawned goroutine that sends its result back as another event. Nothing here
 // holds a lock across a blocking call, and no two reviews interleave their
 // state. A second goroutine, the persistence loop, owns the ordered lane of
-// durable writes. See runtime_support.go for the Go stand-ins of the tokio
+// durable writes. See package async for the Go stand-ins of the tokio
 // idioms the source uses.
 package reviewhost

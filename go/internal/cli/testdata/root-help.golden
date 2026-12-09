@@ -6,6 +6,7 @@ Commands:
   image              Build and inspect project session images from mise recipes
   go                 Work in a folder using remembered account and target settings
   simple             Open a minimal local session with direct Ctrl-key commands
+  app                Open the Mjolnir Desktop app, downloading its installer first when it is not installed
   workspaces         Open the workspace selector even when Mjolnir could auto-attach, or list and create workspaces without a terminal
   daemon             Inspect or control the persistent per-user daemon
   migrate            Move this Mjolnir store to another Unix host

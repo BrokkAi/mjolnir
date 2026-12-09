@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -31,7 +32,7 @@ func (p *processCancellationGuard) Drop() {
 // keeps the slot, until it has seen the cancellation and exited. A call under a
 // context that has already ended does not start the work and frees the slot,
 // as a future dropped before its first poll does.
-func cancellableBlocking[T any](ctx context.Context, slot *controller.SemaphorePermit, work func(*atomic.Bool) T) (T, error) {
+func cancellableBlocking[T any](ctx context.Context, slot *async.SemaphorePermit, work func(*atomic.Bool) T) (T, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
 		slot.Release()

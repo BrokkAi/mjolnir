@@ -20,7 +20,7 @@
 // Library replacements: tokio's CancellationToken is a context.Context (with
 // its CancelFunc where the owner cancels it, and context.WithCancel for a
 // child token); a `futures::Shared` boxed future is probeAttempt; tokio's
-// watch channel of publication revisions is core.Watch; `Arc<AtomicBool>`
+// watch channel of publication revisions is async.WatchCell; `Arc<AtomicBool>`
 // cancellation flags are *atomic.Bool, as core.NewCancellableProcessExecutor
 // takes them. Async functions take a context.Context first: ending it
 // abandons the caller's wait, as dropping the Rust future does, and never

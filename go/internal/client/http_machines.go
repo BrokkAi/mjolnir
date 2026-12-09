@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // ArchiveSizes is each checkpoint archive's size by target, or why it could
@@ -17,15 +18,15 @@ type ProfileLoginStatuses = map[string]core.LoginStatus
 
 // BuildCacheAvailability is the build cache preview and whether mbx can be
 // installed.
-type BuildCacheAvailability = DaemonPair[*core.BuildCachePreview, bool]
+type BuildCacheAvailability = wiretypes.DaemonPair[*core.BuildCachePreview, bool]
 
 // MountValidation is the resolved mount source and the reason a mount is
 // forced read-only, if it is.
-type MountValidation = DaemonPair[string, *string]
+type MountValidation = wiretypes.DaemonPair[string, *string]
 
 // SessionMountValidation is the first mount source that failed and why, or
 // nil when every mount is valid.
-type SessionMountValidation = *DaemonPair[string, string]
+type SessionMountValidation = *wiretypes.DaemonPair[string, string]
 
 type PreviewBuildCacheRequest struct {
 	Machine core.Machine `json:"machine"`
@@ -33,12 +34,12 @@ type PreviewBuildCacheRequest struct {
 
 func (v PreviewBuildCacheRequest) MarshalJSON() ([]byte, error) {
 	type plain PreviewBuildCacheRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *PreviewBuildCacheRequest) UnmarshalJSON(data []byte) error {
 	type plain PreviewBuildCacheRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type InstallMbxRequest struct {
@@ -47,12 +48,12 @@ type InstallMbxRequest struct {
 
 func (v InstallMbxRequest) MarshalJSON() ([]byte, error) {
 	type plain InstallMbxRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *InstallMbxRequest) UnmarshalJSON(data []byte) error {
 	type plain InstallMbxRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type ValidateProjectDirectoryRequest struct {
@@ -62,12 +63,12 @@ type ValidateProjectDirectoryRequest struct {
 
 func (v ValidateProjectDirectoryRequest) MarshalJSON() ([]byte, error) {
 	type plain ValidateProjectDirectoryRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ValidateProjectDirectoryRequest) UnmarshalJSON(data []byte) error {
 	type plain ValidateProjectDirectoryRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type CheckpointArchiveSizesRequest struct {
@@ -76,12 +77,12 @@ type CheckpointArchiveSizesRequest struct {
 
 func (v CheckpointArchiveSizesRequest) MarshalJSON() ([]byte, error) {
 	type plain CheckpointArchiveSizesRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *CheckpointArchiveSizesRequest) UnmarshalJSON(data []byte) error {
 	type plain CheckpointArchiveSizesRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type TestTargetRequest struct {
@@ -90,27 +91,27 @@ type TestTargetRequest struct {
 
 func (v TestTargetRequest) MarshalJSON() ([]byte, error) {
 	type plain TestTargetRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *TestTargetRequest) UnmarshalJSON(data []byte) error {
 	type plain TestTargetRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type DiscoverSetupRequest struct {
-	Scope    DetectScope                                `json:"scope"`
-	Machines []DaemonPair[core.MachineID, core.Machine] `json:"machines"`
+	Scope    DetectScope                                          `json:"scope"`
+	Machines []wiretypes.DaemonPair[core.MachineID, core.Machine] `json:"machines"`
 }
 
 func (v DiscoverSetupRequest) MarshalJSON() ([]byte, error) {
 	type plain DiscoverSetupRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *DiscoverSetupRequest) UnmarshalJSON(data []byte) error {
 	type plain DiscoverSetupRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type CheckProjectDirectoriesRequest struct {
@@ -119,12 +120,12 @@ type CheckProjectDirectoriesRequest struct {
 
 func (v CheckProjectDirectoriesRequest) MarshalJSON() ([]byte, error) {
 	type plain CheckProjectDirectoriesRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *CheckProjectDirectoriesRequest) UnmarshalJSON(data []byte) error {
 	type plain CheckProjectDirectoriesRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type ResolveContainerPathRequest struct {
@@ -134,12 +135,12 @@ type ResolveContainerPathRequest struct {
 
 func (v ResolveContainerPathRequest) MarshalJSON() ([]byte, error) {
 	type plain ResolveContainerPathRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ResolveContainerPathRequest) UnmarshalJSON(data []byte) error {
 	type plain ResolveContainerPathRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type ResolveSetupPathRequest struct {
@@ -149,12 +150,12 @@ type ResolveSetupPathRequest struct {
 
 func (v ResolveSetupPathRequest) MarshalJSON() ([]byte, error) {
 	type plain ResolveSetupPathRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ResolveSetupPathRequest) UnmarshalJSON(data []byte) error {
 	type plain ResolveSetupPathRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type ValidateMountSourceRequest struct {
@@ -164,12 +165,12 @@ type ValidateMountSourceRequest struct {
 
 func (v ValidateMountSourceRequest) MarshalJSON() ([]byte, error) {
 	type plain ValidateMountSourceRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ValidateMountSourceRequest) UnmarshalJSON(data []byte) error {
 	type plain ValidateMountSourceRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type ValidateSessionMountsRequest struct {
@@ -179,12 +180,12 @@ type ValidateSessionMountsRequest struct {
 
 func (v ValidateSessionMountsRequest) MarshalJSON() ([]byte, error) {
 	type plain ValidateSessionMountsRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ValidateSessionMountsRequest) UnmarshalJSON(data []byte) error {
 	type plain ValidateSessionMountsRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 func (c *HttpDaemonClient) PreviewBuildCache(ctx context.Context, machine core.Machine) (BuildCacheAvailability, error) {
@@ -227,15 +228,15 @@ func (c *HttpDaemonClient) ProfileLoginStatuses(ctx context.Context) (ProfileLog
 func (c *HttpDaemonClient) DiscoverSetup(
 	ctx context.Context,
 	scope DetectScope,
-	machines []DaemonPair[core.MachineID, core.Machine],
+	machines []wiretypes.DaemonPair[core.MachineID, core.Machine],
 ) (SetupDetection, error) {
 	body, err := HttpPostJSON[daemonBody[SetupDetection]](ctx, c, "/api/v1/setup/discover",
 		DiscoverSetupRequest{Scope: scope, Machines: machines})
 	return body.value, err
 }
 
-func (c *HttpDaemonClient) CheckProjectDirectories(ctx context.Context, paths []string) ([]DaemonPair[string, bool], error) {
-	body, err := HttpPostJSON[daemonBody[[]DaemonPair[string, bool]]](ctx, c, "/api/v1/projects/directories/check",
+func (c *HttpDaemonClient) CheckProjectDirectories(ctx context.Context, paths []string) ([]wiretypes.DaemonPair[string, bool], error) {
+	body, err := HttpPostJSON[daemonBody[[]wiretypes.DaemonPair[string, bool]]](ctx, c, "/api/v1/projects/directories/check",
 		CheckProjectDirectoriesRequest{Paths: paths})
 	return body.value, err
 }

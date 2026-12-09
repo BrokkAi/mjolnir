@@ -30,6 +30,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // ChatDraftPrefix is the prefix used for drafts whose payload is encoded as
@@ -45,7 +46,7 @@ type ByteRange struct {
 
 // UnmarshalJSON requires both bounds, as serde does.
 func (r *ByteRange) UnmarshalJSON(data []byte) error {
-	if err := clipboardRequireFields(data, "start", "end"); err != nil {
+	if err := serdejson.RequireFields(data, "start", "end"); err != nil {
 		return err
 	}
 	type plain ByteRange
@@ -89,7 +90,7 @@ func (p PromptPayload) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON accepts the historical single-image form as well as the
 // current tracked-attachment form, validating either.
 func (p *PromptPayload) UnmarshalJSON(data []byte) error {
-	if err := clipboardRequireFields(data, "text"); err != nil {
+	if err := serdejson.RequireFields(data, "text"); err != nil {
 		return err
 	}
 	var wire promptPayloadWire
@@ -135,7 +136,7 @@ type PromptImage struct {
 
 // UnmarshalJSON requires every field, as serde does.
 func (i *PromptImage) UnmarshalJSON(data []byte) error {
-	if err := clipboardRequireFields(data, "range", "number", "image"); err != nil {
+	if err := serdejson.RequireFields(data, "range", "number", "image"); err != nil {
 		return err
 	}
 	type plain PromptImage
@@ -157,7 +158,7 @@ type PromptFile struct {
 
 // UnmarshalJSON requires every field, as serde does.
 func (f *PromptFile) UnmarshalJSON(data []byte) error {
-	if err := clipboardRequireFields(data, "range", "number", "file"); err != nil {
+	if err := serdejson.RequireFields(data, "range", "number", "file"); err != nil {
 		return err
 	}
 	type plain PromptFile
@@ -220,7 +221,7 @@ func (f *AttachedFile) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("unknown field `%s`, expected one of `filename`, `reference`, `placeholder`", name)
 		}
 	}
-	if err := clipboardRequireFields(data, "filename"); err != nil {
+	if err := serdejson.RequireFields(data, "filename"); err != nil {
 		return err
 	}
 	var wire struct {

@@ -8,19 +8,17 @@
 package store
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 const mirrorSealRevision int64 = 173
@@ -114,43 +112,18 @@ func databaseMarshalJSON(v any) ([]byte, error) {
 // encoding/json lacks: a missing required member is an error and, with deny
 // (serde's deny_unknown_fields), so is a member that is not in known.
 func databaseCheckFields(data []byte, deny bool, known, required []string) error {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil {
+	members, isObject, err := serdejson.ReadObject(data, func(name string) error {
+		if deny && !slices.Contains(known, name) {
+			return serdejson.Unknown(name, known)
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	if deny {
-		names := make([]string, 0, len(members))
-		for name := range members {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			if !slices.Contains(known, name) {
-				return fmt.Errorf("unknown field `%s`, %s", name, databaseExpected(known))
-			}
-		}
+	if !isObject {
+		_, err := serdejson.Check(data, nil, serdejson.Options{Required: required})
+		return err
 	}
-	for _, name := range required {
-		if _, ok := members[name]; !ok {
-			return fmt.Errorf("missing field `%s`", name)
-		}
-	}
-	return nil
-}
-
-// databaseExpected is the tail of serde's unknown-field message.
-func databaseExpected(known []string) string {
-	quoted := make([]string, len(known))
-	for i, name := range known {
-		quoted[i] = "`" + name + "`"
-	}
-	switch len(quoted) {
-	case 0:
-		return "there are no fields"
-	case 1:
-		return "expected " + quoted[0]
-	case 2:
-		return "expected " + quoted[0] + " or " + quoted[1]
-	}
-	return "expected one of " + strings.Join(quoted, ", ")
+	return serdejson.CheckMembers(members, nil, serdejson.Options{Required: required})
 }

@@ -22,11 +22,13 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: #1765: interrupt refusals retain submitted suspend consent.
@@ -170,7 +172,7 @@ func TestLifecycleQuitProtectsSubmissionButNotDaemonCompletion(t *testing.T) {
 	check(t, err)
 	tracker, _ := client.NewCriticalOperationTracker()
 	cancelled := new(atomic.Bool)
-	results := core.NewUnbounded[dashboardLifecycleUpdate]()
+	results := async.NewUnbounded[dashboardLifecycleUpdate]()
 	spawnLifecycleOperation(
 		lifecycleOperationRequest{
 			sessionID:   sessionID,
@@ -273,7 +275,7 @@ func TestSavedBundleWaitsForRuntimeIdentityWithoutInstallingOldConfig(t *testing
 func TestImportedSessionFollowupWaitsForBothRuntimeRecordAndBundle(t *testing.T) {
 	session := lifecycleSession("imported", "workspace", core.SessionStateStopped)
 	completion := dashboardIoUpdateImportedSessionApplied{applied: importedDashboardSessionApply{
-		verdict:         client.SessionVerdict{},
+		verdict:         wiretypes.SessionVerdict{},
 		harness:         "codex",
 		nativeSessionID: "native",
 		session:         session,
@@ -705,7 +707,7 @@ func TestStoredSummaryBurstsLeaveTheBlockingPoolAvailable(t *testing.T) {
 	// Rust builds a runtime with a single blocking thread to show that the
 	// network waits never hold one. Go has no bounded blocking pool; the
 	// burst and the blocking work that must still run are the same.
-	updates := core.NewUnbounded[dashboardIoUpdate]()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
 	permits := make(chan struct{}, 4)
 	for id := range 64 {
 		spawnStoredSessionSummary(strconv.Itoa(id), 0, uint64(id), permits, updates)
@@ -740,7 +742,7 @@ func TestAsynchronousSavesLeaveTheBlockingPoolAvailableForConnectionMetadata(t *
 	// saves, the blocking work that must still run, and the quit blockers
 	// are the same.
 	tracker, _ := client.NewCriticalOperationTracker()
-	updates := core.NewUnbounded[dashboardIoUpdate]()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
 	started := make(chan struct{}, 64)
 	release := make(chan struct{})
 	tasks := make([]*dashboardTask, 0, 64)
@@ -799,7 +801,7 @@ func TestAsynchronousSavesLeaveTheBlockingPoolAvailableForConnectionMetadata(t *
 
 func TestUnresponsiveSaveReportsUncertainDurabilityAndReleasesQuit(t *testing.T) {
 	tracker, _ := client.NewCriticalOperationTracker()
-	updates := core.NewUnbounded[dashboardIoUpdate]()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
 	task := spawnCriticalAsync(
 		tracker,
 		"saving draft",
@@ -838,7 +840,7 @@ func TestUnresponsiveSaveReportsUncertainDurabilityAndReleasesQuit(t *testing.T)
 
 // clipboardWrittenFailure is the failure of the one ClipboardWritten report
 // queued on updates.
-func clipboardWrittenFailure(t *testing.T, updates *core.Unbounded[dashboardIoUpdate], missing string) error {
+func clipboardWrittenFailure(t *testing.T, updates *async.Unbounded[dashboardIoUpdate], missing string) error {
 	t.Helper()
 	update, ok, _ := updates.TryRecv()
 	written, isWritten := update.(dashboardIoUpdateClipboardWritten)
@@ -852,7 +854,7 @@ func clipboardWrittenFailure(t *testing.T, updates *core.Unbounded[dashboardIoUp
 // that is never coming back.
 // Hard-won: ceb1f1b0: a blocking job panic sent no completion and left the screen waiting forever.
 func TestAPanickingBlockingJobStillReportsItsFailure(t *testing.T) {
-	updates := core.NewUnbounded[dashboardIoUpdate]()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
 	task := spawnIO(
 		"write clipboard",
 		updates,
@@ -869,7 +871,7 @@ func TestAPanickingBlockingJobStillReportsItsFailure(t *testing.T) {
 // Hard-won: ceb1f1b0: a critical blocking job panic left both the operation and quit blocker unresolved.
 func TestAPanickingCriticalJobReportsItsFailureAndReleasesQuit(t *testing.T) {
 	tracker, _ := client.NewCriticalOperationTracker()
-	updates := core.NewUnbounded[dashboardIoUpdate]()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
 	task := spawnCriticalIO(
 		tracker,
 		"writing the clipboard",
@@ -890,7 +892,7 @@ func TestAPanickingCriticalJobReportsItsFailureAndReleasesQuit(t *testing.T) {
 // Hard-won: ceb1f1b0: a cancellable blocking job panic left no failure update and retained quit admission.
 func TestAPanickingCancellableJobReportsItsFailureAndReleasesQuit(t *testing.T) {
 	tracker, _ := client.NewCriticalOperationTracker()
-	updates := core.NewUnbounded[dashboardIoUpdate]()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
 	task := spawnCancellableIO(
 		tracker,
 		"writing the clipboard",

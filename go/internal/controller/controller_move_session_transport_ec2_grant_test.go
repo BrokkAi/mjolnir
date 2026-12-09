@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
 // fakeEc2Scope is `(operation, group, region, aws_profile)` for one scoped call.
@@ -37,11 +39,11 @@ type fakeEc2State struct {
 
 // fakeEc2Client is `FakeEc2Client`: clones share one state (an `Arc`).
 type fakeEc2Client struct {
-	state *Mutex[fakeEc2State]
+	state *async.Mutex[fakeEc2State]
 }
 
 func newFakeEc2Client() *fakeEc2Client {
-	return &fakeEc2Client{state: NewMutex(fakeEc2State{
+	return &fakeEc2Client{state: async.NewMutex(fakeEc2State{
 		rules:     map[string][]Ec2IngressRule{},
 		instances: map[string]Ec2InstanceNetwork{},
 	})}

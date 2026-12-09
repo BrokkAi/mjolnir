@@ -9,6 +9,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func goTestMode() GoMode {
@@ -150,8 +151,8 @@ func TestFailedContextProbeReplacesOldLocationInsteadOfClaimingItIsCurrent(t *te
 	id := session.ID
 	dashboard := dashboardWithSession(session)
 	dashboard.BeginGo(goTestMode(), false, goTestStartup(dashboard))
-	dashboard.SetGoContext(id, client.DaemonOk(client.DaemonPair[string, string]{First: "/old", Second: "main"}))
-	dashboard.SetGoContext(id, client.DaemonErr[client.DaemonPair[string, string]]("target disconnected"))
+	dashboard.SetGoContext(id, client.DaemonOk(wiretypes.DaemonPair[string, string]{First: "/old", Second: "main"}))
+	dashboard.SetGoContext(id, client.DaemonErr[wiretypes.DaemonPair[string, string]]("target disconnected"))
 	text := goTestContext(dashboard)
 	if !strings.Contains(text, "target disconnected") {
 		t.Fatalf("context = %q, want the failure", text)

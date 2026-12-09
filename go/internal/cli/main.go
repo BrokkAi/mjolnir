@@ -34,6 +34,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/buildid"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -44,6 +45,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 )
@@ -67,7 +69,10 @@ const workspaceNameHelp = "Workspace to work in, by name. `mj new` and `mj acp` 
 // bind declares the flattened `--workspace NAME` option on cmd (the clap
 // derive of WorkspaceName).
 func (w *workspaceName) bind(cmd *cobra.Command) {
-	clapOf(cmd).option("workspace_name", workspaceNameHelp, storeOptional(&w.name), withLong("workspace"), withValueName("NAME"))
+	meta := clapOf(cmd)
+	meta.flatten("WorkspaceName", func() {
+		meta.option("workspace_name", workspaceNameHelp, storeOptional(&w.name), withLong("workspace"), withValueName("NAME"))
+	})
 }
 
 // or is the name given with the command, or else the one given before it.
@@ -88,12 +93,8 @@ type removedCommandArgs struct {
 
 // bind declares the hidden trailing arguments on cmd.
 func (args *removedCommandArgs) bind(cmd *cobra.Command, run func() error) {
-	cmd.DisableFlagParsing = true
-	cmd.Args = cobra.ArbitraryArgs
-	cmd.RunE = func(_ *cobra.Command, rest []string) error {
-		args.rest = rest
-		return run()
-	}
+	clapOf(cmd).positional("rest", "", appendString(&args.rest), multiple(), hidden(), trailingHyphenValues())
+	leaf(cmd, run)
 }
 
 // replacementNotice is what a removed command was replaced by, for a command
@@ -433,7 +434,7 @@ func (args *moveArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.flag(&args.abortOperation, "abort_operation", "Abort any in-progress Git operation before moving")
 	meta.flag(&args.dryRun, "dry_run", "Inspect what would be moved and what would be lost without changing anything")
 	meta.option("subagent_effort", "Retired; use the four per-type sub-agent flags", storeOptional(&args.subagentEffort), hidden())
-	meta.option("skip_keep_paths", "Skip a relative path under `.mj/keep/<session-id>/` during cross-target Move (repeatable). Skipped paths are deleted when a managed source is retired, or kept on a raw checkout", appendString(&args.skipKeepPaths), withLong("skip"), multiple())
+	meta.option("skip_keep_paths", "Skip a relative path under `.mj/keep/<session-id>/` during cross-target Move (repeatable). Skipped paths are deleted when a managed source is retired, or kept on a raw checkout", appendString(&args.skipKeepPaths), withLong("skip"), multiple(), pathValue())
 	meta.option("session", "Session to move. The session identity is retained by the operation", storeString(&args.session), required())
 	meta.option("target", "Destination target template. Omit to retain the current target", storeOptional(&args.target))
 	meta.option("profile", "Destination profile. Omit to retain the current profile", storeOptional(&args.profile))
@@ -910,7 +911,7 @@ func sessionRoots(ctx context.Context, daemon *client.DaemonClient) (map[string]
 	if err != nil {
 		return nil, err
 	}
-	if frame.Kind != client.RuntimeFrameSnapshot || frame.Projection == nil {
+	if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
 		return nil, errors.New("the daemon answered a request for its sessions without a snapshot")
 	}
 	return sessionRootsFromProjection(&frame.Projection.Records, &frame.Projection.Subagents), nil
@@ -1109,6 +1110,8 @@ func commandName(parsed command) string {
 		return "go"
 	case commandSimple:
 		return "simple"
+	case commandApp:
+		return "app"
 	case commandWorkspaces:
 		return "workspaces"
 	case commandDaemon:
@@ -1320,6 +1323,8 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		return doctor(ctx, parsed.args)
 	case commandSetup:
 		return printSetupInstructions(parsed.args.command)
+	case commandApp:
+		return runApp(ctx, parsed.args)
 	case commandImport:
 		workspaceID, err := resolveStoreWorkspace(ctx, parsed.args.workspace().or(requestedWorkspace))
 		if err != nil {
@@ -1935,7 +1940,7 @@ func queuedCommandsNeedChoice(pending int) string {
 // daemon protocol.
 type launchWarnings struct {
 	daemon     *client.DaemonClient
-	cursor     *client.RuntimeCursor
+	cursor     *wiretypes.RuntimeCursor
 	lastNotice uint64
 	// mu serializes reads: the notice poll and the final report share the
 	// one connection.
@@ -1965,7 +1970,7 @@ func launchWarningsConnect(ctx context.Context) (*launchWarnings, error) {
 		daemon.Close()
 		return nil, err
 	}
-	if frame.Kind != client.RuntimeFrameSnapshot || frame.Projection == nil {
+	if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
 		daemon.Close()
 		return nil, errors.New("the daemon did not return a runtime snapshot")
 	}
@@ -2003,21 +2008,21 @@ func (w *launchWarnings) read(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return err
 	}
-	var metadata *client.RuntimeMetadata
+	var metadata *wiretypes.RuntimeMetadata
 	switch frame.Kind {
-	case client.RuntimeFrameSnapshot:
+	case wiretypes.RuntimeFrameSnapshot:
 		cursor := frame.Cursor
 		w.cursor = &cursor
 		if frame.Projection != nil {
 			metadata = &frame.Projection.Metadata
 		}
-	case client.RuntimeFrameDelta:
+	case wiretypes.RuntimeFrameDelta:
 		cursor := frame.Cursor
 		w.cursor = &cursor
 		if frame.Changes != nil {
 			metadata = frame.Changes.Metadata
 		}
-	case client.RuntimeFrameResetRequired:
+	case wiretypes.RuntimeFrameResetRequired:
 		w.cursor = nil
 		return nil
 	}
@@ -2063,9 +2068,11 @@ func promptQueueChoice(ctx context.Context, pending int) (core.ResumeQueueDispos
 		plural = ""
 	}
 	fmt.Fprintf(os.Stderr, "%d queued command%s found. [D]iscard queued work (default) or [S]tart after move? ", pending, plural)
+	// Rust's `.await.context("queue choice prompt task failed")??` names only
+	// a failed task; the read's own error passes through as it is.
 	line, err := readPromptLine(ctx)
 	if err != nil {
-		return "", fmt.Errorf("queue choice prompt task failed: %w", err)
+		return "", err
 	}
 	if strings.EqualFold(strings.TrimSpace(line), "s") {
 		return core.ResumeQueueDispositionStart, nil
@@ -2176,9 +2183,11 @@ func queuedContentText(content []any) string {
 // answer.
 func confirmMovePrompt(ctx context.Context) (bool, error) {
 	fmt.Fprint(os.Stderr, "Continue? [y/N] ")
+	// Rust's "move confirmation prompt task failed" names only a failed
+	// task; the read's own error passes through as it is.
 	line, err := readPromptLine(ctx)
 	if err != nil {
-		return false, fmt.Errorf("move confirmation prompt task failed: %w", err)
+		return false, err
 	}
 	return strings.EqualFold(strings.TrimSpace(line), "y"), nil
 }
@@ -2802,7 +2811,7 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 		if err != nil {
 			return err
 		}
-		if frame.Kind != client.RuntimeFrameSnapshot || frame.Projection == nil {
+		if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
 			return errors.New("daemon did not return a runtime snapshot")
 		}
 		away := "off"
@@ -3195,7 +3204,7 @@ const catalogWait = 10 * time.Second
 func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
 	ids := setup.CatalogProfileIDs(config)
 	if len(ids) == 0 {
-		return setup.CatalogsRead{Value: map[string]setup.Result[core.ProfileConfig]{}}
+		return setup.CatalogsRead{Value: map[string]async.Result[core.ProfileConfig]{}}
 	}
 	connecting, cancel := context.WithTimeout(ctx, catalogWait)
 	api, err := apiClientConnectRunning(connecting)
@@ -3203,7 +3212,7 @@ func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
 	if err != nil {
 		return setup.CatalogsNotChecked{Value: "no running Mjolnir daemon reported the models"}
 	}
-	read := make([]setup.Result[core.ProfileConfig], len(ids))
+	read := make([]async.Result[core.ProfileConfig], len(ids))
 	var reading sync.WaitGroup
 	for index, id := range ids {
 		reading.Add(1)
@@ -3214,17 +3223,17 @@ func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
 			choices, err := api.models(asking, id, nil, true, false)
 			switch {
 			case err == nil:
-				read[index] = setup.Result[core.ProfileConfig]{Value: choices}
+				read[index] = async.Result[core.ProfileConfig]{Value: choices}
 			case errors.Is(asking.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
-				read[index] = setup.Result[core.ProfileConfig]{Err: fmt.Errorf(
+				read[index] = async.Result[core.ProfileConfig]{Err: fmt.Errorf(
 					"its models were still being discovered after %d seconds", uint64(catalogWait/time.Second))}
 			default:
-				read[index] = setup.Result[core.ProfileConfig]{Err: err}
+				read[index] = async.Result[core.ProfileConfig]{Err: err}
 			}
 		}()
 	}
 	reading.Wait()
-	catalogs := make(map[string]setup.Result[core.ProfileConfig], len(ids))
+	catalogs := make(map[string]async.Result[core.ProfileConfig], len(ids))
 	for index, id := range ids {
 		catalogs[id] = read[index]
 	}

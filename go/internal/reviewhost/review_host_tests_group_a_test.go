@@ -21,10 +21,12 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // gaTimeout is a context that ends with the test and after d.
@@ -71,7 +73,7 @@ func gaIsRecordReviewed(_ *string, action client.ReviewerAction) bool {
 
 // gaCapturedChange is the capture of one change of /workspace/app, the way
 // the worker answers it.
-func gaCapturedChange(baseline, current, patch, diffstat string, changedLines int) sessionruntime.Result[client.ReviewerOutcome] {
+func gaCapturedChange(baseline, current, patch, diffstat string, changedLines int) async.Result[client.ReviewerOutcome] {
 	base, head := "basecommit", "headcommit"
 	return accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{{
 		BaseCommit:   &base,
@@ -89,7 +91,7 @@ func gaCapturedChange(baseline, current, patch, diffstat string, changedLines in
 }
 
 // gaOneLineChange is the capture most of these tests answer with.
-func gaOneLineChange(baseline, current string) sessionruntime.Result[client.ReviewerOutcome] {
+func gaOneLineChange(baseline, current string) async.Result[client.ReviewerOutcome] {
 	return gaCapturedChange(baseline, current, "diff --git a/a b/a\n@@\n+one\n", "1 file changed, 1 insertion(+)", 1)
 }
 
@@ -110,7 +112,7 @@ func gaRequireActiveGroup(t *testing.T, environment *fakeEnvironment) *core.Acti
 }
 
 // gaRequireView is the host's view of the session's review.
-func gaRequireView(t *testing.T, host TurnReviewHost, session string) client.RuntimeReviewView {
+func gaRequireView(t *testing.T, host TurnReviewHost, session string) wiretypes.RuntimeReviewView {
 	t.Helper()
 	shown, ok := host.View(session)
 	if !ok {
@@ -120,12 +122,12 @@ func gaRequireView(t *testing.T, host TurnReviewHost, session string) client.Run
 }
 
 // gaHasReviewerChild reports whether the view lists child among its reviewers.
-func gaHasReviewerChild(shown client.RuntimeReviewView, child string) bool {
+func gaHasReviewerChild(shown wiretypes.RuntimeReviewView, child string) bool {
 	return slices.Contains(slices.Collect(shown.ReviewerChildren()), child)
 }
 
 // gaReplyAccepted is `reply.send(..).unwrap()`: the host still waits for it.
-func gaReplyAccepted(t *testing.T, reply reviewerReply, outcome sessionruntime.Result[client.ReviewerOutcome]) {
+func gaReplyAccepted(t *testing.T, reply reviewerReply, outcome async.Result[client.ReviewerOutcome]) {
 	t.Helper()
 	if !reply.Send(outcome) {
 		t.Fatal("the host still waits for the reviewer's reply")

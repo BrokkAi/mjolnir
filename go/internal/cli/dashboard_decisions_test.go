@@ -11,10 +11,12 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func decisionsTestCard(id string) core.DecisionCard {
@@ -74,7 +76,7 @@ func TestDecisionCardNoteIsRespondedOffTheLoopAndAFailureKeepsTheDraft(t *testin
 		t.Fatalf("action %#v", action)
 	}
 
-	updates := core.NewUnbounded[dashboardIoUpdate]()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
 	tracker, _ := client.NewCriticalOperationTracker()
 	release := make(chan struct{})
 	reached := make(chan struct{})
@@ -129,7 +131,7 @@ func TestUnclaimedDecisionResponseFailureIsReported(t *testing.T) {
 // append that republishes the card does not alert again.
 func TestDecisionCardFeedAlertsOncePerDecisionID(t *testing.T) {
 	dashboard := decisionsTestDashboard(t)
-	watch := core.NewWatch([]core.DecisionCard{decisionsTestCard("dec_old")})
+	watch := async.NewWatchCell([]core.DecisionCard{decisionsTestCard("dec_old")})
 	feed := daemonfeed.NewFeed[[]core.DecisionCard](daemonfeed.NewWatchSource(watch))
 	dashboard.SetDecisionCards(watch.Borrow())
 	dashboard.SetAlertEvents(0, nil)
@@ -139,7 +141,7 @@ func TestDecisionCardFeedAlertsOncePerDecisionID(t *testing.T) {
 		drainDecisionCards(feed, dashboard)
 	}
 	publish(decisionsTestCard("dec_old"), decisionsTestCard("dec_new"))
-	dashboard.SetAlertEvents(1, []client.AlertEvent{{Sequence: 1, Identity: "decision:dec_new", Destination: "session-1", Kind: core.NotificationKindNeedsInput, Text: "Pick a backend"}})
+	dashboard.SetAlertEvents(1, []wiretypes.AlertEvent{{Sequence: 1, Identity: "decision:dec_new", Destination: "session-1", Kind: core.NotificationKindNeedsInput, Text: "Pick a backend"}})
 	events := dashboard.NotificationEvents()
 	if len(events) != 1 || events[0].SessionID != "session-1" || events[0].Body != "Pick a backend" {
 		t.Fatalf("events %+v", events)

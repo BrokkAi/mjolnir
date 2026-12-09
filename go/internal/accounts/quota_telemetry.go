@@ -19,9 +19,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // resetShiftToleranceSeconds is the tolerance for reset-deadline jitter
@@ -69,7 +69,7 @@ const (
 	WindowKindLong
 )
 
-func WindowKindFromWindow(window *client.QuotaWindow) WindowKind {
+func WindowKindFromWindow(window *wiretypes.QuotaWindow) WindowKind {
 	if window.IsFiveHour() {
 		return WindowKindShort5h
 	}
@@ -527,7 +527,7 @@ func normalizedCellEffort(effort *string) *string {
 // windowUsedPct extracts usage percentage in `[0.0, 100.0]` from a
 // QuotaWindow: `100.0 * used / limit` when both `used` and `limit > 0`, else
 // `100.0 - remaining_percent`.
-func windowUsedPct(window *client.QuotaWindow) (float64, bool) {
+func windowUsedPct(window *wiretypes.QuotaWindow) (float64, bool) {
 	if window.Used != nil && window.Limit != nil && *window.Limit > 0 {
 		return min(max(float64(100*float64(*window.Used))/float64(*window.Limit), 0), 100), true
 	}
@@ -546,7 +546,7 @@ type samplePoint struct {
 // ComputeWindowTelemetry computes WindowTelemetry entries for one
 // `(profile_id, cache_identity)` from raw `quota_history` rows (in any
 // order).
-func ComputeWindowTelemetry(profileID, cacheIdentity string, history []client.ProfileQuota, nowSeconds int64) map[WindowKey]WindowTelemetry {
+func ComputeWindowTelemetry(profileID, cacheIdentity string, history []wiretypes.ProfileQuota, nowSeconds int64) map[WindowKey]WindowTelemetry {
 	clean := cleanHistory(history)
 
 	cutoff := core.SaturatingSubInt64(nowSeconds, velocityWindowSeconds)
@@ -622,8 +622,8 @@ func ComputeWindowTelemetry(profileID, cacheIdentity string, history []client.Pr
 	return out
 }
 
-func cleanHistory(history []client.ProfileQuota) []*client.ProfileQuota {
-	clean := []*client.ProfileQuota{}
+func cleanHistory(history []wiretypes.ProfileQuota) []*wiretypes.ProfileQuota {
+	clean := []*wiretypes.ProfileQuota{}
 	for index := range history {
 		if history[index].Error == nil && len(history[index].Windows) > 0 {
 			clean = append(clean, &history[index])
@@ -636,7 +636,7 @@ func cleanHistory(history []client.ProfileQuota) []*client.ProfileQuota {
 }
 
 // quotaRowTimestamp is a row's refresh time as i64, saturating.
-func quotaRowTimestamp(row *client.ProfileQuota) int64 {
+func quotaRowTimestamp(row *wiretypes.ProfileQuota) int64 {
 	if row.RefreshedAtEpochSeconds > math.MaxInt64 {
 		return math.MaxInt64
 	}
@@ -649,7 +649,7 @@ type ratioSums = map[telemetryScope][2]float64
 // accumulateRatioDeltas adds the paired 5h and long deltas of consecutive
 // clean rows to sumsByScope, skipping pairs that end at or before
 // minCurTsExclusive. It returns the latest clean row's timestamp.
-func accumulateRatioDeltas(clean []*client.ProfileQuota, minCurTsExclusive *int64, sumsByScope ratioSums) *int64 {
+func accumulateRatioDeltas(clean []*wiretypes.ProfileQuota, minCurTsExclusive *int64, sumsByScope ratioSums) *int64 {
 	for pairIndex := 0; pairIndex+1 < len(clean); pairIndex++ {
 		prev, cur := clean[pairIndex], clean[pairIndex+1]
 		prevTs, curTs := quotaRowTimestamp(prev), quotaRowTimestamp(cur)
@@ -667,7 +667,7 @@ func accumulateRatioDeltas(clean []*client.ProfileQuota, minCurTsExclusive *int6
 			}
 			kind := WindowKindFromWindow(curWindow)
 			curScope := telemetryScopeOf(curWindow.ModelScope)
-			var prevWindow *client.QuotaWindow
+			var prevWindow *wiretypes.QuotaWindow
 			for prevIndex := range prev.Windows {
 				candidate := &prev.Windows[prevIndex]
 				if WindowKindFromWindow(candidate) == kind && telemetryScopeOf(candidate.ModelScope) == curScope {
@@ -777,7 +777,7 @@ type QuotaUsageProfile struct {
 // so they are left out (false) and never count as quota the user holds
 // (Rust's quota_usage_profile).
 func QuotaUsageProfileFor(profileID string, publication *QuotaReportPublication) (QuotaUsageProfile, bool) {
-	var report *client.ProfileQuota
+	var report *wiretypes.ProfileQuota
 	if publication != nil {
 		report = publication.LastGood
 		if report == nil {
@@ -805,12 +805,12 @@ func QuotaUsageProfileFor(profileID string, publication *QuotaReportPublication)
 // or an unreadable history yields nil (a failed read is logged). An empty
 // selection is zero.
 func WeeklyQuotaUsage(profiles []QuotaUsageProfile, intervals [][2]int64) []core.ProfileQuotaUsage {
-	return weeklyQuotaUsageWithLoader(profiles, intervals, func(identity, profile string, start, end uint64) ([]client.ProfileQuota, error) {
-		return store.LoadQuotaHistoryBracketing(identity, profile, start, end, uint64(client.WeeklyPeriodSeconds), HasWeeklyReading)
+	return weeklyQuotaUsageWithLoader(profiles, intervals, func(identity, profile string, start, end uint64) ([]wiretypes.ProfileQuota, error) {
+		return store.LoadQuotaHistoryBracketing(identity, profile, start, end, uint64(wiretypes.WeeklyPeriodSeconds), HasWeeklyReading)
 	})
 }
 
-func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int64, load func(identity, profile string, start, end uint64) ([]client.ProfileQuota, error)) []core.ProfileQuotaUsage {
+func weeklyQuotaUsageWithLoader(profiles []QuotaUsageProfile, intervals [][2]int64, load func(identity, profile string, start, end uint64) ([]wiretypes.ProfileQuota, error)) []core.ProfileQuotaUsage {
 	spans := make([][2]int64, 0, len(intervals))
 	for _, interval := range intervals {
 		since, until := weeklyUsageSpan(interval[0], interval[1])
@@ -880,7 +880,7 @@ func telemetryDivEuclid(value, divisor int64) int64 {
 // measurement use. A reading whose own reset time has passed describes no
 // live weekly window (the provider has not yet reported the next one), so it
 // is not a reading.
-func weeklyReading(probe *client.ProfileQuota) (samplePoint, bool) {
+func weeklyReading(probe *wiretypes.ProfileQuota) (samplePoint, bool) {
 	if probe.Error != nil {
 		return samplePoint{}, false
 	}
@@ -893,7 +893,7 @@ func weeklyReading(probe *client.ProfileQuota) (samplePoint, bool) {
 
 // sampleForWindow is a successful probe's reading of one window; a window
 // whose own reset time has passed is no reading.
-func sampleForWindow(probe *client.ProfileQuota, window *client.QuotaWindow) (samplePoint, bool) {
+func sampleForWindow(probe *wiretypes.ProfileQuota, window *wiretypes.QuotaWindow) (samplePoint, bool) {
 	if probe.Error != nil {
 		return samplePoint{}, false
 	}
@@ -910,7 +910,7 @@ func sampleForWindow(probe *client.ProfileQuota, window *client.QuotaWindow) (sa
 
 // HasWeeklyReading reports whether the probe carries a weekly reading the
 // measurement can use.
-func HasWeeklyReading(probe *client.ProfileQuota) bool {
+func HasWeeklyReading(probe *wiretypes.ProfileQuota) bool {
 	_, ok := weeklyReading(probe)
 	return ok
 }
@@ -950,20 +950,20 @@ type WeeklyConsumption struct {
 // Partial is true unless every second of the span lies in a measured
 // interval. False when no interval overlapping the span could be measured,
 // which is not the same as measuring zero use.
-func WeeklyConsumptionOver(history []client.ProfileQuota, since, until int64) (WeeklyConsumption, bool) {
+func WeeklyConsumptionOver(history []wiretypes.ProfileQuota, since, until int64) (WeeklyConsumption, bool) {
 	return weeklyConsumptionInSpans(history, [][2]int64{{since, until}})
 }
 
 // weeklyConsumptionInSpans is WeeklyConsumptionOver for several spans
 // (each since inclusive, until exclusive).
-func weeklyConsumptionInSpans(history []client.ProfileQuota, spans [][2]int64) (WeeklyConsumption, bool) {
+func weeklyConsumptionInSpans(history []wiretypes.ProfileQuota, spans [][2]int64) (WeeklyConsumption, bool) {
 	consumption, _, ok := weeklyConsumptionWithCoverage(history, spans)
 	return consumption, ok
 }
 
 // weeklyConsumptionWithCoverage is weeklyConsumptionInSpans with the seconds
 // of the spans it measured.
-func weeklyConsumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64) (WeeklyConsumption, int64, bool) {
+func weeklyConsumptionWithCoverage(history []wiretypes.ProfileQuota, spans [][2]int64) (WeeklyConsumption, int64, bool) {
 	return consumptionWithCoverage(history, spans, weeklyReading)
 }
 
@@ -982,8 +982,8 @@ type weeklyIntervalCoverage struct {
 // them. Each interval is the probe pair's `(from, to)` clipped to the span,
 // so a caller can pair demand booked in an hour with the time the account
 // was observed.
-func weeklyConsumptionWithIntervals(history []client.ProfileQuota, scope *string, spans [][2]int64) (weeklyIntervalCoverage, bool) {
-	intervals := measuredIntervals(history, spans, func(report *client.ProfileQuota) (samplePoint, bool) {
+func weeklyConsumptionWithIntervals(history []wiretypes.ProfileQuota, scope *string, spans [][2]int64) (weeklyIntervalCoverage, bool) {
+	intervals := measuredIntervals(history, spans, func(report *wiretypes.ProfileQuota) (samplePoint, bool) {
 		window := weeklyWindowForScope(report, scope)
 		if window == nil {
 			return samplePoint{}, false
@@ -1018,7 +1018,7 @@ type measuredInterval struct {
 // calibration use: a deadline that moved without elapsing, a fall in use
 // with no reset, probes more than one weekly period apart, and an
 // unreadable reset split all reject an interval here.
-func measuredIntervals(history []client.ProfileQuota, spans [][2]int64, reading func(*client.ProfileQuota) (samplePoint, bool)) []measuredInterval {
+func measuredIntervals(history []wiretypes.ProfileQuota, spans [][2]int64, reading func(*wiretypes.ProfileQuota) (samplePoint, bool)) []measuredInterval {
 	var readings []samplePoint
 	for index := range history {
 		if point, ok := reading(&history[index]); ok {
@@ -1029,7 +1029,7 @@ func measuredIntervals(history []client.ProfileQuota, spans [][2]int64, reading 
 	var intervals []measuredInterval
 	for index := 1; index < len(readings); index++ {
 		prev, cur := &readings[index-1], &readings[index]
-		if cur.ts <= prev.ts || cur.ts-prev.ts > client.WeeklyPeriodSeconds {
+		if cur.ts <= prev.ts || cur.ts-prev.ts > wiretypes.WeeklyPeriodSeconds {
 			continue
 		}
 		var from int64
@@ -1069,7 +1069,7 @@ func measuredIntervals(history []client.ProfileQuota, spans [][2]int64, reading 
 	return intervals
 }
 
-func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, reading func(*client.ProfileQuota) (samplePoint, bool)) (WeeklyConsumption, int64, bool) {
+func consumptionWithCoverage(history []wiretypes.ProfileQuota, spans [][2]int64, reading func(*wiretypes.ProfileQuota) (samplePoint, bool)) (WeeklyConsumption, int64, bool) {
 	duration := int64(0)
 	for _, span := range spans {
 		duration += max(core.SaturatingSubInt64(span[1], span[0]), 0)
@@ -1189,7 +1189,7 @@ type ratioLedger struct {
 	hydratedAt  int64
 }
 
-func (l *ratioLedger) accumulate(history []client.ProfileQuota) {
+func (l *ratioLedger) accumulate(history []wiretypes.ProfileQuota) {
 	if l.sumsByScope == nil {
 		l.sumsByScope = ratioSums{}
 	}
@@ -1241,13 +1241,13 @@ const maxCensoredReadingAgeSeconds int64 = 6 * 3600
 // once, shared by the projection forecast and the empirical weekly-budget
 // calibration. Reserve reports can name profiles the projections have no
 // report for, so the union of both report sets is loaded.
-func loadReportHistories(reports, reserveReports []QuotaProjectionInput, now int64, loadHistory func(identity, profileID string, since uint64) ([]client.ProfileQuota, error)) (map[string][]client.ProfileQuota, error) {
+func loadReportHistories(reports, reserveReports []QuotaProjectionInput, now int64, loadHistory func(identity, profileID string, since uint64) ([]wiretypes.ProfileQuota, error)) (map[string][]wiretypes.ProfileQuota, error) {
 	nowSeconds := uint64(0)
 	if now > 0 {
 		nowSeconds = uint64(now)
 	}
 	since := quotaSaturatingSubUint64(nowSeconds, RatioLookbackSeconds)
-	histories := map[string][]client.ProfileQuota{}
+	histories := map[string][]wiretypes.ProfileQuota{}
 	for _, input := range slices.Concat(reports, reserveReports) {
 		if _, ok := histories[input.ProfileID]; ok {
 			continue
@@ -1263,7 +1263,7 @@ func loadReportHistories(reports, reserveReports []QuotaProjectionInput, now int
 
 // weeklyWindowForScope is the weekly window a `(profile, model_scope)` pool
 // reads its balance from.
-func weeklyWindowForScope(report *client.ProfileQuota, scope *string) *client.QuotaWindow {
+func weeklyWindowForScope(report *wiretypes.ProfileQuota, scope *string) *wiretypes.QuotaWindow {
 	for index := range report.Windows {
 		window := &report.Windows[index]
 		if WindowKindFromWindow(window) == WindowKindLong && reserveOptionalEqual(window.ModelScope, scope) && window.IsWeeklyOrLonger() {
@@ -1276,7 +1276,7 @@ func weeklyWindowForScope(report *client.ProfileQuota, scope *string) *client.Qu
 // checkCensoredHours is the hours in the trailing week whose end had a
 // fresh weekly reading at 0% remaining, keyed by `(profile_id,
 // model_scope)`.
-func checkCensoredHours(resolution *PhysicalPoolResolution, histories map[string][]client.ProfileQuota, now int64) map[ProfilePoolKey]map[int64]bool {
+func checkCensoredHours(resolution *PhysicalPoolResolution, histories map[string][]wiretypes.ProfileQuota, now int64) map[ProfilePoolKey]map[int64]bool {
 	currentHour := core.HourStartMs(core.SaturatingMulInt64(now, 1000))
 	censored := map[ProfilePoolKey]map[int64]bool{}
 	for key := range resolution.ProfileToPool {
@@ -1378,7 +1378,7 @@ func reserveRoles(config *core.Config) []ReserveRoleInput {
 // reserveProfiles is the enabled profiles with the model lists and live
 // reports the planner reads.
 func reserveProfiles(config *core.Config, advertisedModels map[string][]core.SessionConfigChoice, advertisedEfforts map[string]map[string][]string, reports []QuotaProjectionInput) []ReserveProfileInput {
-	reportByProfile := map[string]*client.ProfileQuota{}
+	reportByProfile := map[string]*wiretypes.ProfileQuota{}
 	for index := range reports {
 		reportByProfile[reports[index].ProfileID] = &reports[index].Report
 	}
@@ -1437,7 +1437,7 @@ func reserveProfiles(config *core.Config, advertisedModels map[string][]core.Ses
 // account's measured 7-day consumption (deduplicated across the profiles
 // sharing the login) and the API-USD of the turns booked while those probes
 // were measuring it.
-func empiricalBudgetInputs(resolution *PhysicalPoolResolution, histories map[string][]client.ProfileQuota, demandBuckets []store.HourlyRoleDemandBucket, now int64) []EmpiricalBudgetInput {
+func empiricalBudgetInputs(resolution *PhysicalPoolResolution, histories map[string][]wiretypes.ProfileQuota, demandBuckets []store.HourlyRoleDemandBucket, now int64) []EmpiricalBudgetInput {
 	span := [][2]int64{{core.SaturatingSubInt64(now, 7*24*3600), now}}
 	var inputs []EmpiricalBudgetInput
 	for index := range resolution.Pools {
@@ -1527,7 +1527,7 @@ func fallbackMeanTurnUsd(snapshot *QuotaTelemetrySnapshot) float64 {
 // computeCrossRoleReservePlan solves the cross-role reserve plan from the
 // histories and demand buckets the caller already loaded. Purely functional
 // and entirely off the write lock.
-func computeCrossRoleReservePlan(reserveReports []QuotaProjectionInput, histories map[string][]client.ProfileQuota, demandBuckets []store.HourlyRoleDemandBucket, request ReserveRefreshInputs, snapshot *QuotaTelemetrySnapshot, now int64) CrossRoleReservePlan {
+func computeCrossRoleReservePlan(reserveReports []QuotaProjectionInput, histories map[string][]wiretypes.ProfileQuota, demandBuckets []store.HourlyRoleDemandBucket, request ReserveRefreshInputs, snapshot *QuotaTelemetrySnapshot, now int64) CrossRoleReservePlan {
 	profiles := reserveProfiles(request.Config, request.AdvertisedModels, request.AdvertisedEfforts, reserveReports)
 	resolution := ResolvePhysicalPools(profiles, now)
 	empiricalInputs := empiricalBudgetInputs(&resolution, histories, demandBuckets, now)
@@ -1959,12 +1959,12 @@ func (s *QuotaTelemetryStore) RefreshProjections(reports []QuotaProjectionInput,
 type QuotaProjectionInput struct {
 	ProfileID string
 	Identity  string
-	Report    client.ProfileQuota
+	Report    wiretypes.ProfileQuota
 }
 
 // RefreshProjectionsWithLoader is RefreshProjections reading each
 // profile's quota history through loadHistory.
-func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjectionInput, now int64, loadHistory func(identity, profileID string, since uint64) ([]client.ProfileQuota, error)) error {
+func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjectionInput, now int64, loadHistory func(identity, profileID string, since uint64) ([]wiretypes.ProfileQuota, error)) error {
 	snapshot := s.Snapshot()
 	histories, err := loadReportHistories(reports, nil, now, loadHistory)
 	if err != nil {
@@ -1980,7 +1980,7 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 // buildStampedProjections rebuilds the stamped projections from
 // already-loaded histories, attaching the plan's per-pool weekly reserve
 // when a pool has one.
-func buildStampedProjections(snapshot *QuotaTelemetrySnapshot, reports []QuotaProjectionInput, histories map[string][]client.ProfileQuota, now int64, reserves *CrossRoleReservePlan) []stampedQuotaProjection {
+func buildStampedProjections(snapshot *QuotaTelemetrySnapshot, reports []QuotaProjectionInput, histories map[string][]wiretypes.ProfileQuota, now int64, reserves *CrossRoleReservePlan) []stampedQuotaProjection {
 	projections := []stampedQuotaProjection{}
 	for index := range reports {
 		profileID, identity, report := reports[index].ProfileID, reports[index].Identity, &reports[index].Report
@@ -2016,7 +2016,7 @@ func buildStampedProjections(snapshot *QuotaTelemetrySnapshot, reports []QuotaPr
 					observed = &value
 				}
 			default:
-				reading := func(probe *client.ProfileQuota) (samplePoint, bool) {
+				reading := func(probe *wiretypes.ProfileQuota) (samplePoint, bool) {
 					for candidate := range probe.Windows {
 						matching := &probe.Windows[candidate]
 						if WindowKindFromWindow(matching) == WindowKindLong &&
@@ -2119,7 +2119,7 @@ func (s *QuotaTelemetryStore) refreshProjectionsAndReservesWithLoaders(
 	reports []QuotaProjectionInput,
 	now int64,
 	request ReserveRefreshInputs,
-	loadHistory func(identity, profileID string, since uint64) ([]client.ProfileQuota, error),
+	loadHistory func(identity, profileID string, since uint64) ([]wiretypes.ProfileQuota, error),
 	loadDemand func(int64, int64, core.ModelCatalogs) ([]store.HourlyRoleDemandBucket, error),
 ) error {
 	s.mu.RLock()
@@ -2214,7 +2214,7 @@ func (s *QuotaTelemetryStore) RefreshFromStore(profiles [][2]string, nowSeconds 
 func (s *QuotaTelemetryStore) refreshFromStoreWithLoaders(
 	profiles [][2]string,
 	nowSeconds int64,
-	loadHistory func(cacheIdentity, profileID string, since uint64) ([]client.ProfileQuota, error),
+	loadHistory func(cacheIdentity, profileID string, since uint64) ([]wiretypes.ProfileQuota, error),
 	loadPlacements func(since int64) ([]store.RecentPlacementRow, error),
 ) error {
 	// Rust's BTreeMap plan: each profile once, in key order, with a copy of
@@ -2260,7 +2260,7 @@ func (s *QuotaTelemetryStore) refreshFromStoreWithLoaders(
 	for _, planned := range refreshPlan {
 		profileID, cacheIdentity := planned.key[0], planned.key[1]
 		var ledger ratioLedger
-		var history90m []client.ProfileQuota
+		var history90m []wiretypes.ProfileQuota
 		if planned.incremental != nil {
 			ledger = *planned.incremental
 			history, err := loadHistory(cacheIdentity, profileID, since90m)
@@ -2276,7 +2276,7 @@ func (s *QuotaTelemetryStore) refreshFromStoreWithLoaders(
 			}
 			ledger = ratioLedger{sumsByScope: ratioSums{}, hydratedAt: nowSeconds}
 			ledger.accumulate(history)
-			history90m = slices.DeleteFunc(history, func(row client.ProfileQuota) bool {
+			history90m = slices.DeleteFunc(history, func(row wiretypes.ProfileQuota) bool {
 				return row.RefreshedAtEpochSeconds < since90m
 			})
 		}

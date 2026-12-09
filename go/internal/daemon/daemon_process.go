@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -563,13 +564,13 @@ func reconcileTurnSelections(ctx context.Context, cancellation context.Context) 
 // blockingResult is `spawn_blocking(work).await`: the join error of a task that
 // panicked or was abandoned is the second result, what the work answered the
 // first.
-func blockingResult[T any](ctx context.Context, work func() (T, error)) (sessionruntime.Result[T], error) {
-	result, joinErr := core.SpawnBlockingIn(ctx, func() sessionruntime.Result[T] {
+func blockingResult[T any](ctx context.Context, work func() (T, error)) (async.Result[T], error) {
+	result, joinErr := core.SpawnBlockingIn(ctx, func() async.Result[T] {
 		value, err := work()
-		return sessionruntime.Result[T]{Value: value, Err: err}
+		return async.Result[T]{Value: value, Err: err}
 	}).Join(ctx)
 	if joinErr != nil {
-		return sessionruntime.Result[T]{}, joinErr
+		return async.Result[T]{}, joinErr
 	}
 	return result, nil
 }
@@ -683,13 +684,13 @@ func backfillToolDetails(ctx context.Context, cancellation context.Context) {
 // A service can observe cancellation and finish before the serving loop
 // selects its own cancellation branch. The shared token owns that decision;
 // selecting a completed task alone does not mean the service failed.
-func superviseService(ctx context.Context, task *core.JoinHandle[sessionruntime.Result[struct{}]], outcome *sessionruntime.Result[struct{}], cancellation context.Context, service string) error {
+func superviseService(ctx context.Context, task *core.JoinHandle[async.Result[struct{}]], outcome *async.Result[struct{}], cancellation context.Context, service string) error {
 	result, joinErr := task.Join(ctx)
 	// Preserve errors for the epilogue even during an orderly shutdown, and
 	// record the consumed join so cleanup never polls the task a second time.
 	switch {
 	case joinErr != nil:
-		*outcome = sessionruntime.Result[struct{}]{Err: fmt.Errorf("%s failed: %w", service, joinErr)}
+		*outcome = async.Result[struct{}]{Err: fmt.Errorf("%s failed: %w", service, joinErr)}
 	default:
 		*outcome = result
 	}
@@ -739,7 +740,7 @@ func epilogueClockStart() epilogueClock {
 
 // Record `cleanup`, the result of the step that just finished. Steps run
 // one after another, so the time since the previous one is this step's.
-func (e *epilogueClock) record(outcome *sessionruntime.Result[struct{}], operation string, cleanup sessionruntime.Result[struct{}]) {
+func (e *epilogueClock) record(outcome *async.Result[struct{}], operation string, cleanup async.Result[struct{}]) {
 	took := time.Since(e.step)
 	if took >= epilogueClockLoggedStep {
 		slog.Info("daemon shutdown step finished", "step", operation, "duration_ms", took.Milliseconds())
@@ -752,7 +753,7 @@ func (e *epilogueClock) finish() {
 	slog.Info("daemon shutdown finished", "duration_ms", time.Since(e.began).Milliseconds())
 }
 
-func recordDaemonCleanup(outcome *sessionruntime.Result[struct{}], operation string, cleanup sessionruntime.Result[struct{}]) {
+func recordDaemonCleanup(outcome *async.Result[struct{}], operation string, cleanup async.Result[struct{}]) {
 	if cleanup.Err == nil {
 		return
 	}
@@ -790,7 +791,7 @@ func spawnShutdownWatchdog(apiEndpoint *client.APIEndpointMetadata) {
 	})
 }
 
-func enqueueRemovedHosts(state *RuntimeState, tasks *sessionruntime.JoinSet[string], inflight map[string]struct{}) {
+func enqueueRemovedHosts(state *RuntimeState, tasks *async.JoinSet[string], inflight map[string]struct{}) {
 	for _, observation := range state.removedHostObservations() {
 		id, updatedAt := observation.V0, observation.V1
 		if _, held := inflight[id]; held {
@@ -860,23 +861,23 @@ func spawnAppleContainerStartup(state *RuntimeState, cancellation context.Contex
 			runtime targets.AppleContainerRuntime
 			ran     bool
 		}
-		startup := core.SpawnBlocking(func() sessionruntime.Result[started] {
+		startup := core.SpawnBlocking(func() async.Result[started] {
 			path, pathSet := os.LookupEnv("PATH")
 			if !targets.ProgramOnPath("container", path, pathSet) {
-				return sessionruntime.Result[started]{}
+				return async.Result[started]{}
 			}
 			ensured, err := targets.EnsureAppleContainerRuntime(nil, &executor)
 			if err != nil {
-				return sessionruntime.Result[started]{Err: err}
+				return async.Result[started]{Err: err}
 			}
-			return sessionruntime.Result[started]{Value: started{runtime: ensured, ran: true}}
+			return async.Result[started]{Value: started{runtime: ensured, ran: true}}
 		})
-		var result sessionruntime.Result[started]
+		var result async.Result[started]
 		select {
 		case <-startup.Done():
 			joined, joinErr := startup.Join(context.Background())
 			if joinErr != nil {
-				result = sessionruntime.Result[started]{Err: fmt.Errorf("Apple container startup task panicked: %w", joinErr)}
+				result = async.Result[started]{Err: fmt.Errorf("Apple container startup task panicked: %w", joinErr)}
 			} else {
 				result = joined
 			}

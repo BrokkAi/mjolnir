@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -37,14 +38,14 @@ func (r FinalSyncReceipt) String() string {
 type SessionManagerControl struct {
 	SessionGate      *core.RecoveryGate
 	CredentialWakes  *CredentialWakes
-	HarnessFailure   *OnceLock[HarnessFailureHandler]
-	GuardianStage1   *OnceLock[GuardianStage1]
-	GuardianStats    *OnceLock[GuardianStatsRecorder]
-	SyncRepositories *OnceLock[SyncRepositoryProvider]
-	ModelPolicies    *WatchSender[map[string]SessionModelPolicy]
-	SessionCPU       *WatchReceiver[SessionCpuTable]
-	Commands         MpscSender[ManagerCommand]
-	Launches         *core.Unbounded[StartingEvent]
+	HarnessFailure   *async.OnceLock[HarnessFailureHandler]
+	GuardianStage1   *async.OnceLock[GuardianStage1]
+	GuardianStats    *async.OnceLock[GuardianStatsRecorder]
+	SyncRepositories *async.OnceLock[SyncRepositoryProvider]
+	ModelPolicies    *async.WatchSender[map[string]SessionModelPolicy]
+	SessionCPU       *async.WatchReceiver[SessionCpuTable]
+	Commands         async.MpscSender[ManagerCommand]
+	Launches         *async.Unbounded[StartingEvent]
 }
 
 // StartingSessionRegistration owns a pre-commit launch registration.
@@ -53,14 +54,14 @@ type SessionManagerControl struct {
 type StartingSessionRegistration struct {
 	// SessionID is nil once published or released.
 	SessionID *string
-	Launches  *core.Unbounded[StartingEvent]
+	Launches  *async.Unbounded[StartingEvent]
 }
 
 func (r *StartingSessionRegistration) Publish() error {
 	if r.SessionID == nil {
 		panic("registration is held")
 	}
-	reply, response := NewOneshot[error]()
+	reply, response := async.NewOneshot[error]()
 	if err := r.Launches.Send(StartingEventPublished{SessionID: *r.SessionID, Reply: reply}); err != nil {
 		return fmt.Errorf("session manager stopped: %w", err)
 	}
@@ -92,9 +93,9 @@ func (r *StartingSessionRegistration) Close() {
 // holder).
 type ManagedSessionHandle struct {
 	SessionID string
-	Commands  MpscSender[ActorCommand]
-	Releases  *core.Unbounded[ReturnedConnection]
-	View      *WatchReceiver[client.ManagedSessionView]
+	Commands  async.MpscSender[ActorCommand]
+	Releases  *async.Unbounded[ReturnedConnection]
+	View      *async.WatchReceiver[client.ManagedSessionView]
 }
 
 // FinalLiveSync runs a final live sync of the session. A nil repositories
@@ -108,7 +109,7 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 	if actor == nil {
 		return FinalSyncReceipt{}, fmt.Errorf("cannot perform final live sync for %s: the session's worker must be running and registered as its desired target", sessionID)
 	}
-	reply, response := NewOneshot[Result[FinalSyncReceipt]]()
+	reply, response := async.NewOneshot[async.Result[FinalSyncReceipt]]()
 	if err := actor.Commands.Send(ctx, ActorCommandFinalLiveSync{
 		Trigger:      trigger,
 		Repositories: repositories,
@@ -168,7 +169,7 @@ type ManagedSessionLease struct {
 	SessionID  string
 	LeaseID    *uint64
 	Connection *StandaloneSession
-	Releases   *core.Unbounded[ReturnedConnection]
+	Releases   *async.Unbounded[ReturnedConnection]
 }
 
 // ConnectionMut is the leased connection.
@@ -311,7 +312,7 @@ func (h *ManagedSessionHandle) DeliverMailboxEvent(ctx context.Context, event co
 }
 
 func (h *ManagedSessionHandle) EnqueueSubmitInner(ctx context.Context, commandID string, command core.RelayCommand) (PendingRelaySubmit, error) {
-	reply, response := NewOneshot[SubmitReply]()
+	reply, response := async.NewOneshot[SubmitReply]()
 	if err := h.Commands.Send(ctx, ActorCommandSubmit{
 		QueuedAt:  time.Now(),
 		CommandID: commandID,
@@ -332,7 +333,7 @@ func (h *ManagedSessionHandle) SyncNow(ctx context.Context) error {
 }
 
 func (h *ManagedSessionHandle) RespondElicitation(ctx context.Context, elicitationID string, response core.ElicitationResponse) error {
-	reply, result := NewOneshot[error]()
+	reply, result := async.NewOneshot[error]()
 	if err := h.Commands.Send(ctx, ActorCommandRespondElicitation{
 		ElicitationID: elicitationID,
 		Response:      response,
@@ -344,7 +345,7 @@ func (h *ManagedSessionHandle) RespondElicitation(ctx context.Context, elicitati
 }
 
 func (h *ManagedSessionHandle) StopBackgroundTask(ctx context.Context, backgroundTaskID string) error {
-	reply, result := NewOneshot[error]()
+	reply, result := async.NewOneshot[error]()
 	if err := h.Commands.Send(ctx, ActorCommandStopBackgroundTask{BackgroundTaskID: backgroundTaskID, Reply: reply}); err != nil {
 		return fmt.Errorf("session manager stopped: %w", err)
 	}
@@ -354,7 +355,7 @@ func (h *ManagedSessionHandle) StopBackgroundTask(ctx context.Context, backgroun
 // InstallPromptContext installs background text the harness reads with the
 // next real prompt. It creates no transcript turn, so the user never sees it.
 func (h *ManagedSessionHandle) InstallPromptContext(ctx context.Context, text string) error {
-	reply, result := NewOneshot[error]()
+	reply, result := async.NewOneshot[error]()
 	if err := h.Commands.Send(ctx, ActorCommandInstallPromptContext{Text: text, Reply: reply}); err != nil {
 		return fmt.Errorf("session manager stopped: %w", err)
 	}
@@ -367,7 +368,7 @@ func (h *ManagedSessionHandle) InstallPromptContext(ctx context.Context, text st
 // behind the session's own and are refused while a lifecycle operation holds
 // the connection.
 func (h *ManagedSessionHandle) Reviewer(ctx context.Context, action client.ReviewerAction) (client.ReviewerOutcome, error) {
-	reply, result := NewOneshot[Result[client.ReviewerOutcome]]()
+	reply, result := async.NewOneshot[async.Result[client.ReviewerOutcome]]()
 	if err := h.Commands.Send(ctx, ActorCommandReviewer{QueuedAt: time.Now(), Role: nil, Action: action, Reply: reply}); err != nil {
 		return nil, fmt.Errorf("session manager stopped: %w", err)
 	}
@@ -382,7 +383,7 @@ func (h *ManagedSessionHandle) Reviewer(ctx context.Context, action client.Revie
 }
 
 func (h *ManagedSessionHandle) EnqueueSync(ctx context.Context) (PendingRelaySync, error) {
-	reply, response := NewOneshot[error]()
+	reply, response := async.NewOneshot[error]()
 	if err := h.Commands.Send(ctx, ActorCommandSync{Reply: reply}); err != nil {
 		return PendingRelaySync{}, fmt.Errorf("session manager stopped: %w", err)
 	}
@@ -404,7 +405,7 @@ func (h *ManagedSessionHandle) RunOnConnection(ctx context.Context, job RelayCon
 // caller executes as before. A transport failure is an error: the caller must
 // keep the request retryable rather than treat it as withdrawn.
 func (h *ManagedSessionHandle) ClaimSubagentRequests(ctx context.Context, requestIDs []string) (client.SubagentRequestClaim, error) {
-	reply, response := NewOneshot[Result[client.SubagentRequestClaim]]()
+	reply, response := async.NewOneshot[async.Result[client.SubagentRequestClaim]]()
 	h.RunOnConnection(ctx, &claimSubagentRequestsJob{requestIDs: requestIDs, reply: reply})
 	claimed, err := response.Recv(ctx)
 	if err != nil {
@@ -417,7 +418,7 @@ func (h *ManagedSessionHandle) ClaimSubagentRequests(ctx context.Context, reques
 // connection. This keeps export from opening a second connection while a turn
 // is active.
 func (h *ManagedSessionHandle) InstallGithubToken(ctx context.Context, token string) error {
-	reply, response := NewOneshot[error]()
+	reply, response := async.NewOneshot[error]()
 	h.RunOnConnection(ctx, &installGithubTokenJob{token: token, reply: reply})
 	installed, err := response.Recv(ctx)
 	if err != nil {
@@ -455,7 +456,7 @@ func (h *ManagedSessionHandle) leaseConnectionFor(ctx context.Context, mode Leas
 	if err != nil {
 		return nil, err
 	}
-	reply, response := NewOneshot[Result[*ManagedSessionLease]]()
+	reply, response := async.NewOneshot[async.Result[*ManagedSessionLease]]()
 	if err := h.Commands.Send(ctx, ActorCommandLease{
 		Admission: relayAdmission,
 		Returns:   h.Releases,
@@ -474,11 +475,11 @@ func (h *ManagedSessionHandle) leaseConnectionFor(ctx context.Context, mode Leas
 // claimSubagentRequestsJob is the relay job behind ClaimSubagentRequests.
 type claimSubagentRequestsJob struct {
 	requestIDs []string
-	reply      *OneshotSender[Result[client.SubagentRequestClaim]]
+	reply      *async.OneshotSender[async.Result[client.SubagentRequestClaim]]
 }
 
 func (j *claimSubagentRequestsJob) Run(ctx context.Context, relay *RelayClient) {
-	var result Result[client.SubagentRequestClaim]
+	var result async.Result[client.SubagentRequestClaim]
 	if relay.ProtocolVersion() < core.RelayColocatedP2PProtocol {
 		result.Value = client.SubagentRequestClaim{Unsupported: true}
 	} else {
@@ -499,7 +500,7 @@ func (j *claimSubagentRequestsJob) Run(ctx context.Context, relay *RelayClient) 
 
 func (j *claimSubagentRequestsJob) Refuse(err error) {
 	// Keep the error's type: the caller tells a deferral from a failure.
-	j.reply.Send(Result[client.SubagentRequestClaim]{Err: err})
+	j.reply.Send(async.Result[client.SubagentRequestClaim]{Err: err})
 }
 
 // WakeWhenUsable is the trait's default: false.
@@ -508,7 +509,7 @@ func (j *claimSubagentRequestsJob) WakeWhenUsable() bool { return false }
 // installGithubTokenJob is the relay job behind InstallGithubToken.
 type installGithubTokenJob struct {
 	token string
-	reply *OneshotSender[error]
+	reply *async.OneshotSender[error]
 }
 
 func (j *installGithubTokenJob) Run(ctx context.Context, relay *RelayClient) {
@@ -542,7 +543,7 @@ func (SessionNotIdle) Error() string {
 // PendingRelaySubmit is a submit the actor has accepted for queueing: its
 // relay ordinal arrives on Response.
 type PendingRelaySubmit struct {
-	Response *OneshotReceiver[SubmitReply]
+	Response *async.OneshotReceiver[SubmitReply]
 }
 
 func (p PendingRelaySubmit) Wait(ctx context.Context) (uint64, error) {
@@ -572,7 +573,7 @@ func (p PendingRelaySubmit) Wait(ctx context.Context) (uint64, error) {
 
 // PendingRelaySync is a sync the actor has accepted for queueing.
 type PendingRelaySync struct {
-	Response *OneshotReceiver[error]
+	Response *async.OneshotReceiver[error]
 }
 
 func (p PendingRelaySync) Wait(ctx context.Context) error {
@@ -596,7 +597,7 @@ func (e SubmitRefusalCode) Error() string {
 // receiveActorReply waits for an actor's answer to a command whose reply is
 // an error (Rust's `result.await.context("session manager stopped")?
 // .map_err(anyhow::Error::msg)`).
-func (h *ManagedSessionHandle) receiveActorReply(ctx context.Context, result *OneshotReceiver[error]) error {
+func (h *ManagedSessionHandle) receiveActorReply(ctx context.Context, result *async.OneshotReceiver[error]) error {
 	answer, err := result.Recv(ctx)
 	if err != nil {
 		return fmt.Errorf("session manager stopped: %w", err)

@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -76,7 +77,7 @@ func (w *WorkerUpgradeObserver) Observe(observation WorkerUpgradeObservation) {
 
 type WorkerUpgradeResult struct {
 	SessionID string
-	Outcome   sessionruntime.Result[controller.WorkerUpgradeOutcome]
+	Outcome   async.Result[controller.WorkerUpgradeOutcome]
 	// Notice for a failure durably applied before this result was published.
 	appliedPreparationFailure *string
 	// The attempt was preempted by a lifecycle operation or by coordinator
@@ -265,7 +266,7 @@ func superviseWorkerUpgrades(sessionManager sessionruntime.SessionManagerControl
 // the failure that kept it from running (Rust's
 // `Result<(Result<Outcome, String>, Option<HarnessPreparationFailure>), String>`).
 type attemptWork struct {
-	outcome            sessionruntime.Result[controller.WorkerUpgradeOutcome]
+	outcome            async.Result[controller.WorkerUpgradeOutcome]
 	preparationFailure *sessiontypes.HarnessPreparationFailure
 	err                error
 }
@@ -292,14 +293,14 @@ func runWorkerUpgradeAttempt(sessionManager sessionruntime.SessionManagerControl
 			return attemptWork{err: fmt.Errorf("read current upgrade placement: %s", alternateText(err))}
 		}
 		if session == nil {
-			return attemptWork{outcome: sessionruntime.Result[controller.WorkerUpgradeOutcome]{Value: controller.WorkerUpgradeOutcomeDeferred{}}}
+			return attemptWork{outcome: async.Result[controller.WorkerUpgradeOutcome]{Value: controller.WorkerUpgradeOutcomeDeferred{}}}
 		}
 		state, err := store.LoadState()
 		if err != nil {
 			return attemptWork{err: fmt.Errorf("load worker upgrade ownership: %s", alternateText(err))}
 		}
 		if current := state.Sessions.GetShared(sessionID); current == nil || !reflect.DeepEqual(current, session) {
-			return attemptWork{outcome: sessionruntime.Result[controller.WorkerUpgradeOutcome]{Value: controller.WorkerUpgradeOutcomeDeferred{}}}
+			return attemptWork{outcome: async.Result[controller.WorkerUpgradeOutcome]{Value: controller.WorkerUpgradeOutcomeDeferred{}}}
 		}
 		upgradeController := controller.Controller{
 			Config: *observation.Config.Get(),
@@ -316,13 +317,13 @@ func runWorkerUpgradeAttempt(sessionManager sessionruntime.SessionManagerControl
 		}
 		if err != nil {
 			return attemptWork{
-				outcome:            sessionruntime.Result[controller.WorkerUpgradeOutcome]{Err: errors.New(alternateText(err))},
+				outcome:            async.Result[controller.WorkerUpgradeOutcome]{Err: errors.New(alternateText(err))},
 				preparationFailure: preparationFailure,
 			}
 		}
-		return attemptWork{outcome: sessionruntime.Result[controller.WorkerUpgradeOutcome]{Value: outcome}}
+		return attemptWork{outcome: async.Result[controller.WorkerUpgradeOutcome]{Value: outcome}}
 	})
-	var outcome sessionruntime.Result[controller.WorkerUpgradeOutcome]
+	var outcome async.Result[controller.WorkerUpgradeOutcome]
 	var preparationFailure *sessiontypes.HarnessPreparationFailure
 	switch {
 	case joinErr != nil:

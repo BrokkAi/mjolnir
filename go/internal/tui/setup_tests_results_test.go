@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestResultsFromAClosedSetupDoNotChangeTheNewDraft(t *testing.T) {
@@ -48,7 +49,7 @@ func TestDetectionReportKeepsALongFixReachableUntilSettingsCloses(t *testing.T) 
 		ProfileReadiness: map[string]*string{},
 		Scope:            DetectScopeRuntimes,
 		Config:           core.DefaultConfig(),
-		RejectedRuntimes: []RejectedRuntime{{
+		RejectedRuntimes: []wiretypes.RejectedRuntime{{
 			Kind:  "podman",
 			Label: "Podman on nas",
 			Detail: "systemd does not delegate the cpu and memory cgroup controllers to this " +

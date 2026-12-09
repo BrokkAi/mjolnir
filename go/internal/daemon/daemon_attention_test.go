@@ -15,10 +15,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // attnProject is `project`: the attention of every record and native agent.
-func attnProject(runtime *client.RuntimeProjection) map[string]core.SessionAttention {
+func attnProject(runtime *wiretypes.RuntimeProjection) map[string]core.SessionAttention {
 	ids := map[string]struct{}{}
 	for id := range runtime.Records.Keys() {
 		ids[id] = struct{}{}
@@ -30,31 +31,31 @@ func attnProject(runtime *client.RuntimeProjection) map[string]core.SessionAtten
 }
 
 // attnProjectIDs is `project_ids`.
-func attnProjectIDs(runtime *client.RuntimeProjection, ids map[string]struct{}) map[string]core.SessionAttention {
+func attnProjectIDs(runtime *wiretypes.RuntimeProjection, ids map[string]struct{}) map[string]core.SessionAttention {
 	with := attnWithTestVerdicts(runtime)
 	return projectStates(&with, ids, nil).states
 }
 
 // attnWithTestVerdicts is `with_test_verdicts`: a projection without verdicts
 // gets the ones the daemon would have published for it.
-func attnWithTestVerdicts(runtime *client.RuntimeProjection) client.RuntimeProjection {
+func attnWithTestVerdicts(runtime *wiretypes.RuntimeProjection) wiretypes.RuntimeProjection {
 	if !runtime.Verdicts.IsEmpty() {
 		return *runtime
 	}
 	clone := *runtime
-	var empty client.RuntimeProjection
+	var empty wiretypes.RuntimeProjection
 	projectActivity(&clone, &empty, nil, nil)
 	return clone
 }
 
 // attnProjectStates is the tests module's `project_states` wrapper.
-func attnProjectStates(runtime *client.RuntimeProjection, ids map[string]struct{}) attentionProjection {
+func attnProjectStates(runtime *wiretypes.RuntimeProjection, ids map[string]struct{}) attentionProjection {
 	with := attnWithTestVerdicts(runtime)
 	return projectStates(&with, ids, nil)
 }
 
 // attnUpdate is the tests module's `update` wrapper.
-func attnUpdate(previous *client.RuntimeProjection, next *client.RuntimeProjection) {
+func attnUpdate(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjection) {
 	update(previous, next, nil)
 }
 
@@ -67,7 +68,7 @@ func attnIDs(ids ...string) map[string]struct{} {
 }
 
 // attnRecordIDs is `runtime.records.keys().cloned().collect()`.
-func attnRecordIDs(runtime *client.RuntimeProjection) map[string]struct{} {
+func attnRecordIDs(runtime *wiretypes.RuntimeProjection) map[string]struct{} {
 	return attnIDs(slices.Collect(runtime.Records.Keys())...)
 }
 
@@ -81,8 +82,8 @@ func attnValues[V any](m core.SnapshotMap[string, V]) map[string]V {
 }
 
 // attnRuntime is the tests module's `runtime()`.
-func attnRuntime() client.RuntimeProjection {
-	var runtime client.RuntimeProjection
+func attnRuntime() wiretypes.RuntimeProjection {
+	var runtime wiretypes.RuntimeProjection
 	runtime.Metadata.Config = core.NewSharedSnapshot(runtimeTestConfig())
 	for _, id := range []string{"parent", "child"} {
 		runtime.Records.Insert(id, runtimeTestSession(id, "workspace", core.SessionStateRunning))
@@ -94,7 +95,7 @@ func attnRuntime() client.RuntimeProjection {
 // attnSetOperational is `view.operational = Some(live.into())`, or None for a
 // nil live: the view gets its own pointer, so a projection cloned earlier
 // keeps the state it had.
-func attnSetOperational(runtime *client.RuntimeProjection, id string, live *core.RelayOperationalState) {
+func attnSetOperational(runtime *wiretypes.RuntimeProjection, id string, live *core.RelayOperationalState) {
 	view := runtime.Sessions.GetMut(id)
 	if view == nil {
 		panic("no session view " + id)
@@ -139,17 +140,17 @@ func attnEditOutcome(materialized *core.MaterializedSession, edit func(outcome *
 	materialized.LastTurnOutcome = &outcome
 }
 
-func attnTail(materialized *core.MaterializedSession, limit int) client.SessionTail {
+func attnTail(materialized *core.MaterializedSession, limit int) wiretypes.SessionTail {
 	window := core.ProjectionWindowOf(materialized)
-	return client.SessionTailOf(materialized, &window, limit)
+	return wiretypes.SessionTailOf(materialized, &window, limit)
 }
 
-func attnPublish(tail *client.SessionTail, materialized *core.MaterializedSession, limit int) {
+func attnPublish(tail *wiretypes.SessionTail, materialized *core.MaterializedSession, limit int) {
 	window := core.ProjectionWindowOf(materialized)
 	tail.Publish(materialized, &window, limit)
 }
 
-func attnCardEqual(a, b *client.NotificationCard) bool {
+func attnCardEqual(a, b *wiretypes.NotificationCard) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
@@ -165,8 +166,8 @@ func attnStringKeys[V any](m map[string]V) []string {
 }
 
 // attnReview is a review view of `session` in `phase` with nothing else set.
-func attnReview(session string, phase core.TurnReviewPhase) client.RuntimeReviewView {
-	return client.RuntimeReviewView{SessionID: session, Phase: phase, Roles: []core.RoleStatus{}}
+func attnReview(session string, phase core.TurnReviewPhase) wiretypes.RuntimeReviewView {
+	return wiretypes.RuntimeReviewView{SessionID: session, Phase: phase, Roles: []core.RoleStatus{}}
 }
 
 // Hard-won: 8dd7f6384: native requests shared one push identity and review verdicts had none.
@@ -187,13 +188,13 @@ func TestNativeFormsPromoteTheOwnerAndFinishedChildrenAreIdle(t *testing.T) {
 		primary := runtime
 		materialized := core.MaterializedSessionEmpty("parent")
 		materialized.PendingElicitations = []core.ElicitationRequest{request(opaqueID)}
-		primary.Transcripts.Insert("parent", client.SessionTailOf(&materialized, &core.ProjectionWindow{}, 12))
+		primary.Transcripts.Insert("parent", wiretypes.SessionTailOf(&materialized, &core.ProjectionWindow{}, 12))
 		cards := attnProjectStates(&primary, attnIDs("parent")).cards
 		encoded, err := json.Marshal(cards["parent"])
 		if err != nil {
 			t.Fatal(err)
 		}
-		var card client.NotificationCard
+		var card wiretypes.NotificationCard
 		if err := json.Unmarshal(encoded, &card); err != nil {
 			t.Fatal(err)
 		}
@@ -375,8 +376,8 @@ func TestNativeFormsPromoteTheOwnerAndFinishedChildrenAreIdle(t *testing.T) {
 func TestFindingsVerdictDeliveryDoesNotFlashNeedsInput(t *testing.T) {
 	reviewerB, reviewerA := "reviewer-b", "reviewer-a"
 	reviewer := "reviewer"
-	findings := func() client.RuntimeReviewView {
-		return client.RuntimeReviewView{
+	findings := func() wiretypes.RuntimeReviewView {
+		return wiretypes.RuntimeReviewView{
 			SessionID:      "parent",
 			ChildSessionID: &reviewer,
 			Phase: core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFindings{
@@ -387,7 +388,7 @@ func TestFindingsVerdictDeliveryDoesNotFlashNeedsInput(t *testing.T) {
 				{Role: "reviewer-a", Label: "reviewer-a", State: core.RoleStateFindings, ChildSessionID: &reviewerA},
 			},
 			Status:    "delivering review verdict",
-			Questions: []client.ReviewerQuestion{},
+			Questions: []wiretypes.ReviewerQuestion{},
 		}
 	}
 
@@ -427,7 +428,7 @@ func TestFindingsVerdictDeliveryDoesNotFlashNeedsInput(t *testing.T) {
 	}
 
 	attnSetOperational(&runtime, "parent", nil)
-	runtime.Metadata.Reviews[0].Questions = []client.ReviewerQuestion{{
+	runtime.Metadata.Reviews[0].Questions = []wiretypes.ReviewerQuestion{{
 		Role:    "parent",
 		Request: attnRequest("open-question", "Which owner?"),
 	}}
@@ -464,8 +465,8 @@ func TestNotificationStackIsLatchedDuringWorkButFailureKeepsPrecedence(t *testin
 		Outcome:          core.TurnOutcomeKindCompleted{StopReason: "end_turn"},
 	}
 	next.Transcripts.Insert("parent", attnTail(&materialized, 0))
-	var previous client.RuntimeProjection
-	publish := func() *client.NotificationCard {
+	var previous wiretypes.RuntimeProjection
+	publish := func() *wiretypes.NotificationCard {
 		attnUpdate(&previous, &next)
 		previous = next
 		held := next.Metadata.NotificationCards.GetShared("parent")
@@ -605,7 +606,7 @@ func TestNotificationStackIsLatchedDuringWorkButFailureKeepsPrecedence(t *testin
 }
 
 func TestIncrementalPublicationsMatchFullProjectionThroughMixedChanges(t *testing.T) {
-	var published client.RuntimeProjection
+	var published wiretypes.RuntimeProjection
 	next := attnRuntime()
 	next.Records.Insert("unrelated", *next.Records.GetShared("parent"))
 	next.Subagents.Insert("child", attnSubagent("child", "parent"))
@@ -726,7 +727,7 @@ func TestUnreadTracksContentAndCursorOnlyChangesIncrementallyWithoutOverridingAt
 	}
 	materialized.Transcript = append(materialized.Transcript, item(10))
 	next.Transcripts.Insert("parent", attnTail(&materialized, 0))
-	var previous client.RuntimeProjection
+	var previous wiretypes.RuntimeProjection
 	attnUpdate(&previous, &next)
 	requireAttention := func(want core.SessionAttention, why string) {
 		t.Helper()
@@ -1002,7 +1003,7 @@ func TestAttentionUsesTheUnansweredLatestOutcomeEvenWhenTheAnswerIsTrimmed(t *te
 	})
 	runtime.Records.GetMut("parent").ViewedThroughEventOrdinal = 0
 	publish()
-	var previous client.RuntimeProjection
+	var previous wiretypes.RuntimeProjection
 	attnUpdate(&previous, &runtime)
 	dismissal := runtime.Metadata.NotificationDismissals.GetShared("parent")
 	if dismissal == nil {
@@ -1136,7 +1137,7 @@ func TestAttentionFailureIsDistinctFromConnectionLossAndReviewsOverrideQuestions
 	requireProjected(normal, "after the profile came back")
 	view := runtime.Sessions.GetMut("parent")
 	view.Connected = false
-	view.Error = &client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: "offline"}
+	view.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "offline"}
 	requireProjected(core.SessionAttentionUnreachable, "for an unreachable worker")
 	runtime.Records.GetMut("parent").State = core.SessionStateError
 	requireProjected(core.SessionAttentionFailed, "for an errored unreachable worker")
@@ -1168,7 +1169,7 @@ func TestAttentionDescendantQuestionPropagatesClearsAndTerminatesOnCycles(t *tes
 	materialized := core.MaterializedSessionEmpty("child")
 	materialized.PendingElicitations = append(materialized.PendingElicitations, attnRequest("question", "Which?"))
 	window := core.ProjectionWindowOf(&materialized)
-	runtime.Transcripts.Insert("child", client.SessionTailOf(&materialized, &window, 10))
+	runtime.Transcripts.Insert("child", wiretypes.SessionTailOf(&materialized, &window, 10))
 	if got := attnProject(&runtime)["child"]; got != core.SessionAttentionNeedsInput {
 		t.Fatalf("child attention = %v", got)
 	}
@@ -1185,7 +1186,7 @@ func TestAttentionDescendantQuestionPropagatesClearsAndTerminatesOnCycles(t *tes
 	attnEditElicitation(&materialized, 0, func(request *core.ElicitationRequest) {
 		request.ID = core.PlanReviewIDPrefix + "approval"
 	})
-	runtime.Transcripts.Insert("child", client.SessionTailOf(&materialized, &window, 11))
+	runtime.Transcripts.Insert("child", wiretypes.SessionTailOf(&materialized, &window, 11))
 	if got := attnProject(&runtime)["parent"]; got != core.SessionAttentionNeedsInput {
 		t.Fatalf("parent attention for a plan approval = %v", got)
 	}
@@ -1195,7 +1196,7 @@ func TestAttentionDescendantQuestionPropagatesClearsAndTerminatesOnCycles(t *tes
 	// Reproject after each toggle, as the live daemon does. The waiting
 	// route remains available on every ancestor as the card moves.
 	runtime.Subagents.Remove("grandparent")
-	var published client.RuntimeProjection
+	var published wiretypes.RuntimeProjection
 	for _, step := range []struct {
 		child, parent, grandparent bool
 		owner                      string
@@ -1284,7 +1285,7 @@ func TestAttentionDescendantQuestionPropagatesClearsAndTerminatesOnCycles(t *tes
 	own := core.MaterializedSessionEmpty("parent")
 	own.PendingElicitations = append(own.PendingElicitations, materialized.PendingElicitations[0])
 	ownWindow := core.ProjectionWindowOf(&own)
-	runtime.Transcripts.Insert("parent", client.SessionTailOf(&own, &ownWindow, 11))
+	runtime.Transcripts.Insert("parent", wiretypes.SessionTailOf(&own, &ownWindow, 11))
 	holders := attnProjectStates(&runtime, attnRecordIDs(&runtime)).holders
 	if holders["parent"] != "parent" {
 		t.Fatalf("parent holder = %q", holders["parent"])
@@ -1298,7 +1299,7 @@ func TestAttentionDescendantQuestionPropagatesClearsAndTerminatesOnCycles(t *tes
 		*request = attnRequest("question", "Which?")
 	})
 	ownWindow = core.ProjectionWindowOf(&own)
-	runtime.Transcripts.Insert("parent", client.SessionTailOf(&own, &ownWindow, 11))
+	runtime.Transcripts.Insert("parent", wiretypes.SessionTailOf(&own, &ownWindow, 11))
 	holders = attnProjectStates(&runtime, attnRecordIDs(&runtime)).holders
 	if holders["parent"] != "child" {
 		t.Fatalf("parent holder for an ordinary question = %q", holders["parent"])
@@ -1319,7 +1320,7 @@ func TestAttentionDescendantQuestionPropagatesClearsAndTerminatesOnCycles(t *tes
 		request.ID = "tool-approval"
 		request.ToolPermission = &core.ToolPermissionForm{Skip: true}
 	})
-	runtime.Transcripts.Insert("child", client.SessionTailOf(&materialized, &window, 12))
+	runtime.Transcripts.Insert("child", wiretypes.SessionTailOf(&materialized, &window, 12))
 	attnUpdate(&previous, &runtime)
 	for _, id := range []string{"parent", "grandparent", "child"} {
 		if got := runtime.Metadata.FormHolders.GetShared(id); got == nil || *got != "child" {
@@ -1335,7 +1336,7 @@ func TestAttentionDescendantQuestionPropagatesClearsAndTerminatesOnCycles(t *tes
 	child := "child"
 	review := attnReview("parent", core.TurnReviewPhaseRunning{Roles: []core.RoleStatus{}})
 	review.ChildSessionID = &child
-	review.Questions = []client.ReviewerQuestion{{Role: "child", Request: approval}}
+	review.Questions = []wiretypes.ReviewerQuestion{{Role: "child", Request: approval}}
 	runtime.Metadata.Reviews = append(runtime.Metadata.Reviews, review)
 	if got := attnProjectStates(&runtime, attnRecordIDs(&runtime)).holders["parent"]; got != "child" {
 		t.Fatalf("parent holder for a review question = %q", got)
@@ -1355,7 +1356,7 @@ func TestAttentionDescendantQuestionPropagatesClearsAndTerminatesOnCycles(t *tes
 		t.Fatal("an ordinary reviewer question names the grandparent as holder")
 	}
 	runtime.Metadata.Reviews = nil
-	runtime.Transcripts.Insert("child", client.SessionTailOf(&materialized, &window, 12))
+	runtime.Transcripts.Insert("child", wiretypes.SessionTailOf(&materialized, &window, 12))
 	failedReview := attnReview("parent", core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFailed{Reason: "review failed"}})
 	runtime.Metadata.Reviews = append(runtime.Metadata.Reviews, failedReview)
 	requireProjected := func(want core.SessionAttention, why string) {
@@ -1368,9 +1369,9 @@ func TestAttentionDescendantQuestionPropagatesClearsAndTerminatesOnCycles(t *tes
 	runtime.Metadata.Reviews[0].Phase = core.TurnReviewPhaseVerdict{Verdict: core.ReviewVerdictFindings{Synthesis: "findings"}}
 	requireProjected(core.SessionAttentionNeedsInput, "for review findings with a child question")
 	materialized.PendingElicitations = nil
-	runtime.Transcripts.Insert("child", client.SessionTailOf(&materialized, &window, 12))
+	runtime.Transcripts.Insert("child", wiretypes.SessionTailOf(&materialized, &window, 12))
 	requireProjected(core.SessionAttentionWorking, "for review findings")
 	runtime.Metadata.Reviews = nil
-	runtime.Transcripts.Insert("child", client.SessionTailOf(&materialized, &window, 10))
+	runtime.Transcripts.Insert("child", wiretypes.SessionTailOf(&materialized, &window, 10))
 	requireProjected(core.SessionAttentionUnknown, "without any input")
 }

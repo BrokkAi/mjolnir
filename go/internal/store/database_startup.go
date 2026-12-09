@@ -14,8 +14,8 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	"modernc.org/sqlite"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type StartupDelivery struct {
@@ -210,7 +210,7 @@ func enqueueStartupDeliveriesWith(conn Queryer, deliveries []StartupDelivery) ([
 		}
 		sameGroup := (groupID == nil) == (delivery.GroupID == nil) && (groupID == nil || *groupID == *delivery.GroupID)
 		if sessionID != delivery.SessionID || stepJSON != delivery.StepJSON || !sameGroup {
-			return nil, client.StartupPromptIdentityConflict{}
+			return nil, wiretypes.StartupPromptIdentityConflict{}
 		}
 	}
 	return inserted, nil
@@ -504,7 +504,7 @@ func RejectPendingMoveStartupPrompts(sessionID, moveOperationID, reason string) 
 
 // StartupPromptOutcomes reads the terminal outcomes of up to 128 caller-owned
 // startup prompts, keyed by command id.
-func StartupPromptOutcomes(sessionID string, commandIDs []string) (map[string]client.StartupPromptOutcome, error) {
+func StartupPromptOutcomes(sessionID string, commandIDs []string) (map[string]wiretypes.StartupPromptOutcome, error) {
 	if len(commandIDs) > 128 {
 		return nil, errors.New("request at most 128 startup prompt outcomes")
 	}
@@ -534,14 +534,14 @@ func StartupPromptOutcomes(sessionID string, commandIDs []string) (map[string]cl
 	if err != nil {
 		return nil, err
 	}
-	outcomes := map[string]client.StartupPromptOutcome{}
+	outcomes := map[string]wiretypes.StartupPromptOutcome{}
 	for _, row := range rows {
-		var outcome client.StartupPromptOutcome
+		var outcome wiretypes.StartupPromptOutcome
 		switch row.phase {
 		case "accepted", "done":
-			outcome = client.StartupPromptOutcomeAccepted{}
+			outcome = wiretypes.StartupPromptOutcomeAccepted{}
 		case "cancelling", "dismissed":
-			outcome = client.StartupPromptOutcomeWithdrawn{}
+			outcome = wiretypes.StartupPromptOutcomeWithdrawn{}
 		case "failed":
 			step, err := containerSizeDecode([]byte(row.step))
 			if err != nil {
@@ -560,7 +560,7 @@ func StartupPromptOutcomes(sessionID string, commandIDs []string) (map[string]cl
 			if row.err != nil {
 				reason = *row.err
 			}
-			outcome = client.StartupPromptOutcomeRefused{EncodedDraft: draft, Reason: reason}
+			outcome = wiretypes.StartupPromptOutcomeRefused{EncodedDraft: draft, Reason: reason}
 		default:
 			continue
 		}
@@ -847,8 +847,27 @@ func (v StartupStepPreparedHandoff) MarshalJSON() ([]byte, error) {
 }
 
 func (v StartupStepPrompt) MarshalJSON() ([]byte, error) {
-	type plain StartupStepPrompt
-	return startupStepJSON("Prompt", plain(v))
+	// Prompt is Rust's Option<Vec<ContentBlock>>: nil encodes as null while a
+	// non-nil empty slice encodes as []. core.SerdeJSON turns plain nil slices
+	// into [], so marshal Prompt through a pointer to preserve None vs Some([]).
+	var prompt *[]acpschema.ContentBlock
+	if v.Prompt != nil {
+		blocks := v.Prompt
+		prompt = &blocks
+	}
+	return startupStepJSON("Prompt", struct {
+		Text            string                    `json:"text"`
+		Prompt          *[]acpschema.ContentBlock `json:"prompt"`
+		EncodedDraft    *string                   `json:"encoded_draft"`
+		MoveOperationID *string                   `json:"move_operation_id"`
+		InheritedDraft  *string                   `json:"inherited_draft"`
+	}{
+		Text:            v.Text,
+		Prompt:          prompt,
+		EncodedDraft:    v.EncodedDraft,
+		MoveOperationID: v.MoveOperationID,
+		InheritedDraft:  v.InheritedDraft,
+	})
 }
 
 func (v StartupStepConfigure) MarshalJSON() ([]byte, error) {

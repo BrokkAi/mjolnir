@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
@@ -580,7 +581,7 @@ func (b *backgroundInstall) Release() {
 // reports missing is installed by the returned projectToolsInstall in the background;
 // the agent has already been told, so the harness starts at once. Returns
 // whether the project tools environment was applied.
-func prepareProjectTools(ctx context.Context, root string, roots []string, config *core.WorkerLaunchConfig, baseEnvironment map[string]string, status *core.Watch[preparationSnapshot], relay *RelayCell) (bool, *projectToolsInstall, error) {
+func prepareProjectTools(ctx context.Context, root string, roots []string, config *core.WorkerLaunchConfig, baseEnvironment map[string]string, status *async.WatchCell[preparationSnapshot], relay *RelayCell) (bool, *projectToolsInstall, error) {
 	environment := maps.Clone(baseEnvironment)
 	if environment == nil {
 		environment = map[string]string{}

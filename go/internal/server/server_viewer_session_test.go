@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // cookiePair is the `name=value` part of a Set-Cookie header.
@@ -258,7 +258,7 @@ func TestBundleEndpointRejectsConflictingEmptyOrOversizedSourceSets(t *testing.T
 func TestIdleEventStreamReleasesSnapshotOnDisconnectOrShutdown(t *testing.T) {
 	for _, format := range []string{"changes", "revision"} {
 		for _, shutdown := range []bool{false, true} {
-			snapshots, snapshotRx := sessionruntime.NewWatch(ViewerSnapshot{})
+			snapshots, snapshotRx := async.NewWatch(ViewerSnapshot{})
 			server := newTestServer(t, ViewerSnapshot{})
 			server.options.SnapshotRx = snapshotRx
 			server.options.browser = testBrowserSource(snapshotRx)

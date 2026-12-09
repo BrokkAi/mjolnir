@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestWebSuspendRestartResumeAndMoveUseTheLifecycleCancellationControl(t *testing.T) {
@@ -105,7 +106,7 @@ func TestOrdinaryWebPublicationsProjectOnlyChangedRowsAtEveryHistorySize(t *test
 		resolved := sources.resolved(&controllerArg)
 		views.projectSources = &resolved
 		var publisher viewerPublication
-		var runtime client.RuntimeProjection
+		var runtime wiretypes.RuntimeProjection
 		runtime.NativeAgents.Insert(native.ViewID(), core.NativeAgentSummary{
 			GenerationOrdinal: 1,
 			Agent:             native,
@@ -187,7 +188,7 @@ func TestOrdinaryWebPublicationsProjectOnlyChangedRowsAtEveryHistorySize(t *test
 		// The public jump target must stay on shown A, despite the worker's B.
 		controllerArg.State.Sessions.GetMut("history-000000").State = core.SessionStateRunning
 		runtime.Metadata.SessionAttention.Insert("history-000000", core.SessionAttentionNeedsInput)
-		card := client.NotificationCard{
+		card := wiretypes.NotificationCard{
 			SinceMs: 1,
 			Badge:   core.NotificationKindNeedsInput,
 			Entries: []core.NotificationStackEntry{{
@@ -200,7 +201,7 @@ func TestOrdinaryWebPublicationsProjectOnlyChangedRowsAtEveryHistorySize(t *test
 			Holder:    nil,
 			Form:      nil,
 		}
-		cards := core.NewSnapshotMap[string, client.NotificationCard]()
+		cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 		cards.Insert("history-000000", card)
 		runtime.Metadata.NotificationCards = &cards
 		observe()

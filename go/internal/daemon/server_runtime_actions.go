@@ -13,12 +13,14 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func requestPhoneActionCancellation(sessionID string, actionSessions map[uint64]string, actionCancellations map[uint64]phoneActionControl) bool {
@@ -109,7 +111,7 @@ func preparePhonePrompt(text string, images []server.ViewerPromptImage, files []
 	return prompt, history, nil
 }
 
-func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller, services phoneActionServices, action server.ControllerAction, actionID uint64, started *core.Unbounded[phoneActionStarted], control *phoneActionControl) error {
+func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller, services phoneActionServices, action server.ControllerAction, actionID uint64, started *async.Unbounded[phoneActionStarted], control *phoneActionControl) error {
 	switch action := action.(type) {
 	case server.ControllerActionPushSubscribe:
 		if _, err := store.Blocking(ctx, func() (struct{}, error) {
@@ -167,7 +169,7 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 			}
 		}
 		title, sessionTitleOverride := newSessionTitles(action.Title, action.ProjectDirectory, action.BundleID, action.ProfileID)
-		published, publication := sessionruntime.NewOneshot[sessionruntime.Result[struct{}]]()
+		published, publication := async.NewOneshot[async.Result[struct{}]]()
 		if control.lifecycle == nil {
 			panic("New action has a daemon create control")
 		}
@@ -323,7 +325,7 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		sessionID, elicitationID := action.SessionID, action.ElicitationID
 		if target, found := services.daemonRuntime.ReviewHost().QuestionTarget(ctx, sessionID, elicitationID); found {
 			sessionID, elicitationID = target.ChildSessionID, target.QuestionID
-		} else if _, _, reviewer := client.ParseReviewerQuestionID(elicitationID); reviewer {
+		} else if _, _, reviewer := wiretypes.ParseReviewerQuestionID(elicitationID); reviewer {
 			return errors.New("that reviewer question is no longer active")
 		}
 		session, err := services.sessions.Session(ctx, sessionID)

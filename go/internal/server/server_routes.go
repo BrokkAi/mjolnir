@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // serverState is the state every handler reads. Rust clones it per request
@@ -23,10 +23,10 @@ import (
 // (`state.snapshotRx.Clone()`), because a receiver carries its own seen
 // version.
 type serverState struct {
-	snapshotRx        *sessionruntime.WatchReceiver[ViewerSnapshot]
+	snapshotRx        *async.WatchReceiver[ViewerSnapshot]
 	browser           BrowserSource
-	conversationRx    *sessionruntime.WatchReceiver[core.SnapshotMap[string, client.WebBrowserTranscript]]
-	actionTx          sessionruntime.MpscSender[ControllerRequest]
+	conversationRx    *async.WatchReceiver[core.SnapshotMap[string, client.WebBrowserTranscript]]
+	actionTx          async.MpscSender[ControllerRequest]
 	shutdown          context.Context
 	imageBuilds       *ImageBuilds
 	viewerCode        string

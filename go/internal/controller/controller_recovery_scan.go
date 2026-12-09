@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
@@ -30,18 +31,18 @@ import (
 
 type AdoptionControl struct {
 	Cancelled     context.Context
-	Progress      *sessionruntime.WatchSender[*[]string]
-	Installed     *sessionruntime.OneshotSender[AdoptionPublication]
+	Progress      *async.WatchSender[*[]string]
+	Installed     *async.OneshotSender[AdoptionPublication]
 	LifecycleGate *core.RecoveryGate
 }
 
 type AdoptionPublication struct {
 	Admission    AdoptionInstall
-	Acknowledged *sessionruntime.OneshotSender[struct{}]
+	Acknowledged *async.OneshotSender[struct{}]
 }
 
 type AdoptionOutcome struct {
-	Result sessionruntime.Result[struct{}]
+	Result async.Result[struct{}]
 	// Bounded failure or connected-state publication owns the final reply.
 	// Earlier installation transfers its holders with AdoptionPublication.
 	Admission *AdoptionInstall
@@ -250,7 +251,7 @@ func (c *Controller) AdoptOrphanWorkerControlled(ctx context.Context, request *c
 			}
 		}
 	}
-	return AdoptionOutcome{Result: sessionruntime.Result[struct{}]{Err: result}, Admission: admission}
+	return AdoptionOutcome{Result: async.Result[struct{}]{Err: result}, Admission: admission}
 }
 
 func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client.RecoveryAdoptionRequest, executor core.CommandExecutor, control *AdoptionControl, installAdmission **AdoptionInstall, failureOwner **core.SessionRecord) error {
@@ -396,9 +397,12 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		return errors.New("reconnect plan is empty")
 	}
 	spec := plan.Commands[0]
+	// Rust's `.await.context("read adoption projection generation")??` names
+	// only a failed task. The read runs inline here, so its error passes
+	// through as it is; the configuration and owner reads below do the same.
 	generation, generationPresent, err := store.ReadProjectionGenerationIfPresent(sessionID)
 	if err != nil {
-		return fmt.Errorf("read adoption projection generation: %w", err)
+		return err
 	}
 	var expectedProjectionGeneration *uint64
 	if generationPresent {
@@ -564,7 +568,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		func(ctx context.Context) (lockedConfig, error) {
 			config, owner, err := core.ConfigLoadLocked()
 			if err != nil {
-				return lockedConfig{}, fmt.Errorf("read current adoption configuration: %w", err)
+				return lockedConfig{}, err
 			}
 			return lockedConfig{config: config, owner: owner}, nil
 		})
@@ -574,7 +578,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	configOwner = locked.owner
 	durable, err := store.ReadDurableSessionRecord(sessionID)
 	if err != nil {
-		return fmt.Errorf("read durable adoption owner: %w", err)
+		return err
 	}
 	alreadyInstalled := durable != nil
 	// The lifecycle holder protects row ownership, and the config owner
@@ -664,7 +668,7 @@ func (c *Controller) finishAdoptionAttachment(ctx context.Context, prepared stru
 	installed := control.Installed
 	control.Installed = nil
 	if installed != nil {
-		acknowledged, notice := sessionruntime.NewOneshot[struct{}]()
+		acknowledged, notice := async.NewOneshot[struct{}]()
 		if !installed.Send(AdoptionPublication{Admission: guard, Acknowledged: acknowledged}) {
 			guard.Release()
 			acknowledged.Drop()

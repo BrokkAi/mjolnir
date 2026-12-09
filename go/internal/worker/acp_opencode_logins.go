@@ -90,13 +90,24 @@ func importedLoginsPrepare(environment map[string]string) (ImportedLogins, error
 // changed says whether the staged export now differs from the one this
 // bridge imported. A missing export is the same as one without logins.
 func (l *ImportedLogins) changed(ctx context.Context) (bool, error) {
-	entries, err := fileReadOffRuntime(ctx, "opencode-logins-read", func() ([]any, error) {
-		return readEntries(l.path)
-	})
+	type read struct {
+		entries []any
+		err     error
+	}
+	path := l.path
+	// Rust's `.await.context(..)??` names only a failed task; the read's own
+	// error passes through as it is.
+	joined, err := core.SpawnBlocking(func() read {
+		entries, err := readEntries(path)
+		return read{entries, err}
+	}).Join(ctx)
 	if err != nil {
 		return false, fmt.Errorf("read the staged OpenCode logins: %w", err)
 	}
-	return !acpValueEqual(entries, l.entries), nil
+	if joined.err != nil {
+		return false, joined.err
+	}
+	return !acpValueEqual(joined.entries, l.entries), nil
 }
 
 func readEntries(path string) ([]any, error) {

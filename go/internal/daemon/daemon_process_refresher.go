@@ -8,6 +8,7 @@ import (
 	"maps"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -18,13 +19,13 @@ import (
 // store publications: it remembers the version it has seen, so `changed`
 // answers once for each publication.
 type committedReceiver struct {
-	watch *core.Watch[store.CommittedPublication]
+	watch *async.WatchCell[store.CommittedPublication]
 	seen  uint64
 }
 
 // newCommittedReceiver is `state.committed.as_ref().expect(..).clone()`: a
 // receiver that has seen what the watch holds now.
-func newCommittedReceiver(watch *core.Watch[store.CommittedPublication]) *committedReceiver {
+func newCommittedReceiver(watch *async.WatchCell[store.CommittedPublication]) *committedReceiver {
 	_, version, _ := watch.Read()
 	return &committedReceiver{watch: watch, seen: version}
 }
@@ -75,7 +76,7 @@ func cloneProviderAuthCache(cache providerAuthCache) providerAuthCache {
 	}
 }
 
-func spawnManagerTargetRefresher(targetsArg *sessionruntime.WatchSender[[]sessiontypes.RelaySessionTarget], cancellation context.Context, state *RuntimeState) *core.JoinHandle[struct{}] {
+func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.RelaySessionTarget], cancellation context.Context, state *RuntimeState) *core.JoinHandle[struct{}] {
 	return core.Spawn(func() struct{} {
 		if state.committed == nil {
 			panic("daemon owns the writer")
@@ -98,7 +99,7 @@ func spawnManagerTargetRefresher(targetsArg *sessionruntime.WatchSender[[]sessio
 		var auth providerAuthCache
 		var authProfiles *map[string]core.HarnessProfile
 		var staged *refresherStagedSources
-		removedTasks := sessionruntime.NewJoinSet[string]()
+		removedTasks := async.NewJoinSet[string]()
 		defer func() {
 			removedTasks.AbortAll()
 			for {
@@ -111,9 +112,9 @@ func spawnManagerTargetRefresher(targetsArg *sessionruntime.WatchSender[[]sessio
 		// Startup recovery loaded the sessions before this refresher starts.
 		// Verify configuration is still readable before using it as evidence.
 		startupConfigMatches := func() bool {
-			loaded, joinErr := core.SpawnBlocking(func() sessionruntime.Result[core.Config] {
+			loaded, joinErr := core.SpawnBlocking(func() async.Result[core.Config] {
 				config, err := core.ConfigLoad()
-				return sessionruntime.Result[core.Config]{Value: config, Err: err}
+				return async.Result[core.Config]{Value: config, Err: err}
 			}).Join(context.Background())
 			switch {
 			case joinErr != nil:
@@ -344,7 +345,7 @@ func refreshDaemonConfiguration(
 	auth *providerAuthCache,
 	authProfiles **map[string]core.HarnessProfile,
 	stagedSources **refresherStagedSources,
-	removedTasks *sessionruntime.JoinSet[string],
+	removedTasks *async.JoinSet[string],
 	removedInflight map[string]struct{},
 ) (stop bool) {
 	wakes := state.sessionManager.CredentialWakes
@@ -367,10 +368,10 @@ func refreshDaemonConfiguration(
 		cache         providerAuthCache
 		recentChanged bool
 	}
-	refreshed, joinErr, cancelled := awaitBlocking(cancellation, func() sessionruntime.Result[refreshedConfiguration] {
+	refreshed, joinErr, cancelled := awaitBlocking(cancellation, func() async.Result[refreshedConfiguration] {
 		config, err := core.ConfigLoad()
 		if err != nil {
-			return sessionruntime.Result[refreshedConfiguration]{Err: err}
+			return async.Result[refreshedConfiguration]{Err: err}
 		}
 		recentChanged, err := func() (bool, error) {
 			// Serialize the cache refresh with create's persisted write so
@@ -391,10 +392,10 @@ func refreshDaemonConfiguration(
 			}), nil
 		}()
 		if err != nil {
-			return sessionruntime.Result[refreshedConfiguration]{Err: err}
+			return async.Result[refreshedConfiguration]{Err: err}
 		}
 		cache.refresh(&config)
-		return sessionruntime.Result[refreshedConfiguration]{Value: refreshedConfiguration{config: config, cache: cache, recentChanged: recentChanged}}
+		return async.Result[refreshedConfiguration]{Value: refreshedConfiguration{config: config, cache: cache, recentChanged: recentChanged}}
 	})
 	if cancelled {
 		return true

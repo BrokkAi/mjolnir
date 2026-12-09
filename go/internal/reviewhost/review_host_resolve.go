@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -507,13 +508,13 @@ type Delivery struct {
 	mu    sync.Mutex
 	phase deliveryPhase
 	// token is the recording phase's cancellation.
-	token *CancellationToken
+	token *async.CancellationToken
 }
 
-func (d *Delivery) cancellation() *CancellationToken {
+func (d *Delivery) cancellation() *async.CancellationToken {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	token := NewCancellationToken()
+	token := async.NewCancellationToken()
 	if d.phase == deliveryPhaseCancelled {
 		token.Cancel()
 	} else {

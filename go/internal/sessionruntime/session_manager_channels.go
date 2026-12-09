@@ -12,9 +12,11 @@ import (
 	"sync"
 
 	"github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // SyncInputs is what a session's live sync captures: its repositories and the
@@ -52,13 +54,13 @@ func SessionManagerUpdateFromView(sessionID string, view client.ManagedSessionVi
 }
 
 // SessionCpuTable is the per-session CPU feed's current table.
-type SessionCpuTable = core.SnapshotMap[string, client.SessionCpuView]
+type SessionCpuTable = core.SnapshotMap[string, wiretypes.SessionCpuView]
 
 // SessionManagerChannels are the ends a control surface holds on a spawned
 // session manager.
 type SessionManagerChannels struct {
-	SessionCPU *WatchReceiver[SessionCpuTable]
-	Targets    *WatchSender[[]sessiontypes.RelaySessionTarget]
+	SessionCPU *async.WatchReceiver[SessionCpuTable]
+	Targets    *async.WatchSender[[]sessiontypes.RelaySessionTarget]
 	Control    SessionManagerControl
 	Updates    *SessionManagerUpdates
 	Shutdown   *SessionManagerShutdown
@@ -71,7 +73,7 @@ type SessionManagerChannels struct {
 // surface publishes the daemon's latest views here and forwards requests from
 // RemoteSessionRequests over its authenticated transport.
 type RemoteSessionManagerChannels struct {
-	Targets   *WatchSender[[]sessiontypes.RelaySessionTarget]
+	Targets   *async.WatchSender[[]sessiontypes.RelaySessionTarget]
 	Control   SessionManagerControl
 	Updates   *SessionManagerUpdates
 	Shutdown  *SessionManagerShutdown
@@ -82,7 +84,7 @@ type RemoteSessionManagerChannels struct {
 // RemoteSessionPublisher publishes the daemon's latest views to the remote
 // manager. It is copied freely.
 type RemoteSessionPublisher struct {
-	Updates *core.Unbounded[RemoteManagerUpdate]
+	Updates *async.Unbounded[RemoteManagerUpdate]
 }
 
 func (p RemoteSessionPublisher) Publish(ctx context.Context, sessionID string, view client.ManagedSessionView) error {
@@ -101,7 +103,7 @@ func (p RemoteSessionPublisher) TryPublish(sessionID string, view client.Managed
 
 // RemoteSessionRequests carries the requests a remote manager's handles make.
 type RemoteSessionRequests struct {
-	Requests *MpscReceiver[RemoteSessionRequest]
+	Requests *async.MpscReceiver[RemoteSessionRequest]
 }
 
 // Recv waits for the next request; false when the manager has stopped or ctx
@@ -121,13 +123,13 @@ type RemoteSessionRequestSubmit struct {
 	SessionID string
 	CommandID string
 	Command   core.RelayCommand
-	Reply     *OneshotSender[ClientSubmitReply]
+	Reply     *async.OneshotSender[ClientSubmitReply]
 }
 
 // RemoteSessionRequestSync forwards a sync.
 type RemoteSessionRequestSync struct {
 	SessionID string
-	Reply     *OneshotSender[error]
+	Reply     *async.OneshotSender[error]
 }
 
 // RemoteSessionRequestRespondElicitation forwards an elicitation answer.
@@ -135,14 +137,14 @@ type RemoteSessionRequestRespondElicitation struct {
 	SessionID     string
 	ElicitationID string
 	Response      core.ElicitationResponse
-	Reply         *OneshotSender[error]
+	Reply         *async.OneshotSender[error]
 }
 
 // RemoteSessionRequestStopBackgroundTask forwards a background task stop.
 type RemoteSessionRequestStopBackgroundTask struct {
 	SessionID        string
 	BackgroundTaskID string
-	Reply            *OneshotSender[error]
+	Reply            *async.OneshotSender[error]
 }
 
 // RemoteSessionRequestReviewer forwards a reviewer action.
@@ -151,7 +153,7 @@ type RemoteSessionRequestReviewer struct {
 	// Role is which reviewing role the action drives; nil is the default one.
 	Role   *string
 	Action client.ReviewerAction
-	Reply  *OneshotSender[Result[client.ReviewerOutcome]]
+	Reply  *async.OneshotSender[async.Result[client.ReviewerOutcome]]
 }
 
 func (RemoteSessionRequestSubmit) isRemoteSessionRequest()             {}
@@ -192,7 +194,7 @@ func RemoteSessionRequestReject(request RemoteSessionRequest, message string) {
 	case RemoteSessionRequestStopBackgroundTask:
 		request.Reply.Send(errors.New(message))
 	case RemoteSessionRequestReviewer:
-		request.Reply.Send(Result[client.ReviewerOutcome]{Err: errors.New(message)})
+		request.Reply.Send(async.Result[client.ReviewerOutcome]{Err: errors.New(message)})
 	}
 }
 
@@ -221,11 +223,11 @@ type requestBudgets struct {
 // mutation that may already be accepted. Owners that can await shutdown use
 // Drain to observe that completion.
 type SessionRequestOrder struct {
-	sender  MpscSender[orderedRequest]
+	sender  async.MpscSender[orderedRequest]
 	budgets *requestBudgets
 	// admission is the supervisor's queue; closing it ends admission while
 	// the supervisor drains what was accepted (Rust drops the sender).
-	admission  *MpscReceiver[orderedRequest]
+	admission  *async.MpscReceiver[orderedRequest]
 	supervisor *core.JoinHandle[struct{}]
 }
 
@@ -269,7 +271,7 @@ type orderedRequest struct {
 
 // NewSessionRequestOrder starts the supervisor.
 func NewSessionRequestOrder() *SessionRequestOrder {
-	sender, requests := NewMpsc[orderedRequest](requestsTotal)
+	sender, requests := async.NewMpsc[orderedRequest](requestsTotal)
 	supervisor := core.Spawn(func() struct{} {
 		superviseRequests(context.Background(), requests)
 		return struct{}{}
@@ -348,7 +350,7 @@ type requestCompletion struct {
 // superviseRequests runs each stream's requests one at a time, in order,
 // beside the other streams, until admission closed and all admitted work
 // finished. ctx is the context of the forwarded work.
-func superviseRequests(ctx context.Context, requests *MpscReceiver[orderedRequest]) {
+func superviseRequests(ctx context.Context, requests *async.MpscReceiver[orderedRequest]) {
 	incoming := make(chan orderedRequest)
 	go func() {
 		defer close(incoming)
@@ -431,7 +433,7 @@ func superviseRequests(ctx context.Context, requests *MpscReceiver[orderedReques
 type SessionManagerShutdown struct {
 	// Signal is Rust's Option<oneshot::Sender<()>>: sent once to ask the
 	// manager to stop; nil once used.
-	Signal *OneshotSender[struct{}]
+	Signal *async.OneshotSender[struct{}]
 	// Task is the manager task; nil once awaited or aborted.
 	Task *core.JoinHandle[struct{}]
 }
@@ -472,23 +474,23 @@ func (s *SessionManagerShutdown) Close() {
 type CoalescedUpdateSender struct {
 	SessionGate      *core.RecoveryGate
 	CredentialWakes  *CredentialWakes
-	HarnessFailure   *OnceLock[HarnessFailureHandler]
-	GuardianStage1   *OnceLock[GuardianStage1]
-	GuardianStats    *OnceLock[GuardianStatsRecorder]
-	SyncRepositories *OnceLock[SyncRepositoryProvider]
+	HarnessFailure   *async.OnceLock[HarnessFailureHandler]
+	GuardianStage1   *async.OnceLock[GuardianStage1]
+	GuardianStats    *async.OnceLock[GuardianStatsRecorder]
+	SyncRepositories *async.OnceLock[SyncRepositoryProvider]
 	// PendingObservations holds a continuation check's newest raw cache
 	// input until publication.
 	PendingObservations *pendingObservations
 	LastRawOptions      *lastRawOptions
-	ModelPolicies       *WatchSender[map[string]SessionModelPolicy]
-	CPU                 *WatchSender[SessionCpuTable]
+	ModelPolicies       *async.WatchSender[map[string]SessionModelPolicy]
+	CPU                 *async.WatchSender[SessionCpuTable]
 	producers           *producerRegistry
 	producer            *updateProducer
 	Delegation          *DelegationSender
 	History             HistoryExecutor
 	Observer            *DelegationPublisher
 	Mailbox             *UpdateMailbox
-	Wake                MpscSender[struct{}]
+	Wake                async.MpscSender[struct{}]
 }
 
 // pendingObservations is Rust's `Arc<Mutex<BTreeMap<String,
@@ -516,7 +518,7 @@ type producerRegistry struct {
 type producerIdentity struct{ _ byte }
 
 type updateProducer struct {
-	cpu       *WatchSender[SessionCpuTable]
+	cpu       *async.WatchSender[SessionCpuTable]
 	registry  *producerRegistry
 	sessionID string
 	identity  *producerIdentity
@@ -542,7 +544,7 @@ func (p *updateProducer) close() {
 // first-pending order. One consumer owns it.
 type SessionManagerUpdates struct {
 	Mailbox *UpdateMailbox
-	Wake    *MpscReceiver[struct{}]
+	Wake    *async.MpscReceiver[struct{}]
 	// deliveredWork keeps the update's upgrade work owned until the consumer
 	// asks for another one. Its completion edge can schedule a review or
 	// continuation in the meantime.
@@ -655,7 +657,7 @@ func (s CoalescedUpdateSender) Release() {
 	}
 }
 
-func (s CoalescedUpdateSender) PublishCPU(sessionID string, value *client.SessionCpuView) {
+func (s CoalescedUpdateSender) PublishCPU(sessionID string, value *wiretypes.SessionCpuView) {
 	s.producers.mu.Lock()
 	defer s.producers.mu.Unlock()
 	if s.producer != nil && s.producers.tokens[sessionID] != s.producer.identity {
@@ -782,27 +784,27 @@ func (u *SessionManagerUpdates) TryRecvDetailed() (update SessionManagerUpdate, 
 // CoalescedUpdateChannel makes a sender and the feed it publishes to.
 func CoalescedUpdateChannel() (CoalescedUpdateSender, *SessionManagerUpdates) {
 	mailbox := NewUpdateMailbox()
-	wake, wakes := NewMpsc[struct{}](updateWakeCapacity)
-	modelPolicies, _ := NewWatch(map[string]SessionModelPolicy{})
-	cpu, _ := NewWatch(SessionCpuTable{})
+	wake, wakes := async.NewMpsc[struct{}](updateWakeCapacity)
+	modelPolicies, _ := async.NewWatch(map[string]SessionModelPolicy{})
+	cpu, _ := async.NewWatch(SessionCpuTable{})
 	return CoalescedUpdateSender{
-		SessionGate:         core.NewRecoveryGate(),
-		CredentialWakes:     NewCredentialWakes(),
-		HarnessFailure:      &OnceLock[HarnessFailureHandler]{},
-		GuardianStage1:      &OnceLock[GuardianStage1]{},
-		GuardianStats:       &OnceLock[GuardianStatsRecorder]{},
-		SyncRepositories:    &OnceLock[SyncRepositoryProvider]{},
-		PendingObservations: &pendingObservations{items: map[string]core.SharedSnapshot[core.RelayOperationalState]{}},
-		LastRawOptions:      &lastRawOptions{},
-		ModelPolicies:       modelPolicies,
-		CPU:                 cpu,
-		producers:           &producerRegistry{tokens: map[string]*producerIdentity{}},
-		Mailbox:             mailbox,
-		Wake:                wake,
-	}, &SessionManagerUpdates{
-		Mailbox: mailbox,
-		Wake:    wakes,
-	}
+			SessionGate:         core.NewRecoveryGate(),
+			CredentialWakes:     NewCredentialWakes(),
+			HarnessFailure:      &async.OnceLock[HarnessFailureHandler]{},
+			GuardianStage1:      &async.OnceLock[GuardianStage1]{},
+			GuardianStats:       &async.OnceLock[GuardianStatsRecorder]{},
+			SyncRepositories:    &async.OnceLock[SyncRepositoryProvider]{},
+			PendingObservations: &pendingObservations{items: map[string]core.SharedSnapshot[core.RelayOperationalState]{}},
+			LastRawOptions:      &lastRawOptions{},
+			ModelPolicies:       modelPolicies,
+			CPU:                 cpu,
+			producers:           &producerRegistry{tokens: map[string]*producerIdentity{}},
+			Mailbox:             mailbox,
+			Wake:                wake,
+		}, &SessionManagerUpdates{
+			Mailbox: mailbox,
+			Wake:    wakes,
+		}
 }
 
 // updateWakeCapacity is the capacity of the update wake channel (Rust: 1; the

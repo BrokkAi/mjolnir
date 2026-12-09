@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestDismissNotificationRefusesAStaleTargetBeforeDispatch(t *testing.T) {
@@ -116,7 +117,7 @@ func TestDismissNotificationClearsTheServedQuestionAttention(t *testing.T) {
 	if want := (core.NotificationDismissalStack{Revision: 9}); !reflect.DeepEqual(target, core.NotificationDismissal(want)) {
 		t.Fatalf("dismissal target = %#v, want %#v", target, want)
 	}
-	hasCard := func(publication client.RuntimeProjection, id string) bool {
+	hasCard := func(publication wiretypes.RuntimeProjection, id string) bool {
 		if publication.Metadata.NotificationCards == nil {
 			t.Fatal("the daemon publishes no notification cards")
 		}
@@ -196,7 +197,7 @@ func TestDismissNotificationClearsTheServedQuestionAttention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attentionOf := func(publication client.RuntimeProjection) core.SessionAttention {
+	attentionOf := func(publication wiretypes.RuntimeProjection) core.SessionAttention {
 		attention, found := publication.Metadata.SessionAttention.Get(failed.ID)
 		if !found {
 			t.Fatalf("the publication has no attention for %s", failed.ID)

@@ -7,13 +7,13 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: 5fc728617: a writer permission form was hidden until reviewers started.
 func TestTurnReviewSurfacesWriterQuestionsAndPermissionsWhileWriting(t *testing.T) {
-	var view client.RuntimeReviewView
+	var view wiretypes.RuntimeReviewView
 	if err := json.Unmarshal([]byte(`{
 		"session_id":"parent",
 		"phase":{"phase":"writing_brief"},

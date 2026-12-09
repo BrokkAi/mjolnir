@@ -1,0 +1,28 @@
+// The only surface the renderer has onto the main process. It carries no
+// daemon address, cookie or file access: connection facts are names and
+// origins, and every action is a named request the main process validates.
+
+import { contextBridge, ipcRenderer } from 'electron';
+
+function listen<T>(channel: string, handler: (value: T) => void): () => void {
+  const listener = (_event: unknown, value: T) => handler(value);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+contextBridge.exposeInMainWorld('mjDesktop', {
+  platform: process.platform,
+  appVersion: ipcRenderer.sendSync('mj:version') as string,
+  state: () => ipcRenderer.invoke('mj:state'),
+  select: (id: string) => ipcRenderer.invoke('mj:select', id),
+  add: (input: { name: string; url: string }) => ipcRenderer.invoke('mj:add', input),
+  remove: (id: string) => ipcRenderer.invoke('mj:remove', id),
+  retryLocal: () => ipcRenderer.invoke('mj:retry-local'),
+  install: () => ipcRenderer.invoke('mj:install'),
+  onInstallOutput: (handler: (line: string) => void) => listen('mj:install-output', handler),
+  openExternal: (url: string) => ipcRenderer.invoke('mj:open-external', url),
+  setAttention: (count: number) => ipcRenderer.send('mj:attention', count),
+  notify: (input: { title: string; body: string; sessionId: string }) => ipcRenderer.send('mj:notify', input),
+  onOpenSession: (handler: (sessionId: string) => void) => listen('mj:open-session', handler),
+  onCommand: (handler: (command: string) => void) => listen('mj:command', handler),
+});

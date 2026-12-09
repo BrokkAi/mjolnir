@@ -1,0 +1,5 @@
+error: unrecognized subcommand 'zzz'
+
+Usage: mj daemon [OPTIONS] <COMMAND>
+
+For more information, try '--help'.

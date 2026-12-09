@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestDecisionOperatorAwayProtocolFallback(t *testing.T) {
@@ -294,7 +295,7 @@ func TestDecisionCardsLargerThanOneFrameStreamAtTheClientsCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if frame.Kind != client.RuntimeFrameDelta || !frame.Changes.DecisionCardsDeferred || len(frame.Changes.DecisionCards) != 0 {
+	if frame.Kind != wiretypes.RuntimeFrameDelta || !frame.Changes.DecisionCardsDeferred || len(frame.Changes.DecisionCards) != 0 {
 		t.Fatalf("a burst of card changes answered %+v, want a delta that defers its cards", frame)
 	}
 	encoded, err := json.Marshal(frame)
@@ -311,9 +312,9 @@ func TestDecisionCardsLargerThanOneFrameStreamAtTheClientsCursor(t *testing.T) {
 
 	// The changes between the two cursors, and every card at the second, each
 	// stream as lines of one card and add up to more than a frame.
-	read := func(from *client.RuntimeCursor, cursor client.RuntimeCursor) (changes client.KeyChanges[core.DecisionCard], total int) {
+	read := func(from *wiretypes.RuntimeCursor, cursor wiretypes.RuntimeCursor) (changes wiretypes.KeyChanges[core.DecisionCard], total int) {
 		t.Helper()
-		reset, err := terminal.StreamDecisionCards(ctx, from, cursor, func(change client.KeyChange[core.DecisionCard]) error {
+		reset, err := terminal.StreamDecisionCards(ctx, from, cursor, func(change wiretypes.KeyChange[core.DecisionCard]) error {
 			changes = append(changes, change)
 			line, err := core.SerdeJSON(change)
 			total += len(line)
@@ -332,19 +333,19 @@ func TestDecisionCardsLargerThanOneFrameStreamAtTheClientsCursor(t *testing.T) {
 	if len(every) != open || total <= core.MaxFrameBytes {
 		t.Fatalf("streamed %d of %d cards (%d bytes)", len(every), open, total)
 	}
-	if !slices.IsSortedFunc(every, func(a, b client.KeyChange[core.DecisionCard]) int {
+	if !slices.IsSortedFunc(every, func(a, b wiretypes.KeyChange[core.DecisionCard]) int {
 		return core.CompareDecisionCards(*a.Value, *b.Value)
 	}) {
 		t.Fatal("the cards did not stream in display order")
 	}
 	gone := frame.Cursor
 	gone.Incarnation = "another-daemon"
-	for _, from := range []*client.RuntimeCursor{nil, &gone} {
-		if reset, err := terminal.StreamDecisionCards(ctx, from, frame.Cursor, func(client.KeyChange[core.DecisionCard]) error { return nil }); err != nil || (from != nil && !reset) {
+	for _, from := range []*wiretypes.RuntimeCursor{nil, &gone} {
+		if reset, err := terminal.StreamDecisionCards(ctx, from, frame.Cursor, func(wiretypes.KeyChange[core.DecisionCard]) error { return nil }); err != nil || (from != nil && !reset) {
 			t.Fatalf("a from cursor of another incarnation: reset %v, %v", reset, err)
 		}
 	}
-	if reset, err := terminal.StreamDecisionCards(ctx, nil, gone, func(client.KeyChange[core.DecisionCard]) error { return nil }); err != nil || !reset {
+	if reset, err := terminal.StreamDecisionCards(ctx, nil, gone, func(wiretypes.KeyChange[core.DecisionCard]) error { return nil }); err != nil || !reset {
 		t.Fatalf("a cursor of another incarnation: reset %v, %v", reset, err)
 	}
 
@@ -364,7 +365,7 @@ func TestDecisionCardsLargerThanOneFrameStreamAtTheClientsCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if burst.Kind != client.RuntimeFrameDelta || !burst.Changes.DecisionCardsDeferred {
+	if burst.Kind != wiretypes.RuntimeFrameDelta || !burst.Changes.DecisionCardsDeferred {
 		t.Fatalf("a burst on top of a deck answered %+v", burst)
 	}
 	changed, _ := read(&frame.Cursor, burst.Cursor)
@@ -391,7 +392,7 @@ func TestDecisionCardsLargerThanOneFrameStreamAtTheClientsCursor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Kind != client.RuntimeFrameDelta || next.Changes.DecisionCardsDeferred || len(next.Changes.DecisionCards) != 1 || next.Changes.DecisionCards[0].ID != "dec_card-extra" || next.Changes.DecisionCards[0].Value == nil {
+	if next.Kind != wiretypes.RuntimeFrameDelta || next.Changes.DecisionCardsDeferred || len(next.Changes.DecisionCards) != 1 || next.Changes.DecisionCards[0].ID != "dec_card-extra" || next.Changes.DecisionCards[0].Value == nil {
 		t.Fatalf("one new card among %d answered %+v", open, next)
 	}
 }
@@ -468,8 +469,8 @@ func TestOpenDecisionCardsAreSharedAcrossRetainedPublications(t *testing.T) {
 	}
 }
 
-func decisionCardChanges(count, bytes int) client.KeyChanges[core.DecisionCard] {
-	var changes client.KeyChanges[core.DecisionCard]
+func decisionCardChanges(count, bytes int) wiretypes.KeyChanges[core.DecisionCard] {
+	var changes wiretypes.KeyChanges[core.DecisionCard]
 	for i := range count {
 		card := core.DecisionCard{
 			DecisionID: fmt.Sprintf("dec_%03d", i),
@@ -478,9 +479,9 @@ func decisionCardChanges(count, bytes int) client.KeyChanges[core.DecisionCard] 
 			Options:    []core.DecisionOption{{ID: "a", Label: "A"}},
 			Evidence:   []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", bytes)}},
 		}
-		changes = append(changes, client.KeyChange[core.DecisionCard]{ID: card.DecisionID, Value: &card})
+		changes = append(changes, wiretypes.KeyChange[core.DecisionCard]{ID: card.DecisionID, Value: &card})
 	}
-	changes = append(changes, client.KeyChange[core.DecisionCard]{ID: "dec_closed"})
+	changes = append(changes, wiretypes.KeyChange[core.DecisionCard]{ID: "dec_closed"})
 	return changes
 }
 
@@ -518,7 +519,7 @@ func TestDecisionCardDeltaBytesIsExactWithinBudgetAndStopsAtIt(t *testing.T) {
 // and only defers its cards: no cursor or other change is thrown away.
 func TestDecisionCardBurstFramesAsADeltaThatDefersItsCards(t *testing.T) {
 	history := runtimeHistory{incarnation: "burst"}
-	var before, after client.RuntimeProjection
+	var before, after wiretypes.RuntimeProjection
 	for _, change := range decisionCardChanges(150, 60*1024) {
 		if change.Value != nil {
 			after.DecisionCards.Insert(change.ID, *change.Value)
@@ -536,7 +537,7 @@ func TestDecisionCardBurstFramesAsADeltaThatDefersItsCards(t *testing.T) {
 	requested := history.cursor()
 	requested.Sequence = 1
 	frame := history.frameForSubagentParents(&requested, nil)
-	if frame.Kind != client.RuntimeFrameDelta || !frame.Changes.DecisionCardsDeferred || len(frame.Changes.DecisionCards) != 0 {
+	if frame.Kind != wiretypes.RuntimeFrameDelta || !frame.Changes.DecisionCardsDeferred || len(frame.Changes.DecisionCards) != 0 {
 		t.Fatalf("a burst of cards framed as %+v, want a delta that defers them", frame)
 	}
 	cursor := history.cursor()

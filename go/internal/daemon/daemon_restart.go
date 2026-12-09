@@ -12,9 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -25,7 +25,7 @@ import (
 // dropped closure, so the hold also ends once the lifecycle publishes its
 // result (see [`RuntimeState.startRestartSession`]).
 type restartWorkspaceHold struct {
-	gate *controller.RwLock[struct{}]
+	gate *async.RwLock[struct{}]
 	once sync.Once
 }
 
@@ -75,7 +75,7 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 		return startedLifecycle{}, err
 	}
 	key := string(encoded)
-	accepted, acceptance := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
+	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	operation, err := r.admitPreparedLifecycle(ctx, sessionID, lifecycleKindRestart,
 		lifecycleStartRequest(key, &workspaceID, control),
 		acceptance,
@@ -96,7 +96,7 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 			}
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 			if err := loaded.RestartSessionWorker(ctx, &sessionAdmission, sessionID, &executor, &state.sessionManager, true, func() {
-				accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+				accepted.SendReplace(&async.Result[struct{}]{})
 			}); err != nil {
 				return nil, err
 			}

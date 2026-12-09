@@ -12,10 +12,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // corpusStrict decodes data into target and refuses unknown members, as the
@@ -43,16 +43,16 @@ func (c *corpusCase) UnmarshalJSON(data []byte) error {
 }
 
 type corpusSession struct {
-	ID                        string                       `json:"id"`
-	State                     core.SessionState            `json:"state"`
-	Connected                 bool                         `json:"connected"`
-	Archived                  bool                         `json:"archived"`
-	Lifecycle                 *client.RuntimeLifecycleKind `json:"lifecycle"`
-	HarnessKind               core.HarnessKind             `json:"harness_kind"`
-	Operational               map[string]json.RawMessage   `json:"operational"`
-	Transcript                corpusTranscript             `json:"transcript"`
-	LastError                 *string                      `json:"last_error"`
-	ViewedThroughEventOrdinal uint64                       `json:"viewed_through_event_ordinal"`
+	ID                        string                          `json:"id"`
+	State                     core.SessionState               `json:"state"`
+	Connected                 bool                            `json:"connected"`
+	Archived                  bool                            `json:"archived"`
+	Lifecycle                 *wiretypes.RuntimeLifecycleKind `json:"lifecycle"`
+	HarnessKind               core.HarnessKind                `json:"harness_kind"`
+	Operational               map[string]json.RawMessage      `json:"operational"`
+	Transcript                corpusTranscript                `json:"transcript"`
+	LastError                 *string                         `json:"last_error"`
+	ViewedThroughEventOrdinal uint64                          `json:"viewed_through_event_ordinal"`
 }
 
 func (s *corpusSession) UnmarshalJSON(data []byte) error {
@@ -172,9 +172,9 @@ func (e *corpusExpected) UnmarshalJSON(data []byte) error {
 }
 
 // corpusBuild is `build`: the projection and durable state a case describes.
-func corpusBuild(t *testing.T, c *corpusCase) (client.RuntimeProjection, store.CommittedState) {
+func corpusBuild(t *testing.T, c *corpusCase) (wiretypes.RuntimeProjection, store.CommittedState) {
 	t.Helper()
-	var runtime client.RuntimeProjection
+	var runtime wiretypes.RuntimeProjection
 	config := runtimeTestConfig()
 	var turns core.SnapshotMap[string, store.CommittedTurn]
 	var subagentReports core.SnapshotMap[string, core.SubagentReport]
@@ -203,7 +203,7 @@ func corpusBuild(t *testing.T, c *corpusCase) (client.RuntimeProjection, store.C
 		}
 		runtime.Records.Insert(id, record)
 		if session.Lifecycle != nil {
-			runtime.Metadata.Lifecycles = append(runtime.Metadata.Lifecycles, client.RuntimeLifecycleView{
+			runtime.Metadata.Lifecycles = append(runtime.Metadata.Lifecycles, wiretypes.RuntimeLifecycleView{
 				OperationID: "operation-" + id,
 				SessionID:   id,
 				Kind:        *session.Lifecycle,
@@ -255,7 +255,7 @@ func corpusBuild(t *testing.T, c *corpusCase) (client.RuntimeProjection, store.C
 		materialized.ActiveTurn = transcript.ActiveTurn
 		materialized.LastTurnOutcome = transcript.LastTurnOutcome
 		window := core.ProjectionWindow{LatestUnreadEventOrdinal: transcript.Unread}
-		runtime.Transcripts.Insert(id, client.SessionTailOf(&materialized, &window, 0))
+		runtime.Transcripts.Insert(id, wiretypes.SessionTailOf(&materialized, &window, 0))
 		turns.Insert(id, store.CommittedTurn{
 			State: store.MaterializedTurnState{
 				Execution:       materialized.Execution,
@@ -265,11 +265,11 @@ func corpusBuild(t *testing.T, c *corpusCase) (client.RuntimeProjection, store.C
 			QueuedCommandIDs: []string{},
 			PendingFormTimes: map[string]int64{},
 		})
-		snapshot := core.NewSharedSnapshot(client.RuntimeMaterializedSession{
+		snapshot := core.NewSharedSnapshot(wiretypes.RuntimeMaterializedSession{
 			Execution:           materialized.Execution,
 			PendingElicitations: materialized.PendingElicitations,
 		})
-		runtime.Sessions.Insert(id, client.RuntimeSessionView{
+		runtime.Sessions.Insert(id, wiretypes.RuntimeSessionView{
 			Materialized:     &snapshot,
 			MaterializedOnly: operational == nil,
 			Attention:        core.SessionAttentionUnknown,
@@ -332,15 +332,15 @@ func corpusBuild(t *testing.T, c *corpusCase) (client.RuntimeProjection, store.C
 		runtime.NativeAgents.Insert(agent.ViewID(), summary)
 	}
 	for _, review := range c.Reviews {
-		questions := []client.ReviewerQuestion{}
+		questions := []wiretypes.ReviewerQuestion{}
 		if review.HasQuestions {
 			var request core.ElicitationRequest
 			if err := json.Unmarshal([]byte(`{"id": "question", "message": "Proceed?", "fields": []}`), &request); err != nil {
 				t.Fatal(err)
 			}
-			questions = append(questions, client.ReviewerQuestion{Role: "reviewer", Request: request})
+			questions = append(questions, wiretypes.ReviewerQuestion{Role: "reviewer", Request: request})
 		}
-		runtime.Metadata.Reviews = append(runtime.Metadata.Reviews, client.RuntimeReviewView{
+		runtime.Metadata.Reviews = append(runtime.Metadata.Reviews, wiretypes.RuntimeReviewView{
 			ReviewID:  "review",
 			Roots:     []string{},
 			SessionID: review.SessionID,
@@ -422,7 +422,7 @@ func TestTurnStatusCorpus(t *testing.T) {
 		if !slices.Equal(expectedIDs, slices.Collect(runtime.Records.Keys())) {
 			t.Fatalf("%s: expected rows %v, records %v", c.Name, expectedIDs, slices.Collect(runtime.Records.Keys()))
 		}
-		var previous client.RuntimeProjection
+		var previous wiretypes.RuntimeProjection
 		projectActivity(&runtime, &previous, &committed, nil)
 		update(&previous, &runtime, &committed)
 		for id := range runtime.Records.Keys() {

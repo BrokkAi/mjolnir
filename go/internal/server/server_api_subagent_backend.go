@@ -30,6 +30,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // unit is Rust's `()` in an InnerResult.
@@ -254,7 +255,7 @@ type SubagentBackend interface {
 	WikiSearch(ctx context.Context, query string, limit int) (client.WikiSearchPage, error)
 	// RequestUI publishes a dashboard request (`mj ui`) to the attached
 	// dashboards; the refusal is nil on success.
-	RequestUI(body client.UiRequestBody) (client.UiRequestReceipt, client.UiRequestRefusal)
+	RequestUI(body wiretypes.UiRequestBody) (wiretypes.UiRequestReceipt, wiretypes.UiRequestRefusal)
 	// WikiBrief is nil when the index holds no session with that id.
 	WikiBrief(ctx context.Context, wikiID string, maxChars int) (*string, error)
 	// WikiHits are the passages of one indexed session that match a query; nil
@@ -563,8 +564,8 @@ func (SubagentBackendDefaults) WikiSearch(ctx context.Context, query string, lim
 	return client.WikiSearchPage{}, errors.New("session history search is unavailable")
 }
 
-func (SubagentBackendDefaults) RequestUI(body client.UiRequestBody) (client.UiRequestReceipt, client.UiRequestRefusal) {
-	return client.UiRequestReceipt{}, client.UiRequestRefusalNoDashboard{}
+func (SubagentBackendDefaults) RequestUI(body wiretypes.UiRequestBody) (wiretypes.UiRequestReceipt, wiretypes.UiRequestRefusal) {
+	return wiretypes.UiRequestReceipt{}, wiretypes.UiRequestRefusalNoDashboard{}
 }
 
 func (SubagentBackendDefaults) WikiBrief(ctx context.Context, wikiID string, maxChars int) (*string, error) {

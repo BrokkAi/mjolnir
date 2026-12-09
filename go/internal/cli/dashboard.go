@@ -15,8 +15,8 @@
 // Terminal input is Bubble Tea's: crossterm's Event becomes a tea.Msg
 // (tea.KeyPressMsg, tea.MouseMsg, tea.PasteMsg, tea.WindowSizeMsg, ...),
 // read by the terminal guard and delivered over terminalEvents. Rust's
-// tokio watch receivers are *core.Watch, unbounded senders
-// *core.Unbounded, bounded ones Go channels, CancellationToken a
+// tokio watch receivers are *async.WatchCell, unbounded senders
+// *async.Unbounded, bounded ones Go channels, CancellationToken a
 // context.Context with its CancelFunc, and DropGuard a CancelFunc called on
 // release.
 
@@ -40,6 +40,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -49,6 +50,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // dashboardClockTick is the redraw cadence for displays that move with the
@@ -453,7 +455,7 @@ type dashboardContext struct {
 	chats map[string]*chat.ActiveChat
 	// runtimeSessions are the live session views published by the
 	// controller runtime feed.
-	runtimeSessions core.SnapshotMap[string, client.RuntimeSessionView]
+	runtimeSessions core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 	// departedRecords is the last record of each session that left the
 	// runtime feed while a chat still showed it. The feed carries only live
 	// sessions, but the chat still detaches, and this says where its draft
@@ -507,7 +509,7 @@ type dashboardContext struct {
 	// log measures from here.
 	shutdownRequestedAt       *time.Time
 	criticalOperations        client.CriticalOperationTracker
-	criticalOperationsChanged *core.Watch[uint64]
+	criticalOperationsChanged *async.WatchCell[uint64]
 	// loopStalls is built here because it reads the scheduler statistics of
 	// the thread that opens the dashboard, which is the thread that runs its
 	// loop.
@@ -515,12 +517,12 @@ type dashboardContext struct {
 	// daemonPresence is what the two-second keep-alive last saw. It never
 	// starts a daemon, so a daemon that goes away stays away until the user
 	// asks for it back.
-	daemonPresence *core.Watch[DaemonPresence]
+	daemonPresence *async.WatchCell[DaemonPresence]
 	autoAfk        *autoAfkReporter
 
 	// quota is what the daemon says about quota. The daemon is the only
 	// prober; this process never asks a provider.
-	quota               *daemonfeed.Feed[client.QuotaSnapshot]
+	quota               *daemonfeed.Feed[wiretypes.QuotaSnapshot]
 	profileCapabilities *daemonfeed.Feed[core.ProfileCapabilitiesSnapshot]
 	// manualQuotaRefreshCycles is the daemon's finished-cycle count when the
 	// person last pressed Refresh, until a later cycle ends.
@@ -541,30 +543,30 @@ type dashboardContext struct {
 	worker                 *daemonfeed.Feed[sessionruntime.SessionManagerUpdate]
 	runtimeState           *daemonfeed.Feed[daemonfeed.RuntimeStateUpdate]
 	runtimeAlerts          *daemonfeed.Feed[daemonfeed.AlertBatch]
-	runtimeSubagentParents *core.Watch[map[string]struct{}]
+	runtimeSubagentParents *async.WatchCell[map[string]struct{}]
 	runtimeHealth          *daemonfeed.Feed[daemonfeed.RuntimeFeedHealth]
 	// runtimeReviews are the reviews the daemon is running. The chat renders
 	// one of these rather than driving a review of its own.
-	runtimeReviews *daemonfeed.Feed[[]client.RuntimeReviewView]
+	runtimeReviews *daemonfeed.Feed[[]wiretypes.RuntimeReviewView]
 	// runtimeNotices are background events the daemon reported. Only ones
 	// newer than reportedNoticeID reach the notice bar, so a surface that
 	// attaches late does not replay a backlog.
-	runtimeNotices   *daemonfeed.Feed[[]client.RuntimeNotice]
+	runtimeNotices   *daemonfeed.Feed[[]wiretypes.RuntimeNotice]
 	reportedNoticeID *uint64
 	// runtimeDecisionCards are the daemon's open Decision Cards. The cards
 	// already open at attach are recorded without alerting.
 	runtimeDecisionCards *daemonfeed.Feed[[]core.DecisionCard]
 	// runtimeUIRequests are dashboard requests made on the person's behalf
 	// (`mj ui`). Only ones newer than those present at attach are applied.
-	runtimeUIRequests *daemonfeed.Feed[[]client.UiRequest]
-	uiRequestCursor   client.UiRequestCursor
+	runtimeUIRequests *daemonfeed.Feed[[]wiretypes.UiRequest]
+	uiRequestCursor   wiretypes.UiRequestCursor
 	// uiRequestActions are what the applied requests asked of the host, run
 	// after the frame's own action.
 	uiRequestActions []tui.DashboardAction
 	// runtimeReviewViews is the last complete review projection, retained
 	// even while the session list is on screen so a subsequently opened chat
 	// starts in the right state.
-	runtimeReviewViews        map[string][]client.RuntimeReviewView
+	runtimeReviewViews        map[string][]wiretypes.RuntimeReviewView
 	runtimeConfig             *daemonfeed.Feed[daemonfeed.RuntimeLaunchConfig]
 	pendingRuntimeUpdates     []pendingRuntimeUpdate
 	remoteLifecycleOperations map[string]remoteLifecycleObservation
@@ -575,7 +577,7 @@ type dashboardContext struct {
 	workerShutdown            *sessionruntime.SessionManagerShutdown
 	workerDiagnoses           daemonfeed.WorkerDiagnosisTracker
 
-	lifecycleUpdatesTx  *core.Unbounded[dashboardLifecycleUpdate]
+	lifecycleUpdatesTx  *async.Unbounded[dashboardLifecycleUpdate]
 	lifecycle           *daemonfeed.Feed[dashboardLifecycleUpdate]
 	lifecycleOperations map[string]*activeLifecycleOperation
 
@@ -612,7 +614,7 @@ type dashboardContext struct {
 	sessionsSyncTask *generationTask
 	usageReport      usageReportLoader
 
-	dashboardIoTx        *core.Unbounded[dashboardIoUpdate]
+	dashboardIoTx        *async.Unbounded[dashboardIoUpdate]
 	dashboardIo          *daemonfeed.Feed[dashboardIoUpdate]
 	webRequestGeneration uint64
 	webRequestCancel     context.CancelFunc
@@ -1218,14 +1220,14 @@ type loadedDashboard struct {
 	workspaceID         string
 	clientID            string
 	controller          controller.Controller
-	bootstrap           client.RuntimeReplica
+	bootstrap           wiretypes.RuntimeReplica
 	workspaces          []core.WorkspaceRecord
 	layouts             map[string]core.PaneSizes
 	conversationLayouts map[string]core.ConversationLayout
 	queuedPrompts       map[string][]core.QueuedPrompt
 	// launchRecency is the project ordering and legacy preselection, before
 	// stopped sessions are set aside.
-	launchRecency []client.LaunchRecency
+	launchRecency []wiretypes.LaunchRecency
 }
 
 // loadedDashboardFromDaemon builds the dashboard's starting state from what

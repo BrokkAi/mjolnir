@@ -21,6 +21,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -117,7 +118,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	}
 	logStartupPhase("open the store", opening)
 	var epilogueStarted atomic.Bool
-	outcome := sessionruntime.Result[struct{}]{Err: runDaemonRuntime(ctx, &epilogueStarted, owner, cancellation, launchID)}
+	outcome := async.Result[struct{}]{Err: runDaemonRuntime(ctx, &epilogueStarted, owner, cancellation, launchID)}
 	cancelToken(cancellation)
 	if !epilogueStarted.Load() {
 		// Initialization failed before the runtime-owned epilogue existed.
@@ -129,7 +130,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	// slow exit says whether the writer or the runtime held it.
 	writerStarted := time.Now()
 	writerResult, joinErr := core.SpawnBlocking(func() error { return databaseWriter.Shutdown() }).Join(context.Background())
-	writerShutdown := sessionruntime.Result[struct{}]{Err: writerResult}
+	writerShutdown := async.Result[struct{}]{Err: writerResult}
 	if joinErr != nil {
 		writerShutdown.Err = fmt.Errorf("database writer shutdown task panicked: %w", joinErr)
 	}
@@ -154,34 +155,34 @@ func listenerAddress(listener net.Listener) (netip.AddrPort, error) {
 }
 
 // joinTask is `handle.await.map_err(anyhow::Error::new)`.
-func joinTask(handle *core.JoinHandle[struct{}]) sessionruntime.Result[struct{}] {
+func joinTask(handle *core.JoinHandle[struct{}]) async.Result[struct{}] {
 	_, err := handle.Join(context.Background())
-	return sessionruntime.Result[struct{}]{Err: err}
+	return async.Result[struct{}]{Err: err}
 }
 
 // errorResult is a cleanup step's `Result<()>`.
-func errorResult(err error) sessionruntime.Result[struct{}] {
-	return sessionruntime.Result[struct{}]{Err: err}
+func errorResult(err error) async.Result[struct{}] {
+	return async.Result[struct{}]{Err: err}
 }
 
 // serviceResult is `match outcome { Some(result) => result, None =>
 // task.await.context(what).and_then(identity) }`: the result the serving loop
 // already collected, or the task's own.
-func serviceResult(recorded *sessionruntime.Result[struct{}], collected bool, task *core.JoinHandle[sessionruntime.Result[struct{}]], what string) sessionruntime.Result[struct{}] {
+func serviceResult(recorded *async.Result[struct{}], collected bool, task *core.JoinHandle[async.Result[struct{}]], what string) async.Result[struct{}] {
 	if collected {
 		return *recorded
 	}
 	result, err := task.Join(context.Background())
 	if err != nil {
-		return sessionruntime.Result[struct{}]{Err: fmt.Errorf("%s: %w", what, err)}
+		return async.Result[struct{}]{Err: fmt.Errorf("%s: %w", what, err)}
 	}
 	return result
 }
 
 // resultTask runs work as a task whose result is a `Result<()>`.
-func resultTask(work func() error) *core.JoinHandle[sessionruntime.Result[struct{}]] {
-	return core.Spawn(func() sessionruntime.Result[struct{}] {
-		return sessionruntime.Result[struct{}]{Err: work()}
+func resultTask(work func() error) *core.JoinHandle[async.Result[struct{}]] {
+	return core.Spawn(func() async.Result[struct{}] {
+		return async.Result[struct{}]{Err: work()}
 	})
 }
 
@@ -532,7 +533,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		epilogueStarted.Store(true)
 		spawnShutdownWatchdog(nil)
 		cancelToken(cancellation)
-		outcome := sessionruntime.Result[struct{}]{Err: bootstrapErr}
+		outcome := async.Result[struct{}]{Err: bootstrapErr}
 		if appleContainerStartup != nil {
 			recordDaemonCleanup(&outcome, "join Apple container startup after bootstrap failure", joinTask(appleContainerStartup))
 		}
@@ -602,9 +603,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 				return struct{}{}
 			}
 			var sleepFor *time.Duration
-			earliest, joinErr := core.SpawnBlocking(func() sessionruntime.Result[*string] {
+			earliest, joinErr := core.SpawnBlocking(func() async.Result[*string] {
 				written, err := store.EarliestHostSnapshotCacheWrittenAt()
-				return sessionruntime.Result[*string]{Value: written, Err: err}
+				return async.Result[*string]{Value: written, Err: err}
 			}).Join(context.Background())
 			switch {
 			case joinErr != nil:
@@ -704,7 +705,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	if err != nil {
 		return err
 	}
-	var apiOutcome sessionruntime.Result[struct{}]
+	var apiOutcome async.Result[struct{}]
 	apiCollected := false
 	// Reviewer prewarm holds no admission: it is cancelled with the daemon
 	// and planned again from the session records by the next one.
@@ -751,7 +752,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	// Before the web viewer starts: it shows this service's readings.
 	capacityService := spawnCapacityService(state, cancellation)
 	availabilityTask := resultTask(func() error { return run(ctx, state, cancellation) })
-	var availabilityOutcome sessionruntime.Result[struct{}]
+	var availabilityOutcome async.Result[struct{}]
 	availabilityCollected := false
 	notificationPruning := resultTask(func() error { return pruneReadNotifications(ctx, state, cancellation) })
 	jevNotices := core.Spawn(func() struct{} {
@@ -805,7 +806,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	// reads in-memory state rather than the store.
 	progressTick, stopProgressTick := startInterval(time.Second)
 	defer stopProgressTick()
-	interruptedClose := core.NewUnbounded[LifecycleUpdate]()
+	interruptedClose := async.NewUnbounded[LifecycleUpdate]()
 	var interruptedCloseTasks []*core.JoinHandle[struct{}]
 	interruptedCloseIDs := map[string]struct{}{}
 	for _, id := range InterruptedSuspendSessionIDs(&loaded) {
@@ -840,9 +841,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			}
 			update := LifecycleUpdate{SessionID: id, DeferredCleanup: false}
 			if recovered != nil {
-				update.Result = sessionruntime.Result[daemonfeed.LifecycleSuccess]{Err: recovered}
+				update.Result = async.Result[daemonfeed.LifecycleSuccess]{Err: recovered}
 			} else {
-				update.Result = sessionruntime.Result[daemonfeed.LifecycleSuccess]{Value: daemonfeed.LifecycleSuccessClosed{}}
+				update.Result = async.Result[daemonfeed.LifecycleSuccess]{Value: daemonfeed.LifecycleSuccessClosed{}}
 			}
 			if err := updates.Send(update); err != nil {
 				slog.Debug("suspension recovery receiver stopped")
@@ -872,9 +873,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			}
 			update := LifecycleUpdate{SessionID: id, DeferredCleanup: false}
 			if recovered != nil {
-				update.Result = sessionruntime.Result[daemonfeed.LifecycleSuccess]{Err: recovered}
+				update.Result = async.Result[daemonfeed.LifecycleSuccess]{Err: recovered}
 			} else {
-				update.Result = sessionruntime.Result[daemonfeed.LifecycleSuccess]{Value: daemonfeed.LifecycleSuccessForceDestroyed{}}
+				update.Result = async.Result[daemonfeed.LifecycleSuccess]{Value: daemonfeed.LifecycleSuccessForceDestroyed{}}
 			}
 			_ = updates.Send(update)
 			return struct{}{}
@@ -898,10 +899,10 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			upgradeWork := startupWork.Clone()
 			reconciliation = core.Spawn(func() struct{} {
 				defer upgradeWork.Release()
-				reconciled, joinErr := core.SpawnBlocking(func() sessionruntime.Result[int] {
+				reconciled, joinErr := core.SpawnBlocking(func() async.Result[int] {
 					loadedAgain, err := controller.ControllerLoad()
 					if err != nil {
-						return sessionruntime.Result[int]{Err: err}
+						return async.Result[int]{Err: err}
 					}
 					count := 0
 					for _, entry := range unowned {
@@ -914,7 +915,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 							count++
 						}
 					}
-					return sessionruntime.Result[int]{Value: count}
+					return async.Result[int]{Value: count}
 				}).Join(context.Background())
 				switch {
 				case joinErr != nil:
@@ -955,13 +956,13 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		state.WebViewer.Publish(client.WebViewerAccessUnavailable{Message: "Web access is disabled. Enable [phone].enabled in your configuration, then restart the daemon."})
 	}
 	daemonMetadataPath := client.MetadataPath()
-	clientTasks := sessionruntime.NewJoinSet[struct{}]()
-	var delegationOutcome sessionruntime.Result[struct{}]
+	clientTasks := async.NewJoinSet[struct{}]()
+	var delegationOutcome async.Result[struct{}]
 	delegationCollected := false
 	mailboxTask := resultTask(func() error { return mailboxDeliveryRun(ctx, state, managerControl, cancellation) })
 	githubWatchTask := resultTask(func() error { return githubwatch.Run(cancellation, state) })
 	alertTask := resultTask(func() error { return runAlerts(ctx, state, cancellation) })
-	var alertOutcome, mailboxOutcome, githubWatchOutcome sessionruntime.Result[struct{}]
+	var alertOutcome, mailboxOutcome, githubWatchOutcome async.Result[struct{}]
 	alertCollected, mailboxCollected, githubWatchCollected := false, false, false
 
 	// Everything a client can use is initialized before this atomic
@@ -976,9 +977,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		return struct{}{}
 	})
 	autoAFK := spawn(state, cancellation)
-	var autoAFKOutcome sessionruntime.Result[struct{}]
+	var autoAFKOutcome async.Result[struct{}]
 	autoAFKCollected := false
-	outcome := sessionruntime.Result[struct{}]{Err: func() error {
+	outcome := async.Result[struct{}]{Err: func() error {
 		if err := client.WriteAPIEndpoint(&apiEndpoint); err != nil {
 			return err
 		}
@@ -1049,7 +1050,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 				<-feedUpdates
 			}
 		}()
-		supervise := func(name string, task *core.JoinHandle[sessionruntime.Result[struct{}]], recorded *sessionruntime.Result[struct{}], collected *bool) error {
+		supervise := func(name string, task *core.JoinHandle[async.Result[struct{}]], recorded *async.Result[struct{}], collected *bool) error {
 			*collected = true
 			return superviseService(ctx, task, recorded, cancellation, name)
 		}
@@ -1262,7 +1263,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	// Closing the shared gate also cancels other background holders.
 	epilogue.record(&outcome, "shut down worker upgrade coordinator", errorResult(workerUpgrades.Shutdown(background)))
 	epilogue.record(&outcome, "join continuation service", errorResult(feed.join(background)))
-	epilogue.record(&outcome, "join delegation coordinator", func() sessionruntime.Result[struct{}] {
+	epilogue.record(&outcome, "join delegation coordinator", func() async.Result[struct{}] {
 		if delegationCollected {
 			return delegationOutcome
 		}
@@ -1290,7 +1291,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	}
 	epilogue.record(&outcome, "join capacity service", joinTask(capacityService))
 	epilogue.record(&outcome, "join availability service", serviceResult(&availabilityOutcome, availabilityCollected, availabilityTask, "availability service failed"))
-	epilogue.record(&outcome, "join notification pruning", func() sessionruntime.Result[struct{}] {
+	epilogue.record(&outcome, "join notification pruning", func() async.Result[struct{}] {
 		result, err := notificationPruning.Join(background)
 		if err != nil {
 			return errorResult(fmt.Errorf("notification pruning task panicked: %w", err))
@@ -1309,11 +1310,11 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		if !joined {
 			break
 		}
-		if result.Err != nil && !errors.Is(result.Err, sessionruntime.ErrAborted) {
+		if result.Err != nil && !errors.Is(result.Err, async.ErrAborted) {
 			recordDaemonCleanup(&outcome, "join daemon client task", errorResult(result.Err))
 		}
 	}
-	epilogue.record(&outcome, "join daemon client tasks", sessionruntime.Result[struct{}]{})
+	epilogue.record(&outcome, "join daemon client tasks", async.Result[struct{}]{})
 	epilogue.record(&outcome, "cancel daemon lifecycle operations", errorResult(state.cancelAndWaitLifecycles(background)))
 	epilogue.record(&outcome, "drain startup prompts", errorResult(state.cancelAndJoinStartupPrompts(background)))
 	if reconciliation != nil {

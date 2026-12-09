@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -43,9 +44,9 @@ type workspaceSettingsSave struct {
 
 // recordingPaneSizes is the persistence over a save that hands each call to
 // the test and waits for the test's answer.
-func recordingPaneSizes(t *testing.T) (*workspaceSettingPersistence[core.PaneSizes], *core.Unbounded[workspaceSettingsSave]) {
+func recordingPaneSizes(t *testing.T) (*workspaceSettingPersistence[core.PaneSizes], *async.Unbounded[workspaceSettingsSave]) {
 	t.Helper()
-	calls := core.NewUnbounded[workspaceSettingsSave]()
+	calls := async.NewUnbounded[workspaceSettingsSave]()
 	persistence := newWorkspaceSettingPersistence(
 		workspaceSettingsPaneSizes,
 		workspaceSettingsInitial("workspace-a"),
@@ -69,7 +70,7 @@ func recordingPaneSizes(t *testing.T) (*workspaceSettingPersistence[core.PaneSiz
 	return persistence, calls
 }
 
-func nextWorkspaceSettingsSave(t *testing.T, calls *core.Unbounded[workspaceSettingsSave]) workspaceSettingsSave {
+func nextWorkspaceSettingsSave(t *testing.T, calls *async.Unbounded[workspaceSettingsSave]) workspaceSettingsSave {
 	t.Helper()
 	call, ok := calls.Recv(context.Background())
 	if !ok {
@@ -81,7 +82,7 @@ func nextWorkspaceSettingsSave(t *testing.T, calls *core.Unbounded[workspaceSett
 // requireNoFurtherSaves is Rust's `calls.recv().await.is_none()`: the save
 // task has ended, which drops the save closure and its sender, so no further
 // save can arrive.
-func requireNoFurtherSaves(t *testing.T, saver *core.JoinHandle[error], calls *core.Unbounded[workspaceSettingsSave]) {
+func requireNoFurtherSaves(t *testing.T, saver *core.JoinHandle[error], calls *async.Unbounded[workspaceSettingsSave]) {
 	t.Helper()
 	select {
 	case <-saver.Done():

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -64,7 +65,7 @@ func smViewAtOrdinal(ordinal uint64) client.ManagedSessionView {
 
 // smRelayJob is Rust's TestRelayJob.
 type smRelayJob struct {
-	reply *OneshotSender[error]
+	reply *async.OneshotSender[error]
 	wake  bool
 }
 
@@ -79,14 +80,14 @@ func (j *smRelayJob) Refuse(err error) {
 }
 
 // smRelayJobPair is Rust's `test_relay_job`.
-func smRelayJobPair(wake bool) (RelayConnectionJob, *OneshotReceiver[error]) {
-	reply, response := NewOneshot[error]()
+func smRelayJobPair(wake bool) (RelayConnectionJob, *async.OneshotReceiver[error]) {
+	reply, response := async.NewOneshot[error]()
 	return &smRelayJob{reply: reply, wake: wake}, response
 }
 
 // smOrderingRequest is Rust's `ordering_request`.
-func smOrderingRequest(sessionID, commandID string) (RemoteSessionRequestSubmit, *OneshotReceiver[ClientSubmitReply]) {
-	reply, response := NewOneshot[ClientSubmitReply]()
+func smOrderingRequest(sessionID, commandID string) (RemoteSessionRequestSubmit, *async.OneshotReceiver[ClientSubmitReply]) {
+	reply, response := async.NewOneshot[ClientSubmitReply]()
 	return RemoteSessionRequestSubmit{
 		SessionID: sessionID,
 		CommandID: commandID,
@@ -96,7 +97,7 @@ func smOrderingRequest(sessionID, commandID string) (RemoteSessionRequestSubmit,
 }
 
 // smMustRecv waits for a oneshot's value or fails the test.
-func smMustRecv[T any](t *testing.T, receiver *OneshotReceiver[T], within time.Duration, what string) T {
+func smMustRecv[T any](t *testing.T, receiver *async.OneshotReceiver[T], within time.Duration, what string) T {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()

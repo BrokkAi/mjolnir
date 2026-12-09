@@ -7,8 +7,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -25,7 +25,7 @@ func (dashboardIoUpdateDecisionResponse) isDashboardIoUpdate() {}
 // spawnDecisionResponse sends a card response off the event loop.
 func spawnDecisionResponse(
 	action tui.DashboardActionRespondDecision,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	spawnDecisionResponseWith(action, updates, tracker, func(ctx context.Context) error {
@@ -41,7 +41,7 @@ func spawnDecisionResponse(
 // reports its outcome on updates.
 func spawnDecisionResponseWith(
 	action tui.DashboardActionRespondDecision,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 	respond func(ctx context.Context) error,
 ) {

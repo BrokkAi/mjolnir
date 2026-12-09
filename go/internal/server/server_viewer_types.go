@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // LaunchingState is the state a session shows while it launches.
@@ -191,10 +192,10 @@ type ViewerSnapshot struct {
 	// because they are disabled. Pickers never offer them, but a request that
 	// names one explicitly may use it. Controller-private: never sent to
 	// clients (`#[serde(skip)]`).
-	DisabledProfileIDs      map[string]struct{}       `json:"-"`
-	Targets                 []ViewerTarget            `json:"targets"`
-	TargetAvailabilityNotes []client.AvailabilityNote `json:"target_availability_notes,omitempty" serde:"default"`
-	Bundles                 []ViewerBundle            `json:"bundles"`
+	DisabledProfileIDs      map[string]struct{}          `json:"-"`
+	Targets                 []ViewerTarget               `json:"targets"`
+	TargetAvailabilityNotes []wiretypes.AvailabilityNote `json:"target_availability_notes,omitempty" serde:"default"`
+	Bundles                 []ViewerBundle               `json:"bundles"`
 	// ReviewConfig is the bounded part of `[review]` needed to report whether
 	// review is armed. Reviewer model and effort remain controller-private.
 	ReviewConfig ViewerReviewConfig `json:"review_config" serde:"default"`
@@ -206,7 +207,7 @@ type ViewerSnapshot struct {
 	LaunchFailures []ViewerLaunchFailure `json:"launch_failures,omitempty" serde:"default"`
 	// Notices are safe background notices, retained even after a session is
 	// destroyed.
-	Notices []client.RuntimeNotice `json:"notices,omitempty" serde:"default"`
+	Notices []wiretypes.RuntimeNotice `json:"notices,omitempty" serde:"default"`
 	// DecisionCards is the open Decision Cards by decision ID. Never part of
 	// the snapshot or delta wire: the viewer feed sends them one frame per
 	// card.
@@ -636,12 +637,14 @@ func ViewerSnapshotFromConfigRecords(
 		Revision:                revision,
 		GeneratedAt:             strconv.FormatUint(nowUnix(), 10),
 		ServerTimeMs:            core.EpochMillis(),
-		ServerVersion:           core.PackageVersion,
-		Sessions:                sessions,
-		Profiles:                profiles,
-		DisabledProfileIDs:      disabledProfileIDs,
-		Targets:                 viewerTargets,
-		Bundles:                 bundles,
+		// The web viewer and the desktop client show this as it is, so it
+		// names the daemon's build too: `3.1.0 (go)`.
+		ServerVersion:      core.RunningVersion(),
+		Sessions:           sessions,
+		Profiles:           profiles,
+		DisabledProfileIDs: disabledProfileIDs,
+		Targets:            viewerTargets,
+		Bundles:            bundles,
 		ReviewConfig: ViewerReviewConfig{
 			Trigger:   config.Review.Trigger(),
 			Reviewers: slices.Clone(config.Review.Reviewers),
@@ -686,11 +689,11 @@ func (s *ViewerSession) ApiActivity() core.ApiActivityState {
 // deny_unknown_fields. Members that are private to the daemon are
 // `#[serde(skip)]` (`json:"-"`).
 type ViewerSession struct {
-	Attention             core.SessionAttention      `json:"attention" serde:"default"`
-	UnreadFrontier        *uint64                    `json:"unread_frontier,omitempty" serde:"default"`
-	NotificationDismissal core.NotificationDismissal `json:"notification_dismissal" serde:"default"`
-	NotificationCard      *client.NotificationCard   `json:"notification_card" serde:"default"`
-	FormHolder            *string                    `json:"form_holder,omitempty" serde:"default"`
+	Attention             core.SessionAttention       `json:"attention" serde:"default"`
+	UnreadFrontier        *uint64                     `json:"unread_frontier,omitempty" serde:"default"`
+	NotificationDismissal core.NotificationDismissal  `json:"notification_dismissal" serde:"default"`
+	NotificationCard      *wiretypes.NotificationCard `json:"notification_card" serde:"default"`
+	FormHolder            *string                     `json:"form_holder,omitempty" serde:"default"`
 	// NotificationsIgnored: the session raises no notifications; its
 	// attention still renders.
 	NotificationsIgnored bool `json:"notifications_ignored,omitempty" serde:"default"`
@@ -847,8 +850,8 @@ type ViewerSession struct {
 	// conversation. This remains separate from the coarse lifecycle category
 	// so Move can hide the old transcript while its durable record is still
 	// `Running`.
-	Transitioning bool                  `json:"transitioning" serde:"default"`
-	Verdict       client.SessionVerdict `json:"verdict" serde:"default"`
+	Transitioning bool                     `json:"transitioning" serde:"default"`
+	Verdict       wiretypes.SessionVerdict `json:"verdict" serde:"default"`
 	// LatestEventOrdinal is how far the controller's projection of this
 	// session has advanced. A phone compares it against its own read frontier
 	// to know what is unread, without fetching a transcript to find out.
@@ -995,7 +998,7 @@ type ViewerReviewConfig struct {
 
 // ViewerTurnReviewFromRuntime is the phone's view of one review the daemon is
 // running.
-func ViewerTurnReviewFromRuntime(review *client.RuntimeReviewView) ViewerTurnReview {
+func ViewerTurnReviewFromRuntime(review *wiretypes.RuntimeReviewView) ViewerTurnReview {
 	result := ViewerTurnReview{
 		ChildSessionID: cloneStringPointer(review.ChildSessionID),
 		Status:         review.Status,
@@ -1010,11 +1013,11 @@ func ViewerTurnReviewFromRuntime(review *client.RuntimeReviewView) ViewerTurnRev
 	if verdict := review.Verdict; verdict != nil {
 		var kind string
 		switch verdict.Kind {
-		case client.VerdictKindClean:
+		case wiretypes.VerdictKindClean:
 			kind = "clean"
-		case client.VerdictKindFindings:
+		case wiretypes.VerdictKindFindings:
 			kind = "findings"
-		case client.VerdictKindFailed:
+		case wiretypes.VerdictKindFailed:
 			kind = "failed"
 		default:
 			panic("unknown verdict kind " + string(verdict.Kind))
@@ -1052,10 +1055,10 @@ type ViewerUserShell struct {
 
 // ViewerProfile is one profile. Rust: deny_unknown_fields.
 type ViewerProfile struct {
-	ID              string                     `json:"id"`
-	Availability    client.AvailabilityVerdict `json:"availability" serde:"default"`
-	CapabilitiesKey string                     `json:"capabilities_key" serde:"default"`
-	HarnessKind     string                     `json:"harness_kind"`
+	ID              string                        `json:"id"`
+	Availability    wiretypes.AvailabilityVerdict `json:"availability" serde:"default"`
+	CapabilitiesKey string                        `json:"capabilities_key" serde:"default"`
+	HarnessKind     string                        `json:"harness_kind"`
 	// QuotaPools: rows exist before the first reading and survive a failed
 	// quota probe.
 	QuotaPools []string     `json:"quota_pools,omitempty" serde:"default"`
@@ -1073,11 +1076,11 @@ type ViewerQuotaWindow struct {
 	Label string `json:"label"`
 	// Pool is the independent model pool, displayed as a separate row for the
 	// profile.
-	Pool                 *string                    `json:"pool,omitempty" serde:"default"`
-	ResetsAtEpochSeconds *int64                     `json:"resets_at_epoch_seconds,omitempty" serde:"default"`
-	ResetCountdownStyle  client.ResetCountdownStyle `json:"reset_countdown_style" serde:"default"`
-	BankedResets         *uint64                    `json:"banked_resets,omitempty" serde:"default"`
-	PercentUsed          *uint8                     `json:"percent_used,omitempty" serde:"default"`
+	Pool                 *string                       `json:"pool,omitempty" serde:"default"`
+	ResetsAtEpochSeconds *int64                        `json:"resets_at_epoch_seconds,omitempty" serde:"default"`
+	ResetCountdownStyle  wiretypes.ResetCountdownStyle `json:"reset_countdown_style" serde:"default"`
+	BankedResets         *uint64                       `json:"banked_resets,omitempty" serde:"default"`
+	PercentUsed          *uint8                        `json:"percent_used,omitempty" serde:"default"`
 	// FableRemainingPercent is Claude's remaining Fable allowance, attached
 	// only to the master weekly window so surfaces can show both readings
 	// without another meter.
@@ -1230,9 +1233,9 @@ type ViewerTarget struct {
 	// RuntimeMissing is whether the engine command is absent on the daemon
 	// host. HTTP admission checks this installation fact independently of the
 	// last probe.
-	RuntimeMissing   bool                       `json:"runtime_missing,omitempty" serde:"default"`
-	DefaultCandidate bool                       `json:"default_candidate,omitempty" serde:"default"`
-	Availability     client.AvailabilityVerdict `json:"availability" serde:"default"`
+	RuntimeMissing   bool                          `json:"runtime_missing,omitempty" serde:"default"`
+	DefaultCandidate bool                          `json:"default_candidate,omitempty" serde:"default"`
+	Availability     wiretypes.AvailabilityVerdict `json:"availability" serde:"default"`
 	// RecentProjectDirectories are the recent raw project directories for this
 	// target's physical host. Managed targets intentionally publish an empty
 	// list because they select a configured bundle rather than a host

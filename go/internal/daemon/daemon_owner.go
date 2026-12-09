@@ -11,12 +11,14 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
@@ -66,7 +68,7 @@ func snapshotMapUnchanged[V any](before, after core.SnapshotMap[string, V]) bool
 
 // runtimeMaterializedEqual is Rust's derived equality of the in-process
 // projection. Empty and absent lists are the same list there.
-func runtimeMaterializedEqual(a, b *client.RuntimeMaterializedSession) bool {
+func runtimeMaterializedEqual(a, b *wiretypes.RuntimeMaterializedSession) bool {
 	return reflect.DeepEqual(a.Execution, b.Execution) &&
 		(a.LastActivityAtMs == nil) == (b.LastActivityAtMs == nil) &&
 		(a.LastActivityAtMs == nil || *a.LastActivityAtMs == *b.LastActivityAtMs) &&
@@ -237,7 +239,7 @@ func (p *pollableWorkerInputs) prepare() []sessiontypes.RelaySessionTarget {
 			copied := *operation
 			move = &copied
 		}
-		if target, ok := workerPollTarget(&ctrl, session, sessionruntime.Result[*core.MoveOperation]{Value: move}); ok {
+		if target, ok := workerPollTarget(&ctrl, session, async.Result[*core.MoveOperation]{Value: move}); ok {
 			targets = append(targets, target)
 		}
 	}
@@ -248,7 +250,7 @@ func (p *pollableWorkerInputs) prepare() []sessiontypes.RelaySessionTarget {
 // work receives copied inputs and reports its result back to this owner.
 type runtimeStateOwner struct {
 	controllerField controller.Controller
-	roleSync        *core.Unbounded[roleSyncRequest]
+	roleSync        *async.Unbounded[roleSyncRequest]
 	// The snapshot last handed to the persistence task. `None` after a write
 	// failed, so the next install retries the transition it swallowed.
 	lastRoleSnapshot *core.RoleAssignmentSnapshot
@@ -257,11 +259,11 @@ type runtimeStateOwner struct {
 	lifecycleIntents map[string][]*arcIdentity
 	sessionGate      *core.RecoveryGate
 	indexes          recordIndexes
-	sessions         core.SnapshotMap[string, client.RuntimeSessionView]
+	sessions         core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 	// The transcript tail of every view in `sessions` that has a projection.
 	// Only [`Self::publish_view`] and the removals beside `sessions` change
 	// it, so the two never disagree about which sessions are published.
-	transcripts core.SnapshotMap[string, client.SessionTail]
+	transcripts core.SnapshotMap[string, wiretypes.SessionTail]
 	// Sessions the session manager is told to run a relay actor for. Only
 	// these hold a live view: a retired actor publishes no final view.
 	relaySessions      map[string]struct{}
@@ -282,14 +284,14 @@ type runtimeStateOwner struct {
 	// Wakes the quota telemetry task when `[subagents.*]` or `[review]`
 	// changes, so refresh-time role protection follows an edited config
 	// within seconds instead of the 10-minute poll.
-	quotaReserveRefresh *controller.Notify
+	quotaReserveRefresh *async.Notify
 }
 
 type roleSyncRequest struct {
 	snapshot     core.RoleAssignmentSnapshot
 	observedAtMs int64
 	// Answers `Ok(())` once the snapshot is persisted, or the write's failure.
-	ack *sessionruntime.OneshotSender[sessionruntime.Result[struct{}]]
+	ack *async.OneshotSender[async.Result[struct{}]]
 	// Held from the queue until SQLite answers, so a daemon handoff waits for
 	// every accepted role-change write. Absent once the handoff has closed
 	// admission; the shutdown epilogue still drains the queue.
@@ -340,7 +342,7 @@ func (storeStateBootstrap) isStoreState()   {}
 func (storeStateCurrent) isStoreState()     {}
 func (storeStateUnavailable) isStoreState() {}
 
-func (r *runtimeStateOwner) installCredentials(inputs *pollableWorkerInputs, closing closingSnapshot, targetsArg []core.CredentialSyncTarget, publication *core.Watch[[]core.CredentialSyncTarget], wake *sessionruntime.CredentialWakes) bool {
+func (r *runtimeStateOwner) installCredentials(inputs *pollableWorkerInputs, closing closingSnapshot, targetsArg []core.CredentialSyncTarget, publication *async.WatchCell[[]core.CredentialSyncTarget], wake *sessionruntime.CredentialWakes) bool {
 	complete := r.pollableWorkerInputs() == inputs && r.closingSessions().equal(closing)
 	if !complete && len(targetsArg) == 0 {
 		return false
@@ -516,7 +518,7 @@ func (r *runtimeStateOwner) runsRelayActor(sessionID string) bool {
 	return runs
 }
 
-func (r *runtimeStateOwner) seedMaterialized(seed map[string]client.RuntimeMaterializedSession) {
+func (r *runtimeStateOwner) seedMaterialized(seed map[string]wiretypes.RuntimeMaterializedSession) {
 	for id, materialized := range seed {
 		if r.controllerField.State.Sessions.ContainsKey(id) {
 			r.sessions.Insert(id, materializedOnly(id, core.NewSharedSnapshot(materialized)))
@@ -531,19 +533,19 @@ func (r *runtimeStateOwner) publishView(sessionID string, view client.ManagedSes
 		if tail := r.transcripts.GetMut(sessionID); tail != nil {
 			tail.Publish(&snapshot.Materialized, &snapshot.Window, store.ProjectionTailItems)
 		} else {
-			r.transcripts.Insert(sessionID, client.SessionTailOf(&snapshot.Materialized, &snapshot.Window, store.ProjectionTailItems))
+			r.transcripts.Insert(sessionID, wiretypes.SessionTailOf(&snapshot.Materialized, &snapshot.Window, store.ProjectionTailItems))
 		}
 	} else {
 		r.transcripts.Remove(sessionID)
 	}
-	var previous *core.SharedSnapshot[client.RuntimeMaterializedSession]
+	var previous *core.SharedSnapshot[wiretypes.RuntimeMaterializedSession]
 	if existing := r.sessions.GetShared(sessionID); existing != nil {
 		previous = existing.Materialized
 	}
 	materialized := previous
 	if snapshot := view.Snapshot; snapshot != nil {
 		session := &snapshot.Materialized
-		next := client.RuntimeMaterializedSession{
+		next := wiretypes.RuntimeMaterializedSession{
 			Execution:           session.Execution,
 			LastActivityAtMs:    session.LastActivityAtMs,
 			QueuedPrompts:       QueuedPromptProjection(session),
@@ -571,14 +573,14 @@ func (r *runtimeStateOwner) publishView(sessionID string, view client.ManagedSes
 	r.sessions.Insert(sessionID, runtime)
 }
 
-func (r *runtimeStateOwner) installConfig(config core.Config) *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]] {
+func (r *runtimeStateOwner) installConfig(config core.Config) *async.OneshotReceiver[async.Result[struct{}]] {
 	snapshot := core.RoleAssignmentSnapshotFromConfig(&config)
-	var ack *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]]
+	var ack *async.OneshotReceiver[async.Result[struct{}]]
 	if r.lastRoleSnapshot == nil || !r.lastRoleSnapshot.Equal(snapshot) {
 		persisted := snapshot
 		r.lastRoleSnapshot = &persisted
 		if r.roleSync != nil {
-			sender, receiver := sessionruntime.NewOneshot[sessionruntime.Result[struct{}]]()
+			sender, receiver := async.NewOneshot[async.Result[struct{}]]()
 			request := roleSyncRequest{
 				snapshot:     snapshot,
 				observedAtMs: core.EpochMillis(),
@@ -608,7 +610,7 @@ func (r *runtimeStateOwner) installConfig(config core.Config) *sessionruntime.On
 	return ack
 }
 
-func (r *runtimeStateOwner) roleSyncBarrier() *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]] {
+func (r *runtimeStateOwner) roleSyncBarrier() *async.OneshotReceiver[async.Result[struct{}]] {
 	if r.roleSync == nil {
 		return nil
 	}
@@ -620,7 +622,7 @@ func (r *runtimeStateOwner) roleSyncBarrier() *sessionruntime.OneshotReceiver[se
 	} else {
 		snapshot = core.RoleAssignmentSnapshotFromConfig(&r.controllerField.Config)
 	}
-	sender, receiver := sessionruntime.NewOneshot[sessionruntime.Result[struct{}]]()
+	sender, receiver := async.NewOneshot[async.Result[struct{}]]()
 	request := roleSyncRequest{snapshot: snapshot, observedAtMs: core.EpochMillis(), ack: sender}
 	if admission, err := core.UpgradeActivity("role assignment sync"); err == nil {
 		request.admission = admission
@@ -642,7 +644,7 @@ func (r *runtimeStateOwner) invalidateRoleSnapshot(snapshot *core.RoleAssignment
 	}
 }
 
-func (r *runtimeStateOwner) setRoleSync(sender *core.Unbounded[roleSyncRequest]) {
+func (r *runtimeStateOwner) setRoleSync(sender *async.Unbounded[roleSyncRequest]) {
 	r.roleSync = sender
 }
 
@@ -679,11 +681,11 @@ func newRuntimeStateOwner(controllerArg controller.Controller, reviewerEnded rev
 		backgroundPolicies:  map[string]backgroundPolicyState{},
 		store:               storeStateBootstrap{},
 		reviewerEnded:       reviewerEnded,
-		quotaReserveRefresh: controller.NewNotify(),
+		quotaReserveRefresh: async.NewNotify(),
 	}
 }
 
-func (r *runtimeStateOwner) installController(controllerArg controller.Controller) *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]] {
+func (r *runtimeStateOwner) installController(controllerArg controller.Controller) *async.OneshotReceiver[async.Result[struct{}]] {
 	if _, bootstrap := r.store.(storeStateBootstrap); !bootstrap {
 		return r.installConfig(controllerArg.Config)
 	}
@@ -999,7 +1001,7 @@ func (r *RuntimeState) CredentialProfile(profileID string) (*core.HarnessProfile
 }
 
 // Rust: `CredentialSyncRuntime::credential_targets`.
-func (r *RuntimeState) CredentialTargets() *core.Watch[[]core.CredentialSyncTarget] {
+func (r *RuntimeState) CredentialTargets() *async.WatchCell[[]core.CredentialSyncTarget] {
 	return r.credentialTargets
 }
 
@@ -1028,21 +1030,21 @@ func (r *RuntimeState) CredentialSyncSkips(profileID string, fanout bool, caused
 	return r.credentialSyncSkips(profileID, fanout, causedBy, present)
 }
 
-func materializedOnly(sessionID string, materialized core.SharedSnapshot[client.RuntimeMaterializedSession]) client.RuntimeSessionView {
+func materializedOnly(sessionID string, materialized core.SharedSnapshot[wiretypes.RuntimeMaterializedSession]) wiretypes.RuntimeSessionView {
 	view := client.RuntimeSessionViewFromManaged(sessionID, client.ManagedSessionView{})
 	view.Materialized = &materialized
 	view.MaterializedOnly = true
 	return view
 }
 
-func loadMaterializedSeed() (map[string]client.RuntimeMaterializedSession, error) {
+func loadMaterializedSeed() (map[string]wiretypes.RuntimeMaterializedSession, error) {
 	activity, err := store.LoadMaterializedActivity()
 	if err != nil {
 		return nil, err
 	}
-	seed := make(map[string]client.RuntimeMaterializedSession, len(activity))
+	seed := make(map[string]wiretypes.RuntimeMaterializedSession, len(activity))
 	for id, entry := range activity {
-		seed[id] = client.RuntimeMaterializedSession{LastActivityAtMs: entry.LastActivityAtMs, Execution: entry.Execution}
+		seed[id] = wiretypes.RuntimeMaterializedSession{LastActivityAtMs: entry.LastActivityAtMs, Execution: entry.Execution}
 	}
 	queues, err := store.LoadMaterializedQueuedPromptsForStartup()
 	if err != nil {
@@ -1051,7 +1053,7 @@ func loadMaterializedSeed() (map[string]client.RuntimeMaterializedSession, error
 	for id, queue := range queues {
 		entry, ok := seed[id]
 		if !ok {
-			entry = client.RuntimeMaterializedSession{Execution: core.MaterializedExecutionStateIdle{}}
+			entry = wiretypes.RuntimeMaterializedSession{Execution: core.MaterializedExecutionStateIdle{}}
 		}
 		entry.QueuedPrompts = queuedPromptEntries(queue)
 		seed[id] = entry

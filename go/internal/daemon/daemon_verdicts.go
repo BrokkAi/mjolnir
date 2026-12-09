@@ -13,11 +13,11 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type children = map[string][]struct {
@@ -29,7 +29,7 @@ func isActiveMember(record *core.SessionRecord) bool {
 	return !record.Archived
 }
 
-func verdictsChildren(runtimeArg *client.RuntimeProjection) children {
+func verdictsChildren(runtimeArg *wiretypes.RuntimeProjection) children {
 	result := children{}
 	for id, child := range runtimeArg.Subagents.All() {
 		if record := runtimeArg.Records.GetShared(id); record != nil && isActiveMember(record) {
@@ -53,7 +53,7 @@ func verdictsChildren(runtimeArg *client.RuntimeProjection) children {
 // The sub-agents a suspend would stop before they hand back: the unfinished
 // members of each branch under `parent`, not the branch roots that hold them.
 // A branch root that has handed back is not named for its busy descendants.
-func unfinishedSuspendChildren(runtimeArg *client.RuntimeProjection, parent string) []string {
+func unfinishedSuspendChildren(runtimeArg *wiretypes.RuntimeProjection, parent string) []string {
 	unfinishedBranch := func(id string) bool {
 		verdict := runtimeArg.Verdicts.GetShared(id)
 		return verdict != nil && (verdict.Unfinished || verdict.UnfinishedChildren > 0)
@@ -118,7 +118,7 @@ func unfinishedSuspendChildren(runtimeArg *client.RuntimeProjection, parent stri
 	return named
 }
 
-func interruptTargets(root string, runtimeArg *client.RuntimeProjection, children children, verdict func(string) (client.SessionVerdict, bool)) []string {
+func interruptTargets(root string, runtimeArg *wiretypes.RuntimeProjection, children children, verdict func(string) (wiretypes.SessionVerdict, bool)) []string {
 	pending := []string{root}
 	seen := map[string]struct{}{}
 	targets := []string{}
@@ -149,25 +149,25 @@ func interruptTargets(root string, runtimeArg *client.RuntimeProjection, childre
 	return targets
 }
 
-func lifecycleTransition(kind client.RuntimeLifecycleKind) core.SessionTransitionKind {
+func lifecycleTransition(kind wiretypes.RuntimeLifecycleKind) core.SessionTransitionKind {
 	switch kind {
-	case client.RuntimeLifecycleKindCreate:
+	case wiretypes.RuntimeLifecycleKindCreate:
 		return core.SessionTransitionKindStarting
-	case client.RuntimeLifecycleKindResume:
+	case wiretypes.RuntimeLifecycleKindResume:
 		return core.SessionTransitionKindResuming
-	case client.RuntimeLifecycleKindMove:
+	case wiretypes.RuntimeLifecycleKindMove:
 		return core.SessionTransitionKindMoving
-	case client.RuntimeLifecycleKindSuspend:
+	case wiretypes.RuntimeLifecycleKindSuspend:
 		return core.SessionTransitionKindSuspending
-	case client.RuntimeLifecycleKindDestroyStopped, client.RuntimeLifecycleKindForceDestroy, client.RuntimeLifecycleKindCleanup:
+	case wiretypes.RuntimeLifecycleKindDestroyStopped, wiretypes.RuntimeLifecycleKindForceDestroy, wiretypes.RuntimeLifecycleKindCleanup:
 		return core.SessionTransitionKindDestroying
-	case client.RuntimeLifecycleKindStopSubagent:
+	case wiretypes.RuntimeLifecycleKindStopSubagent:
 		return core.SessionTransitionKindStopping
 	}
 	panic(fmt.Sprintf("unknown lifecycle kind %q", kind))
 }
 
-func transitionKind(record *core.SessionRecord, lifecycle *client.RuntimeLifecycleKind, moveOp *core.MoveOperation) (core.SessionTransitionKind, bool) {
+func transitionKind(record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind, moveOp *core.MoveOperation) (core.SessionTransitionKind, bool) {
 	if lifecycle != nil {
 		return lifecycleTransition(*lifecycle), true
 	}
@@ -193,7 +193,7 @@ func needsPerson(attention *core.SessionAttention) bool {
 	}
 }
 
-func hasWaitingForm(view *client.RuntimeSessionView) bool {
+func hasWaitingForm(view *wiretypes.RuntimeSessionView) bool {
 	return view != nil && view.Materialized != nil && len(view.Materialized.Get().PendingElicitations) > 0
 }
 
@@ -237,7 +237,7 @@ func turnInterruptCommand(live *core.RelayOperationalState) (core.RelayCommand, 
 	return core.RelayCommandCancelTurn{}, nil
 }
 
-func subagentWaitingForBackground(runtimeArg *client.RuntimeProjection, committed *store.CommittedState, id string, live *core.RelayOperationalState) bool {
+func subagentWaitingForBackground(runtimeArg *wiretypes.RuntimeProjection, committed *store.CommittedState, id string, live *core.RelayOperationalState) bool {
 	subagent := runtimeArg.Subagents.GetShared(id)
 	if subagent == nil || !subagent.HandbackTool || committed == nil || live == nil {
 		return false
@@ -262,7 +262,7 @@ func subagentWaitingForBackground(runtimeArg *client.RuntimeProjection, committe
 	return held
 }
 
-func projectedActivity(view *client.RuntimeSessionView) core.ActivityState {
+func projectedActivity(view *wiretypes.RuntimeSessionView) core.ActivityState {
 	if view != nil && view.Connected && view.Operational != nil {
 		return view.Operational.Get().ActivityState()
 	}
@@ -276,8 +276,8 @@ func projectedActivity(view *client.RuntimeSessionView) core.ActivityState {
 	return core.WhileDisconnected(execution, lastActivity)
 }
 
-func reviewWorking(runtimeArg *client.RuntimeProjection, id string) bool {
-	return client.AnyWorking(func(yield func(*client.RuntimeReviewView) bool) {
+func reviewWorking(runtimeArg *wiretypes.RuntimeProjection, id string) bool {
+	return wiretypes.AnyWorking(func(yield func(*wiretypes.RuntimeReviewView) bool) {
 		reviews := runtimeArg.Metadata.Reviews
 		for i := range reviews {
 			if reviews[i].SessionID == id && !yield(&reviews[i]) {
@@ -287,7 +287,7 @@ func reviewWorking(runtimeArg *client.RuntimeProjection, id string) bool {
 	})
 }
 
-func ownVerdict(runtimeArg *client.RuntimeProjection, committed *store.CommittedState, id string, record *core.SessionRecord, lifecycle *client.RuntimeLifecycleKind) client.SessionVerdict {
+func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, committed *store.CommittedState, id string, record *core.SessionRecord, lifecycle *wiretypes.RuntimeLifecycleKind) wiretypes.SessionVerdict {
 	moveOp := runtimeArg.Moves.GetShared(id)
 	var transition *core.SessionTransitionKind
 	if kind, ok := transitionKind(record, lifecycle, moveOp); ok {
@@ -301,18 +301,18 @@ func ownVerdict(runtimeArg *client.RuntimeProjection, committed *store.Committed
 		}
 	}
 	queueHeld := moveOp != nil && moveOp.QueueAdmissionStarted && !moveOp.QueueAdmissionFinished
-	var operation client.SessionOffer
+	var operation wiretypes.SessionOffer
 	switch {
 	case queueHeld:
-		operation = client.SessionOfferMoveQueueHeld
+		operation = wiretypes.SessionOfferMoveQueueHeld
 	case transition != nil:
-		operation = client.SessionOfferTransitioning
+		operation = wiretypes.SessionOfferTransitioning
 	case transitionFailure != nil:
-		operation = client.SessionOfferTransitionFailed
+		operation = wiretypes.SessionOfferTransitionFailed
 	case record.State == core.SessionStateCheckpointing:
-		operation = client.SessionOfferOperationInProgress
+		operation = wiretypes.SessionOfferOperationInProgress
 	default:
-		operation = client.SessionOfferReady
+		operation = wiretypes.SessionOfferReady
 	}
 	state := record.State
 	view := runtimeArg.Sessions.GetShared(id)
@@ -364,20 +364,20 @@ func ownVerdict(runtimeArg *client.RuntimeProjection, committed *store.Committed
 	}
 	hasRecoveryCopy := record.HasRecoveryCopy()
 	recoveryAvailable := hasRecoveryCopy || (state == core.SessionStateError && record.Target != nil)
-	var resume client.SessionOffer
+	var resume wiretypes.SessionOffer
 	switch {
-	case failedFirstLaunch && operation == client.SessionOfferReady:
-		resume = client.SessionOfferReady
-	case operation != client.SessionOfferReady:
+	case failedFirstLaunch && operation == wiretypes.SessionOfferReady:
+		resume = wiretypes.SessionOfferReady
+	case operation != wiretypes.SessionOfferReady:
 		resume = operation
 	case state.IsActive() && state != core.SessionStateError:
-		resume = client.SessionOfferActive
+		resume = wiretypes.SessionOfferActive
 	case moveOp != nil && moveOp.HoldsSourceEnvironment():
-		resume = client.SessionOfferMoveEnvironmentRetained
+		resume = wiretypes.SessionOfferMoveEnvironmentRetained
 	case state != core.SessionStateLost && state != core.SessionStateDestroyedWithDataLoss && recoveryAvailable:
-		resume = client.SessionOfferReady
+		resume = wiretypes.SessionOfferReady
 	default:
-		resume = client.SessionOfferNoRecoveryCopy
+		resume = wiretypes.SessionOfferNoRecoveryCopy
 	}
 	reviewIsWorking := reviewWorking(runtimeArg, id)
 
@@ -398,38 +398,38 @@ func ownVerdict(runtimeArg *client.RuntimeProjection, committed *store.Committed
 		}
 	}
 	working := (connectedWorker && live != nil && live.IsComputing(form)) || held || launching || reviewIsWorking
-	stop := client.SessionOfferHidden
+	stop := wiretypes.SessionOfferHidden
 	if state.IsActive() {
 		stop = operation
-		if operation == client.SessionOfferTransitionFailed {
-			stop = client.SessionOfferReady
+		if operation == wiretypes.SessionOfferTransitionFailed {
+			stop = wiretypes.SessionOfferReady
 		}
 	}
-	restart := client.SessionOfferNoRecoveryCopy
+	restart := wiretypes.SessionOfferNoRecoveryCopy
 	if state.IsActive() || hasRecoveryCopy {
 		restart = operation
 	}
-	moveSession := client.SessionOfferHidden
+	moveSession := wiretypes.SessionOfferHidden
 	if state.IsActive() {
 		moveSession = operation
 	}
-	var changeWorkspace client.SessionOffer
+	var changeWorkspace wiretypes.SessionOffer
 	switch {
 	case len(runtimeArg.Metadata.Workspaces) < 2:
-		changeWorkspace = client.SessionOfferNoOtherWorkspace
+		changeWorkspace = wiretypes.SessionOfferNoOtherWorkspace
 	case queueHeld:
-		changeWorkspace = client.SessionOfferMoveQueueHeld
+		changeWorkspace = wiretypes.SessionOfferMoveQueueHeld
 	default:
-		changeWorkspace = client.SessionOfferReady
+		changeWorkspace = wiretypes.SessionOfferReady
 	}
-	containerSettings := client.SessionOfferHidden
+	containerSettings := wiretypes.SessionOfferHidden
 	if template, ok := runtimeArg.Metadata.Config.Get().Targets[record.TargetTemplateID]; ok && core.IsContainerTarget(template) {
-		containerSettings = client.SessionOfferReady
+		containerSettings = wiretypes.SessionOfferReady
 		if queueHeld {
-			containerSettings = client.SessionOfferMoveQueueHeld
+			containerSettings = wiretypes.SessionOfferMoveQueueHeld
 		}
 	}
-	return client.SessionVerdict{
+	return wiretypes.SessionVerdict{
 		Transition:          transition,
 		TransitionFailure:   transitionFailure,
 		RecoveryAvailable:   recoveryAvailable,
@@ -454,7 +454,7 @@ func ownVerdict(runtimeArg *client.RuntimeProjection, committed *store.Committed
 	}
 }
 
-func stampNeedsPerson(runtimeArg *client.RuntimeProjection, previous *client.RuntimeProjection) {
+func stampNeedsPerson(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection) {
 	attention := runtimeArg.Metadata.SessionAttention
 	ids := map[string]struct{}{}
 	stale := func(id string) {
@@ -479,11 +479,11 @@ func stampNeedsPerson(runtimeArg *client.RuntimeProjection, previous *client.Run
 }
 
 // sessionVerdictsEqual is `SessionVerdict: PartialEq` for snapshot diffs.
-func sessionVerdictsEqual(a, b *client.SessionVerdict) bool { return a.Equal(*b) }
+func sessionVerdictsEqual(a, b *wiretypes.SessionVerdict) bool { return a.Equal(*b) }
 
 // Revisit only changed inputs and their ancestors in both snapshots.
-func projectActivity(runtimeArg *client.RuntimeProjection, previous *client.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState) {
-	lifecycles := map[string]client.RuntimeLifecycleKind{}
+func projectActivity(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState) {
+	lifecycles := map[string]wiretypes.RuntimeLifecycleKind{}
 	for i := range runtimeArg.Metadata.Lifecycles {
 		view := &runtimeArg.Metadata.Lifecycles[i]
 		lifecycles[view.SessionID] = view.Kind
@@ -495,12 +495,12 @@ func projectActivity(runtimeArg *client.RuntimeProjection, previous *client.Runt
 		}
 	}
 	addChanged(changedKeys(previous.Records.Changes(runtimeArg.Records, deepEqualValues[core.SessionRecord])))
-	addChanged(changedKeys(previous.Sessions.Changes(runtimeArg.Sessions, client.RuntimeSessionViewEqual)))
+	addChanged(changedKeys(previous.Sessions.Changes(runtimeArg.Sessions, wiretypes.RuntimeSessionViewEqual)))
 	addChanged(changedKeys(previous.Moves.Changes(runtimeArg.Moves, deepEqualValues[core.MoveOperation])))
 	addChanged(changedKeys(previous.Subagents.Changes(runtimeArg.Subagents, deepEqualValues[core.SubagentMetadata])))
 	addChanged(changedKeys(previous.NativeAgents.Changes(runtimeArg.NativeAgents, deepEqualValues[core.NativeAgentSummary])))
 	addChanged(changedKeys(previous.Transcripts.Changes(runtimeArg.Transcripts, sessionTailsEqual)))
-	if !slices.EqualFunc(previous.Metadata.Lifecycles, runtimeArg.Metadata.Lifecycles, func(a, b client.RuntimeLifecycleView) bool {
+	if !slices.EqualFunc(previous.Metadata.Lifecycles, runtimeArg.Metadata.Lifecycles, func(a, b wiretypes.RuntimeLifecycleView) bool {
 		return reflect.DeepEqual(a, b)
 	}) {
 		for _, operation := range previous.Metadata.Lifecycles {
@@ -516,14 +516,14 @@ func projectActivity(runtimeArg *client.RuntimeProjection, previous *client.Runt
 			changed[id] = struct{}{}
 		}
 	}
-	if !slices.EqualFunc(previous.Metadata.Reviews, runtimeArg.Metadata.Reviews, func(a, b client.RuntimeReviewView) bool {
+	if !slices.EqualFunc(previous.Metadata.Reviews, runtimeArg.Metadata.Reviews, func(a, b wiretypes.RuntimeReviewView) bool {
 		return reflect.DeepEqual(a, b)
 	}) {
 		before := projectActivityReviewsBySession(previous.Metadata.Reviews)
 		after := projectActivityReviewsBySession(runtimeArg.Metadata.Reviews)
-		differs := func(reviews []client.RuntimeReviewView) {
+		differs := func(reviews []wiretypes.RuntimeReviewView) {
 			for _, review := range reviews {
-				if !slices.EqualFunc(before[review.SessionID], after[review.SessionID], func(a, b *client.RuntimeReviewView) bool {
+				if !slices.EqualFunc(before[review.SessionID], after[review.SessionID], func(a, b *wiretypes.RuntimeReviewView) bool {
 					return reflect.DeepEqual(a, b)
 				}) {
 					changed[review.SessionID] = struct{}{}
@@ -551,24 +551,24 @@ func projectActivity(runtimeArg *client.RuntimeProjection, previous *client.Runt
 	// Keep the worker's own state separate from the published family verdict.
 	// Unchanged descendants may still have busy descendants of their own.
 	type ownEntry struct {
-		verdict client.SessionVerdict
+		verdict wiretypes.SessionVerdict
 		present bool
 	}
 	own := map[string]ownEntry{}
-	ownOf := func(id string) (client.SessionVerdict, bool) {
+	ownOf := func(id string) (wiretypes.SessionVerdict, bool) {
 		if entry, memoized := own[id]; memoized {
 			return entry.verdict, entry.present
 		}
 		var entry ownEntry
 		if record := runtimeArg.Records.GetShared(id); record != nil {
-			var lifecycle *client.RuntimeLifecycleKind
+			var lifecycle *wiretypes.RuntimeLifecycleKind
 			if kind, ok := lifecycles[id]; ok {
 				lifecycle = &kind
 			}
 			entry = ownEntry{verdict: ownVerdict(runtimeArg, committed, id, record, lifecycle), present: true}
 		} else if native := runtimeArg.NativeAgents.GetShared(id); native != nil {
 			running := native.Agent.State == core.NativeAgentStateRunning
-			entry = ownEntry{verdict: client.SessionVerdict{
+			entry = ownEntry{verdict: wiretypes.SessionVerdict{
 				Working:         running,
 				Unfinished:      running,
 				InterruptMember: running && native.Agent.Capabilities.Cancel,
@@ -588,7 +588,7 @@ func projectActivity(runtimeArg *client.RuntimeProjection, previous *client.Runt
 				families[native] = struct{}{}
 			}
 		}
-		for _, projection := range []*client.RuntimeProjection{previous, runtimeArg} {
+		for _, projection := range []*wiretypes.RuntimeProjection{previous, runtimeArg} {
 			visited := map[string]struct{}{}
 			pending := &id
 			for pending != nil {
@@ -697,7 +697,7 @@ func changedKeys[V any](changes iter.Seq2[string, *V]) iter.Seq[string] {
 }
 
 // sessionTailsEqual is `SessionTail: PartialEq` for snapshot diffs.
-func sessionTailsEqual(a, b *client.SessionTail) bool { return client.SessionTailEqual(a, b) }
+func sessionTailsEqual(a, b *wiretypes.SessionTail) bool { return wiretypes.SessionTailEqual(a, b) }
 
 // targetsEqual is `config.targets == config.targets`; an absent map and an
 // empty one are the same map in Rust.
@@ -709,8 +709,8 @@ func targetsEqual(a, b map[string]core.TargetTemplate) bool {
 }
 
 // Nested in `project_activity` in Rust.
-func projectActivityReviewsBySession(reviews []client.RuntimeReviewView) map[string][]*client.RuntimeReviewView {
-	grouped := map[string][]*client.RuntimeReviewView{}
+func projectActivityReviewsBySession(reviews []wiretypes.RuntimeReviewView) map[string][]*wiretypes.RuntimeReviewView {
+	grouped := map[string][]*wiretypes.RuntimeReviewView{}
 	for i := range reviews {
 		review := &reviews[i]
 		grouped[review.SessionID] = append(grouped[review.SessionID], review)
@@ -754,7 +754,7 @@ func (interruptTargetKeySnapshot) isInterruptTargetKey()        {}
 func interruptTargetKeysEqual(a, b interruptTargetKey) bool { return reflect.DeepEqual(a, b) }
 
 // Rust: `InterruptTargetKey::from_projection`.
-func interruptTargetKeyFromProjection(view *client.RuntimeSessionView, live *core.RelayOperationalState, command core.RelayCommand) interruptTargetKey {
+func interruptTargetKeyFromProjection(view *wiretypes.RuntimeSessionView, live *core.RelayOperationalState, command core.RelayCommand) interruptTargetKey {
 	if cancel, ok := command.(core.RelayCommandCancelTurnTarget); ok {
 		switch target := cancel.Target.(type) {
 		case core.TurnInterruptTargetActivePrompt:
@@ -793,7 +793,7 @@ type interruptAdmissionEntry struct {
 type interruptAdmissionState interface{ isInterruptAdmissionState() }
 
 type interruptAdmissionStateInFlight struct {
-	value *sessionruntime.WatchReceiver[*sessionruntime.Result[struct{}]]
+	value *async.WatchReceiver[*async.Result[struct{}]]
 }
 
 type interruptAdmissionStateAccepted struct{}
@@ -809,7 +809,7 @@ type interruptAdmissionLeader struct {
 }
 
 type interruptAdmissionWaitInFlight struct {
-	value *sessionruntime.WatchReceiver[*sessionruntime.Result[struct{}]]
+	value *async.WatchReceiver[*async.Result[struct{}]]
 }
 
 type interruptAdmissionAlreadyAccepted struct{}
@@ -819,10 +819,10 @@ func (interruptAdmissionWaitInFlight) isInterruptAdmission()    {}
 func (interruptAdmissionAlreadyAccepted) isInterruptAdmission() {}
 
 type interruptAdmissionGuard struct {
-	admissions *controller.Mutex[map[string][]interruptAdmissionEntry]
+	admissions *async.Mutex[map[string][]interruptAdmissionEntry]
 	sessionID  string
 	key        interruptTargetKey
-	resultTx   *sessionruntime.WatchSender[*sessionruntime.Result[struct{}]]
+	resultTx   *async.WatchSender[*async.Result[struct{}]]
 	settled    bool
 }
 
@@ -849,7 +849,7 @@ func (i *interruptAdmissionGuard) removeInFlight(admissions map[string][]interru
 	}
 }
 
-func (i *interruptAdmissionGuard) finish(result sessionruntime.Result[struct{}]) error {
+func (i *interruptAdmissionGuard) finish(result async.Result[struct{}]) error {
 	i.settled = true
 	admissions := i.admissions.Lock()
 	if entries, ok := (*admissions)[i.sessionID]; ok {
@@ -867,7 +867,7 @@ func (i *interruptAdmissionGuard) finish(result sessionruntime.Result[struct{}])
 	i.admissions.Unlock()
 	shared := result
 	if result.Err != nil {
-		shared = sessionruntime.Result[struct{}]{Err: errors.New(result.Err.Error())}
+		shared = async.Result[struct{}]{Err: errors.New(result.Err.Error())}
 	}
 	// The send fails only when every receiver is gone: nobody waits.
 	_ = i.resultTx.Send(&shared)
@@ -883,10 +883,10 @@ func (i *interruptAdmissionGuard) Drop() {
 	i.removeInFlight(*admissions)
 	i.admissions.Unlock()
 	// The send fails only when every receiver is gone: nobody waits.
-	_ = i.resultTx.Send(&sessionruntime.Result[struct{}]{Err: errors.New("interrupt submission was cancelled")})
+	_ = i.resultTx.Send(&async.Result[struct{}]{Err: errors.New("interrupt submission was cancelled")})
 }
 
-func (r *RuntimeState) admitTurnInterrupt(runtimeArg *client.RuntimeProjection, id string, key interruptTargetKey) interruptAdmission {
+func (r *RuntimeState) admitTurnInterrupt(runtimeArg *wiretypes.RuntimeProjection, id string, key interruptTargetKey) interruptAdmission {
 	admissions := r.interruptAdmissions.Lock()
 	defer r.interruptAdmissions.Unlock()
 	for sessionID, entries := range *admissions {
@@ -909,7 +909,7 @@ func (r *RuntimeState) admitTurnInterrupt(runtimeArg *client.RuntimeProjection, 
 		}
 		return interruptAdmissionAlreadyAccepted{}
 	}
-	resultTx, resultRx := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
+	resultTx, resultRx := async.NewWatch[*async.Result[struct{}]](nil)
 	(*admissions)[id] = append(entries, interruptAdmissionEntry{
 		key:   key,
 		state: interruptAdmissionStateInFlight{value: resultRx},
@@ -933,7 +933,7 @@ func (r *RuntimeState) interruptTurn(ctx context.Context, id string) error {
 	return r.submitTurnInterrupt(ctx, &runtimeArg, id, false)
 }
 
-func (r *RuntimeState) submitTurnInterrupt(ctx context.Context, runtimeArg *client.RuntimeProjection, id string, includeQuestion bool) error {
+func (r *RuntimeState) submitTurnInterrupt(ctx context.Context, runtimeArg *wiretypes.RuntimeProjection, id string, includeQuestion bool) error {
 	view := runtimeArg.Sessions.GetShared(id)
 	var live *core.RelayOperationalState
 	if view != nil && view.Operational != nil {
@@ -963,7 +963,7 @@ func (r *RuntimeState) submitTurnInterrupt(ctx context.Context, runtimeArg *clie
 	case interruptAdmissionAlreadyAccepted:
 		return nil
 	case interruptAdmissionWaitInFlight:
-		outcome, err := admission.value.WaitFor(ctx, func(result *sessionruntime.Result[struct{}]) bool { return result != nil })
+		outcome, err := admission.value.WaitFor(ctx, func(result *async.Result[struct{}]) bool { return result != nil })
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
@@ -974,7 +974,7 @@ func (r *RuntimeState) submitTurnInterrupt(ctx context.Context, runtimeArg *clie
 	case interruptAdmissionLeader:
 		guard := admission.value
 		defer guard.Drop()
-		var result sessionruntime.Result[struct{}]
+		var result async.Result[struct{}]
 		result.Err = func() error {
 			worker, err := r.sessionManager.Session(ctx, id)
 			if err != nil {
@@ -1003,12 +1003,12 @@ func (r *RuntimeState) interruptAll(ctx context.Context, root string) (client.In
 	return r.interruptAllInCapture(ctx, &runtimeArg, root)
 }
 
-func (r *RuntimeState) interruptAllInCapture(ctx context.Context, runtimeArg *client.RuntimeProjection, root string) (client.InterruptAllResult, error) {
+func (r *RuntimeState) interruptAllInCapture(ctx context.Context, runtimeArg *wiretypes.RuntimeProjection, root string) (client.InterruptAllResult, error) {
 	kids := verdictsChildren(runtimeArg)
-	targets := interruptTargets(root, runtimeArg, kids, func(id string) (client.SessionVerdict, bool) {
+	targets := interruptTargets(root, runtimeArg, kids, func(id string) (wiretypes.SessionVerdict, bool) {
 		verdict := runtimeArg.Verdicts.GetShared(id)
 		if verdict == nil {
-			return client.SessionVerdict{}, false
+			return wiretypes.SessionVerdict{}, false
 		}
 		return *verdict, true
 	})
@@ -1042,10 +1042,10 @@ func (r *RuntimeState) interruptAllInCapture(ctx context.Context, runtimeArg *cl
 		}()
 	}
 	dispatched.Wait()
-	failures := []client.DaemonPair[string, string]{}
+	failures := []wiretypes.DaemonPair[string, string]{}
 	for index, err := range results {
 		if err != nil {
-			failures = append(failures, client.DaemonPair[string, string]{First: targets[index], Second: err.Error()})
+			failures = append(failures, wiretypes.DaemonPair[string, string]{First: targets[index], Second: err.Error()})
 		}
 	}
 	return client.InterruptAllResult{Requested: uint64(len(targets)), Failures: failures}, nil

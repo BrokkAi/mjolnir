@@ -17,6 +17,7 @@ import (
 	"time"
 
 	acpunstable "github.com/BrokkAi/acp-go/schema/unstable"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -1824,7 +1825,7 @@ func (c *RelayClient) ReadPendingElicitation(ctx context.Context, elicitationID 
 	return nil, errors.New("relay returned an unexpected pending question response")
 }
 
-func (c *RelayClient) SetAdoptionWaitProgress(progress *WatchSender[*[]string]) {
+func (c *RelayClient) SetAdoptionWaitProgress(progress *async.WatchSender[*[]string]) {
 	c.adoptionWaitProgress = progress
 }
 

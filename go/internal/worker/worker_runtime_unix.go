@@ -8,7 +8,7 @@
 // submodules: a CancellationToken is a context.Context (observed) together
 // with its context.CancelFunc (cancelled); a JoinHandle is a
 // *core.JoinHandle, aborted through the cancel function of the context its
-// task runs under; a watch channel is a *core.Watch; a TaskTracker is a
+// task runs under; a watch channel is a *async.WatchCell; a TaskTracker is a
 // *sync.WaitGroup. The ACP command channel and the dispatch wake channel are
 // commandChannel (worker_runtime_channels.go) and dispatchWakeChannel below,
 // because their senders must see a receiver that is gone, and dispatch must
@@ -42,6 +42,7 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
@@ -470,7 +471,7 @@ func (s *sharedSubagents) currentEndpoint() *SubagentEndpoint {
 // to GitHub items has the endpoint but no socket a model's tools could reach.
 // A newly opened endpoint is published in the preparation's services, so
 // connected clients and their waits see it at once.
-func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, relay *RelayCell, subagentKind *core.SubagentKind, handbackTool bool, serveSocket bool, preparation *core.Watch[preparationSnapshot]) (*SubagentEndpoint, error) {
+func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, relay *RelayCell, subagentKind *core.SubagentKind, handbackTool bool, serveSocket bool, preparation *async.WatchCell[preparationSnapshot]) (*SubagentEndpoint, error) {
 	endpoint, err := func() (*SubagentEndpoint, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -749,7 +750,7 @@ type acpPreparationSetup struct {
 // preparedAcpSetup is a built ACP setup, ready for its bridge to start.
 type preparedAcpSetup struct {
 	commandsTx          *commandChannel
-	commandsRx          <-chan CommandRequest
+	commandsRx          *async.MpscReceiver[CommandRequest]
 	eventsTx            *RuntimeEventSender
 	eventsRx            *runtimeEventReceiver
 	userShells          *UserShellRegistry
@@ -1014,7 +1015,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	guardHandedOn = true
 	return &preparedAcpSetup{
 		commandsTx:          commands,
-		commandsRx:          commands.receiver(),
+		commandsRx:          commands.rx,
 		eventsTx:            events,
 		eventsRx:            eventsRx,
 		userShells:          userShells,
@@ -1129,7 +1130,7 @@ func (p *preparationThreads) idleNow() <-chan struct{} {
 // token (ctx, cancelled through cancel) is then the one fact that makes this
 // refusal a cancellation rather than a startup failure. On refusal the wakes
 // stay with the preparation for the sealed relay.
-func publishStarted(ctx context.Context, cancel context.CancelFunc, relay *RelayCell, status *core.Watch[preparationSnapshot], dispatchWakes **dispatchWakeChannel, services preparedConnectionServices) (*dispatchWakeChannel, error) {
+func publishStarted(ctx context.Context, cancel context.CancelFunc, relay *RelayCell, status *async.WatchCell[preparationSnapshot], dispatchWakes **dispatchWakeChannel, services preparedConnectionServices) (*dispatchWakeChannel, error) {
 	return RelayWriteResult(relay, func(guard *DurableRelay) (*dispatchWakeChannel, error) {
 
 		if guard.SealedByClose() || guard.isQuiesced() {
@@ -1159,7 +1160,7 @@ func publishStarted(ctx context.Context, cancel context.CancelFunc, relay *Relay
 // exists, and nothing after the publication can fail, so a Started worker
 // always has a coordinator. ctx and cancel are the preparation's
 // cancellation token.
-func startBridge(ctx context.Context, cancel context.CancelFunc, setup *preparedAcpSetup, antigravityRefresh *antigravityRefreshChannel, relay *RelayCell, dispatchWakes **dispatchWakeChannel, monitors *taskMonitors, capture *WorkObserver, runtime *core.Runtime, status *core.Watch[preparationSnapshot]) (*startedBridgeTasks, error) {
+func startBridge(ctx context.Context, cancel context.CancelFunc, setup *preparedAcpSetup, antigravityRefresh *antigravityRefreshChannel, relay *RelayCell, dispatchWakes **dispatchWakeChannel, monitors *taskMonitors, capture *WorkObserver, runtime *core.Runtime, status *async.WatchCell[preparationSnapshot]) (*startedBridgeTasks, error) {
 	quiesce := newQuiesceQueue()
 	wakes, err := publishStarted(ctx, cancel, relay, status, dispatchWakes, preparedConnectionServices{
 		commands:  setup.commandsTx,
@@ -1196,7 +1197,7 @@ func startBridge(ctx context.Context, cancel context.CancelFunc, setup *prepared
 	started.acpTask = core.Spawn(func() error {
 		// The runtime owns the receiving side: once it stops, a sender sees
 		// the closed channel, as when Rust drops the receiver.
-		defer commands.closeReceiver()
+		defer commands.rx.Drop()
 		return runWithGuardian(acpContext, setup.acpSpec, setup.commandsRx, setup.eventsTx, relay.guardian)
 	})
 	started.eventTask, started.eventAbort = spawnEventCoordinator(setup, relay, wakes, monitors, capture, antigravityRefresh, quiesce, acpExited)
@@ -1245,7 +1246,7 @@ func (c cancelPreparationOnDrop) Close() { c() }
 // breadcrumb within the step's budget. ctx is the preparation's cancellation
 // token. Without a status (an in-place restart of a running worker) it only
 // returns the step's budget.
-func preparationStep(ctx context.Context, root string, status *core.Watch[preparationSnapshot], step string, timeout time.Duration) (preparationStepBudget, error) {
+func preparationStep(ctx context.Context, root string, status *async.WatchCell[preparationSnapshot], step string, timeout time.Duration) (preparationStepBudget, error) {
 	budget := newPreparationStepBudget(ctx, step, timeout)
 	if status == nil {
 		return budget, nil
@@ -1322,12 +1323,12 @@ func clearSyncStaging(root string) error {
 // the controller names, or until core.RelayChangeWaitBound passes. The state
 // is built as an attach builds it, preparation included, so its digest is
 // the one the controller holds.
-func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watch[preparationSnapshot], subagents *SubagentEndpoint, feed *subagentFeed, guardianGeneration *uint64, gitRefGeneration *uint64, supportsGitRefs bool, afterOrdinal uint64, stateDigest *string) (core.RelayResponseBody, error) {
+func waitForChange(ctx context.Context, relay *RelayCell, preparation *async.WatchCell[preparationSnapshot], subagents *SubagentEndpoint, feed *subagentFeed, guardianGeneration *uint64, gitRefGeneration *uint64, supportsGitRefs bool, afterOrdinal uint64, stateDigest *string) (core.RelayResponseBody, error) {
 	releases := relay.Releases()
 	guardian := relay.guardian.Changes()
 	gitRefs := relay.gitRefChanges
 	jev := core.RateLimitChanges()
-	var generations *core.Watch[uint64]
+	var generations *async.WatchCell[uint64]
 	if subagents != nil {
 		generations = subagents.generations()
 	}
@@ -2059,7 +2060,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 			}
 		})
 	}
-	cpu := core.NewWatch(cpuRead{})
+	cpu := async.NewWatchCell(cpuRead{})
 	cpuContext, stopCPU := context.WithCancel(context.Background())
 	defer stopCPU()
 	cpuTask := core.Spawn(func() struct{} {
@@ -2143,7 +2144,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	suspendSessionID := config.SessionID
 
 	initialStep := "login-resolve"
-	preparationStatus := core.NewWatch(preparationSnapshot{
+	preparationStatus := async.NewWatchCell(preparationSnapshot{
 		state: core.HarnessPreparationPreparing{Step: initialStep, SinceMs: time.Now().UnixMilli()},
 	})
 	// Deferred before the preparation's cancellation and the client task's
@@ -2734,7 +2735,7 @@ func (w *preparationWriter) release() {
 // superviseHarnessPreparation prepares and starts the harness, owning the
 // dispatch wakes until a coordinator takes them. ctx and cancel are the
 // preparation's cancellation token.
-func superviseHarnessPreparation(ctx context.Context, cancel context.CancelFunc, setup harnessPreparationSetup, dispatchWakes *dispatchWakeChannel, status *core.Watch[preparationSnapshot]) preparationOutcome {
+func superviseHarnessPreparation(ctx context.Context, cancel context.CancelFunc, setup harnessPreparationSetup, dispatchWakes *dispatchWakeChannel, status *async.WatchCell[preparationSnapshot]) preparationOutcome {
 	wakes := dispatchWakes
 	running, stop := supervisePreparation(ctx, setup.root, setup.relay.preparationWriter, status, func(prepCtx context.Context) (*runningHarness, error) {
 		return prepareAndStartHarness(prepCtx, cancel, setup, &wakes, status)
@@ -2764,7 +2765,7 @@ func superviseHarnessPreparation(ctx context.Context, cancel context.CancelFunc,
 // stopping, or it keeps serving a sealed relay while the cancelled threads
 // finish under their step's bound, and the controller stops the worker
 // before it removes any of its files.
-func supervisePreparation[T any](ctx context.Context, root string, gate *preparationGate, status *core.Watch[preparationSnapshot], preparation func(ctx context.Context) (T, error)) (T, preparationStop) {
+func supervisePreparation[T any](ctx context.Context, root string, gate *preparationGate, status *async.WatchCell[preparationSnapshot], preparation func(ctx context.Context) (T, error)) (T, preparationStop) {
 	var zero T
 	writer, refusal := tryAcquirePreparationWriter(gate, "worker startup")
 	if refusal != nil {
@@ -2990,7 +2991,7 @@ func applyProfileConfiguration(
 	config *core.WorkerLaunchConfig,
 	capabilities profileCapabilities,
 	baseEnvironment map[string]string,
-	status *core.Watch[preparationSnapshot],
+	status *async.WatchCell[preparationSnapshot],
 ) (profileRegistration bool, boundaryMailboxHookAvailable bool, mailboxDeliveryMode *core.MailboxDeliveryMode, err error) {
 	credentialsEndpoint, credentialsErr := credentialEndpoint(config)
 	credentialHome := func() (string, error) {
@@ -3336,7 +3337,7 @@ func prepareHarnessEnvironment(
 	root string,
 	config *core.WorkerLaunchConfig,
 	relay *RelayCell,
-	status *core.Watch[preparationSnapshot],
+	status *async.WatchCell[preparationSnapshot],
 	recordLaunchBaseline bool,
 ) (*preparedHarnessEnvironment, error) {
 	prepared, err := prepareHarnessPrivate(ctx, root, config, relay, status, recordLaunchBaseline)
@@ -3375,7 +3376,7 @@ func prepareHarnessPrivate(
 	root string,
 	config *core.WorkerLaunchConfig,
 	relay *RelayCell,
-	status *core.Watch[preparationSnapshot],
+	status *async.WatchCell[preparationSnapshot],
 	recordLaunchBaseline bool,
 ) (_ *preparedHarnessEnvironment, err error) {
 	// setup is the launch's Git setup generation while this function holds
@@ -3703,7 +3704,7 @@ func (h *stepHandoff[T]) abandon() {
 
 // prepareAndStartHarness prepares the session's harness and starts its
 // bridge. ctx and cancel are the preparation's cancellation token.
-func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setup harnessPreparationSetup, dispatchWakes **dispatchWakeChannel, status *core.Watch[preparationSnapshot]) (*runningHarness, error) {
+func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setup harnessPreparationSetup, dispatchWakes **dispatchWakeChannel, status *async.WatchCell[preparationSnapshot]) (*runningHarness, error) {
 	// The refresh requests are the coordinator's once the bridge starts;
 	// until then a failure ends them, as dropping Rust's setup does.
 	refreshHandedOff := false
@@ -3904,8 +3905,8 @@ type connectionRuntime struct {
 	// session has none.
 	reviewer    *reviewCapture
 	subagents   *SubagentEndpoint
-	cpu         *core.Watch[cpuRead]
-	preparation *core.Watch[preparationSnapshot]
+	cpu         *async.WatchCell[cpuRead]
+	preparation *async.WatchCell[preparationSnapshot]
 	// preparationCancel cancels the harness preparation; nil without one.
 	preparationCancel context.CancelFunc
 	hasSubagentTools  bool
@@ -5161,7 +5162,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 // harness is running. ended is true when the connection went away first.
 // The reply is written without waiting for the peer, while the reply guard
 // keeps the worker's shutdown back until the answer is on the wire.
-func serveQuiesce(ctx context.Context, stream net.Conn, relay *RelayCell, frames <-chan connectionFrame, envelope core.RelayRequestEnvelope, preparation *core.Watch[preparationSnapshot], preparationCancel context.CancelFunc, sessionID string, mutationGuard **requestMutationGuard) (ended bool, err error) {
+func serveQuiesce(ctx context.Context, stream net.Conn, relay *RelayCell, frames <-chan connectionFrame, envelope core.RelayRequestEnvelope, preparation *async.WatchCell[preparationSnapshot], preparationCancel context.CancelFunc, sessionID string, mutationGuard **requestMutationGuard) (ended bool, err error) {
 	// The relay protocol is strictly request-then-response per connection:
 	// whatever arrives before the answer is the peer going away or breaking it.
 	interrupted := func(frame connectionFrame) (bool, error) {
@@ -5273,7 +5274,7 @@ func serveQuiesce(ctx context.Context, stream net.Conn, relay *RelayCell, frames
 // an answer, or "wait for in-flight mutations first". Until the harness is
 // prepared (or once the relay is quiesced) the worker answers here itself;
 // otherwise the answer comes from the coordinator and body is nil.
-func decideQuiesce(state *DurableRelay, validation *core.RelayRequestEnvelope, request core.RelayRequest, preparation *core.Watch[preparationSnapshot], preparationCancel context.CancelFunc, gate *quiesceMutationGate, shutdown *quiesceShutdown) preparationQuiesce {
+func decideQuiesce(state *DurableRelay, validation *core.RelayRequestEnvelope, request core.RelayRequest, preparation *async.WatchCell[preparationSnapshot], preparationCancel context.CancelFunc, gate *quiesceMutationGate, shutdown *quiesceShutdown) preparationQuiesce {
 	var snapshot preparationSnapshot
 	if preparation != nil {
 		snapshot = preparation.Borrow()
@@ -5452,17 +5453,16 @@ func (w *dispatchWakeChannel) closeReceiver() {
 // this runtime and the ACP runtime receives from receiver(). Dispatch
 // reserves capacity before it claims durable work, so out-of-band senders
 // (compaction, elicitation answers) compete for the same slots instead of
-// stealing one a claim already counted on.
-type commandChannel = boundedChannel[CommandRequest]
+// stealing one a claim already counted on. A command the closed receiver
+// discards is released through releaseCommandRequest.
+type commandChannel = channelPair[CommandRequest]
 
 // commandPermit is one reserved slot of a commandChannel (Rust:
 // mpsc::Permit).
-type commandPermit = *boundedPermit[CommandRequest]
+type commandPermit = *async.MpscPermit[CommandRequest]
 
 func newCommandChannel(capacity int) *commandChannel {
-	channel := newBoundedChannel[CommandRequest](capacity)
-	channel.dropValue = releaseCommandRequest
-	return channel
+	return newChannelPair(capacity, releaseCommandRequest)
 }
 
 // inPlaceHarnessRestartGuard holds the relay's in-place restart reservation
@@ -5657,7 +5657,7 @@ func reloadErrorResponse(relay *RelayCell, operationID, message string) core.Rel
 // restart's HarnessRestarting.
 // preparationStatus is the preparation watch a lazily started sub-agent
 // socket is published through; nil without one (Rust's preparation_tx).
-func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell, credentials *sharedCredentials, relayRoot string, shared *sharedSubagents, preparationStatus *core.Watch[preparationSnapshot]) core.RelayResponseEnvelope {
+func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayRequestEnvelope, commands *commandChannel, relay *RelayCell, credentials *sharedCredentials, relayRoot string, shared *sharedSubagents, preparationStatus *async.WatchCell[preparationSnapshot]) core.RelayResponseEnvelope {
 	if runtime.GOOS == "windows" {
 		return core.RelayResponseEnvelope{
 			RequestID:       envelope.RequestID,
@@ -5871,7 +5871,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		OnRestart:             transition,
 		Resolved:              newReloadAckFor(resolved, action),
 	}
-	if err := commands.send(ctx, reload); err != nil {
+	if err := commands.Send(ctx, reload); err != nil {
 		prepared.Release()
 		action.discard()
 		sweepRetired()

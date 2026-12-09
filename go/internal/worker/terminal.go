@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -152,7 +153,7 @@ func (s *sharedTerminalBuffer) read() (string, bool) {
 type terminalProcessGroup struct {
 	// pid is the group leader, and the target of a group signal.
 	pid  int
-	exit *core.Watch[*TerminalExit]
+	exit *async.WatchCell[*TerminalExit]
 }
 
 // killIfLive signals the group only while its child has not been reaped:
@@ -166,7 +167,7 @@ func (g *terminalProcessGroup) killIfLive() {
 type terminalEntry struct {
 	group      terminalProcessGroup
 	buffer     *sharedTerminalBuffer
-	exit       *core.Watch[*TerminalExit]
+	exit       *async.WatchCell[*TerminalExit]
 	supervisor *core.JoinHandle[struct{}]
 }
 
@@ -231,7 +232,7 @@ func (r *TerminalRegistry) createWithID(terminalID string, spawn TerminalSpawn, 
 		return "", err
 	}
 	buffer := newSharedTerminalBuffer(spawn.OutputByteLimit)
-	exit := core.NewWatch[*TerminalExit](nil)
+	exit := async.NewWatchCell[*TerminalExit](nil)
 	supervisor := core.Spawn(func() struct{} {
 		superviseTerminal(terminalID, child, stdout, stderr, buffer, exit, events)
 		return struct{}{}
@@ -267,7 +268,7 @@ func (r *TerminalRegistry) Output(terminalID string) (TerminalSnapshot, bool) {
 
 // ExitReceiver is a watch a `terminal/wait_for_exit` task can await; false
 // for an unknown id.
-func (r *TerminalRegistry) ExitReceiver(terminalID string) (*core.Watch[*TerminalExit], bool) {
+func (r *TerminalRegistry) ExitReceiver(terminalID string) (*async.WatchCell[*TerminalExit], bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	entry, ok := r.terminals[terminalID]
@@ -391,7 +392,7 @@ func (s TerminalSpawn) DisplayCommand() string {
 // WaitForExit awaits a terminal's exit on a watch taken from the registry.
 // It returns the zero TerminalExit when ctx ends first, as Rust does when
 // the supervisor went away without recording an exit.
-func WaitForExit(ctx context.Context, exit *core.Watch[*TerminalExit]) TerminalExit {
+func WaitForExit(ctx context.Context, exit *async.WatchCell[*TerminalExit]) TerminalExit {
 	for {
 		changed := exit.Changed()
 		if value := exit.Borrow(); value != nil {
@@ -429,7 +430,7 @@ func superviseTerminal(
 	stdout io.ReadCloser,
 	stderr io.ReadCloser,
 	buffer *sharedTerminalBuffer,
-	exit *core.Watch[*TerminalExit],
+	exit *async.WatchCell[*TerminalExit],
 	events *RuntimeEventSender,
 ) {
 	// Both pipes drain concurrently: a child that fills either one stops

@@ -16,6 +16,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type SessionCommandRequest struct {
@@ -26,12 +27,12 @@ type SessionCommandRequest struct {
 
 func (v SessionCommandRequest) MarshalJSON() ([]byte, error) {
 	type plain SessionCommandRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *SessionCommandRequest) UnmarshalJSON(data []byte) error {
 	type plain SessionCommandRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type StartupPromptRequest struct {
@@ -45,12 +46,12 @@ type StartupPromptRequest struct {
 
 func (v StartupPromptRequest) MarshalJSON() ([]byte, error) {
 	type plain StartupPromptRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *StartupPromptRequest) UnmarshalJSON(data []byte) error {
 	type plain StartupPromptRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type StartupPromptOutcomesRequest struct {
@@ -59,12 +60,12 @@ type StartupPromptOutcomesRequest struct {
 
 func (v StartupPromptOutcomesRequest) MarshalJSON() ([]byte, error) {
 	type plain StartupPromptOutcomesRequest
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *StartupPromptOutcomesRequest) UnmarshalJSON(data []byte) error {
 	type plain StartupPromptOutcomesRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type AbandonedPromptRequest struct {
@@ -74,7 +75,7 @@ type AbandonedPromptRequest struct {
 
 func (v *AbandonedPromptRequest) UnmarshalJSON(data []byte) error {
 	type plain AbandonedPromptRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type SuspendPreflightRequest struct {
@@ -85,7 +86,7 @@ type SuspendPreflightRequest struct {
 
 func (v *SuspendPreflightRequest) UnmarshalJSON(data []byte) error {
 	type plain SuspendPreflightRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type RestartSessionRequest struct {
@@ -94,7 +95,7 @@ type RestartSessionRequest struct {
 
 func (v *RestartSessionRequest) UnmarshalJSON(data []byte) error {
 	type plain RestartSessionRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // CancelMoveRequest names the exact Move a move-scoped cancel may stop. The
@@ -106,7 +107,7 @@ type CancelMoveRequest struct {
 
 func (v *CancelMoveRequest) UnmarshalJSON(data []byte) error {
 	type plain CancelMoveRequest
-	return daemonDecodeStruct(data, (*plain)(v), true)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 
 type MoveSourcesRequest struct {
@@ -115,7 +116,7 @@ type MoveSourcesRequest struct {
 
 func (v *MoveSourcesRequest) UnmarshalJSON(data []byte) error {
 	type plain MoveSourcesRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type ImportSessionMetadata struct {
@@ -125,12 +126,12 @@ type ImportSessionMetadata struct {
 
 func (v ImportSessionMetadata) MarshalJSON() ([]byte, error) {
 	type plain ImportSessionMetadata
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *ImportSessionMetadata) UnmarshalJSON(data []byte) error {
 	type plain ImportSessionMetadata
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // LifecycleCompletion is how an accepted lifecycle operation ended.
@@ -164,25 +165,25 @@ func (LifecycleCompletionLifecycleFailed) isLifecycleCompletion()               
 func (LifecycleCompletionLifecycleObservationUnavailable) isLifecycleCompletion() {}
 
 func (LifecycleCompletionDone) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentJSON("outcome", "value", "done", nil)
+	return wiretypes.DaemonAdjacentJSON("outcome", "value", "done", nil)
 }
 
 func (v LifecycleCompletionMoveOutcome) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("outcome", "value", "move_outcome", v.Outcome)
+	return wiretypes.DaemonAdjacentValue("outcome", "value", "move_outcome", v.Outcome)
 }
 
 func (v LifecycleCompletionLifecycleFailed) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("outcome", "value", "lifecycle_failed", v.Detail)
+	return wiretypes.DaemonAdjacentValue("outcome", "value", "lifecycle_failed", v.Detail)
 }
 
 func (v LifecycleCompletionLifecycleObservationUnavailable) MarshalJSON() ([]byte, error) {
-	return daemonAdjacentValue("outcome", "value", "lifecycle_observation_unavailable", v.Receipt)
+	return wiretypes.DaemonAdjacentValue("outcome", "value", "lifecycle_observation_unavailable", v.Receipt)
 }
 
 // UnmarshalLifecycleCompletionJSON decodes a LifecycleCompletion by its
 // "outcome" tag, with its value under "value".
 func UnmarshalLifecycleCompletionJSON(data []byte) (LifecycleCompletion, error) {
-	name, body, err := daemonSplitAdjacent(data, "outcome", "value")
+	name, body, err := wiretypes.DaemonSplitAdjacent(data, "outcome", "value")
 	if err != nil {
 		return nil, err
 	}
@@ -191,24 +192,24 @@ func UnmarshalLifecycleCompletionJSON(data []byte) (LifecycleCompletion, error) 
 		return LifecycleCompletionDone{}, nil
 	case "move_outcome":
 		var v LifecycleCompletionMoveOutcome
-		if err := daemonDecodeRequired(body, "value", &v.Outcome); err != nil {
+		if err := wiretypes.DaemonDecodeRequired(body, "value", &v.Outcome); err != nil {
 			return nil, err
 		}
 		return v, nil
 	case "lifecycle_failed":
 		var v LifecycleCompletionLifecycleFailed
-		if err := daemonDecodeRequired(body, "value", &v.Detail); err != nil {
+		if err := wiretypes.DaemonDecodeRequired(body, "value", &v.Detail); err != nil {
 			return nil, err
 		}
 		return v, nil
 	case "lifecycle_observation_unavailable":
 		var v LifecycleCompletionLifecycleObservationUnavailable
-		if err := daemonDecodeRequired(body, "value", &v.Receipt); err != nil {
+		if err := wiretypes.DaemonDecodeRequired(body, "value", &v.Receipt); err != nil {
 			return nil, err
 		}
 		return v, nil
 	}
-	return nil, daemonUnknownVariant(name, []string{"done", "move_outcome", "lifecycle_failed", "lifecycle_observation_unavailable"})
+	return nil, wiretypes.DaemonUnknownVariant(name, []string{"done", "move_outcome", "lifecycle_failed", "lifecycle_observation_unavailable"})
 }
 
 // lifecycleCompletionBody decodes a LifecycleCompletion response body.
@@ -224,11 +225,11 @@ func (v *lifecycleCompletionBody) UnmarshalJSON(data []byte) error {
 
 // startupPromptOutcomesBody decodes a map of StartupPromptOutcome.
 type startupPromptOutcomesBody struct {
-	outcomes map[string]StartupPromptOutcome
+	outcomes map[string]wiretypes.StartupPromptOutcome
 }
 
 func (v *startupPromptOutcomesBody) UnmarshalJSON(data []byte) error {
-	return daemonDecodeValue(data, &v.outcomes)
+	return wiretypes.DaemonDecodeValue(data, &v.outcomes)
 }
 
 type TranscriptionProfile struct {
@@ -237,7 +238,7 @@ type TranscriptionProfile struct {
 
 func (v *TranscriptionProfile) UnmarshalJSON(data []byte) error {
 	type plain TranscriptionProfile
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 type TranscriptionResponse struct {
@@ -246,7 +247,7 @@ type TranscriptionResponse struct {
 
 func (v *TranscriptionResponse) UnmarshalJSON(data []byte) error {
 	type plain TranscriptionResponse
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 const StartupPromptIdentityConflictCode = "startup_prompt_identity_conflict"
@@ -276,7 +277,7 @@ func (c *HttpDaemonClient) QueueStartupPrompt(ctx context.Context, sessionID str
 	var failure *HttpApiError
 	if errors.As(err, &failure) && failure.Status == http.StatusConflict &&
 		failure.Code != nil && *failure.Code == StartupPromptIdentityConflictCode {
-		return StartupPromptIdentityConflict{}
+		return wiretypes.StartupPromptIdentityConflict{}
 	}
 	return err
 }
@@ -297,7 +298,7 @@ func (c *HttpDaemonClient) StartupPromptOutcomes(
 	ctx context.Context,
 	sessionID string,
 	request StartupPromptOutcomesRequest,
-) (map[string]StartupPromptOutcome, error) {
+) (map[string]wiretypes.StartupPromptOutcome, error) {
 	path, err := sessionPath(sessionID, "/startup-prompts/outcomes")
 	if err != nil {
 		return nil, err

@@ -1,0 +1,369 @@
+// The Electron main process: one window, the app's own protocol, and the
+// operating-system integration. Everything about sessions lives in the
+// renderer and the daemon; this file owns only what a browser tab cannot do.
+
+import { app, BrowserWindow, ipcMain, Menu, net, Notification, protocol, safeStorage, session, shell, type MenuItemConstructorOptions } from 'electron';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { extname, join, normalize, sep } from 'node:path';
+import { autoUpdater } from 'electron-updater';
+import { Connections, type Persisted, type StoredConnection } from './connections.ts';
+import { findMj, type Fetch } from './daemon.ts';
+import { installerFor, installMjolnir } from './installer.ts';
+import { forward, isDaemonPath } from './proxy.ts';
+
+const SCHEME = 'mj';
+const APP_ORIGIN = `${SCHEME}://app`;
+const DEEP_LINK = 'mjolnir';
+const rendererRoot = join(__dirname, '..', 'dist');
+
+// Must run before the app is ready. `standard` gives the scheme real origins
+// and relative URLs; `secure` makes it a secure context; `stream` lets the
+// daemon's event stream pass through as it arrives.
+protocol.registerSchemesAsPrivileged([
+  { scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+]);
+
+/** `--instance <name>` selects an isolated Mjolnir instance, as it does for `mj`. */
+function instanceArgument(): string[] {
+  const at = process.argv.indexOf('--instance');
+  const name = at >= 0 ? process.argv[at + 1] : undefined;
+  return name ? ['--instance', name] : [];
+}
+
+// Requests to daemons go through Chromium's network stack, so system proxies
+// and certificate stores apply. They must skip this app's own protocol.
+const daemonFetch: Fetch = (url, init) => net.fetch(url, { ...init, bypassCustomProtocolHandlers: true });
+
+function connectionsFile(): string {
+  return join(app.getPath('userData'), 'connections.json');
+}
+
+interface FileShape {
+  activeId: string | null;
+  remotes: (Omit<StoredConnection, 'cookie'> & { cookie: string | null; encrypted?: boolean })[];
+}
+
+/** Session cookies are stored encrypted with the operating system's key store when it has one. */
+async function loadConnections(): Promise<Persisted> {
+  let parsed: FileShape;
+  try {
+    parsed = JSON.parse(await readFile(connectionsFile(), 'utf8')) as FileShape;
+  } catch {
+    return { activeId: null, remotes: [] };
+  }
+  const remotes = (parsed.remotes ?? []).map(remote => {
+    let cookie = remote.cookie;
+    if (cookie && remote.encrypted) {
+      try {
+        cookie = safeStorage.decryptString(Buffer.from(cookie, 'base64'));
+      } catch {
+        cookie = null; // The key store changed; the person signs in again.
+      }
+    }
+    return { id: remote.id, name: remote.name, origin: remote.origin, cookie };
+  });
+  return { activeId: parsed.activeId ?? null, remotes };
+}
+
+async function saveConnections(state: Persisted): Promise<void> {
+  const encrypt = safeStorage.isEncryptionAvailable();
+  const file: FileShape = {
+    activeId: state.activeId,
+    remotes: state.remotes.map(remote => ({
+      id: remote.id,
+      name: remote.name,
+      origin: remote.origin,
+      // Without a key store the cookie is kept for this run only.
+      cookie: remote.cookie && encrypt ? safeStorage.encryptString(remote.cookie).toString('base64') : null,
+      encrypted: Boolean(remote.cookie && encrypt),
+    })),
+  };
+  await mkdir(app.getPath('userData'), { recursive: true });
+  await writeFile(connectionsFile(), JSON.stringify(file, null, 2), { mode: 0o600 });
+}
+
+const connections = new Connections({
+  fetch: daemonFetch,
+  findLocal: async () => ({ path: await findMj(process.env), prefix: instanceArgument() }),
+  env: process.env,
+  load: loadConnections,
+  save: saveConnections,
+});
+
+const CONTENT_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.woff2': 'font/woff2',
+  '.map': 'application/json',
+};
+
+// The same policy the daemon serves its viewer with: nothing inline, nothing
+// from another origin. Daemon calls are same-origin because they go through
+// this protocol.
+const CONTENT_SECURITY_POLICY =
+  "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; " +
+  "connect-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+async function serveRenderer(pathname: string): Promise<Response> {
+  const relative = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1));
+  const file = normalize(join(rendererRoot, relative));
+  if (file !== rendererRoot && !file.startsWith(rendererRoot + sep)) return new Response('Not found', { status: 404 });
+  try {
+    const body = await readFile(file);
+    return new Response(new Uint8Array(body), {
+      headers: {
+        'content-type': CONTENT_TYPES[extname(file)] ?? 'application/octet-stream',
+        'content-security-policy': CONTENT_SECURITY_POLICY,
+        'x-content-type-options': 'nosniff',
+        // Hashed bundles never change; the page itself is read fresh.
+        'cache-control': relative.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-store',
+      },
+    });
+  } catch {
+    return new Response('Not found', { status: 404 });
+  }
+}
+
+function handleProtocol(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  if (url.host !== 'app') return Promise.resolve(new Response('Not found', { status: 404 }));
+  if (isDaemonPath(url.pathname)) return forward(request, connections, daemonFetch);
+  // The shared client asks the daemon's root whether an upgrade handoff has
+  // ended. A page load of `/` wants the app; that probe wants the daemon.
+  if (url.pathname === '/' && request.headers.get('sec-fetch-dest') === 'empty') {
+    return forward(request, connections, daemonFetch);
+  }
+  return serveRenderer(url.pathname);
+}
+
+let window: BrowserWindow | null = null;
+let pendingSession: string | null = null;
+
+function send(channel: string, value: unknown): void {
+  window?.webContents.send(channel, value);
+}
+
+function command(name: string): () => void {
+  return () => send('mj:command', name);
+}
+
+function sessionFromLink(link: string | undefined): string | null {
+  if (!link?.startsWith(`${DEEP_LINK}://`)) return null;
+  const match = /^mjolnir:\/\/session\/([A-Za-z0-9_-]+)/.exec(link);
+  return match?.[1] ?? null;
+}
+
+function openSession(id: string): void {
+  if (!window) {
+    pendingSession = id;
+    return;
+  }
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  send('mj:open-session', id);
+}
+
+function buildMenu(): Menu {
+  const mac = process.platform === 'darwin';
+  const template: MenuItemConstructorOptions[] = [
+    ...(mac ? [{ role: 'appMenu' } as MenuItemConstructorOptions] : []),
+    {
+      label: 'File',
+      submenu: [
+        { label: 'New Session', accelerator: 'CmdOrCtrl+N', click: command('new-session') },
+        { label: 'Resume Session…', click: command('resume-session') },
+        { type: 'separator' },
+        mac ? { role: 'close' } : { role: 'quit' },
+      ],
+    },
+    { role: 'editMenu' },
+    {
+      label: 'View',
+      submenu: [
+        { label: 'Command Palette…', accelerator: 'CmdOrCtrl+K', click: command('palette') },
+        { label: 'Toggle Sidebar', accelerator: 'CmdOrCtrl+B', click: command('toggle-sidebar') },
+        { label: 'Toggle Changes Panel', accelerator: 'CmdOrCtrl+D', click: command('toggle-panel') },
+        { label: 'Toggle Split View', accelerator: 'CmdOrCtrl+\\', click: command('toggle-split') },
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { role: 'togglefullscreen' },
+        { type: 'separator' },
+        { role: 'reload' },
+        { role: 'toggleDevTools' },
+      ],
+    },
+    { role: 'windowMenu' },
+    {
+      role: 'help',
+      submenu: [{ label: 'Mjolnir Documentation', click: () => void shell.openExternal('https://mjolnir.brokk.ai/') }],
+    },
+  ];
+  return Menu.buildFromTemplate(template);
+}
+
+function createWindow(): void {
+  window = new BrowserWindow({
+    width: 1500,
+    height: 950,
+    minWidth: 900,
+    minHeight: 600,
+    show: false,
+    backgroundColor: '#0b0d12',
+    title: 'Mjolnir',
+    // On macOS the app draws its own title bar under the window buttons.
+    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const } : { autoHideMenuBar: true }),
+    webPreferences: {
+      preload: join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: true,
+    },
+  });
+  window.once('ready-to-show', () => window?.show());
+  window.on('closed', () => {
+    window = null;
+  });
+  // The window only ever shows the app. Links open in the person's browser.
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  window.webContents.on('will-navigate', (event, url) => {
+    if (url.startsWith(APP_ORIGIN + '/')) return;
+    event.preventDefault();
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+  });
+  window.webContents.once('did-finish-load', () => {
+    if (pendingSession) {
+      send('mj:open-session', pendingSession);
+      pendingSession = null;
+    }
+  });
+  void window.loadURL(APP_ORIGIN + '/');
+}
+
+function registerIpc(): void {
+  ipcMain.on('mj:version', event => {
+    event.returnValue = app.getVersion();
+  });
+  ipcMain.handle('mj:state', async () => {
+    await connections.settled();
+    return connections.state();
+  });
+  ipcMain.handle('mj:select', async (_event, id: unknown) => {
+    if (typeof id !== 'string') return;
+    await connections.select(id);
+    window?.webContents.reload();
+  });
+  ipcMain.handle('mj:add', (_event, input: unknown) => {
+    const { name, url } = (input ?? {}) as { name?: unknown; url?: unknown };
+    if (typeof name !== 'string' || typeof url !== 'string') return 'Give the daemon a name and an address.';
+    return connections.add({ name: name.slice(0, 80), url: url.slice(0, 2000) });
+  });
+  ipcMain.handle('mj:remove', async (_event, id: unknown) => {
+    if (typeof id !== 'string') return;
+    const wasActive = connections.state().activeId === id;
+    await connections.remove(id);
+    if (wasActive) window?.webContents.reload();
+  });
+  // One installation at a time: a second click joins the one that is running.
+  let installing: Promise<string | null> | null = null;
+  ipcMain.handle('mj:install', async () => {
+    installing ??= installMjolnir(daemonFetch, installerFor(process.platform), process.env, line => send('mj:install-output', line)).finally(() => {
+      installing = null;
+    });
+    const failure = await installing;
+    if (failure === null) {
+      await connections.select('local');
+      window?.webContents.reload();
+    }
+    return failure;
+  });
+  ipcMain.handle('mj:retry-local', async () => {
+    await connections.select('local');
+    window?.webContents.reload();
+  });
+  ipcMain.handle('mj:open-external', (_event, url: unknown) => {
+    if (typeof url === 'string' && /^https?:\/\//i.test(url)) return shell.openExternal(url);
+    return undefined;
+  });
+  ipcMain.on('mj:attention', (_event, count: unknown) => {
+    if (typeof count === 'number' && Number.isFinite(count)) app.setBadgeCount(Math.max(0, Math.floor(count)));
+  });
+  ipcMain.on('mj:notify', (_event, input: unknown) => {
+    const { title, body, sessionId } = (input ?? {}) as { title?: unknown; body?: unknown; sessionId?: unknown };
+    if (typeof title !== 'string' || typeof body !== 'string' || typeof sessionId !== 'string') return;
+    if (!Notification.isSupported()) return;
+    const notification = new Notification({ title: title.slice(0, 120), body: body.slice(0, 400) });
+    notification.on('click', () => openSession(sessionId));
+    notification.show();
+  });
+}
+
+/**
+ * Installed builds update themselves from the GitHub release: the new version
+ * downloads in the background and is installed when the app next quits. A
+ * build run from a checkout has nothing to update. A failed check (offline, or
+ * a macOS build that is not signed) is logged and never interrupts the person.
+ */
+function checkForUpdates(): void {
+  if (!app.isPackaged) return;
+  autoUpdater.on('error', error => console.warn('Update check failed:', error.message));
+  autoUpdater.on('update-downloaded', info => {
+    if (!Notification.isSupported()) return;
+    new Notification({ title: 'Mjolnir update ready', body: `Version ${info.version} installs when you quit Mjolnir.` }).show();
+  });
+  void autoUpdater.checkForUpdates().catch(() => undefined);
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.setAsDefaultProtocolClient(DEEP_LINK);
+  app.on('second-instance', (_event, argv) => {
+    const id = sessionFromLink(argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
+    if (id) openSession(id);
+    else if (window) {
+      if (window.isMinimized()) window.restore();
+      window.focus();
+    }
+  });
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    const id = sessionFromLink(url);
+    if (id) openSession(id);
+  });
+  app.on('window-all-closed', () => {
+    // Sessions run in the daemon and its workers; closing the window stops nothing.
+    if (process.platform !== 'darwin') app.quit();
+  });
+  app.on('activate', () => {
+    if (!window) createWindow();
+  });
+
+  void app.whenReady().then(async () => {
+    protocol.handle(SCHEME, handleProtocol);
+    // The renderer needs the clipboard, notifications and, for voice input,
+    // the microphone. Everything else a page could ask for is refused.
+    const allowed = new Set(['clipboard-read', 'clipboard-sanitized-write', 'notifications', 'media']);
+    session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => {
+      callback(contents.getURL().startsWith(APP_ORIGIN + '/') && allowed.has(permission));
+    });
+    registerIpc();
+    Menu.setApplicationMenu(buildMenu());
+    pendingSession = sessionFromLink(process.argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
+    // The window opens at once and shows "Connecting…"; finding or starting
+    // the daemon must not hold up the first paint.
+    void connections.start();
+    createWindow();
+    checkForUpdates();
+  });
+}

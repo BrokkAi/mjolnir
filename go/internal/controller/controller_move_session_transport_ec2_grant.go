@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -313,11 +314,11 @@ type ec2GrantInFlightInstall = struct {
 // Rust derives: Debug, Default
 type Ec2GrantCoordination struct {
 	lastAttemptID    atomic.Uint64
-	inFlightInstalls Mutex[map[struct {
+	inFlightInstalls async.Mutex[map[struct {
 		V0 Ec2GrantKey
 		V1 uint64
 	}]struct{}]
-	inFlightRevokes Mutex[map[Ec2GrantKey]struct{}]
+	inFlightRevokes async.Mutex[map[Ec2GrantKey]struct{}]
 }
 
 // The next attempt number: above every number this process handed out and
@@ -336,14 +337,14 @@ func (e *Ec2GrantCoordination) nextAttemptID(persistedMax uint64) uint64 {
 //
 // Rust derives: Debug, Default
 type InMemoryGrantStore struct {
-	records      Mutex[map[Ec2GrantKey]Ec2GrantRecord]
+	records      *async.Mutex[map[Ec2GrantKey]Ec2GrantRecord]
 	coordination *Ec2GrantCoordination
 }
 
 // Rust: `InMemoryGrantStore::new`.
 func NewInMemoryGrantStore() InMemoryGrantStore {
 	return InMemoryGrantStore{
-		records:      Mutex[map[Ec2GrantKey]Ec2GrantRecord]{value: map[Ec2GrantKey]Ec2GrantRecord{}},
+		records:      async.NewMutex(map[Ec2GrantKey]Ec2GrantRecord{}),
 		coordination: &Ec2GrantCoordination{},
 	}
 }
@@ -389,7 +390,7 @@ func sqliteCoordination() *Ec2GrantCoordination {
 
 // Nested in `sqlite_coordination` in Rust. Rust's `OnceLock` only defers
 // building the map to the first call, which a package variable does at load.
-var sqliteCoordinationByDataDir = NewMutex(map[string]*Ec2GrantCoordination{})
+var sqliteCoordinationByDataDir = async.NewMutex(map[string]*Ec2GrantCoordination{})
 
 // SQLite-backed [`Ec2GrantStore`] persisted in the daemon's `ec2_move_grants` table.
 //
@@ -831,7 +832,7 @@ type Ec2GrantManager[S Ec2GrantStore, C Ec2SecurityGroupClient] struct {
 }
 
 type inFlightTokenGuard struct {
-	set *Mutex[map[struct {
+	set *async.Mutex[map[struct {
 		V0 Ec2GrantKey
 		V1 uint64
 	}]struct{}]
@@ -852,7 +853,7 @@ func (i *inFlightTokenGuard) Drop() {
 }
 
 type inFlightRevokeGuard struct {
-	set *Mutex[map[Ec2GrantKey]struct{}]
+	set *async.Mutex[map[Ec2GrantKey]struct{}]
 	key Ec2GrantKey
 }
 

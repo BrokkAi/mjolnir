@@ -13,9 +13,9 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // dtValue is json!(..) as a Go value encoding/json writes with sorted keys,
@@ -94,14 +94,14 @@ func TestMaterializedSessionRoundTripPreservesTypedProjection(t *testing.T) {
 		}
 		dtEqual(t, string(dtMust(json.Marshal(loadedTool.Call))), expected)
 		dtEqual(t, string(dtMust(json.Marshal(before.Body))), string(dtMust(json.Marshal(after.Body))))
-		wire := client.TranscriptChange{
-			Kind: client.TranscriptChangeItems,
-			Items: client.TranscriptItems{
+		wire := wiretypes.TranscriptChange{
+			Kind: wiretypes.TranscriptChangeItems,
+			Items: wiretypes.TranscriptItems{
 				Upserts: []*core.TranscriptItem{after},
 			},
 		}
 		encoded := string(dtMust(json.Marshal(wire)))
-		var decoded client.TranscriptChange
+		var decoded wiretypes.TranscriptChange
 		dtOK(t, json.Unmarshal([]byte(encoded), &decoded))
 		dtEqual(t, string(dtMust(json.Marshal(decoded))), encoded)
 		dtTrue(t, strings.Contains(encoded, fmt.Sprintf(`"call":%s`, expected)))

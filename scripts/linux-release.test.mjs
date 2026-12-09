@@ -14,7 +14,7 @@ function fixture(t) {
 }
 function script(path, text) { writeFileSync(path, `#!/bin/bash\n${text}\n`, { mode: 0o755 }); }
 
-function installer(t, { broken = false, missing = false, corrupt = false, cached = false, cachedBroken = false, noSidecar = false } = {}) {
+function installer(t, { broken = false, missing = false, corrupt = false, cached = false, cachedBroken = false, noSidecar = false, implementation, pinned = true } = {}) {
   const dir = fixture(t);
   const bin = join(dir, 'bin');
   const bundle = join(dir, 'bundle');
@@ -34,17 +34,39 @@ function installer(t, { broken = false, missing = false, corrupt = false, cached
   const checksum = createHash('sha256').update(readFileSync(join(dir, asset))).digest('hex');
   writeFileSync(join(dir, `${asset}.sha256`), `${corrupt ? "0".repeat(64) : checksum}  ${asset}\n`);
   writeFileSync(join(cache, 'mj.sha256'), cached ? `${checksum}\n` : 'old-checksum\n');
-  writeFileSync(join(dir, 'release.json'), JSON.stringify({ tag_name: 'v9.9.9', assets: (noSidecar ? [asset] : [asset, `${asset}.sha256`]).map(name => ({ browser_download_url: `https://fixture.invalid/${name}` })) }));
+  // Every release also carries the Go build, listed first, so each test
+  // also shows that the default installs only the Rust archive.
+  const goBundle = join(dir, 'go-bundle');
+  mkdirSync(goBundle);
+  script(join(goBundle, 'mj'), 'echo "mj go fixture"');
+  for (const name of companions) script(join(goBundle, name), 'echo go-companion');
+  const goAsset = 'brokk-mjolnir-go-v9.9.9-linux-amd64.tar.gz';
+  assert.equal(spawnSync('tar', ['czf', join(dir, goAsset), '-C', goBundle, '.']).status, 0);
+  const goChecksum = createHash('sha256').update(readFileSync(join(dir, goAsset))).digest('hex');
+  writeFileSync(join(dir, `${goAsset}.sha256`), `${goChecksum}  ${goAsset}\n`);
+  const assets = [goAsset, `${goAsset}.sha256`, ...(noSidecar ? [asset] : [asset, `${asset}.sha256`])];
+  const url = (tag, name) => ({ browser_download_url: `https://fixture.invalid/download/${tag}/${name}` });
+  writeFileSync(join(dir, 'release.json'), JSON.stringify({ tag_name: 'v9.9.9', assets: assets.map(name => url('v9.9.9', name)) }));
+  // Newest first: a release without the Go build, a prerelease with it, and
+  // then v9.9.9.
+  const rustOnly = 'brokk-mjolnir-v9.9.11-x86_64-unknown-linux-gnu.tar.gz';
+  const prerelease = 'brokk-mjolnir-go-v9.9.10-rc.1-linux-amd64.tar.gz';
+  writeFileSync(join(dir, 'releases.json'), JSON.stringify([
+    { tag_name: 'v9.9.11', assets: [url('v9.9.11', rustOnly), url('v9.9.11', `${rustOnly}.sha256`)] },
+    { tag_name: 'v9.9.10-rc.1', assets: [url('v9.9.10-rc.1', prerelease), url('v9.9.10-rc.1', `${prerelease}.sha256`)] },
+    { tag_name: 'v9.9.9', assets: assets.map(name => url('v9.9.9', name)) },
+  ]));
   script(join(tools, 'uname'), 'case "$1" in -s) echo Linux;; -m) echo x86_64;; -o) echo GNU/Linux;; esac');
   script(join(tools, 'curl'), `while (( $# )); do
   case "$1" in -o) dest="$2"; shift 2;; *) url="$1"; shift;; esac
 done
 case "$url" in
-  https://api.github.com/*) cp "$FIXTURE/release.json" "$dest";;
+  https://api.github.com/*/releases/tags/v9.9.9) cp "$FIXTURE/release.json" "$dest";;
+  https://api.github.com/*/releases\?per_page=100) cp "$FIXTURE/releases.json" "$dest";;
   https://fixture.invalid/*) echo "$url" >> "$FIXTURE/downloads"; cp "$FIXTURE/\${url##*/}" "$dest";;
   *) exit 2;;
 esac`);
-  const result = spawnSync('bash', [join(root, 'install.sh')], { timeout: 30000, encoding: 'utf8', env: { ...process.env, HOME: dir, PROFILE: join(dir, 'profile'), PATH: `${tools}:${bin}:${process.env.PATH}`, MJOLNIR_INSTALL_DIR: bin, MJOLNIR_VERSION: 'v9.9.9', PREFIX: '', FIXTURE: dir } });
+  const result = spawnSync('bash', [join(root, 'install.sh')], { timeout: 30000, encoding: 'utf8', env: { ...process.env, HOME: dir, PROFILE: join(dir, 'profile'), PATH: `${tools}:${bin}:${process.env.PATH}`, MJOLNIR_INSTALL_DIR: bin, ...(pinned ? { MJOLNIR_VERSION: 'v9.9.9' } : {}), PREFIX: '', FIXTURE: dir, ...(implementation ? { MJOLNIR_IMPLEMENTATION: implementation } : {}) } });
   return { result, dir, bin, cache, old, checksum, companions, asset };
 }
 
@@ -73,6 +95,31 @@ test('installer refuses a release without a checksum sidecar', t => {
   assert.ok(!existsSync(join(f.dir, 'downloads')));
   assert.ok(!existsSync(join(f.dir, 'profile')));
   assert.doesNotMatch(f.result.stdout, /installer: done/);
+});
+
+test('installer installs the build MJOLNIR_IMPLEMENTATION names and only that one', t => {
+  // The Go archive is listed first; the default must still take Rust's.
+  const rust = installer(t);
+  assert.equal(rust.result.status, 0, rust.result.stderr);
+  assert.match(readFileSync(join(rust.bin, 'mj'), 'utf8'), /"mj fixture"/);
+  assert.doesNotMatch(readFileSync(join(rust.dir, 'downloads'), 'utf8'), /brokk-mjolnir-go-/);
+
+  const go = installer(t, { implementation: 'go' });
+  assert.equal(go.result.status, 0, go.result.stderr);
+  assert.match(readFileSync(join(go.bin, 'mj'), 'utf8'), /mj go fixture/);
+  for (const name of go.companions) assert.match(readFileSync(join(go.bin, name), 'utf8'), /go-companion/);
+  assert.match(readFileSync(join(go.dir, 'downloads'), 'utf8'), /brokk-mjolnir-go-v9\.9\.9-linux-amd64\.tar\.gz/);
+
+  // Unpinned, the Go build comes from the newest stable release that has it.
+  const newest = installer(t, { implementation: 'go', pinned: false });
+  assert.equal(newest.result.status, 0, newest.result.stderr);
+  assert.match(readFileSync(join(newest.bin, 'mj'), 'utf8'), /mj go fixture/);
+  assert.match(readFileSync(join(newest.dir, 'downloads'), 'utf8'), /download\/v9\.9\.9\/brokk-mjolnir-go-v9\.9\.9-linux-amd64\.tar\.gz/);
+
+  const unknown = installer(t, { implementation: 'java' });
+  assert.notEqual(unknown.result.status, 0);
+  assert.match(unknown.result.stderr, /MJOLNIR_IMPLEMENTATION must be rust or go/);
+  assert.equal(readFileSync(join(unknown.bin, 'mj'), 'utf8'), unknown.old);
 });
 
 test('installer repairs an unusable executable despite a matching cached checksum', t => {

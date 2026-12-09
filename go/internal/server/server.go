@@ -27,9 +27,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -105,7 +105,7 @@ type WorkerSourceCheck func(targetID string, harness *string) *string
 // ServerRequests are the action requests forwarded to the daemon admission
 // supervisor.
 type ServerRequests struct {
-	ActionTx sessionruntime.MpscSender[ControllerRequest]
+	ActionTx async.MpscSender[ControllerRequest]
 }
 
 // ServerOptions are the options for the daemon's phone service.
@@ -118,9 +118,9 @@ type ServerRequests struct {
 // by value as Rust clones it: every shared field is a handle.
 type ServerOptions struct {
 	Bind           netip.AddrPort
-	SnapshotRx     *sessionruntime.WatchReceiver[ViewerSnapshot]
-	ConversationRx *sessionruntime.WatchReceiver[core.SnapshotMap[string, client.WebBrowserTranscript]]
-	ActionTx       sessionruntime.MpscSender[ControllerRequest]
+	SnapshotRx     *async.WatchReceiver[ViewerSnapshot]
+	ConversationRx *async.WatchReceiver[core.SnapshotMap[string, client.WebBrowserTranscript]]
+	ActionTx       async.MpscSender[ControllerRequest]
 	// Shutdown ends the server when it is cancelled; ShutdownCancel is the
 	// cancel function of the context a daemon keeps (Rust's token clone).
 	Shutdown       context.Context
@@ -171,8 +171,8 @@ type codeGuardCell struct {
 // preferences path the daemon's `mj go` workflow saves to.
 func NewServerOptions(
 	bind netip.AddrPort,
-	snapshotRx *sessionruntime.WatchReceiver[ViewerSnapshot],
-	conversationRx *sessionruntime.WatchReceiver[core.SnapshotMap[string, client.WebBrowserTranscript]],
+	snapshotRx *async.WatchReceiver[ViewerSnapshot],
+	conversationRx *async.WatchReceiver[core.SnapshotMap[string, client.WebBrowserTranscript]],
 	requests ServerRequests,
 	browser BrowserSource,
 ) (ServerOptions, error) {

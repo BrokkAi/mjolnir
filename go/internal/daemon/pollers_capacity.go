@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -34,7 +34,7 @@ func (c *capacityProbeSet) refreshing(reading *core.TargetCapacityState) bool {
 // spawnDaemonCapacityPoller is the daemon's capacity poller, over
 // sampleCapacityTarget. It ends when the target feed's sender closes or the
 // update receiver closes.
-func spawnDaemonCapacityPoller() (*sessionruntime.WatchSender[capacityProbeSet], sessionruntime.MpscSender[struct{}], *sessionruntime.MpscReceiver[capacityPollUpdate]) {
+func spawnDaemonCapacityPoller() (*async.WatchSender[capacityProbeSet], async.MpscSender[struct{}], *async.MpscReceiver[capacityPollUpdate]) {
 	return spawnCapacityPollerWith(sampleCapacityTarget)
 }
 
@@ -96,17 +96,17 @@ func sampleCapacityTarget(ctx context.Context, target core.DeploymentCapacityTar
 // spawnCapacityPollerWith is the capacity poller over collect: one probe task
 // per target, started on the interval, on a refresh trigger and on a changed
 // target, and never two at once for one target.
-func spawnCapacityPollerWith(collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error)) (*sessionruntime.WatchSender[capacityProbeSet], sessionruntime.MpscSender[struct{}], *sessionruntime.MpscReceiver[capacityPollUpdate]) {
-	targetsTx, targetsRx := sessionruntime.NewWatch(capacityProbeSet{})
-	updatesTx, updatesRx := sessionruntime.NewMpsc[capacityPollUpdate](64)
-	triggersTx, triggersRx := sessionruntime.NewMpsc[struct{}](1)
+func spawnCapacityPollerWith(collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error)) (*async.WatchSender[capacityProbeSet], async.MpscSender[struct{}], *async.MpscReceiver[capacityPollUpdate]) {
+	targetsTx, targetsRx := async.NewWatch(capacityProbeSet{})
+	updatesTx, updatesRx := async.NewMpsc[capacityPollUpdate](64)
+	triggersTx, triggersRx := async.NewMpsc[struct{}](1)
 	goLogged("the capacity poller", func() {
 		runCapacityPoller(collect, targetsRx, updatesTx, triggersRx)
 	})
 	return targetsTx, triggersTx, updatesRx
 }
 
-func runCapacityPoller(collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error), targetsRx *sessionruntime.WatchReceiver[capacityProbeSet], updates sessionruntime.MpscSender[capacityPollUpdate], triggersRx *sessionruntime.MpscReceiver[struct{}]) {
+func runCapacityPoller(collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error), targetsRx *async.WatchReceiver[capacityProbeSet], updates async.MpscSender[capacityPollUpdate], triggersRx *async.MpscReceiver[struct{}]) {
 	ctx := context.Background()
 	defer targetsRx.Close()
 	var inputs capacityProbeSet
@@ -138,7 +138,7 @@ loop:
 			if !ok {
 				continue
 			}
-			var result sessionruntime.Result[*core.DeploymentCapacityUsage]
+			var result async.Result[*core.DeploymentCapacityUsage]
 			if joined.Err != nil {
 				result.Err = fmt.Errorf("capacity probe task failed: %w", joined.Err)
 			} else {
@@ -212,7 +212,7 @@ loop:
 		switch {
 		case joined.Err == nil && joined.Value.Err != nil:
 			slog.Warn("capacity probe failed during shutdown", "error", joined.Value.Err)
-		case joined.Err != nil && !errors.Is(joined.Err, sessionruntime.ErrAborted):
+		case joined.Err != nil && !errors.Is(joined.Err, async.ErrAborted):
 			slog.Error("capacity probe task failed during shutdown", "error", joined.Err)
 		}
 	}
@@ -221,7 +221,7 @@ loop:
 type capacitySamples struct {
 	// ctx is the parent of every probe's task.
 	ctx   context.Context
-	tasks *sessionruntime.JoinSet[sessionruntime.Result[*core.DeploymentCapacityUsage]]
+	tasks *async.JoinSet[async.Result[*core.DeploymentCapacityUsage]]
 	// Each running probe's target and the refresh count taken before it began.
 	targets map[uint64]struct {
 		V0 core.DeploymentCapacityTarget
@@ -233,7 +233,7 @@ type capacitySamples struct {
 func newCapacitySamples(ctx context.Context) capacitySamples {
 	return capacitySamples{
 		ctx:   ctx,
-		tasks: sessionruntime.NewJoinSet[sessionruntime.Result[*core.DeploymentCapacityUsage]](),
+		tasks: async.NewJoinSet[async.Result[*core.DeploymentCapacityUsage]](),
 		targets: map[uint64]struct {
 			V0 core.DeploymentCapacityTarget
 			V1 uint64
@@ -254,7 +254,7 @@ func (c *capacitySamples) schedule(targetsArg []core.DeploymentCapacityTarget, g
 			continue
 		}
 		sampled := target
-		handle := c.tasks.Spawn(c.ctx, func(ctx context.Context) sessionruntime.Result[*core.DeploymentCapacityUsage] {
+		handle := c.tasks.Spawn(c.ctx, func(ctx context.Context) async.Result[*core.DeploymentCapacityUsage] {
 			started := time.Now()
 			usage, found, err := collect(ctx, sampled)
 			slog.Debug("capacity probe completed",
@@ -262,12 +262,12 @@ func (c *capacitySamples) schedule(targetsArg []core.DeploymentCapacityTarget, g
 				"elapsed_ms", uint64(time.Since(started)/time.Millisecond),
 				"success", err == nil)
 			if err != nil {
-				return sessionruntime.Result[*core.DeploymentCapacityUsage]{Err: errors.New(errorChainText(err))}
+				return async.Result[*core.DeploymentCapacityUsage]{Err: errors.New(errorChainText(err))}
 			}
 			if !found {
-				return sessionruntime.Result[*core.DeploymentCapacityUsage]{}
+				return async.Result[*core.DeploymentCapacityUsage]{}
 			}
-			return sessionruntime.Result[*core.DeploymentCapacityUsage]{Value: &usage}
+			return async.Result[*core.DeploymentCapacityUsage]{Value: &usage}
 		})
 		c.targets[handle.ID()] = struct {
 			V0 core.DeploymentCapacityTarget
@@ -308,7 +308,7 @@ func collectCapacity(ctx context.Context, target *core.DeploymentCapacityTarget)
 			usage core.DeploymentCapacityUsage
 			err   error
 		}
-		tasks := sessionruntime.NewJoinSet[probed]()
+		tasks := async.NewJoinSet[probed]()
 		for _, probe := range target.Probes {
 			command := probe
 			tasks.Spawn(ctx, func(ctx context.Context) probed {

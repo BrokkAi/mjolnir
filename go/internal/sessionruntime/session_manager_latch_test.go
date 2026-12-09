@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -202,9 +203,9 @@ func TestIdleSuspendRefusesBufferedTurnBeforeBarrierReady(t *testing.T) {
 }
 
 // smFinalSync asks the actor for a final live sync and returns its answer.
-func smFinalSync(t *testing.T, commands MpscSender[ActorCommand]) *OneshotReceiver[Result[FinalSyncReceipt]] {
+func smFinalSync(t *testing.T, commands async.MpscSender[ActorCommand]) *async.OneshotReceiver[async.Result[FinalSyncReceipt]] {
 	t.Helper()
-	reply, response := NewOneshot[Result[FinalSyncReceipt]]()
+	reply, response := async.NewOneshot[async.Result[FinalSyncReceipt]]()
 	err := commands.Send(context.Background(), ActorCommandFinalLiveSync{Trigger: "test", HistoryOnly: false, Repositories: nil, Reply: reply})
 	if err != nil {
 		t.Fatal(err)
@@ -255,12 +256,12 @@ func TestFinalLiveSyncManagedWorker105FailsWaiter(t *testing.T) {
 	root := t.TempDir()
 	old := core.RelayManagedWorktreeSyncProtocol - 1
 	target := smLatchTarget(t, root, "", &old)
-	commandsTx, commandsRx := NewMpsc[ActorCommand](4)
-	releases := core.NewUnbounded[ReturnedConnection]()
-	retirementTx, retirementRx := NewWatch(false)
-	viewTx, viewRx := NewWatch(client.ManagedSessionView{})
+	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
+	releases := async.NewUnbounded[ReturnedConnection]()
+	retirementTx, retirementRx := async.NewWatch(false)
+	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
-	_, recoveryRx := NewWatch(target.WorkerRecovery)
+	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	var provider SyncRepositoryProvider = func(string, *[]core.SyncRepository) (SyncInputs, error) {
 		return SyncInputsFromRepositories([]core.SyncRepository{{ID: "repo", Checkout: "/repo", Primary: true, Managed: true}}), nil
 	}
@@ -293,12 +294,12 @@ func TestFinalLiveSyncWaiterFailsWhenActorDrops(t *testing.T) {
 	// A worker that never says hello keeps the actor in its first sync, so
 	// the final sync waits in the actor's queue.
 	hung := smTarget("sh")
-	commands, receiver := NewMpsc[ActorCommand](1)
-	releases := core.NewUnbounded[ReturnedConnection]()
-	_, retirement := NewWatch(false)
-	viewTx, _ := NewWatch(client.ManagedSessionView{})
+	commands, receiver := async.NewMpsc[ActorCommand](1)
+	releases := async.NewUnbounded[ReturnedConnection]()
+	_, retirement := async.NewWatch(false)
+	viewTx, _ := async.NewWatch(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
-	_, recovery := NewWatch(hung.WorkerRecovery)
+	_, recovery := async.NewWatch(hung.WorkerRecovery)
 	ctx, drop := context.WithCancel(context.Background())
 	defer drop()
 	done := make(chan struct{})
@@ -346,12 +347,12 @@ func TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing(t *testing.T) {
 			}),
 		},
 	}
-	commandsTx, commandsRx := NewMpsc[ActorCommand](4)
-	releases := core.NewUnbounded[ReturnedConnection]()
-	retirementTx, retirementRx := NewWatch(false)
-	viewTx, _ := NewWatch(client.ManagedSessionView{})
+	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
+	releases := async.NewUnbounded[ReturnedConnection]()
+	retirementTx, retirementRx := async.NewWatch(false)
+	viewTx, _ := async.NewWatch(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
-	_, recoveryRx := NewWatch(target.WorkerRecovery)
+	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	response := smFinalSync(t, commandsTx)
 	done := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())

@@ -181,13 +181,17 @@ class TmuxController:
             return False
         return self.run("has-session", "-t", self.session, check=False).returncode == 0
 
-    def capture(self) -> str:
+    def capture(self, *, ansi: bool = False) -> str:
         if self.session is None:
             return ""
         # Keep physical rows intact: the coordinates returned by locate_text
         # are sent back as SGR mouse coordinates, so joining wrapped rows would
         # shift the release point below a narrow dialog.
-        result = self.run("capture-pane", "-p", "-t", self.session, check=False)
+        args = ["capture-pane", "-p"]
+        if ansi:
+            args.append("-e")
+        args.extend(["-t", self.session])
+        result = self.run(*args, check=False)
         return result.stdout if result.returncode == 0 else ""
 
     def pane_pid(self) -> int:
@@ -344,7 +348,9 @@ def install_fake_podman(lab: Lab) -> None:
         "#!/bin/sh\n"
         f"printf '%s\\n' \"$*\" >> {shlex_quote(str(log_path))}\n"
         "case \"$1 $2\" in\n"
-        "  'info '*|'version '*) exit 0 ;;\n"
+        "  '--version '*) printf 'podman version 5.0.0\\n'; exit 0 ;;\n"
+        "  'info '*) printf '%s\\n' '{\"host\":{\"security\":{\"rootless\":true},\"serviceIsRemote\":false,\"idMappings\":{\"uidmap\":[{\"container_id\":0,\"host_id\":0,\"size\":65536}]}}}'; exit 0 ;;\n"
+        "  'version '*) printf 'podman version 5.0.0\\n'; exit 0 ;;\n"
         "  'image exists'|'container exists') exit 1 ;;\n"
         "  'image inspect'|'container inspect') printf 'fixture\\n'; exit 0 ;;\n"
         "  *) exit 0 ;;\n"
@@ -382,6 +388,7 @@ def exercise_subagent_settings(tmux, evidence):
     tmux.wait_for("Subtle")
     record(tmux, evidence, "global-subagent-settings", "ctrl+b s; Sub-agents; Enter", "both global task types are visible")
     tmux.send_key("Escape")
+    absent(tmux, "Straightforward")
     tmux.send_key("Escape")
     absent(tmux, "× Settings")
 
@@ -421,6 +428,10 @@ def create_session(
     tmux.send_key("Enter")
     tmux.wait_for("New workspace", "integrated workspace manager")
     tmux.send_key("Escape")
+    tmux.wait_until(
+        lambda: "New workspace" not in tmux.capture(),
+        "integrated workspace manager closed",
+    )
     tmux.send_key("BTab")
     tmux.send_key("Left")
     tmux.send_key("Right")
@@ -519,9 +530,11 @@ def sidebar_relayout(tmux: TmuxController, evidence: Evidence) -> None:
     Sessions with either size.
     """
     tmux.resize(200, 40)
+    # The first line is the Workspaces border plus the Notifications strip;
+    # at full width it spans all 200 columns but ends in the strip's rule,
+    # not a corner glyph.
     tmux.wait_until(
-        lambda: len(tmux.capture().splitlines()[0]) == 200
-        and tmux.capture().splitlines()[0].endswith("╮"),
+        lambda: len(tmux.capture().splitlines()[0]) == 200,
         "dashboard rendered at 200 columns",
     )
 
@@ -613,8 +626,20 @@ def run_workflow(
         sidebar_relayout(tmux, evidence)
     tmux.resize(140, 40)
     tmux.wait_for("Sessions", "dashboard restored to 140x40")
+    # When shrinking from 200 to 140 columns, tmux clips the stale 200-column
+    # frame to 140 characters immediately (cutting off the right border). Wait
+    # for the Targets pane to repaint its right corner at column 139.
+    tmux.wait_until(
+        lambda: any(
+            "╭ Targets " in line and len(line) == 140 and line.endswith("╮")
+            for line in tmux.capture().splitlines()
+        ),
+        "dashboard repainted at 140 columns",
+    )
 
     # Select the actual target row, independent of the restored pane focus.
+    # Settle so the click lands on the frame that registered the row.
+    time.sleep(0.3 * TIMEOUT_SCALE)
     x, y = locate_text(tmux.capture(), "localhost", last=True)
     tmux.mouse_click(x, y)
     tmux.send_key("Enter")
@@ -771,6 +796,10 @@ def run_workflow(
         evidence.capture("palette-from-help-key-after-editor", help_screen),
     )
     tmux.send_key("Escape")
+    tmux.wait_until(
+        lambda: " Commands " not in tmux.capture(),
+        "palette dismissed after help",
+    )
     tmux.wait_for("Sessions", "dashboard after help")
     tmux.send_prefix(":")
     palette_screen = tmux.wait_for("Commands", "palette after editor")
@@ -782,6 +811,10 @@ def run_workflow(
         evidence.capture("palette-after-editor", palette_screen),
     )
     tmux.send_key("Escape")
+    tmux.wait_until(
+        lambda: " Commands " not in tmux.capture(),
+        "palette dismissed after editor",
+    )
     tmux.release()
     # Container UI probes use a configuration overlay, not a real container.
     # Restore the real worker's target before exercising runtime destruction.
@@ -824,6 +857,14 @@ def parse_args() -> argparse.Namespace:
         default=REPO_ROOT / "target" / "debug" / "mj",
         help="actual mj executable (default: target/debug/mj)",
     )
+    parser.add_argument(
+        "--worker-binary",
+        "--worker",
+        dest="worker_binary",
+        type=pathlib.Path,
+        default=None,
+        help="mj-worker executable the daemon runs (default: $MJ_WORKER_BINARY or the sibling mj-worker beside --hel)",
+    )
     return parser.parse_args()
 
 
@@ -836,6 +877,19 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
+    if args.worker_binary is not None:
+        worker = args.worker_binary.resolve()
+        if not worker.is_file() or not os.access(worker, os.X_OK):
+            print(
+                f"live tmux setup gap: executable is missing or not executable: {worker}",
+                file=sys.stderr,
+            )
+            return 2
+        # The lab daemon inherits this run's environment, so publishing the
+        # explicit choice here reaches both the daemon and the tmux pane.
+        os.environ["MJ_WORKER_BINARY"] = str(worker)
+    elif os.environ.get("MJ_WORKER_BINARY"):
+        os.environ["MJ_WORKER_BINARY"] = str(pathlib.Path(os.environ["MJ_WORKER_BINARY"]).resolve())
 
     # Lab uses short temporary runtime paths for Unix socket limits. Build outputs
     # and the final preserved evidence remain under target.
@@ -868,13 +922,19 @@ def main() -> int:
         {
             "HOME": str(fake_home),
             "CODEX_HOME": str(lab.profile),
-            "MJ_WORKER_BINARY": os.environ.get("MJ_WORKER_BINARY") or str((REPO_ROOT / "target/debug/mj-worker").resolve()),
             "TMPDIR": str(fake_tmp),
             "TERM": "xterm-256color",
             "LC_ALL": "C.UTF-8",
             "PATH": f"{lab.runtime_root / 'bin'}:/usr/bin:/bin",
         }
     )
+    # Only an explicitly supplied worker (flag, already published to the
+    # environment above, or inherited MJ_WORKER_BINARY) is injected;
+    # otherwise leave it unset so mj finds its sibling mj-worker.
+    if os.environ.get("MJ_WORKER_BINARY"):
+        environment["MJ_WORKER_BINARY"] = os.environ["MJ_WORKER_BINARY"]
+    else:
+        environment.pop("MJ_WORKER_BINARY", None)
     tmux = TmuxController(lab.runtime_root / "tmux.sock", tmux_config, environment, binary)
     print(f"live-tmux: artifacts={lab.root}", flush=True)
     try:
@@ -896,6 +956,14 @@ def main() -> int:
         reviewer_home.mkdir()
         profile = profile.replace(json.dumps(str(lab.profile)), json.dumps(str(reviewer_home)))
         config_path.write_text(config_text + "\n[profiles.reviewer]" + profile + '\n[review]\nenabled = false\nprofile = "reviewer"\n\n[quota]\nruntime = "host"\n')
+        # The daemon's profile gate requires the Codex login file to exist;
+        # the fixture bridge never reads it. Without it the fake and reviewer
+        # profiles are reported unavailable and the create wizard cannot
+        # advance past the profile step.
+        for profile_home in (lab.profile, reviewer_home):
+            (profile_home / "auth.json").write_text(
+                '{"auth_mode":"apikey","OPENAI_API_KEY":"mj-fixture"}\n', encoding="utf-8"
+            )
         (lab.runtime_root / "fake_acp.py").write_text((REPO_ROOT / "tests/e2e/tui_components_acp.py").read_text())
         if args.navigation_only:
             from tui_components_actions import create_through_dialog, record

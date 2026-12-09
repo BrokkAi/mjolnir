@@ -27,6 +27,7 @@ static JEMALLOC_CONF: Option<&'static std::ffi::c_char> = Some(unsafe { &*c"nare
 mod acp;
 mod api_client;
 mod api_commands;
+mod app_command;
 mod daemon;
 mod dashboard;
 mod ec2;
@@ -72,7 +73,13 @@ use crate::dashboard::{DashboardExit, DetachedSessions, run_dashboard_for_worksp
 use crate::import::{ImportArgs, import};
 
 #[derive(Debug, Parser)]
-#[command(name = "mj", version, about = "ACP session control plane")]
+// `mj --version` names the build too (`mj 3.1.0 (rust)`), so a bug report
+// says whether the Rust or the Go client was running.
+#[command(
+    name = "mj",
+    version = mj_core::config::Implementation::running_version(),
+    about = "ACP session control plane"
+)]
 struct Cli {
     /// Isolate configuration, database, daemon, and logs under
     /// `instances/<name>`. This is a different `mj` world, not a harness
@@ -109,6 +116,8 @@ enum Command {
     Go(go::GoArgs),
     /// Open a minimal local session with direct Ctrl-key commands.
     Simple(simple::SimpleArgs),
+    /// Open the Mjolnir Desktop app, downloading its installer first when it is not installed.
+    App(app_command::AppArgs),
     /// Open the workspace selector even when Mjolnir could auto-attach, or
     /// list and create workspaces without a terminal.
     Workspaces(WorkspacesArgs),
@@ -1022,6 +1031,7 @@ fn command_name(command: Option<&Command>) -> &'static str {
         Some(Command::Ec2(_)) => "ec2",
         Some(Command::Setup(_)) => "setup",
         Some(Command::Import(_)) => "import",
+        Some(Command::App(_)) => "app",
         Some(Command::Recover(_)) => "recover",
         Some(Command::Checkpoint(_)) => "checkpoint",
         Some(Command::Move(_)) => "move",
@@ -1256,6 +1266,10 @@ async fn run_command(
         }
         Some(Command::Setup(args)) => {
             print_setup_instructions(args.command);
+            Ok(DashboardExit::Normal)
+        }
+        Some(Command::App(args)) => {
+            app_command::app(args).await?;
             Ok(DashboardExit::Normal)
         }
         Some(Command::Import(args)) => {

@@ -1027,9 +1027,43 @@ func standInReadJSON[T any](path string) T {
 // ServeLeasedRelay is the relay server half of the leased-submission tests.
 // It does nothing unless a parent test points it at a relay journal root.
 func ServeLeasedRelay() {
-	root, ok := os.LookupEnv(core.LeasedRelayRoot)
+	if _, ok := os.LookupEnv(core.LeasedRelayRoot); !ok {
+		return
+	}
+	// With -test.v the test framework writes `=== RUN <name>` before the
+	// body runs. End that line first so it cannot glue itself onto the first
+	// protocol frame.
+	fmt.Println()
+	ServeLeasedRelayOn(os.LookupEnv, os.Stdin, os.Stdout, nil)
+}
+
+// ServeLeasedRelayOn serves one connection of the leased relay: requests
+// from stdin, answers to stdout, settings from lookup (the connection's
+// environment). killed is nil for the child process ServeLeasedRelay runs
+// in, where the process's exit ends the connection and releases what it
+// holds. An in-process proxy passes the channel it closes to kill the
+// connection: every wait then ends on it, and the journal and its owner
+// lock are released when the connection ends, as the process's exit would.
+func ServeLeasedRelayOn(lookup func(string) (string, bool), stdin io.Reader, stdout io.Writer, killed <-chan struct{}) {
+	root, ok := lookup(core.LeasedRelayRoot)
 	if !ok {
 		return
+	}
+	// pause waits d, or less when the connection is killed, which it
+	// reports by returning false.
+	pause := func(d time.Duration) bool {
+		if killed == nil {
+			time.Sleep(d)
+			return true
+		}
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-killed:
+			return false
+		case <-timer.C:
+			return true
+		}
 	}
 	var memoryProtocol *uint32
 	if path := filepath.Join(root, "memory-sync-protocol"); standInExists(path) {
@@ -1040,16 +1074,53 @@ func ServeLeasedRelay() {
 		protocol := uint32(value)
 		memoryProtocol = &protocol
 	}
-	// With -test.v the test framework writes `=== RUN <name>` before the
-	// body runs. End that line first so it cannot glue itself onto the first
-	// protocol frame.
-	fmt.Println()
 	// The journal opens only together with its owner lock, which is held
 	// from the first session request to this process's exit.
 	var relay *DurableRelay
-	marker, hasMarker := os.LookupEnv("MJ_TEST_BLOCKED_REVIEWER")
-	input := bufio.NewReader(os.Stdin)
-	output := os.Stdout
+	// openRelay opens the journal once this connection owns it; nil when the
+	// connection was killed while it waited.
+	openRelay := func() *DurableRelay {
+		opened, lock := openLeasedRelayFor(root, lookup, func(lock *os.File) bool {
+			standInMust(standInLockExclusive(lock), "wait to own the test relay journal")
+			return true
+		})
+		standInJournalOwner = lock
+		return opened
+	}
+	if killed != nil {
+		var owner *os.File
+		defer func() {
+			if relay != nil {
+				relay.Shutdown()
+			}
+			if owner != nil {
+				_ = owner.Close()
+			}
+		}()
+		// The owner lock is polled rather than waited on, so the wait is a
+		// sleep a killed connection leaves and a synctest bubble can see.
+		openRelay = func() *DurableRelay {
+			opened, _ := openLeasedRelayFor(root, lookup, func(lock *os.File) bool {
+				for {
+					owned, err := standInLockExclusiveNow(lock)
+					standInMust(err, "wait to own the test relay journal")
+					if owned {
+						// Released when the connection ends, even if opening
+						// the journal fails after this.
+						owner = lock
+						return true
+					}
+					if !pause(5 * time.Millisecond) {
+						return false
+					}
+				}
+			})
+			return opened
+		}
+	}
+	marker, hasMarker := lookup("MJ_TEST_BLOCKED_REVIEWER")
+	input := bufio.NewReader(stdin)
+	output := stdout
 	subagentKnownIDs := map[string]struct{}{}
 	// The queue files this connection last reported to a change wait.
 	var reportedQueue *[3][]byte
@@ -1075,7 +1146,9 @@ func ServeLeasedRelay() {
 			if blocked := at("block-quota-submit"); standInExists(blocked) {
 				standInMust(os.WriteFile(at("quota-submit-waiting"), []byte("waiting"), 0o666), "record the waiting quota submit")
 				for standInExists(blocked) {
-					time.Sleep(5 * time.Millisecond)
+					if !pause(5 * time.Millisecond) {
+						return
+					}
 				}
 			}
 		}
@@ -1097,10 +1170,9 @@ func ServeLeasedRelay() {
 		}
 		if wait, ok := request.Request.(core.RelayRequestWaitForChange); ok {
 			for standInExists(at("block-change-wait")) {
-				if standInExists(at("worker-unreachable")) {
+				if standInExists(at("worker-unreachable")) || !pause(5*time.Millisecond) {
 					return
 				}
-				time.Sleep(5 * time.Millisecond)
 			}
 			// Each connection to this fake is its own process, and only the
 			// session's own connection may open the relay journal. So this
@@ -1129,7 +1201,9 @@ func ServeLeasedRelay() {
 					queueChanged, guardianQueueChanged = subagent, guardian
 					break
 				}
-				time.Sleep(20 * time.Millisecond)
+				if !pause(20 * time.Millisecond) {
+					return
+				}
 			}
 			digest := ""
 			if wait.StateDigest != nil {
@@ -1229,8 +1303,8 @@ func ServeLeasedRelay() {
 			}
 			history = claimedPayload
 		case core.RelayRequestCompleteSubagentRequest:
-			if standInExists(at("slow-delegation-delivery")) {
-				time.Sleep(6 * time.Second)
+			if standInExists(at("slow-delegation-delivery")) && !pause(6*time.Second) {
+				return
 			}
 			body, err := json.Marshal(r.Result)
 			standInMust(err, "encode the sub-agent result")
@@ -1293,7 +1367,7 @@ func ServeLeasedRelay() {
 			standInMust(err, "encode the sub-agent admission")
 			standInMust(os.WriteFile(admission, body, 0o666), "write the sub-agent admission")
 			marker := at("drop-admission-open-reply-once")
-			if _, drop := os.LookupEnv(core.DropAdmissionOpenReply); r.Open && drop && !standInExists(marker) {
+			if _, drop := lookup(core.DropAdmissionOpenReply); r.Open && drop && !standInExists(marker) {
 				standInMust(os.WriteFile(marker, []byte("dropped"), 0o666), "record the dropped open reply")
 				return
 			}
@@ -1331,10 +1405,12 @@ func ServeLeasedRelay() {
 		// holding that request. Only the owner opens the journal, so it
 		// reads everything earlier owners wrote.
 		if relay == nil {
-			relay = openLeasedRelay(root)
+			if relay = openRelay(); relay == nil {
+				return
+			}
 		}
 		completeClear := at("complete-clear")
-		_, clearControl := os.LookupEnv(core.ClearMailboxControl)
+		_, clearControl := lookup(core.ClearMailboxControl)
 		if clearControl && standInExists(completeClear) {
 			standInMust(os.Remove(completeClear), "remove the clear marker")
 			_, err := relay.RecordCommandCompleted("clear-request", core.RelayCommandOutcomeContextCleared{NativeSessionID: "replacement"})
@@ -1433,19 +1509,23 @@ func withStandInPreparation(body core.RelayResponseBody, preparation core.Harnes
 	return ok
 }
 
-// openLeasedRelay takes the journal owner lock and opens the leased test's
-// relay journal, recording what the test asked a worker to have recorded.
-func openLeasedRelay(root string) *DurableRelay {
+// openLeasedRelayFor opens the leased test's relay journal at root once
+// acquire has taken its owner lock, recording what the test asked a worker to
+// have recorded, and returns the journal and the lock file; nil and nil when
+// acquire gave up. lookup is the connection's environment.
+func openLeasedRelayFor(root string, lookup func(string) (string, bool), acquire func(*os.File) bool) (*DurableRelay, *os.File) {
 	lock, err := os.OpenFile(filepath.Join(root, "journal-owner.lock"), os.O_CREATE|os.O_WRONLY, 0o666)
 	standInMust(err, "open the test relay journal's owner lock")
-	standInMust(standInLockExclusive(lock), "wait to own the test relay journal")
-	standInJournalOwner = lock
+	if !acquire(lock) {
+		_ = lock.Close()
+		return nil, nil
+	}
 	relay, err := DurableRelayOpen(root, core.LeasedRelaySession, "1.0.0")
 	standInMust(err, "open the test relay journal")
 	if standInExists(filepath.Join(root, "report-acp-ready")) {
 		relay.setAcpReady(true)
 	}
-	if _, ok := os.LookupEnv(core.ClearMailboxControl); ok {
+	if _, ok := lookup(core.ClearMailboxControl); ok {
 		relay.SetTurnVerdictHarness(core.HarnessKindCodex)
 		if relay.OperationalState().NativeSessionID == nil {
 			_, err := relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "original"})
@@ -1455,10 +1535,10 @@ func openLeasedRelay(root string) *DurableRelay {
 	if standInExists(filepath.Join(root, "disconnect-subagent-queue")) {
 		relay.SetTurnVerdictHarness(core.HarnessKindClaude)
 	}
-	if _, ok := os.LookupEnv(core.RelaySessionConfigured); ok {
+	if _, ok := lookup(core.RelaySessionConfigured); ok {
 		// What a worker records once its harness session is open, so the
 		// relay reports no work in flight.
-		_, policy := os.LookupEnv("MJ_TEST_MODEL_POLICY")
+		_, policy := lookup("MJ_TEST_MODEL_POLICY")
 		options := []acpschema.SessionConfigOption{}
 		if policy {
 			options = policyTestOptions()
@@ -1470,7 +1550,7 @@ func openLeasedRelay(root string) *DurableRelay {
 			standInMust(err, "record the opened session")
 		}
 	}
-	return relay
+	return relay, lock
 }
 
 func policyTestOptions() []acpschema.SessionConfigOption {

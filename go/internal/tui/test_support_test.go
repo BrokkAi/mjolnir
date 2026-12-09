@@ -28,14 +28,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Existing dashboard fixtures describe probe inputs and outcomes. Adapt them
 // to the same host rows the daemon publishes to the dashboard.
 func (d *DashboardState) setDeploymentCapacityTargets(targets []core.DeploymentCapacityTarget) {
-	capacities := make([]client.RuntimeHostCapacity, 0, len(targets))
+	capacities := make([]wiretypes.RuntimeHostCapacity, 0, len(targets))
 	for index := range targets {
-		capacities = append(capacities, client.RuntimeHostCapacity{
+		capacities = append(capacities, wiretypes.RuntimeHostCapacity{
 			Reading:    core.NewHostCapacityRow(&targets[index], &core.TargetCapacityState{}, nil),
 			Refreshing: false,
 		})
@@ -45,8 +46,8 @@ func (d *DashboardState) setDeploymentCapacityTargets(targets []core.DeploymentC
 
 // fixtureCapacityDetails is the capacity details in key order, as Rust's
 // BTreeMap values() yields them.
-func (d *DashboardState) fixtureCapacityDetails() []client.RuntimeHostCapacity {
-	capacities := make([]client.RuntimeHostCapacity, 0, len(d.capacityDetails))
+func (d *DashboardState) fixtureCapacityDetails() []wiretypes.RuntimeHostCapacity {
+	capacities := make([]wiretypes.RuntimeHostCapacity, 0, len(d.capacityDetails))
 	for _, key := range slices.Sorted(maps.Keys(d.capacityDetails)) {
 		capacities = append(capacities, d.capacityDetails[key])
 	}
@@ -58,7 +59,7 @@ func (d *DashboardState) fixtureCapacityDetails() []client.RuntimeHostCapacity {
 // usage nil for Ok(None)).
 func (d *DashboardState) applyDeploymentCapacity(targetID string, usage *core.DeploymentCapacityUsage, failure *string, sampledAt uint64) {
 	capacities := d.fixtureCapacityDetails()
-	var detail *client.RuntimeHostCapacity
+	var detail *wiretypes.RuntimeHostCapacity
 	for index := range capacities {
 		if capacities[index].Reading.ID == targetID {
 			detail = &capacities[index]
@@ -530,7 +531,7 @@ func resumeCandidatesFor(config *core.Config, state *core.StateState) client.Res
 	for id, record := range state.Sessions.All() {
 		if record.NativeSessionID != nil {
 			candidates.AdoptedNativeSessions = append(candidates.AdoptedNativeSessions,
-				client.DaemonPair[core.HarnessKind, string]{First: record.HarnessKind, Second: *record.NativeSessionID})
+				wiretypes.DaemonPair[core.HarnessKind, string]{First: record.HarnessKind, Second: *record.NativeSessionID})
 		}
 		if checkout := record.ManagedWorktree; checkout != nil {
 			if _, local := checkout.Target.(core.ManagedWorktreeTargetLocal); local {
@@ -580,7 +581,7 @@ func dashboardWithSession(session core.SessionRecord) *DashboardState {
 	state := core.StateState{Version: core.StateVersion}
 	state.EnvironmentOwners.Insert(sessionID, sessionID)
 	state.Sessions.Insert(session.ID, session)
-	dashboard := NewDashboardState(config(), state, map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), state, map[string]wiretypes.ProfileQuota{})
 	publishFixtureVerdicts(dashboard)
 	dashboard.quotaProviders.settle()
 	// This fixture represents a conversation already opened by the host.
@@ -601,7 +602,7 @@ func fixtureNeedsPerson(attention core.SessionAttention) bool {
 }
 
 func publishFixtureVerdicts(dashboard *DashboardState) {
-	var verdicts core.SnapshotMap[string, client.SessionVerdict]
+	var verdicts core.SnapshotMap[string, wiretypes.SessionVerdict]
 	config := dashboard.config.Get()
 	for id, record := range dashboard.state.Get().Sessions.All() {
 		active := record.State.IsActive()
@@ -613,7 +614,7 @@ func publishFixtureVerdicts(dashboard *DashboardState) {
 					(operation.Phase == core.MovePhaseFailed || operation.Phase == core.MovePhaseCancelled) &&
 					!operation.IsResolved())
 		}
-		verdict := client.SessionVerdict{
+		verdict := wiretypes.SessionVerdict{
 			RecoveryAvailable:   record.HasRecoveryCopy() || (record.State == core.SessionStateError && record.Target != nil),
 			PublishedMirrorAtMs: record.PublishedMirrorAtMs,
 			MoveRetry:           moveRetry,
@@ -630,22 +631,22 @@ func publishFixtureVerdicts(dashboard *DashboardState) {
 		}
 		served, hasServed := dashboard.servedAttention.Get().Get(id)
 		verdict.NeedsPerson = dashboard.verdict(id).NeedsPerson || (hasServed && fixtureNeedsPerson(served))
-		offerIf := func(ready bool, otherwise client.SessionOffer) client.SessionOffer {
+		offerIf := func(ready bool, otherwise wiretypes.SessionOffer) wiretypes.SessionOffer {
 			if ready {
-				return client.SessionOfferReady
+				return wiretypes.SessionOfferReady
 			}
 			return otherwise
 		}
-		verdict.Stop = offerIf(active, client.SessionOfferHidden)
-		verdict.Restart = client.SessionOfferReady
-		verdict.MoveSession = offerIf(active, client.SessionOfferHidden)
-		verdict.ChangeWorkspace = offerIf(len(dashboard.workspaceIDs()) > 1, client.SessionOfferNoOtherWorkspace)
+		verdict.Stop = offerIf(active, wiretypes.SessionOfferHidden)
+		verdict.Restart = wiretypes.SessionOfferReady
+		verdict.MoveSession = offerIf(active, wiretypes.SessionOfferHidden)
+		verdict.ChangeWorkspace = offerIf(len(dashboard.workspaceIDs()) > 1, wiretypes.SessionOfferNoOtherWorkspace)
 		target, configured := config.Targets[record.TargetTemplateID]
-		verdict.ContainerSettings = offerIf(configured && core.IsContainerTarget(target), client.SessionOfferHidden)
+		verdict.ContainerSettings = offerIf(configured && core.IsContainerTarget(target), wiretypes.SessionOfferHidden)
 		if active {
-			verdict.Resume = client.SessionOfferActive
+			verdict.Resume = wiretypes.SessionOfferActive
 		} else {
-			verdict.Resume = client.SessionOfferReady
+			verdict.Resume = wiretypes.SessionOfferReady
 		}
 		verdicts.Insert(id, verdict)
 	}
@@ -922,16 +923,16 @@ func operation(kind SessionOperationKind, stage *core.ProvisionStage) SessionOpe
 
 // availabilityAnswer is the launch verdicts this rendering fixture receives
 // from the feed.
-func availabilityAnswer(dashboard *DashboardState, uninstalled, unreachable []string) client.RuntimeAvailability {
+func availabilityAnswer(dashboard *DashboardState, uninstalled, unreachable []string) wiretypes.RuntimeAvailability {
 	config := dashboard.config.Get()
-	answer := client.RuntimeAvailability{
-		Profiles:               map[string]client.AvailabilityVerdict{},
-		Targets:                map[string]client.AvailabilityVerdict{},
+	answer := wiretypes.RuntimeAvailability{
+		Profiles:               map[string]wiretypes.AvailabilityVerdict{},
+		Targets:                map[string]wiretypes.AvailabilityVerdict{},
 		MachinesWithoutRuntime: map[string]string{},
 		UninstalledEngines:     map[string]struct{}{},
 	}
 	for id := range config.EnabledProfiles() {
-		answer.Profiles[id] = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictAvailable}
+		answer.Profiles[id] = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}
 	}
 	var missingKinds []string
 	for _, id := range uninstalled {
@@ -951,15 +952,15 @@ func availabilityAnswer(dashboard *DashboardState, uninstalled, unreachable []st
 				missing = true
 			}
 		}
-		verdict := client.AvailabilityVerdict{Kind: client.AvailabilityVerdictAvailable}
+		verdict := wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictAvailable}
 		if localEngine && missing {
 			answer.UninstalledEngines[id] = struct{}{}
 			reason := kind + " is not installed here."
 			if !config.IsDefaultTarget(id) {
 				text := id + ": " + reason
-				answer.TargetNotes = append(answer.TargetNotes, client.AvailabilityNote{Full: text, Text: text, Routine: false})
+				answer.TargetNotes = append(answer.TargetNotes, wiretypes.AvailabilityNote{Full: text, Text: text, Routine: false})
 			}
-			verdict = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: reason}
+			verdict = wiretypes.AvailabilityVerdict{Kind: wiretypes.AvailabilityVerdictMissing, Reason: reason}
 		}
 		answer.Targets[id] = verdict
 	}
@@ -979,7 +980,7 @@ func availabilityAnswer(dashboard *DashboardState, uninstalled, unreachable []st
 	return answer
 }
 
-func publishUnreachableMachine(dashboard *DashboardState, answer *client.RuntimeAvailability, machine, detail, remediation string, routine bool) {
+func publishUnreachableMachine(dashboard *DashboardState, answer *wiretypes.RuntimeAvailability, machine, detail, remediation string, routine bool) {
 	machineID, err := core.NewMachineID(machine)
 	if err != nil {
 		panic(err)
@@ -994,8 +995,8 @@ func publishUnreachableMachine(dashboard *DashboardState, answer *client.Runtime
 	}
 	suffix := detail + " " + remediation
 	for _, id := range ids {
-		answer.Targets[id] = client.AvailabilityVerdict{
-			Kind:   client.AvailabilityVerdictMissing,
+		answer.Targets[id] = wiretypes.AvailabilityVerdict{
+			Kind:   wiretypes.AvailabilityVerdictMissing,
 			Reason: summary + ". " + suffix,
 		}
 	}
@@ -1007,14 +1008,14 @@ func publishUnreachableMachine(dashboard *DashboardState, answer *client.Runtime
 		text = summary + "; not listing " + strings.Join(ids, ", ") + "."
 	}
 	full := text + " " + suffix
-	note := client.AvailabilityNote{Text: full, Full: full, Routine: routine}
+	note := wiretypes.AvailabilityNote{Text: full, Full: full, Routine: routine}
 	if routine {
 		note.Text = text
 	}
 	answer.TargetNotes = append(answer.TargetNotes, note)
 }
 
-func answerAvailability(dashboard *DashboardState, answer func(*DashboardState) client.RuntimeAvailability) {
+func answerAvailability(dashboard *DashboardState, answer func(*DashboardState) wiretypes.RuntimeAvailability) {
 	availability := answer(dashboard)
 	dashboard.SetRuntimeConfig(*dashboard.config.Get(), core.NewSharedSnapshot(availability))
 }
@@ -1022,9 +1023,9 @@ func answerAvailability(dashboard *DashboardState, answer func(*DashboardState) 
 // serveFormCard publishes authoritative form provenance, as the daemon
 // runtime feed does.
 func serveFormCard(dashboard *DashboardState, owner string, holder *string, request *core.ElicitationRequest) {
-	form := client.CardFormElicitation(request, 0)
-	var cards core.SnapshotMap[string, client.NotificationCard]
-	cards.Insert(owner, client.NotificationCard{
+	form := wiretypes.CardFormElicitation(request, 0)
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	cards.Insert(owner, wiretypes.NotificationCard{
 		SinceMs: 0,
 		Badge:   core.NotificationKindNeedsInput,
 		Entries: nil,

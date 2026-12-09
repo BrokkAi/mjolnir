@@ -10,12 +10,12 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Rust derives: Clone, Default. The zero value is usable: the maps are made on
@@ -31,8 +31,8 @@ type viewerPublication struct {
 	config            *core.Config
 	rows              server.ViewerSessions
 	operations        map[string]server.ViewerOperation
-	reviews           map[string][]client.RuntimeReviewView
-	runtime           client.RuntimeProjection
+	reviews           map[string][]wiretypes.RuntimeReviewView
+	runtime           wiretypes.RuntimeProjection
 	dirty             map[string]struct{}
 	projectDirty      map[string]struct{}
 	workspaceCount    int
@@ -50,7 +50,7 @@ func (v *viewerPublication) initialized() {
 	}
 }
 
-func (v *viewerPublication) project(runtimeArg *client.RuntimeProjection, browser *browserInputs, sequence uint64, capturedAt uint64) server.ViewerSnapshot {
+func (v *viewerPublication) project(runtimeArg *wiretypes.RuntimeProjection, browser *browserInputs, sequence uint64, capturedAt uint64) server.ViewerSnapshot {
 	v.initialized()
 	for id := range v.browser.conversations.Changes(browser.conversations, deepEqualValues[conversationPreview]) {
 		v.dirty[id] = struct{}{}
@@ -116,7 +116,7 @@ func (v *viewerPublication) project(runtimeArg *client.RuntimeProjection, browse
 }
 
 // Update only metadata named by the daemon's persistent-map differences.
-func (v *viewerPublication) observeRuntime(next *client.RuntimeProjection, native map[string][]core.NativeAgent, moves viewerMoveRecoveries) {
+func (v *viewerPublication) observeRuntime(next *wiretypes.RuntimeProjection, native map[string][]core.NativeAgent, moves viewerMoveRecoveries) {
 	v.initialized()
 	previous := &v.runtime.Metadata
 	current := &next.Metadata
@@ -144,10 +144,10 @@ func (v *viewerPublication) observeRuntime(next *client.RuntimeProjection, nativ
 			v.dirty[id] = struct{}{}
 		}
 	}
-	for id := range v.runtime.Verdicts.Changes(next.Verdicts, deepEqualValues[client.SessionVerdict]) {
+	for id := range v.runtime.Verdicts.Changes(next.Verdicts, deepEqualValues[wiretypes.SessionVerdict]) {
 		v.dirty[id] = struct{}{}
 	}
-	for id := range v.runtime.Sessions.Changes(next.Sessions, deepEqualValues[client.RuntimeSessionView]) {
+	for id := range v.runtime.Sessions.Changes(next.Sessions, deepEqualValues[wiretypes.RuntimeSessionView]) {
 		v.dirty[id] = struct{}{}
 	}
 	for id, summary := range v.runtime.NativeAgents.Changes(next.NativeAgents, deepEqualValues[core.NativeAgentSummary]) {
@@ -217,7 +217,7 @@ func (v *viewerPublication) observeRuntime(next *client.RuntimeProjection, nativ
 	}
 	for id := range previous.SessionAttention.Changes(current.SessionAttention, deepEqualValues[core.SessionAttention]) {
 		v.dirty[id] = struct{}{}
-		for _, runtime := range []*client.RuntimeProjection{&v.runtime, next} {
+		for _, runtime := range []*wiretypes.RuntimeProjection{&v.runtime, next} {
 			if agent := runtime.NativeAgents.GetShared(id); agent != nil {
 				v.dirty[agent.Agent.OwnerSessionID] = struct{}{}
 			}
@@ -232,7 +232,7 @@ func (v *viewerPublication) observeRuntime(next *client.RuntimeProjection, nativ
 	for id := range previous.UnreadFrontiers.Changes(current.UnreadFrontiers, deepEqualValues[uint64]) {
 		v.dirty[id] = struct{}{}
 	}
-	var empty core.SnapshotMap[string, client.NotificationCard]
+	var empty core.SnapshotMap[string, wiretypes.NotificationCard]
 	previousCards, currentCards := empty, empty
 	if previous.NotificationCards != nil {
 		previousCards = *previous.NotificationCards
@@ -240,13 +240,13 @@ func (v *viewerPublication) observeRuntime(next *client.RuntimeProjection, nativ
 	if current.NotificationCards != nil {
 		currentCards = *current.NotificationCards
 	}
-	for id := range previousCards.Changes(currentCards, deepEqualValues[client.NotificationCard]) {
+	for id := range previousCards.Changes(currentCards, deepEqualValues[wiretypes.NotificationCard]) {
 		v.dirty[id] = struct{}{}
 	}
 	v.runtime = *next
 }
 
-func (v *viewerPublication) snapshotAt(controllerArg *controller.Controller, workspaces []core.WorkspaceRecord, quotas map[string]client.ProfileQuota, views *phoneSessionViews, stamp struct {
+func (v *viewerPublication) snapshotAt(controllerArg *controller.Controller, workspaces []core.WorkspaceRecord, quotas map[string]wiretypes.ProfileQuota, views *phoneSessionViews, stamp struct {
 	V0 uint64
 	V1 uint64
 }) server.ViewerSnapshot {
@@ -378,10 +378,10 @@ func sameViewerOperation(left, right map[string]server.ViewerOperation, id strin
 }
 
 // sameRuntimeReviews is `a.get(id) == b.get(id)` for two review maps.
-func sameRuntimeReviews(left, right map[string][]client.RuntimeReviewView, id string) bool {
+func sameRuntimeReviews(left, right map[string][]wiretypes.RuntimeReviewView, id string) bool {
 	leftReviews, inLeft := left[id]
 	rightReviews, inRight := right[id]
-	return inLeft == inRight && slices.EqualFunc(leftReviews, rightReviews, func(a, b client.RuntimeReviewView) bool {
+	return inLeft == inRight && slices.EqualFunc(leftReviews, rightReviews, func(a, b wiretypes.RuntimeReviewView) bool {
 		return reflect.DeepEqual(a, b)
 	})
 }

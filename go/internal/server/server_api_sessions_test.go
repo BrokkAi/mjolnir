@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: c6ac3b7aa: new sync requests extended an already draining handoff.
@@ -73,7 +73,7 @@ func TestWikiBackendFailuresAreNotRetryableShutdowns(t *testing.T) {
 func TestCleanupNoticesAreAuthenticatedAndReadableAfterSessionRemoval(t *testing.T) {
 	app, _ := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
 		snapshot.Sessions = ViewerSessions{}
-		snapshot.Notices = []client.RuntimeNotice{
+		snapshot.Notices = []wiretypes.RuntimeNotice{
 			{ID: 1, SessionID: "removed", Text: "Cleanup failed; resources may remain."},
 			{ID: 2, SessionID: "other", Text: "Another session's notice"},
 		}
@@ -86,7 +86,7 @@ func TestCleanupNoticesAreAuthenticatedAndReadableAfterSessionRemoval(t *testing
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
 	}
-	var notices []client.RuntimeNotice
+	var notices []wiretypes.RuntimeNotice
 	if err := json.Unmarshal(response.Body.Bytes(), &notices); err != nil {
 		t.Fatal(err)
 	}
@@ -355,8 +355,8 @@ func TestSessionDetailKeepsTheSetterConfigurationWhileTheSnapshotLags(t *testing
 func TestSessionDetailReportsLifecycleAndDisconnectedWorker(t *testing.T) {
 	view := liveView(t, "flash", []string{"high", "max"})
 	view.Connected = false
-	view.Error = &client.ViewError{
-		Kind:    client.ViewErrorKindUnreachable,
+	view.Error = &wiretypes.ViewError{
+		Kind:    wiretypes.ViewErrorKindUnreachable,
 		Message: "connection refused at /private/worker.sock",
 	}
 	backend := &FakeBackend{liveView: &view}

@@ -13,15 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestEachCardItemPushTargetsItsOwnSessionOrFormHolder(t *testing.T) {
-	var runtime client.RuntimeProjection
+	var runtime wiretypes.RuntimeProjection
 	holder := "child"
-	cards := core.NewSnapshotMap[string, client.NotificationCard]()
-	cards.Insert("parent", client.NotificationCard{
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert("parent", wiretypes.NotificationCard{
 		SinceMs: 1,
 		Badge:   core.NotificationKindNeedsInput,
 		Entries: []core.NotificationStackEntry{{
@@ -32,8 +32,8 @@ func TestEachCardItemPushTargetsItsOwnSessionOrFormHolder(t *testing.T) {
 		}},
 		Dismissal: core.NotificationDismissalStack{Revision: 1},
 		Holder:    &holder,
-		Form: &client.CardForm{
-			Source:     client.CardFormSourceElicitation,
+		Form: &wiretypes.CardForm{
+			Source:     wiretypes.CardFormSourceElicitation,
 			RaisedAtMs: 2,
 			RequestID:  "r1",
 			Message:    "form",
@@ -141,7 +141,7 @@ func TestRfc8291PublishedEncryptionVectorAndVapidSignatureVerify(t *testing.T) {
 }
 
 func TestWebPushDecisionCardsStableAcrossContext(t *testing.T) {
-	var runtime client.RuntimeProjection
+	var runtime wiretypes.RuntimeProjection
 	runtime.DecisionCards.Insert("dec_a", core.DecisionCard{DecisionID: "dec_a", SessionID: "session", Headline: "Choose"})
 	before, ok := CardEntries(&runtime)
 	if !ok || before["decision:dec_a"].Text == nil {

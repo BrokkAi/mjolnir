@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // SettingsPage is one rendered settings page.
@@ -48,12 +49,12 @@ func (p SettingsPage) MarshalJSON() ([]byte, error) {
 	if value.Groups == nil {
 		value.Groups = []SettingsGroup{}
 	}
-	return feedMarshalJSON(value)
+	return wiretypes.FeedMarshalJSON(value)
 }
 
 func (p *SettingsPage) UnmarshalJSON(data []byte) error {
 	type plain SettingsPage
-	return feedDecodeStruct(data, (*plain)(p), false, "path", "breadcrumb", "help", "groups", "removable")
+	return wiretypes.FeedDecodeStruct(data, (*plain)(p), false, "path", "breadcrumb", "help", "groups", "removable")
 }
 
 type SettingsAction struct {
@@ -64,7 +65,7 @@ type SettingsAction struct {
 
 func (a *SettingsAction) UnmarshalJSON(data []byte) error {
 	type plain SettingsAction
-	return feedDecodeStruct(data, (*plain)(a), false, "id", "label")
+	return wiretypes.FeedDecodeStruct(data, (*plain)(a), false, "id", "label")
 }
 
 type AddEntry struct {
@@ -75,7 +76,7 @@ type AddEntry struct {
 
 func (e *AddEntry) UnmarshalJSON(data []byte) error {
 	type plain AddEntry
-	return feedDecodeStruct(data, (*plain)(e), false, "label", "named")
+	return wiretypes.FeedDecodeStruct(data, (*plain)(e), false, "label", "named")
 }
 
 type SettingsGroup struct {
@@ -89,12 +90,12 @@ func (g SettingsGroup) MarshalJSON() ([]byte, error) {
 	if value.Rows == nil {
 		value.Rows = []SettingsRow{}
 	}
-	return feedMarshalJSON(value)
+	return wiretypes.FeedMarshalJSON(value)
 }
 
 func (g *SettingsGroup) UnmarshalJSON(data []byte) error {
 	type plain SettingsGroup
-	return feedDecodeStruct(data, (*plain)(g), false, "rows")
+	return wiretypes.FeedDecodeStruct(data, (*plain)(g), false, "rows")
 }
 
 // SettingsRow is one row of a page. Its control's fields are flattened into
@@ -114,7 +115,7 @@ func (r SettingsRow) MarshalJSON() ([]byte, error) {
 	if path == nil {
 		path = []string{}
 	}
-	head, err := feedMarshalJSON(struct {
+	head, err := wiretypes.FeedMarshalJSON(struct {
 		Path  []string `json:"path"`
 		Label string   `json:"label"`
 		Help  string   `json:"help,omitempty"`
@@ -122,7 +123,7 @@ func (r SettingsRow) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	control, err := feedMarshalJSON(r.Control)
+	control, err := wiretypes.FeedMarshalJSON(r.Control)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +139,7 @@ func (r *SettingsRow) UnmarshalJSON(data []byte) error {
 		Label string   `json:"label"`
 		Help  string   `json:"help"`
 	}
-	if err := feedDecodeStruct(data, &row, false, "path", "label"); err != nil {
+	if err := wiretypes.FeedDecodeStruct(data, &row, false, "path", "label"); err != nil {
 		return err
 	}
 	control, err := UnmarshalSettingsControlJSON(data)
@@ -190,14 +191,14 @@ func (SettingsControlHidden) isSettingsControl()   {}
 func (SettingsControlReadOnly) isSettingsControl() {}
 
 func (c SettingsControlPage) MarshalJSON() ([]byte, error) {
-	return feedMarshalJSON(struct {
+	return wiretypes.FeedMarshalJSON(struct {
 		Control string `json:"control"`
 		Summary string `json:"summary"`
 	}{"page", c.Summary})
 }
 
 func (c SettingsControlCheckbox) MarshalJSON() ([]byte, error) {
-	return feedMarshalJSON(struct {
+	return wiretypes.FeedMarshalJSON(struct {
 		Control string `json:"control"`
 		Checked bool   `json:"checked"`
 	}{"checkbox", c.Checked})
@@ -212,7 +213,7 @@ func (c SettingsControlChoice) MarshalJSON() ([]byte, error) {
 	if choices == nil {
 		choices = []SettingsChoice{}
 	}
-	return feedMarshalJSON(struct {
+	return wiretypes.FeedMarshalJSON(struct {
 		Control string           `json:"control"`
 		Value   json.RawMessage  `json:"value"`
 		Choices []SettingsChoice `json:"choices"`
@@ -220,7 +221,7 @@ func (c SettingsControlChoice) MarshalJSON() ([]byte, error) {
 }
 
 func (c SettingsControlText) MarshalJSON() ([]byte, error) {
-	return feedMarshalJSON(struct {
+	return wiretypes.FeedMarshalJSON(struct {
 		Control     string `json:"control"`
 		Value       string `json:"value"`
 		Placeholder string `json:"placeholder"`
@@ -233,7 +234,7 @@ func (SettingsControlHidden) MarshalJSON() ([]byte, error) {
 }
 
 func (c SettingsControlReadOnly) MarshalJSON() ([]byte, error) {
-	return feedMarshalJSON(struct {
+	return wiretypes.FeedMarshalJSON(struct {
 		Control string `json:"control"`
 		Text    string `json:"text"`
 	}{"read_only", c.Text})
@@ -242,7 +243,7 @@ func (c SettingsControlReadOnly) MarshalJSON() ([]byte, error) {
 // UnmarshalSettingsControlJSON decodes a control from its tagged object;
 // fields of the surrounding row are ignored.
 func UnmarshalSettingsControlJSON(data []byte) (SettingsControl, error) {
-	tag, err := feedTag(data, "control")
+	tag, err := wiretypes.FeedTag(data, "control")
 	if err != nil {
 		return nil, err
 	}
@@ -251,20 +252,20 @@ func UnmarshalSettingsControlJSON(data []byte) (SettingsControl, error) {
 		var value struct {
 			Summary string `json:"summary"`
 		}
-		err := feedDecodeStruct(data, &value, false, "summary")
+		err := wiretypes.FeedDecodeStruct(data, &value, false, "summary")
 		return SettingsControlPage{Summary: value.Summary}, err
 	case "checkbox":
 		var value struct {
 			Checked bool `json:"checked"`
 		}
-		err := feedDecodeStruct(data, &value, false, "checked")
+		err := wiretypes.FeedDecodeStruct(data, &value, false, "checked")
 		return SettingsControlCheckbox{Checked: value.Checked}, err
 	case "choice":
 		var value struct {
 			Value   json.RawMessage  `json:"value"`
 			Choices []SettingsChoice `json:"choices"`
 		}
-		if err := feedDecodeStruct(data, &value, false, "value", "choices"); err != nil {
+		if err := wiretypes.FeedDecodeStruct(data, &value, false, "value", "choices"); err != nil {
 			return nil, err
 		}
 		current, err := jsonvalue.Parse(value.Value)
@@ -278,7 +279,7 @@ func UnmarshalSettingsControlJSON(data []byte) (SettingsControl, error) {
 			Placeholder string `json:"placeholder"`
 			Number      bool   `json:"number"`
 		}
-		err := feedDecodeStruct(data, &value, false, "value", "placeholder", "number")
+		err := wiretypes.FeedDecodeStruct(data, &value, false, "value", "placeholder", "number")
 		return SettingsControlText{Value: value.Value, Placeholder: value.Placeholder, Number: value.Number}, err
 	case "hidden":
 		return SettingsControlHidden{}, nil
@@ -286,7 +287,7 @@ func UnmarshalSettingsControlJSON(data []byte) (SettingsControl, error) {
 		var value struct {
 			Text string `json:"text"`
 		}
-		err := feedDecodeStruct(data, &value, false, "text")
+		err := wiretypes.FeedDecodeStruct(data, &value, false, "text")
 		return SettingsControlReadOnly{Text: value.Text}, err
 	}
 	return nil, fmt.Errorf("unknown variant `%s`, expected one of `page`, `checkbox`, `choice`, `text`, `hidden`, `read_only`", tag)
@@ -303,7 +304,7 @@ func (c SettingsChoice) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return feedMarshalJSON(struct {
+	return wiretypes.FeedMarshalJSON(struct {
 		Value json.RawMessage `json:"value"`
 		Label string          `json:"label"`
 	}{value, c.Label})
@@ -314,7 +315,7 @@ func (c *SettingsChoice) UnmarshalJSON(data []byte) error {
 		Value json.RawMessage `json:"value"`
 		Label string          `json:"label"`
 	}
-	if err := feedDecodeStruct(data, &choice, false, "value", "label"); err != nil {
+	if err := wiretypes.FeedDecodeStruct(data, &choice, false, "value", "label"); err != nil {
 		return err
 	}
 	value, err := jsonvalue.Parse(choice.Value)
@@ -378,7 +379,7 @@ func (e SettingsEditSet) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
-	return feedMarshalJSON(struct {
+	return wiretypes.FeedMarshalJSON(struct {
 		Kind   string          `json:"kind"`
 		Path   []string        `json:"path"`
 		Text   *string         `json:"text,omitempty"`
@@ -387,14 +388,14 @@ func (e SettingsEditSet) MarshalJSON() ([]byte, error) {
 }
 
 func (e SettingsEditToggle) MarshalJSON() ([]byte, error) {
-	return feedMarshalJSON(struct {
+	return wiretypes.FeedMarshalJSON(struct {
 		Kind string   `json:"kind"`
 		Path []string `json:"path"`
 	}{"toggle", settingsEditPath(e.Path)})
 }
 
 func (e SettingsEditAdd) MarshalJSON() ([]byte, error) {
-	return feedMarshalJSON(struct {
+	return wiretypes.FeedMarshalJSON(struct {
 		Kind string   `json:"kind"`
 		Path []string `json:"path"`
 		Name *string  `json:"name,omitempty"`
@@ -402,14 +403,14 @@ func (e SettingsEditAdd) MarshalJSON() ([]byte, error) {
 }
 
 func (e SettingsEditRemove) MarshalJSON() ([]byte, error) {
-	return feedMarshalJSON(struct {
+	return wiretypes.FeedMarshalJSON(struct {
 		Kind string   `json:"kind"`
 		Path []string `json:"path"`
 	}{"remove", settingsEditPath(e.Path)})
 }
 
 func (e SettingsEditAction) MarshalJSON() ([]byte, error) {
-	return feedMarshalJSON(struct {
+	return wiretypes.FeedMarshalJSON(struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 	}{"action", e.ID})
@@ -418,7 +419,7 @@ func (e SettingsEditAction) MarshalJSON() ([]byte, error) {
 // UnmarshalSettingsEditJSON decodes an edit, refusing fields its variant
 // does not have.
 func UnmarshalSettingsEditJSON(data []byte) (SettingsEdit, error) {
-	tag, err := feedTag(data, "kind")
+	tag, err := wiretypes.FeedTag(data, "kind")
 	if err != nil {
 		return nil, err
 	}
@@ -430,7 +431,7 @@ func UnmarshalSettingsEditJSON(data []byte) (SettingsEdit, error) {
 			Text   *string         `json:"text"`
 			Choice json.RawMessage `json:"choice"`
 		}
-		if err := feedDecodeStruct(data, &value, true, "path"); err != nil {
+		if err := wiretypes.FeedDecodeStruct(data, &value, true, "path"); err != nil {
 			return nil, err
 		}
 		edit := SettingsEditSet{Path: value.Path, Text: value.Text}
@@ -449,7 +450,7 @@ func UnmarshalSettingsEditJSON(data []byte) (SettingsEdit, error) {
 			Kind string   `json:"kind"`
 			Path []string `json:"path"`
 		}
-		err := feedDecodeStruct(data, &value, true, "path")
+		err := wiretypes.FeedDecodeStruct(data, &value, true, "path")
 		return SettingsEditToggle{Path: value.Path}, err
 	case "add":
 		var value struct {
@@ -457,21 +458,21 @@ func UnmarshalSettingsEditJSON(data []byte) (SettingsEdit, error) {
 			Path []string `json:"path"`
 			Name *string  `json:"name"`
 		}
-		err := feedDecodeStruct(data, &value, true, "path")
+		err := wiretypes.FeedDecodeStruct(data, &value, true, "path")
 		return SettingsEditAdd{Path: value.Path, Name: value.Name}, err
 	case "remove":
 		var value struct {
 			Kind string   `json:"kind"`
 			Path []string `json:"path"`
 		}
-		err := feedDecodeStruct(data, &value, true, "path")
+		err := wiretypes.FeedDecodeStruct(data, &value, true, "path")
 		return SettingsEditRemove{Path: value.Path}, err
 	case "action":
 		var value struct {
 			Kind string `json:"kind"`
 			ID   string `json:"id"`
 		}
-		err := feedDecodeStruct(data, &value, true, "id")
+		err := wiretypes.FeedDecodeStruct(data, &value, true, "id")
 		return SettingsEditAction{ID: value.ID}, err
 	}
 	return nil, fmt.Errorf("unknown variant `%s`, expected one of `set`, `toggle`, `add`, `remove`, `action`", tag)
@@ -749,7 +750,7 @@ func Apply(draft *any, page []string, change SettingsEdit) (EditResult, error) {
 			if typed.Text == nil && typed.Choice != nil {
 				choices := control.(SettingsControlChoice).Choices
 				offeredChoice := slices.ContainsFunc(choices, func(choice SettingsChoice) bool {
-					return settingsEqual(choice.Value, *typed.Choice)
+					return wiretypes.SettingsEqual(choice.Value, *typed.Choice)
 				})
 				if !offeredChoice {
 					return EditResult{}, settingsError("That is not one of this setting's choices.")

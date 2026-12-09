@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -92,12 +93,12 @@ func pmapSessions(ctx context.Context, ids []string, operation func(context.Cont
 	return collected
 }
 
-func (r *RuntimeState) workspaceResumeGate(workspaceID string) *controller.RwLock[struct{}] {
+func (r *RuntimeState) workspaceResumeGate(workspaceID string) *async.RwLock[struct{}] {
 	gates := r.workspaceResumeAdmission.Lock()
 	defer r.workspaceResumeAdmission.Unlock()
 	gate, ok := (*gates)[workspaceID]
 	if !ok {
-		gate = controller.NewRwLock(struct{}{})
+		gate = async.NewRwLock(struct{}{})
 		(*gates)[workspaceID] = gate
 	}
 	return gate

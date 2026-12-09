@@ -15,13 +15,13 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: live AFK test: AFK off reported success without persisting.
@@ -51,7 +51,7 @@ func TestOperatorAwayOffActionPersistsAndNotifiesOnlyUnblockedSessions(t *testin
 	if err := api.HTTP.SetOperatorAway(ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	var replica client.RuntimeReplica
+	var replica wiretypes.RuntimeReplica
 	feedApply(t, &replica, feedMustChanges(t, state, nil, false))
 	if !replica.Projection.Metadata.OperatorPresence.Away {
 		t.Fatal("the replica does not show the operator away")
@@ -212,7 +212,7 @@ func TestAQuotaRefreshRequestWakesTheDaemonsPollerAndFailsWithoutOne(t *testing.
 		t.Fatal("no quota poller is attached, so nothing can probe")
 	}
 
-	woken := core.NewUnbounded[quotaRefreshIntent]()
+	woken := async.NewUnbounded[quotaRefreshIntent]()
 	state.attachQuotaRefresh(woken)
 	for range 3 {
 		if err := api.HTTP.RefreshQuota(ctx); err != nil {
@@ -255,7 +255,7 @@ func TestAProbeQuotaRequestTargetsNamedProfilesEvenDisabledOnes(t *testing.T) {
 		t.Fatalf("unexpected refusal: %v", err)
 	}
 
-	woken := core.NewUnbounded[quotaRefreshIntent]()
+	woken := async.NewUnbounded[quotaRefreshIntent]()
 	state.attachQuotaRefresh(woken)
 	if err := api.HTTP.ProbeQuotaProfiles(ctx, []string{"dsh"}, true); err != nil {
 		t.Fatalf("probe the disabled profile: %v", err)
@@ -282,7 +282,7 @@ func TestAProbeQuotaRequestTargetsNamedProfilesEvenDisabledOnes(t *testing.T) {
 
 // publishQuotasForTest is Rust's `RuntimeState::publish_quotas` (`#[cfg(test)]`):
 // publish a snapshot that carries no report stamps.
-func publishQuotasForTest(state *RuntimeState, snapshot client.QuotaSnapshot) {
+func publishQuotasForTest(state *RuntimeState, snapshot wiretypes.QuotaSnapshot) {
 	state.publishQuotasWithStamps(snapshot, map[string]struct {
 		V0 string
 		V1 uint64
@@ -295,13 +295,13 @@ func TestPublishedQuotaReachesAnAttachedClientThroughTheRuntimeFeed(t *testing.T
 	}
 
 	state := testRuntimeState(t)
-	var replica client.RuntimeReplica
+	var replica wiretypes.RuntimeReplica
 	feedApply(t, &replica, feedMustChanges(t, state, nil, false))
-	if got := replica.Projection.Metadata.Quotas.Get(); !quotaSnapshotsEqual(got, &client.QuotaSnapshot{}) {
+	if got := replica.Projection.Metadata.Quotas.Get(); !quotaSnapshotsEqual(got, &wiretypes.QuotaSnapshot{}) {
 		t.Fatalf("a daemon that published nothing shows quotas %+v", got)
 	}
 
-	snapshot := client.QuotaSnapshot{
+	snapshot := wiretypes.QuotaSnapshot{
 		Probing: map[string]struct{}{"claude": {}},
 		Cycles:  4,
 	}
@@ -327,35 +327,35 @@ func TestPublishedQuotaReachesAnAttachedClientThroughTheRuntimeFeed(t *testing.T
 	// Forecasts only surface when their (cache_identity, refreshed_at) matches
 	// the published reading; a fresh probe or relink immediately clears stale forecasts.
 	now := int64(1_000_000)
-	window := func(remaining uint8) client.QuotaWindow {
+	window := func(remaining uint8) wiretypes.QuotaWindow {
 		duration := int64(7 * 86_400)
 		resets := now + 24*3600
-		return client.QuotaWindow{
+		return wiretypes.QuotaWindow{
 			Label:                "Week",
 			RemainingPercent:     &remaining,
 			DurationSeconds:      &duration,
 			ResetsAtEpochSeconds: &resets,
 		}
 	}
-	report := func(ts uint64, remaining uint8) client.ProfileQuota {
-		return client.ProfileQuota{
+	report := func(ts uint64, remaining uint8) wiretypes.ProfileQuota {
+		return wiretypes.ProfileQuota{
 			ProfileID:               "codex",
 			Harness:                 core.HarnessKindCodex,
-			Windows:                 []client.QuotaWindow{window(remaining)},
+			Windows:                 []wiretypes.QuotaWindow{window(remaining)},
 			RefreshedAtEpochSeconds: ts,
 		}
 	}
 	old := report(uint64(now), 20)
-	history := []client.ProfileQuota{report(uint64(now-24*3600), 44), old}
+	history := []wiretypes.ProfileQuota{report(uint64(now-24*3600), 44), old}
 	if err := state.quotaTelemetry.RefreshProjectionsWithLoader(
 		[]accounts.QuotaProjectionInput{{ProfileID: "codex", Identity: "acct-1", Report: old}},
 		now,
-		func(string, string, uint64) ([]client.ProfileQuota, error) { return history, nil },
+		func(string, string, uint64) ([]wiretypes.ProfileQuota, error) { return history, nil },
 	); err != nil {
 		t.Fatal(err)
 	}
 	state.publishQuotasWithStamps(
-		client.QuotaSnapshot{Reports: map[string]client.ProfileQuota{"codex": old}, Cycles: 5},
+		wiretypes.QuotaSnapshot{Reports: map[string]wiretypes.ProfileQuota{"codex": old}, Cycles: 5},
 		map[string]struct {
 			V0 string
 			V1 uint64
@@ -367,7 +367,7 @@ func TestPublishedQuotaReachesAnAttachedClientThroughTheRuntimeFeed(t *testing.T
 	// Fresh probe balance with newer timestamp drops the old reading's forecast.
 	fresh := report(uint64(now+600), 100)
 	state.publishQuotasWithStamps(
-		client.QuotaSnapshot{Reports: map[string]client.ProfileQuota{"codex": fresh}, Cycles: 6},
+		wiretypes.QuotaSnapshot{Reports: map[string]wiretypes.ProfileQuota{"codex": fresh}, Cycles: 6},
 		map[string]struct {
 			V0 string
 			V1 uint64
@@ -381,14 +381,14 @@ func TestPublishedQuotaReachesAnAttachedClientThroughTheRuntimeFeed(t *testing.T
 // inertLifecycle is an `ActiveLifecycle` of `kind` that is running and owns
 // nothing: the literal the guard tests insert into the registry.
 func inertLifecycle(kind lifecycleKind, startedAtEpochSeconds uint64, resumeWorkspaceID *string) *activeLifecycle {
-	_, result := sessionruntime.NewWatch[*lifecycleResult](nil)
-	_, acceptance := sessionruntime.NewWatch(&sessionruntime.Result[struct{}]{})
+	_, result := async.NewWatch[*lifecycleResult](nil)
+	_, acceptance := async.NewWatch(&async.Result[struct{}]{})
 	return &activeLifecycle{
 		origin:                core.LifecycleOriginPerson,
 		acceptance:            acceptance,
 		moveOperationID:       nil,
 		restartIntent:         nil,
-		upgradeWork:           controller.NewMutex[*core.UpgradeWork](nil),
+		upgradeWork:           async.NewMutex[*core.UpgradeWork](nil),
 		phase:                 lifecyclePhaseExecuting{},
 		operationID:           "resume-operation",
 		control:               NewLifecycleControl(),

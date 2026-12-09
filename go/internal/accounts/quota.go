@@ -31,27 +31,27 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // The quota types and labels this module re-exports from mj-client (Rust's
 // `pub use mj_client::quota::{...}`).
 type (
-	ProfileQuota = client.ProfileQuota
-	QuotaWindow  = client.QuotaWindow
+	ProfileQuota = wiretypes.ProfileQuota
+	QuotaWindow  = wiretypes.QuotaWindow
 )
 
 const (
-	APILabel         = client.APILabel
-	IdleLabel        = client.IdleLabel
-	NotReportedLabel = client.NotReportedLabel
+	APILabel         = wiretypes.APILabel
+	IdleLabel        = wiretypes.IdleLabel
+	NotReportedLabel = wiretypes.NotReportedLabel
 )
 
 // ProjectsExhaustion re-exports client.ProjectsExhaustion.
-func ProjectsExhaustion(window *client.QuotaWindow, now uint64) bool {
-	return client.ProjectsExhaustion(window, now)
+func ProjectsExhaustion(window *wiretypes.QuotaWindow, now uint64) bool {
+	return wiretypes.ProjectsExhaustion(window, now)
 }
 
 // The Codex quota source types this module re-exports from mj-core (Rust's
@@ -70,14 +70,14 @@ func RetryAfterHeader(headers http.Header) (time.Duration, bool) {
 // SurfaceQuotaReport clones a daemon report for a user-facing quota surface,
 // retaining only unscoped windows, Claude's Fable allowance and Antigravity's
 // pools. Internal selection and health keep the complete report.
-func SurfaceQuotaReport(report *client.ProfileQuota) client.ProfileQuota {
+func SurfaceQuotaReport(report *wiretypes.ProfileQuota) wiretypes.ProfileQuota {
 	visible := *report
 	if report.Harness == core.HarnessKindAntigravity {
 		visible.Windows = slices.Clone(report.Windows)
 		return visible
 	}
 	fableWeekly := report.FableWeeklyWindow()
-	visible.Windows = make([]client.QuotaWindow, 0, len(report.Windows)+1)
+	visible.Windows = make([]wiretypes.QuotaWindow, 0, len(report.Windows)+1)
 	for _, window := range report.Windows {
 		if window.ModelScope == nil {
 			visible.Windows = append(visible.Windows, window)
@@ -278,7 +278,7 @@ func RefusedCheckSchedule(attempt uint64, retryAfter *time.Duration) (until uint
 // HoldReport is what to publish after a probe was rate limited: the last
 // good reading with the hold attached, so its numbers and age stay visible.
 // With no good reading to keep, the rate-limit report itself.
-func HoldReport(previous *client.ProfileQuota, limited client.ProfileQuota) client.ProfileQuota {
+func HoldReport(previous *wiretypes.ProfileQuota, limited wiretypes.ProfileQuota) wiretypes.ProfileQuota {
 	if previous == nil || previous.Error != nil {
 		return limited
 	}
@@ -292,7 +292,7 @@ func HoldReport(previous *client.ProfileQuota, limited client.ProfileQuota) clie
 type QuotaRefreshOutcome struct {
 	// CacheIdentity is captured from the request that produced this outcome.
 	CacheIdentity      string
-	Report             client.ProfileQuota
+	Report             wiretypes.ProfileQuota
 	CredentialsChanged bool
 }
 
@@ -306,12 +306,12 @@ type QuotaReportPublication struct {
 	CacheIdentity string
 	// Report is the latest probe, including a failure. Display surfaces keep
 	// showing that failure through EffectiveReport.
-	Report *client.ProfileQuota
+	Report *wiretypes.ProfileQuota
 	// LastGood is the newest probe with no error. Scheduling uses this when
 	// Report failed, so a network error cannot turn a known-exhausted
 	// profile into Unknown. Seeded from `quota_reset_cache` and updated only
 	// when a probe succeeds.
-	LastGood *client.ProfileQuota
+	LastGood *wiretypes.ProfileQuota
 }
 
 func (p *QuotaReportPublication) ObserveClaudeGrant(profileID string, check ClaudeGrantCheck, rejected bool) bool {
@@ -326,7 +326,7 @@ func (p *QuotaReportPublication) ObserveClaudeGrant(profileID string, check Clau
 		default:
 		}
 		if failed {
-			message := client.RefusedLoginMessage(profileID)
+			message := wiretypes.RefusedLoginMessage(profileID)
 			loginError = &message
 		}
 	}
@@ -337,8 +337,8 @@ func (p *QuotaReportPublication) ObserveClaudeGrant(profileID string, check Clau
 	return true
 }
 
-func (p *QuotaReportPublication) EffectiveReport(profileID string) *client.ProfileQuota {
-	var report client.ProfileQuota
+func (p *QuotaReportPublication) EffectiveReport(profileID string) *wiretypes.ProfileQuota {
+	var report wiretypes.ProfileQuota
 	switch {
 	case p.Report != nil:
 		report = *p.Report
@@ -346,10 +346,10 @@ func (p *QuotaReportPublication) EffectiveReport(profileID string) *client.Profi
 	case p.LoginError == nil:
 		return nil
 	default:
-		report = client.ProfileQuota{
+		report = wiretypes.ProfileQuota{
 			ProfileID:               profileID,
 			Harness:                 core.HarnessKindClaude,
-			Windows:                 []client.QuotaWindow{},
+			Windows:                 []wiretypes.QuotaWindow{},
 			RefreshedAtEpochSeconds: core.EpochSeconds(),
 		}
 	}
@@ -397,11 +397,11 @@ type refusedSchedule struct {
 
 // failureReport is the report of a check that failed with failure. schedule
 // is the hold and next check of a check the provider refused.
-func failureReport(profileID string, harness core.HarnessKind, failure string, refreshedAtEpochSeconds uint64, schedule *refusedSchedule) client.ProfileQuota {
-	report := client.ProfileQuota{
+func failureReport(profileID string, harness core.HarnessKind, failure string, refreshedAtEpochSeconds uint64, schedule *refusedSchedule) wiretypes.ProfileQuota {
+	report := wiretypes.ProfileQuota{
 		ProfileID:               profileID,
 		Harness:                 harness,
-		Windows:                 []client.QuotaWindow{},
+		Windows:                 []wiretypes.QuotaWindow{},
 		Error:                   &failure,
 		RefreshedAtEpochSeconds: refreshedAtEpochSeconds,
 	}
@@ -415,16 +415,16 @@ func failureReport(profileID string, harness core.HarnessKind, failure string, r
 // QuotaManager's zero value is ready to use (Rust's Default).
 type QuotaManager struct {
 	codexClients map[string]*CodexUsageClient
-	reports      map[string]client.ProfileQuota
+	reports      map[string]wiretypes.ProfileQuota
 	cacheRoot    *string
 }
 
-func (m *QuotaManager) Reports() map[string]client.ProfileQuota {
+func (m *QuotaManager) Reports() map[string]wiretypes.ProfileQuota {
 	return m.reports
 }
 
 // Report is the latest report for one profile, if there is one.
-func (m *QuotaManager) Report(profileID string) *client.ProfileQuota {
+func (m *QuotaManager) Report(profileID string) *wiretypes.ProfileQuota {
 	report, ok := m.reports[profileID]
 	if !ok {
 		return nil
@@ -434,9 +434,9 @@ func (m *QuotaManager) Report(profileID string) *client.ProfileQuota {
 
 // Seed adopts a report read from the store, so the profile counts as probed
 // at the report's time.
-func (m *QuotaManager) Seed(report client.ProfileQuota) {
+func (m *QuotaManager) Seed(report wiretypes.ProfileQuota) {
 	if m.reports == nil {
-		m.reports = map[string]client.ProfileQuota{}
+		m.reports = map[string]wiretypes.ProfileQuota{}
 	}
 	m.reports[report.ProfileID] = report
 }
@@ -552,7 +552,7 @@ func (m *QuotaManager) Shutdown(ctx context.Context) {
 // short label for it ("unavailable", "login expired", "rate limited"), so
 // without this line the reason was recorded nowhere (R12-2). A profile that
 // keeps failing the same way is logged once, not on every refresh.
-func logQuotaChange(previous *client.ProfileQuota, report *client.ProfileQuota) {
+func logQuotaChange(previous *wiretypes.ProfileQuota, report *wiretypes.ProfileQuota) {
 	if report.RateLimitedUntilEpochSeconds != nil {
 		until := *report.RateLimitedUntilEpochSeconds
 		// A hold is logged once, when it starts. The provider's hold and the
@@ -713,11 +713,11 @@ func RefreshClaudeGrant(ctx context.Context, request *QuotaRefreshRequest, nowMs
 
 // minimaxProfileQuota is an mcode profile's quota report from the M Plan
 // windows (Rust's `minimax_profile_quota`).
-func minimaxProfileQuota(profileID string, refreshedAtEpochSeconds uint64, windows []client.QuotaWindow) client.ProfileQuota {
+func minimaxProfileQuota(profileID string, refreshedAtEpochSeconds uint64, windows []wiretypes.QuotaWindow) wiretypes.ProfileQuota {
 	if windows == nil {
-		windows = []client.QuotaWindow{}
+		windows = []wiretypes.QuotaWindow{}
 	}
-	return client.ProfileQuota{
+	return wiretypes.ProfileQuota{
 		ProfileID:               profileID,
 		Harness:                 core.HarnessKindMcode,
 		Windows:                 windows,
@@ -763,24 +763,24 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 	// keeps the dashboard from showing the profile as unavailable and lets
 	// the utility ranker treat it as healthy, which matches how it actually
 	// behaves.
-	labelled := func(label string) client.ProfileQuota {
-		return client.ProfileQuota{
+	labelled := func(label string) wiretypes.ProfileQuota {
+		return wiretypes.ProfileQuota{
 			ProfileID:               profileID,
 			Harness:                 harness,
-			Windows:                 []client.QuotaWindow{},
+			Windows:                 []wiretypes.QuotaWindow{},
 			Extra:                   &label,
 			RefreshedAtEpochSeconds: refreshedAtEpochSeconds,
 		}
 	}
-	usagePriced := func() client.ProfileQuota { return labelled(APILabel) }
+	usagePriced := func() wiretypes.ProfileQuota { return labelled(APILabel) }
 	// A harness that never shares its quota has nothing to probe and nothing
 	// that failed, so it says `n/a` instead of reading as unavailable.
-	notReported := func() client.ProfileQuota { return labelled(NotReportedLabel) }
-	reading := func(windows []client.QuotaWindow) client.ProfileQuota {
+	notReported := func() wiretypes.ProfileQuota { return labelled(NotReportedLabel) }
+	reading := func(windows []wiretypes.QuotaWindow) wiretypes.ProfileQuota {
 		if windows == nil {
-			windows = []client.QuotaWindow{}
+			windows = []wiretypes.QuotaWindow{}
 		}
-		return client.ProfileQuota{
+		return wiretypes.ProfileQuota{
 			ProfileID:               profileID,
 			Harness:                 harness,
 			Windows:                 windows,
@@ -788,7 +788,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 		}
 	}
 
-	var report client.ProfileQuota
+	var report wiretypes.ProfileQuota
 	var err error
 	switch harness {
 	// A Codex profile that authenticates with an API key against a custom
@@ -805,10 +805,10 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 			var windows []ZaiUsageWindow
 			windows, err = ZaiUsageQuery(ctx, source.Value.Host, source.Value.APIKey)
 			if err == nil {
-				quotaWindows := make([]client.QuotaWindow, 0, len(windows))
+				quotaWindows := make([]wiretypes.QuotaWindow, 0, len(windows))
 				for _, window := range windows {
 					remaining := window.RemainingPercent
-					quotaWindows = append(quotaWindows, client.QuotaWindow{
+					quotaWindows = append(quotaWindows, wiretypes.QuotaWindow{
 						Label:                window.Label,
 						RemainingPercent:     &remaining,
 						Used:                 window.Used,
@@ -827,13 +827,13 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 			var codex CodexUsageReport
 			codex, err = refreshCodexChatGPT(ctx, logger, &codexClient, profileID, credentialPath, cwd, environment, cacheRoot)
 			if err == nil {
-				var windows []client.QuotaWindow
+				var windows []wiretypes.QuotaWindow
 				for _, window := range []*CodexUsageWindow{codex.Primary, codex.Secondary} {
 					if window == nil {
 						continue
 					}
 					remaining := window.RemainingPercent
-					windows = append(windows, client.QuotaWindow{
+					windows = append(windows, wiretypes.QuotaWindow{
 						Label:                window.Label,
 						RemainingPercent:     &remaining,
 						DurationSeconds:      window.DurationSeconds,
@@ -865,10 +865,10 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 			}
 			break
 		}
-		var windows []client.QuotaWindow
-		claudeWindow := func(label string, window *ClaudeUsageWindow, scope *string) client.QuotaWindow {
+		var windows []wiretypes.QuotaWindow
+		claudeWindow := func(label string, window *ClaudeUsageWindow, scope *string) wiretypes.QuotaWindow {
 			remaining := window.RemainingPercent
-			quotaWindow := client.QuotaWindow{
+			quotaWindow := wiretypes.QuotaWindow{
 				Label:            label,
 				RemainingPercent: &remaining,
 				DurationSeconds:  window.DurationSeconds,
@@ -900,7 +900,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 		report.BankedResets = claude.BankedResets
 		report.AccountIdentityHash = claude.AccountIdentityHash
 	case core.HarnessKindKimi:
-		var windows []client.QuotaWindow
+		var windows []wiretypes.QuotaWindow
 		var extra *string
 		windows, extra, err = queryKimi(ctx, sourceHome, environment)
 		if err == nil {
@@ -917,7 +917,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 			break
 		}
 		remaining := grok.RemainingPercent()
-		report = reading([]client.QuotaWindow{{
+		report = reading([]wiretypes.QuotaWindow{{
 			Label:            grok.PeriodLabel,
 			RemainingPercent: &remaining,
 			// Grok Build reports a share of the allowance, not the credit
@@ -931,12 +931,12 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 		if err != nil {
 			break
 		}
-		var windows []client.QuotaWindow
+		var windows []wiretypes.QuotaWindow
 		switch usage := muse.Usage.(type) {
 		case MuseUsageOpen:
 			for _, window := range usage.Value {
 				remaining := window.RemainingPercent
-				windows = append(windows, client.QuotaWindow{
+				windows = append(windows, wiretypes.QuotaWindow{
 					Label:                window.Label,
 					RemainingPercent:     &remaining,
 					DurationSeconds:      window.DurationSeconds,
@@ -969,13 +969,13 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 	case core.HarnessKindDsh:
 		report = usagePriced()
 	case core.HarnessKindMcode:
-		var windows []client.QuotaWindow
+		var windows []wiretypes.QuotaWindow
 		windows, err = MinimaxUsageQuery(ctx, environment)
 		if err == nil {
 			report = minimaxProfileQuota(profileID, refreshedAtEpochSeconds, windows)
 		}
 	case core.HarnessKindAntigravity:
-		var windows []client.QuotaWindow
+		var windows []wiretypes.QuotaWindow
 		windows, err = AntigravityUsageQuery(ctx, sourceHome, environment)
 		if err == nil {
 			report = reading(windows)
@@ -1135,7 +1135,7 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 // first. Only the process that saves probes reads them back: elsewhere there
 // is no history, and a failed read is logged and treated as none, which
 // shows less rather than something stale.
-func recentQuotaHistory(ctx context.Context, identity string, profileID string, since uint64) []client.ProfileQuota {
+func recentQuotaHistory(ctx context.Context, identity string, profileID string, since uint64) []wiretypes.ProfileQuota {
 	if !store.DatabaseWriterInstalled() {
 		return nil
 	}
@@ -1214,7 +1214,7 @@ func credentialMarkerFingerprint(ctx context.Context, path string) (*string, err
 	return &fingerprint, nil
 }
 
-func queryKimi(ctx context.Context, home string, environment map[string]string) ([]client.QuotaWindow, *string, error) {
+func queryKimi(ctx context.Context, home string, environment map[string]string) ([]wiretypes.QuotaWindow, *string, error) {
 	runtime, err := KimiRuntimeAuthResolve(home, maps.Clone(environment))
 	if err != nil {
 		return nil, nil, err
@@ -1550,8 +1550,8 @@ func requiredString(payload any, key string, contextText string) (string, error)
 	return "", fmt.Errorf("%s is missing %s", contextText, key)
 }
 
-func parseKimiUsage(payload any) ([]client.QuotaWindow, *string) {
-	var windows []client.QuotaWindow
+func parseKimiUsage(payload any) ([]wiretypes.QuotaWindow, *string) {
+	var windows []wiretypes.QuotaWindow
 	labels := map[string]bool{}
 	if summary, ok := quotaJSONGet(payload, "usage"); ok {
 		if window := parseKimiWindow(summary, "Weekly limit"); window != nil {
@@ -1669,7 +1669,7 @@ func kimiLimitLabel(item any, index int) string {
 	return fmt.Sprintf("Limit #%d", index+1)
 }
 
-func parseKimiWindow(value any, fallback string) *client.QuotaWindow {
+func parseKimiWindow(value any, fallback string) *wiretypes.QuotaWindow {
 	var limit, used *int64
 	if field, ok := quotaJSONGet(value, "limit"); ok {
 		if parsed, ok := valueI64(field); ok {
@@ -1702,7 +1702,7 @@ func parseKimiWindow(value any, fallback string) *client.QuotaWindow {
 			providerLabel = text
 		}
 	}
-	window := &client.QuotaWindow{
+	window := &wiretypes.QuotaWindow{
 		Label: canonicalKimiLabel(providerLabel),
 		Used:  used,
 		Limit: limit,
@@ -1718,7 +1718,7 @@ func parseKimiWindow(value any, fallback string) *client.QuotaWindow {
 	return window
 }
 
-func parseKimiRatioWindow(value any, label string) *client.QuotaWindow {
+func parseKimiRatioWindow(value any, label string) *wiretypes.QuotaWindow {
 	field, ok := quotaJSONGet(value, "used_ratio")
 	if !ok {
 		field, ok = quotaJSONGet(value, "usedRatio")
@@ -1733,7 +1733,7 @@ func parseKimiRatioWindow(value any, label string) *client.QuotaWindow {
 	usedRatio = min(max(usedRatio, 0), 1)
 	usedPercent := quotaF64ToUint8(min(max(math.Ceil(float64(usedRatio*100)), 0), 100))
 	remaining := 100 - usedPercent
-	window := &client.QuotaWindow{
+	window := &wiretypes.QuotaWindow{
 		Label:            label,
 		RemainingPercent: &remaining,
 	}

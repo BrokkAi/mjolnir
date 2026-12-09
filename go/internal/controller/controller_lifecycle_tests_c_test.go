@@ -32,6 +32,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -138,7 +139,7 @@ func TestSuspendWithoutCheckpointRunsBeforeCloseBeforeParentTeardown(t *testing.
 	controller := lifecycleCController(lifecycleCLocalBareConfig("local"), sessionID, session)
 	PersistControllerFixture(&controller)
 
-	var order Mutex[[]string]
+	var order async.Mutex[[]string]
 	beforeClose := BeforeClose(func(context.Context) error {
 		order.With(func(recorded *[]string) { *recorded = append(*recorded, "before_close") })
 		return nil

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -217,7 +218,7 @@ func TestFreshLifecycleRetriesReplaceCompletedResultsButReplaysKeepThem(t *testi
 	if _, err := runtimeStateWaitLifecycleResult(ctx, replay); err == nil {
 		t.Fatal("the replayed lifecycle did not report the completed failure")
 	}
-	release := controller.NewNotify()
+	release := async.NewNotify()
 	next, err := state.admitPreparedLifecycle(ctx, old.SessionID, lifecycleKindSuspend,
 		lifecycleStartRequest(key, nil, nil), nil,
 		func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {

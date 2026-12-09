@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -307,7 +307,7 @@ func (s *teSourceStop) reconcile() {
 	requireNoError(t, store.SaveMoveOperation(operation))
 	outcome, err := controller.FinishMoveResult(
 		operation,
-		sessionruntime.Result[struct{}]{Err: errors.New("stop readback unavailable")},
+		async.Result[struct{}]{Err: errors.New("stop readback unavailable")},
 		executor,
 	)
 	requireNoError(t, err)

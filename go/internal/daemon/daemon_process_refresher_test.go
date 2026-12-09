@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -99,7 +99,7 @@ func TestFirstWorkerTargetPublicationExcludesAnOwnedInterruptedCreate(t *testing
 		t.Fatalf("admit the create: %v", err)
 	}
 
-	published, receiver := sessionruntime.NewWatch([]sessiontypes.RelaySessionTarget{})
+	published, receiver := async.NewWatch([]sessiontypes.RelaySessionTarget{})
 	defer receiver.Close()
 	cancellation := newCancellationToken(context.Background())
 	refresher := spawnManagerTargetRefresher(published, cancellation, state)

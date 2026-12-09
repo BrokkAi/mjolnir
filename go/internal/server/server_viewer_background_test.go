@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // viewerStopTaskCall is the `stop_background_task` request a test answers
@@ -27,7 +27,7 @@ type viewerStopTaskCall struct {
 // stopBackend answers `stop_background_task` through a channel.
 type stopBackend struct {
 	viewerTestBackend
-	stops sessionruntime.MpscSender[viewerStopTaskCall]
+	stops async.MpscSender[viewerStopTaskCall]
 }
 
 func (b *stopBackend) StopBackgroundTask(ctx context.Context, sessionID, backgroundTaskID string) (InnerResult[unit, BackgroundTaskStopFailure], error) {
@@ -37,7 +37,7 @@ func (b *stopBackend) StopBackgroundTask(ctx context.Context, sessionID, backgro
 }
 
 // newBackgroundStopApp is `app_with_background_stop_receiver`.
-func newBackgroundStopApp(t *testing.T, canStop bool) (http.Handler, *sessionruntime.MpscReceiver[viewerStopTaskCall]) {
+func newBackgroundStopApp(t *testing.T, canStop bool) (http.Handler, *async.MpscReceiver[viewerStopTaskCall]) {
 	t.Helper()
 	snapshot := sampleSnapshot()
 	snapshot.Sessions.Rows.GetMut("session-1").BackgroundTasks = []ViewerBackgroundTask{{
@@ -47,7 +47,7 @@ func newBackgroundStopApp(t *testing.T, canStop bool) (http.Handler, *sessionrun
 		CanStop:     canStop,
 	}}
 	server := newTestServer(t, snapshot)
-	stopTx, stops := sessionruntime.NewMpsc[viewerStopTaskCall](8)
+	stopTx, stops := async.NewMpsc[viewerStopTaskCall](8)
 	server.options.SetSubagentBackend(&stopBackend{stops: stopTx})
 	server.options.SetAPIToken("test-api-token")
 	return serve(server.options), stops

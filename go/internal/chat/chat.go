@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/acp-go/schema/unstable"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -71,7 +72,7 @@ func voiceForm() Form[VoiceControl] {
 
 // ChatDaemonSender is the nonblocking host bridge shared by all Prompt editor
 // requests (an unbounded sender).
-type ChatDaemonSender = *core.Unbounded[ChatDaemonRequest]
+type ChatDaemonSender = *async.Unbounded[ChatDaemonRequest]
 
 // ReviewStatusLine is what `/review status` reports, on every surface.
 //
@@ -740,7 +741,7 @@ type ChatState struct {
 	// sent while no session is live, and no command completion is offered
 	// because no session can answer commands.
 	standby         bool
-	composerForward *core.Unbounded[composerIoUpdate]
+	composerForward *async.Unbounded[composerIoUpdate]
 	composerRuntime composerRuntime
 	input           string
 	inputCursor     int

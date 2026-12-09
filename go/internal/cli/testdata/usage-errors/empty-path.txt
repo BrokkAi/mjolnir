@@ -1,0 +1,3 @@
+error: a value is required for '--path <PATH>' but none was supplied
+
+For more information, try '--help'.

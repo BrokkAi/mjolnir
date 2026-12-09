@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestResumeCandidatesAreInactiveTopLevelSessionsWithEveryAdoptedNativeSession(t *testing.T) {
@@ -85,7 +86,7 @@ func TestResumeCandidatesAreInactiveTopLevelSessionsWithEveryAdoptedNativeSessio
 	if got := utf8.RuneCountInString(stoppedRow.Title); got != client.ResumeCandidateTitleChars {
 		t.Fatalf("the row's title has %d characters, want %d", got, client.ResumeCandidateTitleChars)
 	}
-	want := []client.DaemonPair[core.HarnessKind, string]{
+	want := []wiretypes.DaemonPair[core.HarnessKind, string]{
 		{First: core.HarnessKindCodex, Second: "native-ahead-of-row"},
 		{First: core.HarnessKindCodex, Second: "native-live"},
 		{First: core.HarnessKindCodex, Second: "native-live-after-clear"},
@@ -177,28 +178,28 @@ func TestPublishedTranscriptsReachAClientAsItemChanges(t *testing.T) {
 	if err := state.publishSession(t.Context(), "session-1", view([]*core.TranscriptItem{first})); err != nil {
 		t.Fatal(err)
 	}
-	var replica client.RuntimeReplica
+	var replica wiretypes.RuntimeReplica
 	feedApply(t, &replica, feedMustChanges(t, state, nil, false))
 	cursor := feedCursor(&replica)
 	if cursor == nil {
 		t.Fatal("the replica holds no cursor")
 	}
 	reply := state.sessionTail("session-1", cursor)
-	if reply.Kind != client.SessionTailReplyTail || reply.Header == nil {
+	if reply.Kind != wiretypes.SessionTailReplyTail || reply.Header == nil {
 		t.Fatalf("a published projection has a tail, got %+v", reply)
 	}
-	replica.Projection.Transcripts.Insert("session-1", client.SessionTailFromParts(*reply.Header, reply.Window, reply.Items))
+	replica.Projection.Transcripts.Insert("session-1", wiretypes.SessionTailFromParts(*reply.Header, reply.Window, reply.Items))
 
 	if err := state.publishSession(t.Context(), "session-1", view([]*core.TranscriptItem{first, item(2, "second, streaming")})); err != nil {
 		t.Fatal(err)
 	}
 	frame := feedMustChanges(t, state, cursor, false)
-	if frame.Kind != client.RuntimeFrameDelta || frame.Changes == nil {
+	if frame.Kind != wiretypes.RuntimeFrameDelta || frame.Changes == nil {
 		t.Fatalf("a held cursor gets a delta, not %+v", frame)
 	}
 	transcripts := frame.Changes.Transcripts
 	if len(transcripts) != 1 || transcripts[0].ID != "session-1" ||
-		transcripts[0].Change.Kind != client.TranscriptChangeItems ||
+		transcripts[0].Change.Kind != wiretypes.TranscriptChangeItems ||
 		len(transcripts[0].Change.Items.Upserts) != 1 || len(transcripts[0].Change.Items.Removes) != 0 {
 		t.Fatalf("only the new item travels: %+v", transcripts)
 	}
@@ -207,7 +208,7 @@ func TestPublishedTranscriptsReachAClientAsItemChanges(t *testing.T) {
 	if newest == nil {
 		t.Fatal("the replica holds no cursor after the delta")
 	}
-	if got, want := client.SessionTailReplyOf(replica.Projection.Transcripts.Index("session-1")), state.sessionTail("session-1", newest); !reflect.DeepEqual(got, want) {
+	if got, want := wiretypes.SessionTailReplyOf(replica.Projection.Transcripts.Index("session-1")), state.sessionTail("session-1", newest); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the replica's tail differs from the one the daemon serves: got %+v, want %+v", got, want)
 	}
 

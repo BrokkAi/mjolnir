@@ -16,9 +16,9 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func longConversation(t testing.TB) core.MaterializedSession {
@@ -198,7 +198,7 @@ func TestActorHistoryWindowKeepsOpenStreamsAndRehydratesOldTools(t *testing.T) {
 			dtEqual(t, window.LatestUnreadEventOrdinal, dtPtr(expected))
 			dtEqual(t, window, liveWindow)
 			dtEqual(t, reloaded.Transcript, live.Transcript)
-			tail := client.SessionTailOf(&reloaded, &window, 0)
+			tail := wiretypes.SessionTailOf(&reloaded, &window, 0)
 			dtEqual(t, tail.Window.LatestUnreadEventOrdinal, dtPtr(expected))
 		}
 		_, err := LoadMaterializedSessionFrom(path, history.SessionID)

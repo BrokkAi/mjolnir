@@ -24,12 +24,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type containerCapacityInput struct {
@@ -107,7 +107,7 @@ type containerAdmission struct {
 // admissionGuard is the held `container_admission` lock, released once.
 type admissionGuard struct {
 	once  sync.Once
-	mutex *controller.Mutex[struct{}]
+	mutex *async.Mutex[struct{}]
 }
 
 func (g *admissionGuard) release() {
@@ -223,7 +223,7 @@ type minuteCapacityBucket struct {
 	memMaxBytes uint64
 }
 
-func (c *capacityReading) apply(kind core.DeploymentCapacityKind, result sessionruntime.Result[*core.DeploymentCapacityUsage], sampledAt uint64, generation uint64) {
+func (c *capacityReading) apply(kind core.DeploymentCapacityKind, result async.Result[*core.DeploymentCapacityUsage], sampledAt uint64, generation uint64) {
 	var probeError *string
 	var usage *core.DeploymentCapacityUsage
 	if result.Err != nil {
@@ -338,9 +338,9 @@ func (c *capacityReading) summary() (core.CapacityWindowSummary, bool) {
 // Host rows are retained in runtime history, so build them at most once per
 // input publication. These receivers track only what this projection has seen.
 type hostCapacityProjection struct {
-	targets *sessionruntime.WatchReceiver[capacityProbeSet]
-	states  *sessionruntime.WatchReceiver[capacityReadings]
-	rows    core.SharedSnapshot[[]client.RuntimeHostCapacity]
+	targets *async.WatchReceiver[capacityProbeSet]
+	states  *async.WatchReceiver[capacityReadings]
+	rows    core.SharedSnapshot[[]wiretypes.RuntimeHostCapacity]
 	storage core.SharedSnapshot[[]core.TargetStorageView]
 }
 
@@ -353,7 +353,7 @@ func newHostCapacityProjection(feed *capacityFeed) hostCapacityProjection {
 	return hostCapacityProjection{targets: probes, states: states}
 }
 
-func (h *hostCapacityProjection) project() (core.SharedSnapshot[[]client.RuntimeHostCapacity], core.SharedSnapshot[[]core.TargetStorageView]) {
+func (h *hostCapacityProjection) project() (core.SharedSnapshot[[]wiretypes.RuntimeHostCapacity], core.SharedSnapshot[[]core.TargetStorageView]) {
 	h.states.BorrowAndUpdateWith(func(states capacityReadings, statesChanged bool) {
 		h.targets.BorrowAndUpdateWith(func(inputs capacityProbeSet, probesChanged bool) {
 			// Keep the reading lock until the storage snapshot is captured. A
@@ -361,7 +361,7 @@ func (h *hostCapacityProjection) project() (core.SharedSnapshot[[]client.Runtime
 			storage := targets.ViewsSnapshot()
 			if statesChanged || probesChanged || !storage.PtrEq(h.storage) {
 				rows := projectHostRows(&inputs, states, *storage.Get())
-				if !slices.EqualFunc(*h.rows.Get(), rows, func(a, b client.RuntimeHostCapacity) bool { return reflect.DeepEqual(a, b) }) {
+				if !slices.EqualFunc(*h.rows.Get(), rows, func(a, b wiretypes.RuntimeHostCapacity) bool { return reflect.DeepEqual(a, b) }) {
 					h.rows = core.NewSharedSnapshot(rows)
 				}
 				h.storage = storage
@@ -373,13 +373,13 @@ func (h *hostCapacityProjection) project() (core.SharedSnapshot[[]client.Runtime
 
 // What the capacity service shares with the surfaces that show capacity.
 type capacityFeed struct {
-	targets *sessionruntime.WatchReceiver[capacityProbeSet]
+	targets *async.WatchReceiver[capacityProbeSet]
 	// The one owner of each target's last good reading, sample time, latest
 	// failure and empty-fleet answer. The service replaces an entry with an
 	// edited copy in a single `SendModify`, so every reader sees a whole entry
 	// and never a map being written.
-	states  *sessionruntime.WatchReceiver[capacityReadings]
-	refresh *sessionruntime.WatchSender[uint64]
+	states  *async.WatchReceiver[capacityReadings]
+	refresh *async.WatchSender[uint64]
 }
 
 // The latest successful reading for the deployment host that contains
@@ -416,7 +416,7 @@ func (c *capacityFeed) usageForTarget(targetID string) (core.DeploymentCapacityU
 
 // Every host and fleet with its latest reading and storage verdicts.
 func (c *capacityFeed) hostRows() []core.HostCapacityRow {
-	var rows []client.RuntimeHostCapacity
+	var rows []wiretypes.RuntimeHostCapacity
 	c.states.BorrowWith(func(states capacityReadings) {
 		c.targets.BorrowWith(func(inputs capacityProbeSet) {
 			storage := targets.ViewsSnapshot()
@@ -438,9 +438,9 @@ func (c *capacityFeed) requestRefresh() bool {
 	return !c.refresh.IsClosed()
 }
 
-func projectHostRows(inputs *capacityProbeSet, states capacityReadings, storage []core.TargetStorageView) []client.RuntimeHostCapacity {
+func projectHostRows(inputs *capacityProbeSet, states capacityReadings, storage []core.TargetStorageView) []wiretypes.RuntimeHostCapacity {
 	empty := core.TargetCapacityState{}
-	rows := make([]client.RuntimeHostCapacity, 0, len(inputs.targets))
+	rows := make([]wiretypes.RuntimeHostCapacity, 0, len(inputs.targets))
 	for index := range inputs.targets {
 		target := &inputs.targets[index]
 		entry, known := states[target.ID]
@@ -448,7 +448,7 @@ func projectHostRows(inputs *capacityProbeSet, states capacityReadings, storage 
 		if known {
 			state = &entry.latest
 		}
-		row := client.RuntimeHostCapacity{
+		row := wiretypes.RuntimeHostCapacity{
 			Reading:    core.NewHostCapacityRow(target, state, storage),
 			Refreshing: inputs.refreshing(state),
 		}
@@ -842,10 +842,10 @@ type containerCapacityProjection struct {
 	}
 	retired      store.RetiredContainerAllocations
 	reservations map[string]containerCapacityReservation
-	publication  core.SharedSnapshot[map[string]client.RuntimeContainerCapacity]
+	publication  core.SharedSnapshot[map[string]wiretypes.RuntimeContainerCapacity]
 }
 
-func (c *containerCapacityProjection) project(state *RuntimeState, records *core.SnapshotMap[string, core.SessionRecord], retired store.RetiredContainerAllocations) core.SharedSnapshot[map[string]client.RuntimeContainerCapacity] {
+func (c *containerCapacityProjection) project(state *RuntimeState, records *core.SnapshotMap[string, core.SessionRecord], retired store.RetiredContainerAllocations) core.SharedSnapshot[map[string]wiretypes.RuntimeContainerCapacity] {
 	changed := false
 	for id, record := range c.records.Changes(*records, deepEqualValues[core.SessionRecord]) {
 		var owner *core.SessionRecord
@@ -905,9 +905,9 @@ func (c *containerCapacityProjection) project(state *RuntimeState, records *core
 		!maps.EqualFunc(c.reservations, reservations, func(a, b containerCapacityReservation) bool { return a.equal(&b) }) ||
 		!snapshotMapEqualBy(c.retired, retired, retiredAllocationsEqual) {
 		owners := slices.Collect(c.owners.Values())
-		published := make(map[string]client.RuntimeContainerCapacity, len(hosts))
+		published := make(map[string]wiretypes.RuntimeContainerCapacity, len(hosts))
 		for _, host := range hosts {
-			published[host.V0] = client.RuntimeContainerCapacity{
+			published[host.V0] = wiretypes.RuntimeContainerCapacity{
 				TargetIDs: slices.Clone(host.V1.targetIDs),
 				Capacity:  capacityWithReservationsAfter(&host.V1, owners, reservations, nil, retired),
 			}
@@ -944,7 +944,7 @@ var closedSignal = func() <-chan struct{} {
 
 func spawnCapacityService(state *RuntimeState, cancellation context.Context) *core.JoinHandle[struct{}] {
 	targetsTx, storageRefresh, readings := spawnDaemonCapacityPoller()
-	refresh, refreshRequests := sessionruntime.NewWatch(uint64(0))
+	refresh, refreshRequests := async.NewWatch(uint64(0))
 	targets.InstallNoSpaceObserver()
 	// The storage board wakes the service with a plain channel; its sends
 	// never block, because a full channel already holds a request, so the
@@ -965,7 +965,7 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 	})
 	projection := state.activeControllerProjection()
 	targetsTx.SendReplace(capacityProbeSet{targets: projection.DeploymentCapacityTargets(), refreshGeneration: 0})
-	statesTx, statesRx := sessionruntime.NewWatch(capacityReadings{})
+	statesTx, statesRx := async.NewWatch(capacityReadings{})
 	feed := capacityFeed{
 		targets: targetsTx.Subscribe(),
 		states:  statesRx,
@@ -1084,7 +1084,7 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 }
 
 // Re-read probe inputs, including mbx's paths, before scheduling a refresh.
-func refreshProbeTargets(state *RuntimeState, targetsTx *sessionruntime.WatchSender[capacityProbeSet], statesTx *sessionruntime.WatchSender[capacityReadings], refreshGeneration *uint64) {
+func refreshProbeTargets(state *RuntimeState, targetsTx *async.WatchSender[capacityProbeSet], statesTx *async.WatchSender[capacityReadings], refreshGeneration *uint64) {
 	projection := state.activeControllerProjection()
 	probeTargets := projection.DeploymentCapacityTargets()
 	statesTx.SendIfModified(func(states *capacityReadings) bool {

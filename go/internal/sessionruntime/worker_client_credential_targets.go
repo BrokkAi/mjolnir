@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -182,14 +181,4 @@ func syncSkipsLoginFile(profile *core.HarnessProfile, session *core.SessionRecor
 
 func TargetSyncsGithubToken(target core.TargetLocator) bool {
 	return target != nil
-}
-
-// CredentialSyncTargetIsCurrent revalidates a copied target while holding
-// background admission: a lifecycle may have completed since the dashboard
-// published its target list.
-func CredentialSyncTargetIsCurrent(config *core.Config, state core.StateState, candidate *core.CredentialSyncTarget) bool {
-	state.Sessions.Retain(func(id string, _ *core.SessionRecord) bool { return id == candidate.SessionID })
-	return slices.ContainsFunc(CredentialSyncTargets(config, &state), func(target core.CredentialSyncTarget) bool {
-		return target.Equal(candidate)
-	})
 }

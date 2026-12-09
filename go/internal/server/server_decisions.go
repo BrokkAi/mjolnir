@@ -11,6 +11,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type decisionResponseRequest struct {
@@ -80,8 +81,8 @@ func respondDecisionAction(ctx context.Context, state *serverState, action Contr
 // decisionCardsStreamRequest is the body of the Decision Card stream.
 type decisionCardsStreamRequest struct {
 	// From, when given, asks for the changes since it, not every card.
-	From   *client.RuntimeCursor `json:"from,omitempty"`
-	Cursor client.RuntimeCursor  `json:"cursor"`
+	From   *wiretypes.RuntimeCursor `json:"from,omitempty"`
+	Cursor wiretypes.RuntimeCursor  `json:"cursor"`
 }
 
 // streamDecisionCards answers with the open Decision Cards at a feed cursor,
@@ -120,7 +121,7 @@ func streamDecisionCards(ctx context.Context, state *serverState, r *http.Reques
 // marshaled only when the connection can take it.
 type decisionCardLines struct {
 	ctx     context.Context
-	changes client.KeyChanges[core.DecisionCard]
+	changes wiretypes.KeyChanges[core.DecisionCard]
 	reset   bool
 	next    int
 	done    bool

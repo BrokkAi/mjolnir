@@ -13,10 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type decisionTestBackend struct {
@@ -174,8 +175,8 @@ func TestDecisionActionRefusesAResponseTooLargeForTheWorkerMailbox(t *testing.T)
 // closed, and a from cursor the daemon dropped is one reset line.
 func TestDecisionCardsStreamFromACursorSendsChangesAndRemovals(t *testing.T) {
 	cards := decisionCardsOf(1, 8)
-	changes := append(decisionCardChangesOf(cards), client.KeyChange[core.DecisionCard]{ID: "dec_closed"})
-	var asked *client.RuntimeCursor
+	changes := append(decisionCardChangesOf(cards), wiretypes.KeyChange[core.DecisionCard]{ID: "dec_closed"})
+	var asked *wiretypes.RuntimeCursor
 	for _, tc := range []struct {
 		name string
 		ok   bool
@@ -228,23 +229,23 @@ func decisionSnapshotMap(cards ...core.DecisionCard) core.SnapshotMap[string, co
 
 type decisionCardsBackend struct {
 	DashboardBackend
-	changes client.KeyChanges[core.DecisionCard]
+	changes wiretypes.KeyChanges[core.DecisionCard]
 	ok      bool
 	// asked is the from cursor of the last request.
-	asked **client.RuntimeCursor
+	asked **wiretypes.RuntimeCursor
 }
 
-func (b decisionCardsBackend) DecisionCardsAt(_ context.Context, from *client.RuntimeCursor, _ client.RuntimeCursor) (client.KeyChanges[core.DecisionCard], bool, error) {
+func (b decisionCardsBackend) DecisionCardsAt(_ context.Context, from *wiretypes.RuntimeCursor, _ wiretypes.RuntimeCursor) (wiretypes.KeyChanges[core.DecisionCard], bool, error) {
 	if b.asked != nil {
 		*b.asked = from
 	}
 	return b.changes, b.ok, nil
 }
 
-func decisionCardChangesOf(cards []core.DecisionCard) client.KeyChanges[core.DecisionCard] {
-	var changes client.KeyChanges[core.DecisionCard]
+func decisionCardChangesOf(cards []core.DecisionCard) wiretypes.KeyChanges[core.DecisionCard] {
+	var changes wiretypes.KeyChanges[core.DecisionCard]
 	for i := range cards {
-		changes = append(changes, client.KeyChange[core.DecisionCard]{ID: cards[i].DecisionID, Value: &cards[i]})
+		changes = append(changes, wiretypes.KeyChange[core.DecisionCard]{ID: cards[i].DecisionID, Value: &cards[i]})
 	}
 	return changes
 }
@@ -290,14 +291,14 @@ func TestDecisionViewerEventStream(t *testing.T) {
 	next := initial
 	next.Revision = 2
 	next.DecisionCards = core.SnapshotMap[string, core.DecisionCard]{}
-	revisions, rx := sessionruntime.NewWatch(uint64(1))
+	revisions, rx := async.NewWatch(uint64(1))
 	var mu sync.Mutex
 	current := &initial
 	server := newTestServer(t, initial)
-	server.options.browser = BrowserSource{Revisions: rx, Views: func(cursor *client.RuntimeCursor) (BrowserViews, error) {
+	server.options.browser = BrowserSource{Revisions: rx, Views: func(cursor *wiretypes.RuntimeCursor) (BrowserViews, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		result := BrowserViews{Cursor: client.RuntimeCursor{Incarnation: "test", Sequence: current.Revision}, Current: current}
+		result := BrowserViews{Cursor: wiretypes.RuntimeCursor{Incarnation: "test", Sequence: current.Revision}, Current: current}
 		if cursor != nil && cursor.Sequence == 1 {
 			result.Base = &initial
 		}
@@ -358,14 +359,14 @@ func TestDecisionViewerEventsResumeCardsOnlyFromTheCursorTheClientCompleted(t *t
 			next := initial
 			next.Revision = 2
 			next.DecisionCards = decisionSnapshotMap(core.DecisionCard{DecisionID: "dec_b", SessionID: "lead", Headline: "Then"})
-			revisions, rx := sessionruntime.NewWatch(uint64(1))
+			revisions, rx := async.NewWatch(uint64(1))
 			var mu sync.Mutex
 			current := &initial
 			server := newTestServer(t, initial)
-			server.options.browser = BrowserSource{Revisions: rx, Views: func(cursor *client.RuntimeCursor) (BrowserViews, error) {
+			server.options.browser = BrowserSource{Revisions: rx, Views: func(cursor *wiretypes.RuntimeCursor) (BrowserViews, error) {
 				mu.Lock()
 				defer mu.Unlock()
-				result := BrowserViews{Cursor: client.RuntimeCursor{Incarnation: "test", Sequence: current.Revision}, Current: current}
+				result := BrowserViews{Cursor: wiretypes.RuntimeCursor{Incarnation: "test", Sequence: current.Revision}, Current: current}
 				if cursor != nil && cursor.Sequence == 1 {
 					result.Base = &initial
 				}

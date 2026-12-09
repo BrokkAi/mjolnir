@@ -205,9 +205,7 @@ func (s *Sender) UnmarshalJSON(data []byte) error {
 		*s = Sender{Type: SenderSession, ID: v.ID, Title: v.Title}
 		return nil
 	case SenderUser:
-		if err := transcriptStrictDecode(data, &struct{}{}, true, "type"); err != nil {
-			return err
-		}
+		// A unit variant takes any other member (see transcriptTag).
 		*s = Sender{Type: SenderUser}
 		return nil
 	}

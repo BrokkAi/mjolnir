@@ -23,8 +23,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -541,7 +541,7 @@ type receiver struct {
 	config *ReceiverConfig
 	stage  stage
 	// Set by `Hello`; `None` until then, `Some(Err)` when the destination refuses.
-	ready *sessionruntime.Result[struct{}]
+	ready *async.Result[struct{}]
 	put   *putState
 	patch *patchState
 	// Held from the first staging request until publication has removed the
@@ -1106,9 +1106,9 @@ func (r *receiver) hello(ctx context.Context, hello Hello) (reply, error) {
 		StagedBytesSessionwiki:    joined.staged[2],
 	}
 	if refusal == nil {
-		r.ready = &sessionruntime.Result[struct{}]{}
+		r.ready = &async.Result[struct{}]{}
 	} else {
-		r.ready = &sessionruntime.Result[struct{}]{Err: errors.New(*refusal)}
+		r.ready = &async.Result[struct{}]{Err: errors.New(*refusal)}
 	}
 	return reply{{V0: ResponseHelloAck{Value: helloAck}, V1: nil}}, nil
 }

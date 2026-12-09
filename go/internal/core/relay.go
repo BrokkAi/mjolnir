@@ -30,6 +30,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // Fixed worker admission outcomes safe to show to a person (Rust's
@@ -1200,44 +1202,41 @@ func relayVariant[T any, I any](strict bool) func(json.RawMessage) (I, error) {
 
 // relayRequiredVariant is relayVariant(true) that also refuses a body missing
 // a required field, as serde does for every field that is not an Option: a
-// field is required unless it is a pointer or tagged omitempty.
+// field is required unless it is a pointer or tagged omitempty. It reads the
+// body once.
 func relayRequiredVariant[T any, I any]() func(json.RawMessage) (I, error) {
-	decode := relayVariant[T, I](true)
 	return func(body json.RawMessage) (I, error) {
-		if err := relayRequireFields(body, reflect.TypeFor[T]()); err != nil {
+		var value T
+		if trimmed := bytes.TrimSpace(body); len(trimmed) == 0 || string(trimmed) == "null" {
+			if len(serdejson.Of(reflect.TypeFor[T]()).Required) > 0 {
+				var zero I
+				return zero, missingField("params")
+			}
+			return any(value).(I), nil
+		}
+		if _, err := serdejson.Check(body, reflect.TypeFor[T](), serdejson.Options{Deny: true}); err != nil {
 			var zero I
 			return zero, err
 		}
-		return decode(body)
+		if err := json.Unmarshal(body, &value); err != nil {
+			var zero I
+			return zero, err
+		}
+		return any(value).(I), nil
 	}
 }
 
 // relayRequireFields refuses an object (or an absent body, nil or null) that
 // lacks a field structType requires.
 func relayRequireFields(data []byte, structType reflect.Type) error {
-	var object map[string]json.RawMessage
-	if len(data) > 0 {
-		if err := json.Unmarshal(data, &object); err != nil {
-			return err
+	if trimmed := bytes.TrimSpace(data); len(trimmed) == 0 || string(trimmed) == "null" {
+		if len(serdejson.Of(structType).Required) > 0 {
+			return missingField("params")
 		}
+		return nil
 	}
-	for i := 0; i < structType.NumField(); i++ {
-		field := structType.Field(i)
-		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if name == "-" || field.Type.Kind() == reflect.Pointer || strings.Contains(","+options+",", ",omitempty,") {
-			continue
-		}
-		if name == "" {
-			name = field.Name
-		}
-		if _, ok := object[name]; !ok {
-			if object == nil {
-				return errors.New("missing field `params`")
-			}
-			return fmt.Errorf("missing field `%s`", name)
-		}
-	}
-	return nil
+	_, err := serdejson.Check(data, structType, serdejson.Options{})
+	return err
 }
 
 // relayRequireVariantContent refuses what serde refuses in the content of an
@@ -1254,14 +1253,8 @@ func relayRequireVariantContent(body json.RawMessage, structType reflect.Type, c
 	if len(body) == 0 || string(body) == "null" {
 		return missingField(content)
 	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(body, &object); err != nil {
-		return err
-	}
-	if err := relayRejectNullFields(object, structType, nil); err != nil {
-		return err
-	}
-	return relayRequireFields(body, structType)
+	_, err := serdejson.Check(body, structType, serdejson.Options{RejectNull: true})
+	return err
 }
 
 // relayRequireKeys refuses what serde refuses in a struct of structType
@@ -1271,51 +1264,11 @@ func relayRequireVariantContent(body json.RawMessage, structType reflect.Type, c
 // object that lacks a required field. Give the names in the Rust
 // declaration order, so the first missing one is the one serde names.
 func relayRequireKeys(data []byte, structType reflect.Type, names ...string) error {
-	if string(bytes.TrimSpace(data)) == "null" {
-		return fmt.Errorf("invalid type: null, expected struct %s", structType.Name())
+	if names == nil {
+		names = []string{} // nil would mean the struct's own required fields
 	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil {
-		return err
-	}
-	if err := relayRejectNullFields(object, structType, names); err != nil {
-		return err
-	}
-	for _, name := range names {
-		if _, ok := object[name]; !ok {
-			return missingField(name)
-		}
-	}
-	return nil
-}
-
-// relayRejectNullFields refuses a null member for a field serde cannot read
-// from null: a field named in required, or a field of structType that is
-// neither a pointer (an Option) nor an interface (which may hold an Option's
-// sealed value).
-func relayRejectNullFields(object map[string]json.RawMessage, structType reflect.Type, required []string) error {
-	for key, value := range object {
-		if string(bytes.TrimSpace(value)) != "null" {
-			continue
-		}
-		if slices.Contains(required, key) {
-			return fmt.Errorf("invalid type: null for field `%s`", key)
-		}
-		for i := 0; i < structType.NumField(); i++ {
-			field := structType.Field(i)
-			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-			if name == "" {
-				name = field.Name
-			}
-			if name != key || name == "-" {
-				continue
-			}
-			if kind := field.Type.Kind(); kind != reflect.Pointer && kind != reflect.Interface {
-				return fmt.Errorf("invalid type: null for field `%s`", key)
-			}
-		}
-	}
-	return nil
+	_, err := serdejson.Check(data, structType, serdejson.Options{Required: names, RejectNull: true, Noun: "struct"})
+	return err
 }
 
 // relayDecodeVariantName reads a serde unit-variant enum value, refusing
@@ -1358,32 +1311,16 @@ func relayInternalVariant[T any, I any](tag string, strict bool) func(json.RawMe
 }
 
 // relayRejectUnknownFields refuses object keys that the struct type does not
-// declare in its json tags (serde deny_unknown_fields). extra is one more
-// permitted key, such as an internal tag; empty for none.
+// declare in its json tags (serde deny_unknown_fields), and a value that is
+// not an object. extra is one more permitted key, such as an internal tag;
+// empty for none. It checks no field for absence.
 func relayRejectUnknownFields(data []byte, structType reflect.Type, extra string) error {
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil {
-		return err
-	}
-	known := map[string]bool{}
+	var extras []string
 	if extra != "" {
-		known[extra] = true
+		extras = []string{extra}
 	}
-	for i := 0; i < structType.NumField(); i++ {
-		field := structType.Field(i)
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if name == "-" {
-			continue
-		}
-		if name == "" {
-			name = field.Name
-		}
-		known[name] = true
-	}
-	for key := range object {
-		if !known[key] {
-			return fmt.Errorf("unknown field %q", key)
-		}
-	}
-	return nil
+	_, err := serdejson.Check(data, structType, serdejson.Options{
+		Deny: true, Extra: extras, Required: []string{}, Noun: "struct",
+	})
+	return err
 }

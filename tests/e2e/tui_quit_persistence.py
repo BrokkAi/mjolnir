@@ -11,6 +11,8 @@ import re
 import sqlite3
 import sys
 import time
+import urllib.error
+import urllib.request
 from typing import Any
 
 from reliability_lab import TIMEOUT_SCALE, Lab, ScenarioFailure
@@ -65,17 +67,45 @@ def read_draft_rows(lab: Lab) -> list[dict[str, Any]]:
     ]
 
 
-def visible_drafts(lab: Lab) -> list[dict[str, Any]]:
-    response = lab.daemon_request(
-        {"action": "snapshot", "arguments": {"workspace_id": lab.workspace_id}}
+def terminal_get(lab: Lab, path: str) -> tuple[int, Any]:
+    """GET a terminal-authenticated HTTP route with the loopback token.
+
+    The daemon socket protocol has no snapshot or recover_draft actions;
+    these reads live on the HTTP viewer API now, and lab.terminal_request
+    only sends the token on POST, so GETs carry it directly here.
+    """
+    endpoint = json.loads((lab.data / "api-endpoint.json").read_text())
+    request = urllib.request.Request(
+        f"http://{endpoint['address']}{path}",
+        method="GET",
+        headers={"Authorization": "Bearer " + endpoint["token"]},
     )
-    value = response.get("value")
-    if response.get("reply") != "snapshot" or not isinstance(value, dict):
-        raise ScenarioFailure(f"workspace snapshot returned an unexpected reply: {response!r}")
-    drafts = value.get("drafts")
-    if not isinstance(drafts, list):
-        raise ScenarioFailure(f"workspace snapshot omitted drafts: {value!r}")
-    return drafts
+    try:
+        with urllib.request.urlopen(request, timeout=5 * TIMEOUT_SCALE) as response:
+            payload = response.read()
+            return response.status, json.loads(payload) if payload else None
+    except urllib.error.HTTPError as error:
+        try:
+            value = json.loads(error.read())
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            value = None
+        return error.code, value
+
+
+def visible_drafts(lab: Lab) -> list[dict[str, Any]]:
+    status, value = terminal_get(lab, "/api/v1/workspaces/drafts")
+    if status != 200 or not isinstance(value, list):
+        raise ScenarioFailure(f"workspace drafts returned {status}: {value!r}")
+    for entry in value:
+        if isinstance(entry, dict) and entry.get("workspace_id") == lab.workspace_id:
+            drafts = entry.get("drafts")
+            if not isinstance(drafts, list):
+                raise ScenarioFailure(f"workspace drafts omitted drafts: {value!r}")
+            return drafts
+    # Workspaces with no drafts are omitted from the listing entirely (both
+    # before the first async save lands and after retirement), which simply
+    # means this workspace currently has none.
+    return []
 
 
 def active_rows(lab: Lab, session_id: str, owner_pid: int) -> list[dict[str, Any]]:
@@ -242,11 +272,12 @@ def create_session(lab: Lab, tmux: TmuxController, evidence: Evidence) -> str:
     tmux.wait_for("New session · 3/4 local project")
     click_text(tmux, "  Next  ")
     tmux.wait_for("New session · 4/4 review")
-    tmux.wait_for("Delegation")
+    tmux.wait_for("Sub-agents")
     tmux.wait_for("Set up Mjolnir sub-agents")
     click_text(tmux, "Native")
     tmux.wait_for(" Values ")
     tmux.send_key("Escape")
+    tmux.wait_until(lambda: " Values " not in tmux.capture(), "delegation editor closed")
     click_text(tmux, "  Create  ")
     created = lab.wait_snapshot(
         lambda value: any(row["id"] not in before for row in value.get("sessions", [])),
@@ -367,6 +398,14 @@ def setup_fixture(lab: Lab) -> int:
     (lab.runtime_root / "fake_acp.py").write_text(
         (REPO_ROOT / "tests/e2e/tui_components_acp.py").read_text()
     )
+    # The daemon's profile gate requires the Codex login file to exist; the
+    # fixture bridge never reads it. Without it the fake and reviewer
+    # profiles are reported unavailable and the create wizard cannot advance
+    # past the profile step.
+    for profile_home in (lab.profile, reviewer_home):
+        (profile_home / "auth.json").write_text(
+            '{"auth_mode":"apikey","OPENAI_API_KEY":"mj-fixture"}\n', encoding="utf-8"
+        )
     return port
 
 
@@ -405,7 +444,10 @@ def run(args: argparse.Namespace) -> int:
             raise ScenarioFailure(f"fixture viewer login returned {status}")
         first_id = create_session(lab, first, evidence)
         lab.workspace_id = session_workspace_id(lab, first_id)
-        rename_session(lab, first_id, f"draft-session-{args.seed}-one")
+        # Short titles: the conversation header truncates long titles behind
+        # the target/activity/profile summary, and open_session recognizes
+        # the open conversation by its full title appearing twice.
+        rename_session(lab, first_id, f"draft-{args.seed}-one")
         first_title = session_title(lab, first_id)
         open_session(first, first_id, first_title)
 
@@ -413,7 +455,7 @@ def run(args: argparse.Namespace) -> int:
         second_id = create_session(lab, first, evidence)
         if session_workspace_id(lab, second_id) != lab.workspace_id:
             raise ScenarioFailure("fixture sessions were created in different workspaces")
-        rename_session(lab, second_id, f"draft-session-{args.seed}-two")
+        rename_session(lab, second_id, f"draft-{args.seed}-two")
         second_title = session_title(lab, second_id)
         open_session(first, first_id, first_title)
 
@@ -494,17 +536,58 @@ def run(args: argparse.Namespace) -> int:
             json.dumps({"draft_id": after_quit[0]["id"], "quit_timings": timings}, sort_keys=True),
         )
 
-        recovery = lab.daemon_request(
-            {"action": "recover_draft", "arguments": {"draft_id": pending["id"]}}
-        )
-        if recovery.get("reply") != "done":
-            raise ScenarioFailure(f"daemon draft recovery returned {recovery!r}")
-        assert_retired(lab, first_id, first_pid, pending["id"])
+        status, recovery = terminal_get(lab, f"/api/v1/drafts/{pending['id']}")
+        if status != 200 or not isinstance(recovery, dict):
+            raise ScenarioFailure(f"daemon draft recovery returned {status}: {recovery!r}")
 
         reopened = start_client(lab, binary, instance, "reopened")
         tmux_clients["reopened"] = reopened
         open_session(reopened, first_id, first_title)
-        reopened.wait_for(quitting, "recovered prompt in reopened conversation")
+        # Adoption is the workspace manager's Drafts recovery: reading the
+        # draft over HTTP does not retire it, recovering it into the
+        # composer does.
+        screen = reopened.wait_for("≡")
+        time.sleep(0.3 * TIMEOUT_SCALE)
+        x, y = locate_text(screen, "≡")
+        reopened.mouse_click(x + 1, y)
+        reopened.wait_for("× Workspaces", "workspace manager opens")
+        click_text(reopened, "Drafts")
+        reopened.wait_for("quit-suffix", "pending draft listed in the manager")
+        click_text(reopened, "quit-suffix")
+        click_text(reopened, "Recover")
+        # Dismiss by clicking the × glyph itself: the generic +2 offset
+        # lands on the W of "Workspaces", outside the dismissal hitbox.
+        # The dismissal is also disabled while the manager is busy
+        # recovering, so keep pressing × until the manager closes.
+        deadline = time.monotonic() + 15 * TIMEOUT_SCALE
+        while time.monotonic() < deadline:
+            screen = reopened.capture()
+            if "× Workspaces" not in screen:
+                break
+            time.sleep(0.3 * TIMEOUT_SCALE)
+            try:
+                x, y = locate_text(reopened.capture(), "× Workspaces")
+            except ScenarioFailure:
+                continue
+            reopened.mouse_click(x, y)
+            time.sleep(0.2 * TIMEOUT_SCALE)
+        else:
+            raise ScenarioFailure("workspace manager did not close on × clicks")
+        def recovered_in_composer() -> bool:
+            screen = reopened.capture()
+            if COMPOSER_BORDER not in screen:
+                return False
+            _, border_y = locate_text(screen, COMPOSER_BORDER, last=True)
+            lines = screen.splitlines()
+            above = "\n".join(lines[:border_y])
+            below = "\n".join(lines[border_y + 1 :])
+            return quitting in below and quitting not in above
+
+        reopened.wait_until(
+            recovered_in_composer,
+            "recovered prompt in reopened composer without submitting it",
+        )
+        assert_retired(lab, first_id, first_pid, pending["id"])
         remaining = wait_for_draft(lab, second, first_id, second_pid, marker_two, expected_id=row_two["id"])
         if remaining["text"] != marker_two:
             raise ScenarioFailure("recovering client one's draft changed client two's draft")

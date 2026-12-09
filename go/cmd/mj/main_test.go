@@ -56,10 +56,18 @@ var (
 	builtErr  error
 )
 
+// receiverSupervisor runs the supervisor role where there is one.
+var receiverSupervisor func() int
+
 // TestMain opts the test process into the shared fixtures
 // (mj_core::enable_test_fixtures_on_startup!) and removes the executable the
 // tests built.
 func TestMain(m *testing.M) {
+	// The receiver supervisor is this binary in another role (see
+	// migrate_receiver_unix_test.go); it runs no test.
+	if os.Getenv("MJ_TEST_RECEIVER_SUPERVISOR") == "1" && receiverSupervisor != nil {
+		os.Exit(receiverSupervisor())
+	}
 	core.EnableTestFixtures()
 	code := m.Run()
 	if builtMJ.directory != "" {
@@ -105,12 +113,20 @@ func buildMJ(into *mjBuild) error {
 	if err != nil {
 		return err
 	}
-	// The worker input digest is the Git tree of this Go module, as in
-	// go/scripts/build.sh.
-	inputs, err := git("rev-parse", "HEAD:./")
-	if err != nil {
-		return err
+	// The worker input digest comes from the helper go/scripts/build.sh
+	// runs, over the paths in go/worker-build-inputs.txt.
+	python := "python3"
+	if runtime.GOOS == "windows" {
+		python = "python"
 	}
+	helper := exec.Command(python, filepath.Join(module, "..", "mj-core", "worker_build_inputs.py"),
+		"--package-root", module, "--fallback-revision", revision)
+	helper.Stderr = os.Stderr
+	digest, err := helper.Output()
+	if err != nil {
+		return fmt.Errorf("worker input identity helper: %w", err)
+	}
+	inputs := strings.TrimSpace(string(digest))
 	bin := filepath.Join(module, "bin")
 	if err := os.MkdirAll(bin, 0o777); err != nil {
 		return err

@@ -17,11 +17,11 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -89,7 +89,7 @@ func storeCommand(layout controller.SessionExportLayout, parent string, session 
 // hands it to the fetched path, and an attempt that is dropped closes it.
 type fetchAttempt struct {
 	spool  *os.File
-	output sessionruntime.Result[core.CommandOutput]
+	output async.Result[core.CommandOutput]
 }
 
 func fetchTransferFetchAttempt(layout *controller.SessionExportLayout, session string, binaryArg string, arguments []string, executor core.CommandExecutor) (fetchAttempt, error) {
@@ -102,7 +102,7 @@ func fetchTransferFetchAttempt(layout *controller.SessionExportLayout, session s
 		return fetchAttempt{}, err
 	}
 	output, err := core.ExecuteCommandToFile(executor, &command, spool)
-	return fetchAttempt{spool: spool, output: sessionruntime.Result[core.CommandOutput]{Value: output, Err: err}}, nil
+	return fetchAttempt{spool: spool, output: async.Result[core.CommandOutput]{Value: output, Err: err}}, nil
 }
 
 func finishFetch(attempt fetchAttempt) (checkpoint.FetchedPath, error) {
@@ -184,22 +184,22 @@ func read(ctx context.Context, session string, path string, mode checkpoint.Fetc
 // [`read`] with an explicit stager, so the missing-`hel` fallback is
 // testable without installing a worker build.
 func readWithStager(ctx context.Context, session string, path string, mode checkpoint.FetchMode, stager targets.ControlWorkerStager) (checkpoint.FetchedPath, error) {
-	outcome, err := exportBlocking(ctx, "session file fetch", func() (sessionruntime.Result[checkpoint.FetchedPath], error) {
+	outcome, err := exportBlocking(ctx, "session file fetch", func() (async.Result[checkpoint.FetchedPath], error) {
 		executor := fetchExecutor(ctx)
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
-			return sessionruntime.Result[checkpoint.FetchedPath]{}, err
+			return async.Result[checkpoint.FetchedPath]{}, err
 		}
 		layout, err := loaded.SessionExportLayout(session, executor)
 		if err != nil {
-			return sessionruntime.Result[checkpoint.FetchedPath]{}, err
+			return async.Result[checkpoint.FetchedPath]{}, err
 		}
 		arguments, err := fetchArguments(&layout, path, mode)
 		if err != nil {
-			return sessionruntime.Result[checkpoint.FetchedPath]{Err: exportErrorOf(err)}, nil
+			return async.Result[checkpoint.FetchedPath]{Err: exportErrorOf(err)}, nil
 		}
 		fetched, err := fetchWithStager(&layout, session, arguments, executor, stager)
-		return sessionruntime.Result[checkpoint.FetchedPath]{Value: fetched, Err: err}, nil
+		return async.Result[checkpoint.FetchedPath]{Value: fetched, Err: err}, nil
 	})
 	if err != nil {
 		return checkpoint.FetchedPath{}, err
@@ -208,26 +208,26 @@ func readWithStager(ctx context.Context, session string, path string, mode check
 }
 
 func fetchTransferStore(ctx context.Context, parent string, session string, fetched checkpoint.FetchedPath) ([]byte, error) {
-	outcome, err := exportBlocking(ctx, "session fetched file storage", func() (sessionruntime.Result[[]byte], error) {
+	outcome, err := exportBlocking(ctx, "session fetched file storage", func() (async.Result[[]byte], error) {
 		executor := fetchExecutor(ctx)
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
-			return sessionruntime.Result[[]byte]{}, err
+			return async.Result[[]byte]{}, err
 		}
 		layout, err := loaded.SessionExportLayout(parent, executor)
 		if err != nil {
-			return sessionruntime.Result[[]byte]{}, err
+			return async.Result[[]byte]{}, err
 		}
 		command, err := storeCommand(layout, parent, session, &fetched)
 		if err != nil {
-			return sessionruntime.Result[[]byte]{}, err
+			return async.Result[[]byte]{}, err
 		}
 		output, err := executor.ExecuteWithStdin(&command, fetched.Reader())
 		if err != nil {
-			return sessionruntime.Result[[]byte]{}, err
+			return async.Result[[]byte]{}, err
 		}
 		body, err := workerOutput(output, "session fetched file storage")
-		return sessionruntime.Result[[]byte]{Value: body, Err: err}, nil
+		return async.Result[[]byte]{Value: body, Err: err}, nil
 	})
 	if err != nil {
 		return nil, err
@@ -249,38 +249,38 @@ type sameHostTransfer struct {
 // and stores through the daemon instead. On success the value is the stdout of
 // the destination's `worker store-fetch`.
 func tryTransferSameSSHHost(ctx context.Context, parent string, session string, path string) ([]byte, bool, error) {
-	outcome, err := exportBlocking(ctx, "session same-host file fetch", func() (sessionruntime.Result[sameHostTransfer], error) {
+	outcome, err := exportBlocking(ctx, "session same-host file fetch", func() (async.Result[sameHostTransfer], error) {
 		executor := fetchExecutor(ctx)
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
-			return sessionruntime.Result[sameHostTransfer]{}, err
+			return async.Result[sameHostTransfer]{}, err
 		}
 		source, err := loaded.SessionExportLayout(session, executor)
 		if err != nil {
-			return sessionruntime.Result[sameHostTransfer]{}, err
+			return async.Result[sameHostTransfer]{}, err
 		}
 		destination, err := loaded.SessionExportLayout(parent, executor)
 		if err != nil {
-			return sessionruntime.Result[sameHostTransfer]{}, err
+			return async.Result[sameHostTransfer]{}, err
 		}
 		sourceSSH, destinationSSH := remoteSSH(&source.Backend), remoteSSH(&destination.Backend)
 		if sourceSSH == nil || destinationSSH == nil {
-			return sessionruntime.Result[sameHostTransfer]{}, nil
+			return async.Result[sameHostTransfer]{}, nil
 		}
 		if !sshTargetsEqual(sourceSSH, destinationSSH) {
-			return sessionruntime.Result[sameHostTransfer]{}, nil
+			return async.Result[sameHostTransfer]{}, nil
 		}
 		fetch, err := fetchArguments(&source, path, checkpoint.FetchModeContent)
 		if err != nil {
-			return sessionruntime.Result[sameHostTransfer]{Err: exportErrorOf(err)}, nil
+			return async.Result[sameHostTransfer]{Err: exportErrorOf(err)}, nil
 		}
 		sourceArgv, err := hostWorkerArgv(&source.Backend, session, fetch)
 		if err != nil {
-			return sessionruntime.Result[sameHostTransfer]{}, err
+			return async.Result[sameHostTransfer]{}, err
 		}
 		destinationArgv, err := hostWorkerArgv(&destination.Backend, parent, storeBaseArguments(session))
 		if err != nil {
-			return sessionruntime.Result[sameHostTransfer]{}, err
+			return async.Result[sameHostTransfer]{}, err
 		}
 		script := sameHostFetchScript(sourceArgv, destinationArgv)
 		host := core.TargetsTargetLocator{
@@ -296,10 +296,10 @@ func tryTransferSameSSHHost(ctx context.Context, parent string, session string, 
 		).WithPurpose("session same-host file fetch")
 		output, err := executor.Execute(&command)
 		if err != nil {
-			return sessionruntime.Result[sameHostTransfer]{}, err
+			return async.Result[sameHostTransfer]{}, err
 		}
 		body, found, err := sameHostOutcome(output)
-		return sessionruntime.Result[sameHostTransfer]{Value: sameHostTransfer{body: body, found: found}, Err: err}, nil
+		return async.Result[sameHostTransfer]{Value: sameHostTransfer{body: body, found: found}, Err: err}, nil
 	})
 	if err != nil {
 		return nil, false, err

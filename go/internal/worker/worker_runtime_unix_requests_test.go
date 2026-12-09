@@ -59,7 +59,8 @@ func TestStopBackgroundTaskRollsBackClaudeAckWhenCutReplayFails(t *testing.T) {
 		t.Fatalf("%+v", failure.Error)
 	}
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("a rejected stop reached the ACP runtime: %#v", command)
 	default:
 	}

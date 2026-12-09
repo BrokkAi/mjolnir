@@ -10,6 +10,7 @@ import (
 	"runtime"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type DecisionResponse struct {
@@ -50,10 +51,10 @@ func decodeDecisionCardStreamEvent(line []byte) (DecisionCardStreamEvent, error)
 // cursor. It reports whether the daemon no longer holds a cursor it was
 // asked about. A stream that ends before its done line is a lost transport,
 // and nothing is replayed: the caller starts again.
-func (c *HttpDaemonClient) StreamDecisionCards(ctx context.Context, from *RuntimeCursor, cursor RuntimeCursor, onChange func(KeyChange[core.DecisionCard]) error) (bool, error) {
+func (c *HttpDaemonClient) StreamDecisionCards(ctx context.Context, from *wiretypes.RuntimeCursor, cursor wiretypes.RuntimeCursor, onChange func(wiretypes.KeyChange[core.DecisionCard]) error) (bool, error) {
 	spec, err := jsonBody(http.MethodPost, "/api/v1/decision-cards/stream", struct {
-		From   *RuntimeCursor `json:"from,omitempty"`
-		Cursor RuntimeCursor  `json:"cursor"`
+		From   *wiretypes.RuntimeCursor `json:"from,omitempty"`
+		Cursor wiretypes.RuntimeCursor  `json:"cursor"`
 	}{from, cursor})
 	if err != nil {
 		return false, err
@@ -83,11 +84,11 @@ func (c *HttpDaemonClient) StreamDecisionCards(ctx context.Context, from *Runtim
 		case event.Card != nil && event.Removed != "":
 			return false, errors.New("a decision card stream line has both a card and a removal")
 		case event.Card != nil:
-			if err := onChange(KeyChange[core.DecisionCard]{ID: event.Card.DecisionID, Value: event.Card}); err != nil {
+			if err := onChange(wiretypes.KeyChange[core.DecisionCard]{ID: event.Card.DecisionID, Value: event.Card}); err != nil {
 				return false, err
 			}
 		case event.Removed != "":
-			if err := onChange(KeyChange[core.DecisionCard]{ID: event.Removed}); err != nil {
+			if err := onChange(wiretypes.KeyChange[core.DecisionCard]{ID: event.Removed}); err != nil {
 				return false, err
 			}
 		default:

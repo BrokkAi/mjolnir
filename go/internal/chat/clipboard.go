@@ -37,6 +37,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // PasteShortcut is the platform's primary terminal clipboard shortcut,
@@ -279,7 +280,7 @@ type ClipboardImage struct {
 
 // UnmarshalJSON requires mime_type, as serde does.
 func (i *ClipboardImage) UnmarshalJSON(data []byte) error {
-	if err := clipboardRequireFields(data, "mime_type"); err != nil {
+	if err := serdejson.RequireFields(data, "mime_type"); err != nil {
 		return err
 	}
 	type plain ClipboardImage
@@ -300,21 +301,6 @@ func (i *ClipboardImage) Equal(other *ClipboardImage) bool {
 		return i.Reference == nil && other.Reference == nil
 	}
 	return *i.Reference == *other.Reference
-}
-
-// clipboardRequireFields reports serde's error for the first of names that
-// the JSON object lacks.
-func clipboardRequireFields(data []byte, names ...string) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	for _, name := range names {
-		if _, ok := fields[name]; !ok {
-			return fmt.Errorf("missing field `%s`", name)
-		}
-	}
-	return nil
 }
 
 // clipboardImagePending is a marker used while a background attachment task

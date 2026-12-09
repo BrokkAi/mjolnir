@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -43,7 +43,7 @@ func TestLeavingAFamilyCancelsQueuedReadsAndRejectsPreviousVisits(t *testing.T) 
 	for range cap(reads.permits) {
 		reads.permits <- struct{}{}
 	}
-	updates := core.NewUnbounded[dashboardIoUpdate]()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
 	wanted := map[string]uint64{}
 	for id := range 1200 {
 		wanted[fmt.Sprintf("child-%d", id)] = 0

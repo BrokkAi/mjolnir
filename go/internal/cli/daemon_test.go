@@ -223,28 +223,6 @@ func TestStartupAnnouncesWhileAPingIsStillPending(t *testing.T) {
 	}
 }
 
-// noticeTestLock serializes the tests that touch the process-wide notice
-// router (Rust's NOTICE_TEST_LOCK).
-var noticeTestLock sync.Mutex
-
-// captureNoticeStderr collects what the router would write to stderr.
-func captureNoticeStderr() {
-	terminalNotices.mu.Lock()
-	defer terminalNotices.mu.Unlock()
-	captured := []string{}
-	terminalNotices.stderr = &captured
-}
-
-// takeNoticeStderr is what the router would have written to stderr since
-// captureNoticeStderr, and stops collecting it.
-func takeNoticeStderr() []string {
-	terminalNotices.mu.Lock()
-	defer terminalNotices.mu.Unlock()
-	taken := *terminalNotices.stderr
-	terminalNotices.stderr = nil
-	return taken
-}
-
 func TestTerminalNoticeRoutesFollowOwnershipAndSplashLifetime(t *testing.T) {
 	noticeTestLock.Lock()
 	defer noticeTestLock.Unlock()
@@ -1062,8 +1040,12 @@ func TestHostDaemonEnvironmentRestoresLoginAndPreservesInstance(t *testing.T) {
 				t.Fatalf("%s = %q (present %t), want %q", name, got, present, expected)
 			}
 		}
-		_, underWorker := core.FindWorkerAncestor(uint32(os.Getpid()))
-		if mode == "session" || underWorker {
+		// The session markers alone decide here. Both children name their
+		// configuration and data directories, and such a client keeps its
+		// caller's environment even beneath a worker (restoreDaemonLogin),
+		// so running these tests from a session's shell must not change
+		// what the ordinary child sees.
+		if mode == "session" {
 			for _, name := range []string{"MJ_SESSION_ID", "MJ_SESSION_BASH_ENV", "MJ_PROFILE_CUSTOM", "BASH_ENV"} {
 				if _, present := seen[name]; present {
 					t.Fatalf("leaked %s", name)

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -236,7 +237,7 @@ func TestQuiescenceCompletesUnderContinuousPassiveOutputAndResumesSendersOnRefus
 			defer flood.Done()
 			for {
 				err := events.TrySend(core.RuntimeEventNotice{Message: "passive-try"})
-				if err != nil && !errors.Is(err, errChannelFull) {
+				if err != nil && !errors.Is(err, async.ErrChannelFull) {
 					return
 				}
 				time.Sleep(0)
@@ -281,7 +282,7 @@ func TestQuiescenceCompletesUnderContinuousPassiveOutputAndResumesSendersOnRefus
 		coordinator := spawnCoordinator()
 		reply := request()
 		awaitDraining("coordinator must pause new admissions while draining")
-		if err := events.TrySend(core.RuntimeEventWarning{Message: "dropped-while-draining"}); !errors.Is(err, errChannelFull) {
+		if err := events.TrySend(core.RuntimeEventWarning{Message: "dropped-while-draining"}); !errors.Is(err, async.ErrChannelFull) {
 			t.Fatalf("a send while draining: %v, want the full channel", err)
 		}
 		waiting := make(chan error, 1)

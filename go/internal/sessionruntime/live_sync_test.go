@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	_ "modernc.org/sqlite"
@@ -763,7 +764,7 @@ func TestLiveSyncFailureRacingWithPreemptionPreservesFailure(t *testing.T) {
 
 	t.Run("projection rendezvous preserves failure and dropped reply separately from cancel", func(t *testing.T) {
 		// Real catch-up failure stays reported as that failure.
-		projection := core.NewUnbounded[ProjectionRequest]()
+		projection := async.NewUnbounded[ProjectionRequest]()
 		projErr := errors.New("projection replay failed")
 		done := make(chan struct{})
 		go func() {
@@ -779,7 +780,7 @@ func TestLiveSyncFailureRacingWithPreemptionPreservesFailure(t *testing.T) {
 		}
 
 		// Dropped reply stays reported as ErrChannelClosed.
-		projectionDrop := core.NewUnbounded[ProjectionRequest]()
+		projectionDrop := async.NewUnbounded[ProjectionRequest]()
 		doneDrop := make(chan struct{})
 		go func() {
 			defer close(doneDrop)
@@ -789,12 +790,12 @@ func TestLiveSyncFailureRacingWithPreemptionPreservesFailure(t *testing.T) {
 		}()
 		err = awaitProjectionRendezvous(context.Background(), projectionDrop, 8)
 		<-doneDrop
-		if !errors.Is(err, ErrChannelClosed) || isSyncCancelled(err) {
-			t.Fatalf("dropped rendezvous error = %v, want ErrChannelClosed", err)
+		if !errors.Is(err, async.ErrChannelClosed) || isSyncCancelled(err) {
+			t.Fatalf("dropped rendezvous error = %v, want async.ErrChannelClosed", err)
 		}
 
 		// Cancelled wait while the actor has not answered returns SyncCancelled.
-		projectionCancel := core.NewUnbounded[ProjectionRequest]()
+		projectionCancel := async.NewUnbounded[ProjectionRequest]()
 		ctx, cancel := context.WithCancel(context.Background())
 		received := make(chan struct{})
 		release := make(chan struct{})
@@ -831,7 +832,7 @@ func TestLiveSyncFailureRacingWithPreemptionPreservesFailure(t *testing.T) {
 		// publication after a successful reply.
 		for range 32 {
 			ctxErr, cancelErr := context.WithCancel(context.Background())
-			replyErr, appliedErr := NewOneshot[error]()
+			replyErr, appliedErr := async.NewOneshot[error]()
 			replyErr.Send(projErr)
 			cancelErr()
 			if got := recvProjectionRendezvous(ctxErr, appliedErr); !errors.Is(got, projErr) || isSyncCancelled(got) {
@@ -839,15 +840,15 @@ func TestLiveSyncFailureRacingWithPreemptionPreservesFailure(t *testing.T) {
 			}
 
 			ctxDrop, cancelDrop := context.WithCancel(context.Background())
-			replyDrop, appliedDrop := NewOneshot[error]()
+			replyDrop, appliedDrop := async.NewOneshot[error]()
 			replyDrop.Drop()
 			cancelDrop()
-			if got := recvProjectionRendezvous(ctxDrop, appliedDrop); !errors.Is(got, ErrChannelClosed) || isSyncCancelled(got) {
-				t.Fatalf("simultaneous drop+cancel = %v, want ErrChannelClosed", got)
+			if got := recvProjectionRendezvous(ctxDrop, appliedDrop); !errors.Is(got, async.ErrChannelClosed) || isSyncCancelled(got) {
+				t.Fatalf("simultaneous drop+cancel = %v, want async.ErrChannelClosed", got)
 			}
 
 			ctxOk, cancelOk := context.WithCancel(context.Background())
-			replyOk, appliedOk := NewOneshot[error]()
+			replyOk, appliedOk := async.NewOneshot[error]()
 			replyOk.Send(nil)
 			cancelOk()
 			if got := recvProjectionRendezvous(ctxOk, appliedOk); !isSyncCancelled(got) {

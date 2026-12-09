@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -39,9 +40,9 @@ type ControllerEnvironment struct {
 var _ reviewhost.ReviewEnvironment = (*ControllerEnvironment)(nil)
 
 // The daemon installs its profile catalog after the review host starts.
-type sharedProfileCatalog = *sessionruntime.OnceLock[*profilecatalog.ProfileCatalog]
+type sharedProfileCatalog = *async.OnceLock[*profilecatalog.ProfileCatalog]
 
-type sharedReviewerRuntime = *sessionruntime.OnceLock[*RuntimeState]
+type sharedReviewerRuntime = *async.OnceLock[*RuntimeState]
 
 // alternateError is Rust's `map_err(|error| format!("{error:#}"))`: the
 // error's whole chain as one message, which is how the review host's

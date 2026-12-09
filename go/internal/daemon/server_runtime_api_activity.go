@@ -13,9 +13,9 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -25,7 +25,7 @@ import (
 // A recording failure is not fatal: `recorded` is left where it was so the
 // same diff is retried on the next snapshot, and the loop keeps running. The
 // only way out is the watch sender going away.
-func recordActivityStream(ctx context.Context, snapshots *sessionruntime.WatchReceiver[server.ViewerSnapshot], record func([]struct {
+func recordActivityStream(ctx context.Context, snapshots *async.WatchReceiver[server.ViewerSnapshot], record func([]struct {
 	V0 string
 	V1 core.ApiActivityState
 }, int64) error) error {
@@ -90,7 +90,7 @@ func recordActivityStream(ctx context.Context, snapshots *sessionruntime.WatchRe
 			}
 		}
 		if err := snapshots.Changed(ctx); err != nil {
-			if errors.Is(err, sessionruntime.ErrChannelClosed) {
+			if errors.Is(err, async.ErrChannelClosed) {
 				return nil
 			}
 			return err

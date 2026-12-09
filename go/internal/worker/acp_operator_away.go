@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -60,7 +61,7 @@ type OperatorAwayState struct {
 	// cancel must reach the agent after them, not before.
 	settling           map[uint64]*settlingAnswers
 	restartAfterPrompt *string
-	changed            *core.Watch[struct{}]
+	changed            *async.WatchCell[struct{}]
 }
 
 // settlingAnswers counts a bridge's approved guardian verdicts that are
@@ -85,7 +86,7 @@ func DefaultOperatorAwayState() OperatorAwayState {
 		refused:        map[awayIdentity][]any{},
 		bridges:        map[uint64]struct{}{},
 		withdrawnTurns: map[uint64]struct{}{},
-		changed:        core.NewWatch(struct{}{}),
+		changed:        async.NewWatchCell(struct{}{}),
 	}
 }
 

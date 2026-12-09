@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -21,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // daemonTestsModule is `module_path!()` of daemon/tests.rs.
@@ -159,7 +161,7 @@ type testRemoteManager struct {
 	// stop, in order.
 	stoppedTasks []string
 	shutdown     *sessionruntime.SessionManagerShutdown
-	targets      *sessionruntime.WatchSender[[]sessiontypes.RelaySessionTarget]
+	targets      *async.WatchSender[[]sessiontypes.RelaySessionTarget]
 }
 
 // newTestRemoteManager is `TestRemoteManager::for_sessions`: the first
@@ -352,7 +354,7 @@ func runtimeTestOperational(id string) core.RelayOperationalState {
 // `view.operational.as_mut().unwrap()` does in Rust (`Arc::make_mut`): the
 // view and its state are copied first, so the projection a test cloned
 // earlier keeps its own.
-func editOperational(t *testing.T, capture *client.RuntimeProjection, id string, edit func(live *core.RelayOperationalState)) {
+func editOperational(t *testing.T, capture *wiretypes.RuntimeProjection, id string, edit func(live *core.RelayOperationalState)) {
 	t.Helper()
 	view := capture.Sessions.GetMut(id)
 	if view == nil || view.Operational == nil {
@@ -365,7 +367,7 @@ func editOperational(t *testing.T, capture *client.RuntimeProjection, id string,
 
 // operationalView is `RuntimeSessionView::from_managed(id, Default::default())`
 // holding live as its operational state.
-func operationalView(id string, live core.RelayOperationalState) client.RuntimeSessionView {
+func operationalView(id string, live core.RelayOperationalState) wiretypes.RuntimeSessionView {
 	view := client.RuntimeSessionViewFromManaged(id, client.ManagedSessionView{})
 	snapshot := core.NewSharedSnapshot(live)
 	view.Operational = &snapshot

@@ -2,6 +2,8 @@
 // recovery.rs against a session record in an isolated store: each runs in a
 // child of the test binary with its own data directory.
 
+//go:build unix
+
 package sessionruntime
 
 import (
@@ -14,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -60,7 +63,7 @@ func TestAFailedLeaseKeepsTheCauseThatDecidesAWorkerRestart(t *testing.T) {
 	dead.Spec = core.NewCommandSpec("sh", []string{"-c", "exit 1"}).WithPurpose("dead relay proxy fixture")
 	actor := smStartActor(t, dead)
 
-	reply, response := NewOneshot[Result[*ManagedSessionLease]]()
+	reply, response := async.NewOneshot[async.Result[*ManagedSessionLease]]()
 	if err := actor.commands.Send(context.Background(), ActorCommandLease{
 		Returns:   actor.releases,
 		Admission: store.RelayAdmission(core.LeasedRelaySession),

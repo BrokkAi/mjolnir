@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -34,7 +34,7 @@ func TestRoleSyncReloadSucceedsOnFailedOrDroppedAck(t *testing.T) {
 		return
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	requests := core.NewUnbounded[roleSyncRequest]()
+	requests := async.NewUnbounded[roleSyncRequest]()
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.setRoleSync(requests)
 		return struct{}{}
@@ -54,7 +54,7 @@ func TestRoleSyncReloadSucceedsOnFailedOrDroppedAck(t *testing.T) {
 			t.Error("the first request carries no acknowledgement")
 			return struct{}{}
 		}
-		if !first.ack.Send(sessionruntime.Result[struct{}]{Err: errors.New("write failed")}) {
+		if !first.ack.Send(async.Result[struct{}]{Err: errors.New("write failed")}) {
 			t.Error("the reload dropped its acknowledgement before the failure arrived")
 		}
 		second, ok := requests.Recv(ctx)

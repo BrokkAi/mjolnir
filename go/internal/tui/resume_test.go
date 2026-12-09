@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // The mouse gestures the tests press, as test_support's mouseAt takes them
@@ -137,7 +138,7 @@ func resumeRenderedBuffer(dashboard *DashboardState, width, height int) *uv.Buff
 }
 
 func resumeNewDashboard(config core.Config, state core.StateState) *DashboardState {
-	return NewDashboardState(config, state, map[string]client.ProfileQuota{})
+	return NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
 }
 
 // C-25: a long title gives way to the "[unavailable]" marker, so the marker
@@ -2597,7 +2598,7 @@ func TestTheMjolnirTabListsTheDaemonsAnswerAndResumesASessionTheFeedLacks(t *tes
 		cfg := config()
 		return client.ResumeCandidates{
 			Candidates: []client.ResumeCandidate{client.ResumeCandidateOf(&session, &cfg)},
-			AdoptedNativeSessions: []client.DaemonPair[core.HarnessKind, string]{
+			AdoptedNativeSessions: []wiretypes.DaemonPair[core.HarnessKind, string]{
 				{First: core.HarnessKindCodex, Second: "adopted"},
 			},
 		}
@@ -2627,7 +2628,7 @@ func TestTheMjolnirTabListsTheDaemonsAnswerAndResumesASessionTheFeedLacks(t *tes
 	resumeFixture := func(record core.SessionRecord) *client.SessionRecordWithVerdict {
 		return &client.SessionRecordWithVerdict{
 			Record:  record,
-			Verdict: client.SessionVerdict{Resume: client.SessionOfferReady},
+			Verdict: wiretypes.SessionVerdict{Resume: wiretypes.SessionOfferReady},
 		}
 	}
 	dashboard.ApplyResumeRecord("other", resumeFixture(other), nil)
@@ -2647,7 +2648,7 @@ func TestTheMjolnirTabListsTheDaemonsAnswerAndResumesASessionTheFeedLacks(t *tes
 	}
 
 	dashboard.CancelModal()
-	dashboard.SetSessionVerdicts(core.NewSnapshotMap[string, client.SessionVerdict]())
+	dashboard.SetSessionVerdicts(core.NewSnapshotMap[string, wiretypes.SessionVerdict]())
 	dashboard.BeginResumeFor("session-1")
 	if _, ok := dashboard.mode.(ModeResume); !ok {
 		t.Fatalf("mode = %#v", dashboard.mode)

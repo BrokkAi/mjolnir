@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -69,7 +70,7 @@ type DatabaseWriter struct {
 	// in one select, which replaces tokio's Notify of freed space.
 	stopped   chan struct{}
 	path      string
-	committed *core.Watch[CommittedPublication]
+	committed *async.WatchCell[CommittedPublication]
 	// identity is the ownership identity the controller guard resolved for
 	// this store. Only the daemon's installed writer carries one.
 	identity *core.InstanceIdentity
@@ -91,7 +92,7 @@ func (w *DatabaseWriter) CommittedState() (*CommittedState, error) {
 }
 
 // CommittedChanges is the watch the writer publishes to.
-func (w *DatabaseWriter) CommittedChanges() *core.Watch[CommittedPublication] {
+func (w *DatabaseWriter) CommittedChanges() *async.WatchCell[CommittedPublication] {
 	return w.committed
 }
 
@@ -352,7 +353,7 @@ func WriterCommittedState() (*CommittedState, error) {
 }
 
 // SubscribeCommittedState is the installed writer's publication watch.
-func SubscribeCommittedState() (*core.Watch[CommittedPublication], error) {
+func SubscribeCommittedState() (*async.WatchCell[CommittedPublication], error) {
 	slot := databaseWriterSlot()
 	slot.mu.Lock()
 	writer := slot.writer
@@ -456,7 +457,7 @@ func startDatabaseWriterWith(path string, installGlobally bool, identity *core.I
 		sender:    receiver,
 		stopped:   disconnected,
 		path:      path,
-		committed: core.NewWatch(CommittedPublication{State: initial}),
+		committed: async.NewWatchCell(CommittedPublication{State: initial}),
 		identity:  identity,
 	}
 	if installGlobally {

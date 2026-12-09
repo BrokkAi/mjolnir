@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -365,11 +366,11 @@ exit 0
 		if writerDone != nil {
 			<-writerDone
 		}
-		var projectionBuild *core.JoinHandle[sessionruntime.Result[core.MaterializedSession]]
+		var projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]]
 		if generationMode == "rebuild" {
 			projection := archivedProjection
-			projectionBuild = core.SpawnBlocking(func() sessionruntime.Result[core.MaterializedSession] {
-				return sessionruntime.Result[core.MaterializedSession]{Value: projection}
+			projectionBuild = core.SpawnBlocking(func() async.Result[core.MaterializedSession] {
+				return async.Result[core.MaterializedSession]{Value: projection}
 			})
 		}
 		var utilityHandoff *string

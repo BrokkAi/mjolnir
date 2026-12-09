@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -924,16 +925,7 @@ func configGapRemediation(self configGap) string {
 
 // What a dependent check works from: the loaded configuration (Value), or why
 // there is none (Err, always a [configGap]).
-type configStatus = Result[*core.Config]
-
-// Result is Rust's `Result<T>` where it travels through a channel or a field:
-// the value or the error that stands for the failure. It is setup's own, so
-// setup does not import sessionruntime (mj-setup does not depend on
-// mj-session-runtime).
-type Result[T any] struct {
-	Value T
-	Err   error
-}
+type configStatus = async.Result[*core.Config]
 
 // What a check reports when the configuration came from a newer Mjolnir.
 //
@@ -1406,7 +1398,7 @@ func sshBareWorkerChecks(config configStatus, executor core.CommandExecutor) []D
 			continue
 		}
 		results = append(results, workerSourceCheck(checkID, title, prerequisite.Triple,
-			Result[workerstaging.WorkerBinaryAvailability]{Value: prerequisite.Availability, Err: prerequisite.Err}))
+			async.Result[workerstaging.WorkerBinaryAvailability]{Value: prerequisite.Availability, Err: prerequisite.Err}))
 	}
 	return results
 }
@@ -1438,7 +1430,7 @@ func workerBinaryCheckOn(id string, container *core.ContainerTemplate, knownArch
 	triple := arch + "-unknown-linux-musl"
 	availability, err := workerstaging.WorkerBinaryPrerequisiteForArch(arch)
 	check := workerSourceCheck("worker."+id, title, triple,
-		Result[workerstaging.WorkerBinaryAvailability]{Value: availability, Err: err})
+		async.Result[workerstaging.WorkerBinaryAvailability]{Value: availability, Err: err})
 	provenance := "a configured image"
 	if releaseImage {
 		provenance = "the development image published from master"
@@ -1454,7 +1446,7 @@ func workerBinaryCheckOn(id string, container *core.ContainerTemplate, knownArch
 	return check
 }
 
-func workerSourceCheck(checkID string, title string, triple string, source Result[workerstaging.WorkerBinaryAvailability]) DoctorCheck {
+func workerSourceCheck(checkID string, title string, triple string, source async.Result[workerstaging.WorkerBinaryAvailability]) DoctorCheck {
 	if source.Err != nil {
 		return DoctorCheckFixable(
 			checkID,
@@ -1514,11 +1506,11 @@ func AppleContainerRuntimeCheck(platform *targets.ApplePlatform, executor core.C
 	return appleContainerObservationCheck(
 		"runtime.apple-container",
 		"Apple container runtime",
-		Result[targets.AppleContainerObservation]{Value: observation, Err: err},
+		async.Result[targets.AppleContainerObservation]{Value: observation, Err: err},
 	)
 }
 
-func appleContainerObservationCheck(id string, title string, observation Result[targets.AppleContainerObservation]) DoctorCheck {
+func appleContainerObservationCheck(id string, title string, observation async.Result[targets.AppleContainerObservation]) DoctorCheck {
 	if observation.Err != nil {
 		return DoctorCheckFixable(
 			id, title, "Could not check Apple container: "+alternate(observation.Err),

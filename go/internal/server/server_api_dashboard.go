@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // dashboardRoutes is the dashboard's route table.
@@ -121,12 +122,12 @@ type DashboardBackend interface {
 	StoredTranscriptItem(ctx context.Context, sessionID, stableID string) (*core.TranscriptItem, error)
 	StoredAgentMessageThrough(ctx context.Context, sessionID string, through uint64) (*core.TranscriptItem, error)
 	StoredSessionSummary(ctx context.Context, sessionID string) (*core.MaterializedSessionSummary, error)
-	SessionTail(ctx context.Context, sessionID string, cursor client.RuntimeCursor) (client.SessionTailReply, error)
+	SessionTail(ctx context.Context, sessionID string, cursor wiretypes.RuntimeCursor) (wiretypes.SessionTailReply, error)
 	// DecisionCardsAt is the open Decision Cards at a feed cursor, newest
 	// first, or when from is not nil the cards that changed or closed
 	// between from and the cursor; false when the daemon no longer holds
 	// either cursor.
-	DecisionCardsAt(ctx context.Context, from *client.RuntimeCursor, cursor client.RuntimeCursor) (client.KeyChanges[core.DecisionCard], bool, error)
+	DecisionCardsAt(ctx context.Context, from *wiretypes.RuntimeCursor, cursor wiretypes.RuntimeCursor) (wiretypes.KeyChanges[core.DecisionCard], bool, error)
 	ResumeCandidates(ctx context.Context) (client.ResumeCandidates, error)
 	SessionRecordWithVerdict(ctx context.Context, sessionID string) (*client.SessionRecordWithVerdict, error)
 	GoStartupSession(ctx context.Context, workspaceID string, lastSessionID *string) (*core.SessionRecord, error)
@@ -342,7 +343,7 @@ func storedSessionSummary(ctx context.Context, state *serverState, r *http.Reque
 
 // sessionTailRequest is the body of the session tail.
 type sessionTailRequest struct {
-	Cursor client.RuntimeCursor `json:"cursor"`
+	Cursor wiretypes.RuntimeCursor `json:"cursor"`
 }
 
 // sessionTail: HeaderMap, Path<String>, Json<SessionTailRequest>.

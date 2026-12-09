@@ -10,9 +10,9 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acpschema "github.com/BrokkAi/acp-go/schema"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // readyViewOperational is the operational state of `ready_view`: a ready
@@ -122,18 +122,13 @@ func TestListAgentsUsesCurrentSessionDetailsAndCountsOnlyLiveDirectChildren(t *t
 		t.Fatal(err)
 	}
 	config.Bundles["hel"] = bundle
-	projection := client.RuntimeProjection{Records: state.Sessions, Subagents: state.Subagents}
+	projection := wiretypes.RuntimeProjection{Records: state.Sessions, Subagents: state.Subagents}
 	projection.Metadata.Config = core.NewSharedSnapshot(config)
 	view := operationalView("child-1", readyViewOperational(t, "current-model"))
 	view.Connected = true
 	projection.Sessions.Insert("child-1", view)
 
-	// The listing reads the parent's queue through subagent_input.rs; the
-	// test skips while that function is a stub.
-	var response core.SubagentToolResult
-	skipWhenUnported(t, func() {
-		response = runListing(t, projection, core.SubagentToolActionListAgents{})
-	})
+	response := runListing(t, projection, core.SubagentToolActionListAgents{})
 	if response.IsError {
 		t.Fatal(response.Message)
 	}

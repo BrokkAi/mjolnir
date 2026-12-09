@@ -21,8 +21,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 const (
@@ -126,7 +126,7 @@ type healthKey struct {
 type ProfileHealth struct {
 	faultObservers []*faultObserver
 	marks          map[healthKey]*healthMark
-	quotaWindows   map[string][]client.QuotaWindow
+	quotaWindows   map[string][]wiretypes.QuotaWindow
 }
 
 // FaultObserver hears of a rate-limited or exhausted turn: the profile, the
@@ -284,9 +284,9 @@ func (h *ProfileHealth) HasMarks(now time.Time) bool {
 // ObserveQuota replaces the latest quota windows for a profile and extends
 // active quota marks when the report gives a later reset. A report never
 // shortens a mark; only a successful turn ends one early.
-func (h *ProfileHealth) ObserveQuota(profileID string, windows []client.QuotaWindow, now time.Time) {
+func (h *ProfileHealth) ObserveQuota(profileID string, windows []wiretypes.QuotaWindow, now time.Time) {
 	if h.quotaWindows == nil {
-		h.quotaWindows = map[string][]client.QuotaWindow{}
+		h.quotaWindows = map[string][]wiretypes.QuotaWindow{}
 	}
 	h.quotaWindows[profileID] = slices.Clone(windows)
 	for key, mark := range h.marks {
@@ -318,9 +318,9 @@ func (h *ProfileHealth) Unhealthy(profileID, model string, now time.Time) *Unhea
 // autocontinue decides it, but from the exhausted windows only. A window
 // with quota left says nothing about the limit that failed, so its reset
 // must not hold the mark.
-func profileHealthQuotaReset(windows []client.QuotaWindow, model string, explicitReset *int64, now time.Time) (time.Time, bool) {
+func profileHealthQuotaReset(windows []wiretypes.QuotaWindow, model string, explicitReset *int64, now time.Time) (time.Time, bool) {
 	nowSeconds := now.Unix()
-	exhausted := []client.QuotaWindow{}
+	exhausted := []wiretypes.QuotaWindow{}
 	for index := range windows {
 		window := &windows[index]
 		if WindowApplies(window, model) && Exhausted(window, nowSeconds) {

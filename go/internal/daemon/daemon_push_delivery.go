@@ -16,10 +16,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type notificationInputs = *map[string]store.PushEntry
@@ -60,7 +60,7 @@ type notificationReconciler struct {
 	recorded bool
 }
 
-func (n *notificationReconciler) reconcile(ctx context.Context, runtimeArg client.RuntimeProjection) (notificationObservation, error) {
+func (n *notificationReconciler) reconcile(ctx context.Context, runtimeArg wiretypes.RuntimeProjection) (notificationObservation, error) {
 	var inputs notificationInputs
 	if entries, published := store.CardEntries(&runtimeArg); published {
 		inputs = &entries
@@ -101,7 +101,7 @@ func (n *notificationReconciler) reconcile(ctx context.Context, runtimeArg clien
 }
 
 // A refused observation waits on the admission owner, not an unrelated runtime event.
-func waitForNotificationChange(ctx context.Context, observation notificationObservation, revisions *sessionruntime.WatchReceiver[uint64], cancellation context.Context, retryAfter time.Duration) (bool, error) {
+func waitForNotificationChange(ctx context.Context, observation notificationObservation, revisions *async.WatchReceiver[uint64], cancellation context.Context, retryAfter time.Duration) (bool, error) {
 	feedClosed := func(err error) error {
 		return fmt.Errorf("notification runtime feed closed: %w", err)
 	}
@@ -263,7 +263,9 @@ func pushDeliveryRun(ctx context.Context, state *RuntimeState) error {
 			go func() {
 				defer func() {
 					if recovered := recover(); recovered != nil {
-						completed <- fmt.Errorf("push task disappeared: task panicked: %v", recovered)
+						// Rust's "push task disappeared" names an empty join
+						// set; a panicked send is the bare join error.
+						completed <- fmt.Errorf("task panicked: %v", recovered)
 					}
 				}()
 				completed <- deliver(sendCtx, httpClient, vapid, delivery)

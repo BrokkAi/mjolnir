@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -183,7 +184,7 @@ func (d *bridgeDriver) observeRequest(method string, params json.RawMessage) {
 	}
 }
 
-func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, owned BridgeOwned) (SessionRestart, error) {
+func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchSpec, requests *async.MpscReceiver[CommandRequest], events *RuntimeEventSender, opened *Shared[*OpenedSession], sessionOpen BridgeSessionOpen, owned BridgeOwned) (SessionRestart, error) {
 	bridgeCtx, endBridge := context.WithCancel(ctx)
 	defer endBridge()
 	pendingElicitations := spec.OperatorAway.pendingForBridgeWithSource(spec.Verdict, spec.TurnContext)
@@ -2120,7 +2121,7 @@ func promptReturnedWithoutUpdates(stopReason schema.StopReason, updatesBefore, u
 	return stopReason == schema.StopReasonEndTurn && updatesBefore == updatesAfter
 }
 
-func driveConnection(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
+func driveConnection(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests *async.MpscReceiver[CommandRequest], events *RuntimeEventSender, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
 	// Terminals belong to the connection. However the session ends —
 	// closed, failed, or with its command channel dropped — their process
 	// groups must not outlive it.
@@ -2428,16 +2429,10 @@ func settleSteerAtTurnEnd(ctx context.Context, events *RuntimeEventSender, pendi
 // drainRequestsFromThePreviousBridge discards requests left in the channel
 // by the bridge that just restarted. See the call site in serveSession for
 // why nothing is reported back.
-func drainRequestsFromThePreviousBridge(requests <-chan CommandRequest) {
+func drainRequestsFromThePreviousBridge(requests *async.MpscReceiver[CommandRequest]) {
 	for {
-		var request CommandRequest
-		select {
-		case received, ok := <-requests:
-			if !ok {
-				return
-			}
-			request = received
-		default:
+		request, ok, _ := requests.TryRecv()
+		if !ok {
 			return
 		}
 		variant, requestID := "", "-"

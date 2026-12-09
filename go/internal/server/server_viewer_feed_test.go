@@ -9,16 +9,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type testFeed struct {
 	feed viewerFeed
 }
 
-func (f *testFeed) start(snapshot ViewerSnapshot, _ *client.RuntimeCursor) ([]encodedFrame, error) {
+func (f *testFeed) start(snapshot ViewerSnapshot, _ *wiretypes.RuntimeCursor) ([]encodedFrame, error) {
 	return f.update(snapshot)
 }
 
@@ -30,7 +30,7 @@ func (f *testFeed) updateWithSeqs(snapshot ViewerSnapshot, seqs map[string]conve
 	current := &snapshot
 	return f.feed.encode(
 		BrowserViews{
-			Cursor:  client.RuntimeCursor{Incarnation: "test", Sequence: current.Revision},
+			Cursor:  wiretypes.RuntimeCursor{Incarnation: "test", Sequence: current.Revision},
 			Current: current,
 		},
 		nil,
@@ -112,7 +112,7 @@ func mustEncode(t *testing.T, frames []encodedFrame, err error) []encodedFrame {
 }
 
 func TestReconnectEncodesADeltaOnlyWithARetainedBase(t *testing.T) {
-	from := client.RuntimeCursor{Incarnation: "runtime", Sequence: 7}
+	from := wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 7}
 	cursor := from
 	cursor.Sequence = 8
 	previous := feedSnapshot(7, feedRow(t, "a", "live"))
@@ -211,7 +211,7 @@ func TestDeltasOmitUnchangedMetadataAndPublishOnlyNewInternedKeys(t *testing.T) 
 	metadataChange := feedSnapshot(33)
 	metadataChange.OperatorAway = true
 	metadataChange.ReviewConfig.Trigger = "push"
-	metadataChange.Notices = append(metadataChange.Notices, client.RuntimeNotice{
+	metadataChange.Notices = append(metadataChange.Notices, wiretypes.RuntimeNotice{
 		ID:        1,
 		SessionID: "a",
 		Text:      "Cleanup failed; resources may remain.",
@@ -437,7 +437,7 @@ func TestDecisionViewerFeedSendsOneFramePerCard(t *testing.T) {
 // very cursor and still gets the cards, once, and a changed set of cards
 // without any other change is a delta of its own.
 func TestDecisionViewerFeedCatchesUpAResumedClientAtItsOwnCursor(t *testing.T) {
-	cursor := client.RuntimeCursor{Incarnation: "runtime", Sequence: 5}
+	cursor := wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 5}
 	current := feedSnapshot(5, feedRow(t, "a", "live"))
 	current.DecisionCards = decisionSnapshotMap(decisionCard("dec_a", 1, "Choose"))
 	var feed viewerFeed
@@ -490,7 +490,7 @@ func TestDecisionViewerFeedKeepsMoreCardsThanOneFrameOutOfEveryFrame(t *testing.
 func TestDecisionViewerFeedStopsEncodingCardsWhenTheConnectionIsGone(t *testing.T) {
 	snapshot := feedSnapshot(1, feedRow(t, "a", "live"))
 	snapshot.DecisionCards = decisionSnapshotMap(decisionCardsOf(5, 16)...)
-	views := BrowserViews{Cursor: client.RuntimeCursor{Incarnation: "test", Sequence: 1}, Current: &snapshot}
+	views := BrowserViews{Cursor: wiretypes.RuntimeCursor{Incarnation: "test", Sequence: 1}, Current: &snapshot}
 
 	var interrupted viewerFeed
 	var kinds []string
@@ -523,13 +523,13 @@ func TestDecisionViewerFeedStopsEncodingCardsWhenTheConnectionIsGone(t *testing.
 // every frame: one that is gone after the first card is sent no more and no
 // more is encoded for it.
 func TestDecisionViewerFeedStopsAChangeBatchWhenTheConnectionIsGone(t *testing.T) {
-	cursor := client.RuntimeCursor{Incarnation: "runtime", Sequence: 5}
+	cursor := wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 5}
 	previous := feedSnapshot(4, feedRow(t, "a", "live"))
 	current := feedSnapshot(5, feedRow(t, "a", "live"))
 	current.DecisionCards = decisionSnapshotMap(decisionCardsOf(5, 16)...)
 	var feed viewerFeed
 	var kinds []string
-	err := feed.write(BrowserViews{Cursor: cursor, Current: &current, Base: &previous}, &client.RuntimeCursor{Incarnation: "runtime", Sequence: 4}, true, nil, func(frame encodedFrame) bool {
+	err := feed.write(BrowserViews{Cursor: cursor, Current: &current, Base: &previous}, &wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 4}, true, nil, func(frame encodedFrame) bool {
 		kinds = append(kinds, decodeFrame(t, frame)["kind"].(string))
 		return len(kinds) < 3
 	})
@@ -543,8 +543,8 @@ func TestDecisionViewerFeedStopsAChangeBatchWhenTheConnectionIsGone(t *testing.T
 // one a delta that says whether a card batch follows. Any other client is
 // caught up on the whole deck.
 func TestDecisionViewerFeedResumesFromTheClientsLastCompleteCardBatch(t *testing.T) {
-	from := client.RuntimeCursor{Incarnation: "runtime", Sequence: 4}
-	cursor := client.RuntimeCursor{Incarnation: "runtime", Sequence: 5}
+	from := wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 4}
+	cursor := wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 5}
 	deck := decisionSnapshotMap(decisionCard("dec_a", 1, "a"), decisionCard("dec_b", 2, "b"))
 	older := feedSnapshot(4, feedRow(t, "a", "live"))
 	older.DecisionCards = deck
@@ -553,7 +553,7 @@ func TestDecisionViewerFeedResumesFromTheClientsLastCompleteCardBatch(t *testing
 	changed := feedSnapshot(5, feedRow(t, "a", "live"))
 	changed.DecisionCards = decisionSnapshotMap(decisionCard("dec_a", 1, "a"), decisionCard("dec_b", 2, "edited"))
 
-	write := func(views BrowserViews, reconnect *client.RuntimeCursor, cardsSynced bool) []encodedFrame {
+	write := func(views BrowserViews, reconnect *wiretypes.RuntimeCursor, cardsSynced bool) []encodedFrame {
 		t.Helper()
 		var feed viewerFeed
 		var frames []encodedFrame

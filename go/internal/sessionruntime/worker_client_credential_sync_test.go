@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
@@ -37,7 +38,7 @@ func TestCredentialPrefetchKeepsSiblingStepsAfterOneFramedRejection(t *testing.T
 		}
 		expected := archive.State()
 		canonical := &SessionCanonical{
-			Login:        Result[*CanonicalLogin]{Err: errors.New("no login file")},
+			Login:        async.Result[*CanonicalLogin]{Err: errors.New("no login file")},
 			Skills:       skills,
 			Github:       GithubSyncKnown{},
 			SlopcopLogin: HostSlopcopLoginSignedOut{},
@@ -247,7 +248,7 @@ func (a *retiredLoginAuthority) RetiredLoginMoveActive(string, string) (bool, er
 	return a.active, nil
 }
 
-func (a *retiredLoginAuthority) CredentialTargets() *core.Watch[[]core.CredentialSyncTarget] {
+func (a *retiredLoginAuthority) CredentialTargets() *async.WatchCell[[]core.CredentialSyncTarget] {
 	panic("unreachable")
 }
 
@@ -838,7 +839,7 @@ func nextProbeDeadline(t *testing.T, wakes *CredentialWakes) time.Time {
 
 // waitProfileUpdate waits for the next published change of an ownership
 // observation.
-func waitProfileUpdate(t *testing.T, updates *WatchReceiver[uint64]) {
+func waitProfileUpdate(t *testing.T, updates *async.WatchReceiver[uint64]) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

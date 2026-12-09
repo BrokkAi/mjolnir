@@ -1,7 +1,6 @@
-// Go support for the Rust idioms mj-review-host uses beyond what
-// sessionruntime/runtime_support.go provides (tokio oneshot and mpsc
-// channels, JoinSet and OnceLock come from there and from core): a
-// cancellation token, tokio's OnceCell, and the drop rules.
+// Go support for the Rust idioms mj-review-host uses beyond what package async
+// provides (tokio oneshot and mpsc channels, JoinSet, OnceLock, OnceCell and
+// the cancellation token): the drop rules and the task helpers.
 //
 // Ownership rules the bodies follow (AGENTS.md "Concurrency"): the host
 // loop goroutine owns every field of HostState; other goroutines reach it
@@ -28,10 +27,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // spawnTask is `tokio::spawn` for a task nothing joins: it runs work on its
@@ -81,100 +78,3 @@ func markSeen(changes *core.RecoveryBusyReceiver) {
 // errPersistenceStopped is the error of a request to a persistence lane that
 // no longer takes any.
 var errPersistenceStopped = errors.New("the review persistence lane stopped")
-
-// Result is Rust's `Result<T, E>` where it travels through an event or a
-// channel: the value, or the error that stands for the failure. The error is
-// a StartRefusal where Rust's is one, and a plain message error where Rust's
-// is a String.
-type Result[T any] = sessionruntime.Result[T]
-
-// PushReply is Rust's `oneshot::Sender<Result<serde_json::Value,
-// StartRefusal>>`: the reply of a push-review request. The value is a JSON
-// value in acp-go's jsonvalue representation (an Object keeps `json!`'s
-// member order).
-type PushReply = *sessionruntime.OneshotSender[Result[any]]
-
-// CancellationToken is tokio-util's CancellationToken: cancelled once, seen by
-// every holder. Holders share the pointer (Rust's Clone).
-type CancellationToken struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-}
-
-// NewCancellationToken is a token that is not cancelled.
-func NewCancellationToken() *CancellationToken {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &CancellationToken{ctx: ctx, cancel: cancel}
-}
-
-// Cancel cancels the token; cancelling twice does nothing.
-func (t *CancellationToken) Cancel() { t.cancel() }
-
-// IsCancelled reports whether the token was cancelled.
-func (t *CancellationToken) IsCancelled() bool { return t.ctx.Err() != nil }
-
-// Done is closed once the token is cancelled (`cancelled().await`).
-func (t *CancellationToken) Done() <-chan struct{} { return t.ctx.Done() }
-
-// Context is a context cancelled with the token: the futures a select on the
-// token drops are the calls that take it.
-func (t *CancellationToken) Context() context.Context { return t.ctx }
-
-// OnceCell is tokio's `OnceCell<T>`: the first caller of GetOrInit runs the
-// initializer while later callers wait for it; an initializer that is
-// abandoned (its future dropped) leaves the cell empty for the next caller.
-type OnceCell[T any] struct {
-	mu      sync.Mutex
-	value   *T
-	running chan struct{}
-}
-
-// GetOrInit returns the cell's value, running init if the cell is empty and
-// nobody is initializing it. init returns completed false when it was
-// abandoned (ctx ended) and its value must not be stored; GetOrInit then
-// returns ok false. It also returns ok false when ctx ends while waiting for
-// another caller's initializer.
-func (c *OnceCell[T]) GetOrInit(ctx context.Context, init func(ctx context.Context) (value T, completed bool)) (value T, ok bool) {
-	for {
-		c.mu.Lock()
-		if c.value != nil {
-			value = *c.value
-			c.mu.Unlock()
-			return value, true
-		}
-		if c.running != nil {
-			running := c.running
-			c.mu.Unlock()
-			select {
-			case <-running:
-				continue
-			case <-ctx.Done():
-				return value, false
-			}
-		}
-		running := make(chan struct{})
-		c.running = running
-		c.mu.Unlock()
-		return c.initialize(ctx, running, init)
-	}
-}
-
-// initialize runs init as the cell's one initializer, whose claim is running.
-// The cell is released and the waiters woken on every exit, a panic in init
-// included: tokio drops the abandoned initializer's permit, so the cell stays
-// empty for the next caller rather than blocking everyone.
-func (c *OnceCell[T]) initialize(ctx context.Context, running chan struct{}, init func(ctx context.Context) (value T, completed bool)) (T, bool) {
-	var result T
-	completed := false
-	defer func() {
-		c.mu.Lock()
-		c.running = nil
-		if completed {
-			c.value = &result
-		}
-		close(running)
-		c.mu.Unlock()
-	}()
-	result, completed = init(ctx)
-	return result, completed
-}

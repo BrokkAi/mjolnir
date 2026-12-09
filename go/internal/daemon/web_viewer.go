@@ -21,16 +21,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 type ViewerControl struct {
-	access   *sessionruntime.WatchSender[client.WebViewerAccess]
-	commands controller.Mutex[*sessionruntime.MpscSender[client.WebViewerRecovery]]
+	access   *async.WatchSender[client.WebViewerAccess]
+	commands async.Mutex[*async.MpscSender[client.WebViewerRecovery]]
 }
 
 // Rust: `Default::default` for `ViewerControl`.
@@ -40,7 +39,7 @@ func DefaultViewerControl() *ViewerControl {
 
 // Rust: `ViewerControl::new`.
 func NewViewerControl() *ViewerControl {
-	access, receiver := sessionruntime.NewWatch[client.WebViewerAccess](client.WebViewerAccessStarting{})
+	access, receiver := async.NewWatch[client.WebViewerAccess](client.WebViewerAccessStarting{})
 	// Rust keeps only the sender; readers borrow the current value.
 	receiver.Close()
 	return &ViewerControl{access: access}
@@ -91,16 +90,16 @@ func (v *ViewerControl) ConflictAddress() (netip.AddrPort, error) {
 
 // Retain the controller and authentication while the listener waits for recovery.
 func Serve(ctx context.Context, options server.ServerOptions, ready client.WebViewerAccess, control *ViewerControl, report func(client.WebViewerAccess)) error {
-	commands, requests := sessionruntime.NewMpsc[client.WebViewerRecovery](1)
-	control.commands.With(func(slot **sessionruntime.MpscSender[client.WebViewerRecovery]) { *slot = &commands })
+	commands, requests := async.NewMpsc[client.WebViewerRecovery](1)
+	control.commands.With(func(slot **async.MpscSender[client.WebViewerRecovery]) { *slot = &commands })
 	result := serveInner(ctx, options, ready, requests, report)
-	control.commands.With(func(slot **sessionruntime.MpscSender[client.WebViewerRecovery]) { *slot = nil })
+	control.commands.With(func(slot **async.MpscSender[client.WebViewerRecovery]) { *slot = nil })
 	// Dropping the receiver ends the channel after nothing can queue to it.
 	requests.Close()
 	return result
 }
 
-func serveInner(ctx context.Context, options server.ServerOptions, ready client.WebViewerAccess, requests *sessionruntime.MpscReceiver[client.WebViewerRecovery], report func(client.WebViewerAccess)) error {
+func serveInner(ctx context.Context, options server.ServerOptions, ready client.WebViewerAccess, requests *async.MpscReceiver[client.WebViewerRecovery], report func(client.WebViewerAccess)) error {
 	// The viewer stops when the daemon's shutdown token or the caller's
 	// context ends: Rust has only the token, and Go callers pass the
 	// supervising context as well.

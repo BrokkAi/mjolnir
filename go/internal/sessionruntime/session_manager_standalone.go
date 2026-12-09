@@ -18,6 +18,7 @@ import (
 	acpunstable "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -61,10 +62,34 @@ type HistoryExecutor func(ctx context.Context, request core.HistoryRequest, call
 // GuardianReadActor is what an actor's read syncs worker-originated work
 // through: the stage 1 classifier and stats recorder for guardian reviews
 // (either may be absent) and the history executor (nil serves no history).
+//
+// Classifier and Recorder are the session manager's install-once slots, not
+// copies of what they held when the read began. A read asks them once the
+// worker's guardian requests are in hand, so a request the worker queued
+// after a classifier or recorder was installed is always reviewed with it.
+// A copy taken before the read was sent could predate both the installation
+// and the request.
 type GuardianReadActor struct {
-	Classifier GuardianStage1
-	Recorder   GuardianStatsRecorder
+	Classifier *async.OnceLock[GuardianStage1]
+	Recorder   *async.OnceLock[GuardianStatsRecorder]
 	History    HistoryExecutor
+}
+
+// guardianReview is the classifier and recorder installed now; either is nil
+// when none is.
+func (a *GuardianReadActor) guardianReview() (GuardianStage1, GuardianStatsRecorder) {
+	var classifier GuardianStage1
+	var recorder GuardianStatsRecorder
+	if a == nil {
+		return classifier, recorder
+	}
+	if a.Classifier != nil {
+		classifier, _ = a.Classifier.Get()
+	}
+	if a.Recorder != nil {
+		recorder, _ = a.Recorder.Get()
+	}
+	return classifier, recorder
 }
 
 // GuardianStage1 classifies a guardian review request before the utility
@@ -133,11 +158,11 @@ type StandaloneSession struct {
 	SubagentPeerAccepted     core.SharedSnapshot[map[string]struct{}]
 	subagentQueue            *SubagentQueueObserver
 	subagentQueueError       *string
-	historyJobs              *JoinSet[core.HistoryResult]
+	historyJobs              *async.JoinSet[core.HistoryResult]
 	historyExecute           HistoryExecutor
 	operatorPresenceRevision *uint64
-	historyActive            map[string]AbortHandle
-	guardianJobs             *JoinSet[core.GuardianReviewResult]
+	historyActive            map[string]async.AbortHandle
+	guardianJobs             *async.JoinSet[core.GuardianReviewResult]
 	guardianActive           map[string]struct{}
 	// lifetime is the context of what this connection starts (history and
 	// guardian jobs, the queue observer); Close cancels it.
@@ -160,7 +185,7 @@ type ConnectionActivityRelayChanged struct {
 // ConnectionActivityGuardianCompleted: a guardian review finished (or its task
 // failed, in which case Result.Err is set).
 type ConnectionActivityGuardianCompleted struct {
-	Result JoinResult[core.GuardianReviewResult]
+	Result async.JoinResult[core.GuardianReviewResult]
 }
 
 func (ConnectionActivityRelayChanged) isConnectionActivity()      {}
@@ -261,10 +286,12 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 		}
 	}
 	protocol := client.ProtocolVersion()
+	// Rust's `.await.context(..)??` names only a failed task; the store's own
+	// error passes through as it is. relayBlocking does the same.
 	if _, err := relayBlocking(ctx, "record negotiated worker protocol", func() (struct{}, error) {
 		return struct{}{}, store.RecordOperatorAwayWorkerProtocol(sessionID, projectionGeneration, protocol)
 	}); err != nil {
-		return nil, fmt.Errorf("record negotiated worker protocol: %w", err)
+		return nil, err
 	}
 	attach := "attach"
 	lifetime, cancelLifetime := context.WithCancel(context.Background())
@@ -278,9 +305,9 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 		ProjectMemory:        target.ProjectMemory,
 		memorySyncTrigger:    true,
 		liveSyncTrigger:      &attach,
-		historyJobs:          NewJoinSet[core.HistoryResult](),
-		historyActive:        map[string]AbortHandle{},
-		guardianJobs:         NewJoinSet[core.GuardianReviewResult](),
+		historyJobs:          async.NewJoinSet[core.HistoryResult](),
+		historyActive:        map[string]async.AbortHandle{},
+		guardianJobs:         async.NewJoinSet[core.GuardianReviewResult](),
 		guardianActive:       map[string]struct{}{},
 		lifetime:             lifetime,
 		cancelLifetime:       cancelLifetime,
@@ -331,7 +358,7 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 		if _, err := relayBlocking(ctx, "backfill relay title task failed", func() (struct{}, error) {
 			return struct{}{}, store.SetSessionACPTitleAtProjection(session, generation, loadedOrdinal, digest, title)
 		}); err != nil {
-			return nil, fmt.Errorf("backfill relay title task failed: %w", err)
+			return nil, err
 		}
 	}
 	status, err := connection.Client.CommandRetentionStatus(ctx)
@@ -341,7 +368,7 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 	if status != nil && (status.Active || len(status.CommandIDs) != 0) {
 		reconciled, err := reconcileCommandRetentionOwners(ctx, target.SessionID, status)
 		if err != nil {
-			return nil, fmt.Errorf("reconcile command retention owners: %w", err)
+			return nil, err
 		}
 		// Catch-up has validated this store against the worker before any
 		// receipt protection changes. Existing pins and the legacy hold
@@ -380,7 +407,7 @@ type legacyRetention struct {
 // cleared by this read.
 func reconcileCommandRetentionOwners(ctx context.Context, sessionID string, status *CommandRetentionStatus) (retentionReconciliation, error) {
 	legacyPending := status.Active
-	return relayBlocking(ctx, "reconcile command retention owners task failed", func() (retentionReconciliation, error) {
+	return relayBlocking(ctx, "reconcile command retention owners", func() (retentionReconciliation, error) {
 		operation, err := store.LoadMoveOperation(sessionID)
 		if err != nil {
 			return retentionReconciliation{}, err
@@ -508,9 +535,11 @@ func AdoptionNeedsCut(ctx context.Context, relay *RelayClient, sessionID string)
 			return &cursor{ordinal, digest}, nil
 		})
 	}
+	// Rust's `.await.context(..)??` names only a failed task, which
+	// relayBlocking has already done; the store's own error passes through.
 	read, err := frontier("read adoption cursor")
 	if err != nil {
-		return false, fmt.Errorf("read adoption cursor: %w", err)
+		return false, err
 	}
 	current := cursor{0, core.RelayEventGenesisDigest}
 	if read != nil {
@@ -522,7 +551,7 @@ func AdoptionNeedsCut(ctx context.Context, relay *RelayClient, sessionID string)
 		// A competing adopter may have committed and ACKed since our read.
 		reloaded, reloadErr := frontier("reload adoption cursor")
 		if reloadErr != nil {
-			return false, fmt.Errorf("reload adoption cursor: %w", reloadErr)
+			return false, reloadErr
 		}
 		if reloaded != nil && reloaded.ordinal > 0 {
 			if _, err := relay.Attach(ctx, reloaded.ordinal, reloaded.digest); err != nil {
@@ -711,17 +740,17 @@ func (s *StandaloneSession) SyncInPlace(ctx context.Context) (bool, error) {
 // CPU usage reply when it was asked for.
 type syncReadsResult struct {
 	Changed  bool
-	CPUReply *Result[*core.SessionCpuUsage]
+	CPUReply *async.Result[*core.SessionCpuUsage]
 }
 
 func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadActor, cpu bool) (syncReadsResult, error) {
-	var cpuReply *Result[*core.SessionCpuUsage]
+	var cpuReply *async.Result[*core.SessionCpuUsage]
 	if s.ProtocolVersion() >= core.RelayOperatorAwayProtocol {
 		presence, err := relayBlocking(ctx, "read operator away setting", func() (core.OperatorPresence, error) {
 			return store.LoadOperatorPresence()
 		})
 		if err != nil {
-			return syncReadsResult{}, fmt.Errorf("read operator away setting: %w", err)
+			return syncReadsResult{}, err
 		}
 		if s.operatorPresenceRevision == nil || *s.operatorPresenceRevision != presence.Revision {
 			if err := s.Client.SetOperatorAway(ctx, presence); err != nil {
@@ -764,7 +793,7 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 		if err != nil {
 			return syncReadsResult{}, err
 		}
-		replies := map[string]Result[core.RelayResponsePayload]{}
+		replies := map[string]async.Result[core.RelayResponsePayload]{}
 		for index, method := range methods {
 			replies[method] = answers[index]
 		}
@@ -788,16 +817,12 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 			if !isGuardian {
 				return syncReadsResult{}, errors.New("unexpected guardian queue response")
 			}
-			var classifier GuardianStage1
-			var recorder GuardianStatsRecorder
-			if actor != nil {
-				classifier, recorder = actor.Classifier, actor.Recorder
-			}
+			classifier, recorder := actor.guardianReview()
 			s.applyGuardian(ctx, guardian.Requests, classifier, recorder)
 		}
 		if reply, ok := replies["cpu_usage"]; ok {
 			delete(replies, "cpu_usage")
-			cpuResult := Result[*core.SessionCpuUsage]{Err: reply.Err}
+			cpuResult := async.Result[*core.SessionCpuUsage]{Err: reply.Err}
 			if reply.Err == nil {
 				if usage, isUsage := reply.Value.(core.RelayResponsePayloadCpuUsage); isUsage {
 					cpuResult.Value = usage.Usage
@@ -922,7 +947,7 @@ func (s *StandaloneSession) flushHistory(ctx context.Context) error {
 			if err := s.Client.CompleteHistoryRequest(ctx, completed.Value); err != nil {
 				return err
 			}
-		case errors.Is(completed.Err, ErrAborted):
+		case errors.Is(completed.Err, async.ErrAborted):
 			// Aborted because the worker no longer lists the request.
 			continue
 		default:
@@ -933,11 +958,11 @@ func (s *StandaloneSession) flushHistory(ctx context.Context) error {
 				if !more {
 					break
 				}
-				if result.Err != nil && !errors.Is(result.Err, ErrAborted) {
+				if result.Err != nil && !errors.Is(result.Err, async.ErrAborted) {
 					slog.Error("history task failed during cleanup", "error", result.Err.Error())
 				}
 			}
-			s.historyActive = map[string]AbortHandle{}
+			s.historyActive = map[string]async.AbortHandle{}
 		}
 	}
 }
@@ -973,7 +998,7 @@ func (s *StandaloneSession) applyHistory(ctx context.Context, pending []core.His
 func (s *StandaloneSession) cancelGuardianJobs() {
 	// Dropping the JoinSet aborts the tasks without waiting for a model.
 	s.guardianJobs.AbortAll()
-	s.guardianJobs = NewJoinSet[core.GuardianReviewResult]()
+	s.guardianJobs = async.NewJoinSet[core.GuardianReviewResult]()
 	s.guardianActive = map[string]struct{}{}
 }
 
@@ -992,7 +1017,7 @@ func (s *StandaloneSession) applyGuardian(ctx context.Context, requests []core.G
 	}
 }
 
-func (s *StandaloneSession) deliverGuardianReview(ctx context.Context, result JoinResult[core.GuardianReviewResult]) error {
+func (s *StandaloneSession) deliverGuardianReview(ctx context.Context, result async.JoinResult[core.GuardianReviewResult]) error {
 	if result.Err == nil {
 		delete(s.guardianActive, result.Value.RequestID)
 		return s.Client.CompleteGuardianRequest(ctx, result.Value)
@@ -1084,7 +1109,7 @@ func (s *StandaloneSession) RepairProjection(ctx context.Context) error {
 		return store.LoadSessionRecord(sessionID)
 	})
 	if err != nil {
-		return fmt.Errorf("projection repair record reader failed: %w", err)
+		return err
 	}
 	if record == nil {
 		return errors.New("controller session disappeared while repairing its projection")
@@ -1138,7 +1163,7 @@ func (s *StandaloneSession) installRepairedProjection(ctx context.Context, repla
 		return store.RepairMaterializedSessionIfCurrent(&replacement, generation, ordinal, digest)
 	})
 	if err != nil {
-		return fmt.Errorf("projection repair writer failed: %w", err)
+		return err
 	}
 	// Reload either the repair or the concurrent winner; never replay from a
 	// replacement that lost its atomic writer decision.
@@ -1664,8 +1689,10 @@ func (s *StandaloneSession) FenceProjectMemory(ctx context.Context, memoryRelay 
 	if ctx.Err() != nil {
 		return errors.New("project-memory fence was cancelled")
 	}
+	// Rust's "canonical read task failed" names only a failed task; the
+	// read's own error passes through as it is.
 	if err != nil {
-		return fmt.Errorf("canonical read task failed: %w", err)
+		return err
 	}
 	relay, err := ConnectRelayClient(ctx, memoryRelay, s.Materialized.SessionID)
 	if ctx.Err() != nil {
@@ -1809,7 +1836,7 @@ snapshot:
 				return core.CommitCanonical(target.CanonicalRoot, &expected, sessionID, &tree, &handout)
 			})
 			if err != nil {
-				return false, fmt.Errorf("canonical commit task failed: %w", err)
+				return false, err
 			}
 			var version core.TreeVersion
 			if outcome == core.SwapOutcomeSwapped {
@@ -1873,8 +1900,10 @@ func readCanonicalCancellable(ctx context.Context, root string) (core.CanonicalM
 	case <-ctx.Done():
 		return core.CanonicalMemory{}, false, nil
 	case result := <-reads:
+		// Rust's "canonical read task failed" names only a failed task; the
+		// read's own error passes through as it is.
 		if result.err != nil {
-			return core.CanonicalMemory{}, false, fmt.Errorf("canonical read task failed: %w", result.err)
+			return core.CanonicalMemory{}, false, result.err
 		}
 		return result.state, true, nil
 	}
@@ -1988,7 +2017,7 @@ snapshot:
 				return core.CommitCanonical(target.CanonicalRoot, &expected, sessionID, &tree, &handout)
 			})
 			if err != nil {
-				return false, fmt.Errorf("canonical commit task failed: %w", err)
+				return false, err
 			}
 			if outcome != core.SwapOutcomeSwapped {
 				previousAbsorbed, hadAbsorbed := canonical.Absorbed[sessionID]

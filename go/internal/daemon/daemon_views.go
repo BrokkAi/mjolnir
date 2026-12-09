@@ -15,11 +15,13 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // projectionStamps is the stamps of the published reports in the shape the
@@ -37,8 +39,8 @@ func projectionStamps(stamps map[string]struct {
 
 // quotaSnapshotsEqual is Rust's derived equality of the published quota
 // snapshot: an absent set or list and an empty one are the same.
-func quotaSnapshotsEqual(a, b *client.QuotaSnapshot) bool {
-	normalize := func(snapshot client.QuotaSnapshot) client.QuotaSnapshot {
+func quotaSnapshotsEqual(a, b *wiretypes.QuotaSnapshot) bool {
+	normalize := func(snapshot wiretypes.QuotaSnapshot) wiretypes.QuotaSnapshot {
 		if len(snapshot.PreferredProfiles) == 0 {
 			snapshot.PreferredProfiles = nil
 		}
@@ -302,15 +304,15 @@ func (r *RuntimeState) cancelAndWaitLifecycles(ctx context.Context) error {
 // same state directly. The read is a mutex acquisition over a small map,
 // and it happens once per published snapshot, so it never blocks the
 // loop the way an await on the async snapshot path would.
-func (r *RuntimeState) ActiveLifecycles() []client.RuntimeLifecycleView {
+func (r *RuntimeState) ActiveLifecycles() []wiretypes.RuntimeLifecycleView {
 	return withOwner(r, runtimeStateActiveLifecyclesWith)
 }
 
 // Project records and ownership from the same transition boundary.
 // Rust: `RuntimeState::active_lifecycles_with`.
-func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) []client.RuntimeLifecycleView {
+func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) []wiretypes.RuntimeLifecycleView {
 	ctrl := owner.controller()
-	var views []client.RuntimeLifecycleView
+	var views []wiretypes.RuntimeLifecycleView
 	for _, sessionID := range slices.Sorted(maps.Keys(owner.lifecycle)) {
 		active := owner.lifecycle[sessionID]
 		if !active.isVisible() {
@@ -325,11 +327,11 @@ func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) []client.Runtime
 			stages = append(stages, stage)
 		}
 		slices.SortFunc(stages, func(left, right core.ProvisionStage) int { return left.Compare(right) })
-		activeStages := make([]client.DaemonPair[core.ProvisionStage, uint64], 0, len(stages))
+		activeStages := make([]wiretypes.DaemonPair[core.ProvisionStage, uint64], 0, len(stages))
 		for _, stage := range stages {
-			activeStages = append(activeStages, client.DaemonPair[core.ProvisionStage, uint64]{First: stage, Second: active.activeStages[stage].V1})
+			activeStages = append(activeStages, wiretypes.DaemonPair[core.ProvisionStage, uint64]{First: stage, Second: active.activeStages[stage].V1})
 		}
-		views = append(views, client.RuntimeLifecycleView{
+		views = append(views, wiretypes.RuntimeLifecycleView{
 			OperationID:           active.operationID,
 			MoveOperationID:       active.moveOperationID,
 			Cancellable:           active.cancellableByPerson(durablePtr),
@@ -413,10 +415,10 @@ func (r *RuntimeState) anyLifecycleBusy() (sessionLifecycleBusy, bool) {
 // In-memory records and ownership sampled with the same lock order as
 // completion. A web publish must not pair old records with a new absence
 // of ownership, even while its background database reload is in flight.
-func (r *RuntimeState) SessionProjection() (core.SnapshotMap[string, core.SessionRecord], []client.RuntimeLifecycleView) {
+func (r *RuntimeState) SessionProjection() (core.SnapshotMap[string, core.SessionRecord], []wiretypes.RuntimeLifecycleView) {
 	type projection struct {
 		records    core.SnapshotMap[string, core.SessionRecord]
-		operations []client.RuntimeLifecycleView
+		operations []wiretypes.RuntimeLifecycleView
 	}
 	projected := withOwner(r, func(owner *runtimeStateOwner) projection {
 		operations := runtimeStateActiveLifecyclesWith(owner)
@@ -495,7 +497,7 @@ func (r *RuntimeState) resumeCandidates(ctx context.Context) (client.ResumeCandi
 		return cmp.Compare(left.NativeSessionID, right.NativeSessionID)
 	})
 	for _, key := range keys {
-		candidates.AdoptedNativeSessions = append(candidates.AdoptedNativeSessions, client.DaemonPair[core.HarnessKind, string]{First: key.Harness, Second: key.NativeSessionID})
+		candidates.AdoptedNativeSessions = append(candidates.AdoptedNativeSessions, wiretypes.DaemonPair[core.HarnessKind, string]{First: key.Harness, Second: key.NativeSessionID})
 	}
 	return candidates, nil
 }
@@ -678,7 +680,7 @@ func (r *RuntimeState) recordLifecycleCommandActivity(sessionID string, operatio
 
 // A stage change or stream start wakes a paused clock. Byte progress
 // can only postpone a stream's deadline, so it needs no notification.
-func (r *RuntimeState) watchLifecycleStall(ctx context.Context, sessionID string, kind lifecycleKind, progressChanged *controller.Notify) (string, bool) {
+func (r *RuntimeState) watchLifecycleStall(ctx context.Context, sessionID string, kind lifecycleKind, progressChanged *async.Notify) (string, bool) {
 	for {
 		switch progress := r.cancelStalledLifecycle(sessionID, kind, lifecycleStallBound).(type) {
 		case lifecycleStallProgressRunning:
@@ -794,7 +796,7 @@ func (r *RuntimeState) pushNoticeWithPublicText(text string, publicText string) 
 }
 
 func (r *RuntimeState) pushSurfaceNotice(sessionID string, text string, publicText *string) {
-	notice := client.RuntimeNotice{ID: r.nextNoticeID.Add(1) - 1, SessionID: sessionID, Text: text}
+	notice := wiretypes.RuntimeNotice{ID: r.nextNoticeID.Add(1) - 1, SessionID: sessionID, Text: text}
 	notices := r.notices.Lock()
 	*notices = append(*notices, surfaceNotice{notice: notice, publicText: publicText})
 	if excess := len(*notices) - pushSurfaceNoticeRetainedNotices; excess > 0 {
@@ -810,7 +812,7 @@ const pushSurfaceNoticeRetainedNotices int = 32
 // Connect the quota poller's wake-up channel. The poller is the daemon's
 // only prober; a surface that wants a fresh reading asks the daemon, and
 // this is how the ask reaches the poller.
-func (r *RuntimeState) attachQuotaRefresh(refresh *core.Unbounded[quotaRefreshIntent]) {
+func (r *RuntimeState) attachQuotaRefresh(refresh *async.Unbounded[quotaRefreshIntent]) {
 	board := r.quota.Lock()
 	defer r.quota.Unlock()
 	board.refresh = refresh
@@ -847,7 +849,7 @@ func (r *RuntimeState) probeQuotaProfiles(requests []accounts.QuotaRefreshReques
 // Replace what the daemon says about quota alongside the active
 // `(cache_identity, refreshed_at_epoch_seconds)` stamp of each surfaced
 // report, and attach only projections computed from those exact readings.
-func (r *RuntimeState) publishQuotasWithStamps(snapshot client.QuotaSnapshot, reportStamps map[string]struct {
+func (r *RuntimeState) publishQuotasWithStamps(snapshot wiretypes.QuotaSnapshot, reportStamps map[string]struct {
 	V0 string
 	V1 uint64
 }) {

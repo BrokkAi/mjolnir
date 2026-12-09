@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // updateSubagentScope: a family stays subscribed while its rows or a
@@ -322,18 +323,18 @@ func (c *dashboardContext) refreshGoContext() {
 	spawnAsyncIO(
 		"reading session working context",
 		c.dashboardIoTx,
-		func(ctx context.Context) (client.DaemonPair[string, string], error) {
-			return actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (client.DaemonPair[string, string], error) {
+		func(ctx context.Context) (wiretypes.DaemonPair[string, string], error) {
+			return actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (wiretypes.DaemonPair[string, string], error) {
 				working, err := api.SessionWorkingContext(ctx, sessionID)
 				if err != nil {
-					return client.DaemonPair[string, string]{}, err
+					return wiretypes.DaemonPair[string, string]{}, err
 				}
-				return client.DaemonPair[string, string]{First: working.Cwd, Second: working.Branch}, nil
+				return wiretypes.DaemonPair[string, string]{First: working.Cwd, Second: working.Branch}, nil
 			})
 		},
-		func(working client.DaemonPair[string, string], err error) dashboardIoUpdate {
+		func(working wiretypes.DaemonPair[string, string], err error) dashboardIoUpdate {
 			if err != nil {
-				return dashboardIoUpdateGoContext{sessionID: reportID, result: client.DaemonErr[client.DaemonPair[string, string]](err.Error())}
+				return dashboardIoUpdateGoContext{sessionID: reportID, result: client.DaemonErr[wiretypes.DaemonPair[string, string]](err.Error())}
 			}
 			return dashboardIoUpdateGoContext{sessionID: reportID, result: client.DaemonOk(working)}
 		},

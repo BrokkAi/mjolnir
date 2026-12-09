@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -36,8 +37,8 @@ import (
 // `closing_a_child_recovers_a_turn_that_never_settles_after_cancellation`.
 type closingChildClosingExecutor struct {
 	core.CommandExecutorDefaults
-	purposes Mutex[[]string]
-	notices  Mutex[[]string]
+	purposes async.Mutex[[]string]
+	notices  async.Mutex[[]string]
 }
 
 func (e *closingChildClosingExecutor) recordedPurposes() []string {

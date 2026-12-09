@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -201,6 +202,58 @@ func TestAbandonDoesNotWaitForUnguardedBlockingWork(t *testing.T) {
 	close(release)
 }
 
+// Goroutines that outlived their owners keep handing over blocking work,
+// each piece as soon as its previous one finishes, while shutdown waits for
+// the blocking work: a capacity probe of the daemon did this on exit. Shutdown
+// must refuse the new work, never let the count it waits on rise again, and
+// return once the pieces already running are done.
+// Hard-won: #1902: blocking work handed over while the daemon's runtime shutdown waited on it panicked the daemon with "WaitGroup is reused".
+func TestShutdownRefusesBlockingWorkHandedOverWhileItWaits(t *testing.T) {
+	state := NewShutdownState()
+	runtime := NewRuntime()
+	const chains = 8
+	var ran atomic.Int64
+	// Ends the chains if the runtime never refuses them.
+	var stop atomic.Bool
+	t.Cleanup(func() { stop.Store(true) })
+	refused := make(chan error, chains)
+	for range chains {
+		go func() {
+			for !stop.Load() {
+				_, err := SpawnBlockingOn(runtime, func() struct{} {
+					ran.Add(1)
+					return struct{}{}
+				}).Join(context.Background())
+				if err != nil {
+					refused <- err
+					return
+				}
+			}
+		}()
+	}
+	for ran.Load() < 1000 {
+		time.Sleep(time.Millisecond)
+	}
+	report := state.ShutdownWith(runtime, BlockingWorkAwaitFor{Limit: 10 * time.Second}, time.Second)
+	if report != (ShutdownReport{}) {
+		t.Fatalf("shutdown kept waiting for work started after it began: %+v", report)
+	}
+	finished := ran.Load()
+	for range chains {
+		select {
+		case err := <-refused:
+			if !IsRuntimeShuttingDown(err) {
+				t.Fatalf("blocking work handed over after shutdown: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("blocking work handed over after shutdown was still admitted; %d pieces ran after it returned", ran.Load()-finished)
+		}
+	}
+	if after := ran.Load(); after != finished {
+		t.Fatalf("%d pieces of blocking work ran after shutdown returned", after-finished)
+	}
+}
+
 // AwaitFor is the daemon's exit: blocking work that finishes in time is
 // waited for, and work that does not is left behind and reported rather
 // than holding the process open.
@@ -235,4 +288,25 @@ func TestAwaitForReportsBlockingWorkItLeftRunning(t *testing.T) {
 	if report != (ShutdownReport{}) {
 		t.Fatalf("report %+v", report)
 	}
+}
+
+// The process's runtime and shutdown state count work from every test in one
+// binary, whether it runs in a testing/synctest bubble or not. Go ties a
+// sync.WaitGroup to the bubble whose Add reached it first, and a channel to
+// the bubble that made it, so either one shared across bubbles is a fatal
+// error for the whole test binary rather than a test failure.
+// Hard-won: #1900: a process-wide WaitGroup shared by synctest bubbles and ordinary tests crashed whole-package test runs.
+func TestProcessWideWorkCountsAreSharedAcrossSynctestBubbles(t *testing.T) {
+	spawnAndBlockOn := func(t *testing.T) {
+		if _, err := SpawnBlocking(func() int { return 1 }).Join(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := BlockOn(func(context.Context) int { return 1 }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spawnAndBlockOn(t)
+	synctest.Test(t, spawnAndBlockOn)
+	synctest.Test(t, spawnAndBlockOn)
+	spawnAndBlockOn(t)
 }

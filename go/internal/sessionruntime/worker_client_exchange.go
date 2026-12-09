@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -109,9 +110,9 @@ func relayWriteFrames(input io.Writer, frames []byte, kind ExchangeKind) error {
 // format. A framed rejection belongs to its slot; transport or framing
 // failure invalidates the entire connection, including all outstanding
 // replies.
-func (c *RelayClient) CallMany(ctx context.Context, requests []core.RelayRequest) ([]Result[core.RelayResponsePayload], error) {
+func (c *RelayClient) CallMany(ctx context.Context, requests []core.RelayRequest) ([]async.Result[core.RelayResponsePayload], error) {
 	if len(requests) == 0 {
-		return []Result[core.RelayResponsePayload]{}, nil
+		return []async.Result[core.RelayResponsePayload]{}, nil
 	}
 	if c.abandoned != nil {
 		return nil, errors.New(*c.abandoned)
@@ -191,8 +192,8 @@ func relayAbandoned(reason string) *string { return &reason }
 
 // collectPipelineReplies is the read half of CallMany: one reply per slot, in
 // order, each within its own budget.
-func collectPipelineReplies(ctx context.Context, slots []relayPipelineSlot, sessionID string, protocolVersion uint32, reads <-chan relayFrameRead, written <-chan error) ([]Result[core.RelayResponsePayload], error) {
-	replies := make([]Result[core.RelayResponsePayload], 0, len(slots))
+func collectPipelineReplies(ctx context.Context, slots []relayPipelineSlot, sessionID string, protocolVersion uint32, reads <-chan relayFrameRead, written <-chan error) ([]async.Result[core.RelayResponsePayload], error) {
+	replies := make([]async.Result[core.RelayResponsePayload], 0, len(slots))
 	writing := written
 	for _, slot := range slots {
 		// Only this slot's wait counts against its budget. An earlier cold
@@ -248,7 +249,7 @@ func collectPipelineReplies(ctx context.Context, slots []relayPipelineSlot, sess
 		if err != nil && !errors.As(err, &rejected) {
 			return nil, fmt.Errorf("invalid relay pipeline response: %s", err.Error())
 		}
-		replies = append(replies, Result[core.RelayResponsePayload]{Value: payload, Err: err})
+		replies = append(replies, async.Result[core.RelayResponsePayload]{Value: payload, Err: err})
 	}
 	if writing != nil {
 		select {
@@ -487,7 +488,7 @@ func (c *RelayClient) exchange(ctx context.Context, envelope *core.RelayRequestE
 
 // runExchange is the body of an exchange: write the frame, then read frames
 // until the reply that belongs to the request.
-func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, frame []byte, envelope *core.RelayRequestEnvelope, operation string, timeout *time.Duration, kind ExchangeKind, sessionID string, warningAfter time.Duration, hasWarning bool, action string, hasAction bool, started time.Time, progress *WatchSender[*[]string]) (string, error) {
+func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, frame []byte, envelope *core.RelayRequestEnvelope, operation string, timeout *time.Duration, kind ExchangeKind, sessionID string, warningAfter time.Duration, hasWarning bool, action string, hasAction bool, started time.Time, progress *async.WatchSender[*[]string]) (string, error) {
 	if _, err := input.Write(frame); err != nil {
 		return "", fmt.Errorf("write relay %s request: %w", operation, RelayTransportDeadFromIO(err, kind))
 	}

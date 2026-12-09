@@ -17,8 +17,8 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestPaneMenuTargetsTheClickedPaneAndSwapsWithoutMovingBrowseRole(t *testing.T) {
@@ -84,7 +84,7 @@ func TestQuotaRowRightClickOffersRefreshAndUsage(t *testing.T) {
 	d.quotaSelection = d.quotaRows()[openAI]
 	d.toggleQuotaPool()
 	drawn(d, 140, 40)
-	index := slices.IndexFunc(d.quotaRowAreas, func(entry client.DaemonPair[string, uv.Rectangle]) bool {
+	index := slices.IndexFunc(d.quotaRowAreas, func(entry wiretypes.DaemonPair[string, uv.Rectangle]) bool {
 		return entry.First == "codex-1"
 	})
 	if index < 0 {
@@ -123,7 +123,7 @@ func TestQuotaRowRightClickOffersRefreshAndUsage(t *testing.T) {
 func TestQuotaPreferenceMenuEmitsPinAndUnpinActions(t *testing.T) {
 	d := dashboardWithSession(runningSession())
 	for _, preferred := range []bool{false, true} {
-		snapshot := client.QuotaSnapshot{}
+		snapshot := wiretypes.QuotaSnapshot{}
 		if preferred {
 			snapshot.PreferredProfiles = map[string]struct{}{"codex-1": {}}
 		}
@@ -148,7 +148,7 @@ func TestQuotaPreferenceMenuExcludesIneligibleProfilesButAlwaysAllowsUnpin(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	var reports map[string]client.ProfileQuota
+	var reports map[string]wiretypes.ProfileQuota
 	if err := json.Unmarshal(data, &reports); err != nil {
 		t.Fatal(err)
 	}
@@ -166,8 +166,8 @@ func TestQuotaPreferenceMenuExcludesIneligibleProfilesButAlwaysAllowsUnpin(t *te
 		quota.Windows[0].RemainingPercent = &fifty
 		switch name {
 		case "usage":
-			quota.Windows = []client.QuotaWindow{}
-			apiLabel := client.APILabel
+			quota.Windows = []wiretypes.QuotaWindow{}
+			apiLabel := wiretypes.APILabel
 			quota.Extra = &apiLabel
 		case "floor":
 			one := uint8(1)

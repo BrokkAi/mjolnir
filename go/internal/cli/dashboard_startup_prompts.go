@@ -14,10 +14,12 @@ import (
 	"slices"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // finishNotificationReply is the one outcome owner for detached replies,
@@ -89,7 +91,7 @@ func retryAdmission(settlement context.Context, attempt func(ctx context.Context
 // original ID; it cannot establish that the original request was
 // unaccepted.
 func admissionFailureIsDefinite(err error) bool {
-	if errors.As(err, new(client.StartupPromptIdentityConflict)) {
+	if errors.As(err, new(wiretypes.StartupPromptIdentityConflict)) {
 		return false
 	}
 	var refusal client.DaemonRefusal
@@ -426,14 +428,14 @@ func (p *startupPrompts) sortedPending() []string {
 	return sortedKeys(p.pending)
 }
 
-func (p *startupPrompts) flushHeld(state *core.StateState, updates *core.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
+func (p *startupPrompts) flushHeld(state *core.StateState, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
 	type readyPrompt struct {
 		order     uint64
 		sessionID string
 		id        string
 	}
 	var ready []readyPrompt
-	refused := map[string]map[string]client.StartupPromptOutcome{}
+	refused := map[string]map[string]wiretypes.StartupPromptOutcome{}
 	for _, sessionID := range p.sortedPending() {
 		entries := p.pending[sessionID]
 		for _, id := range sortedKeys(entries) {
@@ -446,9 +448,9 @@ func (p *startupPrompts) flushHeld(state *core.StateState, updates *core.Unbound
 				ready = append(ready, readyPrompt{order: waiting.order, sessionID: sessionID, id: id})
 			case originAdmissionRefuse:
 				if refused[sessionID] == nil {
-					refused[sessionID] = map[string]client.StartupPromptOutcome{}
+					refused[sessionID] = map[string]wiretypes.StartupPromptOutcome{}
 				}
-				refused[sessionID][id] = client.StartupPromptOutcomeRefused{
+				refused[sessionID][id] = wiretypes.StartupPromptOutcomeRefused{
 					EncodedDraft: waiting.prompt.Payload.EncodeDraft(),
 					Reason:       "The move ended before this prompt was admitted; its draft is kept.",
 				}
@@ -505,7 +507,7 @@ func (p *startupPrompts) retainUnconfirmed(dashboard *tui.DashboardState, chats 
 }
 
 func (p *startupPrompts) cancelUnadmitted(dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
-	refused := map[string]map[string]client.StartupPromptOutcome{}
+	refused := map[string]map[string]wiretypes.StartupPromptOutcome{}
 	for _, sessionID := range p.sortedPending() {
 		for id, entry := range p.pending[sessionID] {
 			waiting, ok := entry.(*trackedPromptWaiting)
@@ -513,9 +515,9 @@ func (p *startupPrompts) cancelUnadmitted(dashboard *tui.DashboardState, chats m
 				continue
 			}
 			if refused[sessionID] == nil {
-				refused[sessionID] = map[string]client.StartupPromptOutcome{}
+				refused[sessionID] = map[string]wiretypes.StartupPromptOutcome{}
 			}
-			refused[sessionID][id] = client.StartupPromptOutcomeRefused{
+			refused[sessionID][id] = wiretypes.StartupPromptOutcomeRefused{
 				EncodedDraft: waiting.prompt.Payload.EncodeDraft(),
 				Reason:       "The prompt was not admitted before closing this view.",
 			}
@@ -526,11 +528,11 @@ func (p *startupPrompts) cancelUnadmitted(dashboard *tui.DashboardState, chats m
 	}
 }
 
-func (p *startupPrompts) enqueue(session namedSession, prompt chat.StartupPrompt, inheritedDraft *string, updates *core.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
+func (p *startupPrompts) enqueue(session namedSession, prompt chat.StartupPrompt, inheritedDraft *string, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
 	p.enqueueInner(session, prompt, inheritedDraft, updates, tracker, false)
 }
 
-func (p *startupPrompts) resume(session namedSession, prompt chat.StartupPrompt, inheritedDraft *string, updates *core.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
+func (p *startupPrompts) resume(session namedSession, prompt chat.StartupPrompt, inheritedDraft *string, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
 	if _, ok := p.pending[session.id][prompt.CommandID]; ok {
 		return
 	}
@@ -598,7 +600,7 @@ func (p *startupPrompts) mailbox(sessionID string) *sessionMailbox {
 	return mailbox
 }
 
-func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupPrompt, inheritedDraft *string, updates *core.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker, recovering bool) {
+func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupPrompt, inheritedDraft *string, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker, recovering bool) {
 	sessionID := session.id
 	label := fmt.Sprintf("queueing a prompt for session %s", session.name)
 	guard := tracker.Begin(label)
@@ -716,7 +718,7 @@ func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupP
 	p.nextOrder++
 }
 
-func (p *startupPrompts) withdraw(session namedSession, prompt chat.StartupPrompt, updates *core.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
+func (p *startupPrompts) withdraw(session namedSession, prompt chat.StartupPrompt, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
 	sessionID := session.id
 	if waiting, ok := p.pending[sessionID][prompt.CommandID].(*trackedPromptWaiting); ok {
 		waiting.recalled = true
@@ -812,7 +814,7 @@ func (p *startupPrompts) withdrawalNeedsReceipt(sessionID, commandID string) boo
 	return false
 }
 
-func (p *startupPrompts) poll(updates *core.Unbounded[dashboardIoUpdate]) {
+func (p *startupPrompts) poll(updates *async.Unbounded[dashboardIoUpdate]) {
 	now := time.Now()
 	for _, sessionID := range p.sortedPending() {
 		entries := p.pending[sessionID]
@@ -847,7 +849,7 @@ func (p *startupPrompts) poll(updates *core.Unbounded[dashboardIoUpdate]) {
 			"checking queued prompt outcomes",
 			updates,
 			saveAckTimeout,
-			func(ctx context.Context) (map[string]client.StartupPromptOutcome, error) {
+			func(ctx context.Context) (map[string]wiretypes.StartupPromptOutcome, error) {
 				daemonClient, err := ConnectOrStart(ctx)
 				if err != nil {
 					return nil, err
@@ -855,7 +857,7 @@ func (p *startupPrompts) poll(updates *core.Unbounded[dashboardIoUpdate]) {
 				defer daemonClient.Close()
 				return daemonClient.StartupPromptOutcomes(ctx, querySession, commandIDs)
 			},
-			func(outcomes map[string]client.StartupPromptOutcome, err error) dashboardIoUpdate {
+			func(outcomes map[string]wiretypes.StartupPromptOutcome, err error) dashboardIoUpdate {
 				return dashboardIoUpdateStartupPromptOutcomes{sessionID: querySession, outcomes: outcomes, err: err}
 			},
 		)
@@ -880,7 +882,7 @@ func (p *startupPrompts) outcomes(sessionID string, succeeded bool) {
 	poll.next = time.Now().Add(poll.backoff)
 }
 
-func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]client.StartupPromptOutcome, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
+func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wiretypes.StartupPromptOutcome, dashboard *tui.DashboardState, chats map[string]*chat.ActiveChat) {
 	// Ordered by admission, then by id as the BTreeMap they came in was.
 	ordered := sortedKeys(outcomes)
 	slices.SortStableFunc(ordered, func(a, b string) int {
@@ -894,10 +896,10 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]cli
 		}
 		var replyResult error
 		switch outcome := outcome.(type) {
-		case client.StartupPromptOutcomeAccepted:
-		case client.StartupPromptOutcomeRefused:
+		case wiretypes.StartupPromptOutcomeAccepted:
+		case wiretypes.StartupPromptOutcomeRefused:
 			replyResult = errors.New(outcome.Reason)
-		case client.StartupPromptOutcomeWithdrawn:
+		case wiretypes.StartupPromptOutcomeWithdrawn:
 			replyResult = errors.New("The reply was withdrawn")
 		}
 		if finishNotificationReply(dashboard, chats, sessionID, &prompt, replyResult) {
@@ -911,7 +913,7 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]cli
 		}
 		var applied error
 		switch outcome := outcome.(type) {
-		case client.StartupPromptOutcomeRefused:
+		case wiretypes.StartupPromptOutcomeRefused:
 			if !recalled {
 				payload, err := chat.PromptPayloadDecodeDraft(outcome.EncodedDraft)
 				if err != nil {
@@ -926,7 +928,7 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]cli
 				}
 			}
 			dashboard.SetFailureNotice(fmt.Sprintf("Queued prompt returned to the draft: %s", outcome.Reason))
-		case client.StartupPromptOutcomeAccepted:
+		case wiretypes.StartupPromptOutcomeAccepted:
 			if recalled {
 				if activeChat != nil {
 					_, applied = activeChat.StartupPromptWithdrawn(prompt, false, nil)

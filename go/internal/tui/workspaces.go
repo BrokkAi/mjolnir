@@ -19,8 +19,8 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // WorkspaceDraftEntry is a detached composer draft shown by the workspace
@@ -1453,7 +1453,7 @@ func renderWorkspaceTabs(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 	}
 	dashboard.workspaceScrollSelected = selectionLayout
 	dashboard.workspaceScroll = first
-	dashboard.workspaceScrollGeometry = &client.DaemonPair[int, int]{First: tabs.rows, Second: visible}
+	dashboard.workspaceScrollGeometry = &wiretypes.DaemonPair[int, int]{First: tabs.rows, Second: visible}
 	for _, cell := range tabs.cells {
 		if cell.row < first || cell.row >= first+visible {
 			continue

@@ -19,6 +19,14 @@
 #   MJ_GO_OPTIMIZE        set to 1 for an optimized build with full DWARF,
 #                         even when MJ_BUILD_CHANNEL is not "release"
 #   MJ_DAEMON_IMAGE       the daemon image the build names, overriding the channel
+#   MJ_GO_PACKAGES        the commands to build, space-separated (default
+#                         ./cmd/...); GOOS and GOARCH select the platform as
+#                         for any go build, so a release cross-compiles a
+#                         session worker with MJ_GO_PACKAGES=./cmd/mj-worker
+#   MJ_GO_OUTPUT          the directory the executables go to (default go/bin).
+#                         A development build marks it as development like
+#                         go/bin; a release build written elsewhere is what
+#                         gets packaged, so it is not marked
 #
 # Test-harness aid, with no Rust counterpart:
 #   MJ_BUILD_EXECUTABLE_TIME_FROM  a file whose modification time the built
@@ -36,8 +44,16 @@ if [[ -n "${MJ_BUILD_EXECUTABLE_TIME_FROM+set}" ]]; then
 	}
 	executable_time_from="$(realpath "$MJ_BUILD_EXECUTABLE_TIME_FROM")"
 fi
+if [[ -n "${MJ_GO_OUTPUT-}" ]]; then
+	mkdir -p "$MJ_GO_OUTPUT"
+	output="$(cd "$MJ_GO_OUTPUT" && pwd)"
+fi
 cd "$(dirname "$0")/.."
 mkdir -p bin/.mj-development-build
+output="${output:-$PWD/bin}"
+if [[ "${MJ_BUILD_CHANNEL-}" != release ]]; then
+	mkdir -p "$output/.mj-development-build"
+fi
 
 buildid=github.com/BrokkAi/mjolnir/go/internal/buildid
 core=github.com/BrokkAi/mjolnir/go/internal/core
@@ -95,13 +111,22 @@ elif [[ -n "${MJ_BUILD_REVISION+set}" ]] && $in_git; then
 	fi
 fi
 
-# The worker input digest: the Git tree of this Go module at HEAD, which
-# holds every input of the Go worker, so uncommitted changes are not
-# reflected, matching the revision. Without Git the commit stands in.
+# The worker input digest: a digest of the committed Git objects of the paths
+# in worker-build-inputs.txt, which are what the Go worker is built from, so
+# a commit that changes only the CLI, the dashboard or the daemon leaves the
+# worker's identity alone and the daemon keeps its running workers.
+# Uncommitted changes are not reflected, matching the revision. The helper
+# is the Rust build's (mj-build-id/build.rs runs it for mj-core's list), so
+# one program decides both identities. Without Git the commit stands in.
 if [[ -n "${MJ_WORKER_INPUTS_ID+set}" ]]; then
 	worker_inputs="$(full_digest "$(trim "$MJ_WORKER_INPUTS_ID")" "worker input identity must be a full 40-character digest")"
 elif $in_git; then
-	worker_inputs="$(full_digest "$(git rev-parse --verify 'HEAD:./')" "worker input identity must be a full 40-character digest")"
+	python=python3
+	case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) python=python ;; esac
+	worker_inputs="$("$python" ../mj-core/worker_build_inputs.py --package-root . \
+		--fallback-revision "${revision:-$(git rev-parse --verify 'HEAD^{commit}')}")" ||
+		fail "cannot compute the worker input identity"
+	worker_inputs="$(full_digest "$(trim "$worker_inputs")" "worker input identity must be a full 40-character digest")"
 else
 	worker_inputs="$revision"
 fi
@@ -152,7 +177,8 @@ if ! $optimize; then
 	build_flags+=(-gcflags="all=-N -l -dwarf=false")
 	ldflags+=(-w)
 fi
-build_flags+=(-ldflags "${ldflags[*]}" -o bin/ ./cmd/...)
+read -r -a packages <<<"${MJ_GO_PACKAGES:-./cmd/...}"
+build_flags+=(-ldflags "${ldflags[*]}" -o "$output/" "${packages[@]}")
 if $optimize; then
 	CGO_ENABLED=0 go build "${build_flags[@]}"
 else
@@ -161,6 +187,8 @@ fi
 
 if [[ -n "${executable_time_from-}" ]]; then
 	for command in cmd/*/; do
-		touch -r "$executable_time_from" "bin/$(basename "$command")"
+		if [[ -f "$output/$(basename "$command")" ]]; then
+			touch -r "$executable_time_from" "$output/$(basename "$command")"
+		fi
 	done
 fi

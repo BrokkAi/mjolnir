@@ -15,9 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // lifecycleControlTestTimeout bounds every wait of these tests, so an
@@ -28,14 +27,14 @@ const lifecycleControlTestTimeout = 60 * time.Second
 // `only_a_shutdown_cancel_reports_that_the_daemon_stopped`: a running
 // lifecycle of a person over control.
 func lifecycleControlOperation(kind lifecycleKind, control LifecycleControl) *activeLifecycle {
-	_, result := sessionruntime.NewWatch[*lifecycleResult](nil)
-	_, acceptance := sessionruntime.NewWatch(&sessionruntime.Result[struct{}]{})
+	_, result := async.NewWatch[*lifecycleResult](nil)
+	_, acceptance := async.NewWatch(&async.Result[struct{}]{})
 	return &activeLifecycle{
 		origin:                core.LifecycleOriginPerson,
 		acceptance:            acceptance,
 		moveOperationID:       nil,
 		restartIntent:         nil,
-		upgradeWork:           controller.NewMutex[*core.UpgradeWork](nil),
+		upgradeWork:           async.NewMutex[*core.UpgradeWork](nil),
 		phase:                 lifecyclePhaseExecuting{},
 		operationID:           "operation",
 		control:               control,

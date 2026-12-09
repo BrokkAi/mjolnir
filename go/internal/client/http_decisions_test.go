@@ -11,7 +11,41 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
+
+// oversizedDecisionCards is more open cards than fit in one frame, each as
+// large as a card may be, newest first.
+func oversizedDecisionCards(t *testing.T) []core.DecisionCard {
+	t.Helper()
+	var cards []core.DecisionCard
+	total := 0
+	for i := range 160 {
+		card := core.DecisionCard{
+			DecisionID:  fmt.Sprintf("dec_%03d", i),
+			SessionID:   "lead",
+			Status:      core.DecisionCardStatusOpen,
+			CreatedAtMs: int64(i),
+			Headline:    "Choose",
+			Options:     []core.DecisionOption{{ID: "a", Label: "A"}},
+			Evidence:    []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", 60*1024)}},
+		}
+		if err := core.ValidateDecisionCardSize(card); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := core.SerdeJSON(card)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += len(encoded)
+		cards = append(cards, card)
+	}
+	if total <= core.MaxFrameBytes {
+		t.Fatalf("the cards are %d bytes, which fit in one frame", total)
+	}
+	core.SortDecisionCards(cards)
+	return cards
+}
 
 func streamTestClient(t *testing.T, lines func(w http.ResponseWriter, r *http.Request)) *HttpDaemonClient {
 	t.Helper()
@@ -34,8 +68,7 @@ func streamTestClient(t *testing.T, lines func(w http.ResponseWriter, r *http.Re
 // A collection larger than one frame arrives a card at a time, and the stream
 // is only complete once its done line has arrived.
 func TestStreamDecisionCardsDeliversMoreCardsThanOneFrameHolds(t *testing.T) {
-	projection := oversizedDecisionCards(t)
-	cards := core.SortedDecisionCards(projection.DecisionCards)
+	cards := oversizedDecisionCards(t)
 	api := streamTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		for _, card := range cards {
 			line, err := core.SerdeJSON(DecisionCardStreamEvent{Card: &card})
@@ -47,7 +80,7 @@ func TestStreamDecisionCardsDeliversMoreCardsThanOneFrameHolds(t *testing.T) {
 		_, _ = w.Write([]byte(`{"done":true}` + "\n"))
 	})
 	var received []core.DecisionCard
-	reset, err := api.StreamDecisionCards(context.Background(), nil, RuntimeCursor{Incarnation: "runtime", Sequence: 1}, func(change KeyChange[core.DecisionCard]) error {
+	reset, err := api.StreamDecisionCards(context.Background(), nil, wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 1}, func(change wiretypes.KeyChange[core.DecisionCard]) error {
 		received = append(received, *change.Value)
 		return nil
 	})
@@ -61,7 +94,7 @@ func TestStreamDecisionCardsDeliversMoreCardsThanOneFrameHolds(t *testing.T) {
 
 func TestStreamDecisionCardsReportsAnEvictedCursorAndALostTransport(t *testing.T) {
 	evicted := streamTestClient(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"reset_required":true}` + "\n")) })
-	reset, err := evicted.StreamDecisionCards(context.Background(), nil, RuntimeCursor{}, func(KeyChange[core.DecisionCard]) error { return errors.New("no card expected") })
+	reset, err := evicted.StreamDecisionCards(context.Background(), nil, wiretypes.RuntimeCursor{}, func(wiretypes.KeyChange[core.DecisionCard]) error { return errors.New("no card expected") })
 	if err != nil || !reset {
 		t.Fatalf("evicted cursor: reset %v, %v", reset, err)
 	}
@@ -76,7 +109,7 @@ func TestStreamDecisionCardsReportsAnEvictedCursorAndALostTransport(t *testing.T
 		"before any content": "",
 	} {
 		truncated := streamTestClient(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, body) })
-		_, err := truncated.StreamDecisionCards(context.Background(), nil, RuntimeCursor{}, func(KeyChange[core.DecisionCard]) error { return nil })
+		_, err := truncated.StreamDecisionCards(context.Background(), nil, wiretypes.RuntimeCursor{}, func(wiretypes.KeyChange[core.DecisionCard]) error { return nil })
 		if !errors.As(err, &DaemonTransportLost{}) {
 			t.Fatalf("%s: %v, want a lost transport", name, err)
 		}
@@ -92,10 +125,10 @@ func TestStreamDecisionCardsFromACursorDeliversChangesAndRefusesMalformedLines(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	from := RuntimeCursor{Incarnation: "runtime", Sequence: 1}
+	from := wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 1}
 	var requested struct {
-		From   *RuntimeCursor `json:"from"`
-		Cursor RuntimeCursor  `json:"cursor"`
+		From   *wiretypes.RuntimeCursor `json:"from"`
+		Cursor wiretypes.RuntimeCursor  `json:"cursor"`
 	}
 	serve := func(body string) *HttpDaemonClient {
 		return streamTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -104,8 +137,8 @@ func TestStreamDecisionCardsFromACursorDeliversChangesAndRefusesMalformedLines(t
 		})
 	}
 	api := serve(string(line) + "\n" + `{"removed":"dec_old"}` + "\n" + `{"done":true}` + "\n")
-	var changes []KeyChange[core.DecisionCard]
-	reset, err := api.StreamDecisionCards(context.Background(), &from, RuntimeCursor{Incarnation: "runtime", Sequence: 4}, func(change KeyChange[core.DecisionCard]) error {
+	var changes []wiretypes.KeyChange[core.DecisionCard]
+	reset, err := api.StreamDecisionCards(context.Background(), &from, wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 4}, func(change wiretypes.KeyChange[core.DecisionCard]) error {
 		changes = append(changes, change)
 		return nil
 	})
@@ -116,13 +149,13 @@ func TestStreamDecisionCardsFromACursorDeliversChangesAndRefusesMalformedLines(t
 		t.Fatalf("the request named from %v and cursor %v", requested.From, requested.Cursor)
 	}
 
-	reset, err = serve(`{"reset_required":true}`+"\n").StreamDecisionCards(context.Background(), &from, RuntimeCursor{}, func(KeyChange[core.DecisionCard]) error { return nil })
+	reset, err = serve(`{"reset_required":true}`+"\n").StreamDecisionCards(context.Background(), &from, wiretypes.RuntimeCursor{}, func(wiretypes.KeyChange[core.DecisionCard]) error { return nil })
 	if err != nil || !reset {
 		t.Fatalf("an evicted from cursor: reset %v, %v", reset, err)
 	}
 	both := strings.TrimSuffix(string(line), "}") + `,"removed":"dec_new"}`
 	for name, body := range map[string]string{"a card and a removal": both + "\n", "an empty line": "{}\n"} {
-		_, err := serve(body+`{"done":true}`+"\n").StreamDecisionCards(context.Background(), &from, RuntimeCursor{}, func(KeyChange[core.DecisionCard]) error { return nil })
+		_, err := serve(body+`{"done":true}`+"\n").StreamDecisionCards(context.Background(), &from, wiretypes.RuntimeCursor{}, func(wiretypes.KeyChange[core.DecisionCard]) error { return nil })
 		if err == nil || errors.As(err, &DaemonTransportLost{}) {
 			t.Fatalf("%s: %v, want a refusal", name, err)
 		}

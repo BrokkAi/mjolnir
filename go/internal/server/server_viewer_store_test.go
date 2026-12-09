@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestResumeValidatesTheWorkspaceAgainstTheStoreNotThePublishedList(t *testing.T) {
@@ -154,7 +154,7 @@ func TestNotificationMessageReadsOnlyEntriesOnTheCurrentCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
-		snapshot.Sessions.Rows.GetMut("session-1").NotificationCard = &client.NotificationCard{
+		snapshot.Sessions.Rows.GetMut("session-1").NotificationCard = &wiretypes.NotificationCard{
 			Badge: core.NotificationKindImportant,
 			Entries: []core.NotificationStackEntry{
 				{CompletedOrdinal: 2, Kind: core.NotificationKindImportant, Message: core.EntryMessageFound{Value: "agent:1"}},

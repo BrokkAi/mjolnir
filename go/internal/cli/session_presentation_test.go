@@ -14,11 +14,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func presentationDashboard() *tui.DashboardState {
 	config, state := presentationDashboardParts()
-	return tui.NewDashboardState(config, state, map[string]client.ProfileQuota{})
+	return tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
 }
 
 func presentationDashboardParts() (core.Config, core.StateState) {
@@ -171,8 +172,8 @@ func TestActivityProjectionRetainsOpenRequestTargetAcrossLaterAssessments(t *tes
 
 func TestActivityProjectionCapturesCurrentStepAndConnectivity(t *testing.T) {
 	dashboard := presentationDashboard()
-	verdicts := core.NewSnapshotMap[string, client.SessionVerdict]()
-	verdicts.Insert("session-1", client.SessionVerdict{LiveDashboard: true, NeedsPerson: true})
+	verdicts := core.NewSnapshotMap[string, wiretypes.SessionVerdict]()
+	verdicts.Insert("session-1", wiretypes.SessionVerdict{LiveDashboard: true, NeedsPerson: true})
 	dashboard.SetSessionVerdicts(verdicts)
 	started := int64(1_700_000_000_000)
 	view := presentationManagedView(presentationOperational(core.RelayExecutionStateRunning, &started), false)
@@ -205,7 +206,7 @@ func TestActivityProjectionCapturesCurrentStepAndConnectivity(t *testing.T) {
 // Hard-won: 6b8110e29c: the parent footer stayed at 0/M through a child turn.
 func TestARuntimeVerdictUpdatesTheParentFooterWorkingCount(t *testing.T) {
 	config, state := presentationDashboardParts()
-	dashboard := tui.NewDashboardState(config, state, map[string]client.ProfileQuota{})
+	dashboard := tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
 	parent, _ := state.Sessions.Get("session-1")
 	child := parent
 	child.ID = "child-1"
@@ -231,8 +232,8 @@ func TestARuntimeVerdictUpdatesTheParentFooterWorkingCount(t *testing.T) {
 		t.Fatalf("working count %d, want 0", got)
 	}
 
-	verdicts := core.NewSnapshotMap[string, client.SessionVerdict]()
-	verdicts.Insert("session-1", client.SessionVerdict{LiveDashboard: true, WorkingChildren: 1, WorkingDescendants: 3})
+	verdicts := core.NewSnapshotMap[string, wiretypes.SessionVerdict]()
+	verdicts.Insert("session-1", wiretypes.SessionVerdict{LiveDashboard: true, WorkingChildren: 1, WorkingDescendants: 3})
 	dashboard.SetSessionVerdicts(verdicts)
 	refreshSubagentCounts(chats, dashboard)
 

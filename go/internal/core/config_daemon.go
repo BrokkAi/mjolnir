@@ -81,7 +81,7 @@ func DaemonConfigLoadPlacement(path string) (DaemonConfig, error) {
 	var document map[string]any
 	metadata, err := DecodeTOML(string(contents), &document)
 	if err != nil {
-		return DaemonConfig{}, fmt.Errorf("parse placement %s: %w", path, err)
+		return DaemonConfig{}, fmt.Errorf("parse placement %s: %w", path, TOMLDocumentError(string(contents), err))
 	}
 	placement := DefaultDaemonConfig()
 	if table, ok := document["daemon"]; ok {

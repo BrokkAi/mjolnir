@@ -18,10 +18,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 const workspaceSettingsFlushTimeout = 5 * time.Second
@@ -49,7 +49,7 @@ type workspaceSettingPersistence[T any] struct {
 	requested   map[string]T
 	baseline    map[string]T
 	// sender is the watch sender; nil once finish dropped it.
-	sender *sessionruntime.WatchSender[settingSnapshot[T]]
+	sender *async.WatchSender[settingSnapshot[T]]
 	task   *core.JoinHandle[error]
 	// abort ends the save task's context (JoinHandle::abort on Drop).
 	abort   context.CancelFunc
@@ -162,7 +162,7 @@ func newWorkspaceSettingPersistence[T any](
 		requested: cloneSettingMap(initial, clone),
 		baseline:  cloneSettingMap(initial, clone),
 	}
-	sender, receiver := sessionruntime.NewWatch(settingSnapshot[T]{
+	sender, receiver := async.NewWatch(settingSnapshot[T]{
 		requested: cloneSettingMap(initial, clone),
 		baseline:  cloneSettingMap(initial, clone),
 	})

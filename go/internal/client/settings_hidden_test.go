@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestFastinoKeyIsHiddenAndTypedReferencesSurviveASettingsRoundTrip(t *testing.T) {
@@ -33,7 +34,7 @@ func TestFastinoKeyIsHiddenAndTypedReferencesSurviveASettingsRoundTrip(t *testin
 		t.Fatalf("restored %v", values)
 	}
 	RehideRestored(&restored, shown)
-	if !settingsEqual(restored, shown) {
+	if !wiretypes.SettingsEqual(restored, shown) {
 		t.Fatal("rehiding does not give back the shown draft")
 	}
 
@@ -103,11 +104,11 @@ func TestFastinoKeyIsHiddenAndTypedReferencesSurviveASettingsRoundTrip(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	savedValue, err := settingsToValue(saved)
+	savedValue, err := wiretypes.SettingsToValue(saved)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !settingsEqual(settingsPath(savedValue, "jev", "fastino_key"), settingsJSON(t, `{"from_secret": "FASTINO"}`)) {
+	if !wiretypes.SettingsEqual(settingsPath(savedValue, "jev", "fastino_key"), settingsJSON(t, `{"from_secret": "FASTINO"}`)) {
 		t.Fatalf("key %s", settingsDisplay(settingsPath(savedValue, "jev", "fastino_key")))
 	}
 
@@ -136,10 +137,22 @@ func TestFastinoKeyIsHiddenAndTypedReferencesSurviveASettingsRoundTrip(t *testin
 func TestPageActionPreservesTypedEnvironmentValuesThroughSave(t *testing.T) {
 	stored := settingsJSON(t, `{
 		"profiles": {"old": {"environment": {"TOKEN": "old-secret"}}},
-		"targets": {"box": {"environment": {"KEY": "old-runtime"}}}
+		"targets": {"box": {"environment": {"KEY": "old-runtime"}}},
+		"mcp": {"servers": {"docs": {"command": "npx", "env": {
+			"API_KEY": "mcp-secret", "FROM": {"from_env": "HOME"}
+		}}}}
 	}`)
 	incoming := settingsClone(stored)
 	Hide(&incoming)
+	if !IsMarker(settingsPath(incoming, "mcp", "servers", "docs", "env", "API_KEY")) {
+		t.Error("the MCP server's literal is not hidden")
+	}
+	if from := settingsPath(incoming, "mcp", "servers", "docs", "env", "FROM"); !wiretypes.SettingsEqual(from, settingsJSON(t, `{"from_env": "HOME"}`)) {
+		t.Errorf("the MCP server's reference changed: %s", settingsDisplay(from))
+	}
+	if shown := settingsDisplay(incoming); strings.Contains(shown, "mcp-secret") {
+		t.Errorf("the MCP server's literal is still in the shown draft: %s", shown)
+	}
 	settingsSet(&incoming, "edited-secret", "profiles", "old", "environment", "TOKEN")
 	settingsSet(&incoming, "new-secret", "profiles", "old", "environment", "NEW")
 	settingsSet(&incoming, "new-runtime", "targets", "box", "environment", "NEW")
@@ -165,5 +178,17 @@ func TestPageActionPreservesTypedEnvironmentValuesThroughSave(t *testing.T) {
 	}
 	if got := settingsPath(actionResult, "targets", "box", "environment", "KEY"); got != "old-runtime" {
 		t.Errorf("runtime KEY %v", got)
+	}
+	if got := settingsPath(actionResult, "mcp", "servers", "docs", "env", "API_KEY"); got != "mcp-secret" {
+		t.Errorf("MCP API_KEY %v", got)
+	}
+	removed := settingsClone(incoming)
+	changed := settingsClone(stored)
+	env, _ := settingsObject(settingsPath(changed, "mcp", "servers", "docs", "env"))
+	env.Delete("API_KEY")
+	settingsSet(&changed, env, "mcp", "servers", "docs", "env")
+	_, err := Restore(&removed, changed)
+	if err == nil || !strings.Contains(err.Error(), `API_KEY in MCP server "docs"`) {
+		t.Errorf("restore after removal: %v", err)
 	}
 }

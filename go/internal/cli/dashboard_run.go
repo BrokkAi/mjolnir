@@ -20,6 +20,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -28,6 +29,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // loopArmResult is what one function-shaped wait of the loop produced:
@@ -120,7 +122,7 @@ func startFeedArm[T any](arms *loopArms, name string, gate *time.Time, feed *dae
 
 // runDashboardForWorkspace runs the dashboard over loaded until the person
 // quits, detaches, or an upgraded daemon asks the terminal to restart.
-func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, screen *dashboardScreen, openWorkspaceManager bool, goStart *dashboardGo, daemonPresence *core.Watch[DaemonPresence], resume *upgradeResume, updateNotice controller.StartupUpdateNotice, hooks DaemonHooks) (exit dashboardExit, runErr error) {
+func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, screen *dashboardScreen, openWorkspaceManager bool, goStart *dashboardGo, daemonPresence *async.WatchCell[DaemonPresence], resume *upgradeResume, updateNotice controller.StartupUpdateNotice, hooks DaemonHooks) (exit dashboardExit, runErr error) {
 	// The loop's scheduler statistics are the OS thread's, and Rust's loop
 	// never leaves the main thread; see dashboard_loop_stalls.go.
 	runtime.LockOSThread()
@@ -1068,14 +1070,14 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 
 // openDashboardContext takes the terminal and starts every background feed
 // over the state loaded before it (DashboardContext::open).
-func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, events terminalEvents, daemonPresence *core.Watch[DaemonPresence], hooks DaemonHooks) (*dashboardContext, error) {
+func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, events terminalEvents, daemonPresence *async.WatchCell[DaemonPresence], hooks DaemonHooks) (*dashboardContext, error) {
 	workspaceNames := make(map[string]string, len(loaded.workspaces))
 	for _, workspace := range loaded.workspaces {
 		workspaceNames[workspace.ID] = workspace.Name
 	}
 	ctrl := loaded.controller
 	bootstrap := loaded.bootstrap
-	dashboard := tui.NewDashboardState(ctrl.Config, ctrl.State, map[string]client.ProfileQuota{})
+	dashboard := tui.NewDashboardState(ctrl.Config, ctrl.State, map[string]wiretypes.ProfileQuota{})
 	dashboard.SetWorkspaceNames(workspaceNames)
 	dashboard.SetLaunchRecency(loaded.launchRecency)
 	dashboard.SetSessionAttention(bootstrap.Projection.Metadata.SessionAttention)
@@ -1113,8 +1115,8 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	dashboard.SetMoveSnapshot(initialState.Moves)
 	dashboard.SetRecentLaunch(initialState.RecentLaunch)
 	dashboard.SetContainerCapacities(initialState.ContainerCapacities)
-	runtimeReviewViews := map[string][]client.RuntimeReviewView{}
-	var reviews []client.RuntimeReviewView
+	runtimeReviewViews := map[string][]wiretypes.RuntimeReviewView{}
+	var reviews []wiretypes.RuntimeReviewView
 	for _, review := range remoteWorker.Reviews.Borrow() {
 		runtimeReviewViews[review.SessionID] = append(runtimeReviewViews[review.SessionID], review)
 	}
@@ -1135,16 +1137,16 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	}
 	// Like notices, requests already published when this surface attaches
 	// were meant for whatever was on screen before it.
-	uiRequestCursor := client.UiRequestCursorAfter(remoteWorker.UIRequests.Borrow())
+	uiRequestCursor := wiretypes.UiRequestCursorAfter(remoteWorker.UIRequests.Borrow())
 	dashboard.SetProfileCapabilities(remoteWorker.ProfileCapabilities.Borrow())
 	dashboard.SetQuotaSnapshot(remoteWorker.Quotas.Borrow())
 	runtimeLaunch := remoteWorker.Config.Borrow()
 	dashboard.SetRuntimeConfig(runtimeLaunch.Config, runtimeLaunch.Availability)
-	lifecycleUpdates := core.NewUnbounded[dashboardLifecycleUpdate]()
+	lifecycleUpdates := async.NewUnbounded[dashboardLifecycleUpdate]()
 	criticalOperations, criticalOperationsChanged := client.NewCriticalOperationTracker()
 	importUpdates := make(chan importProfileUpdate, 32)
 	importTasks := make(chan dashboardImportUpdate, 8)
-	dashboardIo := core.NewUnbounded[dashboardIoUpdate]()
+	dashboardIo := async.NewUnbounded[dashboardIoUpdate]()
 	knownWorkspaceLayouts := make(map[string]struct{}, len(loaded.layouts))
 	for id := range loaded.layouts {
 		knownWorkspaceLayouts[id] = struct{}{}
@@ -1196,17 +1198,17 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		loopStalls:                      newLoopStallsMeter(),
 		daemonPresence:                  daemonPresence,
 		autoAfk:                         newAutoAfkReporter(autoAfkEnabled, autoAfkAway),
-		quota:                           daemonfeed.NewFeed[client.QuotaSnapshot](daemonfeed.NewWatchSource(remoteWorker.Quotas)),
+		quota:                           daemonfeed.NewFeed[wiretypes.QuotaSnapshot](daemonfeed.NewWatchSource(remoteWorker.Quotas)),
 		worker:                          daemonfeed.NewFeed[sessionruntime.SessionManagerUpdate](daemonfeed.NewSessionManagerSource(remoteWorker.Updates)),
 		runtimeState:                    daemonfeed.NewFeed[daemonfeed.RuntimeStateUpdate](runtimeStateSource),
 		runtimeAlerts:                   daemonfeed.NewFeed[daemonfeed.AlertBatch](daemonfeed.NewUnboundedSource(remoteWorker.Alerts)),
 		runtimeSubagentParents:          remoteWorker.SubagentParents,
 		runtimeHealth:                   daemonfeed.NewFeed[daemonfeed.RuntimeFeedHealth](daemonfeed.NewWatchSource(remoteWorker.Health)),
-		runtimeReviews:                  daemonfeed.NewFeed[[]client.RuntimeReviewView](daemonfeed.NewWatchSource(remoteWorker.Reviews)),
-		runtimeNotices:                  daemonfeed.NewFeed[[]client.RuntimeNotice](daemonfeed.NewWatchSource(remoteWorker.Notices)),
+		runtimeReviews:                  daemonfeed.NewFeed[[]wiretypes.RuntimeReviewView](daemonfeed.NewWatchSource(remoteWorker.Reviews)),
+		runtimeNotices:                  daemonfeed.NewFeed[[]wiretypes.RuntimeNotice](daemonfeed.NewWatchSource(remoteWorker.Notices)),
 		reportedNoticeID:                reportedNoticeID,
 		runtimeDecisionCards:            daemonfeed.NewFeed[[]core.DecisionCard](daemonfeed.NewWatchSource(remoteWorker.DecisionCards)),
-		runtimeUIRequests:               daemonfeed.NewFeed[[]client.UiRequest](daemonfeed.NewWatchSource(remoteWorker.UIRequests)),
+		runtimeUIRequests:               daemonfeed.NewFeed[[]wiretypes.UiRequest](daemonfeed.NewWatchSource(remoteWorker.UIRequests)),
 		uiRequestCursor:                 uiRequestCursor,
 		runtimeReviewViews:              runtimeReviewViews,
 		runtimeConfig:                   daemonfeed.NewFeed[daemonfeed.RuntimeLaunchConfig](daemonfeed.NewWatchSource(remoteWorker.Config)),

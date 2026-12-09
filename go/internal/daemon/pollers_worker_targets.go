@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -20,14 +21,14 @@ func DashboardWorkerTargets(controllerArg *controller.Controller) []WorkerPollTa
 			continue
 		}
 		move, err := store.LoadMoveOperation(session.ID)
-		if target, ok := workerPollTarget(controllerArg, session, sessionruntime.Result[*core.MoveOperation]{Value: move, Err: err}); ok {
+		if target, ok := workerPollTarget(controllerArg, session, async.Result[*core.MoveOperation]{Value: move, Err: err}); ok {
 			targets = append(targets, target)
 		}
 	}
 	return targets
 }
 
-func workerPollTarget(controllerArg *controller.Controller, session *core.SessionRecord, operation sessionruntime.Result[*core.MoveOperation]) (WorkerPollTarget, bool) {
+func workerPollTarget(controllerArg *controller.Controller, session *core.SessionRecord, operation async.Result[*core.MoveOperation]) (WorkerPollTarget, bool) {
 	spec, err := controllerArg.ReconnectCommand(session.ID)
 	if err != nil {
 		slog.Warn("could not build worker poll target", "session_id", session.ID, "error", errorChainText(err))

@@ -16,6 +16,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/term"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -45,7 +46,7 @@ func (loginTerminalUpdateFailed) isLoginTerminalUpdate() {}
 // loginTerminalConnection is Rust's `connection`: it opens the daemon's
 // login terminal for profile and relays frames to updates and input to the
 // daemon until the terminal exits, input closes, or ctx ends (abort).
-func loginTerminalConnection(ctx context.Context, profile string, cols uint16, rows uint16, input *core.Unbounded[client.TerminalInput], updates chan<- loginTerminalUpdate) error {
+func loginTerminalConnection(ctx context.Context, profile string, cols uint16, rows uint16, input *async.Unbounded[client.TerminalInput], updates chan<- loginTerminalUpdate) error {
 	// runCtx ends the stream reads and input posts of whichever branch
 	// loses the race below, as dropping the Rust future does.
 	runCtx, stop := context.WithCancel(ctx)
@@ -137,7 +138,7 @@ type activeLogin struct {
 	generation uint64
 	// completed is nil until the login ended (Rust's Option).
 	completed *loginResult
-	input     *core.Unbounded[client.TerminalInput]
+	input     *async.Unbounded[client.TerminalInput]
 	// output is the receiving end of Rust's mpsc::channel(1): backpressure
 	// reaches the daemon's PTY instead of accumulating a transcript faster
 	// than the dashboard can render it.
@@ -162,7 +163,7 @@ func startActiveLogin(profile string, generation uint64) (*activeLogin, error) {
 		return nil, fmt.Errorf("read login pane size: %w", err)
 	}
 	cols, rows := tui.LoginPaneTerminalSize(width, height)
-	input := core.NewUnbounded[client.TerminalInput]()
+	input := async.NewUnbounded[client.TerminalInput]()
 	// Backpressure reaches the daemon's PTY instead of accumulating a
 	// transcript faster than the dashboard can render it.
 	updates := make(chan loginTerminalUpdate, 1)

@@ -25,7 +25,7 @@
 //     structs (DashboardActionOpen{SessionID: id}). Mode's variants embed a
 //     pointer to the open dialog (ModeNew{NewWizard: wizard}), so a type
 //     switch can edit the dialog in place.
-//   - Rust tuples are client.DaemonPair values, except terminal coordinates,
+//   - Rust tuples are wiretypes.DaemonPair values, except terminal coordinates,
 //     which are uv.Position, and the few named structs declared beside the
 //     fields that hold them.
 //   - BTreeSet<String> is map[string]struct{}; BTreeMap<String, T> is
@@ -51,6 +51,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // noColorOverrideForTests is the Rust test build's thread-local
@@ -721,7 +722,7 @@ type DashboardActionCopySessionId struct {
 
 type DashboardActionMarkAllRead struct {
 	// Receipts are (session id, read-through sequence) pairs.
-	Receipts []client.DaemonPair[string, uint64]
+	Receipts []wiretypes.DaemonPair[string, uint64]
 }
 
 type DashboardActionDismissNotification struct {
@@ -730,7 +731,7 @@ type DashboardActionDismissNotification struct {
 }
 
 type DashboardActionDismissNotifications struct {
-	Dismissals []client.DaemonPair[string, core.NotificationDismissal]
+	Dismissals []wiretypes.DaemonPair[string, core.NotificationDismissal]
 }
 
 // DashboardActionSetSessionNotificationsIgnored toggles whether the session
@@ -819,7 +820,7 @@ type DashboardActionDiscoverSetup struct {
 	Scope      DetectScope
 	// Machines are the SSH and EC2 machines in the Settings draft, whose
 	// runtimes a runtime detection probes as well as this machine's.
-	Machines []client.DaemonPair[core.MachineID, core.Machine]
+	Machines []wiretypes.DaemonPair[core.MachineID, core.Machine]
 }
 
 type DashboardActionSaveSetup struct {
@@ -897,7 +898,7 @@ type DashboardActionLoadNativeAgentHistory struct {
 	Child string
 	// Before is the (position, stable id) of the oldest item already held;
 	// nil loads the newest page.
-	Before *client.DaemonPair[uint64, string]
+	Before *wiretypes.DaemonPair[uint64, string]
 }
 
 type DashboardActionStopNativeAgent struct {
@@ -1389,15 +1390,15 @@ type DashboardState struct {
 	conversationsOnScreen map[string]struct{}
 	// publishedCards is the daemon's cards as published; nil until the
 	// daemon publishes cards. Readers use notificationCards.
-	publishedCards *core.SnapshotMap[string, client.NotificationCard]
+	publishedCards *core.SnapshotMap[string, wiretypes.NotificationCard]
 	// notificationCards is publishedCards read through this client's own
 	// read frontier (see refreshNotificationCards). Every reader of cards
 	// uses this map.
-	notificationCards      *core.SnapshotMap[string, client.NotificationCard]
+	notificationCards      *core.SnapshotMap[string, wiretypes.NotificationCard]
 	formHolders            core.SnapshotMap[string, string]
 	unreadFrontiers        core.SnapshotMap[string, uint64]
 	notificationDismissals Tracked[core.SnapshotMap[string, core.NotificationDismissal]]
-	sessionVerdicts        Tracked[core.SnapshotMap[string, client.SessionVerdict]]
+	sessionVerdicts        Tracked[core.SnapshotMap[string, wiretypes.SessionVerdict]]
 	servedAttention        Tracked[core.SnapshotMap[string, core.SessionAttention]]
 	pasteRevision          uint64
 	// questionPress is a press on a question's answer control: both the
@@ -1433,7 +1434,7 @@ type DashboardState struct {
 	// pendingSetupLogin is a managed profile (generation, profile id) saved
 	// from setup whose login starts after the save result and updated
 	// configuration have been applied.
-	pendingSetupLogin        *client.DaemonPair[uint64, string]
+	pendingSetupLogin        *wiretypes.DaemonPair[uint64, string]
 	profileHydrationRequests map[string]map[string]struct{}
 	profileHydrationErrors   map[string]string
 	// profileHydrationSent is the capability demand last sent for a Settings
@@ -1450,7 +1451,7 @@ type DashboardState struct {
 	prefixPending   bool
 	resizeMode      bool
 	state           Tracked[core.StateState]
-	quotas          map[string]client.ProfileQuota
+	quotas          map[string]wiretypes.ProfileQuota
 	quotaRefreshing map[string]struct{}
 	QuotaPreferred  map[string]struct{}
 	sessionDetails  Tracked[map[string]*SessionDetail]
@@ -1463,7 +1464,7 @@ type DashboardState struct {
 	// lifecycle and is replaced as a whole whenever a runtime snapshot
 	// arrives, so removals clear stale row badges as well as closing the
 	// review pane.
-	sessionReviewsField    Tracked[map[string][]client.RuntimeReviewView]
+	sessionReviewsField    Tracked[map[string][]wiretypes.RuntimeReviewView]
 	projectSources         Tracked[core.SnapshotMap[string, core.ProjectSourceIdentity]]
 	checkpointArchiveSizes core.SharedSnapshot[map[string]*uint64]
 	// stoppedRecords are stopped records loaded one at a time: the row
@@ -1474,7 +1475,7 @@ type DashboardState struct {
 	// launchRecency is what new-session defaults are chosen from. The feed
 	// carries only live sessions, so this summary of every session arrives
 	// beside them.
-	launchRecency []client.LaunchRecency
+	launchRecency []wiretypes.LaunchRecency
 	recentLaunch  *core.RecentLaunch
 	// containerUpgradeSessions is the daemon's verdict, delivered with its
 	// records in the same runtime frame.
@@ -1490,16 +1491,16 @@ type DashboardState struct {
 	// including failed and cancelled operations that still have an explicit
 	// recovery action.
 	moveOperations  core.SnapshotMap[string, core.MoveOperation]
-	capacityDetails map[string]client.RuntimeHostCapacity
+	capacityDetails map[string]wiretypes.RuntimeHostCapacity
 	// containerCapacities is the daemon's hard container budget, including
 	// in-flight resume and move reservations. Raw host utilization remains
 	// in capacityDetails.
-	containerCapacities map[string]client.RuntimeContainerCapacity
+	containerCapacities map[string]wiretypes.RuntimeContainerCapacity
 	// targetStorage is the daemon storage owner's verdict per target host.
 	// The daemon is the only judge of a full disk; this surface shows what
 	// it says.
 	targetStorage []core.TargetStorageView
-	// versionLabel is the build stamped on the workspace pane, as `v2.11.0`.
+	// versionLabel is the build stamped on the workspace pane, as `v2.11.0 go`.
 	// Tests render testVersionLabel instead.
 	versionLabel string
 	// availability is the one answer to which profiles and runtimes are
@@ -1519,7 +1520,7 @@ type DashboardState struct {
 	gitIdentityFollowup DashboardAction
 	// heldUIRequests are dashboard requests (`mj ui`) waiting for the open
 	// dialog to close, oldest first.
-	heldUIRequests         []client.UiRequest
+	heldUIRequests         []wiretypes.UiRequest
 	commandSessionOverride *string
 	// sessionsScroll, targetsScroll and quotaScroll are persisted scroll
 	// offsets for the three list panes, so each scrolls only far enough to
@@ -1558,8 +1559,8 @@ type DashboardState struct {
 	quotaProviders             ProviderDiscovery
 	// quotaRowAreas are the last rendered Quota row bounds, by profile id,
 	// for the row's right-click menu.
-	quotaRowAreas  []client.DaemonPair[string, uv.Rectangle]
-	quotaPoolAreas []client.DaemonPair[QuotaRow, uv.Rectangle]
+	quotaRowAreas  []wiretypes.DaemonPair[string, uv.Rectangle]
+	quotaPoolAreas []wiretypes.DaemonPair[QuotaRow, uv.Rectangle]
 	focus          Focus
 	// paneSizes are the independently selected sizes of Sessions, Targets,
 	// and Quota.
@@ -1659,8 +1660,8 @@ type DashboardState struct {
 	// row's index into the active session list. Each rect spans the summary
 	// line and every visible preview line beneath it, so a click anywhere on
 	// the row selects it.
-	sessionRowAreas     []client.DaemonPair[int, uv.Rectangle]
-	projectHeadingAreas []client.DaemonPair[string, uv.Rectangle]
+	sessionRowAreas     []wiretypes.DaemonPair[int, uv.Rectangle]
+	projectHeadingAreas []wiretypes.DaemonPair[string, uv.Rectangle]
 	// paneSizeControlAreas are click targets for the visible size controls
 	// in each support-pane title.
 	paneSizeControlAreas []paneSizeControlArea
@@ -1697,7 +1698,7 @@ type DashboardState struct {
 	goWorkspaces           map[string]GoMode
 	// goContexts holds each workspace's (project directory, branch) or the
 	// error reading it.
-	goContexts map[string]client.DaemonResult[client.DaemonPair[string, string]]
+	goContexts map[string]client.DaemonResult[wiretypes.DaemonPair[string, string]]
 	// gitStatus is what each session's checkout looked like when last read,
 	// for the branch on its row and the changed-files overlay.
 	gitStatus map[string]client.DaemonResult[core.SessionGitStatus]
@@ -1748,7 +1749,7 @@ type DashboardState struct {
 	// the ordinary workspace tabs.
 	childWorkspace Tracked[*ChildWorkspace]
 	nativeAgents   Tracked[map[string]*NativeAgentPane]
-	sessionCPU     Tracked[core.SnapshotMap[string, client.SessionCpuView]]
+	sessionCPU     Tracked[core.SnapshotMap[string, wiretypes.SessionCpuView]]
 	nativeSources  core.SnapshotMap[string, core.NativeAgentView]
 	// stoppedSubagents are stored conversations of Mjolnir sub-agents that
 	// have stopped, drawn read-only because there is no worker to attach to.
@@ -1768,14 +1769,14 @@ type DashboardState struct {
 	// layout: a controller update may not overwrite an arrangement this
 	// client has already changed.
 	workspaceLayoutsModified   map[string]struct{}
-	workspaceTabAreas          []client.DaemonPair[string, uv.Rectangle]
+	workspaceTabAreas          []wiretypes.DaemonPair[string, uv.Rectangle]
 	subagentWorkspaceCloseArea *uv.Rectangle
 	workspacePaneArea          *uv.Rectangle
 	workspaceScroll            int
 	workspaceScrollSelected    *workspaceScrollSelection
 	// workspaceScrollGeometry is (tab rows, visible rows) from the last
 	// frame.
-	workspaceScrollGeometry *client.DaemonPair[int, int]
+	workspaceScrollGeometry *wiretypes.DaemonPair[int, int]
 	workspaceScrollbar      chat.ScrollbarDrag
 	workspaceDropdownArea   *uv.Rectangle
 	// workspaceHamburgerArea is the hamburger's exact three-cell rectangle
@@ -1834,11 +1835,13 @@ func (d *DashboardState) FinishSpinnerStyleSave() {
 }
 
 // NewDashboardState is Rust's DashboardState::new.
-func NewDashboardState(config core.Config, state core.StateState, quotas map[string]client.ProfileQuota) *DashboardState {
+func NewDashboardState(config core.Config, state core.StateState, quotas map[string]wiretypes.ProfileQuota) *DashboardState {
 	operatorPresence := state.OperatorPresence
-	launchRecency := client.LaunchRecencyOf(state.Sessions)
+	launchRecency := wiretypes.LaunchRecencyOf(state.Sessions)
 	sidebarSize := config.SidebarSize
-	versionLabel := "v" + core.PackageVersion
+	// The dashboard is a client: the stamp names its own build, `v3.1.0 go`.
+	// `mj daemon status` names the daemon's.
+	versionLabel := "v" + core.PackageVersion + " " + core.RunningImplementation.ID()
 	if testing.Testing() {
 		versionLabel = testVersionLabel
 	}
@@ -1846,7 +1849,7 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 	// aliases the dashboard's quotas, which ApplyQuota mutates.
 	quotas = maps.Clone(quotas)
 	if quotas == nil {
-		quotas = map[string]client.ProfileQuota{}
+		quotas = map[string]wiretypes.ProfileQuota{}
 	}
 	paneSizes := core.NewPaneSizes()
 	paneSizes.Sessions = sidebarSize
@@ -1873,24 +1876,24 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 		QuotaPreferred:             map[string]struct{}{},
 		sessionDetails:             NewTracked(map[string]*SessionDetail{}),
 		unreachableSessions:        NewTracked(map[string]struct{}{}),
-		sessionReviewsField:        NewTracked(map[string][]client.RuntimeReviewView{}),
+		sessionReviewsField:        NewTracked(map[string][]wiretypes.RuntimeReviewView{}),
 		projectSources:             NewTracked(core.NewSnapshotMap[string, core.ProjectSourceIdentity]()),
 		checkpointArchiveSizes:     core.NewSharedSnapshot(map[string]*uint64{}),
 		notificationDismissals:     NewTracked(core.NewSnapshotMap[string, core.NotificationDismissal]()),
-		sessionVerdicts:            NewTracked(core.NewSnapshotMap[string, client.SessionVerdict]()),
+		sessionVerdicts:            NewTracked(core.NewSnapshotMap[string, wiretypes.SessionVerdict]()),
 		servedAttention:            NewTracked(core.NewSnapshotMap[string, core.SessionAttention]()),
 		launchRecency:              launchRecency,
 		containerUpgradeSessions:   map[string]struct{}{},
 		failedLaunchRetries:        map[string]struct{}{},
 		goWorkspaces:               map[string]GoMode{},
-		goContexts:                 map[string]client.DaemonResult[client.DaemonPair[string, string]]{},
+		goContexts:                 map[string]client.DaemonResult[wiretypes.DaemonPair[string, string]]{},
 		gitStatus:                  map[string]client.DaemonResult[core.SessionGitStatus]{},
 		gitProbeAt:                 map[string]time.Time{},
 		unreachableNotices:         map[string]string{},
 		sessionOperations:          NewTracked(core.NewSnapshotMap[string, SessionOperationDisplay]()),
 		standbyPrompts:             map[string]*chat.ChatState{},
-		capacityDetails:            map[string]client.RuntimeHostCapacity{},
-		containerCapacities:        map[string]client.RuntimeContainerCapacity{},
+		capacityDetails:            map[string]wiretypes.RuntimeHostCapacity{},
+		containerCapacities:        map[string]wiretypes.RuntimeContainerCapacity{},
 		versionLabel:               versionLabel,
 		availability:               newAvailabilityAvailability(),
 		projectDirectoryChecks:     map[string]ProjectDirectoryCheck{},
@@ -1919,7 +1922,7 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 		activeWorkspaceID:          NewTracked(&defaultWorkspace),
 		childWorkspace:             NewTracked[*ChildWorkspace](nil),
 		nativeAgents:               NewTracked(map[string]*NativeAgentPane{}),
-		sessionCPU:                 NewTracked(core.NewSnapshotMap[string, client.SessionCpuView]()),
+		sessionCPU:                 NewTracked(core.NewSnapshotMap[string, wiretypes.SessionCpuView]()),
 		stoppedSubagents:           map[string]*StoppedSubagentPane{},
 		workspaceViews:             map[string]WorkspaceViewState{},
 		workspacePaneSizesModified: map[string]struct{}{},

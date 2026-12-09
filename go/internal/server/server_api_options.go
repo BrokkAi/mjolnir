@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // options is `GET /api/v1/options`: the launch verdicts and the user's saved
@@ -103,13 +103,13 @@ func launchTarget(target *ViewerTarget, hosts []ViewerTargetCapacity) LaunchTarg
 	}
 }
 
-func launchAvailability(verdict client.AvailabilityVerdict) LaunchAvailability {
+func launchAvailability(verdict wiretypes.AvailabilityVerdict) LaunchAvailability {
 	switch verdict.Kind {
-	case client.AvailabilityVerdictAvailable:
+	case wiretypes.AvailabilityVerdictAvailable:
 		return LaunchAvailabilityReady
-	case client.AvailabilityVerdictMissing:
+	case wiretypes.AvailabilityVerdictMissing:
 		return LaunchAvailabilityUnavailable
-	case client.AvailabilityVerdictUnknown:
+	case wiretypes.AvailabilityVerdictUnknown:
 		return LaunchAvailabilityUnknown
 	default:
 		panic(fmt.Sprintf("unclassified availability verdict %v", verdict.Kind))

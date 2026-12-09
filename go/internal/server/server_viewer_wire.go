@@ -13,8 +13,8 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // internedFields are the session members whose values are sent once and
@@ -141,12 +141,12 @@ type snapshotMetadata struct {
 	Workspaces              []ViewerWorkspace                 `json:"workspaces,omitempty"`
 	Profiles                []ViewerProfile                   `json:"profiles"`
 	Targets                 []ViewerTarget                    `json:"targets"`
-	TargetAvailabilityNotes []client.AvailabilityNote         `json:"target_availability_notes,omitempty"`
+	TargetAvailabilityNotes []wiretypes.AvailabilityNote      `json:"target_availability_notes,omitempty"`
 	Bundles                 []ViewerBundle                    `json:"bundles"`
 	ReviewConfig            ViewerReviewConfig                `json:"review_config"`
 	Capacity                []ViewerTargetCapacity            `json:"capacity,omitempty"`
 	LaunchFailures          []ViewerLaunchFailure             `json:"launch_failures,omitempty"`
-	Notices                 []client.RuntimeNotice            `json:"notices,omitempty"`
+	Notices                 []wiretypes.RuntimeNotice         `json:"notices,omitempty"`
 }
 
 // serdeValue is `serde_json::to_value`: the value as serde writes it, parsed
@@ -174,7 +174,7 @@ func serdeObject(value any, what string) (jsonvalue.Object, error) {
 
 // wireSnapshot is the whole projection for a browser: metadata, then the
 // session rows with their interned values.
-func wireSnapshot(snapshot *ViewerSnapshot, cursor *client.RuntimeCursor, serverTimeMs int64) (jsonvalue.Object, error) {
+func wireSnapshot(snapshot *ViewerSnapshot, cursor *wiretypes.RuntimeCursor, serverTimeMs int64) (jsonvalue.Object, error) {
 	top, err := wireMetadata(snapshot, serverTimeMs)
 	if err != nil {
 		return nil, err

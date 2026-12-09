@@ -6,17 +6,16 @@ package cli
 
 import (
 	"errors"
-	"fmt"
 	"io"
-	"os"
-	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/spf13/cobra"
 )
 
-// Version is the release this build reports; it tracks the Rust workspace.
-const Version = core.PackageVersion
+// Version is what `mj --version` reports after the program's name: the
+// release, which tracks the Rust workspace, and the build (`3.1.0 (go)`),
+// so a bug report says whether the Rust or the Go client was running.
+var Version = core.RunningVersion()
 
 // cli is what `mj` parsed from its command line (Rust's clap Cli).
 type cli struct {
@@ -50,6 +49,10 @@ type commandGo struct{ args goArgs }
 // commandSimple is `mj simple`: a minimal local session with direct
 // Ctrl-key commands.
 type commandSimple struct{ args simpleArgs }
+
+// commandApp is `mj app`: open the Mjolnir Desktop app, downloading its
+// installer first when it is not installed.
+type commandApp struct{ args appArgs }
 
 // commandWorkspaces is `mj workspaces`.
 type commandWorkspaces struct{ args workspacesArgs }
@@ -242,6 +245,7 @@ type commandCancelTurn struct{ args removedCommandArgs }
 func (commandImage) isCommand()            {}
 func (commandGo) isCommand()               {}
 func (commandSimple) isCommand()           {}
+func (commandApp) isCommand()              {}
 func (commandWorkspaces) isCommand()       {}
 func (commandDaemon) isCommand()           {}
 func (commandDaemonRun) isCommand()        {}
@@ -302,15 +306,7 @@ func (commandCancelTurn) isCommand()       {}
 var errNotPorted = errors.New("this command is not yet ported to the Go build of mj")
 
 // leaf makes cmd run run once clap's checks pass.
-func leaf(cmd *cobra.Command, run func() error) {
-	cmd.Args = cobra.ArbitraryArgs
-	cmd.RunE = func(c *cobra.Command, args []string) error {
-		if err := clapOf(c).finish(args); err != nil {
-			return err
-		}
-		return run()
-	}
-}
+func leaf(cmd *cobra.Command, run func() error) { clapOf(cmd).run = run }
 
 // group makes cmd a command whose positional arguments are subcommands.
 // Without one, run runs when the subcommand is optional; a required one
@@ -318,16 +314,7 @@ func leaf(cmd *cobra.Command, run func() error) {
 func group(cmd *cobra.Command, subcommandRequired bool, run func() error) {
 	meta := clapOf(cmd)
 	meta.subcommandRequired = subcommandRequired
-	cmd.Args = unrecognizedSubcommand
-	cmd.RunE = func(c *cobra.Command, args []string) error {
-		if subcommandRequired {
-			return &helpRequested{command: c}
-		}
-		if err := clapOf(c).finish(nil); err != nil {
-			return err
-		}
-		return run()
-	}
+	meta.run = run
 }
 
 // subcommand is a new command for one subcommand variant.
@@ -342,7 +329,6 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	cobra.EnableCommandSorting = false
 	var parsed cli
 	root := &cobra.Command{Use: "mj", Short: "ACP session control plane", Version: Version}
-	installClapStyle(root)
 	rootClap := clapOf(root)
 	rootClap.option("instance",
 		"Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence",
@@ -353,18 +339,7 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	rootClap.option("workspace",
 		"Open the dashboard in this workspace, by name. Given before a command, it applies to that command when the command works in a workspace",
 		storeOptional(&parsed.workspace), withValueName("NAME"))
-	root.Flags().BoolP("version", "V", false, "Print version")
-	root.SetHelpCommand(&cobra.Command{Use: "help", Hidden: true, Run: func(cmd *cobra.Command, args []string) {
-		target, _, err := root.Find(args)
-		if err != nil || target == nil {
-			target = root
-		}
-		writeHelp(cmd.OutOrStdout(), target, true)
-	}})
 	group(root, false, func() error { return onParsed(parsed) })
-	if value, ok := os.LookupEnv("MJ_NO_SPLASH"); ok && value != "" && value != "false" && value != "0" {
-		parsed.noSplash = true
-	}
 	// done records the command and hands the command line on.
 	done := func(command command) func() error {
 		return func() error {
@@ -388,6 +363,11 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	simpleCmd := subcommand("simple", "Open a minimal local session with direct Ctrl-key commands")
 	add(simpleCmd)
 	simple.bind(simpleCmd, func() error { return done(commandSimple{simple})() })
+
+	var app appArgs
+	appCmd := subcommand("app", "Open the Mjolnir Desktop app, downloading its installer first when it is not installed")
+	add(appCmd)
+	app.bind(appCmd, func() error { return done(commandApp{app})() })
 
 	var workspaces workspacesArgs
 	workspacesCmd := subcommand("workspaces", "Open the workspace selector even when Mjolnir could auto-attach, or list and create workspaces without a terminal")
@@ -674,156 +654,67 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	add(cancelCmd)
 	cancelArguments.bind(cancelCmd, func() error { return done(commandCancelTurn{cancelArguments})() })
 
-	addHelpSubcommandsBelow(root)
-	propagateGlobalArgs(root, nil)
 	return root
-}
-
-// addHelpSubcommandsBelow gives every command below root that has
-// subcommands clap's `help` subcommand; the root has cobra's.
-func addHelpSubcommandsBelow(root *cobra.Command) {
-	for _, child := range root.Commands() {
-		if len(child.Commands()) > 0 {
-			addHelpSubcommandsBelow(child)
-			addHelpSubcommand(child)
-		}
-	}
 }
 
 // bindDaemonWaitExit declares `mj daemon-wait-exit --exit-dir <EXIT_DIR>
 // [--launch-id <LAUNCH_ID>] [--clean-environment] [--keep-env <KEEP_ENV>]...
-// <COMMAND>...`; the last three are hidden. The command is trailing and may
-// begin with hyphens, so everything from its first word on is the command
-// (clap's trailing_var_arg and allow_hyphen_values); the arguments are read
-// here rather than by pflag.
+// <COMMAND>...`; the middle three are hidden. The command is trailing and
+// may begin with hyphens, so everything from its first word on is the
+// command (clap's trailing_var_arg and allow_hyphen_values).
 func bindDaemonWaitExit(args *daemonWaitExitArgs, cmd *cobra.Command, run func() error) {
-	cmd.DisableFlagParsing = true
-	cmd.RunE = func(c *cobra.Command, raw []string) error {
-		exitDir, seen := "", false
-		for index := 0; index < len(raw); index++ {
-			argument := raw[index]
-			// value is the value of the option argument names, taken from
-			// its `=` or from the next word.
-			value := func(option, name string) (string, bool, error) {
-				if argument == option {
-					if index+1 >= len(raw) {
-						return "", false, &UsageError{Kind: ErrorKindInvalidValue, Message: fmt.Sprintf("a value is required for '%s <%s>' but none was supplied", option, name), Command: c, noUsage: true}
-					}
-					index++
-					return raw[index], true, nil
-				}
-				if strings.HasPrefix(argument, option+"=") {
-					return strings.TrimPrefix(argument, option+"="), true, nil
-				}
-				return "", false, nil
-			}
-			if text, ok, err := value("--launch-id", "LAUNCH_ID"); err != nil {
-				return err
-			} else if ok {
-				if args.launchID != nil {
-					return &UsageError{Kind: ErrorKindArgumentConflict, Message: "the argument '--launch-id <LAUNCH_ID>' cannot be used multiple times", Command: c, noUsage: true}
-				}
-				args.launchID = &text
-				continue
-			}
-			if text, ok, err := value("--keep-env", "KEEP_ENV"); err != nil {
-				return err
-			} else if ok {
-				args.keepEnv = append(args.keepEnv, text)
-				continue
-			}
-			if argument == "--clean-environment" {
-				if args.cleanEnvironment {
-					return &UsageError{Kind: ErrorKindArgumentConflict, Message: "the argument '--clean-environment' cannot be used multiple times", Command: c, noUsage: true}
-				}
-				args.cleanEnvironment = true
-				continue
-			}
-			switch {
-			case argument == "--exit-dir":
-				if index+1 >= len(raw) {
-					return &UsageError{Kind: ErrorKindInvalidValue, Message: "a value is required for '--exit-dir <EXIT_DIR>' but none was supplied", Command: c, noUsage: true}
-				}
-				index++
-				exitDir, seen = raw[index], true
-			case strings.HasPrefix(argument, "--exit-dir="):
-				exitDir, seen = strings.TrimPrefix(argument, "--exit-dir="), true
-			case argument == "--":
-				args.command = append(args.command, raw[index+1:]...)
-				index = len(raw)
-			default:
-				args.command = append(args.command, raw[index:]...)
-				index = len(raw)
-			}
-		}
-		var missing []string
-		if !seen {
-			missing = append(missing, "--exit-dir <EXIT_DIR>")
-		}
-		if len(args.command) == 0 {
-			missing = append(missing, "<COMMAND>...")
-		}
-		if len(missing) > 0 {
-			return &UsageError{Kind: ErrorKindMissingRequiredArgument, Message: "the following required arguments were not provided:\n  " + strings.Join(missing, "\n  "), Command: c}
-		}
-		args.exitDir = exitDir
-		return run()
-	}
+	meta := clapOf(cmd)
+	meta.option("exit_dir", "", storeString(&args.exitDir), required(), pathValue())
+	meta.option("launch_id", "", storeOptional(&args.launchID), hidden())
+	meta.flag(&args.cleanEnvironment, "clean_environment", "", hidden())
+	meta.option("keep_env", "", appendString(&args.keepEnv), multiple(), hidden())
+	meta.positional("command", "", appendString(&args.command), required(), multiple(), trailingHyphenValues())
+	leaf(cmd, run)
 }
 
 // parseCommandLine is clap's try_parse_from: what args (without the
 // program name) ask for, or the usage error, without running anything.
 func parseCommandLine(args []string) (cli, error) {
 	var result cli
-	var ran bool
 	root := newCommandTree(func(parsed cli) error {
-		result, ran = parsed, true
+		result = parsed
 		return nil
 	})
-	root.SetArgs(args)
-	root.SetOut(io.Discard)
-	root.SetErr(io.Discard)
-	if _, err := root.ExecuteC(); err != nil {
-		return cli{}, asUsageError(root, err)
-	}
-	if !ran {
-		// --help or --version answered instead of a command; only the root
-		// has a version flag.
-		kind := ErrorKindDisplayHelp
-		if version := root.Flags().Lookup("version"); version != nil && version.Changed {
-			kind = ErrorKindDisplayVersion
+	command, err := clapParse(root, args)
+	if err != nil {
+		var display *clapDisplay
+		if errors.As(err, &display) {
+			// --help or --version answered instead of a command.
+			kind := ErrorKindDisplayHelp
+			if display.version {
+				kind = ErrorKindDisplayVersion
+			}
+			return cli{}, &UsageError{Kind: kind, Message: display.Error(), Command: display.command}
 		}
-		return cli{}, &UsageError{Kind: kind, Message: "the command line asked for help or the version", Command: root, noUsage: true}
+		return cli{}, err
 	}
 	// A removed command is refused with its replacement; the error names a
 	// command that does not run, so a parse that reached it is still a parse.
+	if err := clapOf(command).run(); err != nil {
+		return cli{}, err
+	}
 	return result, nil
-}
-
-// asUsageError reports an error from cobra's own parsing (a flag before the
-// subcommand, which cobra parses while it finds the subcommand) in clap's
-// words.
-func asUsageError(root *cobra.Command, err error) error {
-	var usage *UsageError
-	var help *helpRequested
-	if errors.As(err, &usage) || errors.As(err, &help) || errors.Is(err, errNotPorted) {
-		return err
-	}
-	if strings.HasPrefix(err.Error(), "unknown flag: ") || strings.HasPrefix(err.Error(), "unknown shorthand flag: ") ||
-		strings.HasPrefix(err.Error(), "flag needs an argument: ") {
-		return clapFlagError(root, err)
-	}
-	return err
 }
 
 // Main runs mj with the process arguments and returns its exit code.
 func Main(args []string, stdout, stderr io.Writer, hooks DaemonHooks) int {
 	root := newCommandTree(func(parsed cli) error { return runMain(parsed, hooks) })
-	root.SetArgs(args)
-	root.SetOut(stdout)
-	root.SetErr(stderr)
-	if _, err := root.ExecuteC(); err != nil {
-		return reportError(stderr, asUsageError(root, err))
+	command, err := clapParse(root, args)
+	if err != nil {
+		var display *clapDisplay
+		if errors.As(err, &display) {
+			_, _ = io.WriteString(stdout, display.text())
+			return 0
+		}
+		return reportError(stderr, err)
+	}
+	if err := clapOf(command).run(); err != nil {
+		return reportError(stderr, err)
 	}
 	return 0
 }

@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // Inputs that can change a session's source without changing its ID.
@@ -88,7 +88,7 @@ type projectSourceResolved struct {
 	cancelled *atomic.Bool
 	sessionID string
 	key       projectSourceKey
-	result    sessionruntime.Result[core.ProjectSourceIdentity]
+	result    async.Result[core.ProjectSourceIdentity]
 }
 
 // Git/SSH probes run independently of snapshot publication and are bounded
@@ -102,7 +102,7 @@ type projectSourceResolved struct {
 // pointer here. The control loop owns the value and calls Drop when it ends.
 type phoneProjectSources struct {
 	entries           map[string]projectSourceEntry
-	jobs              *sessionruntime.JoinSet[projectSourceResolved]
+	jobs              *async.JoinSet[projectSourceResolved]
 	records           core.SnapshotMap[string, core.SessionRecord]
 	environmentOwners core.SnapshotMap[string, string]
 	config            *core.Config
@@ -117,7 +117,7 @@ type phoneProjectSources struct {
 func newPhoneProjectSources() *phoneProjectSources {
 	return &phoneProjectSources{
 		entries: map[string]projectSourceEntry{},
-		jobs:    sessionruntime.NewJoinSet[projectSourceResolved](),
+		jobs:    async.NewJoinSet[projectSourceResolved](),
 		pending: map[string]struct{}{},
 		retries: map[struct {
 			V0 time.Time
@@ -140,7 +140,7 @@ func (p *phoneProjectSources) initialized() {
 		p.entries = map[string]projectSourceEntry{}
 	}
 	if p.jobs == nil {
-		p.jobs = sessionruntime.NewJoinSet[projectSourceResolved]()
+		p.jobs = async.NewJoinSet[projectSourceResolved]()
 	}
 	if p.pending == nil {
 		p.pending = map[string]struct{}{}
@@ -275,7 +275,7 @@ func (p *phoneProjectSources) synchronize(controllerArg *controller.Controller) 
 		p.jobs.Spawn(context.Background(), func(context.Context) projectSourceResolved {
 			executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(8 * time.Second)
 			source, err := sourceController.ResolveSessionProjectSource(sessionID, executor)
-			result := sessionruntime.Result[core.ProjectSourceIdentity]{Value: source}
+			result := async.Result[core.ProjectSourceIdentity]{Value: source}
 			if err != nil {
 				result.Err = errors.New(errorChainText(err))
 			}

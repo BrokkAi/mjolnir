@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -96,7 +97,7 @@ func TestAShellLineCarriesTheCommandVerbatimAndQuotesTheArguments(t *testing.T) 
 // finishes. Its exit is already published, so teardown signals no process
 // group: the PID is never used.
 func registerStuckTerminal(t *testing.T, registry *TerminalRegistry, terminalID string) {
-	exit := core.NewWatch[*TerminalExit](&TerminalExit{})
+	exit := async.NewWatchCell[*TerminalExit](&TerminalExit{})
 	pending := make(chan struct{})
 	t.Cleanup(func() { close(pending) })
 	registry.mu.Lock()
@@ -115,7 +116,7 @@ func TestShutdownReapsStuckTerminalsUnderOneSharedDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	reportsQueue := newRuntimeEventQueue(16)
-	reports := reportsQueue.receiver()
+	reports := reportsQueue.rx
 	for index := range 4 {
 		registerStuckTerminal(t, registry, fmt.Sprintf("term-%d", index))
 	}
@@ -130,7 +131,8 @@ func TestShutdownReapsStuckTerminalsUnderOneSharedDeadline(t *testing.T) {
 	var reported []string
 	for {
 		select {
-		case event := <-reports:
+		case <-reports.Ready():
+			event, _, _ := reports.TryRecv()
 			if warning, ok := event.(core.RuntimeEventWarning); ok {
 				reported = append(reported, warning.Message)
 				continue

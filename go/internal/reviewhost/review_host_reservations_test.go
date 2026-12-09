@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -275,7 +276,7 @@ func registrationSlotState(first, second *trackedReservation, environment Review
 		ctx:         ctx,
 		Reviews:     map[ReviewKey]*ReviewSlot{key: slot},
 		Environment: environment,
-		Events:      core.NewUnbounded[HostEvent](),
+		Events:      async.NewUnbounded[HostEvent](),
 	}
 	return state, slot, key, cancel
 }

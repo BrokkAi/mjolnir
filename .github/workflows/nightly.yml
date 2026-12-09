@@ -5,12 +5,23 @@ name: Nightly
 # opens or reopens its own tracking issue ("Nightly macOS CI is failing" or
 # "Nightly Windows CI is failing"), and that lane's next passing run closes
 # it. Only the report jobs can write issues. When both lanes pass on a
-# scheduled run, the release job releases the tested commit.
+# scheduled run, the release job releases the tested commit. A manual run can
+# test one lane alone (`gh workflow run nightly.yml -f lanes=windows`); the
+# other lane is skipped and its tracking issue left as it is.
 
 on:
   schedule:
   - cron: '41 5 * * *'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      lanes:
+        description: Lanes to run
+        type: choice
+        options:
+        - both
+        - windows
+        - macos
+        default: both
 
 permissions:
   contents: read
@@ -20,12 +31,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A scheduled run has no inputs, so it runs both lanes.
   macos:
     name: macOS
+    if: ${{ inputs.lanes != 'windows' }}
     uses: ./.github/workflows/macos.yml
 
   windows:
     name: Windows
+    if: ${{ inputs.lanes != 'macos' }}
     uses: ./.github/workflows/windows.yml
 
   # Scheduled runs test the default branch. A manual dispatch updates the

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -31,7 +32,7 @@ import (
 type podmanContainerWireFake struct {
 	core.CommandExecutorDefaults
 	files                 *lifecycleDWireFiles
-	commands              Mutex[[]lifecycleDWireCommand]
+	commands              async.Mutex[[]lifecycleDWireCommand]
 	workerAlive           atomic.Bool
 	writeReceiptOnQuiesce bool
 }
@@ -435,9 +436,9 @@ func TestWaitForStopRunsShutdownOnlyCommandsAfterCancellationOnNonLocalTarget(t 
 // `remote_suspend_preflight_stages_current_worker_when_installed_worker_lacks_subcommand`.
 type remotePreflightStageFake struct {
 	core.CommandExecutorDefaults
-	oldPreflightCalls       Mutex[int]
-	stagedPreflightBinaries Mutex[[]string]
-	cleanedPaths            Mutex[[]string]
+	oldPreflightCalls       async.Mutex[int]
+	stagedPreflightBinaries async.Mutex[[]string]
+	cleanedPaths            async.Mutex[[]string]
 }
 
 func (f *remotePreflightStageFake) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -756,7 +757,7 @@ func TestRestartAfterAFailedInPlaceMoveRecordsAnUnchangedReportDirectoryOnce(t *
 // `parking_a_quiescent_session_yields_admission_and_stops_bounded_before_any_write`.
 type parkingQuiescentSessionProbe struct {
 	core.CommandExecutorDefaults
-	events Mutex[[]string]
+	events async.Mutex[[]string]
 }
 
 func (p *parkingQuiescentSessionProbe) push(event string) {

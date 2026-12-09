@@ -28,6 +28,7 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -282,7 +283,7 @@ func TestMoveOutcomePublishesSafeRecoveryAndClearsItAfterASuccessfulRetry(t *tes
 		current.ResourceAllocation = requestedSize
 		current.AdditionalMounts = slicesClone(requestedMounts)
 		_, err := ctl.FinishMoveResult(&operation,
-			sessionruntime.Result[struct{}]{Err: errors.New("destination failed")},
+			async.Result[struct{}]{Err: errors.New("destination failed")},
 			&controller.RefusingExecutor{Value: "no command"})
 		moveSessionMust(t, err)
 		recovery := sessiontypes.ViewerMoveRecoveryFromOperation(&operation)
@@ -320,7 +321,7 @@ func TestMoveOutcomePublishesSafeRecoveryAndClearsItAfterASuccessfulRetry(t *tes
 	}
 	operation.Phase = core.MovePhaseCapturing
 	outcome, err := ctl.FinishMoveResult(&operation,
-		sessionruntime.Result[struct{}]{Err: errors.New("private-token at /private/worker")},
+		async.Result[struct{}]{Err: errors.New("private-token at /private/worker")},
 		&controller.RefusingExecutor{Value: "Move outcome must not execute a command"})
 	moveSessionMust(t, err)
 	if outcome.Outcome != "failed" {
@@ -373,7 +374,7 @@ func TestMoveOutcomePublishesSafeRecoveryAndClearsItAfterASuccessfulRetry(t *tes
 	if !reflect.DeepEqual(ctl.State.Sessions.Index(session.ID).LastError, record.LastError) {
 		t.Fatalf("last error = %v, want %v", ctl.State.Sessions.Index(session.ID).LastError, record.LastError)
 	}
-	_, err = ctl.FinishMoveResult(&operation, sessionruntime.Result[struct{}]{},
+	_, err = ctl.FinishMoveResult(&operation, async.Result[struct{}]{},
 		&controller.RefusingExecutor{Value: "Move outcome must not execute a command"})
 	moveSessionMust(t, err)
 	reopened, err = store.LoadState()
@@ -393,7 +394,7 @@ func TestMoveOutcomePublishesSafeRecoveryAndClearsItAfterASuccessfulRetry(t *tes
 	// Completing a Move must not clear another operation's error.
 	another := "another failure"
 	ctl.State.Sessions.GetMut(session.ID).LastError = &another
-	_, err = ctl.FinishMoveResult(&operation, sessionruntime.Result[struct{}]{},
+	_, err = ctl.FinishMoveResult(&operation, async.Result[struct{}]{},
 		&controller.RefusingExecutor{Value: "Move outcome must not execute a command"})
 	moveSessionMust(t, err)
 	reopened, err = store.LoadState()
@@ -673,7 +674,7 @@ func TestInPlaceMoveKeepsDispatchHoldWhenCleanupRestartStateDisagrees(t *testing
 		t.Fatal("the Move is not fenced")
 	}
 	outcome, err := fixture.Controller.FinishMoveResult(&operation,
-		sessionruntime.Result[struct{}]{Err: executeErr}, moveSessionRecordingExecutor())
+		async.Result[struct{}]{Err: executeErr}, moveSessionRecordingExecutor())
 	moveSessionMust(t, err)
 	if outcome.Outcome != "interrupted" {
 		t.Fatalf("outcome = %+v, want interrupted", outcome)
@@ -1344,7 +1345,7 @@ func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) {
 	if legacyResult == nil {
 		t.Fatal("called `Option::unwrap()` on a `None` value")
 	}
-	wait := controller.NewNotify()
+	wait := async.NewNotify()
 	mode := os.Getenv("MJ_MOVE_NATIVE_DRAIN_MODE")
 	executor := moveSessionRecordingExecutor()
 	var handoffGate *core.Gate
@@ -1531,7 +1532,7 @@ func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) {
 	if mode != "complete" {
 		text := moveSessionRequireError(t, result, "drain the Move")
 		if mode == "handoff" {
-			outcome, err := ctl.FinishMoveResult(&operation, sessionruntime.Result[struct{}]{Err: result}, executor)
+			outcome, err := ctl.FinishMoveResult(&operation, async.Result[struct{}]{Err: result}, executor)
 			moveSessionMust(t, err)
 			if outcome.Outcome != "interrupted" {
 				t.Fatalf("outcome = %+v, want interrupted", outcome)

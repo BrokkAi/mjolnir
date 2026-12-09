@@ -12,6 +12,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Hard-won: be5abcca: failed launches returned no actionable reason.
@@ -66,12 +67,12 @@ func TestRelayHealthNamesEachWayTheLiveViewCanBeUnusable(t *testing.T) {
 	}
 
 	for _, attempt := range []struct {
-		err      client.ViewError
+		err      wiretypes.ViewError
 		expected RelayState
 	}{
-		{client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: "ssh: connection refused"}, RelayStateUnreachable},
-		{client.ViewError{Kind: client.ViewErrorKindTargetMissing, Message: "container gone"}, RelayStateTargetMissing},
-		{client.ViewError{Kind: client.ViewErrorKindProjectionIntegrity, Message: "digest mismatch"}, RelayStateProjectionIntegrity},
+		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "ssh: connection refused"}, RelayStateUnreachable},
+		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "container gone"}, RelayStateTargetMissing},
+		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindProjectionIntegrity, Message: "digest mismatch"}, RelayStateProjectionIntegrity},
 	} {
 		detail := attempt.err.Detail()
 		// Connected plus an error is what a relay that dropped mid-turn looks

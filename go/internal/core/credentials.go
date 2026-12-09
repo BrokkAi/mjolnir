@@ -45,6 +45,8 @@ import (
 	acp "github.com/BrokkAi/acp-go"
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acpschema "github.com/BrokkAi/acp-go/schema"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
 // MaxCredentialBytes bounds a credential file. Credential files are small
@@ -2194,8 +2196,8 @@ type SyncTrigger struct {
 // CredentialSyncHandle is the handle the UI loops keep. Publishing targets
 // and asking for an immediate sync are both non-blocking.
 type CredentialSyncHandle struct {
-	Targets  *Watch[[]CredentialSyncTarget]
-	Triggers *Unbounded[SyncTrigger]
+	Targets  *async.WatchCell[[]CredentialSyncTarget]
+	Triggers *async.Unbounded[SyncTrigger]
 }
 
 func (h *CredentialSyncHandle) SetTargets(targets []CredentialSyncTarget) {

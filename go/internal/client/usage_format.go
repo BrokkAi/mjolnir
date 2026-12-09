@@ -13,6 +13,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // FormatCPUPermille is a machine CPU share: tenths are kept below ten
@@ -51,15 +52,7 @@ func FormatTurnClock(nowEpochSeconds uint64, currentTurnStartedAt *uint64) strin
 	if currentTurnStartedAt == nil {
 		return "[idle]"
 	}
-	return FormatClock(usageSaturatingSub(nowEpochSeconds, *currentTurnStartedAt))
-}
-
-// usageSaturatingSub is Rust's u64::saturating_sub.
-func usageSaturatingSub(a, b uint64) uint64 {
-	if a < b {
-		return 0
-	}
-	return a - b
+	return FormatClock(wiretypes.UsageSaturatingSub(nowEpochSeconds, *currentTurnStartedAt))
 }
 
 // SessionActivity is what a session is doing right now, beyond whether a
@@ -654,7 +647,7 @@ func elapsedLabel(label string, nowEpochSeconds uint64, startedAt *uint64) strin
 	if startedAt == nil {
 		return label
 	}
-	return fmt.Sprintf("%s %s", label, FormatClock(usageSaturatingSub(nowEpochSeconds, *startedAt)))
+	return fmt.Sprintf("%s %s", label, FormatClock(wiretypes.UsageSaturatingSub(nowEpochSeconds, *startedAt)))
 }
 
 // FormatActivityColumns is the clock columns a wide session row shows: the
@@ -767,5 +760,5 @@ func quotaStatus(recovery *core.QuotaRecovery, nowSeconds uint64) string {
 		return "Quota limit · reset time unknown"
 	}
 	deadline := max(*recovery.RetryAtMs, 0)
-	return "Quota limit · resumes in " + FormatClock(usageSaturatingSub(uint64(deadline)/1000, nowSeconds))
+	return "Quota limit · resumes in " + FormatClock(wiretypes.UsageSaturatingSub(uint64(deadline)/1000, nowSeconds))
 }

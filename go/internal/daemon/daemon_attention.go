@@ -14,20 +14,21 @@ import (
 	"slices"
 	"sync/atomic"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Only publication calls this rule. Raw owner views are compared before attention
 // is overlaid, so the overlay cannot make an unchanged input appear dirty.
-func update(previous *client.RuntimeProjection, next *client.RuntimeProjection, committed *store.CommittedState) {
+func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjection, committed *store.CommittedState) {
 	global := !previous.Metadata.Config.Equal(next.Metadata.Config, deepEqualValues[core.Config]) ||
-		!slices.EqualFunc(previous.Metadata.Reviews, next.Metadata.Reviews, func(a, b client.RuntimeReviewView) bool {
+		!slices.EqualFunc(previous.Metadata.Reviews, next.Metadata.Reviews, func(a, b wiretypes.RuntimeReviewView) bool {
 			return reflect.DeepEqual(a, b)
 		}) ||
-		!slices.EqualFunc(previous.Metadata.Lifecycles, next.Metadata.Lifecycles, func(a, b client.RuntimeLifecycleView) bool {
+		!slices.EqualFunc(previous.Metadata.Lifecycles, next.Metadata.Lifecycles, func(a, b wiretypes.RuntimeLifecycleView) bool {
 			return reflect.DeepEqual(a, b)
 		}) ||
 		!previous.Subagents.Equal(next.Subagents, deepEqualValues[core.SubagentMetadata])
@@ -44,7 +45,7 @@ func update(previous *client.RuntimeProjection, next *client.RuntimeProjection, 
 	} else {
 		for _, changes := range []iter.Seq[string]{
 			changedKeys(previous.Records.Changes(next.Records, deepEqualValues[core.SessionRecord])),
-			changedKeys(previous.Sessions.Changes(next.Sessions, client.RuntimeSessionViewEqual)),
+			changedKeys(previous.Sessions.Changes(next.Sessions, wiretypes.RuntimeSessionViewEqual)),
 			changedKeys(previous.Transcripts.Changes(next.Transcripts, sessionTailsEqual)),
 			changedKeys(previous.NativeAgents.Changes(next.NativeAgents, deepEqualValues[core.NativeAgentSummary])),
 			changedKeys(previous.Moves.Changes(next.Moves, deepEqualValues[core.MoveOperation])),
@@ -58,7 +59,7 @@ func update(previous *client.RuntimeProjection, next *client.RuntimeProjection, 
 			workingDescendants int
 			reviewWorking      bool
 		}
-		busyOf := func(verdict *client.SessionVerdict) (busy, bool) {
+		busyOf := func(verdict *wiretypes.SessionVerdict) (busy, bool) {
 			if verdict == nil {
 				return busy{}, false
 			}
@@ -77,7 +78,7 @@ func update(previous *client.RuntimeProjection, next *client.RuntimeProjection, 
 		next.Metadata.NotificationDismissals = previous.Metadata.NotificationDismissals
 		next.Metadata.SessionAttention = previous.Metadata.SessionAttention
 		next.Metadata.FormHolders = previous.Metadata.FormHolders
-		var cards core.SnapshotMap[string, client.NotificationCard]
+		var cards core.SnapshotMap[string, wiretypes.NotificationCard]
 		if previous.Metadata.NotificationCards != nil {
 			cards = *previous.Metadata.NotificationCards
 		}
@@ -85,7 +86,7 @@ func update(previous *client.RuntimeProjection, next *client.RuntimeProjection, 
 		return
 	}
 	for id := range maps.Clone(ids) {
-		for _, projection := range []*client.RuntimeProjection{previous, next} {
+		for _, projection := range []*wiretypes.RuntimeProjection{previous, next} {
 			current := id
 			if native := projection.NativeAgents.GetShared(id); native != nil {
 				current = native.Agent.OwnerSessionID
@@ -110,7 +111,7 @@ func update(previous *client.RuntimeProjection, next *client.RuntimeProjection, 
 	next.Metadata.SessionAttention = previous.Metadata.SessionAttention
 	next.Metadata.NotificationDismissals = previous.Metadata.NotificationDismissals
 	next.Metadata.UnreadFrontiers = previous.Metadata.UnreadFrontiers
-	var publishedCards core.SnapshotMap[string, client.NotificationCard]
+	var publishedCards core.SnapshotMap[string, wiretypes.NotificationCard]
 	if previous.Metadata.NotificationCards != nil {
 		publishedCards = *previous.Metadata.NotificationCards
 	}
@@ -176,17 +177,17 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 	revisions := state.revisions.subscribe()
 	defer revisions.Close()
 	var previousRecords core.SnapshotMap[string, core.SessionRecord]
-	var previousViews core.SnapshotMap[string, client.RuntimeSessionView]
+	var previousViews core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 	previousClosing := map[string]struct{}{}
 	retryIDs := map[string]struct{}{}
 	retriedFenced := map[string]uint64{}
 	attempted := map[string]uint64{}
-	tasks := sessionruntime.NewJoinSet[*fencedPrune]()
+	tasks := async.NewJoinSet[*fencedPrune]()
 	for {
 		revisions.BorrowAndUpdate()
 		type held struct {
 			records  core.SnapshotMap[string, core.SessionRecord]
-			views    core.SnapshotMap[string, client.RuntimeSessionView]
+			views    core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 			closing  map[string]struct{}
 			changed  map[string]struct{}
 			eligible map[string]struct{}
@@ -203,7 +204,7 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 			for id := range previousRecords.Changes(records, deepEqualValues[core.SessionRecord]) {
 				changedByState[id] = struct{}{}
 			}
-			for id := range previousViews.Changes(views, client.RuntimeSessionViewEqual) {
+			for id := range previousViews.Changes(views, wiretypes.RuntimeSessionViewEqual) {
 				changedByState[id] = struct{}{}
 			}
 			for id := range closing {
@@ -326,7 +327,7 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 	}
 }
 
-func unreadFrontier(runtimeArg *client.RuntimeProjection, id string) (uint64, bool) {
+func unreadFrontier(runtimeArg *wiretypes.RuntimeProjection, id string) (uint64, bool) {
 	tail := runtimeArg.Transcripts.GetShared(id)
 	if tail == nil || tail.Window.LatestUnreadEventOrdinal == nil {
 		return 0, false
@@ -341,7 +342,7 @@ func unreadFrontier(runtimeArg *client.RuntimeProjection, id string) (uint64, bo
 
 // The request owner is the worker. Pre-64 workers retain the latest-turn rule;
 // remove that compatibility branch when relay protocols below 64 are retired.
-func semanticQuestion(runtimeArg *client.RuntimeProjection, id string) (core.InferredQuestion, bool) {
+func semanticQuestion(runtimeArg *wiretypes.RuntimeProjection, id string) (core.InferredQuestion, bool) {
 	view := runtimeArg.Sessions.GetShared(id)
 	if view == nil || view.Operational == nil {
 		return core.InferredQuestion{}, false
@@ -390,7 +391,7 @@ func supportsQuestionDismissal(live *core.RelayOperationalState, question *core.
 	return false
 }
 
-func currentConditionFailure(runtimeArg *client.RuntimeProjection, id string) bool {
+func currentConditionFailure(runtimeArg *wiretypes.RuntimeProjection, id string) bool {
 	if record := runtimeArg.Records.GetShared(id); record != nil {
 		// A sub-agent is judged by the checkout it borrows, which only its
 		// owner's record names.
@@ -412,10 +413,10 @@ func currentConditionFailure(runtimeArg *client.RuntimeProjection, id string) bo
 	if view == nil || view.Error == nil {
 		return false
 	}
-	return view.Error.Kind == client.ViewErrorKindTargetMissing || view.Error.Kind == client.ViewErrorKindProjectionIntegrity
+	return view.Error.Kind == wiretypes.ViewErrorKindTargetMissing || view.Error.Kind == wiretypes.ViewErrorKindProjectionIntegrity
 }
 
-func failedReview(reviews []*client.RuntimeReviewView) bool {
+func failedReview(reviews []*wiretypes.RuntimeReviewView) bool {
 	for _, review := range reviews {
 		if verdict, ok := review.Phase.(core.TurnReviewPhaseVerdict); ok {
 			if _, failed := verdict.Verdict.(core.ReviewVerdictFailed); failed {
@@ -427,8 +428,8 @@ func failedReview(reviews []*client.RuntimeReviewView) bool {
 }
 
 // reviewsOf is the reviews of one session, in publication order.
-func reviewsOf(runtimeArg *client.RuntimeProjection, id string) []*client.RuntimeReviewView {
-	var reviews []*client.RuntimeReviewView
+func reviewsOf(runtimeArg *wiretypes.RuntimeProjection, id string) []*wiretypes.RuntimeReviewView {
+	var reviews []*wiretypes.RuntimeReviewView
 	for i := range runtimeArg.Metadata.Reviews {
 		if runtimeArg.Metadata.Reviews[i].SessionID == id {
 			reviews = append(reviews, &runtimeArg.Metadata.Reviews[i])
@@ -445,7 +446,7 @@ func failureIdentitiesEqual(a, b *core.FailureIdentity) bool {
 	return a.Generation == b.Generation && a.State == b.State && reflect.DeepEqual(a.LastError, b.LastError)
 }
 
-func dismissal(runtimeArg *client.RuntimeProjection, id string, attention core.SessionAttention) core.NotificationDismissal {
+func dismissal(runtimeArg *wiretypes.RuntimeProjection, id string, attention core.SessionAttention) core.NotificationDismissal {
 	if attention == core.SessionAttentionUnread {
 		if frontier, ok := unreadFrontier(runtimeArg, id); ok {
 			return core.NotificationDismissalReadThrough{Value: frontier}
@@ -505,26 +506,26 @@ type attentionProjection struct {
 	states  map[string]core.SessionAttention
 	targets map[string]core.NotificationDismissal
 	holders map[string]string
-	cards   map[string]client.NotificationCard
+	cards   map[string]wiretypes.NotificationCard
 }
 
-func projectStates(runtimeArg *client.RuntimeProjection, ids map[string]struct{}, committed *store.CommittedState) attentionProjection {
+func projectStates(runtimeArg *wiretypes.RuntimeProjection, ids map[string]struct{}, committed *store.CommittedState) attentionProjection {
 	// A session's reviews stand for it through the most notable one: a
 	// question, then work in progress, then the most severe settled state.
-	reviews := map[string]*client.RuntimeReviewView{}
+	reviews := map[string]*wiretypes.RuntimeReviewView{}
 	for i := range runtimeArg.Metadata.Reviews {
 		sessionID := runtimeArg.Metadata.Reviews[i].SessionID
 		if _, done := reviews[sessionID]; done {
 			continue
 		}
 		ofSession := reviewsOf(runtimeArg, sessionID)
-		review := client.MostNotable(slices.Values(ofSession))
+		review := wiretypes.MostNotable(slices.Values(ofSession))
 		if review == nil {
 			review = ofSession[0]
 		}
 		reviews[sessionID] = review
 	}
-	lifecycles := map[string]client.RuntimeLifecycleKind{}
+	lifecycles := map[string]wiretypes.RuntimeLifecycleKind{}
 	for i := range runtimeArg.Metadata.Lifecycles {
 		operation := &runtimeArg.Metadata.Lifecycles[i]
 		lifecycles[operation.SessionID] = operation.Kind
@@ -649,7 +650,7 @@ func projectStates(runtimeArg *client.RuntimeProjection, ids map[string]struct{}
 			}
 		}
 	}
-	cards := map[string]client.NotificationCard{}
+	cards := map[string]wiretypes.NotificationCard{}
 	attention := map[string]core.SessionAttention{}
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		record := runtimeArg.Records.GetShared(id)
@@ -664,7 +665,7 @@ func projectStates(runtimeArg *client.RuntimeProjection, ids map[string]struct{}
 		review := reviews[id]
 		verdict := runtimeArg.Verdicts.GetShared(id)
 		verdictWorking := verdict != nil && verdict.Working
-		var lifecycle *client.RuntimeLifecycleKind
+		var lifecycle *wiretypes.RuntimeLifecycleKind
 		if kind, ok := lifecycles[id]; ok {
 			lifecycle = &kind
 		}
@@ -698,7 +699,7 @@ func projectStates(runtimeArg *client.RuntimeProjection, ids map[string]struct{}
 				state = core.SessionAttentionIdle
 			}
 		case record.State == core.SessionStateDisconnected || view == nil || !view.Connected ||
-			(view.Error != nil && view.Error.Kind == client.ViewErrorKindUnreachable):
+			(view.Error != nil && view.Error.Kind == wiretypes.ViewErrorKindUnreachable):
 			state = core.SessionAttentionUnreachable
 		case failedReview(reviewsOf(runtimeArg, id)):
 			state = core.SessionAttentionFailed
@@ -756,7 +757,7 @@ func projectStates(runtimeArg *client.RuntimeProjection, ids map[string]struct{}
 		if held, ok := holders[id]; ok && state == core.SessionAttentionNeedsInput {
 			holder = &held
 		}
-		var card *client.NotificationCard
+		var card *wiretypes.NotificationCard
 		switch state {
 		case core.SessionAttentionNeedsInput, core.SessionAttentionImportant, core.SessionAttentionIdle, core.SessionAttentionWorking:
 			if !transitioning && record.State != core.SessionStateCheckpointing {
@@ -879,7 +880,7 @@ func isResolvedPhase(phase core.TurnReviewPhase) bool {
 
 // Older workers did not publish their completed reply id. The current
 // turn's last text item can name its native id when it is in the projection.
-func legacyCompletedReply(runtimeArg *client.RuntimeProjection, id string, completed uint64) core.EntryMessage {
+func legacyCompletedReply(runtimeArg *wiretypes.RuntimeProjection, id string, completed uint64) core.EntryMessage {
 	tail := runtimeArg.Transcripts.GetShared(id)
 	if tail == nil {
 		return core.EntryMessageNone{}
@@ -959,13 +960,13 @@ func jsonString(raw json.RawMessage) (string, bool) {
 	return text, true
 }
 
-func notificationCard(runtimeArg *client.RuntimeProjection, id string, attention core.SessionAttention, raisedQuestion *core.InferredQuestion, holder *string, native *struct {
+func notificationCard(runtimeArg *wiretypes.RuntimeProjection, id string, attention core.SessionAttention, raisedQuestion *core.InferredQuestion, holder *string, native *struct {
 	V0 string
 	V1 *core.NativeAgentSummary
-}, committed *store.CommittedState) (client.NotificationCard, bool) {
+}, committed *store.CommittedState) (wiretypes.NotificationCard, bool) {
 	record := runtimeArg.Records.GetShared(id)
 	if record == nil {
-		return client.NotificationCard{}, false
+		return wiretypes.NotificationCard{}, false
 	}
 	var live *core.RelayOperationalState
 	// A parked parent can still own a child's form.
@@ -1035,11 +1036,11 @@ func notificationCard(runtimeArg *client.RuntimeProjection, id string, attention
 	}):
 		badge = core.NotificationKindNeedsInput
 	case len(entries) == 0:
-		return client.NotificationCard{}, false
+		return wiretypes.NotificationCard{}, false
 	default:
 		badge = core.NotificationKindImportant
 	}
-	var directForm *client.CardForm
+	var directForm *wiretypes.CardForm
 	if holder != nil {
 		holderID := *holder
 		raisedAt := func(request string) int64 {
@@ -1057,14 +1058,14 @@ func notificationCard(runtimeArg *client.RuntimeProjection, id string, attention
 			for i := len(pending) - 1; i >= 0; i-- {
 				request := &pending[i]
 				if !runtimeArg.Subagents.ContainsKey(holderID) || !request.GoesToParent() {
-					form := client.CardFormElicitation(request, raisedAt(request.ID))
+					form := wiretypes.CardFormElicitation(request, raisedAt(request.ID))
 					directForm = &form
 					break
 				}
 			}
 		}
 		if directForm == nil {
-			var questions []*client.ReviewerQuestion
+			var questions []*wiretypes.ReviewerQuestion
 			for i := range runtimeArg.Metadata.Reviews {
 				review := &runtimeArg.Metadata.Reviews[i]
 				for j := range review.Questions {
@@ -1076,7 +1077,7 @@ func notificationCard(runtimeArg *client.RuntimeProjection, id string, attention
 				if question.Role == holderID && !question.Request.GoesToParent() {
 					raisedAtMs := raisedAt(question.Request.ID)
 					request := question.SessionRequest()
-					form := client.CardFormElicitation(&request, raisedAtMs)
+					form := wiretypes.CardFormElicitation(&request, raisedAtMs)
 					directForm = &form
 					break
 				}
@@ -1089,7 +1090,7 @@ func notificationCard(runtimeArg *client.RuntimeProjection, id string, attention
 	}
 	nativeIsOwn := nativeRequest != nil && native.V1.Agent.OwnerSessionID == id
 	var cardHolder *string
-	var form *client.CardForm
+	var form *wiretypes.CardForm
 	switch {
 	case directForm != nil && ((holder != nil && *holder == id) || !nativeIsOwn):
 		if holder != nil {
@@ -1108,7 +1109,7 @@ func notificationCard(runtimeArg *client.RuntimeProjection, id string, attention
 		if native.V1.PendingInputMessage != nil {
 			message = *native.V1.PendingInputMessage
 		}
-		built := client.CardFormNative(native.V0, native.V1.GenerationOrdinal, *nativeRequest, raisedAtMs, message)
+		built := wiretypes.CardFormNative(native.V0, native.V1.GenerationOrdinal, *nativeRequest, raisedAtMs, message)
 		form = &built
 	default:
 		if holder != nil {
@@ -1116,7 +1117,7 @@ func notificationCard(runtimeArg *client.RuntimeProjection, id string, attention
 			cardHolder = &held
 		}
 	}
-	return client.NotificationCard{
+	return wiretypes.NotificationCard{
 		SinceMs:   0,
 		Badge:     badge,
 		Entries:   entries,

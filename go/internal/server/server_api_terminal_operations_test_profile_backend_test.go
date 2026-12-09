@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // profileBackend is Rust's `ProfileBackend`.
@@ -84,7 +85,7 @@ func (b *profileBackend) TerminalWithdrawStartupPrompt(ctx context.Context, sess
 	panic("not implemented")
 }
 
-func (b *profileBackend) TerminalStartupPromptOutcomes(ctx context.Context, sessionID string, request client.StartupPromptOutcomesRequest) (map[string]client.StartupPromptOutcome, error) {
+func (b *profileBackend) TerminalStartupPromptOutcomes(ctx context.Context, sessionID string, request client.StartupPromptOutcomesRequest) (map[string]wiretypes.StartupPromptOutcome, error) {
 	panic("not implemented")
 }
 
@@ -190,7 +191,7 @@ func (b *profileBackend) MachineDiscoverSetup(ctx context.Context, request clien
 	panic("not implemented")
 }
 
-func (b *profileBackend) MachineCheckProjectDirectories(ctx context.Context, request client.CheckProjectDirectoriesRequest) ([]client.DaemonPair[string, bool], error) {
+func (b *profileBackend) MachineCheckProjectDirectories(ctx context.Context, request client.CheckProjectDirectoriesRequest) ([]wiretypes.DaemonPair[string, bool], error) {
 	panic("not implemented")
 }
 
@@ -325,7 +326,7 @@ func (b *profileBackend) ArchiveSpacePreview(ctx context.Context, request client
 	panic("not implemented")
 }
 
-func (b *profileBackend) TerminalRuntimeChanges(ctx context.Context, request client.RuntimeChangesRequest) (client.RuntimeFrame, error) {
+func (b *profileBackend) TerminalRuntimeChanges(ctx context.Context, request client.RuntimeChangesRequest) (wiretypes.RuntimeFrame, error) {
 	panic("not implemented")
 }
 
@@ -377,11 +378,11 @@ func (b *profileBackend) StoredSessionSummary(ctx context.Context, sessionID str
 	panic("not implemented")
 }
 
-func (b *profileBackend) SessionTail(ctx context.Context, sessionID string, cursor client.RuntimeCursor) (client.SessionTailReply, error) {
+func (b *profileBackend) SessionTail(ctx context.Context, sessionID string, cursor wiretypes.RuntimeCursor) (wiretypes.SessionTailReply, error) {
 	panic("not implemented")
 }
 
-func (b *profileBackend) DecisionCardsAt(ctx context.Context, from *client.RuntimeCursor, cursor client.RuntimeCursor) (client.KeyChanges[core.DecisionCard], bool, error) {
+func (b *profileBackend) DecisionCardsAt(ctx context.Context, from *wiretypes.RuntimeCursor, cursor wiretypes.RuntimeCursor) (wiretypes.KeyChanges[core.DecisionCard], bool, error) {
 	panic("not implemented")
 }
 

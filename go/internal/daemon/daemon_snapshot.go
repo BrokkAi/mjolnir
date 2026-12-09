@@ -11,11 +11,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // sleepUnlessDone waits for d and reports true, or reports false as soon as
@@ -107,7 +109,7 @@ func (r *RuntimeState) refreshBackgroundPolicies() {
 func (r *RuntimeState) ReloadController(ctx context.Context) error {
 	// Serialize installs so an earlier phone publication cannot overwrite
 	// a later completed lifecycle with the controller snapshot it loaded.
-	ack, err := func() (*sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]], error) {
+	ack, err := func() (*async.OneshotReceiver[async.Result[struct{}]], error) {
 		inactivity := r.configMutation.Lock()
 		defer r.configMutation.Unlock()
 		if r.committed != nil {
@@ -116,7 +118,7 @@ func (r *RuntimeState) ReloadController(ctx context.Context) error {
 				return nil, err
 			}
 			r.configureInactivity(inactivity, config.Advanced.AutoAfkMinutes)
-			return withOwner(r, func(owner *runtimeStateOwner) *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]] {
+			return withOwner(r, func(owner *runtimeStateOwner) *async.OneshotReceiver[async.Result[struct{}]] {
 				if ack := owner.installConfig(config); ack != nil {
 					return ack
 				}
@@ -128,7 +130,7 @@ func (r *RuntimeState) ReloadController(ctx context.Context) error {
 			return nil, err
 		}
 		r.configureInactivity(inactivity, loaded.Config.Advanced.AutoAfkMinutes)
-		return withOwner(r, func(owner *runtimeStateOwner) *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]] {
+		return withOwner(r, func(owner *runtimeStateOwner) *async.OneshotReceiver[async.Result[struct{}]] {
 			if ack := owner.installController(loaded); ack != nil {
 				return ack
 			}
@@ -154,7 +156,7 @@ func (r *RuntimeState) ReloadController(ctx context.Context) error {
 // Definitive missing-target evidence belongs to the daemon, including
 // when no terminal is attached. Generic connection failures stay transient.
 func (r *RuntimeState) missingTargetRecord(sessionID string, view *client.ManagedSessionView) (string, string, bool) {
-	if view.Error == nil || view.Error.Kind != client.ViewErrorKindTargetMissing {
+	if view.Error == nil || view.Error.Kind != wiretypes.ViewErrorKindTargetMissing {
 		return "", "", false
 	}
 	detail := view.Error.Detail()

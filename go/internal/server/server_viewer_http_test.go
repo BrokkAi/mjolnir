@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func cookieHeader(cookie string) map[string]string { return map[string]string{"Cookie": cookie} }
@@ -111,11 +112,11 @@ func TestNotificationMessageReadsOnlyTheCurrentFormIdentity(t *testing.T) {
 		holder, requestID := form.holder, form.requestID
 		app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
 			session := snapshot.Sessions.Rows.GetMut("session-1")
-			session.NotificationCard = &client.NotificationCard{
+			session.NotificationCard = &wiretypes.NotificationCard{
 				Badge:  core.NotificationKindNeedsInput,
 				Holder: &holder,
-				Form: &client.CardForm{
-					Source:     client.CardFormSourceElicitation,
+				Form: &wiretypes.CardForm{
+					Source:     wiretypes.CardFormSourceElicitation,
 					RaisedAtMs: 42,
 					RequestID:  requestID,
 					Message:    "Approve this action?",

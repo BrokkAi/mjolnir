@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // MailboxEventRequest is an externally produced item waiting in a session's
@@ -60,6 +61,11 @@ type SessionMessageResponse struct {
 	// UncertainReason and EventKey are internal (serde skip).
 	UncertainReason *string `json:"-"`
 	EventKey        *string `json:"-"`
+}
+
+func (r *SessionMessageResponse) UnmarshalJSON(data []byte) error {
+	type plain SessionMessageResponse
+	return core.SerdeDecodeStruct(data, (*plain)(r), true)
 }
 
 // SessionMessageRequest is a message sent by the CLI or another
@@ -391,14 +397,14 @@ const (
 
 // RelayStateOf is the state of a view: a recorded error outranks the
 // connection flag.
-func RelayStateOf(connected bool, viewError *client.ViewError) RelayState {
+func RelayStateOf(connected bool, viewError *wiretypes.ViewError) RelayState {
 	if viewError != nil {
 		switch viewError.Kind {
-		case client.ViewErrorKindUnreachable:
+		case wiretypes.ViewErrorKindUnreachable:
 			return RelayStateUnreachable
-		case client.ViewErrorKindTargetMissing:
+		case wiretypes.ViewErrorKindTargetMissing:
 			return RelayStateTargetMissing
-		case client.ViewErrorKindProjectionIntegrity:
+		case wiretypes.ViewErrorKindProjectionIntegrity:
 			return RelayStateProjectionIntegrity
 		}
 	}
@@ -988,13 +994,13 @@ func (q *TranscriptQuery) UnmarshalQuery(pairs [][2]string) error {
 		case "role":
 			role, err := parseTranscriptRole(text)
 			if err != nil {
-				return err
+				return queryMemberError(name, err)
 			}
 			query.Role = append(query.Role, role)
 		case "finished_only":
 			value, err := parseQueryValue[bool](text)
 			if err != nil {
-				return err
+				return queryMemberError(name, err)
 			}
 			if finishedSeen {
 				return fmt.Errorf("duplicate field `finished_only`")
@@ -1004,7 +1010,7 @@ func (q *TranscriptQuery) UnmarshalQuery(pairs [][2]string) error {
 		case "after_seq":
 			value, err := parseQueryUint(text)
 			if err != nil {
-				return err
+				return queryMemberError(name, err)
 			}
 			if afterSeen {
 				return fmt.Errorf("duplicate field `after_seq`")
@@ -1014,7 +1020,7 @@ func (q *TranscriptQuery) UnmarshalQuery(pairs [][2]string) error {
 		case "limit":
 			value, err := parseQueryUint(text)
 			if err != nil {
-				return err
+				return queryMemberError(name, err)
 			}
 			if limitSeen {
 				return fmt.Errorf("duplicate field `limit`")

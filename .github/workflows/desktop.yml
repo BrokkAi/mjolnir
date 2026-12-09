@@ -1,0 +1,197 @@
+name: Desktop client
+
+# The Electron client in desktop/. It shares the web viewer's sources, so a
+# change under web/src runs these checks too.
+#
+# Two uses:
+# - On a push or pull request that touches it: typecheck, unit tests, and the
+#   end-to-end test against a real `mj` (the Go build, which is the faster one
+#   to produce here; the same test passes against the Rust build).
+# - Called by release.yml after a release is published, or dispatched by hand
+#   with a tag: build the installers for that tag and attach them to its
+#   GitHub release. Nothing in the release depends on this, so a desktop
+#   packaging failure never blocks or unpublishes a release.
+
+on:
+  push:
+    branches: [ 'master', 'ci/**' ]
+    paths:
+    - 'desktop/**'
+    - 'web/src/**'
+    - '.github/workflows/desktop.yml'
+  pull_request:
+    paths:
+    - 'desktop/**'
+    - 'web/src/**'
+    - '.github/workflows/desktop.yml'
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to build installers for and attach them to
+        required: true
+        type: string
+      commit:
+        description: Exact commit the tag names
+        required: true
+        type: string
+      version:
+        description: Version without the leading v
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build installers for and attach them to
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag || github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Typecheck, unit tests and end-to-end
+    if: ${{ !inputs.tag }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+    - uses: actions/setup-node@v6
+      with:
+        node-version: 24
+        cache: npm
+        cache-dependency-path: desktop/package-lock.json
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: go/go.mod
+        cache-dependency-path: go/go.sum
+    - name: Install dependencies
+      working-directory: desktop
+      run: npm ci
+    - name: Typecheck the renderer, the shared web sources and the main process
+      working-directory: desktop
+      run: npm run typecheck
+    - name: Unit tests
+      working-directory: desktop
+      run: npm test
+    - name: Build mj and mj-worker
+      run: go/scripts/build.sh
+    # The app starts this daemon itself, in the test's own configuration and
+    # data directories, and is followed across a daemon restart.
+    - name: End-to-end against a real daemon
+      working-directory: desktop
+      env:
+        MJ_BIN: ${{ github.workspace }}/go/bin/mj
+      run: xvfb-run -a npm run test:e2e
+
+  package:
+    name: Installers (${{ matrix.name }})
+    if: ${{ inputs.tag }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - name: Linux
+          runner: ubuntu-latest
+          flags: --linux AppImage deb --x64
+        - name: Windows
+          runner: windows-latest
+          flags: --win nsis --x64
+        # One macOS job builds both architectures: the organization allows
+        # five concurrent macOS runners in total.
+        - name: macOS
+          runner: macos-latest
+          flags: --mac dmg zip --x64 --arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+    - name: Resolve the tag
+      id: tag
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        VERSION: ${{ inputs.version }}
+        COMMIT: ${{ inputs.commit }}
+      run: |
+        set -euo pipefail
+        [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "not a release tag: $TAG" >&2; exit 1; }
+        echo "version=${VERSION:-${TAG#v}}" >> "$GITHUB_OUTPUT"
+        echo "ref=${COMMIT:-refs/tags/$TAG}" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v6
+      with:
+        ref: ${{ steps.tag.outputs.ref }}
+        persist-credentials: false
+    - uses: actions/setup-node@v6
+      with:
+        node-version: 24
+        cache: npm
+        cache-dependency-path: desktop/package-lock.json
+    - name: Install dependencies
+      working-directory: desktop
+      run: npm ci
+    - name: Build
+      working-directory: desktop
+      run: npm run build
+    # The installer takes its version from the tag, so desktop/package.json
+    # needs no per-release edit. macOS builds are signed and notarized when
+    # the signing secrets exist, and are left unsigned otherwise.
+    - name: Package
+      working-directory: desktop
+      shell: bash
+      env:
+        VERSION: ${{ steps.tag.outputs.version }}
+        CSC_LINK: ${{ secrets.DESKTOP_MAC_CERTIFICATE }}
+        CSC_KEY_PASSWORD: ${{ secrets.DESKTOP_MAC_CERTIFICATE_PASSWORD }}
+        APPLE_ID: ${{ secrets.DESKTOP_APPLE_ID }}
+        APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.DESKTOP_APPLE_APP_PASSWORD }}
+        APPLE_TEAM_ID: ${{ secrets.DESKTOP_APPLE_TEAM_ID }}
+      run: |
+        set -euo pipefail
+        # An empty certificate variable is read as a certificate to load.
+        [[ -n "${CSC_LINK:-}" ]] || unset CSC_LINK CSC_KEY_PASSWORD
+        [[ -n "${APPLE_ID:-}" ]] || unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+        npx electron-builder ${{ matrix.flags }} --publish never -c.extraMetadata.version="$VERSION"
+    - uses: actions/upload-artifact@v7
+      with:
+        name: desktop-${{ matrix.name }}
+        # Installers, and the update manifests the installed app reads.
+        path: |
+          desktop/release/*.AppImage
+          desktop/release/*.deb
+          desktop/release/*.exe
+          desktop/release/*.exe.blockmap
+          desktop/release/*.dmg
+          desktop/release/*.dmg.blockmap
+          desktop/release/*.zip
+          desktop/release/*.zip.blockmap
+          desktop/release/latest*.yml
+        if-no-files-found: error
+        retention-days: 7
+
+  attach:
+    name: Attach installers to the release
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v8
+      with:
+        pattern: desktop-*
+        path: installers
+        merge-multiple: true
+    - name: Upload to the GitHub release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        set -euo pipefail
+        ls -la installers
+        gh release upload "$TAG" installers/* --clobber

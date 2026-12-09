@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -95,7 +96,7 @@ func lifecycleAAnyArgContains(command *core.CommandSpec, needle string) bool {
 // Rust: `RecordingExecutor` of `target_cleanup_persists_destroying_and_rechecks_the_installed_archive`.
 type targetCleanupRecordingExecutor struct {
 	ctlTestExecutor
-	commands Mutex[[]core.CommandSpec]
+	commands async.Mutex[[]core.CommandSpec]
 }
 
 func newTargetCleanupRecordingExecutor() *targetCleanupRecordingExecutor {
@@ -117,7 +118,7 @@ func (e *targetCleanupRecordingExecutor) recorded() []core.CommandSpec {
 // Rust: `RecordingExecutor` of `podman_close_persists_stopped_before_deferred_storage_cleanup`.
 type podmanCloseRecordingExecutor struct {
 	ctlTestExecutor
-	commands Mutex[[]core.CommandSpec]
+	commands async.Mutex[[]core.CommandSpec]
 }
 
 func newPodmanCloseRecordingExecutor() *podmanCloseRecordingExecutor {
@@ -140,7 +141,7 @@ func (e *podmanCloseRecordingExecutor) recorded() []core.CommandSpec {
 // It counts the commands it is asked to run.
 type forceStopRecordingExecutor struct {
 	ctlTestExecutor
-	calls Mutex[int]
+	calls async.Mutex[int]
 }
 
 func newForceStopRecordingExecutor() *forceStopRecordingExecutor {
@@ -156,7 +157,7 @@ func newForceStopRecordingExecutor() *forceStopRecordingExecutor {
 // It counts the commands it is asked to run.
 type destroyingRetryRecordingExecutor struct {
 	ctlTestExecutor
-	calls Mutex[int]
+	calls async.Mutex[int]
 }
 
 func newDestroyingRetryRecordingExecutor() *destroyingRetryRecordingExecutor {
@@ -174,7 +175,7 @@ func newDestroyingRetryRecordingExecutor() *destroyingRetryRecordingExecutor {
 // were gone already.
 type appleAbsentAlreadyRemovedExecutor struct {
 	ctlTestExecutor
-	commands Mutex[[]core.CommandSpec]
+	commands async.Mutex[[]core.CommandSpec]
 }
 
 func newAppleAbsentAlreadyRemovedExecutor() *appleAbsentAlreadyRemovedExecutor {

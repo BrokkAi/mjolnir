@@ -25,9 +25,9 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/anvilclient"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 const quotaFreshSeconds uint64 = 20 * 60
@@ -163,7 +163,7 @@ func (r *UtilityLlmRuntime) Resolve(ctx context.Context, config *core.Config) ([
 			detail: "no enabled utility model is configured; enable or add a direct utility profile",
 		}
 	}
-	quotas, ok := runUntilCancelled(ctx, func() map[string]client.ProfileQuota { return r.Quotas(supported) })
+	quotas, ok := runUntilCancelled(ctx, func() map[string]wiretypes.ProfileQuota { return r.Quotas(supported) })
 	if !ok {
 		return nil, utilityResolveErrorCancelled()
 	}
@@ -311,11 +311,11 @@ func (r *UtilityLlmRuntime) backend(profileID string, profile *core.HarnessProfi
 
 // Quotas is each profile's stored quota report that is fresh enough to rank
 // by. It reads only the owner's cache and never starts a provider check.
-func (r *UtilityLlmRuntime) Quotas(profiles []UtilityProfile) map[string]client.ProfileQuota {
+func (r *UtilityLlmRuntime) Quotas(profiles []UtilityProfile) map[string]wiretypes.ProfileQuota {
 	now := nowSeconds()
 	type stored struct {
 		profileID string
-		report    *client.ProfileQuota
+		report    *wiretypes.ProfileQuota
 		err       error
 		panicked  any
 	}
@@ -336,7 +336,7 @@ func (r *UtilityLlmRuntime) Quotas(profiles []UtilityProfile) map[string]client.
 		}()
 	}
 
-	reports := map[string]client.ProfileQuota{}
+	reports := map[string]wiretypes.ProfileQuota{}
 	for range profiles {
 		read := <-reads
 		switch {
@@ -793,7 +793,7 @@ func quotaRequest(profileID string, profile *core.HarnessProfile) accounts.Quota
 
 // ClassifyQuota ranks a quota report, or reports false when its quota is
 // exhausted.
-func ClassifyQuota(report *client.ProfileQuota) (UtilityQuotaClass, uint8, bool) {
+func ClassifyQuota(report *wiretypes.ProfileQuota) (UtilityQuotaClass, uint8, bool) {
 	if report.IsUsagePriced() {
 		return UtilityQuotaClassUsagePriced, 100, true
 	}

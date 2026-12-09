@@ -15,8 +15,8 @@ import (
 
 	uv "github.com/charmbracelet/ultraviolet"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // StoppedBySuspend is what the dashboard did about sub-agents whose parent's
@@ -515,7 +515,7 @@ func (d *DashboardState) WorkspacePaneSizesModified(workspaceID string) bool {
 }
 
 func (d *DashboardState) registerWorkspaceTabArea(workspaceID string, area uv.Rectangle) {
-	d.workspaceTabAreas = append(d.workspaceTabAreas, client.DaemonPair[string, uv.Rectangle]{First: workspaceID, Second: area})
+	d.workspaceTabAreas = append(d.workspaceTabAreas, wiretypes.DaemonPair[string, uv.Rectangle]{First: workspaceID, Second: area})
 }
 
 func (d *DashboardState) clearWorkspaceTabAreas() {

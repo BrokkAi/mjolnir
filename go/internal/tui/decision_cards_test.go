@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func decisionFixtureCard(id, sessionID string) core.DecisionCard {
@@ -340,7 +341,7 @@ func TestDecisionDurableAlerts(t *testing.T) {
 			d.SetAlertEvents(0, nil)
 			card := decisionFixtureCard("dec_1", "d1")
 			d.SetDecisionCards([]core.DecisionCard{card})
-			d.SetAlertEvents(1, []client.AlertEvent{{Sequence: 1, Identity: "decision:dec_1", Destination: "d1", Kind: core.NotificationKindNeedsInput, Text: card.Headline}})
+			d.SetAlertEvents(1, []wiretypes.AlertEvent{{Sequence: 1, Identity: "decision:dec_1", Destination: "d1", Kind: core.NotificationKindNeedsInput, Text: card.Headline}})
 			if scenario != "immediate" && len(d.NotificationEvents()) != 0 {
 				t.Fatal("alert ignored delay")
 			}

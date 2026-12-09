@@ -12,54 +12,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
-
-// ViewErrorKind is the kind of a ViewError.
-type ViewErrorKind string
-
-const (
-	ViewErrorKindUnreachable         ViewErrorKind = "unreachable"
-	ViewErrorKindTargetMissing       ViewErrorKind = "target_missing"
-	ViewErrorKindProjectionIntegrity ViewErrorKind = "projection_integrity"
-)
-
-// ViewError is why a session view is not live. Rust's enum (Unreachable,
-// TargetMissing, ProjectionIntegrity, each carrying a detail string) is a
-// single struct here, adjacently tagged by "kind" with the detail under
-// "detail", in snake_case.
-type ViewError struct {
-	Kind    ViewErrorKind
-	Message string
-}
-
-// Detail is the error's detail text.
-func (e ViewError) Detail() string { return e.Message }
-
-func (e ViewError) MarshalJSON() ([]byte, error) {
-	body, err := daemonMarshalJSON(e.Message)
-	if err != nil {
-		return nil, err
-	}
-	return daemonAdjacentJSON("kind", "detail", string(e.Kind), body)
-}
-
-func (e *ViewError) UnmarshalJSON(data []byte) error {
-	name, body, err := daemonSplitAdjacent(data, "kind", "detail")
-	if err != nil {
-		return err
-	}
-	switch kind := ViewErrorKind(name); kind {
-	case ViewErrorKindUnreachable, ViewErrorKindTargetMissing, ViewErrorKindProjectionIntegrity:
-		var message string
-		if err := daemonDecodeRequired(body, "detail", &message); err != nil {
-			return err
-		}
-		*e = ViewError{Kind: kind, Message: message}
-		return nil
-	}
-	return daemonUnknownVariant(name, []string{"unreachable", "target_missing", "projection_integrity"})
-}
 
 type ManagedSessionView struct {
 	Attention core.SessionAttention
@@ -70,7 +26,7 @@ type ManagedSessionView struct {
 	// keeps the value its connection was created with, so a reader can tell
 	// a real reconnect from a routine update.
 	ConnectionGeneration uint64
-	Error                *ViewError
+	Error                *wiretypes.ViewError
 }
 
 type RelayAttachment struct {
@@ -82,12 +38,12 @@ type RelayAttachment struct {
 
 func (v RelayAttachment) MarshalJSON() ([]byte, error) {
 	type plain RelayAttachment
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 func (v *RelayAttachment) UnmarshalJSON(data []byte) error {
 	type plain RelayAttachment
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
 // ReviewerAction is one reviewer operation on the worker. Externally tagged
@@ -148,48 +104,48 @@ func (ReviewerActionResolveRepositories) OperationName() string {
 
 func (v ReviewerActionCaptureDelta) MarshalJSON() ([]byte, error) {
 	type plain ReviewerActionCaptureDelta
-	return sessionExternalStruct("capture_delta", plain(v))
+	return wiretypes.SessionExternalStruct("capture_delta", plain(v))
 }
 
 func (v ReviewerActionRecordReviewed) MarshalJSON() ([]byte, error) {
 	type plain ReviewerActionRecordReviewed
-	return sessionExternalStruct("record_reviewed", plain(v))
+	return wiretypes.SessionExternalStruct("record_reviewed", plain(v))
 }
 
 func (v ReviewerActionRecordOverridden) MarshalJSON() ([]byte, error) {
 	type plain ReviewerActionRecordOverridden
-	return sessionExternalStruct("record_overridden", plain(v))
+	return wiretypes.SessionExternalStruct("record_overridden", plain(v))
 }
 
 func (v ReviewerActionSetReviewBase) MarshalJSON() ([]byte, error) {
 	type plain ReviewerActionSetReviewBase
-	return sessionExternalStruct("set_review_base", plain(v))
+	return wiretypes.SessionExternalStruct("set_review_base", plain(v))
 }
 
 func (v ReviewerActionResolveRepositories) MarshalJSON() ([]byte, error) {
 	type plain ReviewerActionResolveRepositories
-	return sessionExternalStruct("resolve_repositories", plain(v))
+	return wiretypes.SessionExternalStruct("resolve_repositories", plain(v))
 }
 
 // UnmarshalReviewerActionJSON decodes serde's externally tagged form.
 func UnmarshalReviewerActionJSON(data []byte) (ReviewerAction, error) {
-	name, body, err := daemonSplitExternal(data)
+	name, body, err := wiretypes.DaemonSplitExternal(data)
 	if err != nil {
 		return nil, err
 	}
 	switch name {
 	case "capture_delta":
-		return sessionExternalVariant[ReviewerActionCaptureDelta, ReviewerAction](body)
+		return wiretypes.SessionExternalVariant[ReviewerActionCaptureDelta, ReviewerAction](body)
 	case "record_reviewed":
-		return sessionExternalVariant[ReviewerActionRecordReviewed, ReviewerAction](body)
+		return wiretypes.SessionExternalVariant[ReviewerActionRecordReviewed, ReviewerAction](body)
 	case "record_overridden":
-		return sessionExternalVariant[ReviewerActionRecordOverridden, ReviewerAction](body)
+		return wiretypes.SessionExternalVariant[ReviewerActionRecordOverridden, ReviewerAction](body)
 	case "set_review_base":
-		return sessionExternalVariant[ReviewerActionSetReviewBase, ReviewerAction](body)
+		return wiretypes.SessionExternalVariant[ReviewerActionSetReviewBase, ReviewerAction](body)
 	case "resolve_repositories":
-		return sessionExternalVariant[ReviewerActionResolveRepositories, ReviewerAction](body)
+		return wiretypes.SessionExternalVariant[ReviewerActionResolveRepositories, ReviewerAction](body)
 	}
-	return nil, daemonUnknownVariant(name, []string{"capture_delta", "record_reviewed", "record_overridden", "set_review_base", "resolve_repositories"})
+	return nil, wiretypes.DaemonUnknownVariant(name, []string{"capture_delta", "record_reviewed", "record_overridden", "set_review_base", "resolve_repositories"})
 }
 
 // ReviewerOutcome is a reviewer operation's result. Externally tagged in
@@ -224,64 +180,40 @@ func (ReviewerOutcomeRepositories) isReviewerOutcome()     {}
 
 func (v ReviewerOutcomeDelta) MarshalJSON() ([]byte, error) {
 	type plain ReviewerOutcomeDelta
-	return sessionExternalStruct("delta", plain(v))
+	return wiretypes.SessionExternalStruct("delta", plain(v))
 }
 
 func (ReviewerOutcomeBaselineAdvanced) MarshalJSON() ([]byte, error) {
-	return daemonExternalJSON("baseline_advanced", nil)
+	return wiretypes.DaemonExternalJSON("baseline_advanced", nil)
 }
 
 func (v ReviewerOutcomeReviewBaseSet) MarshalJSON() ([]byte, error) {
 	type plain ReviewerOutcomeReviewBaseSet
-	return sessionExternalStruct("review_base_set", plain(v))
+	return wiretypes.SessionExternalStruct("review_base_set", plain(v))
 }
 
 func (v ReviewerOutcomeRepositories) MarshalJSON() ([]byte, error) {
 	type plain ReviewerOutcomeRepositories
-	return sessionExternalStruct("repositories", plain(v))
+	return wiretypes.SessionExternalStruct("repositories", plain(v))
 }
 
 // UnmarshalReviewerOutcomeJSON decodes serde's externally tagged form.
 func UnmarshalReviewerOutcomeJSON(data []byte) (ReviewerOutcome, error) {
-	name, body, err := daemonSplitExternal(data)
+	name, body, err := wiretypes.DaemonSplitExternal(data)
 	if err != nil {
 		return nil, err
 	}
 	switch name {
 	case "delta":
-		return sessionExternalVariant[ReviewerOutcomeDelta, ReviewerOutcome](body)
+		return wiretypes.SessionExternalVariant[ReviewerOutcomeDelta, ReviewerOutcome](body)
 	case "baseline_advanced":
 		return ReviewerOutcomeBaselineAdvanced{}, nil
 	case "review_base_set":
-		return sessionExternalVariant[ReviewerOutcomeReviewBaseSet, ReviewerOutcome](body)
+		return wiretypes.SessionExternalVariant[ReviewerOutcomeReviewBaseSet, ReviewerOutcome](body)
 	case "repositories":
-		return sessionExternalVariant[ReviewerOutcomeRepositories, ReviewerOutcome](body)
+		return wiretypes.SessionExternalVariant[ReviewerOutcomeRepositories, ReviewerOutcome](body)
 	}
-	return nil, daemonUnknownVariant(name, []string{"delta", "baseline_advanced", "review_base_set", "repositories"})
-}
-
-// sessionExternalStruct writes an externally tagged struct variant;
-// fields is a method-less copy of the variant.
-func sessionExternalStruct(name string, fields any) ([]byte, error) {
-	body, err := daemonMarshalStruct(fields)
-	if err != nil {
-		return nil, err
-	}
-	return daemonExternalJSON(name, body)
-}
-
-// sessionExternalVariant decodes the content of an externally tagged struct
-// variant into T.
-func sessionExternalVariant[T any, I any](body []byte) (I, error) {
-	var value T
-	var zero I
-	if body == nil {
-		return zero, errors.New("invalid type: unit variant, expected struct variant")
-	}
-	if err := daemonDecodeStruct(body, &value, false); err != nil {
-		return zero, err
-	}
-	return any(value).(I), nil
+	return nil, wiretypes.DaemonUnknownVariant(name, []string{"delta", "baseline_advanced", "review_base_set", "repositories"})
 }
 
 // SubmitFailure preserves whether a submit failed before delivery or lost its
@@ -487,6 +419,13 @@ func (h SessionHandle) SetConfig(ctx context.Context, key, value string) error {
 	return err
 }
 
+// ConfigResult is the worker's projected result for configuration command
+// commandID: done is false until one is projected; rejection is then nil when
+// the worker applied it.
+func (h SessionHandle) ConfigResult(ctx context.Context, commandID string) (rejection *string, done bool, err error) {
+	return h.backend.ConfigResult(ctx, commandID)
+}
+
 // SetConfigWithID applies a setting under a caller-chosen command id and
 // returns the ordinal at which the relay accepted it. A caller that retries
 // with the same id after a lost reply gets the original ordinal back.
@@ -499,6 +438,22 @@ func (h SessionHandle) applyConfigurationCommand(ctx context.Context, commandID 
 	if err != nil {
 		return 0, err
 	}
+	ordinal, rejection, err := h.AwaitConfigurationResult(ctx, commandID, ordinal)
+	if err != nil {
+		return 0, err
+	}
+	if rejection != nil {
+		return 0, errors.New(*rejection)
+	}
+	return ordinal, nil
+}
+
+// AwaitConfigurationResult is the worker's answer to configuration command
+// commandID, which it accepted at ordinal: the ordinal once applied, or the
+// worker's reason when it rejected the value. An error means the answer
+// could not be learned (no result in time, or the connection failed), so the
+// worker may still apply it.
+func (h SessionHandle) AwaitConfigurationResult(ctx context.Context, commandID string, ordinal uint64) (uint64, *string, error) {
 	wait, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	timedOut := func(err error) error {
@@ -507,25 +462,25 @@ func (h SessionHandle) applyConfigurationCommand(ctx context.Context, commandID 
 	for {
 		rejection, done, err := h.backend.ConfigResult(wait, commandID)
 		if err != nil {
-			return 0, timedOut(err)
+			return 0, nil, timedOut(err)
 		}
 		if done {
 			if rejection != nil {
-				return 0, errors.New(*rejection)
+				return 0, rejection, nil
 			}
 			if err := h.SyncNow(wait); err != nil {
-				return 0, timedOut(err)
+				return 0, nil, timedOut(err)
 			}
-			return ordinal, nil
+			return ordinal, nil, nil
 		}
 		if h.IsStopped() {
-			return 0, errors.New("session stopped while applying configuration")
+			return 0, nil, errors.New("session stopped while applying configuration")
 		}
 		if viewError := h.View().Error; viewError != nil {
-			return 0, fmt.Errorf("configuration connection failed: %s", viewError.Detail())
+			return 0, nil, fmt.Errorf("configuration connection failed: %s", viewError.Detail())
 		}
 		if err := daemonSleep(wait, 50*time.Millisecond); err != nil {
-			return 0, timedOut(err)
+			return 0, nil, timedOut(err)
 		}
 	}
 }
@@ -774,20 +729,20 @@ func NewCommandID(prefix string) (string, error) { return core.NewCommandID(pref
 type ReplacementSessionTestFixture struct {
 	Stopped         SessionHandle
 	Control         SessionControl
-	Submitted       *core.Unbounded[core.RelayCommand]
-	ReplacementView *core.Watch[ManagedSessionView]
+	Submitted       *async.Unbounded[core.RelayCommand]
+	ReplacementView *async.WatchCell[ManagedSessionView]
 }
 
 // replacementTestSession is the fixture's SessionHandleBackend.
 type replacementTestSession struct {
 	// history, when set, receives prompt searches for a test to answer
 	// (test-only in Rust).
-	history         *core.Unbounded[historyTestRequest]
+	history         *async.Unbounded[historyTestRequest]
 	sessionID       string
 	stopped         bool
 	acceptedOrdinal uint64
-	submitted       *core.Unbounded[core.RelayCommand]
-	view            *core.Watch[ManagedSessionView]
+	submitted       *async.Unbounded[core.RelayCommand]
+	view            *async.WatchCell[ManagedSessionView]
 	// seen is the view's change signal as of this handle's last
 	// observation; it is closed once the view changes after that. A handle
 	// is shared between goroutines, and a clone reads it, so seenMu guards it.
@@ -944,7 +899,7 @@ func (c replacementTestControl) Session(ctx context.Context, sessionID string) (
 func NewReplacementSessionTestFixture(sessionID string, acceptedOrdinal uint64) ReplacementSessionTestFixture {
 	// The stopped session's view has lost its sender: it never changes, and
 	// waiting for a change fails.
-	stoppedView := core.NewWatch(ManagedSessionView{})
+	stoppedView := async.NewWatchCell(ManagedSessionView{})
 	stopped := NewSessionHandle(&replacementTestSession{
 		sessionID:       sessionID,
 		stopped:         true,
@@ -954,8 +909,8 @@ func NewReplacementSessionTestFixture(sessionID string, acceptedOrdinal uint64) 
 		viewClosed:      true,
 	})
 
-	view := core.NewWatch(ManagedSessionView{})
-	submitted := core.NewUnbounded[core.RelayCommand]()
+	view := async.NewWatchCell(ManagedSessionView{})
+	submitted := async.NewUnbounded[core.RelayCommand]()
 	replacement := NewSessionHandle(&replacementTestSession{
 		sessionID:       sessionID,
 		acceptedOrdinal: acceptedOrdinal,

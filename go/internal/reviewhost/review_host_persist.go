@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 )
@@ -22,7 +23,7 @@ func BriefSkippedNotice(reason string) string {
 // prepared is one preparation finished. This is the one place that decides
 // whether the review may open: only now are its roots known, and nothing else
 // can run between this decision and the insert into PendingOpen.
-func (s *HostState) prepared(request uint64, prepared Result[Prepared]) {
+func (s *HostState) prepared(request uint64, prepared async.Result[Prepared]) {
 	preparation, found := s.Preparations[request]
 	if !found {
 		// Rust drops the prepared review, which releases its hold.
@@ -38,11 +39,11 @@ func (s *HostState) prepared(request uint64, prepared Result[Prepared]) {
 	// which says more than the cancellation that followed it.
 	if prepared.Err == nil && preparation.Cancel.IsCancelled() {
 		prepared.Value.release()
-		prepared = Result[Prepared]{Err: StartRefusal("review preparation cancelled")}
+		prepared = async.Result[Prepared]{Err: StartRefusal("review preparation cancelled")}
 	}
 	if prepared.Err != nil {
 		s.Publish(sessionID)
-		preparation.Reply.Send(Result[any]{Err: prepared.Err})
+		preparation.Reply.Send(async.Result[any]{Err: prepared.Err})
 		return
 	}
 	ready := prepared.Value
@@ -71,12 +72,12 @@ func (s *HostState) prepared(request uint64, prepared Result[Prepared]) {
 	}
 	if refusal := s.CheckinRefusal(sessionID, roots); refusal != nil {
 		s.Publish(sessionID)
-		preparation.Reply.Send(Result[any]{Err: refusal})
+		preparation.Reply.Send(async.Result[any]{Err: refusal})
 		return
 	}
 	if refusal := s.OpenRefusal(sessionID, ready.Protocol, roots); refusal != nil {
 		s.Publish(sessionID)
-		preparation.Reply.Send(Result[any]{Err: refusal})
+		preparation.Reply.Send(async.Result[any]{Err: refusal})
 		return
 	}
 	handedOn = true
@@ -85,14 +86,14 @@ func (s *HostState) prepared(request uint64, prepared Result[Prepared]) {
 
 // openReview opens a review that may open: allocates it, writes its durable
 // marker, and holds its roots from here on.
-func (s *HostState) openReview(sessionID string, prepared Prepared, cancel *CancellationToken, reply PushReply) {
+func (s *HostState) openReview(sessionID string, prepared Prepared, cancel *async.CancellationToken, reply *async.OneshotSender[async.Result[any]]) {
 	if s.NextEpoch < math.MaxUint64 {
 		s.NextEpoch++
 	}
 	epoch := s.NextEpoch
 	accepted := AcceptedReview(prepared.Captured)
 	fail := func(what string, err error) {
-		reply.Send(Result[any]{Err: StartRefusal(fmt.Sprintf("%s: %v", what, err))})
+		reply.Send(async.Result[any]{Err: StartRefusal(fmt.Sprintf("%s: %v", what, err))})
 		prepared.release()
 	}
 	reviewID, err := core.NewCommandID("review-group")

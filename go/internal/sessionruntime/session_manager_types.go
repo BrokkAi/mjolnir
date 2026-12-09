@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -100,7 +101,7 @@ func (s *StartingSessions) Event(event StartingEvent, view *client.ManagedSessio
 		}
 		event.Reply.Send(result)
 	case StartingEventRegister:
-		var result Result[*StartingSessionRegistration]
+		var result async.Result[*StartingSessionRegistration]
 		if committed == nil {
 			result.Err = errors.New("launch registration requires the durable state feed")
 		} else if _, present := s.phases[event.SessionID]; !present {

@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestSubagentsPageExposesFourCategoryLists(t *testing.T) {
@@ -170,7 +171,7 @@ func TestASaveFromAClientThatPredatesAFieldKeepsTheFilesValue(t *testing.T) {
 	}
 	// `review.reviewers` is always written, so a client that predates it is
 	// the only way it can be missing.
-	original, err := settingsToValue(current)
+	original, err := wiretypes.SettingsToValue(current)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,13 +204,13 @@ func TestExpandingADraftLeavesReviewerEntriesUnchanged(t *testing.T) {
 	draft := settingsJSON(t, `{"review": {"reviewers": [{"model": "gpt-6-terra", "effort": "xhigh"}]}}`)
 	path := []string{}
 	Expand(&draft, &path)
-	if !settingsEqual(settingsPath(draft, "review", "reviewers"), []any{reviewer}) {
+	if !wiretypes.SettingsEqual(settingsPath(draft, "review", "reviewers"), []any{reviewer}) {
 		t.Fatalf("reviewers %s", settingsDisplay(settingsPath(draft, "review", "reviewers")))
 	}
 }
 
 func TestLegacyReviewDefaultsDoNotInsertReviewers(t *testing.T) {
-	if got := Defaults([]string{"review"}, jsonvalue.Object{}); !settingsEqual(got, jsonvalue.Object{}) {
+	if got := Defaults([]string{"review"}, jsonvalue.Object{}); !wiretypes.SettingsEqual(got, jsonvalue.Object{}) {
 		t.Fatalf("defaults %s", settingsDisplay(got))
 	}
 }

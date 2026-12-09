@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -926,7 +926,7 @@ func (o ActionOutcomeFailed) rejection() *apiError {
 // ControllerRequest is one action with the channel its outcome returns on.
 type ControllerRequest struct {
 	Action ControllerAction
-	Reply  *sessionruntime.OneshotSender[ActionOutcome]
+	Reply  *async.OneshotSender[ActionOutcome]
 }
 
 // CreateBundleResponse answers a bundle creation.

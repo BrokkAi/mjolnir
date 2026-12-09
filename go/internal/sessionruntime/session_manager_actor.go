@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 const deferredSubmitCapacity = 32
@@ -28,7 +30,7 @@ type pendingFinalSync struct {
 	trigger      string
 	repositories *[]core.SyncRepository
 	historyOnly  bool
-	reply        *OneshotSender[Result[FinalSyncReceipt]]
+	reply        *async.OneshotSender[async.Result[FinalSyncReceipt]]
 }
 
 // syncTask is the task and cancellation of one background sync (Rust's
@@ -74,9 +76,9 @@ func scheduleMemorySync(target *sessiontypes.RelaySessionTarget, connection *Sta
 	task.task = core.Spawn(func() struct{} {
 		defer guard.Release()
 		err := func() error {
-			loading := core.SpawnBlocking(func() Result[core.Config] {
+			loading := core.SpawnBlocking(func() async.Result[core.Config] {
 				config, err := core.ConfigLoad()
-				return Result[core.Config]{Value: config, Err: err}
+				return async.Result[core.Config]{Value: config, Err: err}
 			})
 			loaded, err := loading.Join(ctx)
 			if err != nil {
@@ -275,19 +277,19 @@ func captureHarnessFailure(ctx context.Context, target *sessiontypes.RelaySessio
 	if target.WorkerRecovery != nil {
 		expectedTarget = target.WorkerRecovery.SourceTarget
 	}
-	capturing := core.SpawnBlocking(func() Result[*HarnessStartupFailure] {
+	capturing := core.SpawnBlocking(func() async.Result[*HarnessStartupFailure] {
 		record, err := store.LoadSessionRecord(id)
 		if err != nil {
-			return Result[*HarnessStartupFailure]{Err: err}
+			return async.Result[*HarnessStartupFailure]{Err: err}
 		}
 		if record == nil {
-			return Result[*HarnessStartupFailure]{}
+			return async.Result[*HarnessStartupFailure]{}
 		}
 		if record.State != core.SessionStateRunning ||
 			(expectedTarget != nil && !core.ValueEqual(record.Target, expectedTarget)) {
-			return Result[*HarnessStartupFailure]{}
+			return async.Result[*HarnessStartupFailure]{}
 		}
-		return Result[*HarnessStartupFailure]{Value: &HarnessStartupFailure{Cause: cause, ObservedUpdatedAt: record.UpdatedAt}}
+		return async.Result[*HarnessStartupFailure]{Value: &HarnessStartupFailure{Cause: cause, ObservedUpdatedAt: record.UpdatedAt}}
 	})
 	captured, err := capturing.Join(ctx)
 	if err != nil {
@@ -296,7 +298,7 @@ func captureHarnessFailure(ctx context.Context, target *sessiontypes.RelaySessio
 	return captured.Value, captured.Err
 }
 
-func applyWorkerRecoveryUpdate(workerRecovery *WatchReceiver[*sessiontypes.WorkerRecoveryPlan], target *sessiontypes.RelaySessionTarget, storageWait **string, lastRecoveryProbe *time.Time, schedule *syncSchedule, viewTx *WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender) bool {
+func applyWorkerRecoveryUpdate(workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan], target *sessiontypes.RelaySessionTarget, storageWait **string, lastRecoveryProbe *time.Time, schedule *syncSchedule, viewTx *async.WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender) bool {
 	next := workerRecovery.BorrowAndUpdate()
 	if workerRecoveryPlanEqual(target.WorkerRecovery, next) {
 		return false
@@ -305,7 +307,7 @@ func applyWorkerRecoveryUpdate(workerRecovery *WatchReceiver[*sessiontypes.Worke
 	hadProbe := !lastRecoveryProbe.IsZero()
 	*lastRecoveryProbe = time.Time{}
 	current := viewTx.Borrow()
-	targetMissing := current.Error != nil && current.Error.Kind == client.ViewErrorKindTargetMissing
+	targetMissing := current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing
 	if *storageWait != nil || targetMissing || hadProbe {
 		*storageWait = nil
 		if targetMissing {
@@ -341,7 +343,7 @@ func reviewerKeyOf(role *string) reviewerKey {
 // actor goroutine is the sole owner of the session's relay connection, its
 // view, its sync schedule and its lease state: everything else reaches it
 // through commands.
-func RunSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *MpscReceiver[ActorCommand], releases *core.Unbounded[ReturnedConnection], retirement *WatchReceiver[bool], viewTx *WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) {
+func RunSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *async.MpscReceiver[ActorCommand], releases *async.Unbounded[ReturnedConnection], retirement *async.WatchReceiver[bool], viewTx *async.WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) {
 	queue := NewActorCommandQueue(commands, target.SessionID)
 	runSessionActorInner(ctx, target, queue, releases, retirement, viewTx, updates, workerRecovery)
 }
@@ -354,7 +356,7 @@ type actorEvent interface{ isActorEvent() }
 
 type (
 	evReturned struct{ returned *ReturnedConnection }
-	evReviewer struct{ result JoinResult[struct{}] }
+	evReviewer struct{ result async.JoinResult[struct{}] }
 	evMemory   struct{ err error }
 	// evMemoryReady wakes the loop to schedule a sync the slot now allows.
 	evMemoryReady struct{}
@@ -399,12 +401,12 @@ type sessionActor struct {
 	ctx            context.Context
 	target         sessiontypes.RelaySessionTarget
 	commands       *ActorCommandQueue
-	releases       *core.Unbounded[ReturnedConnection]
-	retirement     *WatchReceiver[bool]
-	viewTx         *WatchSender[client.ManagedSessionView]
+	releases       *async.Unbounded[ReturnedConnection]
+	retirement     *async.WatchReceiver[bool]
+	viewTx         *async.WatchSender[client.ManagedSessionView]
 	updates        CoalescedUpdateSender
-	workerRecovery *WatchReceiver[*sessiontypes.WorkerRecoveryPlan]
-	policies       *WatchReceiver[map[string]SessionModelPolicy]
+	workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan]
+	policies       *async.WatchReceiver[map[string]SessionModelPolicy]
 
 	connection *StandaloneSession
 	// credentialsOwed: the session is owed a credential sync: a job was
@@ -424,10 +426,10 @@ type sessionActor struct {
 	lifecycle         ActorLifecycle
 	deferredSubmits   []DeferredSubmit
 	nextLeaseID       uint64
-	reviewerTasks     *JoinSet[struct{}]
+	reviewerTasks     *async.JoinSet[struct{}]
 	// reviewerConnections and reviewerTails are keyed by role.
 	reviewerConnections map[reviewerKey]*cachedRelayClient
-	reviewerTails       map[reviewerKey]*OneshotReceiver[struct{}]
+	reviewerTails       map[reviewerKey]*async.OneshotReceiver[struct{}]
 	reviewerContext     context.Context
 	reviewerCancel      context.CancelFunc
 	schedule            syncSchedule
@@ -456,16 +458,16 @@ type sessionActor struct {
 	memoryPending bool
 	livePending   *string
 	finalPending  []pendingFinalSync
-	finalActive   *OneshotSender[Result[FinalSyncReceipt]]
-	liveResult    *OneshotReceiver[Result[*FinalSyncReceipt]]
-	projection    *core.Unbounded[ProjectionRequest]
+	finalActive   *async.OneshotSender[async.Result[FinalSyncReceipt]]
+	liveResult    *async.OneshotReceiver[async.Result[*FinalSyncReceipt]]
+	projection    *async.Unbounded[ProjectionRequest]
 	liveLastError *lastSyncError
 	// late holds events a blocking wait consumed from its source while the
 	// loop chose another event: they still have to be handled.
 	late []actorEvent
 }
 
-func runSessionActorInner(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *ActorCommandQueue, releases *core.Unbounded[ReturnedConnection], retirement *WatchReceiver[bool], viewTx *WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) {
+func runSessionActorInner(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *ActorCommandQueue, releases *async.Unbounded[ReturnedConnection], retirement *async.WatchReceiver[bool], viewTx *async.WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) {
 	actor := newSessionActor(ctx, target, commands, releases, retirement, viewTx, updates, workerRecovery)
 	defer commands.Close()
 	defer updates.Release()
@@ -473,7 +475,7 @@ func runSessionActorInner(ctx context.Context, target sessiontypes.RelaySessionT
 }
 
 // newSessionActor is the state of an actor that has not run yet.
-func newSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *ActorCommandQueue, releases *core.Unbounded[ReturnedConnection], retirement *WatchReceiver[bool], viewTx *WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) *sessionActor {
+func newSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget, commands *ActorCommandQueue, releases *async.Unbounded[ReturnedConnection], retirement *async.WatchReceiver[bool], viewTx *async.WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, workerRecovery *async.WatchReceiver[*sessiontypes.WorkerRecoveryPlan]) *sessionActor {
 	reviewerContext, reviewerCancel := context.WithCancel(ctx)
 	storageChanged, stopStorage := targetsStorageSubscribe()
 	return &sessionActor{
@@ -489,9 +491,9 @@ func newSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget
 		credentialsOwed:     true,
 		nextCPURead:         time.Now(),
 		nextLeaseID:         1,
-		reviewerTasks:       NewJoinSet[struct{}](),
+		reviewerTasks:       async.NewJoinSet[struct{}](),
 		reviewerConnections: map[reviewerKey]*cachedRelayClient{},
-		reviewerTails:       map[reviewerKey]*OneshotReceiver[struct{}]{},
+		reviewerTails:       map[reviewerKey]*async.OneshotReceiver[struct{}]{},
 		reviewerContext:     reviewerContext,
 		reviewerCancel:      reviewerCancel,
 		schedule:            syncScheduleImmediately(),
@@ -501,7 +503,7 @@ func newSessionActor(ctx context.Context, target sessiontypes.RelaySessionTarget
 		ownerChanges:        updates.SessionGate.Subscribe(),
 		repairOwnerChanges:  updates.SessionGate.Subscribe(),
 		memorySlot:          updates.SessionGate.ProjectMemorySyncSlot(target.SessionID),
-		projection:          core.NewUnbounded[ProjectionRequest](),
+		projection:          async.NewUnbounded[ProjectionRequest](),
 		liveLastError:       &lastSyncError{},
 	}
 }
@@ -569,18 +571,18 @@ func (a *sessionActor) publishConnected(snapshot core.ManagedSessionSnapshot) {
 
 // publishUnreachable publishes the last snapshot with an error and no
 // connection.
-func (a *sessionActor) publishFailure(err *client.ViewError) {
+func (a *sessionActor) publishFailure(err *wiretypes.ViewError) {
 	snapshot := a.viewTx.Borrow().Snapshot
 	PublishView(a.target.SessionID, client.ManagedSessionView{Snapshot: snapshot, Error: err}, a.viewTx, a.updates)
 }
 
-func viewUnreachable(detail string) *client.ViewError {
-	return &client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: detail}
+func viewUnreachable(detail string) *wiretypes.ViewError {
+	return &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: detail}
 }
 
 func (a *sessionActor) targetMissing() bool {
 	current := a.viewTx.Borrow()
-	return current.Error != nil && current.Error.Kind == client.ViewErrorKindTargetMissing
+	return current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing
 }
 
 // beginPass is the top of one pass through the loop: it reconciles what the
@@ -607,7 +609,7 @@ func (a *sessionActor) beginPass() bool {
 	}
 	if protocol != nil && *protocol < core.RelayLiveSyncProtocol && len(a.finalPending) > 0 {
 		for _, pending := range a.finalPending {
-			pending.reply.Send(Result[FinalSyncReceipt]{Err: errors.New("worker does not support live sync (protocol too old)")})
+			pending.reply.Send(async.Result[FinalSyncReceipt]{Err: errors.New("worker does not support live sync (protocol too old)")})
 		}
 		a.finalPending = nil
 		a.livePending = nil
@@ -616,8 +618,8 @@ func (a *sessionActor) beginPass() bool {
 		trigger := a.finalPending[0].trigger
 		a.livePending = &trigger
 	}
-	resultTx, resultRx := NewOneshot[Result[*FinalSyncReceipt]]()
-	var projection *core.Unbounded[ProjectionRequest]
+	resultTx, resultRx := async.NewOneshot[async.Result[*FinalSyncReceipt]]()
+	var projection *async.Unbounded[ProjectionRequest]
 	var selectedRepositories *[]core.SyncRepository
 	historyOnly := false
 	if len(a.finalPending) > 0 {
@@ -632,9 +634,9 @@ func (a *sessionActor) beginPass() bool {
 					return nil, errors.New("live sync repository provider is unavailable")
 				}
 				id := target.SessionID
-				providing := core.SpawnBlocking(func() Result[SyncInputs] {
+				providing := core.SpawnBlocking(func() async.Result[SyncInputs] {
 					inputs, err := repositoryProvider(id, selectedRepositories)
-					return Result[SyncInputs]{Value: inputs, Err: err}
+					return async.Result[SyncInputs]{Value: inputs, Err: err}
 				})
 				provided, err := providing.Join(ctx)
 				if err != nil {
@@ -660,7 +662,7 @@ func (a *sessionActor) beginPass() bool {
 			}()
 			// The receipt carries the exclusion on; every other end releases
 			// it here, as dropping the guard does.
-			sent := resultTx.Send(Result[*FinalSyncReceipt]{Value: receipt, Err: err})
+			sent := resultTx.Send(async.Result[*FinalSyncReceipt]{Value: receipt, Err: err})
 			if receipt == nil || !sent {
 				guard.Release()
 			}
@@ -957,7 +959,7 @@ func (a *sessionActor) handle(event actorEvent) (stop bool) {
 			a.handleReturned(*event.returned)
 		}
 	case evReviewer:
-		if event.result.Err != nil && !errors.Is(event.result.Err, ErrAborted) {
+		if event.result.Err != nil && !errors.Is(event.result.Err, async.ErrAborted) {
 			slog.Error("reviewer operation task failed", "session_id", a.target.SessionID, "error", event.result.Err)
 		}
 	case evMemory:
@@ -1131,7 +1133,7 @@ func (a *sessionActor) handleMemoryDone(taskErr error) {
 	a.memory.task = nil
 	if result := a.liveResult; result != nil {
 		a.liveResult = nil
-		answer := Result[*FinalSyncReceipt]{Err: errors.New("live sync task ended without a result")}
+		answer := async.Result[*FinalSyncReceipt]{Err: errors.New("live sync task ended without a result")}
 		if value, pending, err := result.TryRecv(); !pending && err == nil {
 			answer = value
 		}
@@ -1145,11 +1147,11 @@ func (a *sessionActor) handleMemoryDone(taskErr error) {
 		} else {
 			switch {
 			case answer.Err != nil:
-				reply.Send(Result[FinalSyncReceipt]{Err: answer.Err})
+				reply.Send(async.Result[FinalSyncReceipt]{Err: answer.Err})
 			case answer.Value == nil:
-				reply.Send(Result[FinalSyncReceipt]{Err: errors.New("final sync produced no receipt")})
+				reply.Send(async.Result[FinalSyncReceipt]{Err: errors.New("final sync produced no receipt")})
 			default:
-				if !reply.Send(Result[FinalSyncReceipt]{Value: *answer.Value}) {
+				if !reply.Send(async.Result[FinalSyncReceipt]{Value: *answer.Value}) {
 					answer.Value.SyncExclusion.Release()
 				}
 			}
@@ -1204,15 +1206,12 @@ type tickSync struct {
 func (a *sessionActor) syncForTick(ctx context.Context) (tick tickSync) {
 	now := time.Now()
 	cpuDue := !now.Before(a.nextCPURead)
-	var cpuReply *Result[*core.SessionCpuUsage]
-	reads := GuardianReadActor{}
-	if classifier, ok := a.updates.GuardianStage1.Get(); ok {
-		reads.Classifier = classifier
+	var cpuReply *async.Result[*core.SessionCpuUsage]
+	reads := GuardianReadActor{
+		Classifier: a.updates.GuardianStage1,
+		Recorder:   a.updates.GuardianStats,
+		History:    a.updates.History,
 	}
-	if recorder, ok := a.updates.GuardianStats.Get(); ok {
-		reads.Recorder = recorder
-	}
-	reads.History = a.updates.History
 	snapshot, err := syncActorConnectionReads(ctx, a.updates.SessionGate, &a.target, &a.connection, &reads, cpuDue, &cpuReply, &tick.deferredRepair)
 	if err != nil {
 		tick.err = err
@@ -1221,19 +1220,19 @@ func (a *sessionActor) syncForTick(ctx context.Context) (tick tickSync) {
 	tick.observedAt = actorNow()
 	if cpuDue {
 		a.nextCPURead = now.Add(10 * time.Second)
-		var result Result[*core.SessionCpuUsage]
+		var result async.Result[*core.SessionCpuUsage]
 		if cpuReply != nil {
 			result = *cpuReply
 		}
-		var value *client.SessionCpuView
+		var value *wiretypes.SessionCpuView
 		switch {
 		case result.Err == nil && result.Value != nil:
-			value = &client.SessionCpuView{State: client.SessionCpuViewMeasured, Usage: *result.Value}
+			value = &wiretypes.SessionCpuView{State: wiretypes.SessionCpuViewMeasured, Usage: *result.Value}
 		case result.Err == nil:
 		case IsFinalRejection(result.Err):
 			var rejected *RelayRejected
 			errors.As(result.Err, &rejected)
-			value = &client.SessionCpuView{State: client.SessionCpuViewUnavailable, Reason: rejected.Err.Message}
+			value = &wiretypes.SessionCpuView{State: wiretypes.SessionCpuViewUnavailable, Reason: rejected.Err.Message}
 		default:
 			tick.err = result.Err
 			return tick
@@ -1380,11 +1379,11 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		case recoveryDue:
 			detail += "; checking whether the relay worker is dead"
 		}
-		kind := client.ViewErrorKindUnreachable
+		kind := wiretypes.ViewErrorKindUnreachable
 		if integrity {
-			kind = client.ViewErrorKindProjectionIntegrity
+			kind = wiretypes.ViewErrorKindProjectionIntegrity
 		}
-		a.publishFailure(&client.ViewError{Kind: kind, Message: detail})
+		a.publishFailure(&wiretypes.ViewError{Kind: kind, Message: detail})
 	}
 	// A session whose record has reached a terminal state is never coming
 	// back on this actor. Without this the actor reconnects to a socket that
@@ -1546,11 +1545,11 @@ func (a *sessionActor) recoverWorker(cause error) {
 			detail = fmt.Sprintf("the worker working directory %s is missing; resume this session from its recovery archive to restore it", outcome.WorkspaceMissing)
 		}
 		for _, pending := range a.finalPending {
-			pending.reply.Send(Result[FinalSyncReceipt]{Err: fmt.Errorf("the session's target is missing; %s", detail)})
+			pending.reply.Send(async.Result[FinalSyncReceipt]{Err: fmt.Errorf("the session's target is missing; %s", detail)})
 		}
 		a.finalPending = nil
 		a.livePending = nil
-		a.publishFailure(&client.ViewError{Kind: client.ViewErrorKindTargetMissing, Message: detail})
+		a.publishFailure(&wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: detail})
 	}
 }
 
@@ -1596,7 +1595,7 @@ func (a *sessionActor) handleCommand(command ActorCommand) (stop bool) {
 		}
 		return false
 	}
-	if current := a.viewTx.Borrow(); current.Error != nil && current.Error.Kind == client.ViewErrorKindTargetMissing {
+	if current := a.viewTx.Borrow(); current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing {
 		// A lifecycle lease may attach to a worker it explicitly restored;
 		// its returned connection clears this view.
 		allowed := false
@@ -1719,7 +1718,7 @@ func (a *sessionActor) handleReviewer(command ActorCommandReviewer) {
 		// A lifecycle operation owns the connection, and a reviewer action
 		// is not worth deferring: the user is waiting on its answer now.
 		slog.Debug("rejecting a reviewer action while the session is leased", "session_id", id, "operation", command.Action.OperationName())
-		if !command.Reply.Send(Result[client.ReviewerOutcome]{Err: errors.New(reservedForLifecycle)}) {
+		if !command.Reply.Send(async.Result[client.ReviewerOutcome]{Err: errors.New(reservedForLifecycle)}) {
 			slog.Debug("reviewer rejection receiver was already closed", "session_id", id, "operation", "reviewer")
 		}
 		return
@@ -1732,7 +1731,7 @@ func (a *sessionActor) handleReviewer(command ActorCommandReviewer) {
 		cached = &cachedRelayClient{}
 		a.reviewerConnections[key] = cached
 	}
-	finished, tail := NewOneshot[struct{}]()
+	finished, tail := async.NewOneshot[struct{}]()
 	previous := a.reviewerTails[key]
 	a.reviewerTails[key] = tail
 	target := a.target
@@ -1781,7 +1780,7 @@ func (a *sessionActor) handleStopBackgroundTask(command ActorCommandStopBackgrou
 // relayOperation runs one request on the connection after a sync, publishes
 // the snapshot it leaves, drops a connection a failure left in doubt and
 // answers reply with the failure's text.
-func (a *sessionActor) relayOperation(operation string, failed string, receiverClosed string, reply *OneshotSender[error], request func(ctx context.Context) error) {
+func (a *sessionActor) relayOperation(operation string, failed string, receiverClosed string, reply *async.OneshotSender[error], request func(ctx context.Context) error) {
 	id := a.target.SessionID
 	if a.lifecycle.IsLeased() {
 		slog.Debug("rejecting a relay operation while session is leased", "session_id", id, "operation", operation)
@@ -1889,7 +1888,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 		if idleSuspend {
 			refusal = core.RefusalPrecondition("cannot suspend: session has a review in progress; retry later or pass --interrupt")
 		}
-		if !reply.Send(Result[*ManagedSessionLease]{Err: refusal}) {
+		if !reply.Send(async.Result[*ManagedSessionLease]{Err: refusal}) {
 			slog.Debug("idle lease requester disconnected", "session_id", id)
 		}
 		return
@@ -1897,7 +1896,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 	if a.lifecycle.IsLeased() {
 		slog.Error("owner granted conflicting session relay leases", "session_id", id,
 			"requested", admission.Label, "active", a.lifecycle.ActiveLease.Admission.Label)
-		if !reply.Send(Result[*ManagedSessionLease]{Err: errors.New("session already has a lifecycle operation")}) {
+		if !reply.Send(async.Result[*ManagedSessionLease]{Err: errors.New("session already has a lifecycle operation")}) {
 			slog.Debug("lease rejection receiver was already closed", "session_id", id, "operation", "lease")
 		}
 		return
@@ -1906,7 +1905,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 	if _, err := syncActorConnectionWithRepair(a.ctx, a.updates.SessionGate, &a.target, &a.connection, &a.repairWaiting); err != nil {
 		a.dropConnection()
 		slog.Warn("could not sync before leasing the session", "session_id", id, "error", err)
-		if !reply.Send(Result[*ManagedSessionLease]{Err: err}) {
+		if !reply.Send(async.Result[*ManagedSessionLease]{Err: err}) {
 			slog.Debug("lease requester disconnected", "session_id", id)
 		}
 		return
@@ -1924,31 +1923,31 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 			idleContext := core.NewIdleContext(replacement.Harness, replacement.Replacement)
 			return !a.connection.OperationalState().IdleFor(&idleContext, leaseDecidedAtMs).IsIdle()
 		}() {
-		if !reply.Send(Result[*ManagedSessionLease]{Err: SessionNotIdle{}}) {
+		if !reply.Send(async.Result[*ManagedSessionLease]{Err: SessionNotIdle{}}) {
 			slog.Debug("idle lease requester disconnected", "session_id", id)
 		}
 		return
 	}
 	if idleSuspend {
 		if a.connection.ProtocolVersion() < core.RelayAtomicSuspendProtocol {
-			reply.Send(Result[*ManagedSessionLease]{Err: core.RefusalPrecondition("cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt")})
+			reply.Send(async.Result[*ManagedSessionLease]{Err: core.RefusalPrecondition("cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt")})
 			return
 		}
 		_, busy, err := a.connection.ReserveSuspendIdle(a.ctx, suspend.CommandID)
 		switch {
 		case err != nil:
 			a.dropConnection()
-			reply.Send(Result[*ManagedSessionLease]{Err: err})
+			reply.Send(async.Result[*ManagedSessionLease]{Err: err})
 			return
 		case busy != nil:
-			reply.Send(Result[*ManagedSessionLease]{Err: core.RefusalPrecondition(fmt.Sprintf("cannot suspend: %s; retry later or pass --interrupt", busy))})
+			reply.Send(async.Result[*ManagedSessionLease]{Err: core.RefusalPrecondition(fmt.Sprintf("cannot suspend: %s; retry later or pass --interrupt", busy))})
 			return
 		}
 		held, failure := a.holdIdleSuspend(reply, suspend.CommandID)
 		if !held {
 			a.dropConnection()
 			if failure != nil {
-				reply.Send(Result[*ManagedSessionLease]{Err: failure})
+				reply.Send(async.Result[*ManagedSessionLease]{Err: failure})
 			}
 			return
 		}
@@ -1966,7 +1965,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 	// before receive cannot strand the actor.
 	lease := &ManagedSessionLease{SessionID: id, LeaseID: &leaseID, Connection: a.connection, Releases: command.Returns}
 	a.connection = nil
-	if reply.Send(Result[*ManagedSessionLease]{Value: lease}) {
+	if reply.Send(async.Result[*ManagedSessionLease]{Value: lease}) {
 		a.lifecycle.ActivateLease(leaseID, admission)
 		activated = true
 		return
@@ -1983,7 +1982,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 // holdIdleSuspend waits for the worker to reach its checkpoint barrier with
 // the suspend reservation held. held is false when it must not lease: failure
 // is then what to tell the requester, or nil when the requester is gone.
-func (a *sessionActor) holdIdleSuspend(reply *OneshotSender[Result[*ManagedSessionLease]], commandID string) (held bool, failure error) {
+func (a *sessionActor) holdIdleSuspend(reply *async.OneshotSender[async.Result[*ManagedSessionLease]], commandID string) (held bool, failure error) {
 	deadline := time.Now().Add(idleSuspendBarrierTimeout)
 	for {
 		if reply.IsClosed() {
@@ -2072,7 +2071,7 @@ func (a *sessionActor) shutdown() {
 	}
 	// A final sync that never ran has no one to answer it.
 	for _, pending := range a.finalPending {
-		pending.reply.Send(Result[FinalSyncReceipt]{Err: errors.New("session manager stopped")})
+		pending.reply.Send(async.Result[FinalSyncReceipt]{Err: errors.New("session manager stopped")})
 	}
 	a.finalPending = nil
 	if a.connection != nil {
@@ -2088,7 +2087,7 @@ func (a *sessionActor) shutdown() {
 		if !ok {
 			break
 		}
-		if joined.Err != nil && !errors.Is(joined.Err, ErrAborted) {
+		if joined.Err != nil && !errors.Is(joined.Err, async.ErrAborted) {
 			slog.Error("reviewer operation task failed during shutdown", "session_id", id, "error", joined.Err)
 		}
 	}
@@ -2132,7 +2131,7 @@ func (a *sessionActor) shutdown() {
 // DeliverSubmit submits one relay command and publishes the resulting
 // snapshot. Live and deferred submissions share this path so both report
 // identical results.
-func DeliverSubmit(ctx context.Context, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, submission DeferredSubmit, viewTx *WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, repairWaiting **core.RefusalCause) {
+func DeliverSubmit(ctx context.Context, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, submission DeferredSubmit, viewTx *async.WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender, repairWaiting **core.RefusalCause) {
 	id := target.SessionID
 	reply := submission.Reply
 	if policy, ok := updates.ModelPolicies.Borrow()[id]; ok {
@@ -2382,9 +2381,9 @@ func SubmitActorCommand(ctx context.Context, gate *core.RecoveryGate, target *se
 			if !beforeConnect {
 				key = mailboxKey
 			}
-			reading := core.SpawnBlocking(func() Result[store.ActorSubmissionSnapshot] {
+			reading := core.SpawnBlocking(func() async.Result[store.ActorSubmissionSnapshot] {
 				snapshot, err := store.ActorSubmissionCheck(sessionID, key)
-				return Result[store.ActorSubmissionSnapshot]{Value: snapshot, Err: err}
+				return async.Result[store.ActorSubmissionSnapshot]{Value: snapshot, Err: err}
 			})
 			read, err := reading.Join(ctx)
 			if err == nil {
@@ -2485,7 +2484,7 @@ func mailboxSubmissionStateDebug(state store.MailboxSubmissionState) string {
 // RunReviewerOperation performs one repository capture operation on an
 // independent relay connection. cached holds the connection across calls;
 // ctx ending cancels the operation.
-func RunReviewerOperation(ctx context.Context, target sessiontypes.RelaySessionTarget, role *string, action client.ReviewerAction, reply *OneshotSender[Result[client.ReviewerOutcome]], cached *cachedRelayClient) {
+func RunReviewerOperation(ctx context.Context, target sessiontypes.RelaySessionTarget, role *string, action client.ReviewerAction, reply *async.OneshotSender[async.Result[client.ReviewerOutcome]], cached *cachedRelayClient) {
 	operation := action.OperationName()
 	runContext, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
@@ -2501,9 +2500,9 @@ func RunReviewerOperation(ctx context.Context, target sessiontypes.RelaySessionT
 		case <-runContext.Done():
 		}
 	}()
-	result := func() Result[client.ReviewerOutcome] {
+	result := func() async.Result[client.ReviewerOutcome] {
 		if ctx.Err() != nil {
-			return Result[client.ReviewerOutcome]{Err: errors.New("reviewer operation cancelled for session lifecycle change")}
+			return async.Result[client.ReviewerOutcome]{Err: errors.New("reviewer operation cancelled for session lifecycle change")}
 		}
 		started := time.Now()
 		cached.mu.Lock()
@@ -2518,7 +2517,7 @@ func RunReviewerOperation(ctx context.Context, target sessiontypes.RelaySessionT
 		if relay == nil {
 			connected, err := ConnectRelayClient(runContext, &target.Spec, target.SessionID)
 			if err != nil {
-				return Result[client.ReviewerOutcome]{Err: err}
+				return async.Result[client.ReviewerOutcome]{Err: err}
 			}
 			relay = connected
 		}
@@ -2532,7 +2531,7 @@ func RunReviewerOperation(ctx context.Context, target sessiontypes.RelaySessionT
 		} else {
 			relay.Close()
 		}
-		return Result[client.ReviewerOutcome]{Value: outcome, Err: err}
+		return async.Result[client.ReviewerOutcome]{Value: outcome, Err: err}
 	}()
 	cancelRun()
 	<-watching
@@ -2659,11 +2658,11 @@ func SyncActorConnection(ctx context.Context, gate *core.RecoveryGate, target *s
 }
 
 func syncActorConnectionWithRepair(ctx context.Context, gate *core.RecoveryGate, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, repairWaiting **core.RefusalCause) (*core.ManagedSessionSnapshot, error) {
-	var discarded *Result[*core.SessionCpuUsage]
+	var discarded *async.Result[*core.SessionCpuUsage]
 	return syncActorConnectionReads(ctx, gate, target, connection, nil, false, &discarded, repairWaiting)
 }
 
-func syncActorConnectionReads(ctx context.Context, gate *core.RecoveryGate, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, actor *GuardianReadActor, cpu bool, cpuReply **Result[*core.SessionCpuUsage], deferredRepair **core.RefusalCause) (*core.ManagedSessionSnapshot, error) {
+func syncActorConnectionReads(ctx context.Context, gate *core.RecoveryGate, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, actor *GuardianReadActor, cpu bool, cpuReply **async.Result[*core.SessionCpuUsage], deferredRepair **core.RefusalCause) (*core.ManagedSessionSnapshot, error) {
 	var observation *store.WorkerPermit
 	startupOwned := false
 	if target.WorkerRecovery != nil {
@@ -2672,15 +2671,15 @@ func syncActorConnectionReads(ctx context.Context, gate *core.RecoveryGate, targ
 			permit       *store.WorkerPermit
 			startupOwned bool
 		}
-		admitting := core.SpawnBlocking(func() Result[admitted] {
+		admitting := core.SpawnBlocking(func() async.Result[admitted] {
 			// If there is no intent, a snapshot cannot complete one. Skip
 			// ownership so ordinary actor sync never competes with a swap.
 			intent, err := store.LoadWorkerRestart(id)
 			if err != nil {
-				return Result[admitted]{Err: err}
+				return async.Result[admitted]{Err: err}
 			}
 			if intent == nil {
-				return Result[admitted]{}
+				return async.Result[admitted]{}
 			}
 			attempt, refusal := gate.TryStart(id, core.BackgroundWorkWorkerObservation)
 			if refusal != nil {
@@ -2688,18 +2687,19 @@ func syncActorConnectionReads(ctx context.Context, gate *core.RecoveryGate, targ
 				// Only a holder that starts or replaces the worker owns this
 				// durable boot and reports its launch failure; a copy or
 				// credential sync does not.
-				return Result[admitted]{Value: admitted{startupOwned: refusal.WorkerOwned}}
+				return async.Result[admitted]{Value: admitted{startupOwned: refusal.WorkerOwned}}
 			}
 			defer attempt.Release()
 			permit, err := store.WorkerPermitAcquire(ctx, id, attempt)
-			return Result[admitted]{Value: admitted{permit: permit}, Err: err}
+			return async.Result[admitted]{Value: admitted{permit: permit}, Err: err}
 		})
 		joined, err := admitting.Join(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("admit worker readiness observation: %w", err)
 		}
+		// Rust's `.await.context(..)??` names only the failed task above.
 		if joined.Err != nil {
-			return nil, fmt.Errorf("admit worker readiness observation: %w", joined.Err)
+			return nil, joined.Err
 		}
 		observation, startupOwned = joined.Value.permit, joined.Value.startupOwned
 	}
@@ -2717,7 +2717,7 @@ func syncActorConnectionReads(ctx context.Context, gate *core.RecoveryGate, targ
 
 // syncConnectionOnce connects the actor's session when it has no connection
 // and syncs it otherwise.
-func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, actor *GuardianReadActor, cpu bool, cpuReply **Result[*core.SessionCpuUsage], deferredRepair **core.RefusalCause, observation *store.WorkerPermit) (*core.ManagedSessionSnapshot, error) {
+func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, actor *GuardianReadActor, cpu bool, cpuReply **async.Result[*core.SessionCpuUsage], deferredRepair **core.RefusalCause, observation *store.WorkerPermit) (*core.ManagedSessionSnapshot, error) {
 	if *connection == nil {
 		fresh, err := ConnectStandaloneSession(ctx, target)
 		if err != nil {
@@ -2754,9 +2754,9 @@ func syncConnectionOnce(ctx context.Context, gate *core.RecoveryGate, target *se
 				if record := committed.State.Sessions.GetShared(target.SessionID); record != nil {
 					if commandID, command, _, ok := NotificationsRead(fresh.OperationalState(), record.ViewedThroughEventOrdinal); ok {
 						sessionID := target.SessionID
-						checking := core.SpawnBlocking(func() Result[store.ActorSubmissionSnapshot] {
+						checking := core.SpawnBlocking(func() async.Result[store.ActorSubmissionSnapshot] {
 							snapshot, err := store.ActorSubmissionCheck(sessionID, nil)
-							return Result[store.ActorSubmissionSnapshot]{Value: snapshot, Err: err}
+							return async.Result[store.ActorSubmissionSnapshot]{Value: snapshot, Err: err}
 						})
 						read, err := checking.Join(ctx)
 						if err == nil {
@@ -3022,7 +3022,7 @@ func ViewIsUnchanged(current *client.ManagedSessionView, next *client.ManagedSes
 		core.ValueEqual(currentSession.QueuedPrompts, nextSession.QueuedPrompts)
 }
 
-func PublishView(sessionID string, view client.ManagedSessionView, watch *WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender) {
+func PublishView(sessionID string, view client.ManagedSessionView, watch *async.WatchSender[client.ManagedSessionView], updates CoalescedUpdateSender) {
 	// Compare and replace under one lock acquisition; a separate Borrow check
 	// would reacquire the lock and invite the read-then-write deadlock this
 	// function's callers must avoid.
@@ -3100,16 +3100,16 @@ func LoadProjection(ctx context.Context, sessionID string) (core.MaterializedSes
 		window     core.ProjectionWindow
 		generation uint64
 	}
-	loading := core.SpawnBlocking(func() Result[loaded] {
+	loading := core.SpawnBlocking(func() async.Result[loaded] {
 		session, window, generation, err := store.LoadMaterializedActorProjectionWithGeneration(sessionID)
 		if err != nil {
-			return Result[loaded]{Err: err}
+			return async.Result[loaded]{Err: err}
 		}
 		if session == nil || window == nil {
 			empty := core.MaterializedSessionEmpty(sessionID)
-			return Result[loaded]{Value: loaded{session: empty, window: core.ProjectionWindowOf(&empty)}}
+			return async.Result[loaded]{Value: loaded{session: empty, window: core.ProjectionWindowOf(&empty)}}
 		}
-		return Result[loaded]{Value: loaded{session: *session, window: *window, generation: generation}}
+		return async.Result[loaded]{Value: loaded{session: *session, window: *window, generation: generation}}
 	})
 	joined, err := loading.Join(ctx)
 	if err != nil {

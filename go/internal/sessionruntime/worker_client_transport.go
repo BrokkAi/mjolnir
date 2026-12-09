@@ -73,13 +73,18 @@ func (c *RelayClient) Close() {
 			child.Close()
 			return
 		}
+		reaped := relayProxyWork.begin()
 		go func() {
+			defer reaped()
 			reapKilledRelayProxy(child, sessionID)
 			_ = lease
 		}()
 		return
 	}
+	// A reaper polls its proxy, so it can outlast the proxy by one poll.
+	reaped := relayProxyWork.begin()
 	go func() {
+		defer reaped()
 		reapDroppedRelayProxy(child, sessionID)
 		// Hold the lease until the reaper has finished with the child.
 		_ = lease

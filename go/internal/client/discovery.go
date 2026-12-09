@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // DetectScope is which section of the configuration a detection run fills
@@ -26,7 +27,7 @@ func (s *DetectScope) UnmarshalText(text []byte) error {
 		*s = value
 		return nil
 	}
-	return daemonUnknownVariant(string(text), []string{"Profiles", "Runtimes"})
+	return wiretypes.DaemonUnknownVariant(string(text), []string{"Profiles", "Runtimes"})
 }
 
 // SetupDetection is what one detection run found: entries for the scope it
@@ -35,28 +36,28 @@ func (s *DetectScope) UnmarshalText(text []byte) error {
 type SetupDetection struct {
 	Scope DetectScope `json:"scope"`
 	// Config is decoded with environment sources only (sourceConfig).
-	Config           core.Config           `json:"config"`
-	ProfileReadiness map[string]*string    `json:"profile_readiness"`
-	RejectedRuntimes []RejectedRuntime     `json:"rejected_runtimes"`
-	Machines         []MachineRuntimeProbe `json:"machines"`
+	Config           core.Config                     `json:"config"`
+	ProfileReadiness map[string]*string              `json:"profile_readiness"`
+	RejectedRuntimes []wiretypes.RejectedRuntime     `json:"rejected_runtimes"`
+	Machines         []wiretypes.MachineRuntimeProbe `json:"machines"`
 }
 
 func (v SetupDetection) MarshalJSON() ([]byte, error) {
 	type plain SetupDetection
-	return daemonMarshalStruct(plain(v))
+	return wiretypes.DaemonMarshalStruct(plain(v))
 }
 
 // UnmarshalJSON reads Config with environment sources only, as Rust's
 // source_config does, and every other field as serde does.
 func (v *SetupDetection) UnmarshalJSON(data []byte) error {
 	var wire struct {
-		Scope            DetectScope           `json:"scope"`
-		Config           json.RawMessage       `json:"config"`
-		ProfileReadiness map[string]*string    `json:"profile_readiness"`
-		RejectedRuntimes []RejectedRuntime     `json:"rejected_runtimes"`
-		Machines         []MachineRuntimeProbe `json:"machines"`
+		Scope            DetectScope                     `json:"scope"`
+		Config           json.RawMessage                 `json:"config"`
+		ProfileReadiness map[string]*string              `json:"profile_readiness"`
+		RejectedRuntimes []wiretypes.RejectedRuntime     `json:"rejected_runtimes"`
+		Machines         []wiretypes.MachineRuntimeProbe `json:"machines"`
 	}
-	if err := daemonDecodeStruct(data, &wire, false); err != nil {
+	if err := wiretypes.DaemonDecodeStruct(data, &wire, false); err != nil {
 		return err
 	}
 	config, err := sourceConfig(wire.Config)

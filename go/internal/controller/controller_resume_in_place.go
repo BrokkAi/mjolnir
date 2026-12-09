@@ -22,10 +22,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -261,11 +261,11 @@ func (c *Controller) restoreSessionInPlaceWithMode(ctx context.Context, sessionI
 				V1 string
 			}{ordinal, digest}
 		}
-		var projectionBuild *core.JoinHandle[sessionruntime.Result[core.MaterializedSession]]
+		var projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]]
 		if projectionRebuildRequired(storedFrontier, canonicalSession.EventFrontier, canonicalSession.EventFrontierDigest) {
-			projectionBuild = core.SpawnBlocking(func() sessionruntime.Result[core.MaterializedSession] {
+			projectionBuild = core.SpawnBlocking(func() async.Result[core.MaterializedSession] {
 				materialized, err := transcript.MaterializedSessionFromCanonical(sessionID, canonicalSession)
-				return sessionruntime.Result[core.MaterializedSession]{Value: materialized, Err: err}
+				return async.Result[core.MaterializedSession]{Value: materialized, Err: err}
 			})
 		}
 

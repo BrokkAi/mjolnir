@@ -6,7 +6,7 @@ pub fn defaults(path: &[String], value: &Value) -> Value {
     let key = path.last().map(String::as_str).unwrap_or("");
     match path.first().map(String::as_str).unwrap_or("") {
         "" => {
-            json!({"sessions_side":"left", "spinner":"scan", "theme":"midnight", "advanced":{}, "notify":{}, "phone":{}, "review":{}, "github":{}, "guardian":{}, "jev":{}, "daemon":{}, "sessionwiki":{}, "subagents":{}, "keys":{"prefix":mj_core::config::DEFAULT_PREFIX}, "profiles":{}, "machines":{}, "targets":{}, "bundles":{}})
+            json!({"sessions_side":"left", "spinner":"scan", "theme":"midnight", "advanced":{}, "notify":{}, "phone":{}, "review":{}, "github":{}, "guardian":{}, "jev":{}, "daemon":{}, "sessionwiki":{}, "subagents":{}, "keys":{"prefix":mj_core::config::DEFAULT_PREFIX}, "profiles":{}, "machines":{}, "targets":{}, "bundles":{}, "mcp":{"servers":{}}})
         }
         "guardian" if path.len() == 1 => {
             let g = mj_core::config::GuardianConfig::default();
@@ -16,10 +16,16 @@ pub fn defaults(path: &[String], value: &Value) -> Value {
             json!({"enabled":true,"bind":mj_core::config::PhoneConfig::default().bind,"tailscale_detect":true,"tls_cert":null,"tls_key":null})
         }
         "advanced" => {
-            json!({"detailed_activity_clocks":false,"session_order":"project","symbols":null,
+            let mut fields = json!({"detailed_activity_clocks":false,"session_order":"project","symbols":null,
                    "tool_output":"grouped",
                    "tool_output_lines":mj_core::config::DEFAULT_TOOL_OUTPUT_LINES,
-                   "auto_afk_minutes":0})
+                   "auto_afk_minutes":0});
+            // Only where both builds are published is there a build to pick.
+            // A value the file already has still shows, so it can be cleared.
+            if mj_core::config::Implementation::choice_available_here() {
+                fields["implementation"] = Value::Null;
+            }
+            fields
         }
         "notify" => {
             json!({"mode":"terminal","bell":true,"delay_seconds":2,"title":true})
@@ -67,6 +73,8 @@ pub fn defaults(path: &[String], value: &Value) -> Value {
                 json!({"kind":"podman-volume"})
             }
         }
+        "mcp" if path.len() == 1 => json!({"servers":{}}),
+        "mcp" if path.len() == 3 => json!({"command":"","args":[],"env":{}}),
         "bundles" if path.len() == 2 => json!({"primary_repo":"main","repositories":[]}),
         "bundles" if path.len() == 4 => repository_default(),
         _ => json!({}),
@@ -302,6 +310,7 @@ pub fn label(key: &str) -> String {
         "tool_output" => "Tool calls",
         "tool_output_lines" => "Tool output lines",
         "auto_afk_minutes" => "Auto-AFK after (minutes)",
+        "implementation" => "Implementation",
         "notify" => "Notifications",
         "mode" => "Notify through",
         "bell" => "Ring the terminal bell",
@@ -404,6 +413,11 @@ pub fn field_label(path: &[String]) -> String {
         ["machines", _, "build_cache", "scheduler", "memory"] => {
             "Compile admission budget".to_owned()
         }
+        ["mcp"] => "MCP Servers".to_owned(),
+        ["mcp", "servers"] => "Servers".to_owned(),
+        ["mcp", "servers", _, "command"] => "Command".to_owned(),
+        ["mcp", "servers", _, "args"] => "Arguments".to_owned(),
+        ["mcp", "servers", _, "env"] => "Environment variables".to_owned(),
         _ => label(path.last().map(String::as_str).unwrap_or("")),
     }
 }
@@ -466,6 +480,7 @@ pub fn null_label(path: &[String], draft: &Value) -> String {
         // Unset symbols follow the terminal: ASCII on the Linux console or
         // without a UTF-8 locale, Unicode otherwise.
         ["advanced", "symbols"] => "Follows the terminal".to_owned(),
+        ["advanced", "implementation"] => "Keeps the installed build".to_owned(),
         // The backend emits no CPU or memory flag, so the container competes
         // for the whole machine.
         ["targets", _, "cpus" | "memory"] => "No limit".to_owned(),
@@ -553,9 +568,14 @@ pub fn section_summary(
                 .filter(|minutes| *minutes > 0)
                 .map(|minutes| format!(" · auto-AFK after {minutes} min"))
                 .unwrap_or_default();
+            let build = match section["implementation"].as_str() {
+                Some("go") => " · Go build",
+                Some("rust") => " · Rust build",
+                _ => "",
+            };
             match on {
-                0 => format!("All off{order}{tools}{auto_afk}"),
-                count => format!("{count} on{order}{tools}{auto_afk}"),
+                0 => format!("All off{order}{tools}{auto_afk}{build}"),
+                count => format!("{count} on{order}{tools}{auto_afk}{build}"),
             }
         }
         "notify" => match section["mode"].as_str() {
@@ -564,6 +584,7 @@ pub fn section_summary(
             _ => "Terminal".to_owned(),
         },
         "profiles" | "machines" | "targets" | "bundles" => named_entries(section),
+        "mcp" => named_entries(&section["servers"]),
         "phone" => {
             if section["enabled"] == Value::Bool(false) {
                 "Off".to_owned()
@@ -916,6 +937,10 @@ pub fn choices(path: &[String], draft: &Value) -> Vec<Value> {
     if key == "symbols" && path.first().is_some_and(|key| key == "advanced") {
         return vec![Value::Null, "unicode".into(), "ascii".into()];
     }
+    // Unset keeps whichever build is installed, so it is a choice too.
+    if path == ["advanced", "implementation"] {
+        return vec![Value::Null, "rust".into(), "go".into()];
+    }
     if key == "profile" {
         let mut values = vec![Value::Null];
         if let Some(entries) = draft["profiles"].as_object() {
@@ -983,6 +1008,24 @@ pub fn specific_help(path: &[String]) -> Option<&'static str> {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        ["mcp"] | ["mcp", "servers"] => {
+            return Some(
+                "Stdio MCP servers every new session receives, in every harness. Running sessions keep the servers they started with.",
+            );
+        }
+        ["mcp", "servers", _, "command"] => {
+            return Some(
+                "Executable the session runs to start the server: a name on the session's PATH or an absolute path where the session runs.",
+            );
+        }
+        ["mcp", "servers", _, "args"] => {
+            return Some("Arguments passed to the command, one per entry.");
+        }
+        ["mcp", "servers", _, "env"] => {
+            return Some(
+                "Variables set for the server. Values typed here are stored as literal text; `mj mcp add --env-from-env` or `--env-from-secret` stores a reference instead.",
+            );
+        }
         ["targets", _, "gpus"] => {
             return Some(
                 "Expose NVIDIA GPUs to the container: \"all\" or comma-separated device IDs (for example \"0,1\"). Leave blank to disable.",
@@ -1100,6 +1143,9 @@ pub fn specific_help(path: &[String]) -> Option<&'static str> {
         }
         "auto_afk_minutes" => {
             "Enter AFK after this many minutes without input in the terminal or web UI. Input resets the timer. 0 disables automatic AFK. Use the AFK return action to come back."
+        }
+        "implementation" => {
+            "Run the Rust or the Go build. mj installs the other build of the newest release the next time it starts in a terminal; sessions keep running. The Go build is published for Linux release installs only."
         }
         "bundles" => {
             "Projects can contain one or more repositories. Choose the main repository where the agent starts."

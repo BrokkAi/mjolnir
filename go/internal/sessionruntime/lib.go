@@ -20,5 +20,5 @@
 // of state and everything else asks it through a command channel. The
 // session manager task owns the actor table; each session actor owns its
 // relay connection, view and lease state; the credential coordinator task
-// owns the renewal tasks. See runtime_support.go for the channel types.
+// owns the renewal tasks. See package async for the channel types.
 package sessionruntime

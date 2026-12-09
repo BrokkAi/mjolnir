@@ -17,9 +17,9 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // parkedStored is `stored.sessions[id]`: the stored record, which must exist.
@@ -122,7 +122,7 @@ func TestSuspendingAParentRemovesItsParkedSubAgentsWithoutStartingOrWarning(t *t
 		owner.publishView(closedID, view)
 		return struct{}{}
 	})
-	var replica client.RuntimeReplica
+	var replica wiretypes.RuntimeReplica
 	feedApply(t, &replica, feedMustChanges(t, state, nil, false))
 	cursor := feedCursor(&replica)
 	if cursor == nil {
@@ -130,7 +130,7 @@ func TestSuspendingAParentRemovesItsParkedSubAgentsWithoutStartingOrWarning(t *t
 	}
 	reply, err := state.SessionTail(ctx, closedID, *cursor)
 	parkedMust(t, err)
-	if reply.Kind != client.SessionTailReplyTail {
+	if reply.Kind != wiretypes.SessionTailReplyTail {
 		t.Fatalf("session tail kind = %v, want a tail", reply.Kind)
 	}
 	if !parkedFileExists(detail) {
@@ -143,7 +143,7 @@ func TestSuspendingAParentRemovesItsParkedSubAgentsWithoutStartingOrWarning(t *t
 	feedApply(t, &replica, feedMustChanges(t, state, cursor, false))
 	reply, err = state.SessionTail(ctx, closedID, *replica.Cursor)
 	parkedMust(t, err)
-	if reply.Kind != client.SessionTailReplyNoTail {
+	if reply.Kind != wiretypes.SessionTailReplyNoTail {
 		t.Fatalf("session tail kind = %v, want no tail", reply.Kind)
 	}
 	if _, ok := state.SessionRecord(closedID); ok {

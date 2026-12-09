@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -57,7 +58,7 @@ const specStreamQueueChunks int = 4
 // serializer holds the whole encoding while the command reads it chunk by
 // chunk through the same bounded queue. The bytes are serde's.
 func sendSpecStreamed(executor core.CommandExecutor, command *core.CommandSpec, spec any, operation string) (core.CommandOutput, error) {
-	queue := make(chan sessionruntime.Result[[]byte], specStreamQueueChunks)
+	queue := make(chan async.Result[[]byte], specStreamQueueChunks)
 	// Closed once the command is done reading, so a serializer blocked on a
 	// full queue stops.
 	gone := make(chan struct{})
@@ -69,7 +70,7 @@ func sendSpecStreamed(executor core.CommandExecutor, command *core.CommandSpec, 
 		if err != nil {
 			// The command must not see a truncated spec as a whole one.
 			select {
-			case queue <- sessionruntime.Result[[]byte]{Err: errors.New(err.Error())}:
+			case queue <- async.Result[[]byte]{Err: errors.New(err.Error())}:
 			case <-gone:
 			}
 			serialized <- err
@@ -100,7 +101,7 @@ func sendSpecStreamed(executor core.CommandExecutor, command *core.CommandSpec, 
 
 type chunkWriter struct {
 	chunk  []byte
-	sender chan<- sessionruntime.Result[[]byte]
+	sender chan<- async.Result[[]byte]
 	// gone is closed when nothing reads the chunks any more.
 	gone <-chan struct{}
 }
@@ -112,7 +113,7 @@ func (c *chunkWriter) sendChunk() error {
 	chunk := c.chunk
 	c.chunk = make([]byte, 0, specStreamChunkBytes)
 	select {
-	case c.sender <- sessionruntime.Result[[]byte]{Value: chunk}:
+	case c.sender <- async.Result[[]byte]{Value: chunk}:
 		return nil
 	case <-c.gone:
 		return io.ErrClosedPipe
@@ -145,7 +146,7 @@ func (c *chunkWriter) Flush() error {
 
 type chunkReader struct {
 	current  *bytes.Reader
-	receiver <-chan sessionruntime.Result[[]byte]
+	receiver <-chan async.Result[[]byte]
 }
 
 // Rust: `Read::read`.

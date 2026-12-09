@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -26,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 
 	schema "github.com/BrokkAi/acp-go/schema"
 )
@@ -133,7 +135,7 @@ func startTestDashboardHTTPAPIOn(t *testing.T, state *RuntimeState, listener net
 	if err != nil {
 		t.Fatal(err)
 	}
-	actionTx, _ := sessionruntime.NewMpsc[server.ControllerRequest](1)
+	actionTx, _ := async.NewMpsc[server.ControllerRequest](1)
 	options, err := server.NewServerOptions(
 		address,
 		snapshots,
@@ -141,7 +143,7 @@ func startTestDashboardHTTPAPIOn(t *testing.T, state *RuntimeState, listener net
 		server.ServerRequests{ActionTx: actionTx},
 		server.BrowserSource{
 			Revisions: state.revisions.subscribe(),
-			Views: func(cursor *client.RuntimeCursor) (server.BrowserViews, error) {
+			Views: func(cursor *wiretypes.RuntimeCursor) (server.BrowserViews, error) {
 				return state.browserViews(cursor)
 			},
 		},
@@ -164,6 +166,25 @@ func startTestDashboardHTTPAPIOn(t *testing.T, state *RuntimeState, listener net
 		t.Fatal(err)
 	}
 	return testHTTPAPI{HTTP: http, Shutdown: shutdown, stopped: stopped}
+}
+
+// testRuntimeStateLoadingTheStore is `test_runtime_state_loading_the_store`: a
+// runtime whose controller comes from the real store, for the tests that
+// exercise a daemon operation end to end in an isolated data directory.
+func testRuntimeStateLoadingTheStore(t *testing.T) *RuntimeState {
+	t.Helper()
+	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(remote.Shutdown.Close)
+	recovery := remote.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
 }
 
 // testRuntimeStateLoadingTheStoreWithLiveRecovery is
@@ -224,7 +245,7 @@ func (m *testRemoteManager) controlForTest() sessionruntime.SessionManagerContro
 
 // nextSubmit is the free `next_submit`: the text of the next prompt the
 // daemon submits, and the reply to answer it with.
-func nextSubmit(t *testing.T, manager *testRemoteManager) (string, *sessionruntime.OneshotSender[sessionruntime.ClientSubmitReply]) {
+func nextSubmit(t *testing.T, manager *testRemoteManager) (string, *async.OneshotSender[sessionruntime.ClientSubmitReply]) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

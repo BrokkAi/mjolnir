@@ -360,7 +360,7 @@ Unit tests are colocated in module-level `#[cfg(test)]` blocks. `mj-cli/tests/` 
 Check-ins run CI on Linux only. The macOS and Windows lanes run nightly, on
 manual dispatch of `nightly.yml`, and on every release tag. After a
 platform-sensitive change, dispatch `nightly.yml` on master to check it before
-the next night's run.
+the next night's run; `-f lanes=windows` or `-f lanes=macos` runs one lane.
 
 ## Harness pins
 

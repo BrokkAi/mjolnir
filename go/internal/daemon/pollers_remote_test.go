@@ -20,13 +20,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // remoteTestModule is `module_path!()` of the Rust test module.
@@ -129,8 +130,8 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	writeDaemonMetadata(t, metadata)
 	store.InstallIsolatedTestWriter()
 	state := testRuntimeState(t)
-	initial := client.RuntimeProjection{}
-	initial.Metadata.NotificationCards = &core.SnapshotMap[string, client.NotificationCard]{}
+	initial := wiretypes.RuntimeProjection{}
+	initial.Metadata.NotificationCards = &core.SnapshotMap[string, wiretypes.NotificationCard]{}
 	if _, err := store.ReconcileNotifications(&initial); err != nil {
 		t.Fatal(err)
 	}
@@ -138,18 +139,18 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bootstrapFrame.Kind != client.RuntimeFrameSnapshot || bootstrapFrame.Projection == nil {
+	if bootstrapFrame.Kind != wiretypes.RuntimeFrameSnapshot || bootstrapFrame.Projection == nil {
 		t.Fatal("expected runtime bootstrap")
 	}
 	identity, shutdown, httpServer := tailAPI(t, metadata, state)
-	held := client.RuntimeBootstrap{
+	held := wiretypes.RuntimeBootstrap{
 		Cursor:     bootstrapFrame.Cursor,
 		Projection: *bootstrapFrame.Projection,
 	}.IntoReplica()
 	// No card is open, so there is nothing to stream before the long poll.
 	held.DecisionCardsSynced = true
-	replica := controller.NewMutex(held)
-	scopes := core.NewWatch(map[string]struct{}{})
+	replica := async.NewMutex(held)
+	scopes := async.NewWatchCell(map[string]struct{}{})
 	accepted := make(chan struct{}, 1)
 	scopeRequested := make(chan struct{}, 1)
 	releaseScope := make(chan struct{}, 1)
@@ -186,7 +187,7 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	revision := replica.Lock().Projection.Revision
 	replica.Unlock()
 	type polled struct {
-		projection client.RuntimeProjection
+		projection wiretypes.RuntimeProjection
 		err        error
 	}
 	poll := make(chan polled, 1)
@@ -211,15 +212,15 @@ func bootstrapPollKeepsTails(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the changed scope was not requested")
 	}
-	publication := client.RuntimeProjection{}
-	cards := core.SnapshotMap[string, client.NotificationCard]{}
+	publication := wiretypes.RuntimeProjection{}
+	cards := core.SnapshotMap[string, wiretypes.NotificationCard]{}
 	holder := "child"
-	cards.Insert("parent", client.NotificationCard{
+	cards.Insert("parent", wiretypes.NotificationCard{
 		SinceMs: 1,
 		Badge:   core.NotificationKindNeedsInput,
 		Holder:  &holder,
-		Form: &client.CardForm{
-			Source:     client.CardFormSourceElicitation,
+		Form: &wiretypes.CardForm{
+			Source:     wiretypes.CardFormSourceElicitation,
 			RaisedAtMs: 1,
 			RequestID:  "test",
 			Message:    "Caught up",
@@ -328,8 +329,8 @@ func TestPollingReadsTheOpenDecisionCardsAtTheReplicasCursorBeforePublishing(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	replica := controller.NewMutex(client.RuntimeBootstrap{Cursor: frame.Cursor, Projection: *frame.Projection}.IntoReplica())
-	scopes := core.NewWatch(map[string]struct{}{})
+	replica := async.NewMutex(wiretypes.RuntimeBootstrap{Cursor: frame.Cursor, Projection: *frame.Projection}.IntoReplica())
+	scopes := async.NewWatchCell(map[string]struct{}{})
 	check := func(what string) {
 		t.Helper()
 		published, err := pollDaemonRuntime(t.Context(), replica, 0, scopes)
@@ -349,7 +350,7 @@ func TestPollingReadsTheOpenDecisionCardsAtTheReplicasCursorBeforePublishing(t *
 	// The daemon dropped this cursor: the snapshot that replaces it is
 	// followed by its cards before the poll returns.
 	held := replica.Lock()
-	held.Cursor = &client.RuntimeCursor{Incarnation: "previous-daemon", Sequence: 42}
+	held.Cursor = &wiretypes.RuntimeCursor{Incarnation: "previous-daemon", Sequence: 42}
 	held.DecisionCardsSynced = false
 	held.Projection.DecisionCards = core.SnapshotMap[string, core.DecisionCard]{}
 	replica.Unlock()
@@ -420,16 +421,16 @@ func TestAnExpiredTailCursorDuringCardCatchUpDoesNotDropPendingAlerts(t *testing
 			IsolatedStore(t.TempDir()))
 		return
 	}
-	alert := func(sequence uint64) client.AlertEvent {
-		return client.AlertEvent{Sequence: sequence, Identity: fmt.Sprintf("alert-%d", sequence), Destination: "d", SessionTitle: "s", Text: "t", Kind: core.NotificationKindNeedsInput}
+	alert := func(sequence uint64) wiretypes.AlertEvent {
+		return wiretypes.AlertEvent{Sequence: sequence, Identity: fmt.Sprintf("alert-%d", sequence), Destination: "d", SessionTitle: "s", Text: "t", Kind: core.NotificationKindNeedsInput}
 	}
-	snapshotFrame := func(sequence uint64) client.RuntimeFrame {
-		projection := client.RuntimeProjection{}
+	snapshotFrame := func(sequence uint64) wiretypes.RuntimeFrame {
+		projection := wiretypes.RuntimeProjection{}
 		projection.Metadata.AlertHighSequence = 10
-		projection.Metadata.AlertEvents = []client.AlertEvent{alert(9), alert(10)}
-		return client.RuntimeFrame{
-			Kind:       client.RuntimeFrameSnapshot,
-			Cursor:     client.RuntimeCursor{Incarnation: "daemon", Sequence: sequence, AlertSequence: 10},
+		projection.Metadata.AlertEvents = []wiretypes.AlertEvent{alert(9), alert(10)}
+		return wiretypes.RuntimeFrame{
+			Kind:       wiretypes.RuntimeFrameSnapshot,
+			Cursor:     wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: sequence, AlertSequence: 10},
 			Projection: &projection,
 		}
 	}
@@ -463,17 +464,17 @@ func TestAnExpiredTailCursorDuringCardCatchUpDoesNotDropPendingAlerts(t *testing
 		_, _ = w.Write([]byte(`{"done":true}` + "\n"))
 	})
 	api.HandleFunc("/api/v1/sessions/session/tail", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(client.SessionTailReply{Kind: client.SessionTailReplyResetRequired})
+		_ = json.NewEncoder(w).Encode(wiretypes.SessionTailReply{Kind: wiretypes.SessionTailReplyResetRequired})
 	})
 	serveFakeDaemon(t, api)
 
 	// The consumer has been handed alerts through 8 and holds no cursor.
-	held := client.RuntimeReplica{}
+	held := wiretypes.RuntimeReplica{}
 	held.Projection.Metadata.AlertHighSequence = 8
-	replica := controller.NewMutex(held)
-	scopes := core.NewWatch(map[string]struct{}{})
+	replica := async.NewMutex(held)
+	scopes := async.NewWatchCell(map[string]struct{}{})
 	type polled struct {
-		projection client.RuntimeProjection
+		projection wiretypes.RuntimeProjection
 		err        error
 	}
 	poll := make(chan polled, 1)
@@ -519,12 +520,12 @@ func TestAnExpiredTailCursorDuringCardCatchUpDoesNotDropPendingAlerts(t *testing
 // in order, recording what each asked.
 type fakeCardDaemon struct {
 	mu        sync.Mutex
-	frames    []client.RuntimeFrame
+	frames    []wiretypes.RuntimeFrame
 	streams   []string
 	frameAsk  []client.RuntimeChangesRequest
 	streamAsk []struct {
-		From   *client.RuntimeCursor `json:"from"`
-		Cursor client.RuntimeCursor  `json:"cursor"`
+		From   *wiretypes.RuntimeCursor `json:"from"`
+		Cursor wiretypes.RuntimeCursor  `json:"cursor"`
 	}
 }
 
@@ -545,15 +546,15 @@ func (d *fakeCardDaemon) serve(t *testing.T) {
 		}
 		frame := d.frames[0]
 		d.frames = d.frames[1:]
-		if frame.Kind == client.RuntimeFrameDelta && request.Cursor != nil {
+		if frame.Kind == wiretypes.RuntimeFrameDelta && request.Cursor != nil {
 			frame.From = *request.Cursor
 		}
 		_ = json.NewEncoder(w).Encode(frame)
 	})
 	api.HandleFunc("/api/v1/decision-cards/stream", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
-			From   *client.RuntimeCursor `json:"from"`
-			Cursor client.RuntimeCursor  `json:"cursor"`
+			From   *wiretypes.RuntimeCursor `json:"from"`
+			Cursor wiretypes.RuntimeCursor  `json:"cursor"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Errorf("card stream request: %v", err)
@@ -583,7 +584,7 @@ func cardLine(t *testing.T, id, headline string) string {
 	return string(line) + "\n"
 }
 
-func heldDeck(replica *client.RuntimeReplica) map[string]string {
+func heldDeck(replica *wiretypes.RuntimeReplica) map[string]string {
 	deck := map[string]string{}
 	for id, card := range replica.Projection.DecisionCards.All() {
 		deck[id] = card.Headline
@@ -603,10 +604,10 @@ func TestADeferredCardBurstUpdatesTheHeldDeckFromTheChangesBetweenTheCursors(t *
 			IsolatedStore(t.TempDir()))
 		return
 	}
-	base := client.RuntimeCursor{Incarnation: "daemon", Sequence: 1, AlertSequence: 8}
-	next := client.RuntimeCursor{Incarnation: "daemon", Sequence: 2, AlertSequence: 8}
+	base := wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 1, AlertSequence: 8}
+	next := wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 2, AlertSequence: 8}
 	daemon := &fakeCardDaemon{
-		frames: []client.RuntimeFrame{{Kind: client.RuntimeFrameDelta, Cursor: next, Changes: &client.RuntimeDelta{DecisionCardsDeferred: true}}},
+		frames: []wiretypes.RuntimeFrame{{Kind: wiretypes.RuntimeFrameDelta, Cursor: next, Changes: &wiretypes.RuntimeDelta{DecisionCardsDeferred: true}}},
 		streams: []string{
 			cardLine(t, "dec_new", "added") + `{"card":`, // the connection breaks inside a line
 			cardLine(t, "dec_new", "added") + cardLine(t, "dec_edit", "edited") + `{"removed":"dec_close"}` + "\n" + `{"done":true}` + "\n",
@@ -614,14 +615,14 @@ func TestADeferredCardBurstUpdatesTheHeldDeckFromTheChangesBetweenTheCursors(t *
 	}
 	daemon.serve(t)
 
-	held := client.RuntimeReplica{Cursor: &base, DecisionCardsSynced: true}
+	held := wiretypes.RuntimeReplica{Cursor: &base, DecisionCardsSynced: true}
 	held.Projection.Metadata.AlertHighSequence = 8
 	for id, headline := range map[string]string{"dec_stay": "stays", "dec_edit": "before", "dec_close": "closes"} {
 		held.Projection.DecisionCards.Insert(id, core.DecisionCard{DecisionID: id, SessionID: "lead", Headline: headline})
 	}
 	stayed := held.Projection.DecisionCards.GetShared("dec_stay")
-	replica := controller.NewMutex(held)
-	scopes := core.NewWatch(map[string]struct{}{})
+	replica := async.NewMutex(held)
+	scopes := async.NewWatchCell(map[string]struct{}{})
 
 	if _, err := pollDaemonRuntime(t.Context(), replica, 0, scopes); err == nil {
 		t.Fatal("a stream that broke inside a line published")
@@ -671,17 +672,17 @@ func TestADroppedCardBaseFallsBackToASnapshotAndEveryCardKeepingAlerts(t *testin
 			IsolatedStore(t.TempDir()))
 		return
 	}
-	base := client.RuntimeCursor{Incarnation: "daemon", Sequence: 1, AlertSequence: 8}
-	snapshot := client.RuntimeProjection{}
+	base := wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 1, AlertSequence: 8}
+	snapshot := wiretypes.RuntimeProjection{}
 	snapshot.Metadata.AlertHighSequence = 10
-	snapshot.Metadata.AlertEvents = []client.AlertEvent{
+	snapshot.Metadata.AlertEvents = []wiretypes.AlertEvent{
 		{Sequence: 9, Identity: "alert-9", Destination: "d", SessionTitle: "s", Text: "t", Kind: core.NotificationKindNeedsInput},
 		{Sequence: 10, Identity: "alert-10", Destination: "d", SessionTitle: "s", Text: "t", Kind: core.NotificationKindNeedsInput},
 	}
 	daemon := &fakeCardDaemon{
-		frames: []client.RuntimeFrame{
-			{Kind: client.RuntimeFrameDelta, Cursor: client.RuntimeCursor{Incarnation: "daemon", Sequence: 2, AlertSequence: 8}, Changes: &client.RuntimeDelta{DecisionCardsDeferred: true}},
-			{Kind: client.RuntimeFrameSnapshot, Cursor: client.RuntimeCursor{Incarnation: "daemon", Sequence: 3, AlertSequence: 10}, Projection: &snapshot},
+		frames: []wiretypes.RuntimeFrame{
+			{Kind: wiretypes.RuntimeFrameDelta, Cursor: wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 2, AlertSequence: 8}, Changes: &wiretypes.RuntimeDelta{DecisionCardsDeferred: true}},
+			{Kind: wiretypes.RuntimeFrameSnapshot, Cursor: wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 3, AlertSequence: 10}, Projection: &snapshot},
 		},
 		streams: []string{
 			`{"reset_required":true}` + "\n",
@@ -690,11 +691,11 @@ func TestADroppedCardBaseFallsBackToASnapshotAndEveryCardKeepingAlerts(t *testin
 	}
 	daemon.serve(t)
 
-	held := client.RuntimeReplica{Cursor: &base, DecisionCardsSynced: true}
+	held := wiretypes.RuntimeReplica{Cursor: &base, DecisionCardsSynced: true}
 	held.Projection.Metadata.AlertHighSequence = 8
 	held.Projection.DecisionCards.Insert("dec_old", core.DecisionCard{DecisionID: "dec_old", SessionID: "lead", Headline: "old"})
-	replica := controller.NewMutex(held)
-	published, err := pollDaemonRuntime(t.Context(), replica, 0, core.NewWatch(map[string]struct{}{}))
+	replica := async.NewMutex(held)
+	published, err := pollDaemonRuntime(t.Context(), replica, 0, async.NewWatchCell(map[string]struct{}{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -729,14 +730,14 @@ func TestAScopeChangeSnapshotAtTheSameCursorReadsNoCards(t *testing.T) {
 			IsolatedStore(t.TempDir()))
 		return
 	}
-	base := client.RuntimeCursor{Incarnation: "daemon", Sequence: 1, AlertSequence: 8}
-	daemon := &fakeCardDaemon{frames: []client.RuntimeFrame{{Kind: client.RuntimeFrameSnapshot, Cursor: base, Projection: &client.RuntimeProjection{}}}}
+	base := wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 1, AlertSequence: 8}
+	daemon := &fakeCardDaemon{frames: []wiretypes.RuntimeFrame{{Kind: wiretypes.RuntimeFrameSnapshot, Cursor: base, Projection: &wiretypes.RuntimeProjection{}}}}
 	daemon.serve(t)
-	held := client.RuntimeReplica{Cursor: &base, DecisionCardsSynced: true}
+	held := wiretypes.RuntimeReplica{Cursor: &base, DecisionCardsSynced: true}
 	held.Projection.Metadata.AlertHighSequence = 8
 	held.Projection.DecisionCards.Insert("dec_held", core.DecisionCard{DecisionID: "dec_held", SessionID: "lead", Headline: "held"})
-	replica := controller.NewMutex(held)
-	published, err := pollDaemonRuntime(t.Context(), replica, 0, core.NewWatch(map[string]struct{}{"parent": {}}))
+	replica := async.NewMutex(held)
+	published, err := pollDaemonRuntime(t.Context(), replica, 0, async.NewWatchCell(map[string]struct{}{"parent": {}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -759,18 +760,18 @@ func TestAScopeChangeSnapshotAtANewerCursorReadsOnlyTheChangesSince(t *testing.T
 			IsolatedStore(t.TempDir()))
 		return
 	}
-	base := client.RuntimeCursor{Incarnation: "daemon", Sequence: 1, AlertSequence: 8}
-	newer := client.RuntimeCursor{Incarnation: "daemon", Sequence: 4, AlertSequence: 8}
+	base := wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 1, AlertSequence: 8}
+	newer := wiretypes.RuntimeCursor{Incarnation: "daemon", Sequence: 4, AlertSequence: 8}
 	daemon := &fakeCardDaemon{
-		frames:  []client.RuntimeFrame{{Kind: client.RuntimeFrameSnapshot, Cursor: newer, Projection: &client.RuntimeProjection{}}},
+		frames:  []wiretypes.RuntimeFrame{{Kind: wiretypes.RuntimeFrameSnapshot, Cursor: newer, Projection: &wiretypes.RuntimeProjection{}}},
 		streams: []string{cardLine(t, "dec_new", "new") + `{"done":true}` + "\n"},
 	}
 	daemon.serve(t)
-	held := client.RuntimeReplica{Cursor: &base, DecisionCardsSynced: true}
+	held := wiretypes.RuntimeReplica{Cursor: &base, DecisionCardsSynced: true}
 	held.Projection.Metadata.AlertHighSequence = 8
 	held.Projection.DecisionCards.Insert("dec_held", core.DecisionCard{DecisionID: "dec_held", SessionID: "lead", Headline: "held"})
-	replica := controller.NewMutex(held)
-	published, err := pollDaemonRuntime(t.Context(), replica, 0, core.NewWatch(map[string]struct{}{"parent": {}}))
+	replica := async.NewMutex(held)
+	published, err := pollDaemonRuntime(t.Context(), replica, 0, async.NewWatchCell(map[string]struct{}{"parent": {}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -801,8 +802,8 @@ func TestPublishDecisionCardsWakesTheSurfaceOnlyForADeckThatChanged(t *testing.T
 	original := func() core.SnapshotMap[string, core.DecisionCard] {
 		return deck(card("dec_a", 1, "a"), card("dec_b", 2, "b"))
 	}
-	watched := func(held core.SnapshotMap[string, core.DecisionCard]) (*core.Watch[[]core.DecisionCard], func() bool) {
-		target := core.NewWatch(core.SortedDecisionCards(held))
+	watched := func(held core.SnapshotMap[string, core.DecisionCard]) (*async.WatchCell[[]core.DecisionCard], func() bool) {
+		target := async.NewWatchCell(core.SortedDecisionCards(held))
 		woken, forget := target.Subscribe()
 		t.Cleanup(forget)
 		return target, func() bool {
@@ -899,8 +900,8 @@ func TestExpiredSessionTailCursorClearsTheReplicaCursorBeforeRetry(t *testing.T)
 		}
 	}()
 
-	cursor := client.RuntimeCursor{Incarnation: "previous-daemon", Sequence: 42}
-	replica := controller.NewMutex(client.RuntimeReplica{Cursor: &cursor})
+	cursor := wiretypes.RuntimeCursor{Incarnation: "previous-daemon", Sequence: 42}
+	replica := async.NewMutex(wiretypes.RuntimeReplica{Cursor: &cursor})
 	_, err = loadSessionTail(t.Context(), replica, "session-7")
 	if err == nil {
 		t.Fatal("an expired cursor requires a fresh runtime snapshot")
@@ -922,17 +923,17 @@ func TestExpiredSessionTailCursorClearsTheReplicaCursorBeforeRetry(t *testing.T)
 // Hard-won: eb348fefb: empty unchanged alert updates woke the dashboard on every stream revision.
 func TestARepublishedSnapshotWakesTheSurfaceOnlyForWhatChanged(t *testing.T) {
 	skipWhenUnported(t, func() {
-		stateWatch := core.NewWatch(daemonfeed.RuntimeStateUpdate{})
-		noticesWatch := core.NewWatch([]client.RuntimeNotice{})
+		stateWatch := async.NewWatchCell(daemonfeed.RuntimeStateUpdate{})
+		noticesWatch := async.NewWatchCell([]wiretypes.RuntimeNotice{})
 		state := daemonfeed.NewFeed[daemonfeed.RuntimeStateUpdate](daemonfeed.NewWatchSource(stateWatch))
-		notices := daemonfeed.NewFeed[[]client.RuntimeNotice](daemonfeed.NewWatchSource(noticesWatch))
+		notices := daemonfeed.NewFeed[[]wiretypes.RuntimeNotice](daemonfeed.NewWatchSource(noticesWatch))
 		first := daemonfeed.RuntimeStateUpdate{
 			Revision:       1,
 			WorkspaceNames: map[string]string{"w": "work"},
 		}
-		notice := client.RuntimeNotice{ID: 1, SessionID: "s", Text: "checkpoint saved"}
+		notice := wiretypes.RuntimeNotice{ID: 1, SessionID: "s", Text: "checkpoint saved"}
 		publishRuntimeState(stateWatch, first)
-		sendIfChanged(noticesWatch, []client.RuntimeNotice{notice})
+		sendIfChanged(noticesWatch, []wiretypes.RuntimeNotice{notice})
 		if got, ok := state.NextReady(); !ok || got.Revision != 1 {
 			t.Fatalf("the first snapshot did not wake the surface: %v %v", got.Revision, ok)
 		}
@@ -943,7 +944,7 @@ func TestARepublishedSnapshotWakesTheSurfaceOnlyForWhatChanged(t *testing.T) {
 		equal := first
 		equal.Revision = 2
 		publishRuntimeState(stateWatch, equal)
-		sendIfChanged(noticesWatch, []client.RuntimeNotice{notice})
+		sendIfChanged(noticesWatch, []wiretypes.RuntimeNotice{notice})
 		if _, ok := state.NextReady(); ok {
 			t.Fatal("an equal snapshot woke the surface")
 		}
@@ -954,9 +955,9 @@ func TestARepublishedSnapshotWakesTheSurfaceOnlyForWhatChanged(t *testing.T) {
 			t.Fatalf("the revision is still current: %d", got)
 		}
 
-		alerts := core.NewUnbounded[daemonfeed.AlertBatch]()
+		alerts := async.NewUnbounded[daemonfeed.AlertBatch]()
 		previous := uint64(7)
-		metadata := client.RuntimeMetadata{AlertHighSequence: 7}
+		metadata := wiretypes.RuntimeMetadata{AlertHighSequence: 7}
 		if err := publishAlerts(alerts, &previous, &metadata); err != nil {
 			t.Fatal(err)
 		}
@@ -964,7 +965,7 @@ func TestARepublishedSnapshotWakesTheSurfaceOnlyForWhatChanged(t *testing.T) {
 			t.Fatal("unchanged empty snapshots must not wake alert rendering")
 		}
 		metadata.AlertHighSequence = 8
-		metadata.AlertEvents = append(metadata.AlertEvents, client.AlertEvent{
+		metadata.AlertEvents = append(metadata.AlertEvents, wiretypes.AlertEvent{
 			Identity:     "test",
 			Sequence:     8,
 			Destination:  "s",

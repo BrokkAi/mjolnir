@@ -20,10 +20,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -239,7 +239,7 @@ func TestAdoptionDestroyAdviceFollowsDurableWorkerOwnership(t *testing.T) {
 // finish, and that releasing them ends each wait without an error.
 func TestAdoptionWaitsLeaveTheBlockingPoolAvailable(t *testing.T) {
 	release := make(chan struct{})
-	var waits []*core.JoinHandle[sessionruntime.Result[struct{}]]
+	var waits []*core.JoinHandle[async.Result[struct{}]]
 	releaseWaits := func() {
 		select {
 		case <-release:

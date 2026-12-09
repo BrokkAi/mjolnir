@@ -361,6 +361,7 @@ for (const { label, available, releasePublished, freshNotices = false, preflight
   });
 }
 
+// Hard-won: #1903: npm refused v3.1.0, the first release that also carried the Go build's archives.
 test('npm downloads assets when the release lookup omits its embedded asset list', t => {
   const dir = fixture(t);
   const work = join(dir, 'work');
@@ -377,11 +378,19 @@ test('npm downloads assets when the release lookup omits its embedded asset list
       assets.push({ id, name, size: data.length });
     }
   }
-  // The release also carries the daemon image pointer alongside the archives.
+  // The release also carries the daemon image pointer and the Go build's
+  // Linux archives alongside the archives npm ships.
   const pointerData = Buffer.from('ghcr.io/test/mjolnir/daemon:v1.2.3\n');
   const pointerId = assets.length + 1;
   writeFileSync(join(dir, String(pointerId)), pointerData);
   assets.push({ id: pointerId, name: 'daemon-image.txt', size: pointerData.length });
+  for (const arch of ['amd64', 'arm64']) {
+    for (const name of [`brokk-mjolnir-go-v1.2.3-linux-${arch}.tar.gz`, `brokk-mjolnir-go-v1.2.3-linux-${arch}.tar.gz.sha256`]) {
+      const id = assets.length + 1;
+      writeFileSync(join(dir, String(id)), Buffer.from(name));
+      assets.push({ id, name, size: name.length });
+    }
+  }
   writeFileSync(join(dir, 'assets.json'), JSON.stringify(assets));
   writeFileSync(join(dir, 'bin/gh'), `#!/bin/bash
 set -euo pipefail
@@ -398,8 +407,9 @@ esac
   });
   const result = run();
   assert.equal(result.status, 0, result.stderr);
-  // npm ships no Windows package and needs no image pointer, so it leaves both behind.
-  const npmAssets = assets.filter(asset => !asset.name.includes('-windows-msvc.') && asset.name !== 'daemon-image.txt');
+  // npm ships no Windows package or Go build and needs no image pointer, so it leaves them behind.
+  const npmAssets = assets.filter(asset => !asset.name.includes('-windows-msvc.') && asset.name !== 'daemon-image.txt'
+    && !asset.name.startsWith('brokk-mjolnir-go-'));
   assert.deepEqual(readdirSync(join(work, 'release-assets')).sort(), npmAssets.map(asset => asset.name).sort());
   for (const asset of npmAssets) {
     assert.deepEqual(readFileSync(join(work, 'release-assets', asset.name)), readFileSync(join(dir, String(asset.id))));

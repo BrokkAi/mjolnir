@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Roots are the roots the review owns until it is dropped. They come from the
@@ -28,15 +30,15 @@ func (s *ReviewSlot) SyncGroup() {
 	}
 }
 
-func (s *ReviewSlot) View(sessionID string, reviewID string) client.RuntimeReviewView {
-	var verdict *client.VerdictView
+func (s *ReviewSlot) View(sessionID string, reviewID string) wiretypes.RuntimeReviewView {
+	var verdict *wiretypes.VerdictView
 	switch last := s.Driver.LastVerdict().(type) {
 	case core.ReviewVerdictClean:
-		verdict = &client.VerdictView{Kind: client.VerdictKindClean, Allowed: []core.Resolution{}}
+		verdict = &wiretypes.VerdictView{Kind: wiretypes.VerdictKindClean, Allowed: []core.Resolution{}}
 	case core.ReviewVerdictFindings:
-		verdict = &client.VerdictView{Kind: client.VerdictKindFindings, Text: last.Synthesis, Allowed: []core.Resolution{}}
+		verdict = &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFindings, Text: last.Synthesis, Allowed: []core.Resolution{}}
 	case core.ReviewVerdictFailed:
-		verdict = &client.VerdictView{Kind: client.VerdictKindFailed, Text: last.Reason, Allowed: []core.Resolution{}}
+		verdict = &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFailed, Text: last.Reason, Allowed: []core.Resolution{}}
 	}
 	roles := s.Driver.Roles()
 	if group := s.Open.ActiveGroup; group != nil {
@@ -65,7 +67,7 @@ func (s *ReviewSlot) View(sessionID string, reviewID string) client.RuntimeRevie
 		}
 		status = fmt.Sprintf("%s · %s", strings.Join(descriptions, "; "), status)
 	}
-	return client.RuntimeReviewView{
+	return wiretypes.RuntimeReviewView{
 		SessionID: sessionID,
 		ReviewID:  reviewID,
 		Roots:     s.Roots(),
@@ -84,14 +86,14 @@ func Answer(reply *OpenReply, result error) {
 		return
 	}
 	if result != nil {
-		reply.Reply.Send(Result[any]{Err: result})
+		reply.Reply.Send(async.Result[any]{Err: result})
 		return
 	}
-	reply.Reply.Send(Result[any]{Value: reply.Accepted})
+	reply.Reply.Send(async.Result[any]{Value: reply.Accepted})
 }
 
 // Unexpected words an outcome the host did not ask for.
-func Unexpected(outcome Result[client.ReviewerOutcome]) string {
+func Unexpected(outcome async.Result[client.ReviewerOutcome]) string {
 	if outcome.Err != nil {
 		return outcome.Err.Error()
 	}

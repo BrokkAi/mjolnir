@@ -8,9 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 func TestProjectDiscoveryCancelsWorkAndKeepsUpgradeAdmissionUntilItExits(t *testing.T) {
@@ -19,12 +18,12 @@ func TestProjectDiscoveryCancelsWorkAndKeepsUpgradeAdmissionUntilItExits(t *test
 			gate := core.NewGate()
 			termination, terminate := context.WithCancel(context.Background())
 			defer terminate()
-			slots := controller.NewSemaphore(1)
+			slots := async.NewSemaphore(1)
 			slot, ok := slots.TryAcquire()
 			if !ok {
 				t.Fatal("the semaphore has a free permit")
 			}
-			disconnect, disconnected := sessionruntime.NewOneshot[struct{}]()
+			disconnect, disconnected := async.NewOneshot[struct{}]()
 			// The receiver resolves when the sender is dropped.
 			disconnectedSignal := make(chan struct{})
 			go func() {
@@ -139,7 +138,7 @@ func TestProjectDiscoveryCancelsWorkAndKeepsUpgradeAdmissionUntilItExits(t *test
 func TestProjectDiscoveryDoesNotStartAbandonedOrUpgradeRejectedRequests(t *testing.T) {
 	for _, closed := range []bool{false, true} {
 		gate := core.NewGate()
-		slot, ok := controller.NewSemaphore(1).TryAcquire()
+		slot, ok := async.NewSemaphore(1).TryAcquire()
 		if !ok {
 			t.Fatal("the semaphore has a free permit")
 		}

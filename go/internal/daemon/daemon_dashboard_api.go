@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // Rust: `DashboardBackend::profile_providers`.
@@ -71,7 +72,7 @@ func (r *RuntimeState) DashboardStartup(ctx context.Context, clientID string, wo
 	if err != nil {
 		return client.DashboardStartup{}, err
 	}
-	if frame.Kind != client.RuntimeFrameSnapshot || frame.Projection == nil {
+	if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
 		return client.DashboardStartup{}, errors.New("dashboard bootstrap did not produce a runtime snapshot")
 	}
 	cursor, projection := frame.Cursor, *frame.Projection
@@ -90,7 +91,7 @@ func (r *RuntimeState) DashboardStartup(ctx context.Context, clientID string, wo
 		}
 	}
 	return client.DashboardStartup{
-		Runtime:             client.RuntimeBootstrap{Cursor: cursor, Projection: projection},
+		Runtime:             wiretypes.RuntimeBootstrap{Cursor: cursor, Projection: projection},
 		Metadata:            stored.Metadata,
 		PaneSizes:           stored.Layouts.PaneSizes,
 		ConversationLayouts: stored.Layouts.ConversationLayouts,
@@ -138,13 +139,13 @@ func (r *RuntimeState) StoredSessionSummary(ctx context.Context, sessionID strin
 }
 
 // Rust: `DashboardBackend::session_tail`.
-func (r *RuntimeState) SessionTail(ctx context.Context, sessionID string, cursor client.RuntimeCursor) (client.SessionTailReply, error) {
+func (r *RuntimeState) SessionTail(ctx context.Context, sessionID string, cursor wiretypes.RuntimeCursor) (wiretypes.SessionTailReply, error) {
 	return r.sessionTail(sessionID, &cursor), nil
 }
 
 // DecisionCardsAt is the open Decision Cards at cursor; false when the daemon
 // no longer holds it.
-func (r *RuntimeState) DecisionCardsAt(ctx context.Context, from *client.RuntimeCursor, cursor client.RuntimeCursor) (client.KeyChanges[core.DecisionCard], bool, error) {
+func (r *RuntimeState) DecisionCardsAt(ctx context.Context, from *wiretypes.RuntimeCursor, cursor wiretypes.RuntimeCursor) (wiretypes.KeyChanges[core.DecisionCard], bool, error) {
 	changes, ok := r.decisionCardsAt(from, &cursor)
 	return changes, ok, nil
 }

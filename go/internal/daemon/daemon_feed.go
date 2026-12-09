@@ -14,13 +14,13 @@ import (
 	"slices"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 type nativeOwners = core.SnapshotMap[string, core.SnapshotMap[string, core.NativeAgentSummary]]
@@ -41,10 +41,10 @@ type runtimeHistory struct {
 		V0 uint64
 		V1 *server.ViewerSnapshot
 	}
-	browserWatch *sessionruntime.WatchSender[server.ViewerSnapshot]
+	browserWatch *async.WatchSender[server.ViewerSnapshot]
 	bytes        int
 	nativeOwners nativeOwners
-	full         client.RuntimeProjection
+	full         wiretypes.RuntimeProjection
 	// The open cards in full were read from this store at this card change
 	// sequence. While no decision write commits (decisionCardsStoreRev) and
 	// no session changes state or archival, they are still the open cards;
@@ -59,19 +59,19 @@ type runtimeHistory struct {
 	// from it and full.Records alone.
 	rawOpenDecisionCards          core.SnapshotMap[string, core.DecisionCard]
 	rawOpenDecisionCardsBySession core.SnapshotMap[string, core.SnapshotMap[string, struct{}]]
-	attentionSource               client.RuntimeProjection
+	attentionSource               wiretypes.RuntimeProjection
 	committed                     *store.CommittedState
 	// Family-scoped views recently served, oldest first. A terminal's next
 	// poll finds its base here and scopes only the changes since.
 	scopedField []struct {
 		V0 uint64
-		V1 *client.ScopedProjection
+		V1 *wiretypes.ScopedProjection
 	}
 }
 
 type runtimeCapture struct {
 	sequence   uint64
-	runtime    client.RuntimeProjection
+	runtime    wiretypes.RuntimeProjection
 	browser    browserInputs
 	capturedAt uint64
 	bytes      int
@@ -94,7 +94,7 @@ const (
 // decisionCardDeltaBytes is the size of a card delta as JSON, measured one
 // entry at a time. It stops as soon as the total passes budget, so what it
 // has encoded is at most one card past it, however large the batch is.
-func decisionCardDeltaBytes(changes client.KeyChanges[core.DecisionCard], budget int) (exceeded bool, total int, err error) {
+func decisionCardDeltaBytes(changes wiretypes.KeyChanges[core.DecisionCard], budget int) (exceeded bool, total int, err error) {
 	if len(changes) == 0 {
 		return false, 0, nil
 	}
@@ -118,15 +118,15 @@ func decisionCardDeltaBytes(changes client.KeyChanges[core.DecisionCard], budget
 	return false, total, nil
 }
 
-func (r *runtimeHistory) cursor() client.RuntimeCursor {
-	return client.RuntimeCursor{
+func (r *runtimeHistory) cursor() wiretypes.RuntimeCursor {
+	return wiretypes.RuntimeCursor{
 		AlertSequence: 0,
 		Incarnation:   r.incarnation,
 		Sequence:      r.sequence,
 	}
 }
 
-func (r *runtimeHistory) retain(next client.RuntimeProjection, browser browserInputs) error {
+func (r *runtimeHistory) retain(next wiretypes.RuntimeProjection, browser browserInputs) error {
 	if r.incarnation == "" {
 		incarnation, err := core.NewCommandID("runtime-feed")
 		if err != nil {
@@ -137,7 +137,7 @@ func (r *runtimeHistory) retain(next client.RuntimeProjection, browser browserIn
 	size := 0
 	if len(r.snapshots) > 0 {
 		previous := &r.snapshots[len(r.snapshots)-1]
-		delta := client.RuntimeDeltaBetween(&previous.runtime, &next)
+		delta := wiretypes.RuntimeDeltaBetween(&previous.runtime, &next)
 		if delta.IsEmpty() && previous.browser.sameAs(&browser) {
 			return nil
 		}
@@ -197,7 +197,7 @@ func (r *runtimeHistory) retain(next client.RuntimeProjection, browser browserIn
 	oldest := r.snapshots[0].sequence
 	r.scopedField = slices.DeleteFunc(r.scopedField, func(held struct {
 		V0 uint64
-		V1 *client.ScopedProjection
+		V1 *wiretypes.ScopedProjection
 	}) bool {
 		return held.V0 < oldest
 	})
@@ -207,19 +207,19 @@ func (r *runtimeHistory) retain(next client.RuntimeProjection, browser browserIn
 // A session's tail as it was at `cursor`. Answering from the retained
 // version rather than the newest one is what makes every delta after
 // `cursor` apply to it.
-func (r *runtimeHistory) sessionTail(cursor *client.RuntimeCursor, sessionID string) client.SessionTailReply {
+func (r *runtimeHistory) sessionTail(cursor *wiretypes.RuntimeCursor, sessionID string) wiretypes.SessionTailReply {
 	if cursor.Incarnation != r.incarnation {
-		return client.SessionTailReply{Kind: client.SessionTailReplyResetRequired}
+		return wiretypes.SessionTailReply{Kind: wiretypes.SessionTailReplyResetRequired}
 	}
 	projection := r.snapshot(cursor.Sequence)
 	if projection == nil {
-		return client.SessionTailReply{Kind: client.SessionTailReplyResetRequired}
+		return wiretypes.SessionTailReply{Kind: wiretypes.SessionTailReplyResetRequired}
 	}
 	tail := projection.Transcripts.GetShared(sessionID)
 	if tail == nil {
-		return client.SessionTailReply{Kind: client.SessionTailReplyNoTail}
+		return wiretypes.SessionTailReply{Kind: wiretypes.SessionTailReplyNoTail}
 	}
-	return client.SessionTailReplyOf(tail)
+	return wiretypes.SessionTailReplyOf(tail)
 }
 
 // The open Decision Cards as they were at `cursor`, newest first, or when
@@ -227,7 +227,7 @@ func (r *runtimeHistory) sessionTail(cursor *client.RuntimeCursor, sessionID str
 // false when the daemon holds neither. Like a tail, they are read at the
 // client's own versions so the deltas after `cursor` apply to them. The cards
 // are the shared entries of the retained publications, not copies.
-func (r *runtimeHistory) decisionCardChanges(from, cursor *client.RuntimeCursor) (client.KeyChanges[core.DecisionCard], bool) {
+func (r *runtimeHistory) decisionCardChanges(from, cursor *wiretypes.RuntimeCursor) (wiretypes.KeyChanges[core.DecisionCard], bool) {
 	if cursor.Incarnation != r.incarnation {
 		return nil, false
 	}
@@ -235,7 +235,7 @@ func (r *runtimeHistory) decisionCardChanges(from, cursor *client.RuntimeCursor)
 	if after == nil {
 		return nil, false
 	}
-	var changes client.KeyChanges[core.DecisionCard]
+	var changes wiretypes.KeyChanges[core.DecisionCard]
 	if from == nil {
 		cards := make([]*core.DecisionCard, 0, after.DecisionCards.Len())
 		for _, card := range after.DecisionCards.All() {
@@ -245,7 +245,7 @@ func (r *runtimeHistory) decisionCardChanges(from, cursor *client.RuntimeCursor)
 			return core.CompareDecisionCards(*a, *b)
 		})
 		for _, card := range cards {
-			changes = append(changes, client.KeyChange[core.DecisionCard]{ID: card.DecisionID, Value: card})
+			changes = append(changes, wiretypes.KeyChange[core.DecisionCard]{ID: card.DecisionID, Value: card})
 		}
 		return changes, true
 	}
@@ -257,7 +257,7 @@ func (r *runtimeHistory) decisionCardChanges(from, cursor *client.RuntimeCursor)
 		return nil, false
 	}
 	for id, card := range before.DecisionCards.Changes(after.DecisionCards, server.DecisionCardWireEqual) {
-		changes = append(changes, client.KeyChange[core.DecisionCard]{ID: id, Value: card})
+		changes = append(changes, wiretypes.KeyChange[core.DecisionCard]{ID: id, Value: card})
 	}
 	return changes, true
 }
@@ -273,7 +273,7 @@ func (r *runtimeHistory) index(sequence uint64) (int, bool) {
 	return int(offset), true
 }
 
-func (r *runtimeHistory) snapshot(sequence uint64) *client.RuntimeProjection {
+func (r *runtimeHistory) snapshot(sequence uint64) *wiretypes.RuntimeProjection {
 	index, ok := r.index(sequence)
 	if !ok {
 		return nil
@@ -301,7 +301,7 @@ func (r *runtimeHistory) latestBrowserView() *server.ViewerSnapshot {
 	return view
 }
 
-func (r *runtimeHistory) browserViews(requested *client.RuntimeCursor) server.BrowserViews {
+func (r *runtimeHistory) browserViews(requested *wiretypes.RuntimeCursor) server.BrowserViews {
 	cursor := r.cursor()
 	current := r.latestBrowserView()
 	var base *server.ViewerSnapshot
@@ -331,7 +331,7 @@ func cloneViewerPublication(v *viewerPublication) viewerPublication {
 	for id, agents := range v.nativeAgents {
 		clone.nativeAgents[id] = slices.Clone(agents)
 	}
-	clone.reviews = make(map[string][]client.RuntimeReviewView, len(v.reviews))
+	clone.reviews = make(map[string][]wiretypes.RuntimeReviewView, len(v.reviews))
 	for id, reviews := range v.reviews {
 		clone.reviews[id] = slices.Clone(reviews)
 	}
@@ -345,12 +345,12 @@ func cloneViewerPublication(v *viewerPublication) viewerPublication {
 // The retained publication at `sequence` scoped to `parents`. A view
 // served earlier is reused; otherwise the newest earlier view for the same
 // parents is advanced, and only a scope never served is filtered whole.
-func (r *runtimeHistory) scoped(sequence uint64, parents map[string]struct{}) *client.ScopedProjection {
+func (r *runtimeHistory) scoped(sequence uint64, parents map[string]struct{}) *wiretypes.ScopedProjection {
 	after := r.snapshot(sequence)
 	if after == nil {
 		return nil
 	}
-	sameScope := func(view *client.ScopedProjection) bool {
+	sameScope := func(view *wiretypes.ScopedProjection) bool {
 		return maps.Equal(view.Projection.SubagentParents, parents)
 	}
 	for _, held := range r.scopedField {
@@ -358,8 +358,8 @@ func (r *runtimeHistory) scoped(sequence uint64, parents map[string]struct{}) *c
 			return held.V1
 		}
 	}
-	var baseView *client.ScopedProjection
-	var before *client.RuntimeProjection
+	var baseView *wiretypes.ScopedProjection
+	var before *wiretypes.RuntimeProjection
 	for i := len(r.scopedField) - 1; i >= 0; i-- {
 		held := r.scopedField[i]
 		if held.V0 >= sequence || !sameScope(held.V1) {
@@ -370,16 +370,16 @@ func (r *runtimeHistory) scoped(sequence uint64, parents map[string]struct{}) *c
 			break
 		}
 	}
-	var built client.ScopedProjection
+	var built wiretypes.ScopedProjection
 	if baseView != nil {
 		built = baseView.Advance(before, after)
 	} else {
-		built = client.NewScopedProjection(after, maps.Clone(parents))
+		built = wiretypes.NewScopedProjection(after, maps.Clone(parents))
 	}
 	view := &built
 	r.scopedField = append(r.scopedField, struct {
 		V0 uint64
-		V1 *client.ScopedProjection
+		V1 *wiretypes.ScopedProjection
 	}{V0: sequence, V1: view})
 	if len(r.scopedField) > scopedViews {
 		r.scopedField[0].V1 = nil
@@ -388,7 +388,7 @@ func (r *runtimeHistory) scoped(sequence uint64, parents map[string]struct{}) *c
 	return view
 }
 
-func (r *runtimeHistory) frameForSubagentParents(requested *client.RuntimeCursor, parents map[string]struct{}) client.RuntimeFrame {
+func (r *runtimeHistory) frameForSubagentParents(requested *wiretypes.RuntimeCursor, parents map[string]struct{}) wiretypes.RuntimeFrame {
 	cursor := r.cursor()
 	cursor.SubagentParents = maps.Clone(parents)
 	sequence := r.sequence
@@ -396,7 +396,7 @@ func (r *runtimeHistory) frameForSubagentParents(requested *client.RuntimeCursor
 		requested = nil
 	}
 	// Scope the client's base first so the current view can advance from it.
-	var before *client.ScopedProjection
+	var before *wiretypes.ScopedProjection
 	if requested != nil && requested.Incarnation == r.incarnation {
 		before = r.scoped(requested.Sequence, parents)
 	}
@@ -407,34 +407,34 @@ func (r *runtimeHistory) frameForSubagentParents(requested *client.RuntimeCursor
 	switch {
 	case requested == nil:
 		projection := current.Projection
-		return client.RuntimeFrame{Kind: client.RuntimeFrameSnapshot, Cursor: cursor, Projection: &projection}
+		return wiretypes.RuntimeFrame{Kind: wiretypes.RuntimeFrameSnapshot, Cursor: cursor, Projection: &projection}
 	case before != nil:
 		from := *requested
 		from.SubagentParents = maps.Clone(requested.SubagentParents)
-		changes := client.RuntimeDeltaBetween(&before.Projection, &current.Projection)
+		changes := wiretypes.RuntimeDeltaBetween(&before.Projection, &current.Projection)
 		if len(changes.DecisionCards) > 0 {
 			// A burst of card changes is not sent in one frame: the delta
 			// says so, and the client streams the changes between the two
 			// cursors, keeping the cards it holds.
 			exceeded, _, err := decisionCardDeltaBytes(changes.DecisionCards, core.MaxFrameBytes/2)
 			if err != nil {
-				return client.RuntimeFrame{Kind: client.RuntimeFrameResetRequired}
+				return wiretypes.RuntimeFrame{Kind: wiretypes.RuntimeFrameResetRequired}
 			}
 			if exceeded {
 				changes.DecisionCards = nil
 				changes.DecisionCardsDeferred = true
 			}
 		}
-		return client.RuntimeFrame{Kind: client.RuntimeFrameDelta, From: from, Cursor: cursor, Changes: &changes}
+		return wiretypes.RuntimeFrame{Kind: wiretypes.RuntimeFrameDelta, From: from, Cursor: cursor, Changes: &changes}
 	default:
-		return client.RuntimeFrame{Kind: client.RuntimeFrameResetRequired}
+		return wiretypes.RuntimeFrame{Kind: wiretypes.RuntimeFrameResetRequired}
 	}
 }
 
 // Whether a record was added, removed, or changed in what
 // [`mj_client::runtime_feed::launch_recency`] reads. Most publications change
 // neither, and the summary reads every record.
-func launchInputsChanged(before *client.RuntimeProjection, after *client.RuntimeProjection) bool {
+func launchInputsChanged(before *wiretypes.RuntimeProjection, after *wiretypes.RuntimeProjection) bool {
 	type inputs struct {
 		bundleID         string
 		lastProfile      string
@@ -460,16 +460,16 @@ func launchInputsChanged(before *client.RuntimeProjection, after *client.Runtime
 // Every session, stopped ones included, for the in-process web server.
 // Terminal clients receive a scoped projection through
 // [`Self::runtime_changes_for_subagent_parents`].
-func (r *RuntimeState) runtimePublication() (client.RuntimeProjection, error) {
+func (r *RuntimeState) runtimePublication() (wiretypes.RuntimeProjection, error) {
 	if _, err := r.captureRuntime(); err != nil {
-		return client.RuntimeProjection{}, err
+		return wiretypes.RuntimeProjection{}, err
 	}
 	history := r.feed.Lock()
 	defer r.feed.Unlock()
 	return history.full, nil
 }
 
-func (r *RuntimeState) browserViews(requested *client.RuntimeCursor) (server.BrowserViews, error) {
+func (r *RuntimeState) browserViews(requested *wiretypes.RuntimeCursor) (server.BrowserViews, error) {
 	if _, err := r.captureRuntime(); err != nil {
 		return server.BrowserViews{}, err
 	}
@@ -478,7 +478,7 @@ func (r *RuntimeState) browserViews(requested *client.RuntimeCursor) (server.Bro
 	return history.browserViews(requested), nil
 }
 
-func (r *RuntimeState) subscribeBrowserViews() (*sessionruntime.WatchReceiver[server.ViewerSnapshot], error) {
+func (r *RuntimeState) subscribeBrowserViews() (*async.WatchReceiver[server.ViewerSnapshot], error) {
 	if _, err := r.captureRuntime(); err != nil {
 		return nil, err
 	}
@@ -486,7 +486,7 @@ func (r *RuntimeState) subscribeBrowserViews() (*sessionruntime.WatchReceiver[se
 	defer r.feed.Unlock()
 	current := history.latestBrowserView()
 	if history.browserWatch == nil {
-		sender, initial := sessionruntime.NewWatch(*current)
+		sender, initial := async.NewWatch(*current)
 		// Subscribers come from `Subscribe`; Rust drops the first receiver.
 		initial.Close()
 		history.browserWatch = sender
@@ -494,7 +494,7 @@ func (r *RuntimeState) subscribeBrowserViews() (*sessionruntime.WatchReceiver[se
 	return history.browserWatch.Subscribe(), nil
 }
 
-func (r *RuntimeState) followBrowserViews(ctx context.Context, revisions *sessionruntime.WatchReceiver[uint64]) error {
+func (r *RuntimeState) followBrowserViews(ctx context.Context, revisions *async.WatchReceiver[uint64]) error {
 	for revisions.Changed(ctx) == nil {
 		revisions.BorrowAndUpdate()
 		if _, err := core.SpawnBlockingIn(ctx, func() error {
@@ -514,13 +514,13 @@ func (r *RuntimeState) followBrowserViews(ctx context.Context, revisions *sessio
 // serialization never holds the owner: only immutable roots and the bounded
 // active-operation projection cross that lock.
 type ownerCapture struct {
-	full         client.RuntimeProjection
+	full         wiretypes.RuntimeProjection
 	browser      browserInputs
 	nativeOwners nativeOwners
 	committed    *store.CommittedState
 }
 
-func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
+func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	history := r.feed.Lock()
 	defer r.feed.Unlock()
 	reviews := r.reviewHost.Views()
@@ -545,7 +545,7 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 			browser = state.capture(owner, &history.full, &records)
 		})
 		return ownerCapture{
-			full: client.RuntimeProjection{
+			full: wiretypes.RuntimeProjection{
 				Revision:          r.revisions.current(),
 				Records:           records,
 				Subagents:         controllerView.State.Subagents,
@@ -554,7 +554,7 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 				Transcripts:       owner.transcripts,
 				SessionCPU:        r.sessionManager.SessionCPU.Borrow(),
 				Moves:             moves,
-				Metadata: client.RuntimeMetadata{
+				Metadata: wiretypes.RuntimeMetadata{
 					OperatorPresence:  controllerView.State.OperatorPresence,
 					Config:            owner.configSnapshot,
 					DefaultTargets:    maps.Clone(controllerView.Config.DefaultTargets),
@@ -575,13 +575,13 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 		}, nil
 	})
 	if err != nil {
-		return client.RuntimeCursor{}, err
+		return wiretypes.RuntimeCursor{}, err
 	}
 	full, browser, native, committed := captured.full, captured.browser, captured.nativeOwners, captured.committed
 	storeRev, dbPath := store.DecisionCardsRevision(), store.DatabasePath()
 	openCards, err := history.readOpenDecisionCards(full.Records, storeRev, dbPath)
 	if err != nil {
-		return client.RuntimeCursor{}, err
+		return wiretypes.RuntimeCursor{}, err
 	}
 	full.DecisionCards = openCards.visible
 
@@ -655,8 +655,8 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 	}
 	full.Metadata.Reviews = reviews
 	r.notices.With(func(notices *[]surfaceNotice) {
-		full.Metadata.Notices = make([]client.RuntimeNotice, 0, len(*notices))
-		public := make([]client.RuntimeNotice, 0, len(*notices))
+		full.Metadata.Notices = make([]wiretypes.RuntimeNotice, 0, len(*notices))
+		public := make([]wiretypes.RuntimeNotice, 0, len(*notices))
 		for _, entry := range *notices {
 			full.Metadata.Notices = append(full.Metadata.Notices, entry.notice)
 			if entry.publicText != nil {
@@ -699,7 +699,7 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 		full.Metadata.RecentLaunch = &held
 	}
 	if launchInputsChanged(&history.full, &full) {
-		full.Metadata.LaunchRecency = core.NewSharedSnapshot(client.LaunchRecencyOf(full.Records))
+		full.Metadata.LaunchRecency = core.NewSharedSnapshot(wiretypes.LaunchRecencyOf(full.Records))
 	} else {
 		full.Metadata.LaunchRecency = history.full.Metadata.LaunchRecency
 	}
@@ -708,7 +708,7 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 	update(&history.attentionSource, &full, committed)
 	// Preserve decorated rows as well as the attention tree across polls.
 	sessions := history.full.Sessions
-	for id, view := range history.attentionSource.Sessions.Changes(source.Sessions, client.RuntimeSessionViewEqual) {
+	for id, view := range history.attentionSource.Sessions.Changes(source.Sessions, wiretypes.RuntimeSessionViewEqual) {
 		if view == nil {
 			sessions.Remove(id)
 			continue
@@ -736,7 +736,7 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 	full.Sessions = sessions
 	stampNeedsPerson(&full, &history.full)
 	if err := history.retain(full, browser); err != nil {
-		return client.RuntimeCursor{}, err
+		return wiretypes.RuntimeCursor{}, err
 	}
 	source.Metadata.UnreadFrontiers = full.Metadata.UnreadFrontiers
 	source.Metadata.NotificationDismissals = full.Metadata.NotificationDismissals
@@ -920,19 +920,19 @@ func (r *runtimeHistory) readOpenDecisionCards(records core.SnapshotMap[string, 
 	return fresh, nil
 }
 
-func (r *RuntimeState) sessionTail(sessionID string, cursor *client.RuntimeCursor) client.SessionTailReply {
+func (r *RuntimeState) sessionTail(sessionID string, cursor *wiretypes.RuntimeCursor) wiretypes.SessionTailReply {
 	history := r.feed.Lock()
 	defer r.feed.Unlock()
 	return history.sessionTail(cursor, sessionID)
 }
 
-func (r *RuntimeState) decisionCardsAt(from, cursor *client.RuntimeCursor) (client.KeyChanges[core.DecisionCard], bool) {
+func (r *RuntimeState) decisionCardsAt(from, cursor *wiretypes.RuntimeCursor) (wiretypes.KeyChanges[core.DecisionCard], bool) {
 	history := r.feed.Lock()
 	defer r.feed.Unlock()
 	return history.decisionCardChanges(from, cursor)
 }
 
-func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cursor *client.RuntimeCursor, wait bool, subagentParents map[string]struct{}) (client.RuntimeFrame, error) {
+func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cursor *wiretypes.RuntimeCursor, wait bool, subagentParents map[string]struct{}) (wiretypes.RuntimeFrame, error) {
 	// Subscribe and mark the observed notification BEFORE capture. A change
 	// during capture remains pending, so attachment cannot lose its wakeup.
 	revisions := r.revisions.subscribe()
@@ -941,12 +941,12 @@ func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cur
 	mayWait := wait
 	for {
 		if _, err := r.captureRuntime(); err != nil {
-			return client.RuntimeFrame{}, err
+			return wiretypes.RuntimeFrame{}, err
 		}
 		type captured struct {
-			frame       client.RuntimeFrame
+			frame       wiretypes.RuntimeFrame
 			sameRuntime bool
-			metadata    client.RuntimeMetadata
+			metadata    wiretypes.RuntimeMetadata
 		}
 		view, err := func() (captured, error) {
 			history := r.feed.Lock()
@@ -956,7 +956,7 @@ func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cur
 				cursor.Sequence == current.Sequence && maps.Equal(cursor.SubagentParents, subagentParents)
 			metadata := history.full.Metadata
 			frame := history.frameForSubagentParents(cursor, subagentParents)
-			if frame.Kind == client.RuntimeFrameResetRequired {
+			if frame.Kind == wiretypes.RuntimeFrameResetRequired {
 				resetCursor := history.cursor()
 				resetCursor.SubagentParents = maps.Clone(subagentParents)
 				scoped := history.scoped(resetCursor.Sequence, subagentParents)
@@ -964,12 +964,12 @@ func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cur
 					return captured{}, errors.New("current runtime scope")
 				}
 				projection := scoped.Projection
-				frame = client.RuntimeFrame{Kind: client.RuntimeFrameSnapshot, Cursor: resetCursor, Projection: &projection}
+				frame = wiretypes.RuntimeFrame{Kind: wiretypes.RuntimeFrameSnapshot, Cursor: resetCursor, Projection: &projection}
 			}
 			return captured{frame, sameRuntime, metadata}, nil
 		}()
 		if err != nil {
-			return client.RuntimeFrame{}, err
+			return wiretypes.RuntimeFrame{}, err
 		}
 		frame := view.frame
 		// A frozen frame can receive a newer alert frontier, never an older
@@ -981,14 +981,14 @@ func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cur
 		}
 		type alertRead struct {
 			high   uint64
-			events []client.AlertEvent
+			events []wiretypes.AlertEvent
 		}
 		read, readErr := store.Blocking(ctx, func() (alertRead, error) {
 			high, events, err := store.AlertEventsSince(after)
 			return alertRead{high, events}, err
 		})
 		if readErr != nil && ctx.Err() != nil {
-			return client.RuntimeFrame{}, ctx.Err()
+			return wiretypes.RuntimeFrame{}, ctx.Err()
 		}
 		// An unreadable alert ledger must not stop runtime updates. A client
 		// that already holds a frontier keeps it, with no events, and gets
@@ -997,7 +997,7 @@ func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cur
 		// sequence, so a failure there means the store itself is unreadable.
 		if readErr != nil {
 			if after == nil {
-				return client.RuntimeFrame{}, readErr
+				return wiretypes.RuntimeFrame{}, readErr
 			}
 			slog.Warn("alert events could not be read; serving runtime updates without them",
 				"error", readErr.Error(), "after", *after)
@@ -1010,17 +1010,17 @@ func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cur
 			_ = revisions.Changed(waitCtx)
 			cancel()
 			if err := ctx.Err(); err != nil {
-				return client.RuntimeFrame{}, err
+				return wiretypes.RuntimeFrame{}, err
 			}
 			mayWait = false
 			continue
 		}
 		switch frame.Kind {
-		case client.RuntimeFrameSnapshot:
+		case wiretypes.RuntimeFrameSnapshot:
 			frame.Cursor.AlertSequence = high
 			frame.Projection.Metadata.AlertHighSequence = high
 			frame.Projection.Metadata.AlertEvents = events
-		case client.RuntimeFrameDelta:
+		case wiretypes.RuntimeFrameDelta:
 			frame.Cursor.AlertSequence = high
 			if frame.Changes.Metadata != nil || after == nil || *after != high {
 				if frame.Changes.Metadata == nil {
@@ -1030,9 +1030,9 @@ func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cur
 				frame.Changes.Metadata.AlertHighSequence = high
 				frame.Changes.Metadata.AlertEvents = events
 			}
-		case client.RuntimeFrameResetRequired:
+		case wiretypes.RuntimeFrameResetRequired:
 		default:
-			return client.RuntimeFrame{}, fmt.Errorf("unknown runtime frame kind %d", frame.Kind)
+			return wiretypes.RuntimeFrame{}, fmt.Errorf("unknown runtime frame kind %d", frame.Kind)
 		}
 		return frame, nil
 	}

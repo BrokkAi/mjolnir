@@ -10,14 +10,14 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-func roleSyncTestOwner() *controller.Mutex[runtimeStateOwner] {
-	return controller.NewMutex(newRuntimeStateOwner(
+func roleSyncTestOwner() *async.Mutex[runtimeStateOwner] {
+	return async.NewMutex(newRuntimeStateOwner(
 		controller.Controller{Config: core.DefaultConfig(), State: core.NewStateState()},
 		func(string, string) {},
 	))
@@ -30,7 +30,7 @@ func roleSyncConfigured(model string) core.Config {
 }
 
 // installRoleConfig is `owner.lock().install_config(config)`.
-func installRoleConfig(owner *controller.Mutex[runtimeStateOwner], config core.Config) *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]] {
+func installRoleConfig(owner *async.Mutex[runtimeStateOwner], config core.Config) *async.OneshotReceiver[async.Result[struct{}]] {
 	held := owner.Lock()
 	defer owner.Unlock()
 	return held.installConfig(config)
@@ -61,12 +61,12 @@ func TestRoleSyncDrainsInOwnerInstallOrderAndAckIsDurable(t *testing.T) {
 	if installRoleConfig(owner, second) != nil {
 		t.Fatal("an unchanged install queued a write")
 	}
-	var barrier *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]]
+	var barrier *async.OneshotReceiver[async.Result[struct{}]]
 	owner.With(func(held *runtimeStateOwner) { barrier = held.roleSyncBarrier() })
 	if barrier == nil {
 		t.Fatal("the barrier queued no write")
 	}
-	mustAck := func(ack *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]]) {
+	mustAck := func(ack *async.OneshotReceiver[async.Result[struct{}]]) {
 		t.Helper()
 		result, err := ack.Recv(ctx)
 		if err != nil {
@@ -119,7 +119,7 @@ func TestRoleSyncDrainsInOwnerInstallOrderAndAckIsDurable(t *testing.T) {
 // is process-wide; only this test names the label.
 func TestRoleSyncWriteHoldsDaemonAdmissionUntilPersisted(t *testing.T) {
 	owner := roleSyncTestOwner()
-	requests := core.NewUnbounded[roleSyncRequest]()
+	requests := async.NewUnbounded[roleSyncRequest]()
 	owner.With(func(held *runtimeStateOwner) { held.setRoleSync(requests) })
 	ack := installRoleConfig(owner, roleSyncConfigured("a"))
 	if ack == nil {

@@ -12,12 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // capacityTestModule is `module_path!()` of the Rust test module.
@@ -67,7 +68,7 @@ func podmanSource(id string) core.SessionRecord {
 func TestCapacityHistoryAggregatesSamplesAndExpiresWholeMinuteBuckets(t *testing.T) {
 	state := defaultCapacityReading()
 	record := func(at uint64, cpuPercent *uint8, memoryUsedBytes uint64) {
-		state.apply(core.DeploymentCapacityKindHost, sessionruntime.Result[*core.DeploymentCapacityUsage]{Value: &core.DeploymentCapacityUsage{
+		state.apply(core.DeploymentCapacityKindHost, async.Result[*core.DeploymentCapacityUsage]{Value: &core.DeploymentCapacityUsage{
 			MemoryUsedBytes:  memoryUsedBytes,
 			CPUPercent:       cpuPercent,
 			MemoryTotalBytes: 100,
@@ -118,7 +119,7 @@ func TestCapacityHistoryAggregatesSamplesAndExpiresWholeMinuteBuckets(t *testing
 	if got, found := state.summary(); !found || !reflect.DeepEqual(got, want) {
 		t.Fatalf("summary = %+v, want %+v", got, want)
 	}
-	state.apply(core.DeploymentCapacityKindHost, sessionruntime.Result[*core.DeploymentCapacityUsage]{Err: errors.New("probe failed")}, 125*60, 0)
+	state.apply(core.DeploymentCapacityKindHost, async.Result[*core.DeploymentCapacityUsage]{Err: errors.New("probe failed")}, 125*60, 0)
 	if summary, found := state.summary(); found {
 		t.Fatalf("a failed probe two hours later left a summary: %+v", summary)
 	}
@@ -199,11 +200,11 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 			LogicalCores:     4,
 			Storage:          []core.HostStorageSample{},
 		}
-		targetsTx, _ := sessionruntime.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}})
+		targetsTx, _ := async.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}})
 		reading := defaultCapacityReading()
 		reading.latest.Usage = &usage
-		_, states := sessionruntime.NewWatch(capacityReadings{"local": reading})
-		refresh, _ := sessionruntime.NewWatch(uint64(0))
+		_, states := async.NewWatch(capacityReadings{"local": reading})
+		refresh, _ := async.NewWatch(uint64(0))
 		if !state.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh}) {
 			t.Fatal("the capacity feed was already set")
 		}
@@ -724,12 +725,12 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 			LogicalCores:     10,
 			Storage:          []core.HostStorageSample{},
 		}
-		probes, probesRx := sessionruntime.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}})
+		probes, probesRx := async.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}})
 		defer probesRx.Close()
 		reading := defaultCapacityReading()
 		reading.latest.Usage = &usage
-		latest, latestRx := sessionruntime.NewWatch(capacityReadings{"local": reading})
-		refresh, refreshRx := sessionruntime.NewWatch(uint64(0))
+		latest, latestRx := async.NewWatch(capacityReadings{"local": reading})
+		refresh, refreshRx := async.NewWatch(uint64(0))
 		defer refreshRx.Close()
 		if !state.capacity.Set(capacityFeed{targets: probes.Subscribe(), states: latestRx, refresh: refresh}) {
 			t.Fatal("the capacity feed was already set")
@@ -753,7 +754,7 @@ func TestRuntimeCapacityProjectionIncludesTheMoveReservation(t *testing.T) {
 			return targets.TestStorageSample(host, free, 30<<30)
 		}
 		targets.RecordSamples([]core.HostStorageSample{storageSample(20 << 30)}, 100)
-		publication := func() client.RuntimeMetadata {
+		publication := func() wiretypes.RuntimeMetadata {
 			projection, err := state.runtimePublication()
 			if err != nil {
 				t.Fatal(err)

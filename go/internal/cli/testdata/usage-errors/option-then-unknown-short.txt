@@ -1,0 +1,5 @@
+error: unexpected argument '-1' found
+
+Usage: mj [OPTIONS] [COMMAND]
+
+For more information, try '--help'.

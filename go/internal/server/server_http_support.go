@@ -39,8 +39,8 @@
 //     named for what it cancels (`shutdown`, `cancellation`), taken after the
 //     call's own ctx; the token a struct owns is a context.Context plus its
 //     context.CancelFunc.
-//   - `watch`, `mpsc` and `oneshot` channels are the sessionruntime types
-//     (runtime_support.go there).
+//   - `watch`, `mpsc` and `oneshot` channels are the types of package
+//     async.
 //   - Option<T> is *T; BTreeMap is a map (serde_json sorts its keys on
 //     output, so Go's encoder matches); BTreeSet<String> is a
 //     map[string]struct{}; Arc<T> is *T or T by whether identity matters
@@ -77,6 +77,7 @@ import (
 	"github.com/andybalholm/brotli"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // Response is axum's `Response<Body>`: a status, headers and a body.
@@ -153,6 +154,11 @@ func (r *Response) Send(w http.ResponseWriter) {
 	status := r.Status
 	if status == 0 {
 		status = http.StatusOK
+	}
+	// A body of known size is sent with its length, as hyper sends axum's
+	// `Body::from`; left to itself net/http sends one over 2 KiB chunked.
+	if sized, ok := r.Body.(interface{ Len() int }); ok && header.Get("Content-Length") == "" {
+		header.Set("Content-Length", strconv.Itoa(sized.Len()))
 	}
 	w.WriteHeader(status)
 	flusher, _ := w.(http.Flusher)
@@ -457,6 +463,15 @@ func ExtractQuery[T any](r *http.Request, deny bool) (T, error) {
 	return value, nil
 }
 
+// queryMemberError is an error serde met while it read the member named
+// name, its key or its value, as axum reports it: axum decodes a query
+// through serde_path_to_error, which puts the path to the member before the
+// message ("limit: invalid digit found in string"). An error about the
+// whole query, a missing or a repeated member, has no path.
+func queryMemberError(name string, err error) error {
+	return fmt.Errorf("%s: %w", name, err)
+}
+
 // QueryUnmarshaler is implemented by a query type whose Rust `Deserialize` is
 // written by hand (TranscriptQuery): ExtractQuery hands it the query pairs.
 type QueryUnmarshaler interface {
@@ -520,9 +535,9 @@ func decodeQuery(target reflect.Value, pairs [][2]string, deny bool) error {
 			if deny {
 				names := make([]string, len(fields))
 				for i, known := range fields {
-					names[i] = "`" + known.name + "`"
+					names[i] = known.name
 				}
-				return fmt.Errorf("unknown field `%s`, %s", pair[0], expectedFields(names))
+				return queryMemberError(pair[0], fmt.Errorf("unknown field `%s`, %s", pair[0], serdejson.Expected(names)))
 			}
 			continue
 		}
@@ -531,7 +546,7 @@ func decodeQuery(target reflect.Value, pairs [][2]string, deny bool) error {
 		}
 		seen[field.name] = true
 		if err := setQueryValue(target.Field(field.index), pair[1]); err != nil {
-			return err
+			return queryMemberError(field.name, err)
 		}
 	}
 	for _, field := range fields {
@@ -540,19 +555,6 @@ func decodeQuery(target reflect.Value, pairs [][2]string, deny bool) error {
 		}
 	}
 	return nil
-}
-
-// expectedFields is serde's "expected ..." clause for an unknown field.
-func expectedFields(names []string) string {
-	switch len(names) {
-	case 0:
-		return "there are no fields"
-	case 1:
-		return "expected " + names[0]
-	case 2:
-		return "expected " + names[0] + " or " + names[1]
-	}
-	return "expected one of " + strings.Join(names, ", ")
 }
 
 func setQueryValue(target reflect.Value, text string) error {
@@ -798,11 +800,9 @@ type routerRoute struct {
 	middleware []routerLayer
 }
 
-// routerLayer is one layer of a route. routeOnly marks a layer `RouteLayer`
-// added: it runs for a matched method only, not for the 405 of its path.
+// routerLayer is one layer of a route.
 type routerLayer struct {
 	middleware Middleware
-	routeOnly  bool
 }
 
 // NewRouter is `Router::new()`.
@@ -838,11 +838,14 @@ func (r *Router) Layer(middleware Middleware) *Router {
 }
 
 // RouteLayer is axum's `Router::route_layer`: the middleware wraps every route
-// added so far, but only a request that matches a route reaches it, so an
-// authentication layer does not turn a 404 or a 405 into a 401.
+// added so far, but only a request whose path matches a route reaches it, so
+// an authentication layer does not turn a 404 into a 401. It wraps each
+// path's whole method router, the 405 of a method the path does not serve
+// included: a request without credentials is refused before it learns which
+// methods exist.
 func (r *Router) RouteLayer(middleware Middleware) *Router {
 	for i := range r.routes {
-		r.routes[i].middleware = append(r.routes[i].middleware, routerLayer{middleware: middleware, routeOnly: true})
+		r.routes[i].middleware = append(r.routes[i].middleware, routerLayer{middleware: middleware})
 	}
 	return r
 }
@@ -1093,12 +1096,10 @@ func (h *routerHandler) runChain(r *http.Request, layers []Middleware, final fun
 	return next(r)
 }
 
-func routeLayers(layers []routerLayer, matched bool) []Middleware {
-	var out []Middleware
-	for _, layer := range layers {
-		if matched || !layer.routeOnly {
-			out = append(out, layer.middleware)
-		}
+func routeLayers(layers []routerLayer) []Middleware {
+	out := make([]Middleware, len(layers))
+	for i, layer := range layers {
+		out[i] = layer.middleware
 	}
 	return out
 }
@@ -1118,20 +1119,27 @@ func (h *routerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return StatusResponse(http.StatusNotFound), nil
 		})
 	} else if route, head := group.route(r.Method); route == nil {
-		response = h.runChain(r, routeLayers(group.routes[0].middleware, false), func(*http.Request) (*Response, error) {
-			refusal := StatusResponse(http.StatusMethodNotAllowed)
-			refusal.Header.Set("Allow", group.allowHeader())
-			return refusal, nil
+		response = h.runChain(r, routeLayers(group.routes[0].middleware), func(*http.Request) (*Response, error) {
+			return StatusResponse(http.StatusMethodNotAllowed), nil
 		})
+		// axum's method router names the path's methods on whatever answers
+		// a method it does not serve, a layer's refusal as much as the 405.
+		if response.Header.Get("Allow") == "" {
+			response.Header.Set("Allow", group.allowHeader())
+		}
 	} else {
 		request, invalid := h.withPathValues(r, group, values)
-		response = h.runChain(request, routeLayers(route.middleware, true), func(request *http.Request) (*Response, error) {
+		response = h.runChain(request, routeLayers(route.middleware), func(request *http.Request) (*Response, error) {
 			if invalid != nil {
 				return nil, invalid
 			}
 			return route.handler(request.Context(), h.state, request)
 		})
 		if head && response.Body != nil {
+			// The answer to HEAD keeps the length of the body it leaves out.
+			if sized, ok := response.Body.(interface{ Len() int }); ok && response.Header.Get("Content-Length") == "" {
+				response.Header.Set("Content-Length", strconv.Itoa(sized.Len()))
+			}
 			response.Body.Close()
 			response.Body = nil
 		}

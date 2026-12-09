@@ -37,6 +37,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -446,7 +447,7 @@ func acpTestsSpawn(body func(ctx context.Context) (SessionRestart, error)) *acpT
 }
 
 // acpTestsStartDrive spawns drive over transport.
-func acpTestsStartDrive(transport ByteStreams, spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue, opened *Shared[*OpenedSession], replacingPreviousBridge bool) *acpTestsDriver {
+func acpTestsStartDrive(transport ByteStreams, spec LaunchSpec, requests *commandChannel, events *runtimeEventQueue, opened *Shared[*OpenedSession], replacingPreviousBridge bool) *acpTestsDriver {
 	return acpTestsSpawn(func(ctx context.Context) (SessionRestart, error) {
 		return drive(ctx, transport, spec, requests, events, opened, replacingPreviousBridge)
 	})
@@ -454,9 +455,9 @@ func acpTestsStartDrive(transport ByteStreams, spec LaunchSpec, requests <-chan 
 
 // acpTestsStartRun spawns the whole runtime, as mj_core::runtime::spawn(run(..))
 // does. Aborting it is its shutdown signal.
-func acpTestsStartRun(spec LaunchSpec, requests <-chan CommandRequest, events *runtimeEventQueue) *acpTestsDriver {
+func acpTestsStartRun(spec LaunchSpec, requests *commandChannel, events *runtimeEventQueue) *acpTestsDriver {
 	return acpTestsSpawn(func(ctx context.Context) (SessionRestart, error) {
-		return nil, RunWithShutdown(ctx, spec, requests, RuntimeEventSenderFrom(events))
+		return nil, RunWithShutdown(ctx, spec, requests.rx, RuntimeEventSenderFrom(events))
 	})
 }
 
@@ -509,31 +510,33 @@ func (d *acpTestsDriver) describe() string {
 // acpTestsNext is `timeout(timeout, event_rx.recv())` on a channel only the
 // runtime's sender keeps open: the next event; closed once the runtime has
 // ended and every event it sent was read; timedOut when neither happens.
-func acpTestsNext(events <-chan core.RuntimeEvent, driver *acpTestsDriver, timeout time.Duration) (event core.RuntimeEvent, closed, timedOut bool) {
+func acpTestsNext(events *async.MpscReceiver[core.RuntimeEvent], driver *acpTestsDriver, timeout time.Duration) (event core.RuntimeEvent, closed, timedOut bool) {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	var finished <-chan struct{}
 	if driver != nil {
 		finished = driver.finished
 	}
-	select {
-	case event := <-events:
-		return event, false, false
-	case <-finished:
-		select {
-		case event := <-events:
+	for {
+		if event, ok, _ := events.TryRecv(); ok {
 			return event, false, false
-		default:
-			return nil, true, false
 		}
-	case <-timer.C:
-		return nil, false, true
+		select {
+		case <-events.Ready():
+		case <-finished:
+			if event, ok, _ := events.TryRecv(); ok {
+				return event, false, false
+			}
+			return nil, true, false
+		case <-timer.C:
+			return nil, false, true
+		}
 	}
 }
 
 // acpTestsExpectEvent is the next event, failing the test with timeoutText
 // when none arrives in time and with closedText once the runtime has ended.
-func acpTestsExpectEvent(t *testing.T, events <-chan core.RuntimeEvent, driver *acpTestsDriver, timeout time.Duration, timeoutText, closedText string) core.RuntimeEvent {
+func acpTestsExpectEvent(t *testing.T, events *async.MpscReceiver[core.RuntimeEvent], driver *acpTestsDriver, timeout time.Duration, timeoutText, closedText string) core.RuntimeEvent {
 	t.Helper()
 	event, closed, timedOut := acpTestsNext(events, driver, timeout)
 	if timedOut {
@@ -541,6 +544,26 @@ func acpTestsExpectEvent(t *testing.T, events <-chan core.RuntimeEvent, driver *
 	}
 	if closed {
 		t.Fatalf("%s: %s", closedText, driver.describe())
+	}
+	return event
+}
+
+// acpTestsTryRecvEvent is Receiver::try_recv on the runtime event channel.
+func acpTestsTryRecvEvent(events *async.MpscReceiver[core.RuntimeEvent]) (core.RuntimeEvent, bool) {
+	event, ok, _ := events.TryRecv()
+	return event, ok
+}
+
+// acpTestsReceiveEvent is `timeout(timeout, rx.recv()).await` on the runtime
+// event channel: the event, failing the test with what when none arrives in
+// time.
+func acpTestsReceiveEvent(t *testing.T, events *async.MpscReceiver[core.RuntimeEvent], timeout time.Duration, what string) core.RuntimeEvent {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	event, ok := events.Recv(ctx)
+	if !ok {
+		t.Fatal(what)
 	}
 	return event
 }
@@ -571,18 +594,20 @@ func acpTestsReceive[T any](t *testing.T, channel <-chan T, timeout time.Duratio
 
 // acpTestsDrain reads events until the runtime has ended, so a bounded
 // channel never holds its shutdown (Rust's drain task).
-func acpTestsDrain(events <-chan core.RuntimeEvent, driver *acpTestsDriver) <-chan struct{} {
+func acpTestsDrain(events *async.MpscReceiver[core.RuntimeEvent], driver *acpTestsDriver) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
 			select {
-			case <-events:
+			case <-events.Ready():
+				if _, ok, closed := events.TryRecv(); !ok && closed {
+					<-driver.finished
+					return
+				}
 			case <-driver.finished:
 				for {
-					select {
-					case <-events:
-					default:
+					if _, ok, _ := events.TryRecv(); !ok {
 						return
 					}
 				}
@@ -699,9 +724,9 @@ func codexSessionTitles(t *testing.T, projectMemory *string, prompt []schema.Con
 	client, bridgeStream := acpTestsDuplex(64 * 1024)
 	prompts := make(chan any, 16)
 	go titlingCodexBridge(t, bridgeStream, prompts)
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := reloadFallbackSpec(core.HarnessKindCodex)
 	spec.ResumeSession = nil
 	if projectMemory != nil {
@@ -713,7 +738,7 @@ func codexSessionTitles(t *testing.T, projectMemory *string, prompt []schema.Con
 		}
 	}
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
-	requests <- CommandRequestPrompt{RequestID: "first", Prompt: prompt}
+	sendTestCommand(requests, CommandRequestPrompt{RequestID: "first", Prompt: prompt})
 
 	var titles []string
 	for {
@@ -876,20 +901,20 @@ func answerToExtRequest(t *testing.T, method string, executionPolicy core.Execut
 	answered := make(chan map[string]any, 1)
 	go extRequestBridge(t, bridgeStream, method, answered)
 
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindGrok, "scripted", acpTestsCurrentDir(t))
 	spec.ExecutionPolicy = executionPolicy
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	// Drain events so a full channel can never be mistaken for silence.
 	acpTestsDrain(events, driver)
-	requests <- acpTestsPromptRequest("first", "plan it")
+	sendTestCommand(requests, acpTestsPromptRequest("first", "plan it"))
 
 	answer := acpTestsReceive(t, answered, 5*time.Second,
 		"Hel must answer every incoming request instead of leaving the agent waiting")
 
-	close(requests)
+	requests.rx.Close()
 	driver.waitBriefly(5 * time.Second)
 	bridgeStream.Close()
 	driver.abort()
@@ -1007,9 +1032,9 @@ func answerArchitectureForm(t *testing.T, harness core.HarnessKind, finishBefore
 	bridgeDone := acpTestsGo(func() {
 		elicitationBridge(t, bridgeStream, initializedChannel, answeredChannel, finishBeforeAnswer)
 	})
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := acpTestsSpec(harness, "scripted", acpTestsCurrentDir(t))
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	initialized := acpTestsReceive(t, initializedChannel, 5*time.Second, "runtime initializes")
@@ -1017,7 +1042,7 @@ func answerArchitectureForm(t *testing.T, harness core.HarnessKind, finishBefore
 		t.Fatalf("the client must advertise form elicitation: %v", initialized)
 	}
 
-	requests <- acpTestsPromptRequest("prompt-1", "plan it")
+	sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "plan it"))
 	promptFinished := false
 	var request core.ElicitationRequest
 	for {
@@ -1055,26 +1080,26 @@ func answerArchitectureForm(t *testing.T, harness core.HarnessKind, finishBefore
 		}
 	}
 	refused := make(chan error, 1)
-	requests <- CommandRequestResolveElicitation{
+	sendTestCommand(requests, CommandRequestResolveElicitation{
 		ElicitationID: request.ID,
 		Response: core.ElicitationResponse{Action: core.ElicitationResponseAccept, Content: map[string]core.ElicitationValue{
 			"architecture": core.ElicitationValueString("unoffered"),
 		}},
 		Resolved: refused,
-	}
+	})
 	if err := acpTestsReceive(t, refused, ioTimeout, "the runtime answers the resolution"); err == nil {
 		t.Fatal("an answer the form does not offer must be refused")
 	}
 
 	resolvedChannel := make(chan error, 1)
-	requests <- CommandRequestResolveElicitation{
+	sendTestCommand(requests, CommandRequestResolveElicitation{
 		ElicitationID: request.ID,
 		Response: core.ElicitationResponse{Action: core.ElicitationResponseAccept, Content: map[string]core.ElicitationValue{
 			"architecture": core.ElicitationValueString("thin"),
 			"token":        core.ElicitationValueString("private-token"),
 		}},
 		Resolved: resolvedChannel,
-	}
+	})
 	if err := acpTestsReceive(t, resolvedChannel, ioTimeout, "the runtime answers the resolution"); err != nil {
 		t.Fatalf("the offered answer must be accepted: %v", err)
 	}
@@ -1156,16 +1181,16 @@ func answerArchitectureForm(t *testing.T, harness core.HarnessKind, finishBefore
 	}
 
 	duplicate := make(chan error, 1)
-	requests <- CommandRequestResolveElicitation{
+	sendTestCommand(requests, CommandRequestResolveElicitation{
 		ElicitationID: request.ID,
 		Response:      core.ElicitationResponse{Action: core.ElicitationResponseCancel},
 		Resolved:      duplicate,
-	}
+	})
 	if err := acpTestsReceive(t, duplicate, ioTimeout, "the runtime answers the resolution"); err == nil {
 		t.Fatal("a second answer must be refused")
 	}
 	for {
-		event, ok := acpTestsTryRecv(events)
+		event, ok := acpTestsTryRecvEvent(events)
 		if !ok {
 			break
 		}
@@ -1174,7 +1199,7 @@ func answerArchitectureForm(t *testing.T, harness core.HarnessKind, finishBefore
 		}
 	}
 
-	close(requests)
+	requests.rx.Close()
 	if _, err := driver.wait(t, 5*time.Second, "runtime exits"); err != nil {
 		t.Fatalf("runtime exits cleanly: %v", err)
 	}
@@ -1289,9 +1314,9 @@ func policyIsEnforcedBeforeSessionIsReported(t *testing.T, harness core.HarnessK
 	client, bridgeStream := acpTestsDuplex(64 * 1024)
 	observed := make(chan map[string]any, 1)
 	go modeChangeBridge(t, bridgeStream, modeSurfaceBoth, nil, observed)
-	requests := make(chan CommandRequest, 1)
+	requests := newCommandChannel(1)
 	eventsQueue := newRuntimeEventQueue(16)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := acpTestsSpec(harness, "scripted", acpTestsCurrentDir(t))
 	spec.ResumeSession = resumeSession
 	if resumeSession != nil {
@@ -1360,7 +1385,7 @@ func policyIsEnforcedBeforeSessionIsReported(t *testing.T, harness core.HarnessK
 		t.Fatalf("configured mode %q, want %q", *configuredMode, expectedMode)
 	}
 
-	close(requests)
+	requests.rx.Close()
 	driver.waitBriefly(5 * time.Second)
 	bridgeStream.Close()
 	driver.abort()
@@ -1463,7 +1488,7 @@ func guardianMuseOfferingOnlyAllowAllFails(t *testing.T, plan bool) {
 	t.Helper()
 	client, bridgeStream := acpTestsDuplex(64 * 1024)
 	go allowAllOnlyMuseBridge(t, bridgeStream, plan)
-	requests := make(chan CommandRequest, 1)
+	requests := newCommandChannel(1)
 	eventsQueue := newRuntimeEventQueue(16)
 	spec := acpTestsSpec(core.HarnessKindMuse, "scripted", acpTestsCurrentDir(t))
 	if plan {
@@ -1478,7 +1503,7 @@ func guardianMuseOfferingOnlyAllowAllFails(t *testing.T, plan bool) {
 	if message := err.Error(); !strings.Contains(message, "does not offer the promptUnmatched mode") {
 		t.Fatal(message)
 	}
-	close(requests)
+	requests.rx.Close()
 	bridgeStream.Close()
 }
 
@@ -1856,12 +1881,13 @@ func promptEchoingBridgeReporting(t *testing.T, stream io.ReadWriteCloser, obser
 
 // waitForRuntimeEvent returns the first event from events that matches,
 // failing the test after the shared I/O hang guard.
-func waitForRuntimeEvent(t *testing.T, events <-chan core.RuntimeEvent, matches func(core.RuntimeEvent) bool) core.RuntimeEvent {
+func waitForRuntimeEvent(t *testing.T, events *async.MpscReceiver[core.RuntimeEvent], matches func(core.RuntimeEvent) bool) core.RuntimeEvent {
 	t.Helper()
 	timeout := time.After(ioTimeout)
 	for {
 		select {
-		case event, ok := <-events:
+		case <-events.Ready():
+			event, ok, _ := events.TryRecv()
 			if !ok {
 				t.Fatal("runtime event channel stays open")
 			}
@@ -1998,9 +2024,9 @@ func exerciseImageSteering(t *testing.T, withImages bool, steeringOutcome string
 	observed := make(chan any, 256)
 	complete := make(chan struct{}, 1)
 	go steeringBridge(t, bridgeStream, observed, complete, steeringOutcome)
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindCodex, "scripted", acpTestsCurrentDir(t))
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer func() {
@@ -2014,9 +2040,9 @@ func exerciseImageSteering(t *testing.T, withImages bool, steeringOutcome string
 	}
 
 	if withImages {
-		requests <- CommandRequestPromptAttachments{RequestID: "prompt-1", Prompt: blocks("start"), Root: imagesRoot}
+		sendTestCommand(requests, CommandRequestPromptAttachments{RequestID: "prompt-1", Prompt: blocks("start"), Root: imagesRoot})
 	} else {
-		requests <- CommandRequestPrompt{RequestID: "prompt-1", Prompt: blocks("start")}
+		sendTestCommand(requests, CommandRequestPrompt{RequestID: "prompt-1", Prompt: blocks("start")})
 	}
 	for {
 		request := acpTestsReceive(t, observed, ioTimeout, "prompt reaches bridge")
@@ -2029,7 +2055,7 @@ func exerciseImageSteering(t *testing.T, withImages bool, steeringOutcome string
 	if withImages {
 		attachmentRoot = &imagesRoot
 	}
-	requests <- CommandRequestSteer{
+	sendTestCommand(requests, CommandRequestSteer{
 		RequestID:      "cancel-1",
 		ActivePromptID: "prompt-1",
 		SteeringPrompt: core.ClaimedSteeringPrompt{
@@ -2037,7 +2063,7 @@ func exerciseImageSteering(t *testing.T, withImages bool, steeringOutcome string
 			QueuedCommandID: "queued-1",
 			Prompt:          blocks("change direction"),
 		},
-	}
+	})
 
 	var steering any
 	for {
@@ -2067,14 +2093,14 @@ func exerciseImageSteering(t *testing.T, withImages bool, steeringOutcome string
 			_, ok := event.(core.RuntimeEventSteeringUnconfirmed)
 			return ok
 		})
-		requests <- CommandRequestSteer{
+		sendTestCommand(requests, CommandRequestSteer{
 			RequestID:      "steer-repeat",
 			ActivePromptID: "prompt-1",
 			SteeringPrompt: core.ClaimedSteeringPrompt{
 				QueuedCommandID: "queued-1",
 				Prompt:          blocks("change direction"),
 			},
-		}
+		})
 		waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 			rejected, ok := event.(core.RuntimeEventCommandRejected)
 			return ok && rejected.RequestID == "steer-repeat"
@@ -2115,7 +2141,7 @@ func exerciseImageSteering(t *testing.T, withImages bool, steeringOutcome string
 		finished, ok := event.(core.RuntimeEventPromptFinished)
 		return ok && finished.RequestID == "prompt-1"
 	})
-	close(requests)
+	requests.rx.Close()
 	if _, err := driver.wait(t, 5*time.Second, "runtime exits"); err != nil {
 		t.Fatalf("steering does not fail the runtime: %v", err)
 	}
@@ -2123,12 +2149,13 @@ func exerciseImageSteering(t *testing.T, withImages bool, steeringOutcome string
 
 // acpTestsWaitForEventWithin is waitForRuntimeEvent with its own bound, for
 // a wait Rust covers by advancing a paused clock.
-func acpTestsWaitForEventWithin(t *testing.T, events <-chan core.RuntimeEvent, bound time.Duration, matches func(core.RuntimeEvent) bool) core.RuntimeEvent {
+func acpTestsWaitForEventWithin(t *testing.T, events *async.MpscReceiver[core.RuntimeEvent], bound time.Duration, matches func(core.RuntimeEvent) bool) core.RuntimeEvent {
 	t.Helper()
 	timeout := time.After(bound)
 	for {
 		select {
-		case event := <-events:
+		case <-events.Ready():
+			event, _, _ := events.TryRecv()
 			if matches(event) {
 				return event
 			}
@@ -2263,21 +2290,21 @@ for line in sys.stdin:
 	spec.Args = []string{script, temp, fmt.Sprint(failReplacement)}
 	spec.Cwd = temp
 	spec.Harness = harness
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	runtime := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runtime.abort()
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		_, ok := event.(core.RuntimeEventSessionConfigured)
 		return ok
 	})
-	requests <- CommandRequestSetSessionMode{RequestID: "select-plan", ModeID: "plan"}
+	sendTestCommand(requests, CommandRequestSetSessionMode{RequestID: "select-plan", ModeID: "plan"})
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		applied, ok := event.(core.RuntimeEventSessionModeApplied)
 		return ok && applied.RequestID == "select-plan"
 	})
-	requests <- CommandRequestClearContext{RequestID: "clear-request"}
+	sendTestCommand(requests, CommandRequestClearContext{RequestID: "clear-request"})
 	// Hard-won: ad4c24b: bridge retirement must be published before replacement startup.
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		_, ok := event.(core.RuntimeEventBridgeRetired)
@@ -2318,7 +2345,7 @@ for line in sys.stdin:
 		_, ok := event.(core.RuntimeEventSessionConfigured)
 		return ok
 	})
-	close(requests)
+	requests.rx.Close()
 	// Drain the bounded event channel while shutdown completes.
 	drained := acpTestsDrain(events, runtime)
 	if _, err := runtime.wait(t, ioTimeout, "the runtime ends with its requests"); err != nil {

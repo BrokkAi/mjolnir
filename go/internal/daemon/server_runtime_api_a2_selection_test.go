@@ -16,13 +16,14 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // recordingExports is `RecordingExports`: the parent's durable record, and the
@@ -131,7 +132,7 @@ func selectionBackend(t *testing.T, offers map[string][]string) (*ApiBackend, *r
 	catalog.SyncNow(t.Context(), &config)
 	// Spawns draw profiles weighted by quota left, so any quota at all would
 	// let `parent` win some draws; with none it always ranks behind `codex-high`.
-	reports := map[string]client.ProfileQuota{
+	reports := map[string]wiretypes.ProfileQuota{
 		"parent":     quotaReport("parent", core.HarnessKindCodex, 80, 0),
 		"codex-high": quotaReport("codex-high", core.HarnessKindCodex, 60, 55),
 		"deepseek":   usagePricedReport("deepseek"),
@@ -141,12 +142,12 @@ func selectionBackend(t *testing.T, offers map[string][]string) (*ApiBackend, *r
 		report := reports[id]
 		quotas[id] = accounts.QuotaReportPublication{LoginError: nil, CacheIdentity: "test-identity", LastGood: nil, Report: &report}
 	}
-	_, updates := sessionruntime.NewWatch(quotas)
-	refreshes := core.NewUnbounded[quotaRefreshIntent]()
+	_, updates := async.NewWatch(quotas)
+	refreshes := async.NewUnbounded[quotaRefreshIntent]()
 	exports := &recordingExports{parent: apiParentRecord("parent-1", "parent")}
 	backend := NewApiBackend(client.NewSessionControl(apiControl{"parent-1"}), nil, exports)
 	backend = backend.WithProfileCatalog(catalog)
-	backend = backend.withQuotaReports(controller.NewMutex(quotas))
+	backend = backend.withQuotaReports(async.NewMutex(quotas))
 	backend = backend.withQuotaPublications(updates)
 	backend = backend.withQuotaRefresh(refreshes)
 	backend = backend.WithRejectedLogins(&sessionruntime.DeliveryRegistry{})
@@ -160,7 +161,7 @@ func refillParent(backend *ApiBackend) {
 	defer backend.quotaReports.Unlock()
 	publication := (*reports)["parent"]
 	report := *publication.Report
-	report.Windows = append([]client.QuotaWindow(nil), report.Windows...)
+	report.Windows = append([]wiretypes.QuotaWindow(nil), report.Windows...)
 	for i := range report.Windows {
 		fifty := uint8(50)
 		report.Windows[i].RemainingPercent = &fifty
@@ -278,7 +279,7 @@ func TestSpawnRunsTheChildOnTheProfileWithTheMostQuotaThatOffersTheModel(t *test
 		defer backend.quotaReports.Unlock()
 		for id, publication := range *reports {
 			report := *publication.Report
-			report.Windows = append([]client.QuotaWindow(nil), report.Windows...)
+			report.Windows = append([]wiretypes.QuotaWindow(nil), report.Windows...)
 			for index := range report.Windows {
 				none := uint8(0)
 				report.Windows[index].RemainingPercent = &none
@@ -287,9 +288,9 @@ func TestSpawnRunsTheChildOnTheProfileWithTheMostQuotaThatOffersTheModel(t *test
 			case "parent":
 				banked := uint64(100)
 				report.BankedResets = &banked
-				report.PaidCredits = client.NewPaidCreditsLimited(0.0)
+				report.PaidCredits = wiretypes.NewPaidCreditsLimited(0.0)
 			case "codex-high":
-				report.PaidCredits = client.NewPaidCreditsLimited(12.75)
+				report.PaidCredits = wiretypes.NewPaidCreditsLimited(12.75)
 			}
 			publication.Report = &report
 			(*reports)[id] = publication

@@ -10,15 +10,17 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // TurnReviewHost is a handle on the review host. Cheap to copy; every method
 // is a message.
 type TurnReviewHost struct {
-	Events *core.Unbounded[HostEvent]
+	Events *async.Unbounded[HostEvent]
 	Shared *HostShared
 }
 
@@ -37,10 +39,10 @@ type HostShared struct {
 	Mu sync.Mutex
 	// Views is every open review's view, by session and then review key. Rust
 	// keeps a BTreeMap; readers sort by (SessionID, ReviewKey).
-	Views   map[ViewKey]client.RuntimeReviewView
+	Views   map[ViewKey]wiretypes.RuntimeReviewView
 	Changed func()
 	// Shutdown is the result of the one shutdown (nil is Ok).
-	Shutdown OnceCell[error]
+	Shutdown async.OnceCell[error]
 	// Stopping is set when the daemon asks the host to stop, before the
 	// host's task ends. A host gone without it set stopped on its own.
 	Stopping atomic.Bool
@@ -62,10 +64,10 @@ func SpawnIn(control sessionruntime.SessionManagerControl, config ReviewConfigSo
 // SpawnInNotifying starts the host's task and the persistence lane's, and
 // calls changed whenever a surface view is added, changed or removed.
 func SpawnInNotifying(control sessionruntime.SessionManagerControl, config ReviewConfigSource, environment ReviewEnvironment, changed func()) TurnReviewHost {
-	events := core.NewUnbounded[HostEvent]()
-	persistence := core.NewUnbounded[PersistenceRequest]()
+	events := async.NewUnbounded[HostEvent]()
+	persistence := async.NewUnbounded[PersistenceRequest]()
 	shared := &HostShared{
-		Views:   map[ViewKey]client.RuntimeReviewView{},
+		Views:   map[ViewKey]wiretypes.RuntimeReviewView{},
 		Changed: changed,
 	}
 	host := TurnReviewHost{Events: events, Shared: shared}
@@ -140,8 +142,8 @@ func (h TurnReviewHost) Observe(sessionID string, view *client.ManagedSessionVie
 // ask sends a request that carries a reply to the host and waits for the
 // reply. A host that stopped, before or while the caller waited, is a
 // StartRefusal; a caller that gave up is told so.
-func (h TurnReviewHost) ask(ctx context.Context, request func(reply PushReply) HostEvent) (any, error) {
-	reply, answer := sessionruntime.NewOneshot[Result[any]]()
+func (h TurnReviewHost) ask(ctx context.Context, request func(reply *async.OneshotSender[async.Result[any]]) HostEvent) (any, error) {
+	reply, answer := async.NewOneshot[async.Result[any]]()
 	if err := sendHostEvent(h.Events, request(reply)); err != nil {
 		return nil, StartRefusal("the review host stopped")
 	}
@@ -164,7 +166,7 @@ func (h TurnReviewHost) BeginPush(ctx context.Context, sessionID string, scope R
 // against the default branch when the session has no stacked base of its own.
 // The error is a StartRefusal.
 func (h TurnReviewHost) BeginPushWithBase(ctx context.Context, sessionID string, scope ReviewScope, defaultBase bool) (any, error) {
-	return h.ask(ctx, func(reply PushReply) HostEvent {
+	return h.ask(ctx, func(reply *async.OneshotSender[async.Result[any]]) HostEvent {
 		return HostEventStartPush{SessionID: sessionID, Scope: scope, DefaultBase: defaultBase, Reply: reply}
 	})
 }
@@ -172,14 +174,14 @@ func (h TurnReviewHost) BeginPushWithBase(ctx context.Context, sessionID string,
 // OverridePush declines findings of a push review. The error is a
 // StartRefusal.
 func (h TurnReviewHost) OverridePush(ctx context.Context, sessionID string, path *string, overrides []core.ReviewOverride) (any, error) {
-	return h.ask(ctx, func(reply PushReply) HostEvent {
+	return h.ask(ctx, func(reply *async.OneshotSender[async.Result[any]]) HostEvent {
 		return HostEventOverridePush{SessionID: sessionID, Path: path, Overrides: overrides, Reply: reply}
 	})
 }
 
 // SetPushBase moves a push review base. The error is a StartRefusal.
 func (h TurnReviewHost) SetPushBase(ctx context.Context, sessionID string, commit string, path *string) (any, error) {
-	return h.ask(ctx, func(reply PushReply) HostEvent {
+	return h.ask(ctx, func(reply *async.OneshotSender[async.Result[any]]) HostEvent {
 		return HostEventSetPushBase{SessionID: sessionID, Commit: commit, Path: path, Reply: reply}
 	})
 }
@@ -200,7 +202,7 @@ func (h TurnReviewHost) Start(ctx context.Context, sessionID string) error {
 // attempt also resolves the caller, so a disconnected worker never blocks a
 // `RequestReview`; the next view retries the publication.
 func (h TurnReviewHost) ConfirmReviewOpen(ctx context.Context, sessionID string) {
-	reply, answer := sessionruntime.NewOneshot[struct{}]()
+	reply, answer := async.NewOneshot[struct{}]()
 	if err := sendHostEvent(h.Events, HostEventConfirmReviewOpen{SessionID: sessionID, Reply: reply}); err != nil {
 		return
 	}
@@ -212,7 +214,7 @@ func (h TurnReviewHost) ConfirmReviewOpen(ctx context.Context, sessionID string)
 // session with an open review is waiting for its verdict. The error is an
 // OpenReviewUnknown.
 func (h TurnReviewHost) HasOpenReview(ctx context.Context, sessionID string) (bool, error) {
-	reply, answer := sessionruntime.NewOneshot[Result[bool]]()
+	reply, answer := async.NewOneshot[async.Result[bool]]()
 	if err := sendHostEvent(h.Events, HostEventHasOpenReview{SessionID: sessionID, Reply: reply}); err != nil {
 		return false, h.stopped()
 	}
@@ -278,7 +280,7 @@ func (h TurnReviewHost) ReviewerEndedWithoutHandback(ctx context.Context, sessio
 }
 
 func (h TurnReviewHost) reportReviewer(ctx context.Context, sessionID string, childSessionID string, report ReviewerReport) error {
-	reply, result := sessionruntime.NewOneshot[error]()
+	reply, result := async.NewOneshot[error]()
 	if err := sendHostEvent(h.Events, HostEventReviewerFinished{
 		SessionID:      sessionID,
 		ChildSessionID: childSessionID,
@@ -300,7 +302,7 @@ func (h TurnReviewHost) reportReviewer(ctx context.Context, sessionID string, ch
 // Resolve handles a legacy serialized resolution request. Only before-push
 // cancellation remains valid; ordinary turn reviews resolve themselves.
 func (h TurnReviewHost) Resolve(ctx context.Context, sessionID string, resolution core.Resolution) error {
-	reply, answer := sessionruntime.NewOneshot[error]()
+	reply, answer := async.NewOneshot[error]()
 	if err := sendHostEvent(h.Events, HostEventResolve{SessionID: sessionID, Resolution: resolution, Reply: reply}); err != nil {
 		return errors.New("the review host stopped")
 	}
@@ -319,7 +321,7 @@ func (h TurnReviewHost) Resolve(ctx context.Context, sessionID string, resolutio
 func (h TurnReviewHost) Shutdown(ctx context.Context) error {
 	h.Shared.Stopping.Store(true)
 	result, completed := h.Shared.Shutdown.GetOrInit(ctx, func(ctx context.Context) (error, bool) {
-		reply, answer := sessionruntime.NewOneshot[error]()
+		reply, answer := async.NewOneshot[error]()
 		if err := sendHostEvent(h.Events, HostEventShutdown{Reply: reply}); err != nil {
 			return errors.New("the review host stopped"), true
 		}
@@ -340,7 +342,7 @@ func (h TurnReviewHost) Shutdown(ctx context.Context) error {
 
 // sortedViews is the published views of the sessions that match, in the
 // order Rust's BTreeMap keeps them: by session, then by review key.
-func (h TurnReviewHost) sortedViews(matches func(sessionID string) bool) []client.RuntimeReviewView {
+func (h TurnReviewHost) sortedViews(matches func(sessionID string) bool) []wiretypes.RuntimeReviewView {
 	h.Shared.Mu.Lock()
 	defer h.Shared.Mu.Unlock()
 	keys := make([]ViewKey, 0, len(h.Shared.Views))
@@ -352,7 +354,7 @@ func (h TurnReviewHost) sortedViews(matches func(sessionID string) bool) []clien
 	slices.SortFunc(keys, func(a, b ViewKey) int {
 		return ReviewKey{SessionID: a.SessionID, ReviewID: a.ReviewKey}.Compare(ReviewKey{SessionID: b.SessionID, ReviewID: b.ReviewKey})
 	})
-	views := make([]client.RuntimeReviewView, len(keys))
+	views := make([]wiretypes.RuntimeReviewView, len(keys))
 	for index, key := range keys {
 		views[index] = h.Shared.Views[key]
 	}
@@ -361,33 +363,33 @@ func (h TurnReviewHost) sortedViews(matches func(sessionID string) bool) []clien
 
 // Views is every open review, for a snapshot a surface renders: a session's
 // reviews together, each with a placeholder for one still being prepared.
-func (h TurnReviewHost) Views() []client.RuntimeReviewView {
+func (h TurnReviewHost) Views() []wiretypes.RuntimeReviewView {
 	return h.sortedViews(func(string) bool { return true })
 }
 
 // View is one session's review, if it has one: its first, or a placeholder
 // when it has only a review in preparation.
-func (h TurnReviewHost) View(sessionID string) (client.RuntimeReviewView, bool) {
+func (h TurnReviewHost) View(sessionID string) (wiretypes.RuntimeReviewView, bool) {
 	views := h.ViewsOf(sessionID)
 	if len(views) == 0 {
-		return client.RuntimeReviewView{}, false
+		return wiretypes.RuntimeReviewView{}, false
 	}
 	return views[0], true
 }
 
 // ViewsOf is every review of one session that a surface shows.
-func (h TurnReviewHost) ViewsOf(sessionID string) []client.RuntimeReviewView {
+func (h TurnReviewHost) ViewsOf(sessionID string) []wiretypes.RuntimeReviewView {
 	return h.sortedViews(func(session string) bool { return session == sessionID })
 }
 
 // QuestionTarget is the reviewer child and question an elicitation id of a
 // reviewer's question names, when the session's open review owns that child.
 func (h TurnReviewHost) QuestionTarget(ctx context.Context, sessionID string, elicitationID string) (QuestionTarget, bool) {
-	child, question, parsed := client.ParseReviewerQuestionID(elicitationID)
+	child, question, parsed := wiretypes.ParseReviewerQuestionID(elicitationID)
 	if !parsed {
 		return QuestionTarget{}, false
 	}
-	reply, result := sessionruntime.NewOneshot[*QuestionTarget]()
+	reply, result := async.NewOneshot[*QuestionTarget]()
 	if err := sendHostEvent(h.Events, HostEventQuestionTarget{
 		SessionID:      sessionID,
 		ChildSessionID: child,

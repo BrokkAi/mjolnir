@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // renderRender is Rust's #[cfg(test)] render (render.rs): the combined
@@ -892,7 +893,7 @@ func TestEveryFooterHintDispatchesTheCommandItNames(t *testing.T) {
 //
 // Hard-won: 465c6478: A live session existed but was not open, yet the empty prompt falsely said there was no live session.
 func TestTheEmptyPromptDistinguishesNoSessionFromNoConversation(t *testing.T) {
-	empty := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	empty := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	lines := strings.Join(drawn(empty, 120, 44), "\n")
 	if !strings.Contains(lines, "No live session") ||
 		!strings.Contains(lines, "ctrl+b c to create a session or ctrl+b g to find one") {
@@ -938,11 +939,11 @@ func settledRefreshTime() uint64 {
 
 // weeklyQuota is a profile quota with remaining percent of its weekly
 // window left.
-func weeklyQuota(profileID string, remaining uint8) client.ProfileQuota {
-	return client.ProfileQuota{
+func weeklyQuota(profileID string, remaining uint8) wiretypes.ProfileQuota {
+	return wiretypes.ProfileQuota{
 		ProfileID: profileID,
 		Harness:   core.HarnessKindClaude,
-		Windows: []client.QuotaWindow{{
+		Windows: []wiretypes.QuotaWindow{{
 			Label:            "weekly",
 			RemainingPercent: &remaining,
 		}},
@@ -952,9 +953,9 @@ func weeklyQuota(profileID string, remaining uint8) client.ProfileQuota {
 
 // weeklyAndFiveHourQuota is a profile quota reporting both windows, the way
 // the subscription harnesses do.
-func weeklyAndFiveHourQuota(profileID string, weekly, fiveHour uint8) client.ProfileQuota {
+func weeklyAndFiveHourQuota(profileID string, weekly, fiveHour uint8) wiretypes.ProfileQuota {
 	quota := weeklyQuota(profileID, weekly)
-	quota.Windows = append(quota.Windows, client.QuotaWindow{
+	quota.Windows = append(quota.Windows, wiretypes.QuotaWindow{
 		Label:            "5h",
 		RemainingPercent: &fiveHour,
 	})
@@ -963,12 +964,12 @@ func weeklyAndFiveHourQuota(profileID string, weekly, fiveHour uint8) client.Pro
 
 // renderAPIQuota is what a usage-priced harness reports: no window at all, and
 // the API label in place of one.
-func renderAPIQuota(profileID string) client.ProfileQuota {
-	label := client.APILabel
-	return client.ProfileQuota{
+func renderAPIQuota(profileID string) wiretypes.ProfileQuota {
+	label := wiretypes.APILabel
+	return wiretypes.ProfileQuota{
 		ProfileID:               profileID,
 		Harness:                 core.HarnessKindCodex,
-		Windows:                 []client.QuotaWindow{},
+		Windows:                 []wiretypes.QuotaWindow{},
 		Extra:                   &label,
 		RefreshedAtEpochSeconds: settledRefreshTime(),
 	}
@@ -1043,7 +1044,7 @@ func minimizedSessionsDashboard(projects, perProject int) *DashboardState {
 	state := core.NewStateState()
 	state.Version = core.StateVersion
 	state.Sessions = sessions
-	dashboard := NewDashboardState(config(), state, map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), state, map[string]wiretypes.ProfileQuota{})
 	publishFixtureVerdicts(dashboard)
 	// One turn of the dial reaches the minimized list.
 	minimizeAllPanes(dashboard)
@@ -1430,8 +1431,8 @@ func TestTheProfilesPaneShowsTheDaemonsReportAndProbingSetAndNothingOlder(t *tes
 	dashboard := dashboardWithSession(runningSession())
 	minimizeAllPanes(dashboard)
 
-	dashboard.SetQuotaSnapshot(client.QuotaSnapshot{
-		Reports: map[string]client.ProfileQuota{
+	dashboard.SetQuotaSnapshot(wiretypes.QuotaSnapshot{
+		Reports: map[string]wiretypes.ProfileQuota{
 			"claude-1": weeklyQuota("claude-1", 63),
 			"codex-1":  weeklyQuota("codex-1", 10),
 		},
@@ -1444,8 +1445,8 @@ func TestTheProfilesPaneShowsTheDaemonsReportAndProbingSetAndNothingOlder(t *tes
 
 	// Refreshing preserves the last pool reading and marks the affected
 	// pool.
-	dashboard.SetQuotaSnapshot(client.QuotaSnapshot{
-		Reports: map[string]client.ProfileQuota{
+	dashboard.SetQuotaSnapshot(wiretypes.QuotaSnapshot{
+		Reports: map[string]wiretypes.ProfileQuota{
 			"claude-1": weeklyQuota("claude-1", 63),
 			"codex-1":  weeklyQuota("codex-1", 10),
 		},
@@ -1458,8 +1459,8 @@ func TestTheProfilesPaneShowsTheDaemonsReportAndProbingSetAndNothingOlder(t *tes
 	}
 
 	// The snapshot replaces what the dashboard held; it does not add to it.
-	dashboard.SetQuotaSnapshot(client.QuotaSnapshot{
-		Reports: map[string]client.ProfileQuota{"codex-1": weeklyQuota("codex-1", 12)},
+	dashboard.SetQuotaSnapshot(wiretypes.QuotaSnapshot{
+		Reports: map[string]wiretypes.ProfileQuota{"codex-1": weeklyQuota("codex-1", 12)},
 	})
 	row = minimizedProfilesRow(t, dashboard)
 	if strings.Contains(row, "63%") || !strings.Contains(row, "OpenAI ~12%*") {
@@ -1485,8 +1486,8 @@ func TestARefusedQuotaCheckReadsTheNextCheckTimeNotUnavailable(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	delete(dashboard.config.Mut().Profiles, "codex-2")
 	dashboard.SetPaneSize(SupportPaneQuota, core.PaneSizeMaximized)
-	dashboard.SetQuotaSnapshot(client.QuotaSnapshot{
-		Reports: map[string]client.ProfileQuota{"claude-1": held, "codex-1": onlyLimited},
+	dashboard.SetQuotaSnapshot(wiretypes.QuotaSnapshot{
+		Reports: map[string]wiretypes.ProfileQuota{"claude-1": held, "codex-1": onlyLimited},
 	})
 	lines := drawn(dashboard, 200, 44)
 	if !slices.ContainsFunc(lines, func(line string) bool {
@@ -1591,7 +1592,7 @@ func TestTheMinimizedRowsStayExplicitAboutReadingsTheyDoNotHave(t *testing.T) {
 	}
 
 	// A probe in flight.
-	var capacities []client.RuntimeHostCapacity
+	var capacities []wiretypes.RuntimeHostCapacity
 	for _, detail := range capacityDetailsInKeyOrder(dashboard) {
 		capacities = append(capacities, *detail)
 	}
@@ -1762,7 +1763,7 @@ func renderedSymbols(dashboard *DashboardState, width, height int) string {
 //
 // Hard-won: 0b408d01: Launch finding J-7 showed the Targets pane omitted whether a listed local container engine was unavailable.
 func TestTargetsPaneMarksALocalContainerTargetWhoseEngineIsMissing(t *testing.T) {
-	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	target := testCapacityTarget()
 	target.TargetIDs = []string{"podman", "localhost"}
 	dashboard.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{target})
@@ -1770,7 +1771,7 @@ func TestTargetsPaneMarksALocalContainerTargetWhoseEngineIsMissing(t *testing.T)
 		t.Fatal("marked before the answer")
 	}
 
-	answerAvailability(dashboard, func(dashboard *DashboardState) client.RuntimeAvailability {
+	answerAvailability(dashboard, func(dashboard *DashboardState) wiretypes.RuntimeAvailability {
 		return availabilityAnswer(dashboard, []string{"podman"}, nil)
 	})
 
@@ -1783,7 +1784,7 @@ func TestTargetsPaneMarksALocalContainerTargetWhoseEngineIsMissing(t *testing.T)
 // the host name: no target list, no capacity cells, no Disks button, and no
 // clickable region for one.
 func TestTargetsRowCollapsesWhenEveryTargetIsUnavailable(t *testing.T) {
-	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	target := precisionCapacityTarget()
 	target.TargetIDs = []string{"podman"}
 	dashboard.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{target})
@@ -1800,7 +1801,7 @@ func TestTargetsRowCollapsesWhenEveryTargetIsUnavailable(t *testing.T) {
 		t.Fatal("a Disks hitbox while a target is available")
 	}
 
-	answerAvailability(dashboard, func(dashboard *DashboardState) client.RuntimeAvailability {
+	answerAvailability(dashboard, func(dashboard *DashboardState) wiretypes.RuntimeAvailability {
 		return availabilityAnswer(dashboard, []string{"podman"}, nil)
 	})
 	rendered := drawnDashboard(dashboard, 120)
@@ -1867,7 +1868,7 @@ func TestFeedInstalledConfigHidesMissingDefaultAndSwitchedOffDocker(t *testing.T
 			}
 		}
 		daemonConfig = daemonConfig.WithLocalTargets()
-		sent := client.RuntimeMetadata{
+		sent := wiretypes.RuntimeMetadata{
 			DefaultTargets: daemonConfig.DefaultTargets,
 			Config:         core.NewSharedSnapshot(daemonConfig),
 		}
@@ -1875,15 +1876,15 @@ func TestFeedInstalledConfigHidesMissingDefaultAndSwitchedOffDocker(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		var received client.RuntimeMetadata
+		var received wiretypes.RuntimeMetadata
 		if err := json.Unmarshal(encoded, &received); err != nil {
 			t.Fatal(err)
 		}
-		dashboard := NewDashboardState(received.InstalledConfig(), core.NewStateState(), map[string]client.ProfileQuota{})
+		dashboard := NewDashboardState(received.InstalledConfig(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 		target := testCapacityTarget()
 		target.TargetIDs = []string{"docker", "localhost"}
 		dashboard.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{target})
-		answerAvailability(dashboard, func(dashboard *DashboardState) client.RuntimeAvailability {
+		answerAvailability(dashboard, func(dashboard *DashboardState) wiretypes.RuntimeAvailability {
 			return availabilityAnswer(dashboard, []string{"docker"}, nil)
 		})
 		return drawnDashboard(dashboard, 160)
@@ -1953,7 +1954,7 @@ func TestAsciiSymbolsReachTheCapacityRow(t *testing.T) {
 	asciiConfig := config()
 	ascii := core.SymbolSetAscii
 	asciiConfig.Advanced.Symbols = &ascii
-	dashboard := NewDashboardState(asciiConfig, core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(asciiConfig, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	dashboard.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{precisionCapacityTarget()})
 	usage := hostCapacityUsage()
 	dashboard.applyDeploymentCapacity("ssh:precision-3260", &usage, nil, renderNowEpochSeconds())
@@ -1998,7 +1999,7 @@ func precisionCapacityTarget() core.DeploymentCapacityTarget {
 // the one-line table layout.
 // Hard-won: #1597: config failures must remain visible with no sampled disks.
 func TestCapacityDisksWarningOpensWithoutFilesystems(t *testing.T) {
-	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	target := precisionCapacityTarget()
 	warning := "mbx config: broken file"
 	target.StorageWarning = &warning
@@ -2018,7 +2019,7 @@ func TestCapacityDisksWarningOpensWithoutFilesystems(t *testing.T) {
 }
 
 func TestCapacityDisksCellOpensADropdownAndKeepsTheTableOneLinePerTarget(t *testing.T) {
-	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	dashboard.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{precisionCapacityTarget()})
 	dashboard.setTestCapacityStorage([]core.TargetStorageView{precisionStorage(40<<30, 40<<30)})
 	rendered := drawnDashboard(dashboard, 160)
@@ -2113,7 +2114,7 @@ func hostCapacityUsage() core.DeploymentCapacityUsage {
 }
 
 func TestCapacityPaneNeverPresentsMissingReadingsAsZeroResourceUse(t *testing.T) {
-	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	dashboard.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{testCapacityTarget()})
 	usage := core.DeploymentCapacityUsage{LogicalCores: 8}
 	dashboard.applyDeploymentCapacity("local", &usage, nil, renderNowEpochSeconds())
@@ -2135,7 +2136,7 @@ func drawnDashboard(dashboard *DashboardState, width int) string {
 // rendering exactly like a reading taken a moment ago.
 func TestCapacityRowsMarkAFailedProbeAndASampleThatStoppedRefreshing(t *testing.T) {
 	timedOut := "probe timed out"
-	failed := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	failed := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	failed.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{testCapacityTarget()})
 	usage := hostCapacityUsage()
 	failed.applyDeploymentCapacity("local", &usage, nil, renderNowEpochSeconds())
@@ -2170,7 +2171,7 @@ func TestCapacityRowsMarkAFailedProbeAndASampleThatStoppedRefreshing(t *testing.
 		t.Fatalf("%d table lines: %s", lines, rendered)
 	}
 
-	aged := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	aged := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	aged.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{testCapacityTarget()})
 	agedUsage := hostCapacityUsage()
 	aged.applyDeploymentCapacity("local", &agedUsage, nil, saturatingSubUint64(renderNowEpochSeconds(), 3_600))
@@ -2178,7 +2179,7 @@ func TestCapacityRowsMarkAFailedProbeAndASampleThatStoppedRefreshing(t *testing.
 		t.Fatal(rendered)
 	}
 
-	neverSampled := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	neverSampled := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	neverSampled.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{testCapacityTarget()})
 	neverSampled.applyDeploymentCapacity("local", nil, &timedOut, renderNowEpochSeconds())
 	if rendered := drawnDashboard(neverSampled, 200); !strings.Contains(rendered, "unavailable") || strings.Contains(rendered, "stale") {
@@ -2204,7 +2205,7 @@ func drawnTargetsPane(dashboard *DashboardState, termWidth, width, height int) [
 // waits for the room it needs.
 func TestAOneLineTargetsViewportKeepsAStaleReadingOnScreen(t *testing.T) {
 	timedOut := "probe timed out"
-	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	dashboard.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{testCapacityTarget()})
 	usage := hostCapacityUsage()
 	dashboard.applyDeploymentCapacity("local", &usage, nil, renderNowEpochSeconds())
@@ -2230,7 +2231,7 @@ func TestAOneLineTargetsViewportKeepsAStaleReadingOnScreen(t *testing.T) {
 
 	// The same holds with a target after the stale one: the selected target
 	// keeps its line rather than the pane settling on the next one.
-	dashboard = NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard = NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	var targets []core.DeploymentCapacityTarget
 	for _, host := range []string{"host-0", "host-1"} {
 		targets = append(targets, core.DeploymentCapacityTarget{
@@ -2259,7 +2260,7 @@ func TestAOneLineTargetsViewportKeepsAStaleReadingOnScreen(t *testing.T) {
 // it is drawn from the layout the table settled on, not from the row's
 // index.
 func TestAScrolledTargetsTableKeepsEachNoticeUnderItsOwnRow(t *testing.T) {
-	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	var targets []core.DeploymentCapacityTarget
 	for index := range 4 {
 		target := testCapacityTarget()
@@ -2505,10 +2506,10 @@ func localCapacityTargets(hosts ...string) []core.DeploymentCapacityTarget {
 // twoMachineCPUReport is an open CPU report over two machines: machine-a
 // lists three sessions and machine-b two. Every measured session's recent
 // share is 23%.
-func twoMachineCPUReport() (*DashboardState, core.SnapshotMap[string, client.SessionCpuView]) {
+func twoMachineCPUReport() (*DashboardState, core.SnapshotMap[string, wiretypes.SessionCpuView]) {
 	dashboard := dashboardWithSession(runningSession())
 	dashboard.state.Mut().Sessions.Clear()
-	cpu := core.NewSnapshotMap[string, client.SessionCpuView]()
+	cpu := core.NewSnapshotMap[string, wiretypes.SessionCpuView]()
 	hourly := func(value uint16) *uint16 { return &value }
 	for _, entry := range []struct {
 		id, machine string
@@ -2527,8 +2528,8 @@ func twoMachineCPUReport() (*DashboardState, core.SnapshotMap[string, client.Ses
 		session.TargetTemplateID = entry.machine
 		dashboard.state.Mut().Sessions.Insert(entry.id, session)
 		if entry.hourly != nil {
-			cpu.Insert(entry.id, client.SessionCpuView{
-				State: client.SessionCpuViewMeasured,
+			cpu.Insert(entry.id, wiretypes.SessionCpuView{
+				State: wiretypes.SessionCpuViewMeasured,
 				Usage: core.SessionCpuUsage{
 					RecentPermille:    230,
 					HourlyPermille:    *entry.hourly,
@@ -2539,7 +2540,7 @@ func twoMachineCPUReport() (*DashboardState, core.SnapshotMap[string, client.Ses
 			})
 		}
 	}
-	cpu.Insert("failed", client.SessionCpuView{State: client.SessionCpuViewUnavailable, Reason: "permission denied"})
+	cpu.Insert("failed", wiretypes.SessionCpuView{State: wiretypes.SessionCpuViewUnavailable, Reason: "permission denied"})
 	dashboard.SetSessionCPU(cloneCPUViews(cpu))
 	dashboard.setDeploymentCapacityTargets(localCapacityTargets("machine-a", "machine-b"))
 	dashboard.DispatchCommand(CommandIdSessionCpuReport)
@@ -2547,8 +2548,8 @@ func twoMachineCPUReport() (*DashboardState, core.SnapshotMap[string, client.Ses
 }
 
 // cloneCPUViews is a copy of views that later inserts do not reach.
-func cloneCPUViews(views core.SnapshotMap[string, client.SessionCpuView]) core.SnapshotMap[string, client.SessionCpuView] {
-	clone := core.NewSnapshotMap[string, client.SessionCpuView]()
+func cloneCPUViews(views core.SnapshotMap[string, wiretypes.SessionCpuView]) core.SnapshotMap[string, wiretypes.SessionCpuView] {
+	clone := core.NewSnapshotMap[string, wiretypes.SessionCpuView]()
 	for id, view := range views.All() {
 		clone.Insert(id, *view)
 	}
@@ -2677,8 +2678,8 @@ func TestSessionCpuReportGroupsSortsAndRefreshesWhileOpen(t *testing.T) {
 		t.Fatal(text)
 	}
 	dashboard.AcknowledgeRender()
-	cpu.Insert("other", client.SessionCpuView{
-		State: client.SessionCpuViewMeasured,
+	cpu.Insert("other", wiretypes.SessionCpuView{
+		State: wiretypes.SessionCpuViewMeasured,
 		Usage: core.SessionCpuUsage{
 			RecentPermille:    230,
 			HourlyPermille:    900,
@@ -2728,9 +2729,9 @@ func TestSessionCpuReportOpensOnTheSelectedSessionsMachine(t *testing.T) {
 	}
 }
 
-func measuredCPU(recent, hourly uint16) client.SessionCpuView {
-	return client.SessionCpuView{
-		State: client.SessionCpuViewMeasured,
+func measuredCPU(recent, hourly uint16) wiretypes.SessionCpuView {
+	return wiretypes.SessionCpuView{
+		State: wiretypes.SessionCpuViewMeasured,
 		Usage: core.SessionCpuUsage{
 			RecentPermille:    recent,
 			HourlyPermille:    hourly,
@@ -3002,7 +3003,7 @@ type cpuEntry struct {
 }
 
 func setCPU(dashboard *DashboardState, entries []cpuEntry) {
-	cpu := core.NewSnapshotMap[string, client.SessionCpuView]()
+	cpu := core.NewSnapshotMap[string, wiretypes.SessionCpuView]()
 	for _, entry := range entries {
 		cpu.Insert(entry.id, measuredCPU(entry.recent, entry.hourly))
 	}
@@ -3273,18 +3274,18 @@ func TestSessionCpuReportNestsSubagentsUnderTheirParentWithTheTreeTotal(t *testi
 	// shared container.
 	state.Sessions.GetMut("kid-b").Target = core.TargetLocatorLocalBare{WorkerRoot: "/independent"}
 	dashboard.SetState(state)
-	cpu := map[string]client.SessionCpuView{}
+	cpu := map[string]wiretypes.SessionCpuView{}
 	for id, view := range dashboard.sessionCPU.Get().All() {
 		cpu[id] = *view
 	}
 	setScope := func(id string, scope core.CpuSampleScope) {
-		if view := cpu[id]; view.State == client.SessionCpuViewMeasured {
+		if view := cpu[id]; view.State == wiretypes.SessionCpuViewMeasured {
 			view.Usage.Scope = scope
 			cpu[id] = view
 		}
 	}
 	publish := func() {
-		views := core.NewSnapshotMap[string, client.SessionCpuView]()
+		views := core.NewSnapshotMap[string, wiretypes.SessionCpuView]()
 		for id, view := range cpu {
 			views.Insert(id, view)
 		}
@@ -3587,7 +3588,7 @@ func TestSessionsWheelDrawsClippedRowsWithVisibleHitAreas(t *testing.T) {
 		})
 		return rendered
 	}
-	checkVisible := func(visible []client.DaemonPair[int, uv.Rectangle]) {
+	checkVisible := func(visible []wiretypes.DaemonPair[int, uv.Rectangle]) {
 		t.Helper()
 		if len(visible) == 0 {
 			t.Fatal("no session hit areas")
@@ -3902,7 +3903,7 @@ func TestGoldenDashboardLayoutRender(t *testing.T) {
 func TestGoldenDashboardFooterRender(t *testing.T) {
 	var output strings.Builder
 
-	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	dashboard.SetWorkspaceName("personal")
 	dashboard.SetNotice("Transient dashboard message")
 	renderAppendDashboardGolden(&output, "notice takes over the one-row footer", 120, 24, dashboard)
@@ -3961,22 +3962,22 @@ func TestGoldenDashboardResourcePanels(t *testing.T) {
 	// below still lists it; pin it so its permission badge renders everywhere.
 	targetConfig.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: container}
 	targetConfig.Targets["sandbox"] = local
-	dashboard := NewDashboardState(targetConfig.WithLocalTargets(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(targetConfig.WithLocalTargets(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	target := testCapacityTarget()
 	target.TargetIDs = []string{"docker", "localhost", "podman", "sandbox"}
 	dashboard.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{target})
-	answerAvailability(dashboard, func(dashboard *DashboardState) client.RuntimeAvailability {
+	answerAvailability(dashboard, func(dashboard *DashboardState) wiretypes.RuntimeAvailability {
 		return availabilityAnswer(dashboard, []string{"docker", "sandbox"}, nil)
 	})
 	renderAppendDashboardGolden(&output, "Targets hides unavailable defaults", 160, 40, dashboard)
 
-	dashboard = NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard = NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	target = testCapacityTarget()
 	target.TargetIDs = []string{"podman", "mac-container"}
 	dashboard.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{target})
 	usage := hostCapacityUsage()
 	dashboard.applyDeploymentCapacity("local", &usage, nil, renderNowEpochSeconds())
-	dashboard.SetContainerCapacities(map[string]client.RuntimeContainerCapacity{
+	dashboard.SetContainerCapacities(map[string]wiretypes.RuntimeContainerCapacity{
 		"local": {
 			TargetIDs: []string{"podman", "mac-container"},
 			Capacity: core.HostContainerCapacity{
@@ -3995,16 +3996,16 @@ func TestGoldenDashboardResourcePanels(t *testing.T) {
 	// rather than widening the table.
 	twenty := "probe timed out after twenty seconds"
 	dashboard.applyDeploymentCapacity("local", nil, &twenty, renderNowEpochSeconds())
-	var capacities []client.RuntimeHostCapacity
+	var capacities []wiretypes.RuntimeHostCapacity
 	for _, detail := range capacityDetailsInKeyOrder(dashboard) {
 		capacities = append(capacities, *detail)
 	}
-	sent := client.RuntimeMetadata{HostCapacities: core.NewSharedSnapshot(capacities)}
+	sent := wiretypes.RuntimeMetadata{HostCapacities: core.NewSharedSnapshot(capacities)}
 	encoded, err := json.Marshal(sent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var received client.RuntimeMetadata
+	var received wiretypes.RuntimeMetadata
 	if err := json.Unmarshal(encoded, &received); err != nil {
 		t.Fatal(err)
 	}
@@ -4012,11 +4013,11 @@ func TestGoldenDashboardResourcePanels(t *testing.T) {
 	dashboard.SetHostCapacities(received.HostCapacities.IntoInner())
 	renderAppendDashboardGolden(&output, "stale reading notice under the Targets column", 100, 40, dashboard)
 
-	erroredQuota := func(profileID string, harness core.HarnessKind, message string) map[string]client.ProfileQuota {
-		return map[string]client.ProfileQuota{profileID: {
+	erroredQuota := func(profileID string, harness core.HarnessKind, message string) map[string]wiretypes.ProfileQuota {
+		return map[string]wiretypes.ProfileQuota{profileID: {
 			ProfileID: profileID,
 			Harness:   harness,
-			Windows:   []client.QuotaWindow{},
+			Windows:   []wiretypes.QuotaWindow{},
 			Error:     &message,
 		}}
 	}
@@ -4032,7 +4033,7 @@ func TestGoldenDashboardResourcePanels(t *testing.T) {
 	bedrock.Home = "/profiles/bedrock-claude"
 	bedrock.Environment.Insert("CLAUDE_CODE_USE_BEDROCK", "1")
 	apiConfig.Profiles["bedrock-claude"] = bedrock
-	dashboard = NewDashboardState(apiConfig, core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard = NewDashboardState(apiConfig, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	bedrockQuota := renderAPIQuota("bedrock-claude")
 	bedrockQuota.Harness = core.HarnessKindClaude
 	bedrockQuota.RefreshedAtEpochSeconds = 0
@@ -4047,10 +4048,10 @@ func TestGoldenDashboardResourcePanels(t *testing.T) {
 	opencode.Kind = core.HarnessKindOpenCode
 	opencode.Home = "/profiles/opencode"
 	opencodeConfig.Profiles["opencode-1"] = opencode
-	dashboard = NewDashboardState(opencodeConfig, core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard = NewDashboardState(opencodeConfig, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	opencodeQuota := renderAPIQuota("opencode-1")
 	opencodeQuota.Harness = core.HarnessKindOpenCode
-	notReported := client.NotReportedLabel
+	notReported := wiretypes.NotReportedLabel
 	opencodeQuota.Extra = &notReported
 	opencodeQuota.RefreshedAtEpochSeconds = 0
 	dashboard.ApplyQuota(opencodeQuota)
@@ -4062,12 +4063,12 @@ func TestGoldenDashboardResourcePanels(t *testing.T) {
 	text := func(value string) *string { return &value }
 	claudeConfig := config()
 	claudeConfig.Profiles["claude-2"] = claudeConfig.Profiles["claude-1"]
-	claudeQuota := func(profileID string, fable *uint8) client.ProfileQuota {
-		var windows []client.QuotaWindow
+	claudeQuota := func(profileID string, fable *uint8) wiretypes.ProfileQuota {
+		var windows []wiretypes.QuotaWindow
 		// Fable deliberately precedes the master weekly window: ordering
 		// must not change which value fills the weekly bar.
 		if fable != nil {
-			windows = append(windows, client.QuotaWindow{
+			windows = append(windows, wiretypes.QuotaWindow{
 				Label:            "Week (Fable)",
 				RemainingPercent: fable,
 				DurationSeconds:  seconds(604_800),
@@ -4075,31 +4076,31 @@ func TestGoldenDashboardResourcePanels(t *testing.T) {
 			})
 		}
 		windows = append(windows,
-			client.QuotaWindow{
+			wiretypes.QuotaWindow{
 				Label:                "Week",
 				RemainingPercent:     percent(21),
 				DurationSeconds:      seconds(604_800),
 				ResetsAtEpochSeconds: seconds(now + 2*24*60*60 + 30),
 			},
-			client.QuotaWindow{
+			wiretypes.QuotaWindow{
 				Label:                "5h",
 				RemainingPercent:     percent(40),
 				DurationSeconds:      seconds(18_000),
 				ResetsAtEpochSeconds: seconds(now + 60*60 + 30),
 			})
-		return client.ProfileQuota{
+		return wiretypes.ProfileQuota{
 			ProfileID: profileID,
 			Harness:   core.HarnessKindClaude,
 			Windows:   windows,
 		}
 	}
-	claudeReports := map[string]client.ProfileQuota{
+	claudeReports := map[string]wiretypes.ProfileQuota{
 		"claude-1": claudeQuota("claude-1", percent(17)),
 		"claude-2": claudeQuota("claude-2", nil),
 	}
 	codexFable := claudeQuota("codex-1", percent(17))
 	codexFable.Harness = core.HarnessKindCodex
-	codexFable.Windows = []client.QuotaWindow{{
+	codexFable.Windows = []wiretypes.QuotaWindow{{
 		Label:            "Week (Fable)",
 		RemainingPercent: percent(17),
 		DurationSeconds:  seconds(604_800),
@@ -4109,12 +4110,12 @@ func TestGoldenDashboardResourcePanels(t *testing.T) {
 	dashboard = NewDashboardState(claudeConfig, core.NewStateState(), claudeReports)
 	renderAppendDashboardGolden(&output, "Claude Fable weekly quota", 140, 28, dashboard)
 
-	weeklyAndShort := func(weeklyResets, shortResets *string, banked *uint64) client.ProfileQuota {
-		return client.ProfileQuota{
+	weeklyAndShort := func(weeklyResets, shortResets *string, banked *uint64) wiretypes.ProfileQuota {
+		return wiretypes.ProfileQuota{
 			BankedResets: banked,
 			ProfileID:    "codex-1",
 			Harness:      core.HarnessKindCodex,
-			Windows: []client.QuotaWindow{
+			Windows: []wiretypes.QuotaWindow{
 				{
 					Label:                "Week",
 					RemainingPercent:     percent(73),
@@ -4130,13 +4131,13 @@ func TestGoldenDashboardResourcePanels(t *testing.T) {
 			},
 		}
 	}
-	dashboard = NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{
+	dashboard = NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{
 		"codex-1": weeklyAndShort(text("09:00 Aug 20"), text("14:00 Aug 13"), nil),
 	})
 	renderAppendDashboardGolden(&output, "weekly and five-hour quota columns", 140, 28, dashboard)
 
 	one := uint64(1)
-	dashboard = NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{
+	dashboard = NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{
 		"codex-1": weeklyAndShort(nil, nil, &one),
 	})
 	renderAppendDashboardGolden(&output, "weekly and five-hour quota at 80 columns", 80, 28, dashboard)
@@ -4153,7 +4154,7 @@ func TestGoldenDashboardResourcePanels(t *testing.T) {
 		claudePool.Windows[i].ModelScope = text(core.AntigravityQuotaPoolClaude.ModelScope())
 	}
 	agyQuota.Windows = append(agyQuota.Windows, claudePool.Windows...)
-	dashboard = NewDashboardState(agyConfig, core.NewStateState(), map[string]client.ProfileQuota{"agy": agyQuota})
+	dashboard = NewDashboardState(agyConfig, core.NewStateState(), map[string]wiretypes.ProfileQuota{"agy": agyQuota})
 	dashboard.focus = FocusQuota
 	dashboard.setSelectionFor(FocusQuota, 1)
 	renderAppendDashboardGolden(&output, "Antigravity Gemini and Claude quota pools", 140, 28, dashboard)
@@ -4172,7 +4173,7 @@ func TestGoldenDashboardResourcePanels(t *testing.T) {
 //
 // Hard-won: 371d4652: Disks hit regions drifted from the text when table columns shrank.
 func TestALongDisksDropdownKeepsTheTargetRowOneLineAndScrolls(t *testing.T) {
-	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]client.ProfileQuota{})
+	dashboard := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 	// The stale target sorts first, so its notice line sits between the
 	// heading and the row whose Disks cell the clicks below land on.
 	dashboard.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{
@@ -4284,7 +4285,7 @@ func TestGoldenOperatorAwayDialog(t *testing.T) {
 		testConfig := config()
 		symbols := awayCase.symbols
 		testConfig.Advanced.Symbols = &symbols
-		dashboard := NewDashboardState(testConfig, core.NewStateState(), map[string]client.ProfileQuota{})
+		dashboard := NewDashboardState(testConfig, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
 		var classified []classifiedSession
 		for index, title := range []string{"Explicit question", "Classifier question", "Classifier failure", "Ordinary idle"} {
 			session := runningSession()

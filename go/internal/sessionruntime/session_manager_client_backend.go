@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -36,8 +37,10 @@ func (h *ClientSessionHandle) ToolCallDetail(ctx context.Context, stableID strin
 	detail, err := relayBlocking(ctx, "tool detail lookup task failed", func() (core.ToolCallDetailResult, error) {
 		return LoadToolCallDetailWithCheckpointFallback(sessionID, stableID)
 	})
+	// Rust's `.await.context(..)?` names only a failed task, which
+	// relayBlocking has already done; the lookup's own error passes through.
 	if err != nil {
-		return nil, fmt.Errorf("tool detail lookup task failed: %w", err)
+		return nil, err
 	}
 	return detail, nil
 }
@@ -66,7 +69,7 @@ func (h *ClientSessionHandle) SearchPrompts(ctx context.Context, bundleID string
 		return store.SearchPromptPage(sessionID, bundleID, scope, query, after, limit)
 	})
 	if err != nil {
-		return core.PromptHistoryPage{}, fmt.Errorf("history search task: %w", err)
+		return core.PromptHistoryPage{}, err
 	}
 	return page, nil
 }
@@ -77,7 +80,7 @@ func (h *ClientSessionHandle) SessionPrompts(ctx context.Context) ([]core.Prompt
 		return store.SessionPrompts(sessionID)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("session history task: %w", err)
+		return nil, err
 	}
 	return prompts, nil
 }
@@ -96,7 +99,7 @@ func (h *ClientSessionHandle) ConfigResult(ctx context.Context, commandID string
 		return outcome{rejection, done}, err
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("read configuration completion task: %w", err)
+		return nil, false, err
 	}
 	return result.rejection, result.done, nil
 }
@@ -170,7 +173,7 @@ type ClientSessionControl struct {
 }
 
 func (c *ClientSessionControl) ParentMessageRoute(ctx context.Context, sessionID string) (client.ParentMessageRoute, error) {
-	reply, response := NewOneshot[client.ParentMessageRoute]()
+	reply, response := async.NewOneshot[client.ParentMessageRoute]()
 	if err := c.Control.Launches.Send(StartingEventRoute{SessionID: sessionID, Reply: reply}); err != nil {
 		return nil, fmt.Errorf("session manager stopped: %w", err)
 	}
@@ -201,7 +204,7 @@ func (c *ClientSessionControl) Snapshot(ctx context.Context, sessionID string) (
 		return store.LoadMaterializedSession(sessionID)
 	})
 	if err != nil {
-		return core.MaterializedSession{}, fmt.Errorf("load reviewer transcript: %w", err)
+		return core.MaterializedSession{}, err
 	}
 	if loaded == nil {
 		return core.MaterializedSession{}, errors.New("session transcript is unavailable")
@@ -229,7 +232,7 @@ func (c *ClientSessionControl) FindSession(ctx context.Context, sessionID string
 // RegisterStartingBlocking is called off the runtime before committing a
 // newly addressable child.
 func (c SessionManagerControl) RegisterStartingBlocking(sessionID string) (*StartingSessionRegistration, error) {
-	reply, response := NewOneshot[Result[*StartingSessionRegistration]]()
+	reply, response := async.NewOneshot[async.Result[*StartingSessionRegistration]]()
 	if err := c.Launches.Send(StartingEventRegister{SessionID: sessionID, Launches: c.Launches, Reply: reply}); err != nil {
 		return nil, fmt.Errorf("session manager stopped: %w", err)
 	}
@@ -243,7 +246,7 @@ func (c SessionManagerControl) RegisterStartingBlocking(sessionID string) (*Star
 // RestoreStarting restores ownership of an already committed child create
 // before serving messages or resuming its launch after daemon replacement.
 func (c SessionManagerControl) RestoreStarting(ctx context.Context, sessionID string) error {
-	reply, response := NewOneshot[error]()
+	reply, response := async.NewOneshot[error]()
 	if err := c.Launches.Send(StartingEventRestore{SessionID: sessionID, Reply: reply}); err != nil {
 		return fmt.Errorf("session manager stopped: %w", err)
 	}
@@ -273,7 +276,7 @@ func (c SessionManagerControl) Session(ctx context.Context, sessionID string) (*
 
 // FindSession is the session's handle, or nil while it has no actor.
 func (c SessionManagerControl) FindSession(ctx context.Context, sessionID string) (*ManagedSessionHandle, error) {
-	reply, response := NewOneshot[*ManagedSessionHandle]()
+	reply, response := async.NewOneshot[*ManagedSessionHandle]()
 	if err := c.Commands.Send(ctx, ManagerCommandSession{SessionID: sessionID, Reply: reply}); err != nil {
 		return nil, fmt.Errorf("session manager stopped: %w", err)
 	}
@@ -291,7 +294,7 @@ func (c SessionManagerControl) FindSession(ctx context.Context, sessionID string
 // matching the session's current target, without polling or a guessed
 // timeout.
 func (c SessionManagerControl) WaitForSessionReady(ctx context.Context, sessionID string) (*ManagedSessionHandle, error) {
-	reply, response := NewOneshot[Result[*ManagedSessionHandle]]()
+	reply, response := async.NewOneshot[async.Result[*ManagedSessionHandle]]()
 	if err := c.Commands.Send(ctx, ManagerCommandWaitForSession{SessionID: sessionID, Reply: reply}); err != nil {
 		return nil, fmt.Errorf("session manager stopped: %w", err)
 	}

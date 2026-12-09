@@ -38,6 +38,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // claudeDefaultPageBytes is half of a 200k-token window at four bytes per
@@ -255,7 +256,7 @@ type claudeRankedProfile struct {
 // each request, so it is last), then remaining quota, then profile ID. A
 // profile with no fresh report is unknown, not exhausted. An exhausted one
 // is dropped.
-func claudeRankProfiles(profiles []UtilityProfile, quotas map[string]client.ProfileQuota) []claudeRankedProfile {
+func claudeRankProfiles(profiles []UtilityProfile, quotas map[string]wiretypes.ProfileQuota) []claudeRankedProfile {
 	var ranked []claudeRankedProfile
 	for _, entry := range profiles {
 		if entry.Profile.Kind != core.HarnessKindClaude {
@@ -564,7 +565,7 @@ func ResolveClaudePrintCompactionBackend(ctx context.Context, config *core.Confi
 	if len(claude) == 0 {
 		return nil, nil
 	}
-	quotas, ok := runUntilCancelled(ctx, func() map[string]client.ProfileQuota {
+	quotas, ok := runUntilCancelled(ctx, func() map[string]wiretypes.ProfileQuota {
 		return UtilityLlmRuntimeShared().Quotas(claude)
 	})
 	if !ok {

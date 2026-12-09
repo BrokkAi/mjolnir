@@ -29,8 +29,8 @@ type simpleArgs struct {
 // bind declares the simple arguments on cmd.
 func (args *simpleArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
-	meta.positional("folder", "Source folder (defaults to the current directory)", storeOptional(&args.folder))
-	meta.option("path", "Explicit project path on the daemon host", storeOptional(&args.path), conflictsWith("folder"))
+	meta.positional("folder", "Source folder (defaults to the current directory)", storeOptional(&args.folder), pathValue())
+	meta.option("path", "Explicit project path on the daemon host", storeOptional(&args.path), conflictsWith("folder"), pathValue())
 	leaf(cmd, run)
 }
 

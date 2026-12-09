@@ -3,9 +3,10 @@
 package daemonfeed
 
 import (
-	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // AlertBatch is one delivery of the alert stream: the daemon's alert
@@ -13,51 +14,51 @@ import (
 // `(u64, Vec<AlertEvent>)`).
 type AlertBatch struct {
 	Sequence uint64
-	Events   []client.AlertEvent
+	Events   []wiretypes.AlertEvent
 }
 
 // RemoteDashboardWorkerPoller is every feed a dashboard follows from the
 // daemon's runtime publication.
 type RemoteDashboardWorkerPoller struct {
-	Alerts   *core.Unbounded[AlertBatch]
+	Alerts   *async.Unbounded[AlertBatch]
 	Updates  *sessionruntime.SessionManagerUpdates
 	Control  sessionruntime.SessionManagerControl
 	Shutdown *sessionruntime.SessionManagerShutdown
-	State    *core.Watch[RuntimeStateUpdate]
+	State    *async.WatchCell[RuntimeStateUpdate]
 	// SubagentParents is the sending side: the dashboard says which
 	// sessions' sub-agents it shows.
-	SubagentParents *core.Watch[map[string]struct{}]
+	SubagentParents *async.WatchCell[map[string]struct{}]
 	// Reviews the daemon is running for this workspace's sessions.
-	Reviews *core.Watch[[]client.RuntimeReviewView]
+	Reviews *async.WatchCell[[]wiretypes.RuntimeReviewView]
 	// Notices are background events the daemon wants reported once, oldest
 	// first.
-	Notices       *core.Watch[[]client.RuntimeNotice]
-	DecisionCards *core.Watch[[]core.DecisionCard]
+	Notices       *async.WatchCell[[]wiretypes.RuntimeNotice]
+	DecisionCards *async.WatchCell[[]core.DecisionCard]
 	// UIRequests are dashboard requests made on the person's behalf
 	// (`mj ui`), oldest first.
-	UIRequests *core.Watch[[]client.UiRequest]
+	UIRequests *async.WatchCell[[]wiretypes.UiRequest]
 	// Quotas is what the daemon knows about quota. The daemon is the only
 	// prober.
-	Quotas              *core.Watch[client.QuotaSnapshot]
-	ProfileCapabilities *core.Watch[core.ProfileCapabilitiesSnapshot]
-	Config              *core.Watch[RuntimeLaunchConfig]
-	Health              *core.Watch[RuntimeFeedHealth]
+	Quotas              *async.WatchCell[wiretypes.QuotaSnapshot]
+	ProfileCapabilities *async.WatchCell[core.ProfileCapabilitiesSnapshot]
+	Config              *async.WatchCell[RuntimeLaunchConfig]
+	Health              *async.WatchCell[RuntimeFeedHealth]
 }
 
 // RuntimeLaunchConfig is the configuration and launch verdicts from the
 // same capture.
 type RuntimeLaunchConfig struct {
 	Config       core.Config
-	Availability core.SharedSnapshot[client.RuntimeAvailability]
+	Availability core.SharedSnapshot[wiretypes.RuntimeAvailability]
 }
 
 // RuntimeStateUpdate carries records and lifecycle ownership, which must
 // reach the surface in the same frame.
 type RuntimeStateUpdate struct {
-	Verdicts          core.SnapshotMap[string, client.SessionVerdict]
+	Verdicts          core.SnapshotMap[string, wiretypes.SessionVerdict]
 	SubagentParents   map[string]struct{}
 	OperatorPresence  core.OperatorPresence
-	SessionCPU        core.SnapshotMap[string, client.SessionCpuView]
+	SessionCPU        core.SnapshotMap[string, wiretypes.SessionCpuView]
 	LaunchPreferences core.LaunchPreferences
 	NativeAgents      core.SnapshotMap[string, core.NativeAgentView]
 	WorkspaceNames    map[string]string
@@ -66,8 +67,8 @@ type RuntimeStateUpdate struct {
 	EnvironmentOwners core.SnapshotMap[string, string]
 	// Sessions are the live worker views, including the controller-owned
 	// session config policy.
-	Sessions   core.SnapshotMap[string, client.RuntimeSessionView]
-	Lifecycles []client.RuntimeLifecycleView
+	Sessions   core.SnapshotMap[string, wiretypes.RuntimeSessionView]
+	Lifecycles []wiretypes.RuntimeLifecycleView
 	Moves      core.SnapshotMap[string, core.MoveOperation]
 	// Subagents are the parent/child relations for the sessions in Records,
 	// so a surface can keep a daemon-created child out of the real workspace
@@ -75,8 +76,8 @@ type RuntimeStateUpdate struct {
 	Subagents core.SnapshotMap[string, core.SubagentMetadata]
 	// LaunchRecency is the session creation history for project-list
 	// ordering and the legacy fallback.
-	LaunchRecency          []client.LaunchRecency
-	NotificationCards      *core.SnapshotMap[string, client.NotificationCard]
+	LaunchRecency          []wiretypes.LaunchRecency
+	NotificationCards      *core.SnapshotMap[string, wiretypes.NotificationCard]
 	UnreadFrontiers        core.SnapshotMap[string, uint64]
 	NotificationDismissals core.SnapshotMap[string, core.NotificationDismissal]
 	FormHolders            core.SnapshotMap[string, string]
@@ -86,11 +87,11 @@ type RuntimeStateUpdate struct {
 	// ids.
 	ContainerUpgradeSessions map[string]struct{}
 	FailedLaunchRetries      map[string]struct{}
-	HostCapacities           []client.RuntimeHostCapacity
+	HostCapacities           []wiretypes.RuntimeHostCapacity
 	// Storage is the daemon storage owner's verdict per target host.
 	Storage []core.TargetStorageView
 	// ContainerCapacities is the daemon's reservation-adjusted container
 	// headroom per deployment host. Terminal surfaces consume this instead
 	// of recalculating it.
-	ContainerCapacities map[string]client.RuntimeContainerCapacity
+	ContainerCapacities map[string]wiretypes.RuntimeContainerCapacity
 }

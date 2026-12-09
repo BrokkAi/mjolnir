@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // AttentionLevel is how much a session needs a person right now, from least
@@ -55,7 +56,7 @@ func listedTopLevelSession(
 	session *core.SessionRecord,
 	workspaceID string,
 	isSubagent bool,
-	verdict client.SessionVerdict,
+	verdict wiretypes.SessionVerdict,
 	transition *core.SessionTransitionKind,
 	attention func() AttentionLevel,
 ) bool {
@@ -71,7 +72,7 @@ func listedTopLevelSession(
 func openableWorkspaceSession(
 	session *core.SessionRecord,
 	isSubagent bool,
-	verdict client.SessionVerdict,
+	verdict wiretypes.SessionVerdict,
 	transition *core.SessionTransitionKind,
 	attention func() AttentionLevel,
 ) bool {
@@ -1504,7 +1505,7 @@ func (d *DashboardState) markAllRead() DashboardAction {
 	for _, session := range d.orderedSessionsUnfiltered() {
 		listed = append(listed, session.ID)
 	}
-	receipts := []client.DaemonPair[string, uint64]{}
+	receipts := []wiretypes.DaemonPair[string, uint64]{}
 	for _, sessionID := range listed {
 		// Rust's Option<u64> max: any value beats None.
 		var through *uint64
@@ -1543,7 +1544,7 @@ func (d *DashboardState) markAllRead() DashboardAction {
 			if detail, ok := (*d.sessionDetails.Mut())[sessionID]; ok {
 				detail.clearUnread()
 			}
-			receipts = append(receipts, client.DaemonPair[string, uint64]{First: sessionID, Second: *through})
+			receipts = append(receipts, wiretypes.DaemonPair[string, uint64]{First: sessionID, Second: *through})
 		}
 	}
 	if len(receipts) != 0 {
@@ -1701,7 +1702,7 @@ func (d *DashboardState) predictedAutoPrimaryProfile() (string, bool) {
 
 // windowRemainingPercent is quotaRemainingPercent of a window the report
 // may not have (Rust's `window().and_then(quota_remaining_percent)`).
-func windowRemainingPercent(window *client.QuotaWindow) (uint8, bool) {
+func windowRemainingPercent(window *wiretypes.QuotaWindow) (uint8, bool) {
 	if window == nil {
 		return 0, false
 	}

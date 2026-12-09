@@ -31,8 +31,8 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // wakeChannel is tokio's Notify for Web Push delivery: one stored permit,
@@ -483,7 +483,7 @@ type PushEntry struct {
 
 // CardEntries is every pushable card item by its identity; false when the
 // daemon publishes no notification cards.
-func CardEntries(runtime *client.RuntimeProjection) (map[string]PushEntry, bool) {
+func CardEntries(runtime *wiretypes.RuntimeProjection) (map[string]PushEntry, bool) {
 	cards := runtime.Metadata.NotificationCards
 	if cards == nil && runtime.DecisionCards.Len() == 0 {
 		return nil, false
@@ -583,7 +583,7 @@ func (e *PushEntry) Owned() PushEntry {
 
 // Notice is the push this entry sends under identity, with message as its
 // body when the message is known.
-func (e *PushEntry) Notice(runtime *client.RuntimeProjection, identity string, message *string) Notice {
+func (e *PushEntry) Notice(runtime *wiretypes.RuntimeProjection, identity string, message *string) Notice {
 	fallback := "Has a reply for you"
 	if e.Kind == core.NotificationKindNeedsInput {
 		fallback = "Needs your input"

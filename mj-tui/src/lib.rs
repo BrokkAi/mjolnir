@@ -1084,7 +1084,7 @@ pub struct DashboardState {
     /// The daemon storage owner's verdict per target host. The daemon is the
     /// only judge of a full disk; this surface shows what it says.
     pub(crate) target_storage: Vec<mj_core::targets::storage::TargetStorageView>,
-    /// The build stamped on the workspace pane, as `v2.11.0`. Tests render
+    /// The build stamped on the workspace pane, as `v2.11.0 rust`. Tests render
     /// [`TEST_VERSION_LABEL`] instead.
     pub(crate) version_label: String,
     /// The one answer to which profiles and runtimes are there.
@@ -1448,11 +1448,16 @@ impl DashboardState {
             quota_row_areas: RefCell::new(Vec::new()),
             quota_pool_areas: RefCell::new(Vec::new()),
             version_label: if cfg!(test) {
-                TEST_VERSION_LABEL
+                TEST_VERSION_LABEL.to_owned()
             } else {
-                concat!("v", env!("CARGO_PKG_VERSION"))
-            }
-            .to_owned(),
+                // The dashboard is a client: the stamp names its own build,
+                // `v3.1.0 rust`. `mj daemon status` names the daemon's.
+                format!(
+                    "v{} {}",
+                    env!("CARGO_PKG_VERSION"),
+                    mj_core::config::Implementation::RUNNING.id()
+                )
+            },
             availability: Default::default(),
             project_directory_checks: BTreeMap::new(),
             mount_history_refresh_pending: false,
