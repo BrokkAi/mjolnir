@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -225,6 +226,9 @@ func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testi
 	}
 	output := stalledOutput{writing: make(chan struct{}, 1), release: make(chan struct{})}
 	serveRequest(t, handler, output, "session/request_permission", guardianReservationRequest())
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(output.release) }) }
+	t.Cleanup(release)
 	allowGuardianReview(t, endpoint)
 	select {
 	case <-output.writing:
@@ -252,7 +256,7 @@ func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testi
 		t.Fatal("the review returned before its answer was written")
 	default:
 	}
-	close(output.release)
+	release()
 	select {
 	case <-returned:
 	case <-time.After(10 * time.Second):
