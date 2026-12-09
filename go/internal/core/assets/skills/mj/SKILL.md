@@ -139,7 +139,10 @@ child sessions in the same target and filesystem:
   is unavailable, Mjolnir queues a new turn. The response includes delivery
   timing when the worker reports it. A mailbox queue receipt is not child
   delivery confirmation; do not resend it. `list_agents` shows pending messages
-  and delivery failures, marked `via: mailbox` or `via: turn`.
+  and delivery failures, marked `via: mailbox` or `via: turn`. To send the same
+  message to several children, pass `session_ids` instead of `session_id`; each
+  recipient gets its own delivery and its own entry in `results`, so check every
+  entry.
 - `close` — stop a child and keep its conversation.
 - `ask_oracle` — listed when the user configured an oracle model. Consult a
   strong read-only advisor before a hard-to-reverse decision; send the decision,

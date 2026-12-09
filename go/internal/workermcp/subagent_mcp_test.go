@@ -635,7 +635,7 @@ func TestInitializeAndToolListDeliverConciseParentAndChildContracts(t *testing.T
 					t.Fatal(names)
 				}
 				sendMessage := tools[0]
-				if !subagentEqualJSON(subagentValue(sendMessage, "inputSchema", "required"), `["session_id","message"]`) || subagentValue(sendMessage, "inputSchema", "additionalProperties") != false {
+				if !subagentEqualJSON(subagentValue(sendMessage, "inputSchema", "required"), `["message"]`) || subagentValue(sendMessage, "inputSchema", "additionalProperties") != false {
 					t.Fatal(sendMessage)
 				}
 				description := subagentText(sendMessage, "description")
@@ -680,7 +680,7 @@ func TestInitializeAndToolListDeliverConciseParentAndChildContracts(t *testing.T
 					t.Fatal(names)
 				}
 				sendMessage := subagentListedTool(tools, "send_message")
-				if !subagentEqualJSON(subagentValue(sendMessage, "inputSchema", "required"), `["session_id","message"]`) || subagentValue(sendMessage, "inputSchema", "additionalProperties") != false {
+				if !subagentEqualJSON(subagentValue(sendMessage, "inputSchema", "required"), `["message"]`) || subagentValue(sendMessage, "inputSchema", "additionalProperties") != false {
 					t.Fatal(sendMessage)
 				}
 				description := subagentText(sendMessage, "description")
@@ -692,6 +692,8 @@ func TestInitializeAndToolListDeliverConciseParentAndChildContracts(t *testing.T
 					"idle recipient wakes",
 					"queues a turn",
 					"full session ID",
+					"`session_ids`",
+					"only when no recipient took the message",
 				} {
 					if !strings.Contains(description, behavior) {
 						t.Fatal(description)
@@ -711,6 +713,33 @@ func TestSendMessageRejectsTheOldPublicTargetName(t *testing.T) {
 		ProgressSilent(time.Second), time.Second)
 	if err == nil || err.Error() != "unknown parameter `child_session_id`; use `session_id`" {
 		t.Fatal(err)
+	}
+}
+
+func TestSendMessageRejectsInvalidRecipientSelections(t *testing.T) {
+	tests := []struct {
+		name string
+		args string
+		want string
+	}{
+		{"both fields", `"session_id":"one","session_ids":["one"],"message":"hello"`, "pass either `session_id` or `session_ids`, not both"},
+		{"neither field", `"message":"hello"`, "missing field `session_id` (or `session_ids` for several recipients)"},
+		{"empty list", `"session_ids":[],"message":"hello"`, "`session_ids` cannot be empty"},
+		{"empty entry", `"session_ids":[""],"message":"hello"`, "`session_ids` cannot contain an empty ID"},
+		{"case insensitive prefix duplicate", `"session_ids":["ABCDEF12","abcdef1234"],"message":"hello"`, "`session_ids` names one session twice: \"ABCDEF12\" and \"abcdef1234\""},
+		{"exact duplicate", `"session_ids":["ABCDEF12","ABCDEF12"],"message":"hello"`, "`session_ids` names one session twice: \"ABCDEF12\" and \"ABCDEF12\""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// A missing socket makes any attempted exchange return a different
+			// error; these invalid calls must fail validation first.
+			_, _, err := subagentCallWithBudget(filepath.Join(t.TempDir(), "unused.sock"), nil,
+				core.SubagentMcpRoleParent, `{"name":"send_message","arguments":{`+tt.args+`}}`,
+				ProgressSilent(time.Second), time.Second)
+			if err == nil || err.Error() != tt.want {
+				t.Fatalf("error=%v, want %q", err, tt.want)
+			}
+		})
 	}
 }
 

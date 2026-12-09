@@ -397,6 +397,172 @@ func TestADaemonUnavailableRefusalReachesTheModelAsAToolError(t *testing.T) {
 	}
 }
 
+func TestSendMessageToEachRunsConcurrentlyAndPreservesOrderedResults(t *testing.T) {
+	socket := subagentSocket(t)
+	listener := subagentListen(t, socket)
+	type received struct {
+		conn    net.Conn
+		reader  *bufio.Reader
+		request core.SubagentToolRequest
+	}
+	served := make(chan error, 1)
+	go func() {
+		requests := make([]received, 0, 3)
+		for range 3 {
+			conn, err := listener.Accept()
+			if err != nil {
+				served <- err
+				return
+			}
+			reader := bufio.NewReader(conn)
+			line, err := reader.ReadBytes('\n')
+			if err != nil {
+				_ = conn.Close()
+				served <- err
+				return
+			}
+			var request core.SubagentToolRequest
+			if err := json.Unmarshal(line, &request); err != nil {
+				_ = conn.Close()
+				served <- err
+				return
+			}
+			requests = append(requests, received{conn, reader, request})
+		}
+		// Do not answer any recipient until all three requests have arrived.
+		// A serial dispatcher times out its first request before it can reach
+		// this point, and the caller below then observes that failed outcome.
+		requestIDs := make(map[string]bool, len(requests))
+		for _, item := range requests {
+			if item.request.RequestID == "" || requestIDs[item.request.RequestID] {
+				served <- fmt.Errorf("request IDs must be distinct and non-empty: %q", item.request.RequestID)
+				return
+			}
+			requestIDs[item.request.RequestID] = true
+		}
+		for i := len(requests) - 1; i >= 0; i-- {
+			item := requests[i]
+			action, ok := item.request.Action.(core.SubagentToolActionSendMessage)
+			if !ok || action.Message != "same message" {
+				served <- fmt.Errorf("unexpected action: %#v", item.request.Action)
+				return
+			}
+			var payload string
+			switch action.ChildSessionID {
+			case "first-recipient":
+				payload = `{"status":"failed","via":"turn","error":"Mjolnir refuses your own session"}`
+			case "second-recipient":
+				payload = fmt.Sprintf(`{"status":"accepted","via":"mailbox","event_key":"subagent-message-%s","child_session_id":"full-second-id","mailbox_delivery":"wake"}`, item.request.RequestID)
+			case "third-recipient":
+				payload = fmt.Sprintf(`{"status":"accepted","via":"turn","child_session_id":"full-third-id","request_id":"daemon-request-%s"}`, item.request.RequestID)
+			default:
+				served <- fmt.Errorf("unexpected recipient %q", action.ChildSessionID)
+				return
+			}
+			isError := action.ChildSessionID == "first-recipient"
+			message, _ := json.Marshal(payload)
+			reply := fmt.Sprintf(`{"accepted":true,"result":{"is_error":%t,"message":%s}}`, isError, message)
+			if _, err := item.conn.Write([]byte(reply + "\n")); err != nil {
+				served <- err
+				return
+			}
+			_ = item.conn.Close()
+		}
+		served <- nil
+	}()
+
+	params := `{"name":"send_message","arguments":{"session_ids":["first-recipient","second-recipient","third-recipient"],"message":"same message"}}`
+	type callResult struct {
+		value   any
+		isError bool
+		err     error
+	}
+	called := make(chan callResult, 1)
+	go func() {
+		value, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+			params, ProgressSilent(20*time.Millisecond), 700*time.Millisecond)
+		called <- callResult{value, isError, err}
+	}()
+	var result callResult
+	select {
+	case result = <-called:
+	case <-time.After(2 * time.Second):
+		t.Fatal("multi-recipient call did not finish within the concurrency bound")
+	}
+	if result.err != nil || result.isError {
+		t.Fatalf("partial success must not be a tool error: value=%v isError=%t err=%v", result.value, result.isError, result.err)
+	}
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	results, ok := subagentValue(result.value, "results").([]any)
+	if !ok || len(results) != 3 {
+		t.Fatalf("unexpected results: %#v", result.value)
+	}
+	wantRecipients := []string{"first-recipient", "second-recipient", "third-recipient"}
+	for i, want := range wantRecipients {
+		if got := subagentText(results[i], "recipient"); got != want {
+			t.Fatalf("result %d recipient=%q, want %q", i, got, want)
+		}
+	}
+	if !subagentHas(results[0], "error") || !strings.Contains(subagentText(results[0], "error"), "refuses your own session") {
+		t.Fatalf("failure result lost its error: %#v", results[0])
+	}
+	if subagentText(results[1], "status") != "accepted" || subagentText(results[1], "via") != "mailbox" ||
+		subagentText(results[1], "child_session_id") != "full-second-id" || subagentText(results[1], "mailbox_delivery") != "wake" ||
+		subagentText(results[1], "event_key") != "subagent-message-"+subagentText(results[1], "request_id") {
+		t.Fatalf("mailbox answer fields changed: %#v", results[1])
+	}
+	if subagentText(results[2], "status") != "accepted" || subagentText(results[2], "via") != "turn" ||
+		subagentText(results[2], "child_session_id") != "full-third-id" || !strings.HasPrefix(subagentText(results[2], "request_id"), "daemon-request-") {
+		t.Fatalf("turn answer fields changed: %#v", results[2])
+	}
+}
+
+func TestSendMessageAllFailuresAndSingleRecipientShape(t *testing.T) {
+	// With no listener each independent exchange fails at the socket boundary.
+	socket := filepath.Join(t.TempDir(), "missing.sock")
+	value, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+		`{"name":"send_message","arguments":{"session_ids":["one","two"],"message":"hello"}}`,
+		ProgressSilent(20*time.Millisecond), 100*time.Millisecond)
+	if err != nil || !isError {
+		t.Fatalf("all failures must be a tool error: value=%v isError=%t err=%v", value, isError, err)
+	}
+	results, ok := subagentValue(value, "results").([]any)
+	if !ok || len(results) != 2 || !subagentHas(results[0], "error") || !subagentHas(results[1], "error") {
+		t.Fatalf("unexpected all-failed result: %#v", value)
+	}
+
+	socket = subagentSocket(t)
+	listener := subagentListen(t, socket)
+	worker := subagentServeOne(listener, func(conn net.Conn, _ *bufio.Reader, line []byte) error {
+		var request core.SubagentToolRequest
+		if err := json.Unmarshal(line, &request); err != nil {
+			return err
+		}
+		action, ok := request.Action.(core.SubagentToolActionSendMessage)
+		if !ok || action.ChildSessionID != "one" || action.Message != "hello" {
+			return fmt.Errorf("unexpected action: %#v", request.Action)
+		}
+		payload := fmt.Sprintf(`{"status":"accepted","via":"turn","request_id":"%s"}`, request.RequestID)
+		message, _ := json.Marshal(payload)
+		_, err := fmt.Fprintf(conn, `{"accepted":true,"result":{"is_error":false,"message":%s}}`+"\n", message)
+		return err
+	})
+	value, isError, err = subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+		`{"name":"send_message","arguments":{"session_id":"one","message":"hello"}}`,
+		ProgressSilent(20*time.Millisecond), time.Second)
+	if err != nil || isError {
+		t.Fatalf("single recipient failed: value=%v isError=%t err=%v", value, isError, err)
+	}
+	if err := <-worker; err != nil {
+		t.Fatal(err)
+	}
+	if subagentHas(value, "results") || subagentText(value, "status") != "accepted" || subagentText(value, "via") != "turn" || !subagentHas(value, "request_id") {
+		t.Fatalf("single-recipient answer must stay a plain answer object: %#v", value)
+	}
+}
+
 // A request the daemon claimed before it stopped has an unknown outcome.
 // The model must see that it was accepted and must not blindly retry it.
 func TestADaemonUnavailableOutcomeUnknownReachesTheModelAsAToolError(t *testing.T) {

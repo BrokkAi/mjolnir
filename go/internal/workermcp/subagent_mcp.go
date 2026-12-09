@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -492,9 +493,12 @@ func (a *childArgs) UnmarshalJSON(data []byte) error {
 	return serdejson.Decode(data, (*plain)(a), serdejson.Options{Deny: true})
 }
 
+// sendMessageArgs names one recipient in SessionID or several in
+// SessionIDs; a call passes exactly one of them.
 type sendMessageArgs struct {
-	SessionID string `json:"session_id"`
-	Message   string `json:"message"`
+	SessionID  *string   `json:"session_id"`
+	SessionIDs *[]string `json:"session_ids"`
+	Message    string    `json:"message"`
 }
 
 func (a *sendMessageArgs) UnmarshalJSON(data []byte) error {
@@ -665,7 +669,15 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 		if err := json.Unmarshal(arguments, &args); err != nil {
 			return nil, false, err
 		}
-		action = core.SubagentToolActionSendMessage{ChildSessionID: args.SessionID, Message: args.Message}
+		switch {
+		case args.SessionID != nil && args.SessionIDs != nil:
+			return nil, false, errors.New("pass either `session_id` or `session_ids`, not both")
+		case args.SessionIDs != nil:
+			return sendMessageToEach(socket, *args.SessionIDs, args.Message, progress, budget)
+		case args.SessionID == nil:
+			return nil, false, errors.New("missing field `session_id` (or `session_ids` for several recipients)")
+		}
+		action = core.SubagentToolActionSendMessage{ChildSessionID: *args.SessionID, Message: args.Message}
 	case "close":
 		var args childArgs
 		if err := json.Unmarshal(arguments, &args); err != nil {
@@ -729,6 +741,96 @@ func subagentMCPExecute(socket string, action core.SubagentToolAction, progress 
 	}
 	value, isError := pendingReply(requestID, request.Action, daemon)
 	return value, isError, nil
+}
+
+// sendMessageToEach sends one message to several sessions. Each recipient
+// gets its own send_message request, exactly as if the model had made one
+// call per recipient: the daemon resolves, refuses, orders and delivers each
+// one on its own, so a refused or slow recipient (a parked child that must
+// restart first) holds back none of the others. The requests run at once.
+//
+// The answer lists every recipient's result in the order given, each the
+// single-recipient answer with `recipient` set to the ID as the caller wrote
+// it. It is a tool error only when no recipient took the message: after a
+// partial success, an error would invite a retry that sends the message
+// again to the recipients that already have it.
+func sendMessageToEach(socket string, recipients []string, message string, progress *Progress, budget func(core.SubagentToolAction) time.Duration) (any, bool, error) {
+	if err := checkRecipients(recipients); err != nil {
+		return nil, false, err
+	}
+	type outcome struct {
+		value   any
+		isError bool
+		err     error
+	}
+	outcomes := make([]outcome, len(recipients))
+	// Progress goes out from this goroutine alone, so the client sees one
+	// rising count for the call rather than one per recipient.
+	quiet := ProgressSilent(progress.Interval())
+	var sends sync.WaitGroup
+	for i, recipient := range recipients {
+		sends.Go(func() {
+			action := core.SubagentToolActionSendMessage{ChildSessionID: recipient, Message: message}
+			value, isError, err := subagentMCPExecute(socket, action, quiet, budget)
+			outcomes[i] = outcome{value, isError, err}
+		})
+	}
+	finished := make(chan struct{})
+	go func() {
+		sends.Wait()
+		close(finished)
+	}()
+	started := time.Now()
+	for waiting := true; waiting; {
+		wait := time.NewTimer(progress.Interval())
+		select {
+		case <-finished:
+			wait.Stop()
+			waiting = false
+		case <-wait.C:
+			progress.Notify(uint64(time.Since(started)/time.Second), nil, "Mjolnir is processing this request")
+		}
+	}
+	results := make([]any, 0, len(recipients))
+	noneTook := true
+	for i, outcome := range outcomes {
+		entry := jsonvalue.Object{{Key: "recipient", Value: recipients[i]}}
+		if outcome.err != nil {
+			entry = append(entry, jsonvalue.Member{Key: "error", Value: outcome.err.Error()})
+		} else if answer, isObject := outcome.value.(jsonvalue.Object); isObject {
+			entry = append(entry, answer...)
+		} else {
+			entry = append(entry, jsonvalue.Member{Key: "result", Value: outcome.value})
+		}
+		if outcome.err == nil && !outcome.isError {
+			noneTook = false
+		}
+		results = append(results, entry)
+	}
+	return subagentObject("results", results), noneTook, nil
+}
+
+// checkRecipients refuses an empty recipient list and one that names a
+// session twice. Two entries name the same session only when one is a
+// prefix of the other (IDs and prefixes match without regard to case), so
+// the check needs no resolution and refuses nothing that could deliver once
+// to each entry.
+func checkRecipients(recipients []string) error {
+	if len(recipients) == 0 {
+		return errors.New("`session_ids` cannot be empty")
+	}
+	for i, recipient := range recipients {
+		if recipient == "" {
+			return errors.New("`session_ids` cannot contain an empty ID")
+		}
+		for _, earlier := range recipients[:i] {
+			a, b := strings.ToLower(earlier), strings.ToLower(recipient)
+			if strings.HasPrefix(a, b) || strings.HasPrefix(b, a) {
+				return fmt.Errorf("`session_ids` names one session twice: %s and %s", strconv.Quote(earlier), strconv.Quote(recipient))
+			}
+		}
+	}
+	return nil
 }
 
 // send sends the request and waits for the worker's answer, reporting
@@ -1219,14 +1321,15 @@ func runReview(reader io.Reader, writer io.Writer, socket string, harness *core.
 func sendMessageTool() jsonvalue.Object {
 	return tool(
 		"send_message",
-		"Send a message to another Mjolnir session, including managed children, by `session_id`, using its full ID or a unique case-insensitive hexadecimal prefix of at least 8 characters. Mjolnir refuses your own session, an unknown or destroyed target, and a stopped (suspended) target. A parked child is restarted before delivery. The parked child starts a turn and can take tens of seconds. Supported mid-turn harnesses, including OpenAI-backed Codex, deliver to a busy recipient at the next tool boundary without turn cancellation. An idle recipient wakes. When mailbox delivery is unavailable, Mjolnir queues a turn. A session that is still starting accepts the message and queues it until startup ends. If startup fails, you are told the message was not delivered. The response includes the resolved full session ID and delivery timing when the worker reports it. The recipient sees your full session ID and a reply instruction; they can use send_message with that ID or its unique prefix. Do not poll, and do not resend an acknowledged message.",
+		"Send a message to another Mjolnir session, including managed children, by `session_id`, using its full ID or a unique case-insensitive hexadecimal prefix of at least 8 characters. Mjolnir refuses your own session, an unknown or destroyed target, and a stopped (suspended) target. A parked child is restarted before delivery. The parked child starts a turn and can take tens of seconds. Supported mid-turn harnesses, including OpenAI-backed Codex, deliver to a busy recipient at the next tool boundary without turn cancellation. An idle recipient wakes. When mailbox delivery is unavailable, Mjolnir queues a turn. A session that is still starting accepts the message and queues it until startup ends. If startup fails, you are told the message was not delivered. The response includes the resolved full session ID and delivery timing when the worker reports it. The recipient sees your full session ID and a reply instruction; they can use send_message with that ID or its unique prefix. To send the same message to several sessions, pass `session_ids` instead of `session_id`. Mjolnir delivers to each recipient separately, so one refused recipient does not stop the others, and returns `results` in the order given, each with `recipient` and that recipient's answer or `error`. The call is an error only when no recipient took the message. Do not poll, and do not resend an acknowledged message.",
 		subagentObject(
 			"type", "object",
 			"properties", subagentObject(
-				"session_id", subagentObject("type", "string", "description", "Full ID or unique case-insensitive hexadecimal prefix (at least 8 characters) of a Mjolnir session, including managed children."),
+				"session_id", subagentObject("type", "string", "description", "Full ID or unique case-insensitive hexadecimal prefix (at least 8 characters) of a Mjolnir session, including managed children. Pass this or `session_ids`, not both."),
+				"session_ids", subagentObject("type", "array", "items", subagentObject("type", "string"), "minItems", 1, "description", "Several recipients for the same message, each a full ID or unique prefix as in `session_id`. Name each session once. Pass this or `session_id`, not both."),
 				"message", subagentObject("type", "string"),
 			),
-			"required", []any{"session_id", "message"},
+			"required", []any{"message"},
 			"additionalProperties", false,
 		),
 	)
