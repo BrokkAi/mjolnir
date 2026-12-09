@@ -205,13 +205,6 @@ class TmuxController:
         if self.session is None:
             raise ScenarioFailure("no tmux session for key input")
         self.run("send-keys", "-t", self.session, key)
-        if key == "Escape":
-            # A lone ESC immediately followed by another key or mouse
-            # sequence can be merged into that sequence by the Go build's
-            # input parser (crossterm, which the Rust build uses, keeps
-            # them apart). Give the parser a moment to deliver the Escape
-            # on its own before the next input lands.
-            time.sleep(0.25 * TIMEOUT_SCALE)
 
     def send_prefix(self, key: str) -> None:
         """Press the dashboard's prefix key (Ctrl+B), then `key`."""
