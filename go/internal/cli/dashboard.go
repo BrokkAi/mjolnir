@@ -551,6 +551,9 @@ type dashboardContext struct {
 	// attaches late does not replay a backlog.
 	runtimeNotices   *daemonfeed.Feed[[]client.RuntimeNotice]
 	reportedNoticeID *uint64
+	// runtimeDecisionCards are the daemon's open Decision Cards. The cards
+	// already open at attach are recorded without alerting.
+	runtimeDecisionCards *daemonfeed.Feed[[]core.DecisionCard]
 	// runtimeUIRequests are dashboard requests made on the person's behalf
 	// (`mj ui`). Only ones newer than those present at attach are applied.
 	runtimeUIRequests *daemonfeed.Feed[[]client.UiRequest]

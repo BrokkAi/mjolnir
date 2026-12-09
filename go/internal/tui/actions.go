@@ -1947,6 +1947,16 @@ func notificationClearAvailable(dashboard *DashboardState) Availability {
 	switch {
 	case len(entries) == 0:
 		return AvailabilityHidden{}
+	case entries[0].decision != nil:
+		// On a Decision Card, Clear dismisses it: the agent is told to go
+		// on by its own judgment.
+		if entries[0].decision.Suspended {
+			return AvailabilityBlocked{Reason: decisionSuspendedHint}
+		}
+		if dashboard.decisionBlocked(entries[0].decision) {
+			return AvailabilityHidden{}
+		}
+		return AvailabilityReady{}
 	case entries[0].target != nil:
 		return AvailabilityReady{}
 	default:

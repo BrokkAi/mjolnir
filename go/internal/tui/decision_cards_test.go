@@ -1,0 +1,420 @@
+// Tests for Decision Cards in the Notifications pane (#1889).
+
+package tui
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func decisionFixtureCard(id, sessionID string) core.DecisionCard {
+	return core.DecisionCard{
+		DecisionID:     id,
+		SessionID:      sessionID,
+		Status:         core.DecisionCardStatusOpen,
+		CreatedAtMs:    time.Now().Add(-5*time.Minute - 20*time.Second).UnixMilli(),
+		Headline:       "Which storage backend should the cache use?",
+		Summary:        "Both pass the load test; they differ in what they cost to run.",
+		Recommendation: "Postgres, because it is one fewer service to operate.",
+		Options: []core.DecisionOption{
+			{ID: "postgres", Label: "Use Postgres", Consequence: "No new service; p99 is 4 ms slower.", Recommended: true},
+			{ID: "redis", Label: "Use Redis", Consequence: "Faster, but adds a service to run."},
+			{ID: "defer", Label: "Decide later", Consequence: "Blocks the migration."},
+		},
+		Evidence: []core.DecisionEvidenceBlock{
+			core.DecisionEvidenceTable{
+				Title:   "Load test",
+				Headers: []string{"Backend", "p50", "p99"},
+				Rows:    [][]string{{"Postgres", "2 ms", "14 ms"}, {"Redis", "1 ms", "10 ms"}},
+				Note:    "1M keys, 8 clients.",
+			},
+			core.DecisionEvidenceMarkdown{Title: "Notes", Text: "# Risk\nRedis needs a **new** on-call runbook."},
+		},
+		ContextQA: []core.DecisionQA{
+			{ID: "cost", Question: "What does Redis cost per month?", Answer: "About $180 for the smallest HA pair.", Citation: "infra/pricing.md"},
+			{ID: "rollback", Question: "Can we roll back?", Answer: "Yes, within a release."},
+		},
+	}
+}
+
+// decisionFixtureDashboard has the published notification cards of
+// publishedDashboard, a working session "d1" and an idle session "d2" with
+// open Decision Cards, and a failed session "f1" that also has one.
+func decisionFixtureDashboard() *DashboardState {
+	dashboard := publishedDashboard()
+	for _, fixture := range []struct {
+		id, title string
+		attention core.SessionAttention
+		working   bool
+	}{
+		{"d1", "Migrate the cache", core.SessionAttentionWorking, true},
+		{"d2", "Refactor billing", core.SessionAttentionIdle, false},
+		{"f1", "Broken build", core.SessionAttentionFailed, false},
+	} {
+		session := runningSession()
+		session.ID = fixture.id
+		session.Title = fixture.title
+		session.ACPSessionTitle = nil
+		session.UpdatedAt = ""
+		dashboard.state.Mut().Sessions.Insert(fixture.id, session)
+		serveAttention(dashboard, []string{fixture.id}, fixture.attention)
+		verdict := dashboard.verdict(fixture.id)
+		verdict.Working = fixture.working
+		verdict.LiveDashboard = true
+		dashboard.sessionVerdicts.Mut().Insert(fixture.id, verdict)
+	}
+	dashboard.config.Mut().Notify.Mode = core.NotifyModeSystem
+	dashboard.config.Mut().Notify.DelaySeconds = 0
+	dashboard.SetDecisionCards(nil)
+	return dashboard
+}
+
+func entryIDs(dashboard *DashboardState) []string {
+	var ids []string
+	for _, entry := range dashboard.notificationEntries() {
+		if entry.decision != nil {
+			ids = append(ids, entry.decision.DecisionID)
+		} else {
+			ids = append(ids, entry.sessionID)
+		}
+	}
+	return ids
+}
+
+func typeDecisionText(dashboard *DashboardState, text string) {
+	for _, character := range text {
+		dashboard.HandleKey(key(character))
+	}
+}
+
+func TestDecisionCardsLeadNotificationsAndSkipRotatesOnlyCards(t *testing.T) {
+	dashboard := decisionFixtureDashboard()
+	before := entryIDs(dashboard)
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), decisionFixtureCard("dec_2", "d2")})
+	got := entryIDs(dashboard)
+	want := append([]string{"dec_1", "dec_2"}, before...)
+	if !slices.Equal(got, want) {
+		t.Fatalf("entries %q, want cards ahead of the unchanged notifications %q", got, want)
+	}
+
+	dashboard.HandleKey(altKey('s'))
+	got = entryIDs(dashboard)
+	// A skipped card goes behind everything not skipped, as a skipped
+	// notification does, so Skip reaches the notifications too.
+	want = append(append([]string{"dec_2"}, before...), "dec_1")
+	if !slices.Equal(got, want) {
+		t.Fatalf("after Skip %q, want %q", got, want)
+	}
+
+	// A muted session shows no card, as it shows no other notification.
+	dashboard.state.Mut().Sessions.GetMut("d2").NotificationsIgnored = true
+	if got := entryIDs(dashboard); !slices.Equal(got, append(append([]string{}, before...), "dec_1")) {
+		t.Fatalf("muted session's card shown: %q", got)
+	}
+}
+
+func TestDecisionCardOptionsNeedExplicitConfirmation(t *testing.T) {
+	dashboard := decisionFixtureDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
+	dashboard.focus = FocusNotifications
+
+	// Typing a note first: digits belong to the editor, not the choice.
+	typeDecisionText(dashboard, "a1")
+	if _, _, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1")); chosen {
+		t.Fatal("a digit typed into a draft chose an option")
+	}
+	if got := dashboard.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != "a1" {
+		t.Fatalf("draft %q", got)
+	}
+	dashboard.decisionReplyMut("dec_1", "d1").editor.ClearDraft()
+
+	// Scrolling and drawing never submit.
+	for range 3 {
+		dashboard.scrollNotification(1)
+		drawn(dashboard, 120, 40)
+	}
+	requireDashboardAction(t, dashboard.HandleKey(key('2')), DashboardActionNone{}, "choosing is not submitting")
+	option, index, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1"))
+	if !chosen || option.ID != "redis" || index != 1 {
+		t.Fatalf("selected %v %d %v", option, index, chosen)
+	}
+
+	action, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	if !ok {
+		t.Fatal("Enter confirms the chosen option")
+	}
+	if action.SessionID != "d1" || action.DecisionID != "dec_1" || action.Kind != core.DecisionResponseKindOption || action.OptionID != "redis" {
+		t.Fatalf("action %#v", action)
+	}
+	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionNone{}, "one response in flight at a time")
+	if text := strings.Join(drawn(dashboard, 120, 40), "\n"); !strings.Contains(text, "Sending your answer…") || !strings.Contains(text, "Sending…") {
+		t.Fatalf("in-flight state not shown:\n%s", text)
+	}
+
+	// A conflict is reported on the card and the option can be chosen again.
+	conflict := &client.HttpApiError{Status: http.StatusConflict, Message: "decision card already answered differently"}
+	if !dashboard.DecisionResponseFinished("dec_1", action.CommandID, conflict) {
+		t.Fatal("the failure belongs to the card's response")
+	}
+	if text := strings.Join(drawn(dashboard, 120, 40), "\n"); !strings.Contains(text, "Not sent — decision card already answered differently") {
+		t.Fatalf("conflict not shown:\n%s", text)
+	}
+	if dashboard.DecisionResponseFinished("dec_1", action.CommandID, nil) {
+		t.Fatal("a response finishes once")
+	}
+	dashboard.HandleKey(key('3'))
+	dashboard.HandleKey(key('3'))
+	if _, _, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1")); chosen {
+		t.Fatal("choosing the same option again clears it")
+	}
+
+	// Clicking an option only highlights it; Confirm sends it with the note.
+	typeDecisionText(dashboard, "ship it")
+	drawn(dashboard, 120, 40)
+	requireDashboardAction(t, dashboard.activateSurfaceControl(SurfaceControlDecision{DecisionID: "dec_1", Kind: decisionControlOption, Index: 0}),
+		DashboardActionNone{}, "clicking an option does not submit")
+	confirm, ok := dashboard.activateSurfaceControl(SurfaceControlDecision{DecisionID: "dec_1", Kind: decisionControlConfirm}).(DashboardActionRespondDecision)
+	if !ok || confirm.OptionID != "postgres" || confirm.Note != "ship it" || confirm.Kind != core.DecisionResponseKindOption {
+		t.Fatalf("confirm %#v", confirm)
+	}
+	if !dashboard.DecisionResponseFinished("dec_1", confirm.CommandID, nil) {
+		t.Fatal("success finishes the response")
+	}
+	if got := dashboard.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != "" {
+		t.Fatalf("a sent note stays in the draft: %q", got)
+	}
+	// A control drawn for another card is dropped.
+	requireDashboardAction(t, dashboard.activateSurfaceControl(SurfaceControlDecision{DecisionID: "dec_other", Kind: decisionControlConfirm}),
+		DashboardActionNone{}, "stale control")
+}
+
+func TestDecisionCardQuickReplyAndDismissNeverBecomeAPrompt(t *testing.T) {
+	dashboard := decisionFixtureDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), decisionFixtureCard("dec_2", "d2")})
+	dashboard.focus = FocusNotifications
+
+	typeDecisionText(dashboard, "first")
+	dashboard.HandleKey(altKey('s'))
+	typeDecisionText(dashboard, "second")
+	// Skipping every entry brings the first card back to the front.
+	for range 3 {
+		dashboard.HandleKey(altKey('s'))
+	}
+	if got := dashboard.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != "first" {
+		t.Fatalf("draft after switching cards %q", got)
+	}
+	if got := dashboard.decisionReplyMut("dec_2", "d2").editor.SingleLinePromptText(); got != "second" {
+		t.Fatalf("other card's draft %q", got)
+	}
+	// An unrelated republish keeps unsent text.
+	appended := decisionFixtureCard("dec_1", "d1")
+	appended.ContextQA = append(appended.ContextQA, core.DecisionQA{ID: "extra", Question: "More?", Answer: "More."})
+	dashboard.SetDecisionCards([]core.DecisionCard{appended, decisionFixtureCard("dec_2", "d2")})
+	if got := dashboard.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != "first" {
+		t.Fatalf("draft after a refresh %q", got)
+	}
+
+	switch dashboard.HandleKey(key(tea.KeyEnter)).(type) {
+	case DashboardActionRespondDecision:
+	case DashboardActionNotificationReply:
+		t.Fatal("a card reply must not be a notification reply or startup prompt")
+	default:
+		t.Fatal("Enter sends the note")
+	}
+	dashboard.DecisionResponseFinished("dec_1", dashboard.notifications.decisions.inFlight["dec_1"].commandID, fmt.Errorf("daemon unreachable"))
+	note, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	if !ok || note.Kind != core.DecisionResponseKindNote || note.Note != "first" || note.OptionID != "" || note.DecisionID != "dec_1" || note.SessionID != "d1" {
+		t.Fatalf("note %#v", note)
+	}
+	if got := dashboard.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != "first" {
+		t.Fatalf("a failed or in-flight note is kept in the draft: %q", got)
+	}
+	dashboard.DecisionResponseFinished("dec_1", note.CommandID, fmt.Errorf("daemon unreachable"))
+
+	dismiss, ok := dashboard.HandleKey(altKey('n')).(DashboardActionRespondDecision)
+	if !ok || dismiss.Kind != core.DecisionResponseKindDismiss || dismiss.DecisionID != "dec_1" || dismiss.Note != "" {
+		t.Fatalf("dismiss %#v", dismiss)
+	}
+	requireDashboardAction(t, dashboard.HandleKey(altKey('n')), DashboardActionNone{}, "dismiss is in flight")
+}
+
+func TestSuspendedDecisionCardCannotBeAnswered(t *testing.T) {
+	dashboard := decisionFixtureDashboard()
+	card := decisionFixtureCard("dec_1", "d2")
+	card.Suspended = true
+	dashboard.SetDecisionCards([]core.DecisionCard{card})
+	dashboard.focus = FocusNotifications
+
+	dashboard.HandleKey(key('1'))
+	if _, _, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1")); chosen {
+		t.Fatal("a suspended card's option was chosen")
+	}
+	dashboard.decisionReplyMut("dec_1", "d2").editor.SetSingleLinePromptText("note")
+	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionNone{}, "suspended Enter")
+	requireDashboardAction(t, dashboard.HandleKey(altKey('n')), DashboardActionNone{}, "suspended dismiss")
+	requireDashboardAction(t, dashboard.activateSurfaceControl(SurfaceControlDecision{DecisionID: "dec_1", Kind: decisionControlOption, Index: 0}),
+		DashboardActionNone{}, "suspended option click")
+	text := strings.Join(drawn(dashboard, 120, 40), "\n")
+	for _, want := range []string{"Suspended — resume to answer", "Suspended — resume session to answer", "Resume"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("%q missing:\n%s", want, text)
+		}
+	}
+	if dashboard.decisionReplyMut("dec_1", "d2").editor.SingleLinePromptText() != "note" {
+		t.Fatal("the draft survives a suspended card")
+	}
+}
+
+func TestDecisionCardContextOpensInlineWithoutSubmitting(t *testing.T) {
+	dashboard := decisionFixtureDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d2")})
+	dashboard.focus = FocusNotifications
+	dashboard.SetPaneSize(SupportPaneNotifications, core.PaneSizeMaximized)
+
+	if text := strings.Join(drawn(dashboard, 120, 50), "\n"); strings.Contains(text, "infra/pricing.md") {
+		t.Fatal("context starts collapsed")
+	}
+	requireDashboardAction(t, dashboard.HandleKey(key('?')), DashboardActionNone{})
+	requireDashboardAction(t, dashboard.HandleKey(key('1')), DashboardActionNone{})
+	if _, _, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1")); chosen {
+		t.Fatal("?1 chose option 1")
+	}
+	text := strings.Join(drawn(dashboard, 120, 50), "\n")
+	for _, want := range []string{"About $180 for the smallest HA pair.", "infra/pricing.md"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("%q missing:\n%s", want, text)
+		}
+	}
+	dashboard.activateSurfaceControl(SurfaceControlDecision{DecisionID: "dec_1", Kind: decisionControlQA, Index: 0})
+	if text := strings.Join(drawn(dashboard, 120, 50), "\n"); strings.Contains(text, "infra/pricing.md") {
+		t.Fatal("a second toggle collapses it")
+	}
+}
+
+func TestOpenDecisionCardsShowTheQuestionBadgeWithoutMaskingFailure(t *testing.T) {
+	dashboard := decisionFixtureDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{
+		decisionFixtureCard("dec_1", "d1"),
+		decisionFixtureCard("dec_2", "d2"),
+		decisionFixtureCard("dec_3", "f1"),
+	})
+	for _, test := range []struct {
+		session string
+		want    AttentionLevel
+	}{
+		{"d1", AttentionLevelWaiting}, // working
+		{"d2", AttentionLevelWaiting}, // idle
+		{"f1", AttentionLevelFailed},  // × stays
+		{"q1", AttentionLevelWaiting}, // legacy needs_input
+		{"i1", AttentionLevelImportant},
+	} {
+		if got := dashboard.AttentionLevel(test.session); got != test.want {
+			t.Errorf("%s attention %v, want %v", test.session, got, test.want)
+		}
+	}
+	dashboard.SetDecisionCards(nil)
+	if got := dashboard.AttentionLevel("d2"); got != AttentionLevelIdle {
+		t.Errorf("answered card left the badge: %v", got)
+	}
+}
+
+func TestDecisionAlertsFireOncePerDecisionID(t *testing.T) {
+	dashboard := decisionFixtureDashboard()
+	// Cards already open when the dashboard attaches do not alert.
+	dashboard.decisionAlertSeen = nil
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_old", "d2")})
+	if got := dashboard.NotificationEvents(); len(got) != 0 {
+		t.Fatalf("attach alerted: %+v", got)
+	}
+
+	cards := []core.DecisionCard{decisionFixtureCard("dec_old", "d2"), decisionFixtureCard("dec_1", "d1")}
+	dashboard.SetDecisionCards(cards)
+	got := dashboard.NotificationEvents()
+	if len(got) != 1 || got[0].SessionID != "d1" || got[0].SessionTitle != "Migrate the cache" ||
+		got[0].Body != "Which storage backend should the cache use?" {
+		t.Fatalf("alerts %+v", got)
+	}
+
+	// append_decision_context republishes the same decision id.
+	cards[1].ContextQA = append(cards[1].ContextQA, core.DecisionQA{ID: "more", Question: "Q?", Answer: "A."})
+	dashboard.SetDecisionCards(cards)
+	if got := dashboard.NotificationEvents(); len(got) != 0 {
+		t.Fatalf("an append alerted again: %+v", got)
+	}
+	// So does a card that went away and came back.
+	dashboard.SetDecisionCards(cards[:1])
+	dashboard.SetDecisionCards(cards)
+	if got := dashboard.NotificationEvents(); len(got) != 0 {
+		t.Fatalf("a returning card alerted again: %+v", got)
+	}
+
+	// Muted sessions and the session on screen stay quiet.
+	dashboard.state.Mut().Sessions.GetMut("d2").NotificationsIgnored = true
+	cards = append(cards, decisionFixtureCard("dec_muted", "d2"))
+	dashboard.SetDecisionCards(cards)
+	if got := dashboard.NotificationEvents(); len(got) != 0 {
+		t.Fatalf("a muted session alerted: %+v", got)
+	}
+	visible := "f1"
+	dashboard.SetCurrentSession(&visible)
+	cards = append(cards, decisionFixtureCard("dec_visible", "f1"))
+	dashboard.SetDecisionCards(cards)
+	if got := dashboard.NotificationEvents(); len(got) != 0 {
+		t.Fatalf("the visible session alerted: %+v", got)
+	}
+
+	// A delayed alert needs its card to survive the delay.
+	dashboard.SetCurrentSession(nil)
+	dashboard.config.Mut().Notify.DelaySeconds = 5
+	cards = append(cards, decisionFixtureCard("dec_delayed", "d1"))
+	dashboard.SetDecisionCards(cards)
+	if got := dashboard.NotificationEvents(); len(got) != 0 {
+		t.Fatalf("the delay was ignored: %+v", got)
+	}
+	dashboard.SetDecisionCards(cards[:len(cards)-1])
+	if got := dashboard.notificationEventsAt(time.Now().Add(10 * time.Second)); len(got) != 0 {
+		t.Fatalf("a card answered during the delay alerted: %+v", got)
+	}
+}
+
+// The checked-in golden: a Decision Card above existing notifications with
+// its evidence, options and context, the Sessions `?` badge beside a failed
+// session that keeps its `×`, and the suspended state.
+func TestGoldenDecisionCards(t *testing.T) {
+	dashboard := decisionFixtureDashboard()
+	failed := decisionFixtureCard("dec_3", "f1")
+	failed.Headline = "Retry the flaky build?"
+	suspended := decisionFixtureCard("dec_2", "d2")
+	suspended.Suspended = true
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), suspended, failed})
+	dashboard.focus = FocusNotifications
+	dashboard.SetPaneSize(SupportPaneNotifications, core.PaneSizeMaximized)
+
+	var output strings.Builder
+	renderAppendDashboardGolden(&output, "decision card above existing notifications", 120, 60, dashboard)
+
+	dashboard.HandleKey(key('2'))
+	dashboard.HandleKey(key('?'))
+	dashboard.HandleKey(key('1'))
+	typeDecisionText(dashboard, "Prefer the cheaper one.")
+	renderAppendDashboardGolden(&output, "option 2 chosen, ?1 open, note typed", 120, 60, dashboard)
+
+	dashboard.HandleKey(altKey('s'))
+	renderAppendDashboardGolden(&output, "suspended card", 120, 60, dashboard)
+
+	dashboard.HandleKey(altKey('s'))
+	renderAppendDashboardGolden(&output, "failed session's card at a narrow width", 80, 60, dashboard)
+
+	dashboard.HandleKey(altKey('s'))
+	renderAppendDashboardGolden(&output, "every card skipped: the notifications follow unchanged", 120, 44, dashboard)
+	core.AssertGolden(t, "testdata", "decision-cards", output.String())
+}

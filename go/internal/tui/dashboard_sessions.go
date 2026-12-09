@@ -154,6 +154,19 @@ type AttentionNavigation struct {
 // applied. Only SessionFacts calls this; everything else reads the level it
 // keeps.
 func presentationAttention(dashboard *DashboardState, sessionID string) AttentionLevel {
+	level := servedPresentationAttention(dashboard, sessionID)
+	// Go-only (#1889): an open Decision Card reads as a question for the
+	// session row's `?`, whatever else the session is doing. Failed and
+	// unreachable rank above waiting, so their `×` is never overwritten.
+	if _, open := dashboard.decisionSessions[sessionID]; open && level < AttentionLevelWaiting {
+		return AttentionLevelWaiting
+	}
+	return level
+}
+
+// servedPresentationAttention is the daemon's served severity with
+// dismissals and receipts applied, before Decision Cards.
+func servedPresentationAttention(dashboard *DashboardState, sessionID string) AttentionLevel {
 	served, ok := dashboard.servedAttention.Get().Get(sessionID)
 	if !ok {
 		served = core.SessionAttentionUnknown

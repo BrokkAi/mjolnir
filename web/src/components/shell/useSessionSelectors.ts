@@ -6,5 +6,6 @@ import { attentionCount } from '../../stores/selectors';
 export function useAttentionCount(): number {
   const rows = useSessionStore(state => state.sessionsById);
   const failures = useSessionStore(state => state.meta?.launch_failures);
-  return useMemo(() => attentionCount(Object.values(rows), failures), [rows, failures]);
+  const cards = useSessionStore(state => state.meta?.decision_cards);
+  return useMemo(() => attentionCount(Object.values(rows), failures, cards), [rows, failures, cards]);
 }

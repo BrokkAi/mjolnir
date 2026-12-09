@@ -107,6 +107,8 @@ func (d *DashboardState) NotificationEvents() []Notification {
 func (d *DashboardState) notificationEventsAt(now time.Time) []Notification {
 	pending := d.pendingAlerts
 	d.pendingAlerts = nil
+	pendingDecisions := d.decisionAlerts
+	d.decisionAlerts = nil
 	notify := d.config.Get().Notify
 	if notify.Mode == core.NotifyModeOff {
 		return nil
@@ -138,7 +140,7 @@ func (d *DashboardState) notificationEventsAt(now time.Time) []Notification {
 			Level:        level,
 		})
 	}
-	return notices
+	return append(notices, d.dueDecisionAlerts(pendingDecisions, now, delay)...)
 }
 
 // alertItemStillPublished reports whether a published card still holds the

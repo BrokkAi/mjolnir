@@ -1457,6 +1457,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 				tui.FitSessionName(update.title, tui.NoticeNameCells), update.err.Error(),
 			))
 		}
+	case dashboardIoUpdateDecisionResponse:
+		c.applyDecisionResponse(update)
 	case dashboardIoUpdateNotificationsIgnored:
 		if update.err != nil {
 			verb := "unignore"

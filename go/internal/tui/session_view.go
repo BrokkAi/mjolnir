@@ -80,7 +80,7 @@ func (t *Tracked[T]) Set(value T) {
 type SessionFacts struct {
 	// inputs are the revisions of the inputs these facts were derived from;
 	// nil before the first derivation.
-	inputs *[7]uint64
+	inputs *[8]uint64
 	// own is served attention with this terminal's unread receipt applied.
 	own map[string]AttentionLevel
 	// activity is each session's last activity, from its detail. Like own,
@@ -95,7 +95,7 @@ type SessionFacts struct {
 }
 
 // deriveSessionFacts is Rust's SessionFacts::derive.
-func deriveSessionFacts(dashboard *DashboardState, inputs [7]uint64) SessionFacts {
+func deriveSessionFacts(dashboard *DashboardState, inputs [8]uint64) SessionFacts {
 	dashboard.rowIndex.synchronize(dashboard.state.Get())
 	state := dashboard.state.Get()
 	own := make(map[string]AttentionLevel, state.Sessions.Len())
@@ -351,7 +351,7 @@ type SessionOrder struct {
 
 // OrderKey is what the Sessions order was derived from.
 type OrderKey struct {
-	inputs   [16]uint64
+	inputs   [17]uint64
 	selected *string
 }
 
@@ -433,8 +433,8 @@ func (o *SessionOrder) targets() []string {
 	return o.targetLabels
 }
 
-func (d *DashboardState) sessionFactsInputs() [7]uint64 {
-	return [7]uint64{
+func (d *DashboardState) sessionFactsInputs() [8]uint64 {
+	return [8]uint64{
 		d.state.Revision(),
 		d.sessionDetails.Revision(),
 		d.sessionReviewsField.Revision(),
@@ -442,6 +442,7 @@ func (d *DashboardState) sessionFactsInputs() [7]uint64 {
 		d.notificationDismissals.Revision(),
 		d.sessionOperations.Revision(),
 		d.sessionVerdicts.Revision(),
+		d.decisionCards.Revision(),
 	}
 }
 
@@ -522,7 +523,7 @@ func (d *DashboardState) cpuChildren(sessionID string) []string {
 func (d *DashboardState) sessionOrderKey() OrderKey {
 	facts := d.sessionFactsInputs()
 	key := OrderKey{
-		inputs: [16]uint64{
+		inputs: [17]uint64{
 			facts[0],
 			facts[1],
 			facts[2],
@@ -530,6 +531,7 @@ func (d *DashboardState) sessionOrderKey() OrderKey {
 			facts[4],
 			facts[5],
 			facts[6],
+			facts[7],
 			d.config.Revision(),
 			d.projectSources.Revision(),
 			d.nativeAgents.Revision(),
