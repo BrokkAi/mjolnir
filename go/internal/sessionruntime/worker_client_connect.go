@@ -182,7 +182,11 @@ func spawnAndHandshake(ctx context.Context, spec *core.CommandSpec, expectedSess
 	// The drain keeps logging for the life of the connection, which outlives
 	// this connect's context.
 	drainCtx := context.WithoutCancel(ctx)
+	// The proxy is running from here until its stderr ends, which is when
+	// the last of its processes has gone.
+	proxyEnded := relayProxyWork.begin()
 	draining := core.Spawn(func() struct{} {
+		defer proxyEnded()
 		drainProxyStderr(drainCtx, stdio.Stderr, spec.Purpose, expectedSessionID, stderrTail)
 		return struct{}{}
 	})
