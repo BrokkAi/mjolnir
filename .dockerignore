@@ -1,46 +1,9 @@
 **
 !containers/
 !containers/Containerfile.daemon
-# The image's worker stage compiles mj and mj-worker. Cargo resolves the whole
-# workspace, so it needs every member. Keep this list equal to the workspace
-# members in Cargo.toml and the worker stage's COPY lines in
-# containers/Containerfile.daemon; scripts/release-workflow.test.mjs checks.
-!Cargo.toml
-!Cargo.lock
-!rust-toolchain.toml
-!mj-core/
-!mj-harness-install/
-!mj-review/
-!mj-checkpoint/
-!mj-transcript/
-!mj-build-id/
-!mj-microvm/
-!mj-worker-mcp/
-!mj-worker-review/
-!mj-worker/
-!mj-worker-bin/
-!mj-client/
-!mj-targets/
-!mj-session-types/
-!mj-store/
-!mj-accounts/
-!mj-import/
-!mj-sessionwiki/
-!mj-build-cache/
-!mj-worker-staging/
-!mj-worker-launch/
-!mj-session-runtime/
-!mj-review-host/
-!mj-profile-catalog/
-!mj-github-relevance/
-!mj-github-watch/
-!mj-controller/
-!mj-setup/
-!mj-server/
-!mj-daemon/
-!mj-chat/
-!mj-tui/
-!mj-cli/
-!voice-worker/
-**/target/
+# The image's build stage compiles mj and mj-worker from the Go module, which
+# is all of go/ except what a build writes there. scripts/daemon-image.test.mjs
+# checks that the stage is given the module.
+!go/
+go/bin/
 **/node_modules/
