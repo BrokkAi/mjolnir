@@ -1,97 +1,66 @@
+// scripts/run.sh rebuilds the Go build into go/bin and runs `mj` from there.
+// These tests run the real script in a checkout whose go/scripts/build.sh and
+// `go` are stand-ins (scripts/lib/source-build-fixture.mjs).
 import assert from 'node:assert/strict';
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { fixture } from './lib/source-build-fixture.mjs';
 
-function fixture(platform = 'Linux') {
-  const root = mkdtempSync(path.join(tmpdir(), 'mj run '));
-  const scripts = path.join(root, 'scripts');
-  const bin = path.join(root, 'bin');
-  mkdirSync(path.join(scripts, 'lib'), { recursive: true });
-  mkdirSync(bin);
-  for (const name of ['run.sh', 'build-linux-worker.sh']) {
-    copyFileSync(new URL(name, import.meta.url), path.join(scripts, name));
-    chmodSync(path.join(scripts, name), 0o755);
-  }
-  copyFileSync(new URL('lib/build.sh', import.meta.url), path.join(scripts, 'lib', 'build.sh'));
-  const tool = (name, body) => writeFileSync(path.join(bin, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
-  tool('uname', `case "$1" in -s) echo ${platform} ;; -m) echo x86_64 ;; esac`);
-  tool('rustup', 'echo x86_64-unknown-linux-musl');
-  tool('docker', `
-    if [ "$1" = info ]; then exit 0; fi
-    for arg in "$@"; do if [ "$arg" = uname ]; then echo aarch64; exit 0; fi; done
-    if [ "\${FAIL_KIND:-}" = portable ]; then echo portable-failed >&2; exit 42; fi
-    for arg in "$@"; do
-      case "$arg" in type=bind,source=*,target=/output)
-        output=\${arg#type=bind,source=}; output=\${output%,target=/output}
-        mkdir -p "$output"; echo fresh > "$output/mj-worker"; chmod 755 "$output/mj-worker" ;;
-      esac
-    done
-  `);
-  writeFileSync(path.join(bin, 'cargo'), `#!${process.execPath}
-import fs from 'node:fs';
-import path from 'node:path';
-const args = process.argv.slice(2);
-fs.appendFileSync(process.env.BUILD_LOG, JSON.stringify(args) + '\\n');
-if (args[0] !== 'build') throw new Error('client must not run through Cargo');
-const value = (key, fallback) => {
-  const i = args.indexOf(key);
-  return i >= 0 ? args[i+1] : args.find(arg => arg.startsWith(key + '='))?.slice(key.length+1) ?? fallback;
-};
-const binaries = args.flatMap((arg, index) => arg === '--bin' ? [args[index + 1]] : []);
-for (const binary of binaries) {
-const cli = binary === 'mj';
-const triple = value('--target', '');
-const profile = args.includes('--release') ? 'release' : value('--profile', 'debug').replace(/^dev$/, 'debug');
-const kind = cli ? 'cli' : binary === 'mj-voice-worker' ? 'voice' : triple ? 'portable' : 'native';
-if (kind === process.env.FAIL_KIND) { fs.writeSync(2, kind + '-failed'); process.exit(42); }
-const dir = path.resolve(value('--target-dir', 'target'), triple, profile);
-fs.mkdirSync(dir, { recursive: true });
-const executable = path.join(dir, binary);
-if (!cli) {
-  fs.writeFileSync(executable, 'fresh');
-  // Real Cargo reports the artifact for every binary it builds, workers included.
-  console.log(JSON.stringify({ reason: 'compiler-artifact', target: {name: binary, kind:['bin']}, executable }));
-  continue;
-}
-fs.writeFileSync(executable, ${JSON.stringify(`#!${process.execPath}
-import fs from 'node:fs';
-if (fs.readFileSync(process.env.MJ_VOICE_WORKER, 'utf8') !== 'fresh') process.exit(43);
-fs.writeFileSync(process.env.RAN_CLIENT, JSON.stringify({ args: process.argv.slice(2), restart: process.env.MJ_DEV_RESTART_STALE_DAEMON, marker: process.env.USER_SETTING }));
-`)}, {mode: 0o755});
-if (process.env.NO_ARTIFACT !== '1') console.log(JSON.stringify({ reason: 'compiler-artifact', target: {name:'mj', kind:['bin']}, executable }));
-}
-`, { mode: 0o755 });
-  const marker = path.join(root, 'client-ran');
-  const log = path.join(root, 'builds.jsonl');
-  const { CARGO_TARGET_DIR: _t, CARGO_BUILD_TARGET_DIR: _bt, ...baseEnv } = process.env;
-  const run = (args = [], extra = {}) => spawnSync('/bin/bash', [path.join(scripts, 'run.sh'), ...args], {
-    encoding: 'utf8', env: { ...baseEnv, PATH: `${bin}:${process.env.PATH}`, BUILD_LOG: log, RAN_CLIENT: marker, USER_SETTING: 'preserved', ...extra },
-  });
-  return { root, marker, log, run };
-}
-
-for (const failure of ['native', 'portable', 'voice', 'cli']) {
-  test(`${failure} build failure is visible and prevents launching the client`, () => {
+for (const failure of ['voice', 'host/host', 'linux/arm64']) {
+  test(`a ${failure} build failure is visible and prevents launching the client`, () => {
     const f = fixture();
     try {
-      const result = f.run([], { FAIL_KIND: failure });
+      const result = f.run('run', ['--', '--version'], { FAIL_BUILD: failure });
       assert.notEqual(result.status, 0);
       assert.match(result.stderr, new RegExp(`${failure}-failed`));
-      assert.equal(existsSync(f.marker), false);
+      assert.equal(existsSync(f.ranClient), false);
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 }
 
-test('the reported artifact supports a custom target directory and profile', () => {
+test('the client runs from go/bin beside every helper, with its arguments and without the build lock', () => {
   const f = fixture();
   try {
-    const result = f.run(['--target-dir', path.join(f.root, 'custom artifacts'), '--profile', 'dev', '--', '--version']);
+    const result = f.run('run', ['--', '--instance', 'two words', 'daemon', 'status']);
+    // The stand-in `mj` exits 44 if it was started holding the lock's
+    // descriptor: it and the daemon it starts outlive the build, and the next
+    // build would wait for them.
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(readFileSync(f.marker)).args, ['--version']);
-    assert.ok(existsSync(path.join(f.root, 'custom artifacts/debug/mj-worker')));
-    assert.ok(existsSync(path.join(f.root, 'custom artifacts/worker/x86_64-unknown-linux-musl/debug/mj-worker')));
+    assert.deepEqual(readFileSync(f.ranClient, 'utf8').trimEnd().split('\n'), [
+      'voice=voice helper',
+      'restart=1',
+      'setting=preserved',
+      `directory=${path.join(f.root, 'go/bin')}`,
+      'argument=--instance',
+      'argument=two words',
+      'argument=daemon',
+      'argument=status',
+    ]);
+    // A development build directory, so this `mj` refuses the default
+    // instance, with the workers where `mj` looks for them.
+    for (const name of ['.mj-development-build', 'mj-worker', 'mj-worker-x86_64-unknown-linux-musl',
+      'mj-worker-aarch64-unknown-linux-musl', 'mj-voice-worker']) {
+      assert.ok(existsSync(f.built(name)), `missing go/bin/${name}`);
+    }
+    assert.equal(readFileSync(f.built('mj-worker-aarch64-unknown-linux-musl'), 'utf8'), 'worker linux/arm64\n');
+    assert.equal(existsSync(f.built('.cross-worker')), false);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('an argument before -- is refused and the client is not launched', () => {
+  const f = fixture();
+  try {
+    for (const [args, said] of [
+      [['--profile', 'dev', '--', '--version'], /--profile was a Cargo option.*MJ_GO_OPTIMIZE=0/],
+      [['--target-dir=elsewhere', '--', '--version'], /--target-dir=elsewhere was a Cargo option/],
+      [['--version'], /unexpected argument --version.*follows `--`/],
+    ]) {
+      const result = f.run('run', args);
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, said);
+    }
+    assert.deepEqual(f.builds(), []);
+    assert.equal(existsSync(f.ranClient), false);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
