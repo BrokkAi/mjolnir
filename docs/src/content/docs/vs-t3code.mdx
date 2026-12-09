@@ -14,10 +14,10 @@ that matter.
 
 ## What T3 Code does better than Mjolnir
 
-**T3 Code has a polished Electron
-desktop app and native iOS and Android apps.** Mjolnir has neither of those
-if a native desktop GUI or store-distributed phone app is your top priority,
-T3 Code wins.
+**T3 Code has native iOS and Android apps, and a more mature desktop app.**
+Mjolnir's [desktop app](/desktop/) is new and has no built-in terminal yet, and
+on phones Mjolnir is a browser app, not a store app. If a store-distributed
+phone app is your top priority, T3 Code wins.
 
 For almost everything else that breaks when you scale
 past a couple of local threads, you should use Mjolnir. Here's why.
@@ -262,7 +262,7 @@ without brittle scraping:
 
 | | T3 Code | Mjolnir |
 | --- | --- | --- |
-| **Desktop & mobile apps** | Electron desktop + native iOS and Android apps | Native Rust TUI + browser/PWA [Web UI](/web-viewer/) with encrypted Web Push |
+| **Desktop & mobile apps** | Electron desktop + native iOS and Android apps | Electron [desktop app](/desktop/), terminal dashboard, and browser/PWA [Web UI](/web-viewer/) with encrypted Web Push |
 | **Multi-host state & sync** | Isolated `statev2.sqlite` per host; search fans out to online hosts only; threads stay on one host | Central daemon store + shared [project memory](/workspaces-bundles/); checkpointed **Move** across hosts; built-in `mj ec2` |
 | **Restart durability** | Restarting the T3 server interrupts active turns | Host-side `mj-worker` keeps turns, queues, questions, and reviews alive across daemon restarts and upgrades |
 | **Isolation & build speed** | Git worktrees + provider sandboxes on the host | Disposable Podman, Docker, and Apple containers with independent clones, shared Git object cache, and shared `mbx` build cache |

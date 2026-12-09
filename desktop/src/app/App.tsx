@@ -1,0 +1,359 @@
+import { useEffect, useRef, useState } from 'react';
+import { LoaderCircle } from 'lucide-react';
+import { SessionActionModal } from '@/features/lifecycle/SessionActionModal';
+import { ToastContainer } from '@/components/shell/ToastContainer';
+import { UpgradeBanner } from '@/components/shell/UpgradeBanner';
+import { useConversationRoute } from '@/components/shell/useConversationRoute';
+import { selectedWorkspaceId } from '@/stores/selectors';
+import { useSessionStore } from '@/stores/useSessionStore';
+import { startTranscriptSync } from '@/stores/useTranscriptStore';
+import { installUiListeners, useUiStore } from '@/stores/useUiStore';
+import { LoginView } from '@/features/auth/LoginView';
+import { bridge, type ConnectionState } from './bridge';
+import { CommandPalette, StatusBar, TitleBar } from './Chrome';
+import { Conversation, useSplitConversation } from './Conversation';
+import { rank } from './model';
+import { ConnectionsDialog, isPageRoute, Page } from './Pages';
+import { Sidebar, visibleSessionIds } from './Sidebar';
+import { SidePanel } from './SidePanel';
+import { useDesktop, useFocusedSessionId } from './store';
+import { Button, Divider } from './ui';
+
+function workspaceForNewSession(): string | undefined {
+  const { meta, sessionsById } = useSessionStore.getState();
+  return selectedWorkspaceId(useUiStore.getState().route, meta?.workspaces ?? [], id => sessionsById[id]);
+}
+
+function runCommand(name: string): void {
+  const desktop = useDesktop.getState();
+  const ui = useUiStore.getState();
+  const mainId = ui.route.name === 'conversation' ? ui.route.sessionId : null;
+  switch (name) {
+    case 'new-session':
+    case 'resume-session': {
+      const workspaceId = workspaceForNewSession();
+      if (!workspaceId) ui.pushToast('error', 'Create a workspace first: run `mj workspaces create <name>`.');
+      else ui.navigate({ name: name === 'new-session' ? 'new' : 'resume', workspaceId });
+      break;
+    }
+    case 'toggle-split': {
+      if (desktop.splitId) {
+        desktop.closeSplit();
+        break;
+      }
+      const other = visibleSessionIds().find(id => id !== mainId);
+      if (mainId && other) desktop.open(other, true);
+      break;
+    }
+    case 'toggle-sidebar':
+      desktop.set({ sidebarOpen: !desktop.sidebarOpen });
+      break;
+    case 'toggle-panel':
+      desktop.set({ panel: desktop.panel ? null : 'changes' });
+      break;
+    case 'palette':
+      desktop.set({ paletteOpen: !desktop.paletteOpen });
+      break;
+  }
+}
+
+function isTyping(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  if (!element?.tagName) return false;
+  return element.tagName === 'INPUT' || element.tagName === 'TEXTAREA' || element.tagName === 'SELECT' || element.isContentEditable;
+}
+
+function useShortcuts(): void {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const mod = event.metaKey || event.ctrlKey;
+      const key = event.key.toLowerCase();
+      if (mod && !event.shiftKey && !event.altKey) {
+        const command = { k: 'palette', b: 'toggle-sidebar', d: 'toggle-panel', '\\': 'toggle-split' }[key];
+        if (command) {
+          event.preventDefault();
+          runCommand(command);
+        }
+        return;
+      }
+      if (mod || event.altKey || event.defaultPrevented || isTyping(event.target)) return;
+      const desktop = useDesktop.getState();
+      const ui = useUiStore.getState();
+      if (desktop.paletteOpen) return;
+      if (key === 'escape' && isPageRoute(ui.route)) {
+        event.preventDefault();
+        window.dispatchEvent(new CustomEvent('mj-command', { detail: 'page-back' }));
+        return;
+      }
+      if (key === 'n') {
+        event.preventDefault();
+        runCommand('new-session');
+        return;
+      }
+      if (key === 'j' || key === 'k') {
+        // Walk the sidebar in the order it is shown.
+        const ids = visibleSessionIds();
+        const current = desktop.focused === 'split' && desktop.splitId ? desktop.splitId : ui.route.name === 'conversation' ? ui.route.sessionId : null;
+        const at = current ? ids.indexOf(current) : -1;
+        const next = ids[Math.max(0, Math.min(ids.length - 1, at + (key === 'j' ? 1 : -1)))];
+        if (next) {
+          event.preventDefault();
+          desktop.open(next);
+          document.querySelector(`[data-session="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+        }
+      }
+    };
+    const onCommand = (event: Event) => runCommand((event as CustomEvent<string>).detail);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mj-command', onCommand);
+    const offMenu = bridge?.onCommand(runCommand);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mj-command', onCommand);
+      offMenu?.();
+    };
+  }, []);
+}
+
+/** Tell the operating system what needs the person: the dock badge and a notification per new request. */
+function useSystemAttention(): void {
+  const rows = useSessionStore(state => state.sessionsById);
+  const seen = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!bridge) return;
+    const waiting = Object.values(rows).filter(row => rank(row.attention) <= 2 && !(row.detail !== false && row.notifications_ignored));
+    bridge.setAttention(waiting.length);
+    const ids = new Set(waiting.map(row => row.id));
+    // The first snapshot is the state of the world, not news.
+    if (seen.current) {
+      for (const row of waiting) {
+        if (seen.current.has(row.id) || document.hasFocus()) continue;
+        bridge.notify({ title: row.title || 'Mjolnir', body: row.question_message || (row.attention === 'failed' ? 'The session failed.' : 'The session needs you.'), sessionId: row.id });
+      }
+    }
+    seen.current = ids;
+  }, [rows]);
+  useEffect(() => bridge?.onOpenSession(id => useDesktop.getState().open(id)), []);
+}
+
+function Welcome() {
+  const count = useSessionStore(state => Object.keys(state.sessionsById).length);
+  return (
+    <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 text-center text-muted">
+      <p className="text-[15px] text-fg">{count === 0 ? 'No sessions yet' : 'Select a session'}</p>
+      <p className="max-w-sm">
+        {count === 0 ? 'Start an agent on a project. It keeps running when this window closes.' : 'Pick one from the sidebar, or press J and K to move through them.'}
+      </p>
+      <Button primary onClick={() => runCommand('new-session')}>New session <kbd className="border-accent-fg/40 bg-transparent text-accent-fg">N</kbd></Button>
+    </div>
+  );
+}
+
+/**
+ * First run for someone who installed only this app: offer to install Mjolnir
+ * with the project's own installer, and show what it prints while it runs.
+ */
+function InstallMjolnir({ onConnections }: { onConnections: () => void }) {
+  const [running, setRunning] = useState(false);
+  const [lines, setLines] = useState<string[]>([]);
+  const [failure, setFailure] = useState<string | null>(null);
+  const log = useRef<HTMLPreElement>(null);
+  useEffect(() => bridge?.onInstallOutput(line => setLines(current => [...current.slice(-200), line])), []);
+  useEffect(() => {
+    log.current?.scrollTo({ top: log.current.scrollHeight });
+  }, [lines.length]);
+  const install = async () => {
+    setRunning(true);
+    setFailure(null);
+    setLines([]);
+    const result = (await bridge?.install()) ?? null;
+    // On success the main process reloads the window, connected.
+    if (result !== null) {
+      setFailure(result);
+      setRunning(false);
+    }
+  };
+  return (
+    <main className="drag-region grid h-full place-items-center bg-bg p-6">
+      <div className="flex w-full max-w-lg flex-col items-center gap-3 text-center">
+        <p className="text-[17px] font-semibold">Install Mjolnir</p>
+        <p className="text-muted">
+          This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet.
+          Installing downloads the latest release from GitHub and places the <code className="rounded bg-raised px-1">mj</code> command in your user account. It does not need administrator rights.
+        </p>
+        <div className="no-drag flex gap-2">
+          <Button primary disabled={running} onClick={() => void install()}>
+            {running && <LoaderCircle size={13} className="animate-spin" aria-hidden />}
+            {running ? 'Installing…' : failure ? 'Try again' : 'Install Mjolnir'}
+          </Button>
+          <Button disabled={running} onClick={() => void bridge?.retryLocal()}>I installed it myself</Button>
+          <Button disabled={running} onClick={onConnections}>Use another machine…</Button>
+        </div>
+        {failure && <p role="alert" className="select-text whitespace-pre-wrap text-left text-[12px] text-danger">{failure}</p>}
+        {lines.length > 0 && (
+          <pre ref={log} aria-label="Installer output" className="no-drag max-h-48 w-full select-text overflow-y-auto whitespace-pre-wrap break-all rounded border border-line bg-surface p-2 text-left font-mono text-[11px] text-muted">
+            {lines.join('\n')}
+          </pre>
+        )}
+      </div>
+    </main>
+  );
+}
+
+/**
+ * Shown until the first snapshot arrives. A local daemon is signed in to by
+ * the main process; any other daemon asks for its viewer code here, with the
+ * same form the browser viewer uses.
+ */
+function Boot({ onConnections }: { onConnections: () => void }) {
+  const auth = useSessionStore(state => state.auth);
+  const error = useSessionStore(state => state.bootError);
+  const [connection, setConnection] = useState<ConnectionState | null>(null);
+  useEffect(() => {
+    void bridge?.state().then(setConnection);
+  }, []);
+  const noDaemon = connection?.error ?? null;
+  if (auth === 'signed_out' && !noDaemon) {
+    return (
+      <div className="relative h-full">
+        <LoginView />
+        {bridge && (
+          <div className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-2 text-[12px] text-muted">
+            <span>The code is printed by `mj daemon status` on the daemon's machine.</span>
+            <Button onClick={onConnections}>Connections…</Button>
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (bridge && connection?.notInstalled) return <InstallMjolnir onConnections={onConnections} />;
+  const message = noDaemon ?? (error ? `Could not reach the Mjolnir daemon: ${error}` : null);
+  return (
+    <main className="drag-region grid h-full place-items-center bg-bg p-6">
+      {message ? (
+        <div role="alert" className="flex max-w-md flex-col items-center gap-3 text-center">
+          <p className="text-[15px] font-semibold">Not connected</p>
+          <p className="select-text whitespace-pre-wrap text-muted">{message}</p>
+          <div className="flex gap-2">
+            <Button primary onClick={() => (bridge && noDaemon ? void bridge.retryLocal() : void useSessionStore.getState().boot())}>Try again</Button>
+            {bridge && <Button onClick={onConnections}>Connections…</Button>}
+          </div>
+        </div>
+      ) : (
+        <div role="status" className="flex items-center gap-3 text-muted">
+          <LoaderCircle className="size-5 animate-spin" aria-hidden /> Connecting to Mjolnir…
+        </div>
+      )}
+    </main>
+  );
+}
+
+export function App() {
+  const auth = useSessionStore(state => state.auth);
+  const loaded = useSessionStore(state => state.meta !== null);
+  const route = useUiStore(state => state.route);
+  const sidebarOpen = useDesktop(state => state.sidebarOpen);
+  const panel = useDesktop(state => state.panel);
+  const splitId = useDesktop(state => state.splitId);
+  const paletteOpen = useDesktop(state => state.paletteOpen);
+  const set = useDesktop(state => state.set);
+  const [connectionsOpen, setConnectionsOpen] = useState(false);
+  const focusedId = useFocusedSessionId();
+  /** The conversation a page was opened over, so Back returns to it. */
+  const lastConversation = useRef<string | null>(null);
+  const mainId = route.name === 'conversation' ? route.sessionId : null;
+  if (mainId) lastConversation.current = mainId;
+
+  useEffect(() => {
+    const removeListeners = installUiListeners();
+    const stopSync = startTranscriptSync();
+    void useSessionStore.getState().boot();
+    return () => {
+      stopSync();
+      removeListeners();
+    };
+  }, []);
+  useConversationRoute();
+  useSplitConversation(splitId);
+  // A launch that names no screen opens the session that most needs the
+  // person, which is the first row of the inbox.
+  const implicit = useUiStore(state => state.implicitRoute);
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!loaded || opened.current) return;
+    opened.current = true;
+    if (!implicit || route.name !== 'workspace') return;
+    const first = visibleSessionIds()[0];
+    if (first) useDesktop.getState().open(first);
+  }, [loaded, implicit, route.name]);
+  useShortcuts();
+  useSystemAttention();
+
+  const back = () => {
+    const ui = useUiStore.getState();
+    if (lastConversation.current && useSessionStore.getState().sessionsById[lastConversation.current]) {
+      ui.navigate({ name: 'conversation', sessionId: lastConversation.current });
+    } else {
+      ui.navigate({ name: 'workspace' });
+    }
+  };
+  useEffect(() => {
+    const onCommand = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === 'page-back') back();
+    };
+    window.addEventListener('mj-command', onCommand);
+    return () => window.removeEventListener('mj-command', onCommand);
+  }, []);
+
+  const connections = connectionsOpen && <ConnectionsDialog onClose={() => setConnectionsOpen(false)} />;
+  if (auth !== 'signed_in' || !loaded) {
+    return (
+      <>
+        <Boot onConnections={() => setConnectionsOpen(true)} />
+        {connections}
+      </>
+    );
+  }
+
+  const page = isPageRoute(route) ? route : null;
+  return (
+    <div className="flex h-full flex-col">
+      <TitleBar />
+      <UpgradeBanner />
+      <div className="flex min-h-0 flex-1">
+        {sidebarOpen && (
+          <>
+            <Sidebar />
+            <Divider onDrag={x => set({ sidebarWidth: Math.max(220, Math.min(520, x)) })} />
+          </>
+        )}
+        {page ? (
+          <Page route={page} onBack={back} />
+        ) : (
+          <>
+            <div className="flex min-w-0 flex-1">
+              {mainId ? <Conversation key={mainId} sessionId={mainId} pane="main" /> : <Welcome />}
+              {mainId && splitId && (
+                <>
+                  <div className="w-px shrink-0 bg-line" aria-hidden />
+                  <Conversation key={splitId} sessionId={splitId} pane="split" />
+                </>
+              )}
+            </div>
+            {panel && focusedId && (
+              <>
+                <Divider onDrag={x => set({ panelWidth: Math.max(320, Math.min(900, window.innerWidth - x)) })} />
+                <SidePanel sessionId={focusedId} />
+              </>
+            )}
+          </>
+        )}
+      </div>
+      <StatusBar onConnections={() => setConnectionsOpen(true)} />
+      <SessionActionModal />
+      <ToastContainer />
+      {paletteOpen && <CommandPalette onConnections={() => setConnectionsOpen(true)} />}
+      {connections}
+    </div>
+  );
+}

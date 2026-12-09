@@ -1,0 +1,98 @@
+// Window state that belongs to the desktop shell and to nothing else: which
+// panels are open, how the sidebar is grouped, and the second pane of a split.
+// The first pane's session is the web stores' route, which stays its owner.
+
+import { create } from 'zustand';
+import { useUiStore } from '@/stores/useUiStore';
+
+export type GroupBy = 'attention' | 'project' | 'target';
+export type PanelMode = 'changes' | 'review' | 'agents' | 'info';
+
+interface Saved {
+  groupBy: GroupBy;
+  sidebarOpen: boolean;
+  panel: PanelMode | null;
+  sidebarWidth: number;
+  panelWidth: number;
+}
+
+const KEY = 'mj-desktop-layout';
+const DEFAULTS: Saved = { groupBy: 'attention', sidebarOpen: true, panel: null, sidebarWidth: 320, panelWidth: 520 };
+
+function load(): Saved {
+  try {
+    return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Saved>) };
+  } catch {
+    return DEFAULTS;
+  }
+}
+
+interface DesktopState extends Saved {
+  /** The session in the second pane, when the view is split. */
+  splitId: string | null;
+  focused: 'main' | 'split';
+  filter: string;
+  /** Explicit fold choices; absent means "use the default for this row". */
+  collapsed: Record<string, boolean>;
+  shellOpen: boolean;
+  paletteOpen: boolean;
+
+  open: (id: string, inSplit?: boolean) => void;
+  closeSplit: () => void;
+  focus: (pane: 'main' | 'split') => void;
+  set: (patch: Partial<DesktopState>) => void;
+  setCollapsed: (key: string, value: boolean) => void;
+}
+
+export const useDesktop = create<DesktopState>((set, get) => ({
+  ...load(),
+  splitId: null,
+  focused: 'main',
+  filter: '',
+  collapsed: {},
+  shellOpen: false,
+  paletteOpen: false,
+
+  open(id, inSplit) {
+    const { focused, splitId } = get();
+    const route = useUiStore.getState().route;
+    const mainId = route.name === 'conversation' ? route.sessionId : null;
+    if (inSplit && mainId && mainId !== id) {
+      set({ splitId: id, focused: 'split' });
+      return;
+    }
+    if (!inSplit && focused === 'split' && splitId && mainId) {
+      if (id !== mainId) set({ splitId: id });
+      return;
+    }
+    if (id === splitId) set({ splitId: null });
+    set({ focused: 'main' });
+    useUiStore.getState().navigate({ name: 'conversation', sessionId: id });
+  },
+  closeSplit() {
+    set({ splitId: null, focused: 'main' });
+  },
+  focus(pane) {
+    if (get().focused !== pane) set({ focused: pane });
+  },
+  set(patch) {
+    set(patch);
+    const { groupBy, sidebarOpen, panel, sidebarWidth, panelWidth } = get();
+    try {
+      localStorage.setItem(KEY, JSON.stringify({ groupBy, sidebarOpen, panel, sidebarWidth, panelWidth } satisfies Saved));
+    } catch {
+      // Layout is a convenience; a full or disabled store only loses it.
+    }
+  },
+  setCollapsed(key, value) {
+    set({ collapsed: { ...get().collapsed, [key]: value } });
+  },
+}));
+
+/** The session the side panel and shell drawer describe: the focused pane's. */
+export function useFocusedSessionId(): string | null {
+  const mainId = useUiStore(state => (state.route.name === 'conversation' ? state.route.sessionId : null));
+  const splitId = useDesktop(state => state.splitId);
+  const focused = useDesktop(state => state.focused);
+  return focused === 'split' && splitId ? splitId : mainId;
+}

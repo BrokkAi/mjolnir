@@ -1081,6 +1081,26 @@ jobs:
   # Preflight packages the exact crate and npm deliverables against the
   # proposed tag. Public release jobs continue to use publish.yml and
   # publish-npm.yml after the GitHub Release has been published.
+  # Desktop installers are built once the release exists and are attached to
+  # it. No job needs this one: a desktop packaging failure never blocks or
+  # unpublishes a release, and `desktop.yml` can be dispatched for the tag to
+  # try again.
+  desktop:
+    name: Desktop installers
+    needs: [verify-version, release]
+    if: >-
+      !cancelled() && needs.release.result == 'success' &&
+      needs.verify-version.outputs.publish_release == 'true' &&
+      !inputs.backfill_tag && !inputs.preflight_tag
+    permissions:
+      contents: write
+    uses: ./.github/workflows/desktop.yml
+    with:
+      tag: ${{ github.ref_name }}
+      commit: ${{ needs.verify-version.outputs.commit }}
+      version: ${{ needs.verify-version.outputs.version }}
+    secrets: inherit
+
   package-crates:
     name: Package crates preflight
     needs: verify-version

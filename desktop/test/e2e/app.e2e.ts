@@ -1,0 +1,78 @@
+// End to end: the packaged main process and renderer against a real `mj` and
+// a real daemon in its own configuration and data directories. Run it once
+// per implementation:
+//
+//     MJ_BIN=/path/to/mj npm run test:e2e        (under xvfb-run on Linux)
+//
+// Without MJ_BIN the test is skipped, because it needs a built Mjolnir.
+
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { _electron as electron } from 'playwright';
+
+const run = promisify(execFile);
+const appRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const bin = process.env.MJ_BIN;
+
+test('the app signs in to the local daemon and follows it across a restart', { skip: bin ? false : 'set MJ_BIN to a built mj' }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mj-desktop-e2e-'));
+  const config = join(root, 'config');
+  const data = join(root, 'data');
+  await mkdir(config, { recursive: true });
+  await writeFile(join(config, 'config.toml'), 'version = 23\n\n[targets.localhost]\nkind = "bare"\n');
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
+  // An isolated store: never the session's or the person's own instance.
+  Object.assign(env, { MJ_BIN: bin!, MJ_CONFIG_DIR: config, MJ_DATA_DIR: data });
+  delete env.MJ_SESSION_ID;
+  delete env.MJ_INSTANCE;
+  const mj = async (...args: string[]) => (await run(bin!, args, { env })).stdout;
+  const daemonPid = async () => /Mjolnir daemon (\d+)/.exec(await mj('daemon', 'status'))?.[1];
+
+  // MJ_DESKTOP_EXECUTABLE runs an installed or unpacked build (the executable
+  // electron-builder produced) in place of the checkout.
+  const packaged = process.env.MJ_DESKTOP_EXECUTABLE;
+  const app = await electron.launch({
+    executablePath: packaged,
+    args: ['--no-sandbox', ...(packaged ? [] : [appRoot]), `--user-data-dir=${join(root, 'electron')}`],
+    env,
+  });
+  try {
+    const page = await app.firstWindow();
+    const failures: string[] = [];
+    page.on('pageerror', error => failures.push(String(error)));
+
+    // No `mj` command was run by this test: the app started the daemon itself.
+    const status = page.getByTitle('Daemon connection');
+    await status.getByText(/mj \d+\.\d+/).waitFor({ timeout: 120_000 });
+    assert.match((await status.textContent()) ?? '', /This computer/);
+    await page.getByText('No sessions yet', { exact: true }).waitFor();
+    assert.equal(page.url().startsWith('mj://app/'), true);
+
+    // A screen served by the web viewer's own component, through the app's protocol.
+    await page.getByTitle('Targets').click();
+    await page.getByText('localhost').first().waitFor();
+
+    const first = await daemonPid();
+    assert.ok(first);
+    await mj('daemon', 'stop');
+    // The daemon is gone. The app notices, starts it again through `mj`, signs
+    // in with the new viewer code and shows itself connected, with no reload.
+    await status.getByText(/reconnecting|upgrading/).waitFor({ timeout: 60_000 });
+    await status.getByText(/mj \d+\.\d+/).waitFor({ timeout: 120_000 });
+    const second = await daemonPid();
+    assert.ok(second);
+    assert.notEqual(second, first);
+    assert.deepEqual(failures, []);
+  } finally {
+    await app.close();
+    await mj('daemon', 'stop').catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});

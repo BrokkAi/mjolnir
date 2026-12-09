@@ -1,0 +1,120 @@
+{
+  "name": "mjolnir-desktop",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.electron.json",
+    "build:renderer": "vite build",
+    "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --outfile=dist-electron/main.cjs && esbuild electron/preload.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --outfile=dist-electron/preload.cjs",
+    "build": "npm run build:renderer && npm run build:electron",
+    "start": "npm run build && npm run electron:install && electron .",
+    "test": "node --test test/*.test.ts",
+    "test:e2e": "npm run build && npm run electron:install && node --test test/e2e/*.e2e.ts",
+    "package": "npm run build && electron-builder --publish never",
+    "electron:install": "node node_modules/electron/install.js"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^24.19.4",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.5.0",
+    "electron": "45.6.2",
+    "electron-builder": "^26.18.0",
+    "electron-updater": "^6.8.11",
+    "esbuild": "0.25.12",
+    "lucide-react": "^0.511.0",
+    "playwright": "^1.62.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-markdown": "^10.1.0",
+    "rehype-sanitize": "^6.0.0",
+    "remark-gfm": "^4.0.1",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.8.0",
+    "vite": "^6.3.0",
+    "zustand": "^5.0.5"
+  },
+  "productName": "Mjolnir Desktop",
+  "description": "Desktop client for Mjolnir, the control plane for coding-agent sessions.",
+  "main": "dist-electron/main.cjs",
+  "author": "Brokk, Inc.",
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/BrokkAi/mjolnir",
+  "allowScripts": {
+    "electron@45.6.2": true,
+    "esbuild@0.25.12": true,
+    "electron-winstaller@5.4.0": false
+  },
+  "build": {
+    "appId": "ai.brokk.mjolnir.desktop",
+    "productName": "Mjolnir Desktop",
+    "copyright": "Copyright Brokk, Inc.",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "package.json"
+    ],
+    "asar": true,
+    "protocols": [
+      {
+        "name": "Mjolnir",
+        "schemes": [
+          "mjolnir"
+        ]
+      }
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "BrokkAi",
+        "repo": "mjolnir"
+      }
+    ],
+    "artifactName": "Mjolnir-Desktop-${version}-${os}-${arch}.${ext}",
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "category": "Development",
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "maintainer": "Brokk, Inc. <support@brokk.ai>",
+      "synopsis": "Desktop client for Mjolnir",
+      "executableName": "mjolnir-desktop",
+      "syncDesktopName": true
+    }
+  },
+  "desktopName": "mjolnir-desktop.desktop",
+  "overrides": {
+    "tar": "^8.1.5",
+    "minimatch@^9": "^11.0.12",
+    "minimatch@^10": "^11.0.12",
+    "@electron/asar": "^4.3.4",
+    "glob@^7": "^15.0.3"
+  }
+}

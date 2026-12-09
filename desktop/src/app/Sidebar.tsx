@@ -1,0 +1,298 @@
+import { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, Columns2, Plus, Search } from 'lucide-react';
+import type { SessionRow, SnapshotMetadata } from '@/api/types';
+import { selectedWorkspaceId } from '@/stores/selectors';
+import { useSessionStore } from '@/stores/useSessionStore';
+import { useUiStore } from '@/stores/useUiStore';
+import { buildTree, lastActivityMs, projectOf, rank, relativeAge, snippet, targetKind, type Tree } from './model';
+import { useDesktop, useFocusedSessionId, type GroupBy } from './store';
+import { AttentionGlyph, TargetIcon } from './ui';
+
+interface Group {
+  key: string;
+  label: string;
+  note?: string;
+  rows: SessionRow[];
+}
+
+const ATTENTION_GROUPS: { key: string; label: string; match: (row: SessionRow, r: number) => boolean }[] = [
+  { key: 'you', label: 'Needs you', match: (_, r) => r <= 2 },
+  { key: 'unread', label: 'Unread', match: (_, r) => r === 3 },
+  { key: 'working', label: 'Working', match: (_, r) => r === 4 },
+  { key: 'quiet', label: 'Quiet', match: (row, r) => r >= 5 && row.lifecycle !== 'suspended' },
+  { key: 'suspended', label: 'Suspended', match: (row, r) => r >= 5 && row.lifecycle === 'suspended' },
+];
+
+function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: SnapshotMetadata | null): Group[] {
+  const needle = filter.trim().toLowerCase();
+  const matches = (row: SessionRow): boolean =>
+    !needle ||
+    [row.title, projectOf(row), snippet(row), row.target_id].some(text => text.toLowerCase().includes(needle)) ||
+    tree.childrenOf(row.id).some(matches);
+  const roots = tree.roots
+    .filter(matches)
+    .sort(
+      (a, b) =>
+        rank(tree.treeAttention(a)) - rank(tree.treeAttention(b)) || lastActivityMs(b) - lastActivityMs(a),
+    );
+
+  if (groupBy === 'attention') {
+    return ATTENTION_GROUPS.map(group => ({
+      key: group.key,
+      label: group.label,
+      rows: roots.filter(row => group.match(row, rank(tree.treeAttention(row)))),
+    }));
+  }
+  const keyOf = groupBy === 'project' ? projectOf : (row: SessionRow) => row.target_id;
+  const groups = new Map<string, Group>();
+  for (const row of roots) {
+    const key = keyOf(row);
+    let group = groups.get(key);
+    if (!group) {
+      const note = groupBy === 'target' ? targetKind(meta, key) : undefined;
+      group = { key, label: key, note, rows: [] };
+      groups.set(key, group);
+    }
+    group.rows.push(row);
+  }
+  return [...groups.values()].sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** Whether a row's children are folded: the person's choice, else folded unless a child needs them. */
+function isFolded(tree: Tree, collapsed: Record<string, boolean>, row: SessionRow): boolean {
+  const chosen = collapsed[row.id];
+  if (chosen !== undefined) return chosen;
+  return rank(tree.treeAttention(row)) > 2 || rank(row.attention) <= 2;
+}
+
+function isGroupFolded(collapsed: Record<string, boolean>, key: string): boolean {
+  return collapsed['group:' + key] ?? key === 'suspended';
+}
+
+/** The rows the sidebar shows, in order; keyboard navigation walks this list. */
+export function visibleSessionIds(): string[] {
+  const { sessionsById, meta } = useSessionStore.getState();
+  const { groupBy, filter, collapsed } = useDesktop.getState();
+  const tree = buildTree(sessionsById);
+  const ids: string[] = [];
+  const walk = (row: SessionRow) => {
+    ids.push(row.id);
+    if (!isFolded(tree, collapsed, row)) tree.childrenOf(row.id).forEach(walk);
+  };
+  for (const group of buildGroups(tree, groupBy, filter, meta)) {
+    if (!isGroupFolded(collapsed, group.key)) group.rows.forEach(walk);
+  }
+  return ids;
+}
+
+interface RowProps {
+  row: SessionRow;
+  tree: Tree;
+  depth: number;
+  now: number;
+  meta: SnapshotMetadata | null;
+}
+
+function Row({ row, tree, depth, now, meta }: RowProps) {
+  const collapsed = useDesktop(state => state.collapsed);
+  const groupBy = useDesktop(state => state.groupBy);
+  const splitId = useDesktop(state => state.splitId);
+  const focusedId = useFocusedSessionId();
+  const mainId = useUiStore(state => (state.route.name === 'conversation' ? state.route.sessionId : null));
+  const { open, setCollapsed } = useDesktop.getState();
+  const kids = tree.childrenOf(row.id);
+  const folded = isFolded(tree, collapsed, row);
+  const selected = focusedId === row.id;
+  const shown = row.id === mainId || row.id === splitId;
+  const urgent = rank(row.attention) <= 2;
+  const waitingKids = kids.filter(kid => rank(tree.treeAttention(kid)) <= 2).length;
+  const child = depth > 0;
+  const isReviewer = child && Boolean(meta) && row.subagent_parent_id !== undefined &&
+    Boolean(useSessionStore.getState().sessionsById[row.subagent_parent_id]?.reviewer_session_ids?.includes(row.id));
+
+  return (
+    <>
+      <div
+        role="button"
+        tabIndex={0}
+        data-session={row.id}
+        aria-current={selected ? 'true' : undefined}
+        onClick={event => open(row.id, event.altKey)}
+        onKeyDown={event => {
+          if (event.key === 'Enter') open(row.id);
+        }}
+        style={{ paddingLeft: 8 + depth * 18 }}
+        className={`group relative flex cursor-pointer gap-2 border-l-2 py-1.5 pr-2 outline-none ${
+          selected ? 'border-accent bg-raised' : shown ? 'border-line bg-raised/50' : 'border-transparent hover:bg-raised/60'
+        }`}
+      >
+        {kids.length > 0 ? (
+          <button
+            type="button"
+            aria-label={folded ? 'Show sub-agents' : 'Hide sub-agents'}
+            aria-expanded={!folded}
+            onClick={event => {
+              event.stopPropagation();
+              setCollapsed(row.id, !folded);
+            }}
+            className="mt-0.5 h-4 w-3 shrink-0 text-muted hover:text-fg"
+          >
+            {folded ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+          </button>
+        ) : (
+          <span className="w-3 shrink-0" aria-hidden />
+        )}
+        <span className="mt-0.5">
+          <AttentionGlyph attention={row.attention} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline gap-2">
+            <span className={`truncate ${urgent || row.attention === 'unread' ? 'font-semibold text-fg' : 'text-fg/90'}`}>
+              {row.title || row.id}
+            </span>
+            <span className="ml-auto shrink-0 text-[11px] text-muted group-hover:invisible">
+              {relativeAge(lastActivityMs(row), now)}
+            </span>
+          </div>
+          <div className={`truncate text-[12px] ${urgent ? 'text-fg/80' : 'text-muted'}`}>{snippet(row)}</div>
+          <div className="mt-0.5 flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11px] text-muted">
+            {child ? (
+              <span>{isReviewer ? 'reviewer' : 'sub-agent'}</span>
+            ) : (
+              <>
+                {groupBy !== 'project' && <span className="truncate">{projectOf(row)}</span>}
+                {groupBy === 'attention' && <span>·</span>}
+                {groupBy !== 'target' && (
+                  <span className="inline-flex items-center gap-1">
+                    <TargetIcon kind={targetKind(meta, row.target_id)} size={11} />
+                    {row.target_id}
+                  </span>
+                )}
+              </>
+            )}
+            {kids.length > 0 && <span>· {kids.length} {kids.length === 1 ? 'agent' : 'agents'}</span>}
+            {folded && waitingKids > 0 && <span className="text-warn">· {waitingKids} waiting</span>}
+            {row.verdict.review_working && <span>· in review</span>}
+          </div>
+        </div>
+        <button
+          type="button"
+          title="Open beside the current session (Alt-click)"
+          aria-label="Open in split view"
+          onClick={event => {
+            event.stopPropagation();
+            open(row.id, true);
+          }}
+          className="absolute right-1.5 top-1.5 hidden rounded bg-surface p-0.5 text-muted hover:text-fg group-hover:block"
+        >
+          <Columns2 size={13} />
+        </button>
+      </div>
+      {!folded && kids.map(kid => <Row key={kid.id} row={kid} tree={tree} depth={depth + 1} now={now} meta={meta} />)}
+    </>
+  );
+}
+
+function useNow(intervalMs: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), intervalMs);
+    return () => window.clearInterval(timer);
+  }, [intervalMs]);
+  return now;
+}
+
+export function Sidebar() {
+  const rows = useSessionStore(state => state.sessionsById);
+  const meta = useSessionStore(state => state.meta);
+  const groupBy = useDesktop(state => state.groupBy);
+  const filter = useDesktop(state => state.filter);
+  const collapsed = useDesktop(state => state.collapsed);
+  const width = useDesktop(state => state.sidebarWidth);
+  const { set, setCollapsed } = useDesktop.getState();
+  const now = useNow(30_000);
+  const tree = useMemo(() => buildTree(rows), [rows]);
+  const groups = useMemo(
+    () => buildGroups(tree, groupBy, filter, meta).filter(group => group.rows.length > 0),
+    [tree, groupBy, filter, meta],
+  );
+  const total = Object.keys(rows).length;
+
+  const newSession = () => {
+    const ui = useUiStore.getState();
+    const workspaceId = selectedWorkspaceId(ui.route, meta?.workspaces ?? [], id => rows[id]);
+    if (workspaceId) ui.navigate({ name: 'new', workspaceId });
+    else ui.pushToast('error', 'Create a workspace first: run `mj workspaces create <name>`.');
+  };
+
+  return (
+    <aside style={{ width }} className="flex shrink-0 flex-col bg-surface" aria-label="Sessions">
+      <div className="flex items-center gap-2 px-2 pt-2">
+        <label className="flex h-7 flex-1 items-center gap-1.5 rounded border border-line bg-bg px-2 text-muted focus-within:border-accent">
+          <Search size={13} aria-hidden />
+          <input
+            value={filter}
+            onChange={event => set({ filter: event.target.value })}
+            placeholder="Filter sessions"
+            aria-label="Filter sessions"
+            className="w-full bg-transparent text-[12px] text-fg outline-none placeholder:text-muted"
+          />
+        </label>
+        <button
+          type="button"
+          title="New session (N)"
+          onClick={newSession}
+          className="inline-flex h-7 items-center gap-1 rounded bg-accent px-2 text-[12px] font-medium text-accent-fg hover:opacity-90"
+        >
+          <Plus size={13} aria-hidden /> New
+        </button>
+      </div>
+      <div className="flex gap-1 px-2 py-2 text-[11px]" role="tablist" aria-label="Group sessions">
+        {(
+          [
+            ['attention', 'Inbox'],
+            ['project', 'By project'],
+            ['target', 'By target'],
+          ] as [GroupBy, string][]
+        ).map(([mode, label]) => (
+          <button
+            key={mode}
+            type="button"
+            role="tab"
+            aria-selected={groupBy === mode}
+            onClick={() => set({ groupBy: mode })}
+            className={`rounded px-2 py-0.5 ${groupBy === mode ? 'bg-raised text-fg' : 'text-muted hover:text-fg'}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+        {groups.map(group => {
+          const folded = isGroupFolded(collapsed, group.key);
+          return (
+            <section key={group.key}>
+              <button
+                type="button"
+                aria-expanded={!folded}
+                onClick={() => setCollapsed('group:' + group.key, !folded)}
+                className="sticky top-0 z-10 flex w-full items-center gap-1 bg-surface px-2 py-1 text-left text-[11px] font-semibold uppercase tracking-wide text-muted hover:text-fg"
+              >
+                {folded ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+                <span className={`truncate ${group.key === 'you' && groupBy === 'attention' ? 'text-warn' : ''}`}>{group.label}</span>
+                <span className="font-normal">{group.rows.length}</span>
+                {group.note && <span className="ml-auto font-normal normal-case tracking-normal">{group.note}</span>}
+              </button>
+              {!folded && group.rows.map(row => <Row key={row.id} row={row} tree={tree} depth={0} now={now} meta={meta} />)}
+            </section>
+          );
+        })}
+        {groups.length === 0 && (
+          <p className="px-3 py-6 text-center text-muted">
+            {total === 0 ? 'No sessions yet. Start one with New.' : `No session matches “${filter}”.`}
+          </p>
+        )}
+      </div>
+    </aside>
+  );
+}

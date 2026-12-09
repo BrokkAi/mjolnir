@@ -72,3 +72,12 @@ before harness launch; it enables the post-clone mise preparation step. It is
 an environment handoff rather than a new launch-config field because older
 workers deny unknown launch fields. An older worker ignores this variable and
 continues its existing preparation without installing project tools.
+
+`MJ_DESKTOP_RELEASE_BASE` replaces `https://github.com/BrokkAi/mjolnir/releases/download`
+as the place `mj app` downloads the desktop installer and its update manifest
+from, so the download and checksum path can be exercised against a local file
+server. `mj-cli/src/app_command.rs` and `go/internal/cli/app_command.go` read
+it. `MJ_DESKTOP_APP` names the desktop executable `mj app` runs, in place of
+the installers' own locations. `mj app` starts the desktop client with `MJ_BIN`
+set to its own path, which `desktop/electron/daemon.ts` reads to choose the
+`mj` it runs.

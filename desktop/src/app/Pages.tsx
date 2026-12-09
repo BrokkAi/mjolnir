@@ -1,0 +1,132 @@
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { ArrowLeft, LoaderCircle, Trash2 } from 'lucide-react';
+import { RouteErrorBoundary } from '@/components/shell/RouteOutlet';
+import { routeTitle } from '@/components/shell/routeMeta';
+import { useSessionStore } from '@/stores/useSessionStore';
+import { routeHash, type Route } from '@/stores/useUiStore';
+import { bridge, type ConnectionState } from './bridge';
+import { Button } from './ui';
+
+// The web viewer's screens for everything that is not a conversation. They
+// are the same components the browser shows, hosted in the desktop window.
+const NotificationsView = lazy(() => import('@/features/notifications/NotificationsView'));
+const NewSessionView = lazy(() => import('@/features/new-session/NewSessionView'));
+const ResumeView = lazy(() => import('@/features/resume/ResumeView'));
+const MoveView = lazy(() => import('@/features/move/MoveView'));
+const TargetsView = lazy(() => import('@/features/targets/TargetsView'));
+const UsageView = lazy(() => import('@/features/usage/UsageView'));
+const QuotaView = lazy(() => import('@/features/quota/QuotaView'));
+const SettingsView = lazy(() => import('@/features/settings/SettingsView'));
+
+export type PageRoute = Exclude<Route, { name: 'conversation' } | { name: 'workspace' }>;
+
+export function isPageRoute(route: Route): route is PageRoute {
+  return route.name !== 'conversation' && route.name !== 'workspace';
+}
+
+function view(route: PageRoute) {
+  switch (route.name) {
+    case 'notifications':
+      return <NotificationsView />;
+    case 'new':
+      return <NewSessionView workspaceId={route.workspaceId} />;
+    case 'resume':
+      return <ResumeView workspaceId={route.workspaceId} sessionId={route.sessionId} wikiId={route.wikiId} from={route.from} />;
+    case 'move':
+      return <MoveView workspaceId={route.workspaceId} sessionId={route.sessionId} />;
+    case 'targets':
+      return <TargetsView />;
+    case 'usage':
+      return <UsageView />;
+    case 'quota':
+      return <QuotaView />;
+    case 'settings':
+      return <SettingsView path={route.path} />;
+  }
+}
+
+export function Page({ route, onBack }: { route: PageRoute; onBack: () => void }) {
+  const rows = useSessionStore(state => state.sessionsById);
+  return (
+    <section className="flex min-w-0 flex-1 flex-col bg-bg" aria-label={routeTitle(route, id => rows[id])}>
+      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3">
+        <Button onClick={onBack} title="Back to the conversation (Esc)"><ArrowLeft size={13} aria-hidden /> Back</Button>
+        <h1 className="truncate text-[14px] font-semibold">{routeTitle(route, id => rows[id])}</h1>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <RouteErrorBoundary resetKey={routeHash(route)}>
+          <Suspense fallback={<div className="grid h-full place-items-center text-muted"><LoaderCircle className="size-6 animate-spin" aria-hidden /></div>}>
+            {view(route)}
+          </Suspense>
+        </RouteErrorBoundary>
+      </div>
+    </section>
+  );
+}
+
+/** Add, pick and remove daemons. Selecting one reloads the window against it. */
+export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
+  const [state, setState] = useState<ConnectionState | null>(null);
+  const [name, setName] = useState('');
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const refresh = () => void bridge?.state().then(setState);
+  useEffect(refresh, []);
+  const field = 'h-8 w-full rounded border border-line bg-bg px-2 text-[12px] outline-none focus:border-accent';
+  const add = async () => {
+    setError(null);
+    const failure = await bridge?.add({ name: name.trim(), url: url.trim() });
+    if (failure) {
+      setError(failure);
+      return;
+    }
+    setName('');
+    setUrl('');
+    refresh();
+  };
+  return (
+    <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[10vh]" onMouseDown={onClose}>
+      <div role="dialog" aria-label="Daemon connections" className="h-fit w-[560px] rounded-lg border border-line bg-surface p-4 shadow-2xl" onMouseDown={event => event.stopPropagation()}>
+        <h2 className="text-[15px] font-semibold">Daemon connections</h2>
+        <p className="mt-1 text-[12px] text-muted">This window shows one Mjolnir daemon at a time. Each daemon already manages sessions on every target it knows.</p>
+        <ul className="mt-3 divide-y divide-line rounded border border-line">
+          {state?.connections.map(item => (
+            <li key={item.id} className="flex items-center gap-2 px-3 py-2">
+              <span className={`size-2 shrink-0 rounded-full ${item.id === state.activeId ? 'bg-ok' : 'border border-muted'}`} aria-hidden />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium">{item.name}</span>
+                <span className="block truncate text-[11px] text-muted">{item.origin}</span>
+              </span>
+              {item.id === state.activeId ? (
+                <span className="text-[11px] text-muted">connected</span>
+              ) : (
+                <Button onClick={() => void bridge?.select(item.id)}>Connect</Button>
+              )}
+              {!item.local && (
+                <button type="button" aria-label={`Remove ${item.name}`} title="Remove" onClick={() => void bridge?.remove(item.id).then(refresh)} className="text-muted hover:text-danger">
+                  <Trash2 size={14} />
+                </button>
+              )}
+            </li>
+          ))}
+          {state && state.connections.length === 0 && <li className="px-3 py-3 text-muted">No daemon found on this computer.</li>}
+        </ul>
+        {state?.error && <p role="alert" className="mt-2 text-[12px] text-danger">{state.error}</p>}
+        <h3 className="mt-4 text-[11px] font-semibold uppercase tracking-wide text-muted">Add a remote daemon</h3>
+        <p className="mt-1 text-[12px] text-muted">
+          On that machine, <code className="rounded bg-raised px-1">mj daemon status</code> prints the web viewer address and the viewer code.
+          The address must be reachable from here; the code is asked for when you connect.
+        </p>
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          <input className={field} placeholder="Name, for example forge" value={name} onChange={event => setName(event.target.value)} aria-label="Name" />
+          <input className={field} placeholder="https://host.tailnet.ts.net:3765" value={url} onChange={event => setUrl(event.target.value)} aria-label="Address" />
+        </div>
+        {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
+        <div className="mt-3 flex justify-end gap-2">
+          <Button onClick={onClose}>Close</Button>
+          <Button primary disabled={!name.trim() || !url.trim()} onClick={() => void add()}>Add and test</Button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -63,8 +63,9 @@ without you.
 - **Multi-repository projects** that start, move, and restore together.
 - **Scriptable.** Drive sessions with `mj new`, `mj prompt`, `mj wait`, an HTTP
   API, or `mj acp` for editors.
-- **Terminal and Web UI.** A full terminal dashboard, plus a Web UI you can
-  open from your phone over Tailscale.
+- **Terminal, desktop and Web UI.** A full terminal dashboard, a desktop app
+  with an attention-ordered inbox and side-by-side sessions, and a Web UI you
+  can open from your phone over Tailscale.
 
 ## Install
 
@@ -119,7 +120,8 @@ session end to end.
 - [Sessions](https://mjolnir.brokk.ai/sessions/) and
   [durability](https://mjolnir.brokk.ai/durability/): adoption, move, resume,
   checkpoints, and recovery.
-- [Terminal](https://mjolnir.brokk.ai/terminal-surface/) and
+- [Terminal](https://mjolnir.brokk.ai/terminal-surface/),
+  [Desktop app](https://mjolnir.brokk.ai/desktop/) and
   [Web UI](https://mjolnir.brokk.ai/web-viewer/): controls and remote
   access.
 - [Notifications](https://mjolnir.brokk.ai/notifications/),
