@@ -9,9 +9,9 @@ on:
     branches: [master]
     paths:
       - 'docs/**'
-      - 'mj-core/assets/skills/mj/references/configuration.md'
-      - 'mj-targets/docs/PODMAN.md'
-      - 'mj-targets/docs/DOCKER.md'
+      - 'go/internal/core/assets/skills/mj/references/configuration.md'
+      - 'go/internal/targets/data/docs/PODMAN.md'
+      - 'go/internal/targets/data/docs/DOCKER.md'
       - '.github/workflows/docs.yml'
   workflow_dispatch: {}
 

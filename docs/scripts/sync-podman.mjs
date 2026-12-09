@@ -5,19 +5,19 @@ import { fileURLToPath } from 'node:url';
 const docsRoot = fileURLToPath(new URL('..', import.meta.url));
 for (const guide of [
   {
-    source: '../mj-core/assets/skills/mj/references/configuration.md',
+    source: '../go/internal/core/assets/skills/mj/references/configuration.md',
     target: 'configuration.md',
     title: 'Configuration reference',
     description: 'Complete reference for Mjolnir config.toml, including profiles, secrets, bundles, machines, runtimes, review, viewer, paths, and environment overrides.',
   },
   {
-    source: '../mj-targets/docs/PODMAN.md',
+    source: '../go/internal/targets/data/docs/PODMAN.md',
     target: 'podman.md',
     title: 'Podman for Mjolnir',
     description: 'Rootless Podman installation, verification postconditions, and remediation for Mjolnir container targets.',
   },
   {
-    source: '../mj-targets/docs/DOCKER.md',
+    source: '../go/internal/targets/data/docs/DOCKER.md',
     target: 'docker.md',
     title: 'Docker for Mjolnir',
     description: 'Docker setup, OverlayFS attachments, lifecycle, and verification for Mjolnir container targets.',

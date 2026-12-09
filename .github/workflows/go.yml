@@ -1,10 +1,9 @@
 name: Go
 
 # Checks for the Go build of Mjolnir under go/. It runs only when something the
-# Go build contains changes: go/ itself, this workflow, or the Rust-side asset
-# directories that go/scripts/sync-assets.sh copies into go/ (the asset tests
-# fail while the copies differ). Other commits do not start it. release.yml
-# calls it for the commit it releases, and publishes only when it passes.
+# Go build contains changes: go/ itself (which holds every file the build
+# embeds) or this workflow. Other commits do not start it. release.yml calls
+# it for the commit it releases, and publishes only when it passes.
 #
 # Linux only, like the other check-in lanes. The main go/ module is pure Go
 # (CGO_ENABLED=0): tree-sitter-bash was replaced by mvdan.cc/sh/v3/syntax and
@@ -24,18 +23,10 @@ on:
     paths:
     - 'go/**'
     - '.github/workflows/go.yml'
-    - 'mj-core/assets/**'
-    - 'mj-harness-install/assets/**'
-    - 'mj-accounts/assets/**'
-    - 'mj-server/src/web/dist/**'
   pull_request:
     paths:
     - 'go/**'
     - '.github/workflows/go.yml'
-    - 'mj-core/assets/**'
-    - 'mj-harness-install/assets/**'
-    - 'mj-accounts/assets/**'
-    - 'mj-server/src/web/dist/**'
   workflow_dispatch: {}
   # release.yml runs the whole suite on the tagged commit before publishing.
   workflow_call:
