@@ -69,7 +69,11 @@ func TestResultPublicationDoesNotWaitForConfiguration(t *testing.T) {
 			t.Fatalf("stop: %#v", response.Result.Ok)
 		}
 	}
-	if cancellation.Err() == nil {
+	// The stop takes effect once its reply is written, so it follows the
+	// reply rather than preceding it.
+	select {
+	case <-cancellation.Done():
+	case <-time.After(5 * time.Second):
 		t.Fatal("stop did not cancel")
 	}
 	if err := stream.Close(); err != nil {
