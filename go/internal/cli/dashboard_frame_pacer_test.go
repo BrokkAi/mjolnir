@@ -31,7 +31,29 @@ func (m *pacerModel) frame() {
 		m.pacer.drew(now, now)
 	}
 }
-func (m *pacerModel) key(k rune) { m.wakeups++; m.typed += string(k); m.pacer.markUrgent() }
+func (m *pacerModel) key(k rune) {
+	m.wakeups++
+	m.typed += string(k)
+	m.pacer.markUrgent()
+	m.dispatch(true, len(m.applied))
+}
+func (m *pacerModel) dispatch(input bool, before int) {
+	if dispatchDashboardFeeds(input, func() {}, func() bool {
+		for {
+			select {
+			case value, ok := <-m.feed:
+				if !ok {
+					return len(m.applied) > before
+				}
+				m.applied = append(m.applied, value)
+			default:
+				return len(m.applied) > before
+			}
+		}
+	}) {
+		m.pacer.mark()
+	}
+}
 func (m *pacerModel) wake() bool {
 	now := time.Now()
 	gate := m.pacer.feedGate(now)
@@ -75,21 +97,7 @@ func (m *pacerModel) wake() bool {
 	}
 drain:
 	m.wakeups++
-	for {
-		select {
-		case value, ok := <-m.feed:
-			if !ok {
-				goto done
-			}
-			m.applied = append(m.applied, value)
-		default:
-			goto done
-		}
-	}
-done:
-	if len(m.applied) > before {
-		m.pacer.mark()
-	}
+	m.dispatch(false, before)
 	return true
 }
 func TestABurstOfFeedUpdatesSharesPacedFrames(t *testing.T) {

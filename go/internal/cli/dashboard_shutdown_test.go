@@ -3,7 +3,9 @@ package cli
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestFinalCleanupOverlapsAndManagerErrorDoesNotCancelSaves(t *testing.T) {
@@ -20,15 +22,31 @@ func TestFinalCleanupOverlapsAndManagerErrorDoesNotCancelSaves(t *testing.T) {
 		s, m := overlapFinalCleanup(func() error { close(savesStarted); <-releaseSaves; return nil }, func() error { close(managerStarted); <-releaseManager; return errors.New("manager shutdown failed") })
 		done <- result{s, m}
 	}()
-	<-savesStarted
-	<-managerStarted
-	close(releaseManager)
+	var releaseSavesOnce, releaseManagerOnce sync.Once
+	releaseBoth := func() {
+		releaseSavesOnce.Do(func() { close(releaseSaves) })
+		releaseManagerOnce.Do(func() { close(releaseManager) })
+	}
+	defer releaseBoth()
+	awaitStart := func(name string, started <-chan struct{}) {
+		t.Helper()
+		timer := time.NewTimer(time.Second)
+		defer timer.Stop()
+		select {
+		case <-started:
+		case <-timer.C:
+			t.Fatalf("%s did not start while the other cleanup was blocked", name)
+		}
+	}
+	awaitStart("saves", savesStarted)
+	awaitStart("manager", managerStarted)
+	releaseManagerOnce.Do(func() { close(releaseManager) })
 	select {
 	case <-done:
 		t.Fatal("cleanup completed before saves released")
 	default:
 	}
-	close(releaseSaves)
+	releaseSavesOnce.Do(func() { close(releaseSaves) })
 	got := <-done
 	if got.saves.output != nil {
 		t.Errorf("saves: %v", got.saves.output)
