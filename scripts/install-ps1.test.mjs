@@ -10,17 +10,17 @@ import test from 'node:test';
 const root = resolve(import.meta.dirname, '..');
 const target = 'x86_64-pc-windows-msvc';
 
-// Build a release zip the way release.yml lays it out. node.exe stands in for
-// mj.exe because the installer runs `mj.exe --version` before installing;
-// bytes appended to a PE image are ignored, so each release's controller
-// stays runnable and distinguishable.
+// Build a release zip the way go/scripts/package-release.sh lays it out.
+// node.exe stands in for mj.exe because the installer runs `mj.exe --version`
+// before installing; bytes appended to a PE image are ignored, so each
+// release's controller stays runnable and distinguishable.
 function releaseZip(dir, tag) {
   const name = `brokk-mjolnir-${tag}-${target}`;
   const bundle = join(dir, tag, name);
   mkdirSync(bundle, { recursive: true });
   copyFileSync(process.execPath, join(bundle, 'mj.exe'));
   appendFileSync(join(bundle, 'mj.exe'), `release ${tag}`);
-  for (const file of ['mj-worker-x86_64-unknown-linux-musl', 'mj-worker-aarch64-unknown-linux-musl', 'README.md']) {
+  for (const file of ['mj-voice-worker.exe', 'mj-worker-x86_64-unknown-linux-musl', 'mj-worker-aarch64-unknown-linux-musl', 'README.md']) {
     writeFileSync(join(bundle, file), `${file} ${tag}`);
   }
   const zip = join(dir, `${name}.zip`);
@@ -105,7 +105,7 @@ test('the PowerShell installer installs, upgrades a running mj.exe, and refuses 
   const fresh = await install(server, installDir);
   assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr);
   assert.deepEqual(readdirSync(installDir).sort(), [
-    'mj-worker-aarch64-unknown-linux-musl', 'mj-worker-x86_64-unknown-linux-musl', 'mj.exe',
+    'mj-voice-worker.exe', 'mj-worker-aarch64-unknown-linux-musl', 'mj-worker-x86_64-unknown-linux-musl', 'mj.exe',
   ]);
   assert.ok(endsWith(installed('mj.exe'), 'release v9.9.9'));
 
