@@ -419,6 +419,13 @@ func (h SessionHandle) SetConfig(ctx context.Context, key, value string) error {
 	return err
 }
 
+// ConfigResult is the worker's projected result for configuration command
+// commandID: done is false until one is projected; rejection is then nil when
+// the worker applied it.
+func (h SessionHandle) ConfigResult(ctx context.Context, commandID string) (rejection *string, done bool, err error) {
+	return h.backend.ConfigResult(ctx, commandID)
+}
+
 // SetConfigWithID applies a setting under a caller-chosen command id and
 // returns the ordinal at which the relay accepted it. A caller that retries
 // with the same id after a lost reply gets the original ordinal back.
