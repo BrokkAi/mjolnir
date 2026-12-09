@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -314,6 +315,89 @@ func protocolTestServe(listener net.Listener, metadata client.DaemonMetadata, st
 		served <- serveClient(context.Background(), stream, metadata, state, cancellation)
 	}()
 	return served
+}
+
+// epilogueFirstConn is a served client stream on which the daemon's epilogue
+// always wins a race with the reply: once the daemon is cancelled, a write
+// waits until the stream is closed, as when the epilogue's abort closes it
+// before the reply goes out.
+type epilogueFirstConn struct {
+	net.Conn
+	cancellation context.Context
+	closed       chan struct{}
+	closeOnce    sync.Once
+}
+
+func (c *epilogueFirstConn) Write(p []byte) (int, error) {
+	if c.cancellation.Err() != nil {
+		<-c.closed
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *epilogueFirstConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// Hard-won: #1904: a fast daemon epilogue closed the client connection before the Stop reply was written.
+func TestStopIsAcknowledgedBeforeTheEpilogueClosesTheConnection(t *testing.T) {
+	// Stop drains the process's upgrade gate, so the test runs alone.
+	if !isolatedTestStore(t, "mj_daemon::daemon::serve::tests") {
+		return
+	}
+	state := testRuntimeState(t)
+	listener, metadata := protocolTestListener(t, "right-token")
+	cancellation := newCancellationToken(context.Background())
+	// The epilogue at its fastest: the moment the daemon is cancelled, it
+	// aborts the client task.
+	task, abort := context.WithCancel(context.Background())
+	defer abort()
+	defer context.AfterFunc(cancellation, abort)()
+	served := make(chan error, 1)
+	go func() {
+		stream, err := listener.Accept()
+		if err != nil {
+			served <- err
+			return
+		}
+		racing := &epilogueFirstConn{Conn: stream, cancellation: cancellation, closed: make(chan struct{})}
+		served <- serveClient(task, racing, metadata, state, cancellation)
+	}()
+	stream, err := net.DialTimeout("tcp", listener.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if err := stream.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.WriteFrame(stream, client.RequestEnvelope{
+		ProtocolVersion: client.ProtocolVersion,
+		RequestID:       1,
+		Token:           "right-token",
+		Action:          client.DaemonActionStop{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.ReadFrame[client.ResponseEnvelope](stream)
+	if err != nil {
+		t.Fatalf("the stop was not acknowledged: %v", err)
+	}
+	if _, done := response.Result.Ok.(client.DaemonReplyDone); !done {
+		t.Fatalf("stop result = %+v, want Done", response.Result)
+	}
+	select {
+	case <-cancellation.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the acknowledged stop did not stop the daemon")
+	}
+	select {
+	case <-served:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the aborted client task did not finish")
+	}
 }
 
 // A stopping daemon still holds a snapshot in memory, and used to serve

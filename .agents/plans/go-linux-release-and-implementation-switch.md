@@ -102,8 +102,10 @@ Release asset names: Rust `brokk-mjolnir-vX.Y.Z-<rust triple>.tar.gz|.zip` (unch
 - [x] (2026-12-09) Research: release pipeline, update check, build ordering, worker upgrade, settings schema, asset-name consumers (see Orientation and Decision Log).
 - [x] (2026-12-09) Milestone 1: Rust setting (`advanced.implementation`, `Implementation::load_preference`), settings schema row (TUI and web goldens updated), implementation-aware update check with exact archive names, switch and "switch unavailable" outcomes; tests `neither_build_selects_the_other_builds_archive`, `a_switch_never_downgrades_and_waits_for_a_release_with_the_other_build`, and the extended `mj-update-output` golden. A switch to a newer release with a daemon over SSH asks first, as any upgrade does.
 - [x] (2026-12-09) Milestone 2: Go port of milestone 1 (`core.Implementation`, `core.ImplementationLoadPreference`, settings schema, `controller_update.go` with `runningImplementation = core.ImplementationGo`), goldens copied byte for byte from Rust, skill asset synced with `go/scripts/sync-assets.sh`. The decision functions take the running build as a parameter (Rust commit "Decide build switches for a running build passed in"), so both implementations run the same cases against the same golden.
-- [ ] Milestone 3: Go version bump in the release commit, Go Linux packaging, release workflow jobs, installer.
-- [ ] Milestone 4: end-to-end switch check, run locally, wired into the release.
+- [x] (2026-12-09) Milestone 3: `release.toml` pre-release hook runs `scripts/sync-go-version.sh` (proved with cargo-release 1.1.5 in a throwaway worktree: one "Release 3.1.0" commit held the Cargo bumps, Cargo.lock and `const PackageVersion = "3.1.0"`, file mode kept). `go/scripts/build.sh` takes `MJ_GO_PACKAGES`; `go/scripts/package-linux-release.sh` and `go/scripts/notices` build both archives (run locally end to end with the official Go 1.27.4 toolchain and the apt cross compiler from an Ubuntu 24.04 container: both archives, sidecars verify, arm64 voice helper is a cgo arm64 build of the release commit, 146 notice sections). `release.yml` gains `build-go-linux` and `check-go-linux`; `install.sh` takes `MJOLNIR_IMPLEMENTATION`; `RELEASING.md`, `scripts/release-preflight.mjs`, the install guide and `scripts/linux-release.test.mjs` updated (`node --test scripts/release-workflow.test.mjs scripts/linux-release.test.mjs`: 30 and 14 pass).
+- [x] (2026-12-09) Milestone 4: `tests/e2e/implementation_switch.py` passes against the Rust dev build and the Go release archive made from one commit (ed824729b): a session's daemon moved Rust → Go → Rust, the older build used the newer daemon each time, the worker moved to the new build while idle, and a turn finished after each switch. Wired into `check-go-linux` on the tag's x86_64 archives.
+- [x] (2026-12-09) Review of milestones 3 and 4 (code-review skill), fixed before commit: every step of the two Go jobs continues on error (a failed checkout or setup must not turn the run red and stop npm), with step timeouts taken from go.yml's build budget and the daemon's WORKER_UPGRADE_TIMEOUT; notices key modules by path and version and ask `go mod download` once; `build.sh` takes `MJ_GO_OUTPUT` so packaging leaves `go/bin` alone; the switch check waits for the old daemon to be reaped and derives its worker wait from the daemon's bound; `install.sh` installs the newest stable release that carries the Go build when the latest one left it out.
+- [ ] The first nightly release after this lands is the first real run of `build-go-linux` and `check-go-linux`; read its summary for "published" or the "Go build not published" annotation.
 
 
 ## Surprises & Discoveries
@@ -117,6 +119,11 @@ Release asset names: Rust `brokk-mjolnir-vX.Y.Z-<rust triple>.tar.gz|.zip` (unch
 - Observation: a failed job anywhere in `release.yml` makes the run conclude `failure`, and `publish-npm.yml` then skips npm publication.
   Evidence: `publish-npm.yml` condition `github.event.workflow_run.conclusion == 'success'`.
 
+
+- Observation: cargo-release runs a pre-release hook even in a dry run (with `DRY_RUN=true`), once per workspace package, and does not expand `{{workspace_root}}` in hook arguments; `$WORKSPACE_ROOT` in the environment works.
+  Evidence: dry run printed "bash: {{workspace_root}}/scripts/sync-go-version.sh: No such file"; with `sh -c "exec bash \"$WORKSPACE_ROOT/...\""` it printed "would set the Go PackageVersion to 3.1.0" per package.
+
+- Observation: Homebrew's Go moves `LICENSE` out of `GOROOT` (`Cellar/go/<v>/LICENSE`), so the notices generator, which reads `$(go env GOROOT)/LICENSE`, fails there; official Go distributions and `actions/setup-go` keep it. The local run used the official toolchain from `golang.org/toolchain@v0.0.1-go1.27.4.linux-amd64` (copy it out of the module cache and restore execute bits first).
 
 ## Decision Log
 
@@ -143,10 +150,16 @@ Release asset names: Rust `brokk-mjolnir-vX.Y.Z-<rust triple>.tar.gz|.zip` (unch
   Rationale: the installed binary is shared by all instances on the machine, so two instances that explicitly ask for different builds would switch it back and forth at each start. Unset never switches, test instances are short-lived, and every switch says which setting caused it, so the conflict is visible and the person resolves it; a machine-level setting would be a second configuration mechanism for one key.
   Date/Author: 2026-12-09, Claude.
 
+- Decision: a Go install from `install.sh` takes the newest stable release that carries the Go build; the updaters keep reading only the latest release.
+  Rationale: a fresh install must not dead-end because the latest release left the Go build out, so the installer asks for the newest release that has it (one page of the release list, newest first). An installed Go build that finds no Go archive in the latest release has nothing to do yet and keeps running; it updates when a release carries the Go build again.
+  Date/Author: 2026-12-09, Claude.
+
 - Decision: the daemon image stays Rust.
   Rationale: out of scope; a Go client with `daemon.runtime = "container"` uses the image's Rust daemon of the same version and revision, which the build order already treats as the same build.
 
 
 ## Outcomes & Retrospective
 
-Not started.
+(2026-12-09) Everything in the four milestones is on master. A Rust or Go release install updates within its own build, Settings > Advanced > Implementation switches an install between them at the next interactive start, and every release from the next nightly on builds the Go Linux archives and publishes them when the switch check passes. The switch itself needed no change to the daemon or worker: the existing build order (version, commit time, executable file time) and the ordinary idle worker upgrade already hand a store from one build to the other, which the end-to-end check proved in both directions in 15 seconds. What was missing was around it: a naming scheme deployed Rust updaters cannot mistake, the Go version in the release commit, the updater's choice of build, and a release job that cannot let the Go build hold back the Rust release.
+
+Remaining: the first nightly release is the first run of `build-go-linux` and `check-go-linux` on GitHub's runners (a `preflight_tag` dispatch of release.yml would exercise them earlier, at the cost of a full release build including macOS). The daemon container image is still Rust only. The Go build is untested on a real macOS or Windows host and is not published for them.

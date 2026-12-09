@@ -78,7 +78,10 @@ the one writing agent may move it.
      counterpart. A change to a Rust test module that was never ported is not
      ported now: list it under "Not ported".
    - `version`: the workspace version. Set `PackageVersion` in
-     `go/internal/core/worker_build.go`.
+     `go/internal/core/worker_build.go`. Since #1903 the release commit sets
+     it itself (release.toml's hook runs `scripts/sync-go-version.sh`), so it
+     is usually already there; never set it lower than master has it, because
+     released Go archives must report their tag's version.
    - `read-in-place`: a Go test reads this file from the repository, where it
      is already at the target. Nothing to copy. If such a test fails only
      because the file is ahead of the code, say so in your report and leave
