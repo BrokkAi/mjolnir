@@ -74,11 +74,19 @@ var (
 )
 
 // priorityShortcutLabel is the key that shows Priority, as it is written.
-func (d *DashboardState) priorityShortcutLabel() string {
+// False when the person bound that very key to something else, which wins
+// (see [DashboardState.RouteBoundKey]): advertising it would mislead.
+func (d *DashboardState) priorityShortcutLabel() (string, bool) {
 	if d.simpleMode {
-		return core.FormatKeyCombo(priorityDirectChord)
+		if _, taken := d.keybinds.ResolveDirect(priorityDirectChord); taken {
+			return "", false
+		}
+		return core.FormatKeyCombo(priorityDirectChord), true
 	}
-	return d.keybinds.PrefixLabel() + " " + core.FormatKeyCombo(priorityPrefixChord)
+	if _, taken := d.keybinds.ResolvePrefix(priorityPrefixChord); taken {
+		return "", false
+	}
+	return d.keybinds.PrefixLabel() + " " + core.FormatKeyCombo(priorityPrefixChord), true
 }
 
 // SurfaceControlPriority is a click on the Priority deck itself. A card

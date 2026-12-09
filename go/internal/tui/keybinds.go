@@ -401,8 +401,8 @@ func (d *DashboardState) RouteBoundKeyEvent(event tea.Msg) KeyRoute {
 func (d *DashboardState) keyLabels(id CommandId) []string {
 	commandSpec := spec(id)
 	var labels []string
-	if id == CommandIdShowPriority {
-		labels = append(labels, d.priorityShortcutLabel())
+	if label, ok := d.priorityShortcutLabel(); id == CommandIdShowPriority && ok {
+		labels = append(labels, label)
 	}
 	for _, hint := range commandSpec.paneKeys {
 		if d.focus != FocusNotifications || hint.acceptsFocus(d.focus) {
@@ -424,7 +424,7 @@ func (d *DashboardState) keyLabels(id CommandId) []string {
 // everywhere else.
 func (d *DashboardState) FirstKeyLabel(id CommandId) (string, bool) {
 	if id == CommandIdShowPriority {
-		return d.priorityShortcutLabel(), true
+		return d.priorityShortcutLabel()
 	}
 	commandSpec := spec(id)
 	if commandSpec.action != nil {

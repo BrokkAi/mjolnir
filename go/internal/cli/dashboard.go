@@ -743,6 +743,11 @@ func (c *dashboardContext) focusedChat() *chat.ActiveChat {
 // focusedPaneIsOpening reports whether the focused pane is still waiting
 // for an attach, which is what Escape cancels.
 func (c *dashboardContext) focusedPaneIsOpening() bool {
+	// Behind Priority the attach is not what the viewport shows, so Escape
+	// is not its cancel.
+	if c.dashboard.ViewingPriority() {
+		return false
+	}
 	_, opening := c.openingChatSessions[c.dashboard.FocusedPane()]
 	return opening
 }

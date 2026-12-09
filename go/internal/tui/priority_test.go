@@ -701,3 +701,53 @@ func TestASkippedNotificationSurvivesSkippingADecisionUnderTheFilter(t *testing.
 		t.Fatalf("deck %q, want %q: q1 is still deferred", got, want)
 	}
 }
+
+// The Priority chord is advertised only while it reaches Priority: a binding
+// the person wrote on the same key wins in the router, so the label goes.
+func TestThePriorityShortcutIsNotAdvertisedOverAUserBinding(t *testing.T) {
+	dashboard := pinDashboard()
+	label, ok := dashboard.FirstKeyLabel(CommandIdShowPriority)
+	if !ok || !strings.HasSuffix(label, "shift+p") {
+		t.Fatalf("default label %q, %v", label, ok)
+	}
+	configured := *dashboard.config.Get()
+	configured.Keys.Help = core.BindingConfigFrom("prefix+shift+p")
+	dashboard.SetConfig(configured)
+	if label, ok := dashboard.FirstKeyLabel(CommandIdShowPriority); ok || label != "" {
+		t.Fatalf("a bound chord is still advertised: %q", label)
+	}
+	if labels := dashboard.keyLabels(CommandIdShowPriority); len(labels) != 0 {
+		t.Fatalf("key labels %q", labels)
+	}
+	// The router agrees: the person's binding runs.
+	dashboard.RouteBoundKey(prefixKey())
+	route := dashboard.RouteBoundKey(tea.KeyPressMsg{Code: 'P', Text: "P", Mod: tea.ModShift})
+	if command, ok := route.(KeyRouteCommand); !ok || command.ID == CommandIdShowPriority {
+		t.Fatalf("the built-in chord won over the user's: %#v", route)
+	}
+}
+
+// Card navigation and the filter keep working while the selected card holds
+// an interactive inline form: those keys are the deck's, not the form's.
+func TestPriorityNavigationKeysPassAroundAnInlineForm(t *testing.T) {
+	dashboard := priorityDashboard()
+	request := booleanQuestion("q1", false)
+	mutableSessionDetail(dashboard, "q1").pendingElicitations = []core.ElicitationRequest{request}
+	serveFormCard(dashboard, "q1", nil, &request)
+	dashboard.focus = FocusNotifications
+	active, _ := formChat("q1", request)
+	chats := map[string]*chat.ActiveChat{"q1": active}
+	newRatatuiTestTerminal(120, 44).drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("the form is not interactive")
+	}
+	for _, key := range []tea.KeyPressMsg{altKey('['), altKey(']'), altKey('a')} {
+		if _, routed := dashboard.HandleNotificationFormEvent(chats, key); routed {
+			t.Fatalf("the form took %v", key)
+		}
+	}
+	// A plain key still belongs to the form.
+	if _, routed := dashboard.HandleNotificationFormEvent(chats, key(tea.KeyEnter)); !routed {
+		t.Fatal("the form no longer takes its own keys")
+	}
+}

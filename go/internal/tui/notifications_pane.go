@@ -972,7 +972,10 @@ func (d *DashboardState) notificationFormHandlesEvent(event tea.Msg) bool {
 				CommandIdNotificationSkip,
 				CommandIdNotificationIgnoreSession,
 				CommandIdNotificationPreviousMessage,
-				CommandIdNotificationNextMessage:
+				CommandIdNotificationNextMessage,
+				CommandIdPriorityPreviousCard,
+				CommandIdPriorityNextCard,
+				CommandIdPriorityFilter:
 				return false
 			default:
 			}

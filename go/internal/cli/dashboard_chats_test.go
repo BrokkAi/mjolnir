@@ -6,6 +6,7 @@
 package cli
 
 import (
+	tea "charm.land/bubbletea/v2"
 	"context"
 	"reflect"
 	"runtime"
@@ -301,5 +302,32 @@ func TestAConversationBehindPriorityIsNotOnScreen(t *testing.T) {
 	context.acknowledgeVisibleChats()
 	if through := context.controller.State.Sessions.GetShared("session-1").ViewedThroughEventOrdinal; through != 0 {
 		t.Fatalf("the hidden conversation's receipt advanced to %d", through)
+	}
+}
+
+// Escape cancels an attach only for the conversation the viewport shows.
+// Behind Priority the remembered session's attach is not that, so the key is
+// not its cancel.
+func TestEscapeDoesNotCancelAnAttachHiddenBehindPriority(t *testing.T) {
+	dashboard := populatedDashboard()
+	focusedChats(dashboard, titledPaneChat())
+	context := &dashboardContext{
+		dashboard:           dashboard,
+		openingChatSessions: map[tui.PaneId]string{dashboard.FocusedPane(): "session-1"},
+	}
+	escape := tea.KeyPressMsg{Code: tea.KeyEscape}
+	cancels := func() bool {
+		return openingCancelEvent(escape, context.focusedPaneIsOpening(), false, false)
+	}
+	if !cancels() {
+		t.Fatal("Escape does not cancel the attach of the conversation on screen")
+	}
+	dashboard.ShowPriority()
+	if cancels() {
+		t.Fatal("Escape on Priority cancelled the hidden conversation's attach")
+	}
+	dashboard.ShowSession()
+	if !cancels() {
+		t.Fatal("showing the session does not restore the cancel")
 	}
 }
