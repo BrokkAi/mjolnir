@@ -284,7 +284,7 @@ func (args *newArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("profile", "Profile the session runs its harness from. Omit it to use the saved default saved by an interactive launch. This command does not change it", storeOptional(&args.profile))
 	meta.option("target", "Target template the session is provisioned on. Omit it to use the saved default, as for `--profile`, without changing it", storeOptional(&args.target))
 	meta.option("bundle", "Existing bundle to run. Bare targets use `--project-directory` instead", storeOptional(&args.bundle))
-	meta.option("project_directory", "Existing directory on the bare target, or a checkout on the controller host for discovering an isolated project", storeOptional(&args.projectDirectory))
+	meta.option("project_directory", "Existing directory on the bare target, or a checkout on the controller host for discovering an isolated project", storeOptional(&args.projectDirectory), pathValue())
 	meta.option("at", "Start the workspace checked out at this full commit ID in the bundle's primary repository", storeOptional(&args.at), withValueName("SHA"))
 	meta.flag(&args.noLaterHistory, "no_later_history", "With --at, give the workspace the full history up to that commit and --base, and nothing later: no later commits, branches, tags, or origin remote. --base must then be a full commit ID. Resume and Move keep this limit: the workspace gets back only that history and the session's own work", requires("at"))
 	meta.option("branch", "With --at, the new branch to create there; otherwise the existing branch to check out", storeOptional(&args.branch))
@@ -313,7 +313,7 @@ func (args *newArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("cpus", "Container CPU limit. Omitted takes the target's default size: the size last chosen for that host, else 4 CPUs, capped at the host's", storeU64(&args.cpus, 1))
 	meta.option("memory_gib", "Container memory limit in GiB. Omitted takes the target's default size: the size last chosen for that host, else 8 GiB, capped at the host's", storeU64(&args.memoryGiB, 1), withValueName("GIB"))
 	meta.positional("prompt", "The first prompt. `-` reads it from standard input", storeOptional(&args.prompt))
-	meta.option("prompt_file", "Read the first prompt from this file instead", storeOptional(&args.promptFile))
+	meta.option("prompt_file", "Read the first prompt from this file instead", storeOptional(&args.promptFile), pathValue())
 	meta.flag(&args.json, "json", jsonHelp)
 	args.workspace.bind(cmd)
 	leaf(cmd, run)
@@ -349,7 +349,7 @@ func (args *promptArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("command_id", "Stable producer-chosen identity; repeat it after an ambiguous reply", storeOptional(&args.commandID))
 	meta.option("session", sessionIDHelp, storeString(&args.session), required())
 	meta.positional("text", "The prompt text. `-` reads it from standard input", storeOptional(&args.text))
-	meta.option("prompt_file", "Read the prompt from this file instead", storeOptional(&args.promptFile))
+	meta.option("prompt_file", "Read the prompt from this file instead", storeOptional(&args.promptFile), pathValue())
 	meta.flag(&args.wait, "wait", "Retired; `mj prompt` always waits", hidden())
 	meta.option("timeout", "Seconds to wait for the turn to end before answering `timeout`", storeU64(&args.timeout, 0))
 	meta.flag(&args.returnOnInput, "return_on_input", "Return when the harness asks for structured input")
@@ -404,7 +404,7 @@ func (args *messageArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("session", "Full session ID or unique case-insensitive hexadecimal prefix of at least 8 characters", storeString(&args.session), required())
 	meta.option("command_id", "Stable producer-chosen identity; repeat it after an ambiguous reply", storeOptional(&args.commandID))
 	meta.positional("text", "Message text. `-` reads it from standard input", storeOptional(&args.text))
-	meta.option("prompt_file", "Read the message from this file instead", storeOptional(&args.promptFile))
+	meta.option("prompt_file", "Read the message from this file instead", storeOptional(&args.promptFile), pathValue())
 	meta.flag(&args.json, "json", jsonHelp)
 	leaf(cmd, run)
 }
@@ -829,7 +829,7 @@ func (args *putFileArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
 	meta.option("session", sessionIDHelp, storeString(&args.session), required())
 	meta.option("path", "Destination relative to the session workspace", storeString(&args.path), required())
-	meta.positional("source", "Source file, or - for stdin", storeString(&args.source), required())
+	meta.positional("source", "Source file, or - for stdin", storeString(&args.source), required(), pathValue())
 	meta.flag(&args.overwrite, "overwrite", "Replace the file if it already exists")
 	meta.flag(&args.json, "json", jsonHelp)
 	leaf(cmd, run)
@@ -870,7 +870,7 @@ func (args *respondArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("session", sessionIDHelp, storeString(&args.session), required())
 	meta.option("elicitation", "Id of the input request to answer, as `mj elicitations` lists it", storeString(&args.elicitation), required())
 	meta.positional("response", "JSON response, or - for stdin", storeOptional(&args.response))
-	meta.option("response_file", "Read the JSON response from this file instead", storeOptional(&args.responseFile))
+	meta.option("response_file", "Read the JSON response from this file instead", storeOptional(&args.responseFile), pathValue())
 	leaf(cmd, run)
 }
 
@@ -1031,7 +1031,7 @@ func (args *exportArgs) bind(cmd *cobra.Command, run func() error) {
 		return nil
 	}, possibleValues("patch", "branch", "bundle"), defaultValue("patch"))
 	meta.option("branch", "Branch to push, required by `--kind branch`", storeOptional(&args.branch), requiredIfEq("kind", "branch"))
-	meta.option("out", "Write the export here instead of standard output", storeOptional(&args.out))
+	meta.option("out", "Write the export here instead of standard output", storeOptional(&args.out), pathValue())
 	meta.flag(&args.json, "json", jsonHelp)
 	leaf(cmd, run)
 }
@@ -3556,7 +3556,7 @@ type reviewShowArgs struct {
 // bind declares the review show options on cmd.
 func (args *reviewShowArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
-	args.session.declare(meta)
+	meta.flatten("SessionArgs", func() { args.session.declare(meta) })
 	meta.option("review", "Review id, as a verdict message names it. Defaults to the newest finished review for the session", storeOptional(&args.review))
 	leaf(cmd, run)
 }

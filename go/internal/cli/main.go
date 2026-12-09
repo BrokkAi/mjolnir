@@ -69,7 +69,10 @@ const workspaceNameHelp = "Workspace to work in, by name. `mj new` and `mj acp` 
 // bind declares the flattened `--workspace NAME` option on cmd (the clap
 // derive of WorkspaceName).
 func (w *workspaceName) bind(cmd *cobra.Command) {
-	clapOf(cmd).option("workspace_name", workspaceNameHelp, storeOptional(&w.name), withLong("workspace"), withValueName("NAME"))
+	meta := clapOf(cmd)
+	meta.flatten("WorkspaceName", func() {
+		meta.option("workspace_name", workspaceNameHelp, storeOptional(&w.name), withLong("workspace"), withValueName("NAME"))
+	})
 }
 
 // or is the name given with the command, or else the one given before it.
@@ -90,12 +93,8 @@ type removedCommandArgs struct {
 
 // bind declares the hidden trailing arguments on cmd.
 func (args *removedCommandArgs) bind(cmd *cobra.Command, run func() error) {
-	cmd.DisableFlagParsing = true
-	cmd.Args = cobra.ArbitraryArgs
-	cmd.RunE = func(_ *cobra.Command, rest []string) error {
-		args.rest = rest
-		return run()
-	}
+	clapOf(cmd).positional("rest", "", appendString(&args.rest), multiple(), hidden(), trailingHyphenValues())
+	leaf(cmd, run)
 }
 
 // replacementNotice is what a removed command was replaced by, for a command
@@ -435,7 +434,7 @@ func (args *moveArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.flag(&args.abortOperation, "abort_operation", "Abort any in-progress Git operation before moving")
 	meta.flag(&args.dryRun, "dry_run", "Inspect what would be moved and what would be lost without changing anything")
 	meta.option("subagent_effort", "Retired; use the four per-type sub-agent flags", storeOptional(&args.subagentEffort), hidden())
-	meta.option("skip_keep_paths", "Skip a relative path under `.mj/keep/<session-id>/` during cross-target Move (repeatable). Skipped paths are deleted when a managed source is retired, or kept on a raw checkout", appendString(&args.skipKeepPaths), withLong("skip"), multiple())
+	meta.option("skip_keep_paths", "Skip a relative path under `.mj/keep/<session-id>/` during cross-target Move (repeatable). Skipped paths are deleted when a managed source is retired, or kept on a raw checkout", appendString(&args.skipKeepPaths), withLong("skip"), multiple(), pathValue())
 	meta.option("session", "Session to move. The session identity is retained by the operation", storeString(&args.session), required())
 	meta.option("target", "Destination target template. Omit to retain the current target", storeOptional(&args.target))
 	meta.option("profile", "Destination profile. Omit to retain the current profile", storeOptional(&args.profile))

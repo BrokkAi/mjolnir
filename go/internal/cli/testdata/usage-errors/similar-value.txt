@@ -1,0 +1,6 @@
+error: invalid value 'enable' for '--oracle <ORACLE>'
+  [possible values: enabled, disabled]
+
+  tip: a similar value exists: 'enabled'
+
+For more information, try '--help'.

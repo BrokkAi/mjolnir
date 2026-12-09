@@ -1,0 +1,7 @@
+error: unexpected argument 'sessions' found
+
+  tip: subcommand 'sessions' exists; to use it, remove the '--' before it
+
+Usage: mj [OPTIONS] [COMMAND]
+
+For more information, try '--help'.
