@@ -138,8 +138,15 @@ def exercise(lab, terminal):
     terminal.send_text("Selection B")
     terminal.wait_for("Outside filter")
     assert_selected("Selection A", "alpha-selection-marker", "filtered-active")
+    # One Escape clears the query and leaves filter editing when no state filter
+    # is active; wait for the filter UI to clear before sending the detach chord.
     terminal.send_key("Escape")
-    terminal.send_key("Escape")
+    terminal.wait_until(
+        lambda: "Outside filter" not in (screen := terminal.capture())
+        and "Filter: ____" in screen
+        and "/Selection B" not in screen,
+        "sessions filter cleared",
+    )
     terminal.release()
     terminal.start("selection-restored")
     assert_selected("Selection A", "alpha-selection-marker", "restored-start")

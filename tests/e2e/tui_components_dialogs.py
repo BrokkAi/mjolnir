@@ -216,7 +216,11 @@ def probe_target_config_id(lab: Any, tmux: Any, evidence: Any) -> None:
     )
 
     tmux.send_key("Escape")
-    actions_after_cancel = _wait(tmux, "Target actions", "target ID cancellation")
+    tmux.wait_until(
+        lambda: "Rename target ID" not in (screen := _capture(tmux)) and "Target actions" in screen,
+        "target ID cancellation",
+    )
+    actions_after_cancel = _capture(tmux)
     _record(
         evidence,
         tmux,
@@ -226,6 +230,10 @@ def probe_target_config_id(lab: Any, tmux: Any, evidence: Any) -> None:
         actions_after_cancel,
     )
     tmux.send_key("Escape")
+    tmux.wait_until(
+        lambda: "Target actions" not in _capture(tmux),
+        "dashboard after target cancellation",
+    )
     _wait(tmux, "Sessions", "dashboard after target cancellation")
     # Target actions returns focus to Targets.  Advance through Profiles to the
     # initial Sessions stop for the next independent probe.
@@ -321,7 +329,25 @@ def probe_resume_import(lab: Any, tmux: Any, evidence: Any) -> None:
     # on the keyboard, then the dialog itself.
     tmux.send_key("Escape")
     _wait(tmux, "Importable sessions · newest first", "search cleared")
+
+    def search_field() -> str:
+        for line in tmux.capture(ansi=True).splitlines():
+            start = line.find("Search:")
+            if start >= 0:
+                end = line.find("│", start)
+                return line[start:end] if end >= 0 else line[start:]
+        return ""
+
+    focused_search = search_field()
+    if not focused_search:
+        raise AssertionError("resume search field missing before unfocus")
     tmux.send_key("Escape")
+
+    def search_unfocused() -> bool:
+        current = search_field()
+        return bool(current) and current != focused_search
+
+    tmux.wait_until(search_unfocused, "import search unfocused")
     tmux.send_key("Escape")
     tmux.wait_until(lambda: "× Sessions" not in _capture(tmux), "resume/import dismissed")
     cancelled = _capture(tmux)

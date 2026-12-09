@@ -359,6 +359,10 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
     record(tmux, evidence, "resume-target-before-next", "advance Profile", "target selector and Next visible")
     click(tmux, "  Next  ")
     tmux.wait_for("Resume · 3/3 review")
+    # Next and Resume share the same button origin; dashboard_input suppresses a
+    # second click at the same cell within DOUBLE_CLICK_INTERVAL (500 ms) of a
+    # modal layer transition so a double-click on Next cannot accidentally submit.
+    time.sleep(0.55)
     click(tmux, "  Resume  ")
     absent(tmux, "Resume · 3/3 review")
     lab.wait_snapshot(lambda value: any(row["id"] == session_id and row["state"] == "running" for row in value["sessions"]), "same session resumed")
@@ -428,6 +432,7 @@ def create_through_dialog(lab, tmux, evidence):
     tmux.wait_for("Mjolnir")
     record(tmux, evidence, "create-delegation-disabled", "open Sub-agents", "Native and unavailable Mjolnir are shown with setup guidance")
     tmux.send_key("Escape")
+    absent(tmux, " Values ")
     click(tmux, "  Create  ")
     lab.wait_snapshot(lambda value: any(row["id"] not in before for row in value.get("sessions", [])), "Create creates a durable session")
     record(tmux, evidence, "new-create-effect", "click Create on final review", "a new durable session exists")
