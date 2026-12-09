@@ -1088,6 +1088,9 @@ func (l *clapLevel) react(option *clapArg, values []string) error {
 		return l.emptyValueError(option)
 	}
 	if option.action != clapAppend && l.explicit(option.id) {
+		// clap takes the option out of the matcher as it refuses the repeat
+		// (`matcher.remove`), so the usage of a later error does not name it.
+		l.matched = slices.DeleteFunc(l.matched, func(arg *clapArg) bool { return arg.id == option.id })
 		return l.usageError(clapRendered{
 			message: fmt.Sprintf("the argument '%s' cannot be used multiple times", option),
 			usage:   l.usage(nil, nil),

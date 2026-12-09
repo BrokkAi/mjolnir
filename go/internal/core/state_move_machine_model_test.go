@@ -813,7 +813,7 @@ func (m crossTargetModel) NextState(s crossTargetState, action crossTargetAction
 		policy := SubagentPolicy{Mode: SubagentPolicyNone}
 		requested.Subagents = &policy
 		n.evidence.policyRetryRefused = !MatchesMoveRetrySelection(&op, &requested) ||
-			(m.mutant == crossMutantSealedPolicy && !moveSelectionEqual(&op.Selection, &requested))
+			(m.mutant == crossMutantSealedPolicy && !MoveSelectionEqual(&op.Selection, &requested))
 		n.evidence.policyRetrySeen = true
 	case crossSourceLookupFails:
 		n.world.lookupPending = true
