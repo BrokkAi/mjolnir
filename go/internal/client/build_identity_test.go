@@ -3,6 +3,7 @@
 package client
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -90,6 +91,19 @@ func TestThePublishedBuildNamesRustOrGoWithoutChangingTheOrder(t *testing.T) {
 	}
 	if implementation, named := ThisBuild().Implementation(); !named || implementation != core.RunningImplementation {
 		t.Fatalf("this build is %q (named %t), want %q", implementation, named, core.RunningImplementation)
+	}
+
+	for _, check := range []struct {
+		build BuildIdentity
+		want  []string
+	}{
+		{goBuild, []string{"daemon go 3.1.0+6a2a0713", "daemon go 3.1.0", "daemon go"}},
+		{buildIdentityBuild(t, "3.0.0+"+buildIdentityOld+".c100.m5000"), []string{"daemon 3.0.0+6a2a0713", "daemon 3.0.0"}},
+		{buildIdentityBuild(t, "2.21.0"), []string{"daemon 2.21.0"}},
+	} {
+		if got := check.build.DaemonStamps(); !slices.Equal(got, check.want) {
+			t.Fatalf("daemon stamps %q, want %q", got, check.want)
+		}
 	}
 }
 

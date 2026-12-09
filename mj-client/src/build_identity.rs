@@ -131,6 +131,26 @@ impl BuildIdentity {
         text
     }
 
+    /// How a dashboard names this build as the daemon it is using, longest
+    /// first so a narrow pane can take the longest that fits:
+    /// `daemon go 3.1.0+19485f17`, `daemon go 3.1.0`, `daemon go`. A daemon
+    /// that does not say which build it is has no last form.
+    pub fn daemon_stamps(&self) -> Vec<String> {
+        let build = self
+            .implementation
+            .map(|implementation| format!(" {}", implementation.id()))
+            .unwrap_or_default();
+        let mut stamps = Vec::new();
+        if let Some(revision) = &self.revision {
+            stamps.push(format!("daemon{build} {}+{}", self.version, &revision[..8]));
+        }
+        stamps.push(format!("daemon{build} {}", self.version));
+        if !build.is_empty() {
+            stamps.push(format!("daemon{build}"));
+        }
+        stamps
+    }
+
     /// Whether `self` and `other` were built from the same release version
     /// and Git revision, whatever their executable files' times. That is
     /// what identifies a daemon running an image's own copy of this build.
@@ -317,6 +337,16 @@ mod tests {
             assert_eq!(compare_daemon_build(&unnamed, &go), DaemonBuildOrder::Same);
         }
         assert_eq!(this_build().implementation(), Some(Implementation::RUNNING));
+
+        assert_eq!(
+            go.daemon_stamps(),
+            ["daemon go 3.1.0+6a2a0713", "daemon go 3.1.0", "daemon go"]
+        );
+        assert_eq!(
+            build(&format!("3.0.0+{OLD}.c100.m5000")).daemon_stamps(),
+            ["daemon 3.0.0+6a2a0713", "daemon 3.0.0"]
+        );
+        assert_eq!(build("2.21.0").daemon_stamps(), ["daemon 2.21.0"]);
     }
 
     #[test]

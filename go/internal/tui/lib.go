@@ -1503,6 +1503,10 @@ type DashboardState struct {
 	// versionLabel is the build stamped on the workspace pane, as `v2.11.0 go`.
 	// Tests render testVersionLabel instead.
 	versionLabel string
+	// daemonStamps is how the Workspaces pane names the daemon this
+	// dashboard is using, longest first; the pane draws the longest that
+	// fits. Empty while no daemon answers. See SetDaemonBuild.
+	daemonStamps []string
 	// availability is the one answer to which profiles and runtimes are
 	// there.
 	availability AvailabilityAvailability

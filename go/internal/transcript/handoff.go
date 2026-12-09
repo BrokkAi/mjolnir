@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 const HandoffStateKey = "mj_handoff_state"
@@ -102,7 +103,7 @@ func handoffFields(data []byte, denyUnknown bool, names ...string) (map[string]j
 		}
 		if !known[key] {
 			if denyUnknown {
-				return nil, fmt.Errorf("unknown field `%s`, expected one of `%s`", key, strings.Join(names, "`, `"))
+				return nil, fmt.Errorf("unknown field `%s`, %s", key, serdejson.Expected(names))
 			}
 			continue
 		}

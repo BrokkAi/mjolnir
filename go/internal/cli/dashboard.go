@@ -518,7 +518,11 @@ type dashboardContext struct {
 	// starts a daemon, so a daemon that goes away stays away until the user
 	// asks for it back.
 	daemonPresence *async.WatchCell[DaemonPresence]
-	autoAfk        *autoAfkReporter
+	// daemonBuild is the build of the daemon the keep-alive last attached
+	// to, which the Workspaces pane stamps so a person can see which daemon
+	// is in use.
+	daemonBuild *async.WatchCell[string]
+	autoAfk     *autoAfkReporter
 
 	// quota is what the daemon says about quota. The daemon is the only
 	// prober; this process never asks a provider.

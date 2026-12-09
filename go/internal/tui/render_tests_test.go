@@ -3897,6 +3897,20 @@ func TestGoldenDashboardLayoutRender(t *testing.T) {
 			renderDebugText(fmt.Sprintf("(%s, %s, %v)", panes, conversation, dashboard.SessionsMinimized())))
 	}
 
+	// The Workspaces pane names the daemon in use on its bottom border: the
+	// other build here, then a daemon too old to say which build it is, then
+	// none answering.
+	revision := strings.Repeat("6a2a0713", 5)
+	for _, daemon := range []struct{ label, build string }{
+		{"a Go daemon", "3.1.0+" + revision + ".c100.m5000.go"},
+		{"a daemon that names no build", "2.21.0"},
+		{"no daemon answering", ""},
+	} {
+		renderAppendGoldenValue(&output, "daemon stamp changes for "+daemon.label,
+			renderDebugText(fmt.Sprint(dashboard.SetDaemonBuild(daemon.build))))
+		renderAppendDashboardGolden(&output, "dashboard at 80 columns using "+daemon.label, 80, 30, dashboard)
+	}
+
 	core.AssertGolden(t, "testdata", "dashboard-layout-render", output.String())
 }
 

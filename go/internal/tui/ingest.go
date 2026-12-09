@@ -1936,6 +1936,26 @@ func (d *DashboardState) Notice() (string, bool) {
 	return d.notices.Current()
 }
 
+// SetDaemonBuild says which daemon this dashboard is using: published is the
+// `build_version` of the daemon that answered the keep-alive's last refresh,
+// or empty when none answered. The Workspaces pane stamps it on its bottom
+// border, under the client's own build on the top one, so a screenshot shows
+// both. It answers whether the stamp changed.
+func (d *DashboardState) SetDaemonBuild(published string) bool {
+	var stamps []string
+	if published != "" {
+		if build, err := client.BuildIdentityParse(published); err == nil {
+			stamps = build.DaemonStamps()
+		} else {
+			// A build this client cannot read is still named.
+			stamps = []string{"daemon " + published}
+		}
+	}
+	changed := !slices.Equal(d.daemonStamps, stamps)
+	d.daemonStamps = stamps
+	return changed
+}
+
 func (d *DashboardState) SetSessionCPU(cpu core.SnapshotMap[string, wiretypes.SessionCpuView]) {
 	*d.sessionCPU.Mut() = cpu
 }
