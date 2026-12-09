@@ -16,7 +16,8 @@ import (
 )
 
 // relayProxyWork counts the relay proxies whose processes have not all
-// ended, and the tasks that start relay proxies in the background.
+// ended, the reapers still stopping a dropped proxy, and the tasks that start
+// relay proxies in the background.
 var relayProxyWork = &openWork{}
 
 type openWork struct {
@@ -63,10 +64,10 @@ func (w *openWork) wait(ctx context.Context) error {
 }
 
 // RelayProxiesEndedForTest returns once every relay proxy this process
-// started has ended, with every process it started, and no sub-agent queue
-// observer is left to start another. The caller has already dropped or
-// detached its connections and stopped its actors; this waits for the
-// background work that follows.
+// started has ended, with every process it started, every reaper of a
+// dropped proxy has finished, and no sub-agent queue observer is left to
+// start another. The caller has already dropped or detached its connections
+// and stopped its actors; this waits for the background work that follows.
 //
 // A proxy has ended when its stderr has: every process of the proxy holds
 // that pipe, so it reaches its end only when the last of them is gone.
