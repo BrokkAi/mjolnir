@@ -3,8 +3,6 @@ package worker
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
-	"io"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -12,13 +10,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
-
-type parityCountingWriter struct {
-	io.Writer
-	writes int
-}
-
-func (w *parityCountingWriter) Write(p []byte) (int, error) { w.writes++; return w.Writer.Write(p) }
 
 func TestBufferedLocalSocketRoundTripsLargeJsonFrame(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "frame.sock")
@@ -28,9 +19,12 @@ func TestBufferedLocalSocketRoundTripsLargeJsonFrame(t *testing.T) {
 	}
 	defer guard.Drop()
 	defer listener.Close()
+	body := strings.Repeat("line\n", 32*1024)
+	expectedRequest := core.RelayRequestEnvelope{RequestID: "large-frame", ProtocolVersion: 1, Request: core.RelayRequestHello{ControllerVersion: body}}
+	expectedResponse := core.RelayResponseEnvelope{RequestID: "large-frame", ProtocolVersion: 1, Body: core.RelayError(core.RelayErrorCodeInvalidRequest, body, false, nil)}
 	type result struct {
-		value map[string]any
-		err   error
+		request *core.RelayRequestEnvelope
+		err     error
 	}
 	results := make(chan result, 1)
 	go func() {
@@ -45,67 +39,49 @@ func TestBufferedLocalSocketRoundTripsLargeJsonFrame(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		line, err := bufio.NewReader(conn).ReadBytes('\n')
+		request, err := core.ReadRelayFrame(bufio.NewReader(conn))
 		if err != nil {
 			results <- result{err: err}
 			return
 		}
-		var value map[string]any
-		if err := json.Unmarshal(line, &value); err != nil {
+		if err := core.WriteRelayFrame(conn, expectedResponse); err != nil {
 			results <- result{err: err}
 			return
 		}
-		writer := bufio.NewWriter(conn)
-		if err := json.NewEncoder(writer).Encode(value); err != nil {
-			results <- result{err: err}
-			return
-		}
-		if err := writer.Flush(); err != nil {
-			results <- result{err: err}
-			return
-		}
-		results <- result{value: value}
+		results <- result{request: request}
 	}()
 	conn, err := core.ConnectLocalStream(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	expected := map[string]any{"body": strings.Repeat("line\n", 32*1024)}
-	encoded, err := json.Marshal(expected)
+	// Go serializes each whole frame before one write, so there is no buffered writer to count.
+	encoded, err := core.SerdeJSON(expectedRequest)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(encoded) <= 64*1024 {
 		t.Fatal("frame too small")
 	}
-	counter := &parityCountingWriter{Writer: conn}
-	writer := bufio.NewWriter(counter)
-	if err := json.NewEncoder(writer).Encode(expected); err != nil {
+	if _, err := conn.Write(append(encoded, '\n')); err != nil {
 		t.Fatal(err)
-	}
-	if err := writer.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if counter.writes >= 128 {
-		t.Fatal(fmt.Sprintf("unbuffered write count: %d", counter.writes))
 	}
 	line, err := bufio.NewReader(conn).ReadBytes('\n')
 	if err != nil {
 		t.Fatal(err)
 	}
-	var actual map[string]any
+	var actual core.RelayResponseEnvelope
 	if err := json.Unmarshal(line, &actual); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(actual, expected) {
-		t.Fatal("client value differs")
+	if !reflect.DeepEqual(actual, expectedResponse) {
+		t.Fatal("response differs")
 	}
 	server := <-results
 	if server.err != nil {
 		t.Fatal(server.err)
 	}
-	if !reflect.DeepEqual(server.value, expected) {
-		t.Fatal("server value differs")
+	if !reflect.DeepEqual(server.request, &expectedRequest) {
+		t.Fatal("request differs")
 	}
 }
