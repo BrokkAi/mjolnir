@@ -1857,6 +1857,15 @@ func (a *sessionActor) handleInstallPromptContext(command ActorCommandInstallPro
 const idleSuspendBarrierTimeout = 30 * time.Second
 
 func (a *sessionActor) handleLease(command ActorCommandLease) {
+	// A return can arrive after nextEvent's priority check but before its
+	// select chooses this command. Apply it at the ownership decision too.
+	for {
+		returned, ok, _ := a.releases.TryRecv()
+		if !ok {
+			break
+		}
+		a.handleReturned(returned)
+	}
 	id := a.target.SessionID
 	admission, reply, mode := command.Admission, command.Reply, command.Mode
 	activated := false
