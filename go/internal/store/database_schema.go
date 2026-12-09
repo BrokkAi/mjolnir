@@ -784,16 +784,16 @@ func checkSchemaSupported(connection *Connection) error {
 }
 
 // openReadOnlyConnection opens a new read-only connection to path with the
-// strict readers' pragmas and verifies its schema. Holding
-// verifiedSchemas.RLock() coordinates the initial schema probe with
-// verifySchemaOnce's WAL conversion so a read-only probe never holds a shared
-// lock on a fresh rollback-journal file while a concurrent writer converts it
-// to WAL. The one setup for both openReaderStrict's misses and openReader's
-// unpooled test reads; callers own the connection (pooled or closed on return,
-// by home).
+// strict readers' pragmas and verifies its schema. Holding the per-store init
+// read lock coordinates the initial schema probe with verifySchemaOnce's WAL
+// conversion on the same database without stalling independent stores. The one
+// setup for both openReaderStrict's misses and openReader's unpooled test
+// reads; callers own the connection (pooled or closed on return, by home).
 func openReadOnlyConnection(path string) (*Connection, error) {
-	verifiedSchemas.RLock()
-	defer verifiedSchemas.RUnlock()
+	initMu, release := acquireStoreInitLock(schemaCacheKey(path))
+	defer release()
+	initMu.RLock()
+	defer initMu.RUnlock()
 	connection, err := openConnectionWith(path, "mode=ro")
 	if err != nil {
 		return nil, fmt.Errorf("open Mjolnir database read-only %s: %w", path, err)
@@ -846,30 +846,85 @@ func openReaderStrict(path string) (*reader, error) {
 	return reader, nil
 }
 
+type storeInitEntry struct {
+	mu   sync.RWMutex
+	refs int
+}
+
 // verifiedSchemas is the databases this process has already migrated. A
 // controller owns its store exclusively (`ControllerStoreGuard`), so a
 // schema verified once stays verified and later connections skip the
-// migration probes entirely. Its RWMutex also coordinates write-side WAL
-// conversion/migration with fresh read-only connection opens.
+// migration probes entirely. Its mutex guards only the in-memory maps; per-path
+// WAL conversion and read-only probe coordination uses the refcounted RWMutex
+// in locks so independent stores never block one another.
 var verifiedSchemas struct {
-	sync.RWMutex
+	sync.Mutex
 	paths map[string]struct{}
+	locks map[string]*storeInitEntry
 }
 
-// schemaCacheKey is the stable cache identity for a database. The file
-// itself may not exist yet, so the canonicalized parent directory carries
-// the identity.
+// acquireStoreInitLock returns the per-database RWMutex coordinating
+// verifySchemaOnce (write lock) with fresh openReadOnlyConnection probes (read
+// lock). Callers must invoke release after unlocking the returned RWMutex.
+func acquireStoreInitLock(key string) (*sync.RWMutex, func()) {
+	verifiedSchemas.Lock()
+	if verifiedSchemas.locks == nil {
+		verifiedSchemas.locks = map[string]*storeInitEntry{}
+	}
+	entry := verifiedSchemas.locks[key]
+	if entry == nil {
+		entry = &storeInitEntry{}
+		verifiedSchemas.locks[key] = entry
+	}
+	entry.refs++
+	verifiedSchemas.Unlock()
+	return &entry.mu, func() {
+		verifiedSchemas.Lock()
+		entry.refs--
+		if entry.refs == 0 && verifiedSchemas.locks[key] == entry {
+			delete(verifiedSchemas.locks, key)
+		}
+		verifiedSchemas.Unlock()
+	}
+}
+
+// schemaCacheKey is the stable cache identity for a database. The file and
+// immediate parent directory may not exist yet, so canonicalize the nearest
+// existing ancestor and reattach any missing trailing segments; symlinked
+// temp roots (such as /var -> /private/var on macOS) then resolve to the same
+// key before and after directory creation.
 func schemaCacheKey(path string) string {
 	parent, ok := schemaPathParent(path)
 	name := filepath.Base(path)
 	if !ok || parent == "" || name == ".." || name == "." || name == string(filepath.Separator) {
 		return path
 	}
-	canonical, err := core.Canonicalize(parent)
+	canonical, err := canonicalizeThroughMissing(parent)
 	if err != nil {
 		return path
 	}
 	return filepath.Join(canonical, name)
+}
+
+func canonicalizeThroughMissing(dir string) (string, error) {
+	clean := filepath.Clean(dir)
+	var tail []string
+	for {
+		if canonical, err := core.Canonicalize(clean); err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, canonical)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...), nil
+		}
+		parent := filepath.Dir(clean)
+		if parent == clean {
+			return "", os.ErrNotExist
+		}
+		tail = append(tail, filepath.Base(clean))
+		clean = parent
+	}
 }
 
 // verifySchemaOnce runs the migration ladder the first time this process
@@ -879,12 +934,14 @@ func schemaCacheKey(path string) string {
 // stores are never repaired.
 func verifySchemaOnce(path string, connection *Connection, refuseFenced bool) error {
 	key := schemaCacheKey(path)
-	verifiedSchemas.Lock()
-	defer verifiedSchemas.Unlock()
-	// Run every connection pragma, fence probe, and WAL conversion under
-	// verifiedSchemas.Lock() so no connection holds a shared rollback-journal
-	// lock (for instance from PRAGMA synchronous = FULL or readStoreFence)
-	// while another connection executes PRAGMA journal_mode = WAL.
+	initMu, release := acquireStoreInitLock(key)
+	defer release()
+	initMu.Lock()
+	defer initMu.Unlock()
+	// Run every connection pragma, fence probe, and WAL conversion under this
+	// store's init lock so no connection holds a shared rollback-journal lock
+	// (for instance from PRAGMA synchronous = FULL or readStoreFence) while
+	// another connection on the same store executes PRAGMA journal_mode = WAL.
 	if _, err := connection.Exec(storeBusyTimeout); err != nil {
 		return err
 	}
@@ -900,8 +957,9 @@ func verifySchemaOnce(path string, connection *Connection, refuseFenced bool) er
 	}
 	// Converting a fresh file to WAL fails at once with SQLITE_BUSY, without
 	// the busy handler, while another connection is migrating it. This lock
-	// is what keeps first opens from overlapping, so the conversion belongs
-	// under it. Once the file is WAL the pragma only reads the mode.
+	// is what keeps first opens of the same store from overlapping, so the
+	// conversion belongs under it. Once the file is WAL the pragma only reads
+	// the mode.
 	if _, err := connection.Exec("PRAGMA journal_mode = WAL;"); err != nil {
 		return err
 	}
@@ -913,13 +971,15 @@ func verifySchemaOnce(path string, connection *Connection, refuseFenced bool) er
 	if err != nil {
 		return err
 	}
+	verifiedSchemas.Lock()
 	_, verified := verifiedSchemas.paths[key]
+	verifiedSchemas.Unlock()
 	if state.revision > schemaVersion || (state.revision == schemaVersion && verified) {
 		// An older build must never run its repairs against a newer schema.
 		return state.ensureSupported()
 	}
-	// Holding the lock across the ladder keeps two first opens of the same
-	// database from running the additive migration steps against each other.
+	// Holding the per-store lock across the ladder keeps two first opens of the
+	// same database from running the additive migration steps against each other.
 	root := sessionsRootFor(path)
 	if err := migrateSchema(connection, &root); err != nil {
 		return err
@@ -931,10 +991,12 @@ func verifySchemaOnce(path string, connection *Connection, refuseFenced bool) er
 	if err := state.ensureSupported(); err != nil {
 		return err
 	}
+	verifiedSchemas.Lock()
 	if verifiedSchemas.paths == nil {
 		verifiedSchemas.paths = map[string]struct{}{}
 	}
 	verifiedSchemas.paths[key] = struct{}{}
+	verifiedSchemas.Unlock()
 	return nil
 }
 

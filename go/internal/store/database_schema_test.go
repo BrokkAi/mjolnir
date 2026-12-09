@@ -5283,4 +5283,25 @@ func TestOpenReaderBootstrapsMissingAndUnmigratedTestStoreThenPools(t *testing.T
 			t.Fatalf("future schema reason = %T, want Incompatible", mismatch.Reason)
 		}
 	}
+
+	// Holding store A's init lock must not block opening an independent store B.
+	storeAPath := filepath.Join(t.TempDir(), "store-a.sqlite3")
+	storeBPath := filepath.Join(t.TempDir(), "store-b.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(storeBPath) })
+	initA, releaseA := acquireStoreInitLock(schemaCacheKey(storeAPath))
+	initA.Lock()
+	readerB, err := openReader(storeBPath)
+	initA.Unlock()
+	releaseA()
+	if err != nil {
+		t.Fatalf("openReader on independent store B failed while store A init lock was held: %v", err)
+	}
+	readerB.Close()
+
+	verifiedSchemas.Lock()
+	leakedLocks := len(verifiedSchemas.locks)
+	verifiedSchemas.Unlock()
+	if leakedLocks != 0 {
+		t.Fatalf("verifiedSchemas.locks retained %d entries after all opens finished, want 0", leakedLocks)
+	}
 }
