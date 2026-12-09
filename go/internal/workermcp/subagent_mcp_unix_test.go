@@ -525,53 +525,16 @@ func TestSendMessageToEachRunsConcurrentlyAndPreservesOrderedResults(t *testing.
 	}
 }
 
-// A request the daemon claimed before it stopped may have delivered the
-// message, so a batch whose other recipients were refused is not a tool
-// error: an error would invite a retry that delivers it twice.
-func TestSendMessageToEachCountsAnAcceptedUnknownOutcomeAsTaken(t *testing.T) {
-	socket := subagentSocket(t)
-	listener := subagentListen(t, socket)
-	refused := workerReplyWithMessage(t, false, `{"status":"failed","via":"turn","error":"unknown session"}`)
-	unknown := workerReplyWithMessage(t, true, `{"status":"daemon_unavailable_outcome_unknown","accepted":true,"claimed":true,"error":"The Mjolnir daemon claimed this send_message request before stopping collection, so its outcome is unknown."}`)
-	serve := func(conn net.Conn, _ *bufio.Reader, line []byte) error {
-		var request core.SubagentToolRequest
-		if err := json.Unmarshal(line, &request); err != nil {
-			return err
-		}
-		reply := refused
-		if request.Action.(core.SubagentToolActionSendMessage).ChildSessionID == "claimed" {
-			reply = unknown
-		}
-		_, err := conn.Write([]byte(reply + "\n"))
-		return err
-	}
-	first, second := subagentServeOne(listener, serve), subagentServeOne(listener, serve)
-	value, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
-		`{"name":"send_message","arguments":{"session_ids":["refused","claimed"],"message":"hello"}}`,
-		ProgressSilent(20*time.Millisecond), time.Second)
-	if err != nil || isError {
-		t.Fatalf("an accepted unknown outcome must not make the batch a tool error: value=%v isError=%t err=%v", value, isError, err)
-	}
-	for _, done := range []<-chan error{first, second} {
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
-	}
-	results, ok := subagentValue(value, "results").([]any)
-	if !ok || len(results) != 2 || !subagentHas(results[0], "error") || !subagentHas(results[1], "error") ||
-		subagentValue(results[1], "accepted") != true {
-		t.Fatalf("each entry must keep its own error: %#v", value)
-	}
-}
-
-func TestSendMessageAllFailuresAndSingleRecipientShape(t *testing.T) {
+func TestSendMessageAllFailedBatchAndSingleRecipientShape(t *testing.T) {
 	// With no listener each independent exchange fails at the socket boundary.
 	socket := filepath.Join(t.TempDir(), "missing.sock")
 	value, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
 		`{"name":"send_message","arguments":{"session_ids":["one","two"],"message":"hello"}}`,
 		ProgressSilent(20*time.Millisecond), 100*time.Millisecond)
-	if err != nil || !isError {
-		t.Fatalf("all failures must be a tool error: value=%v isError=%t err=%v", value, isError, err)
+	// An exchange error can follow a delivery whose reply was lost, so even
+	// an all-failed batch is not a call-level error that invites a retry.
+	if err != nil || isError {
+		t.Fatalf("a batch must not be a tool error: value=%v isError=%t err=%v", value, isError, err)
 	}
 	results, ok := subagentValue(value, "results").([]any)
 	if !ok || len(results) != 2 || !subagentHas(results[0], "error") || !subagentHas(results[1], "error") {

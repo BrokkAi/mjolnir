@@ -141,8 +141,8 @@ child sessions in the same target and filesystem:
   delivery confirmation; do not resend it. `list_agents` shows pending messages
   and delivery failures, marked `via: mailbox` or `via: turn`. To send the same
   message to several children, pass `session_ids` instead of `session_id`; each
-  recipient gets its own delivery and its own entry in `results`, so check every
-  entry.
+  recipient gets its own delivery and its own entry in `results`. The call is not
+  marked as an error when some or all recipients fail, so check every entry.
 - `close` — stop a child and keep its conversation.
 - `ask_oracle` — listed when the user configured an oracle model. Consult a
   strong read-only advisor before a hard-to-reverse decision; send the decision,

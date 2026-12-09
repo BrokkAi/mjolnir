@@ -751,10 +751,11 @@ func subagentMCPExecute(socket string, action core.SubagentToolAction, progress 
 //
 // The answer lists every recipient's result in the order given, each the
 // single-recipient answer with `recipient` set to the ID as the caller wrote
-// it. It is a tool error only when no recipient took the message, counting
-// an accepted request with an unknown outcome as taken: after a partial
-// success, an error would invite a retry that sends the message again to
-// the recipients that already have it.
+// it. Once the recipients pass validation the call is never a tool error,
+// even when every recipient failed: whether a failed send went out can be
+// unknown (an accepted request whose daemon stopped, a reply lost after
+// delivery), and a call-level error would invite a retry of the whole batch
+// that delivers twice. Each entry says what happened to its recipient.
 func sendMessageToEach(socket string, recipients []string, message string, progress *Progress, budget func(core.SubagentToolAction) time.Duration) (any, bool, error) {
 	if err := checkRecipients(recipients); err != nil {
 		return nil, false, err
@@ -799,7 +800,6 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 		}
 	}
 	results := make([]any, 0, len(recipients))
-	noneTook := true
 	for i, outcome := range outcomes {
 		entry := jsonvalue.Object{{Key: "recipient", Value: recipients[i]}}
 		if outcome.err != nil {
@@ -818,15 +818,9 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 			}
 			entry.Set("error", text)
 		}
-		// An error that says Mjolnir accepted the request (the daemon
-		// claimed it, then stopped) has an unknown outcome: the message may
-		// have gone out, so it counts as taken.
-		if accepted, _ := entry.Get("accepted"); outcome.err == nil && (!outcome.isError || accepted == true) {
-			noneTook = false
-		}
 		results = append(results, entry)
 	}
-	return subagentObject("results", results), noneTook, nil
+	return subagentObject("results", results), false, nil
 }
 
 // checkRecipients refuses an empty recipient list and overlapping entries.
@@ -1341,7 +1335,7 @@ func runReview(reader io.Reader, writer io.Writer, socket string, harness *core.
 func sendMessageTool() jsonvalue.Object {
 	return tool(
 		"send_message",
-		"Send a message to another Mjolnir session, including managed children, by `session_id`, using its full ID or a unique case-insensitive hexadecimal prefix of at least 8 characters. Mjolnir refuses your own session, an unknown or destroyed target, and a stopped (suspended) target. A parked child is restarted before delivery. The parked child starts a turn and can take tens of seconds. Supported mid-turn harnesses, including OpenAI-backed Codex, deliver to a busy recipient at the next tool boundary without turn cancellation. An idle recipient wakes. When mailbox delivery is unavailable, Mjolnir queues a turn. A session that is still starting accepts the message and queues it until startup ends. If startup fails, you are told the message was not delivered. The response includes the resolved full session ID and delivery timing when the worker reports it. The recipient sees your full session ID and a reply instruction; they can use send_message with that ID or its unique prefix. To send the same message to several sessions, pass `session_ids` instead of `session_id`. Mjolnir delivers to each recipient separately, so one refused recipient does not stop the others, and returns `results` in the order given, each with `recipient` and that recipient's answer or `error`. The call is an error only when no recipient took the message. Do not poll, and do not resend an acknowledged message.",
+		"Send a message to another Mjolnir session, including managed children, by `session_id`, using its full ID or a unique case-insensitive hexadecimal prefix of at least 8 characters. Mjolnir refuses your own session, an unknown or destroyed target, and a stopped (suspended) target. A parked child is restarted before delivery. The parked child starts a turn and can take tens of seconds. Supported mid-turn harnesses, including OpenAI-backed Codex, deliver to a busy recipient at the next tool boundary without turn cancellation. An idle recipient wakes. When mailbox delivery is unavailable, Mjolnir queues a turn. A session that is still starting accepts the message and queues it until startup ends. If startup fails, you are told the message was not delivered. The response includes the resolved full session ID and delivery timing when the worker reports it. The recipient sees your full session ID and a reply instruction; they can use send_message with that ID or its unique prefix. To send the same message to several sessions, pass `session_ids` instead of `session_id`. Mjolnir delivers to each recipient separately, so one refused recipient does not stop the others, and returns `results` in the order given, each with `recipient` and that recipient's answer or `error`. The call itself is not marked as an error when recipients fail, so check every entry in `results` and resend only to a recipient whose entry says it was not accepted. Do not poll, and do not resend an acknowledged message.",
 		subagentObject(
 			"type", "object",
 			"properties", subagentObject(

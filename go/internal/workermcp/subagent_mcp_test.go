@@ -693,7 +693,7 @@ func TestInitializeAndToolListDeliverConciseParentAndChildContracts(t *testing.T
 					"queues a turn",
 					"full session ID",
 					"`session_ids`",
-					"only when no recipient took the message",
+					"check every entry in `results`",
 				} {
 					if !strings.Contains(description, behavior) {
 						t.Fatal(description)
