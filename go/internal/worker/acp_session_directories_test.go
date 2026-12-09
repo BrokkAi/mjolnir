@@ -77,9 +77,9 @@ func openSessionWithDirectories(t *testing.T, initialize map[string]any, spec La
 			}
 		}
 	}()
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(32)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	driverDone := make(chan struct{})
 	go func() {
 		defer close(driverDone)
@@ -88,7 +88,8 @@ func openSessionWithDirectories(t *testing.T, initialize map[string]any, spec La
 	var warnings []string
 	for opened := false; !opened; {
 		select {
-		case event := <-events:
+		case <-events.Ready():
+			event, _, _ := events.TryRecv()
 			switch event := event.(type) {
 			case core.RuntimeEventWarning:
 				warnings = append(warnings, event.Message)
@@ -100,10 +101,13 @@ func openSessionWithDirectories(t *testing.T, initialize map[string]any, spec La
 			t.Fatal("the session opens or the worker reports why not")
 		}
 	}
-	close(requests)
+	requests.rx.Close()
 	// Rust drops the event receiver: nothing more is read.
 	go func() {
-		for range events {
+		for {
+			if _, ok := events.Recv(context.Background()); !ok {
+				return
+			}
 		}
 	}()
 	select {

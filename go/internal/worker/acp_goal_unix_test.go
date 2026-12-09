@@ -19,6 +19,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -131,10 +132,11 @@ func goalUpdateText(update json.RawMessage) string {
 
 // goalNext waits up to limit for the next runtime event; ok is false when
 // the channel closed.
-func goalNext(t *testing.T, events <-chan core.RuntimeEvent, limit time.Duration) (core.RuntimeEvent, bool) {
+func goalNext(t *testing.T, events *async.MpscReceiver[core.RuntimeEvent], limit time.Duration) (core.RuntimeEvent, bool) {
 	t.Helper()
 	select {
-	case event, ok := <-events:
+	case <-events.Ready():
+		event, ok, _ := events.TryRecv()
 		return event, ok
 	case <-time.After(limit):
 		t.Fatal("the runtime must make progress")
@@ -157,13 +159,14 @@ func goalFileExists(path string) bool {
 // goalAwaitStopped is Rust's `drop(tx); while receive.recv().await.is_some()
 // {}` followed by the bounded wait for the runtime task: Run never closes
 // events, so the drain ends when Run returns rather than outliving the test.
-func goalAwaitStopped(t *testing.T, requests chan<- CommandRequest, events <-chan core.RuntimeEvent, runtime <-chan error) {
+func goalAwaitStopped(t *testing.T, requests *commandChannel, events *async.MpscReceiver[core.RuntimeEvent], runtime <-chan error) {
 	t.Helper()
-	close(requests)
+	requests.rx.Close()
 	deadline := time.After(10 * time.Second)
 	for {
 		select {
-		case <-events:
+		case <-events.Ready():
+			events.TryRecv()
 		case err := <-runtime:
 			if err != nil {
 				t.Fatal(err)
@@ -319,14 +322,14 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 			owner := weak.Make(relay)
 			spec.TerminalOwner = &owner
 		}
-		requests := make(chan CommandRequest, 8)
+		requests := newCommandChannel(8)
 		eventsQueue := newRuntimeEventQueue(8)
-		events := eventsQueue.receiver()
+		events := eventsQueue.rx
 		if queuedPrompt {
-			requests <- CommandRequestPrompt{RequestID: "queued-work", Prompt: []schema.ContentBlock{acpTestsText("queued work")}}
+			sendTestCommand(requests, CommandRequestPrompt{RequestID: "queued-work", Prompt: []schema.ContentBlock{acpTestsText("queued work")}})
 		}
 		runtime := make(chan error, 1)
-		go func() { runtime <- Run(spec, requests, RuntimeEventSenderFrom(eventsQueue)) }()
+		go func() { runtime <- Run(spec, requests.rx, RuntimeEventSenderFrom(eventsQueue)) }()
 		if refuseOpen {
 			// Rust reads events until the runtime drops its sender; Run never
 			// closes events, so read until it returns and then drain what it
@@ -347,12 +350,14 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 		refusing:
 			for {
 				select {
-				case event := <-events:
+				case <-events.Ready():
+					event, _, _ := events.TryRecv()
 					observe(event)
 				case err := <-runtime:
 					for drained := false; !drained; {
 						select {
-						case event := <-events:
+						case <-events.Ready():
+							event, _, _ := events.TryRecv()
 							observe(event)
 						default:
 							drained = true
@@ -424,7 +429,7 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 					}
 				}
 				resolved := make(chan error, 1)
-				requests <- CommandRequestResolveElicitation{ElicitationID: core.RecoveryID, Response: response, Resolved: resolved}
+				sendTestCommand(requests, CommandRequestResolveElicitation{ElicitationID: core.RecoveryID, Response: response, Resolved: resolved})
 
 				var cut *LiveBaselineReceiver
 				if trackCut {
@@ -485,7 +490,8 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 					select {
 					case result = <-resolved:
 						break acknowledging
-					case event := <-events:
+					case <-events.Ready():
+						event, _, _ := events.TryRecv()
 						goalRecord(t, relay, inFlight, event)
 					case err := <-runtime:
 						t.Fatalf("the runtime stopped before answering: %v", err)
@@ -524,7 +530,8 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 									t.Fatal(baseline.Err)
 								}
 								break releasing
-							case event := <-events:
+							case <-events.Ready():
+								event, _, _ := events.TryRecv()
 								goalRecord(t, relay, inFlight, event)
 							case <-deadline:
 								t.Fatal("a proven rejection must release its reservation")
@@ -591,7 +598,7 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 				}
 			}
 		}
-		requests <- CommandRequestClose{RequestID: "close"}
+		sendTestCommand(requests, CommandRequestClose{RequestID: "close"})
 	closing:
 		for {
 			event, ok := goalNext(t, events, 10*time.Second)
@@ -644,11 +651,11 @@ func TestGoalControlsWorkDuringPromptsAndPendingResumeWithLargeOutput(t *testing
 			}, root)
 			spec.GoalRecovery = context
 			spec.Harness = harness
-			requests := make(chan CommandRequest, 8)
+			requests := newCommandChannel(8)
 			eventsQueue := newRuntimeEventQueue(2)
-			events := eventsQueue.receiver()
+			events := eventsQueue.rx
 			runtime := make(chan error, 1)
-			go func() { runtime <- Run(spec, requests, RuntimeEventSenderFrom(eventsQueue)) }()
+			go func() { runtime <- Run(spec, requests.rx, RuntimeEventSenderFrom(eventsQueue)) }()
 			next := func() core.RuntimeEvent {
 				event, ok := goalNext(t, events, 10*time.Second)
 				if !ok {
@@ -679,18 +686,18 @@ func TestGoalControlsWorkDuringPromptsAndPendingResumeWithLargeOutput(t *testing
 				}
 			}
 			if foreground {
-				requests <- CommandRequestPrompt{
+				sendTestCommand(requests, CommandRequestPrompt{
 					RequestID: "work",
 					Prompt:    []schema.ContentBlock{acpFeaturesText("work")},
-				}
+				})
 				awaitText("prompt-started")
 			}
 			if harness == core.HarnessKindCodex {
-				requests <- CommandRequestGoalControl{RequestID: "resume", Action: core.GoalControlActionResume}
+				sendTestCommand(requests, CommandRequestGoalControl{RequestID: "resume", Action: core.GoalControlActionResume})
 				awaitText("resume-pending")
-				requests <- CommandRequestGoalControl{RequestID: "pause", Action: core.GoalControlActionPause}
+				sendTestCommand(requests, CommandRequestGoalControl{RequestID: "pause", Action: core.GoalControlActionPause})
 			} else {
-				requests <- CommandRequestGoalControl{RequestID: "unsupported", Action: core.GoalControlActionPause}
+				sendTestCommand(requests, CommandRequestGoalControl{RequestID: "unsupported", Action: core.GoalControlActionPause})
 			}
 			bytes := 0
 		controls:
@@ -712,7 +719,7 @@ func TestGoalControlsWorkDuringPromptsAndPendingResumeWithLargeOutput(t *testing
 				default:
 				}
 			}
-			requests <- CommandRequestGoalControl{RequestID: "clear", Action: core.GoalControlActionClear}
+			sendTestCommand(requests, CommandRequestGoalControl{RequestID: "clear", Action: core.GoalControlActionClear})
 			want := 1
 			if harness == core.HarnessKindCodex {
 				want = 2
@@ -744,7 +751,7 @@ func TestGoalControlsWorkDuringPromptsAndPendingResumeWithLargeOutput(t *testing
 			if snapshot != nil {
 				t.Fatal("late resume acknowledgement must not reactivate a cleared goal")
 			}
-			requests <- CommandRequestGoalControl{RequestID: "denied", Action: core.GoalControlActionClear}
+			sendTestCommand(requests, CommandRequestGoalControl{RequestID: "denied", Action: core.GoalControlActionClear})
 			for {
 				if rejected, ok := next().(core.RuntimeEventCommandRejected); ok {
 					if rejected.RequestID != "denied" || !strings.Contains(rejected.Message, "control denied by test adapter") {
@@ -754,16 +761,16 @@ func TestGoalControlsWorkDuringPromptsAndPendingResumeWithLargeOutput(t *testing
 				}
 			}
 			if harness == core.HarnessKindCodex {
-				requests <- CommandRequestGoalControl{RequestID: "unfinished-resume", Action: core.GoalControlActionResume}
+				sendTestCommand(requests, CommandRequestGoalControl{RequestID: "unfinished-resume", Action: core.GoalControlActionResume})
 				awaitText("resume-pending")
-				requests <- CommandRequestCancel{RequestID: "cancel"}
+				sendTestCommand(requests, CommandRequestCancel{RequestID: "cancel"})
 				for {
 					if _, ok := next().(core.RuntimeEventCancelApplied); ok {
 						break
 					}
 				}
 			}
-			requests <- CommandRequestClose{RequestID: "close"}
+			sendTestCommand(requests, CommandRequestClose{RequestID: "close"})
 			for {
 				if _, ok := next().(core.RuntimeEventCloseApplied); ok {
 					break

@@ -30,7 +30,7 @@ func processIsGone(pid int) bool {
 func TestUserShellCompletesAtLeaderExitAndStopsADescendantHoldingThePipes(t *testing.T) {
 	cwd := t.TempDir()
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	shells := NewUserShellRegistry(cwd, map[string]string{}, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
 	if err := shells.Start(

@@ -27,6 +27,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -97,12 +98,12 @@ for line in sys.stdin:
     if ident is not None:
         emit({'jsonrpc':'2.0','id':ident,'result':result})
 `, "__NATIVE__", native))
-		requests := make(chan CommandRequest, 4)
+		requests := newCommandChannel(4)
 		// A channel that holds one event and is not read at first keeps the
 		// session task waiting on its own sends while the notification
 		// handler runs, which is the order that exposed the race.
 		eventsQueue := newRuntimeEventQueue(1)
-		events := eventsQueue.receiver()
+		events := eventsQueue.rx
 		spec := acpTestsSpec(core.HarnessKindClaude, "python3", temp)
 		spec.Args = []string{script}
 		spec.ResumeSession = acpTestsStringPointer("native")
@@ -132,7 +133,7 @@ for line in sys.stdin:
 			default:
 			}
 		}
-		close(requests)
+		requests.rx.Close()
 		runner.abort()
 		acpTestsDrain(events, runner)
 		runner.waitBriefly(ioTimeout)
@@ -200,9 +201,9 @@ for line in sys.stdin:
     if ident is not None:
         emit({'jsonrpc':'2.0','id':ident,'result':result})
 `)
-		requests := make(chan CommandRequest, 4)
+		requests := newCommandChannel(4)
 		eventsQueue := newRuntimeEventQueue(64)
-		events := eventsQueue.receiver()
+		events := eventsQueue.rx
 		spec := acpTestsSpec(harness, "python3", temp)
 		spec.Args = []string{script}
 		spec.ResumeSession = acpTestsStringPointer("native")
@@ -232,7 +233,7 @@ for line in sys.stdin:
 				started = true
 			case core.RuntimeEventSessionConfigured:
 				if started {
-					requests <- acpTestsPromptRequest("new-turn", "continue")
+					sendTestCommand(requests, acpTestsPromptRequest("new-turn", "continue"))
 					started = false
 				}
 			case core.RuntimeEventPromptFinished:
@@ -243,7 +244,7 @@ for line in sys.stdin:
 			default:
 			}
 		}
-		close(requests)
+		requests.rx.Close()
 		if _, err := runner.wait(t, 10*time.Second, "the runtime ends with its requests"); err != nil {
 			t.Fatal(err)
 		}
@@ -390,9 +391,9 @@ for line in sys.stdin:
             time.sleep(0.01)
         break
 `))
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindCodex, "python3", temp)
 	spec.Args = []string{script}
 	if sendPrompt {
@@ -431,7 +432,7 @@ for line in sys.stdin:
 					t.Fatal(err)
 				}
 			} else if !promptSent {
-				requests <- acpTestsPromptRequest("prompt-1", "do work")
+				sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "do work"))
 				promptSent = true
 			}
 		case core.RuntimeEventPromptFinished:
@@ -465,7 +466,7 @@ for line in sys.stdin:
 	if !slices.Equal(replay, wantReplay) {
 		t.Fatalf("replay %q, want %q", replay, wantReplay)
 	}
-	close(requests)
+	requests.rx.Close()
 	if _, err := runner.wait(t, 5*time.Second, "the runtime ends with its requests"); err != nil {
 		t.Fatal(err)
 	}
@@ -538,9 +539,9 @@ for line in sys.stdin:
     write({"jsonrpc": "2.0", "id": ident, "result": {}})
 `))
 
-	requests := make(chan CommandRequest, 1)
+	requests := newCommandChannel(1)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindCodex, "python3", temp)
 	spec.Args = []string{script}
 	spec.SubagentMCPSocket = &SubagentMcpSocket{
@@ -576,7 +577,7 @@ for line in sys.stdin:
 			}
 			if !promptSent {
 				// A thread is only resumed once it has been used.
-				requests <- acpTestsPromptRequest("prompt-1", "do work")
+				sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "do work"))
 				promptSent = true
 			}
 		case core.RuntimeEventStopped:
@@ -588,7 +589,7 @@ for line in sys.stdin:
 		t.Fatalf("the second open is a resume: %v", started)
 	}
 
-	close(requests)
+	requests.rx.Close()
 	if _, err := runner.wait(t, 10*time.Second, "closing the command channel must end the runtime"); err != nil {
 		t.Fatalf("a relaunched bridge must not fail the worker: %v", err)
 	}
@@ -664,9 +665,9 @@ while True:
         write({"jsonrpc": "2.0", "id": ident, "result": {}})
 `, "__MARKER__", acpTestsPythonPath(t, marker)))
 
-	requests := make(chan CommandRequest, 1)
+	requests := newCommandChannel(1)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	profile := filepath.Join(temp, "profile")
 	if err := os.MkdirAll(profile, 0o755); err != nil {
 		t.Fatal(err)
@@ -721,7 +722,7 @@ while True:
 		t.Fatalf("the second open is a resume: %v", started)
 	}
 
-	close(requests)
+	requests.rx.Close()
 	if _, err := runner.wait(t, ioTimeout, "closing the command channel must end the runtime"); err != nil {
 		t.Fatalf("a recovered bridge must not fail the worker: %v", err)
 	}
@@ -772,9 +773,9 @@ while True:
         write({"jsonrpc": "2.0", "id": ident, "result": {}})
 `, "__INITIALIZES__", acpTestsPythonPath(t, initializes)))
 
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindKimi, "python3", temp)
 	spec.Args = []string{script}
 	runner := acpTestsStartRun(spec, requests, eventsQueue)
@@ -800,16 +801,16 @@ while True:
 		started, ok := event.(core.RuntimeEventSessionStarted)
 		return ok && !started.Resumed
 	})
-	requests <- acpTestsPromptRequest("prompt-1", "go")
+	sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "go"))
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		update, ok := acpTestsUpdateValue(t, event)
 		return ok && acpTestsGet(update, "content", "text") == "prompt-ready"
 	})
-	requests <- CommandRequestCancel{RequestID: "cancel-1"}
+	sendTestCommand(requests, CommandRequestCancel{RequestID: "cancel-1"})
 	waitForFinishedPrompt()
 
 	// The bridge that acknowledged the cancel serves the next prompt too.
-	requests <- acpTestsPromptRequest("prompt-2", "carry on")
+	sendTestCommand(requests, acpTestsPromptRequest("prompt-2", "carry on"))
 	waitForFinishedPrompt()
 	if !slices.Equal(finished, []string{"prompt-1", "prompt-2"}) {
 		t.Fatalf("finished %q", finished)
@@ -822,16 +823,16 @@ while True:
 		t.Fatalf("the second prompt must run on the bridge that was already open: %q", recorded)
 	}
 
-	close(requests)
+	requests.rx.Close()
 	if _, err := runner.wait(t, ioTimeout, "closing the command channel ends the runtime"); err != nil {
 		t.Fatalf("an acknowledged cancel keeps the runtime healthy: %v", err)
 	}
 }
 
 func TestBridgeExitDuringInitializeReturnsAnActionableError(t *testing.T) {
-	requests := make(chan CommandRequest, 1)
+	requests := newCommandChannel(1)
 	eventsQueue := newRuntimeEventQueue(16)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindKimi, "sh", acpTestsCurrentDir(t))
 	spec.Args = []string{
 		"-c",
@@ -861,7 +862,7 @@ func TestBridgeExitDuringInitializeReturnsAnActionableError(t *testing.T) {
 
 	var reported []core.RuntimeEvent
 	for {
-		event, ok := acpTestsTryRecv(events)
+		event, ok := acpTestsTryRecvEvent(events)
 		if !ok {
 			break
 		}
@@ -888,13 +889,13 @@ func TestBridgeLaunchFailureIsReportedBeforeTheRuntimeStops(t *testing.T) {
 		{filepath.Join(temp, "missing-acp-bridge"), temp},
 		{"sh", filepath.Join(temp, "missing-checkout")},
 	} {
-		requests := make(chan CommandRequest, 1)
+		requests := newCommandChannel(1)
 		eventsQueue := newRuntimeEventQueue(16)
-		events := eventsQueue.receiver()
+		events := eventsQueue.rx
 		spec := acpTestsSpec(core.HarnessKindKimi, launch.bridge, launch.cwd)
 		spec.ExecutionPolicy = core.ExecutionPolicyUnconstrained
 
-		err := Run(spec, requests, RuntimeEventSenderFrom(eventsQueue))
+		err := Run(spec, requests.rx, RuntimeEventSenderFrom(eventsQueue))
 		if err == nil {
 			t.Fatalf("launching %s in %s must fail", launch.bridge, launch.cwd)
 		}
@@ -914,11 +915,11 @@ func TestBridgeLaunchFailureIsReportedBeforeTheRuntimeStops(t *testing.T) {
 				t.Fatal(rendered)
 			}
 		}
-		if fault, ok := acpTestsReceive(t, events, ioTimeout, "the failure is reported").(core.RuntimeEventSessionFault); !ok ||
+		if fault, ok := acpTestsReceiveEvent(t, events, ioTimeout, "the failure is reported").(core.RuntimeEventSessionFault); !ok ||
 			!strings.Contains(fault.Message, "ACP runtime failed") {
 			t.Fatalf("the first report is the failure: %#v", fault)
 		}
-		if _, ok := acpTestsReceive(t, events, ioTimeout, "the stop is reported").(core.RuntimeEventStopped); !ok {
+		if _, ok := acpTestsReceiveEvent(t, events, ioTimeout, "the stop is reported").(core.RuntimeEventStopped); !ok {
 			t.Fatal("the stop follows the failure")
 		}
 	}
@@ -1047,12 +1048,12 @@ func assertUnusedNativeSessionIsReplaced(t *testing.T, harness core.HarnessKind,
 	if err != nil {
 		t.Fatal(err)
 	}
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	// Work the worker queued before the session opened must survive the
 	// replacement and run on the new thread.
-	requests <- acpTestsPromptRequest("queued-prompt", "do the queued work")
+	sendTestCommand(requests, acpTestsPromptRequest("queued-prompt", "do the queued work"))
 	runner := acpTestsStartRun(missingNativeSessionSpec(temp, script, harness, relay.NativeSessionHistory()), requests, eventsQueue)
 	defer runner.abort()
 
@@ -1090,7 +1091,7 @@ func assertUnusedNativeSessionIsReplaced(t *testing.T, harness core.HarnessKind,
 	}) {
 		t.Fatalf("the replacement must be reported: %q", warnings)
 	}
-	close(requests)
+	requests.rx.Close()
 	if _, err := runner.wait(t, 10*time.Second, "the runtime ends with its requests"); err != nil {
 		t.Fatal(err)
 	}
@@ -1112,9 +1113,9 @@ func TestAnUnusedClaudeSessionIsReplacedInTheSameSessionAfterUpgrade(t *testing.
 func TestAUsedCodexThreadCodexCannotFindFailsInsteadOfStartingOver(t *testing.T) {
 	temp := t.TempDir()
 	script := missingNativeSessionScript(t, temp, missingCodexThreadError())
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	runner := acpTestsStartRun(missingNativeSessionSpec(temp, script, core.HarnessKindCodex, NativeSessionHistoryMayHaveHistory), requests, eventsQueue)
 	defer runner.abort()
 
@@ -1130,7 +1131,7 @@ func TestAUsedCodexThreadCodexCannotFindFailsInsteadOfStartingOver(t *testing.T)
 	}
 	var reported []core.RuntimeEvent
 	for {
-		event, ok := acpTestsTryRecv(events)
+		event, ok := acpTestsTryRecvEvent(events)
 		if !ok {
 			break
 		}
@@ -1142,7 +1143,7 @@ func TestAUsedCodexThreadCodexCannotFindFailsInsteadOfStartingOver(t *testing.T)
 	}) {
 		t.Fatalf("a used thread must never be replaced: %#v", reported)
 	}
-	close(requests)
+	requests.rx.Close()
 }
 
 // Hard-won: ad4c24b: worker-local retirement must traverse the real FIFO without serialization.
@@ -1168,8 +1169,8 @@ for line in sys.stdin:
 	spec.Cwd = temp
 	owner := weak.Make(relay)
 	spec.TerminalOwner = &owner
-	requests := make(chan CommandRequest, 1)
-	close(requests)
+	requests := newCommandChannel(1)
+	requests.rx.Close()
 	eventsQueue := newRuntimeEventQueue(64)
 	wakes := newDispatchWakeChannel()
 	unusedCommands := newCommandChannel(1)
@@ -1375,7 +1376,7 @@ type scriptedObservedEvents struct {
 type scriptedRuntime struct {
 	agent    scriptedAgent
 	observed *scriptedObservedEvents
-	requests chan<- CommandRequest
+	requests *commandChannel
 	driver   *acpTestsDriver
 	// bridge is the bridge side of the duplex stream; closing it aborts the
 	// bridge.
@@ -1390,7 +1391,7 @@ type scriptedRuntime struct {
 // which is also what tears the terminals down.
 func (r *scriptedRuntime) stop(t *testing.T) {
 	t.Helper()
-	close(r.requests)
+	r.requests.rx.Close()
 	restart, err := r.driver.wait(t, answerTimeout, "closing the command channel must end the runtime")
 	if err != nil {
 		t.Fatalf("terminal work must not fail the runtime: %v", err)
@@ -1428,9 +1429,9 @@ func startScriptedRuntimeWithPause(t *testing.T, terminalOwner *weak.Pointer[Rel
 	answers := make(chan map[string]any, 1024)
 	go clientRequestBridge(t, bridgeStream, scripted, answers)
 
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	toolsInFlight := &core.ToolsInFlight{}
 	if terminalOwner != nil {
 		if owner := terminalOwner.Value(); owner != nil {
@@ -1457,10 +1458,12 @@ func startScriptedRuntimeWithPause(t *testing.T, terminalOwner *weak.Pointer[Rel
 		for {
 			var event core.RuntimeEvent
 			select {
-			case event = <-events:
+			case <-events.Ready():
+				event, _, _ = events.TryRecv()
 			case <-driver.finished:
 				select {
-				case event = <-events:
+				case <-events.Ready():
+					event, _, _ = events.TryRecv()
 				default:
 					return
 				}
@@ -1839,7 +1842,7 @@ func TestCancelKillsLiveClientTerminals(t *testing.T) {
 		t.Fatalf("a live terminal must serve its output: %q", running)
 	}
 
-	runner.requests <- CommandRequestCancel{RequestID: "cancel-terminals"}
+	sendTestCommand(runner.requests, CommandRequestCancel{RequestID: "cancel-terminals"})
 
 	// The answer's own bound is the cancel's: it must kill the terminal so
 	// wait_for_exit can finish.
@@ -1961,7 +1964,7 @@ func acpTestsAwaitResolution(t *testing.T, resolution <-chan ReloadResolution, w
 }
 
 // acpTestsAwaitConfigured reads events until the session is configured.
-func acpTestsAwaitConfigured(t *testing.T, events <-chan core.RuntimeEvent, driver *acpTestsDriver) {
+func acpTestsAwaitConfigured(t *testing.T, events *async.MpscReceiver[core.RuntimeEvent], driver *acpTestsDriver) {
 	t.Helper()
 	var seen []string
 	for {
@@ -2002,9 +2005,9 @@ for line in sys.stdin:
 `,
 	}
 
-	requests := make(chan CommandRequest, 8)
+	requests := newCommandChannel(8)
 	eventsQueue := newRuntimeEventQueue(32)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	runtime := acpTestsStartRun(spec, requests, eventsQueue)
 
 	acpTestsAwaitConfigured(t, events, runtime)
@@ -2012,12 +2015,12 @@ for line in sys.stdin:
 	badLaunch := launchConfig(temp)
 	badLaunch.Cwd = filepath.Join(temp, "nonexistent-reload-cwd")
 	resolution := make(chan ReloadResolution, 1)
-	requests <- CommandRequestReloadLaunchConfig{
+	sendTestCommand(requests, CommandRequestReloadLaunchConfig{
 		Environment:           badLaunch.Environment,
 		LaunchConfig:          &badLaunch,
 		AdditionalDirectories: []string{},
 		Resolved:              newReloadAck(resolution),
-	}
+	})
 
 	outcome := acpTestsAwaitResolution(t, resolution, "reload reply channel should carry the startup failure")
 	if outcome.Kind != ReloadResolutionRefusedBeforeCommit {
@@ -2077,9 +2080,9 @@ if "%[1]s" == "ses-initial":
 	spec.Command = "python3"
 	spec.Args = []string{"-u", "-c", bridgeScript("ses-initial")}
 
-	requests := make(chan CommandRequest, 8)
+	requests := newCommandChannel(8)
 	eventsQueue := newRuntimeEventQueue(32)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	runtime := acpTestsStartRun(spec, requests, eventsQueue)
 
 	acpTestsAwaitConfigured(t, events, runtime)
@@ -2141,7 +2144,7 @@ if "%[1]s" == "ses-initial":
 		t.Fatal(err)
 	}
 	resolution := make(chan ReloadResolution, 1)
-	requests <- CommandRequestReloadLaunchConfig{
+	sendTestCommand(requests, CommandRequestReloadLaunchConfig{
 		Environment:           nextLaunch.Environment,
 		Command:               &nextCommand,
 		Args:                  &nextArgs,
@@ -2158,7 +2161,7 @@ if "%[1]s" == "ses-initial":
 			sharedCredentials:            newSharedCredentials(credentialEndpointResult{err: errors.New("fixture has no credentials")}),
 		},
 		Resolved: newReloadAck(resolution),
-	}
+	})
 
 	if failRetirement {
 		outcome := acpTestsAwaitResolution(t, resolution, "reload reply channel should resolve")
@@ -2339,9 +2342,9 @@ for line in sys.stdin:
 	socket.Path = filepath.Join(temp, "mcp.sock")
 	initial := socket
 	spec.SubagentMCPSocket = &initial
-	requests := make(chan CommandRequest, 8)
+	requests := newCommandChannel(8)
 	eventsQueue := newRuntimeEventQueue(32)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	runtime := acpTestsStartRun(spec, requests, eventsQueue)
 	for _, harness := range []core.HarnessKind{core.HarnessKindClaude, core.HarnessKindAntigravity, core.HarnessKindCodex, core.HarnessKindMcode} {
 		if harness != core.HarnessKindClaude {
@@ -2353,14 +2356,14 @@ for line in sys.stdin:
 			socket.ProfileRegistration = harness == core.HarnessKindCodex
 			reloaded := socket
 			resolution := make(chan ReloadResolution, 1)
-			requests <- CommandRequestReloadLaunchConfig{
+			sendTestCommand(requests, CommandRequestReloadLaunchConfig{
 				LaunchConfig:          &config,
 				SubagentMCPSocket:     &reloaded,
 				ManagedSubagent:       false,
 				Environment:           map[string]string{"MJ_ANTIGRAVITY_HOME": home},
 				AdditionalDirectories: []string{},
 				Resolved:              newReloadAck(resolution),
-			}
+			})
 			if outcome := acpTestsAwaitResolution(t, resolution, "the reload did not resolve"); outcome.Kind != ReloadResolutionStarted {
 				t.Fatalf("%s: %+v", harness, outcome)
 			}

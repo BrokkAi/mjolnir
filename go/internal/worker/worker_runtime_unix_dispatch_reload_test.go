@@ -310,7 +310,8 @@ func TestReloadCommitRefusedBusyWrongStoreAndPrivatePreparationLeaveLiveFilesInt
 			t.Fatalf("%s: %#v", reason, response)
 		}
 		select {
-		case command := <-commands.receiver():
+		case <-commands.rx.Ready():
+			command, _, _ := commands.rx.TryRecv()
 			t.Fatalf("%s: the refusal sent %#v", reason, command)
 		default:
 		}
@@ -378,7 +379,8 @@ func TestReloadCommitRetryReportsInProgressAfterCandidateWasConsumed(t *testing.
 		t.Fatal("live files changed")
 	}
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("the retry sent %#v", command)
 	default:
 	}
@@ -391,7 +393,7 @@ func TestReloadCommitSessionFaultReturnsTypedFailureAndWorkerStartupExit(t *test
 	stagedReloadStage(t, root, launch, store)
 	commands := newCommandChannel(1)
 	actor := core.Spawn(func() error {
-		command := <-commands.receiver()
+		command := recvTest(commands.rx)
 		reload, ok := command.(CommandRequestReloadLaunchConfig)
 		if !ok || reload.OnRestart == nil {
 			return errors.New("reload expected")

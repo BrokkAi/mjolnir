@@ -69,16 +69,16 @@ for line in sys.stdin:
 	spec.Args = []string{script, temp}
 	spec.Cwd = temp
 	spec.Harness = core.HarnessKindClaude
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	runner := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runner.abort()
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		_, ok := event.(core.RuntimeEventSessionConfigured)
 		return ok
 	})
-	requests <- CommandRequestClearContext{RequestID: "clear-request"}
+	sendTestCommand(requests, CommandRequestClearContext{RequestID: "clear-request"})
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		cleared, ok := event.(core.RuntimeEventContextCleared)
 		return ok && cleared.RequestID == "clear-request" && cleared.NativeSessionID == "replacement"
@@ -87,7 +87,7 @@ for line in sys.stdin:
 		_, ok := event.(core.RuntimeEventSessionConfigured)
 		return ok
 	})
-	close(requests)
+	requests.rx.Close()
 	drained := acpTestsDrain(events, runner)
 	if _, err := runner.wait(t, ioTimeout, "the runtime ends with its requests"); err != nil {
 		t.Fatal(err)
@@ -125,9 +125,9 @@ func TestLiveAdapterCompactsAndReplacesContext(t *testing.T) {
 	spec.Environment = environment
 	spec.Cwd = t.TempDir()
 	spec.Verdict = nil
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(256)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	runner := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runner.abort()
 	next := func() core.RuntimeEvent {
@@ -149,7 +149,7 @@ func TestLiveAdapterCompactsAndReplacesContext(t *testing.T) {
 		{"hello", "Reply with just hello. Do not use tools."},
 		{"compact", "/compact"},
 	} {
-		requests <- acpTestsPromptRequest(prompt.id, prompt.text)
+		sendTestCommand(requests, acpTestsPromptRequest(prompt.id, prompt.text))
 		for finished := false; !finished; {
 			switch event := next().(type) {
 			case core.RuntimeEventPromptFinished:
@@ -163,7 +163,7 @@ func TestLiveAdapterCompactsAndReplacesContext(t *testing.T) {
 		}
 		t.Logf("live adapter: %s completed", prompt.id)
 	}
-	requests <- CommandRequestClearContext{RequestID: "clear"}
+	sendTestCommand(requests, CommandRequestClearContext{RequestID: "clear"})
 	for configured := false; !configured; {
 		switch event := next().(type) {
 		case core.RuntimeEventContextCleared:
@@ -178,7 +178,7 @@ func TestLiveAdapterCompactsAndReplacesContext(t *testing.T) {
 		default:
 		}
 	}
-	close(requests)
+	requests.rx.Close()
 	drained := acpTestsDrain(events, runner)
 	if _, err := runner.wait(t, 180*time.Second, "the runtime ends with its requests"); err != nil {
 		t.Fatal(err)
@@ -650,9 +650,9 @@ func TestSessionInstructionsSystemPromptContractReplaysPinnedAdapters(t *testing
 					t.Errorf("%v %s: saw a session open %v, want %v", harness, phase, sawOpen, wantOpen)
 				}
 			})
-			requests := make(chan CommandRequest, 4)
+			requests := newCommandChannel(4)
 			eventsQueue := newRuntimeEventQueue(256)
-			events := eventsQueue.receiver()
+			events := eventsQueue.rx
 			driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 			if phase == "unsupported-brief-writer" || phase == "unsupported-reviewer" {
 				for {
@@ -681,7 +681,7 @@ func TestSessionInstructionsSystemPromptContractReplaysPinnedAdapters(t *testing
 					!strings.Contains(message, adapterVersion) {
 					t.Fatal(message)
 				}
-				close(requests)
+				requests.rx.Close()
 				client.Close()
 				acpTestsReceive(t, bridgeDone, ioTimeout, "the bridge ends with its input")
 				continue
@@ -729,7 +729,7 @@ func TestSessionInstructionsSystemPromptContractReplaysPinnedAdapters(t *testing
 			if want := phase == "unsupported-adapter"; deliveryWarning != want {
 				t.Fatalf("%v %s: delivery warning %v, want %v", harness, phase, deliveryWarning, want)
 			}
-			close(requests)
+			requests.rx.Close()
 			drained := acpTestsDrain(events, driver)
 			if _, err := driver.wait(t, ioTimeout, "the runtime ends with its requests"); err != nil {
 				t.Fatalf("%v %s: %v", harness, phase, err)

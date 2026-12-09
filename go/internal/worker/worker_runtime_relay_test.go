@@ -554,7 +554,7 @@ type TestRuntimeEventSender struct {
 }
 
 func (s TestRuntimeEventSender) send(event core.RuntimeEvent) error {
-	return s.sender.trySend(event)
+	return s.sender.TrySend(event)
 }
 
 // close is Rust's drop of the last sender: the coordinator sees the event
@@ -567,23 +567,19 @@ func (s TestRuntimeEventSender) receiver() *runtimeEventReceiver {
 	return runtimeEventReceiverFrom(s.sender)
 }
 
-func runtimeEventChannel() (TestRuntimeEventSender, <-chan core.RuntimeEvent) {
+func runtimeEventChannel() (TestRuntimeEventSender, *async.MpscReceiver[core.RuntimeEvent]) {
 	events := newRuntimeEventQueue(acpEventChannelCapacity)
-	return TestRuntimeEventSender{sender: events}, events.receiver()
+	return TestRuntimeEventSender{sender: events}, events.rx
 }
 
 // closeSenders is Rust's drop of the last sender: the receiver sees the
 // stream end once it has taken what is queued. No permit may be outstanding.
-func (c *boundedChannel[T]) closeSenders() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	close(c.out)
-}
+func (c *channelPair[T]) closeSenders() { c.rx.Close() }
 
 // sendTestEvent sends event, waiting for room (Rust:
-// `events.send(event).await.unwrap()`).
+// `events.Send(event).await.unwrap()`).
 func sendTestEvent(events *runtimeEventQueue, event core.RuntimeEvent) {
-	if err := events.send(context.Background(), event); err != nil {
+	if err := events.Send(context.Background(), event); err != nil {
 		panic(err)
 	}
 }
@@ -592,7 +588,7 @@ func sendTestEvent(events *runtimeEventQueue, event core.RuntimeEvent) {
 // protocol fixture (Rust's run_relay_coordinator). Protocol fixtures have no
 // classifier. Verdict fixtures supply their own local HTTP endpoint instead
 // of resolving the host's default service. The test sends wakes through
-// wakes and reads commands from commands.receiver().
+// wakes and reads commands from commands.rx.
 func runtimeRelayTestsRunRelayCoordinator(ctx context.Context, relay *RelayCell, events *runtimeEventReceiver, wakes *dispatchWakeChannel, commands *commandChannel) error {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -1558,7 +1554,8 @@ func TestProtocolV1CannotRespondToElicitation(t *testing.T) {
 		t.Fatalf("error code = %q", body.Error.Code)
 	}
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("a v1 elicitation answer reached the ACP runtime: %#v", command)
 	default:
 	}
@@ -1950,14 +1947,15 @@ func recordedWarning(relay *RelayCell, message string) bool {
 	})
 }
 
-func nextCommand(t *testing.T, commands <-chan CommandRequest) CommandRequest {
+func nextCommand(t *testing.T, commands *async.MpscReceiver[CommandRequest]) CommandRequest {
 	t.Helper()
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
 	var command CommandRequest
 	var open bool
 	select {
-	case command, open = <-commands:
+	case <-commands.Ready():
+		command, open, _ = commands.TryRecv()
 		if !open {
 			t.Fatal("the ACP command channel closed")
 		}
@@ -2006,11 +2004,11 @@ func TestAuthenticationRecoveryHandlesBothOrdersOfInstallAndFailure(t *testing.T
 		initialRevision, _ := durable.loginIdentity.snapshot()
 		relay := newTestRelayCell(t, durable)
 		eventsQueue := newRuntimeEventQueue(16)
-		events := eventsQueue.out
+		events := eventsQueue
 		wakes := newDispatchWakeChannel()
 		commands := newCommandChannel(8)
 		coordinator, stopCoordinator := runtimeRelaySpawnCoordinator(relay, runtimeEventReceiverFrom(eventsQueue), wakes, commands)
-		events <- core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
+		sendTestEvent(events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
 		client, server := runtimeRelayPair(t)
 		fatal, _ := fatalReports()
@@ -2027,7 +2025,7 @@ func TestAuthenticationRecoveryHandlesBothOrdersOfInstallAndFailure(t *testing.T
 			CommandID: "user-request",
 			Command:   runtimeRelayTestsPrompt("finish this task"),
 		})
-		assertPrompt(t, nextCommand(t, commands.receiver()), "user-request", "finish this task")
+		assertPrompt(t, nextCommand(t, commands.rx), "user-request", "finish this task")
 		diagnostic := core.TurnDiagnosticFromACP(runtimeRelayAuthRequired())
 		fingerprint := core.CredentialFingerprint([]byte("old-access"))
 		diagnostic.LoginFingerprint = &fingerprint
@@ -2038,7 +2036,7 @@ func TestAuthenticationRecoveryHandlesBothOrdersOfInstallAndFailure(t *testing.T
 			Usage:      nil,
 		}
 		if !installFirst {
-			events <- failed
+			sendTestEvent(events, failed)
 			waitUntil(t, func() bool {
 				return runtimeRelayIs(runtimeRelayOperationalState(relay).Continuation.CompletedCommandID, "user-request")
 			}, "failure was not recorded")
@@ -2047,7 +2045,7 @@ func TestAuthenticationRecoveryHandlesBothOrdersOfInstallAndFailure(t *testing.T
 		delegationExchange(t, reader, client, core.RelayRequestInstallCredentials{
 			Data: base64.StdEncoding.EncodeToString(stripped),
 		})
-		events <- core.RuntimeEventWarning{Message: "unchanged-login-checked"}
+		sendTestEvent(events, core.RuntimeEventWarning{Message: "unchanged-login-checked"})
 		waitUntil(t, func() bool { return recordedWarning(relay, "unchanged-login-checked") }, "credential check was not drained")
 		runtimeRelayNoCommand(t, commands)
 		delegationExchange(t, reader, client, core.RelayRequestInstallCredentials{
@@ -2059,9 +2057,9 @@ func TestAuthenticationRecoveryHandlesBothOrdersOfInstallAndFailure(t *testing.T
 			relay.Write(func(locked *DurableRelay) {
 				locked.loginIdentity.observe(initialRevision, &fingerprint)
 			})
-			events <- failed
+			sendTestEvent(events, failed)
 		}
-		retry, ok := nextCommand(t, commands.receiver()).(CommandRequestPrompt)
+		retry, ok := nextCommand(t, commands.rx).(CommandRequestPrompt)
 		if !ok {
 			t.Fatal("recovery must dispatch a prompt")
 		}
@@ -2080,16 +2078,16 @@ func TestAuthenticationRecoveryHandlesBothOrdersOfInstallAndFailure(t *testing.T
 		delegationExchange(t, reader, client, core.RelayRequestInstallCredentials{
 			Data: base64.StdEncoding.EncodeToString(fresh),
 		})
-		events <- core.RuntimeEventWarning{Message: "duplicate-login-checked"}
+		sendTestEvent(events, core.RuntimeEventWarning{Message: "duplicate-login-checked"})
 		waitUntil(t, func() bool { return recordedWarning(relay, "duplicate-login-checked") }, "duplicate credential check was not drained")
 		runtimeRelayNoCommand(t, commands)
-		events <- core.RuntimeEventPromptFinished{
+		sendTestEvent(events, core.RuntimeEventPromptFinished{
 			RequestID:  retry.RequestID,
 			StopReason: "EndTurn",
 			Diagnostic: nil,
 			Usage:      nil,
-		}
-		events <- core.RuntimeEventStopped{}
+		})
+		sendTestEvent(events, core.RuntimeEventStopped{})
 		runtimeRelayJoinOk(t, coordinator, "relay coordinator")
 		stopCoordinator()
 		runtimeRelayMust(t, client.CloseWrite())
@@ -2102,7 +2100,8 @@ func TestAuthenticationRecoveryHandlesBothOrdersOfInstallAndFailure(t *testing.T
 func runtimeRelayNoCommand(t *testing.T, commands *commandChannel) {
 	t.Helper()
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("unexpected ACP command %#v", command)
 	default:
 	}
@@ -2632,7 +2631,8 @@ func runtimeRelayCommandWithin(t *testing.T, commands *commandChannel, limit tim
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
-	case command, open := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, open, _ := commands.rx.TryRecv()
 		if !open {
 			t.Fatal("the ACP command channel closed")
 		}
@@ -2650,7 +2650,8 @@ func runtimeRelayNoCommandWithin(t *testing.T, commands *commandChannel, limit t
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
-	case command, open := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, open, _ := commands.rx.TryRecv()
 		if !open {
 			t.Fatalf("%s: the ACP command channel closed", message)
 		}
@@ -2662,7 +2663,7 @@ func runtimeRelayNoCommandWithin(t *testing.T, commands *commandChannel, limit t
 // runtimeRelayQueuedCommands is how many commands wait in the channel for
 // the receiver (Rust: Receiver::len).
 func runtimeRelayQueuedCommands(commands *commandChannel) int {
-	return len(commands.out)
+	return commands.rx.Len()
 }
 
 func runtimeRelayCancelID(command CommandRequest) (string, bool) {
@@ -2735,7 +2736,7 @@ func TestConfigDuringAPromptWaitsButCancelDispatchesImmediately(t *testing.T) {
 	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-	assertPrompt(t, nextCommand(t, commands.receiver()), "active-prompt", "running")
+	assertPrompt(t, nextCommand(t, commands.rx), "active-prompt", "running")
 
 	runtimeRelaySubmitLocked(t, relay, "config-while-running", core.RelayCommandSetConfig{Key: "model", Value: "later"})
 	runtimeRelaySubmitLocked(t, relay, "cancel-while-running", core.RelayCommandCancel{})
@@ -2777,14 +2778,14 @@ func TestCancelTurnInterruptsARunningPromptWithoutSteeringOrCuttingACheckpoint(t
 	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-	assertPrompt(t, nextCommand(t, commands.receiver()), "active-prompt", "running")
+	assertPrompt(t, nextCommand(t, commands.rx), "active-prompt", "running")
 
 	runtimeRelaySubmitLocked(t, relay, "pending-checkpoint", core.RelayCommandBeginCheckpoint{Reason: nil})
 	runtimeRelaySubmitLocked(t, relay, "queued-prompt", runtimeRelayTestsPrompt("leave queued"))
 	runtimeRelaySubmitLocked(t, relay, "cancel-turn", core.RelayCommandCancelTurn{})
 	runtimeRelayMust(t, wakes.trySend())
 
-	cancel, ok := nextCommand(t, commands.receiver()).(CommandRequestCancel)
+	cancel, ok := nextCommand(t, commands.rx).(CommandRequestCancel)
 	if !ok || cancel.RequestID != "cancel-turn" || cancel.SteeringPrompt != nil {
 		t.Fatalf("expected a plain cancel, got %#v", cancel)
 	}
@@ -3040,7 +3041,7 @@ func TestPromptDispatchPreservesTheCompleteAcpContentVector(t *testing.T) {
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
-	prompt, ok := nextCommand(t, commands.receiver()).(CommandRequestPrompt)
+	prompt, ok := nextCommand(t, commands.rx).(CommandRequestPrompt)
 	if !ok {
 		t.Fatal("expected ACP prompt command")
 	}
@@ -3075,7 +3076,7 @@ func TestSamePriorityQueueEntriesDispatchInAcceptanceOrder(t *testing.T) {
 
 	// Queue entries run one at a time, so the second change reaches ACP
 	// only after the first is terminal.
-	if id, ok := runtimeRelaySetConfigID(nextCommand(t, commands.receiver())); !ok || id != "z-accepted-first" {
+	if id, ok := runtimeRelaySetConfigID(nextCommand(t, commands.rx)); !ok || id != "z-accepted-first" {
 		t.Fatalf("first dispatch = %q", id)
 	}
 	runtimeRelayNoCommandWithin(t, commands, 25*time.Millisecond, "the queued change dispatched while an earlier one was in flight")
@@ -3147,7 +3148,7 @@ func TestDispatchBatchDoesNotOutgrowTheBoundedAcpCommandChannel(t *testing.T) {
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-first", "running")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-first", "running")
 	runtimeRelayNoCommandWithin(t, commands, 25*time.Millisecond, "the second command was claimed beyond the channel's durable dispatch capacity")
 
 	runtimeRelayEmit(t, events, core.RuntimeEventCommandRejected{
@@ -3208,24 +3209,24 @@ func TestOutOfBandSendsCannotStealReservedDispatchCapacity(t *testing.T) {
 		}
 	}
 	defer releaseOnce()
-	waitUntil(t, func() bool { return commands.availableCapacity() == 0 },
+	waitUntil(t, func() bool { return commands.AvailableCapacity() == 0 },
 		"dispatch never reserved transport capacity before claiming durable work")
 
 	outOfBandAttempts := []error{
-		commands.trySend(elicitationRequest()),
-		commands.trySend(elicitationRequest()),
+		commands.TrySend(elicitationRequest()),
+		commands.TrySend(elicitationRequest()),
 	}
 	releaseOnce()
 	runtimeRelayJoin(t, holder, "relay lock holder")
 	runtimeRelayJoinOk(t, dispatch, "dispatch")
 
 	for _, attempt := range outOfBandAttempts {
-		if !errors.Is(attempt, errChannelFull) {
+		if !errors.Is(attempt, async.ErrChannelFull) {
 			t.Fatalf("dispatch must reserve transport capacity before it claims durable work: %v", outOfBandAttempts)
 		}
 	}
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-batched", "second turn")
-	if id, ok := runtimeRelayCancelID(nextCommand(t, commands.receiver())); !ok || id != "cancel-batched" {
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-batched", "second turn")
+	if id, ok := runtimeRelayCancelID(nextCommand(t, commands.rx)); !ok || id != "cancel-batched" {
 		t.Fatalf("expected the cancel, got %q", id)
 	}
 }
@@ -3239,8 +3240,8 @@ func TestCoordinatorDrainsEventsWhileTheAcpCommandChannelIsFull(t *testing.T) {
 	events, _ := runtimeEventChannel()
 	wakes := newDispatchWakeChannel()
 	commands := newCommandChannel(2)
-	runtimeRelayMust(t, commands.trySend(elicitationRequest()))
-	runtimeRelayMust(t, commands.trySend(elicitationRequest()))
+	runtimeRelayMust(t, commands.TrySend(elicitationRequest()))
+	runtimeRelayMust(t, commands.TrySend(elicitationRequest()))
 	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
@@ -3250,7 +3251,7 @@ func TestCoordinatorDrainsEventsWhileTheAcpCommandChannelIsFull(t *testing.T) {
 
 	// Once ACP makes room, the same accepted prompt and cancel still dispatch.
 	for range 2 {
-		if command, ok := nextCommand(t, commands.receiver()).(CommandRequestResolveElicitation); !ok {
+		if command, ok := nextCommand(t, commands.rx).(CommandRequestResolveElicitation); !ok {
 			t.Fatalf("expected an elicitation answer, got %#v", command)
 		}
 	}
@@ -3260,8 +3261,8 @@ func TestCoordinatorDrainsEventsWhileTheAcpCommandChannelIsFull(t *testing.T) {
 	runtimeRelayEmit(t, events, core.RuntimeEventWarning{Message: "durable channel full"})
 	waitUntil(t, func() bool { return recordedWarning(relay, "durable channel full") },
 		"durable commands stopped the coordinator from draining ACP events")
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-batched", "queued turn")
-	if id, ok := runtimeRelayCancelID(nextCommand(t, commands.receiver())); !ok || id != "cancel-batched" {
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-batched", "queued turn")
+	if id, ok := runtimeRelayCancelID(nextCommand(t, commands.rx)); !ok || id != "cancel-batched" {
 		t.Fatalf("expected the cancel, got %q", id)
 	}
 
@@ -3315,7 +3316,7 @@ func TestDifferentCommandTypesDispatchInAcceptanceOrder(t *testing.T) {
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
-	if id, ok := runtimeRelaySetConfigID(nextCommand(t, commands.receiver())); !ok || id != "config-first" {
+	if id, ok := runtimeRelaySetConfigID(nextCommand(t, commands.rx)); !ok || id != "config-first" {
 		t.Fatalf("first dispatch = %q", id)
 	}
 	// The prompt waits for the configuration change accepted before it.
@@ -3351,13 +3352,13 @@ func TestRejectedPromptIsDurableAndDoesNotStallTheQueue(t *testing.T) {
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-1", "first")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-1", "first")
 	runtimeRelayEmit(t, events, core.RuntimeEventCommandRejected{
 		RequestID: "prompt-1",
 		Message:   "agent rejected prompt",
 		Reason:    core.OutcomeReasonAdmissionRejected,
 	})
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-2", "second")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-2", "second")
 	rejected := false
 	for _, event := range runtimeRelayLockedEvents(t, relay) {
 		if observation, ok := event.Observation.(core.RelayObservationCommandRejected); ok &&
@@ -3390,7 +3391,7 @@ func TestSetSessionModeWaitsForIdleThenRecordsADurableOutcome(t *testing.T) {
 
 	runtimeRelaySubmitLocked(t, relay, "prompt-1", runtimeRelayTestsPrompt("running"))
 	runtimeRelayMust(t, wakes.trySend())
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-1", "running")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-1", "running")
 
 	runtimeRelaySubmitLocked(t, relay, "session-mode-1", core.RelayCommandSetSessionMode{ModeID: "plan"})
 	runtimeRelayMust(t, wakes.trySend())
@@ -3434,7 +3435,7 @@ func TestARejectedSessionModeChangeReportsTheFailureAndLeavesTheModeAlone(t *tes
 
 		runtimeRelaySubmitLocked(t, relay, "session-mode-1", core.RelayCommandSetSessionMode{ModeID: "plan"})
 		runtimeRelayMust(t, wakes.trySend())
-		mode, ok := nextCommand(t, commands.receiver()).(CommandRequestSetSessionMode)
+		mode, ok := nextCommand(t, commands.rx).(CommandRequestSetSessionMode)
 		if !ok || mode.RequestID != "session-mode-1" || mode.ModeID != "plan" {
 			t.Fatalf("expected the session mode change, got %#v", mode)
 		}
@@ -3474,7 +3475,7 @@ func TestExecutionModeRestorationWaitsForIdleAndRecordsTheConfirmedMode(t *testi
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	runtimeRelaySubmitLocked(t, relay, "prompt-1", runtimeRelayTestsPrompt("running"))
 	runtimeRelayMust(t, wakes.trySend())
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-1", "running")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-1", "running")
 	runtimeRelaySubmitLocked(t, relay, "restore-mode", core.RelayCommandRestoreExecutionMode{})
 	runtimeRelayMust(t, wakes.trySend())
 	runtimeRelayNoCommandWithin(t, commands, 25*time.Millisecond, "the mode restoration dispatched before the active prompt finished")
@@ -3486,7 +3487,8 @@ func TestExecutionModeRestorationWaitsForIdleAndRecordsTheConfirmedMode(t *testi
 	})
 	var observed CommandRequest
 	select {
-	case observed = <-commands.receiver():
+	case <-commands.rx.Ready():
+		observed, _, _ = commands.rx.TryRecv()
 	case <-coordinator.Done():
 		result, _ := coordinator.Join(context.Background())
 		t.Fatalf("relay coordinator exited before restoring execution mode: %v", result)
@@ -3530,7 +3532,7 @@ func TestConfigCancelAndCloseCommandsHaveDurableTerminalOutcomes(t *testing.T) {
 
 		runtimeRelaySubmitLocked(t, relay, "config-1", core.RelayCommandSetConfig{Key: "model", Value: "test-model"})
 		runtimeRelayMust(t, wakes.trySend())
-		config, ok := nextCommand(t, commands.receiver()).(CommandRequestSetConfig)
+		config, ok := nextCommand(t, commands.rx).(CommandRequestSetConfig)
 		if !ok || config.RequestID != "config-1" || config.Key != "model" || config.Value != "test-model" {
 			t.Fatalf("expected the configuration change, got %#v", config)
 		}
@@ -3546,10 +3548,10 @@ func TestConfigCancelAndCloseCommandsHaveDurableTerminalOutcomes(t *testing.T) {
 
 		runtimeRelaySubmitLocked(t, relay, "prompt-1", runtimeRelayTestsPrompt("running"))
 		runtimeRelayMust(t, wakes.trySend())
-		assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-1", "running")
+		assertPrompt(t, nextCommand(t, commands.rx), "prompt-1", "running")
 		runtimeRelaySubmitLocked(t, relay, "cancel-1", core.RelayCommandCancel{})
 		runtimeRelayMust(t, wakes.trySend())
-		if id, ok := runtimeRelayCancelID(nextCommand(t, commands.receiver())); !ok || id != "cancel-1" {
+		if id, ok := runtimeRelayCancelID(nextCommand(t, commands.rx)); !ok || id != "cancel-1" {
 			t.Fatalf("expected the cancel, got %q", id)
 		}
 		runtimeRelayEmit(t, events, core.RuntimeEventCancelApplied{RequestID: "cancel-1"})
@@ -3575,7 +3577,7 @@ func TestConfigCancelAndCloseCommandsHaveDurableTerminalOutcomes(t *testing.T) {
 			BarrierCommandID: "barrier-before-close",
 		})
 		runtimeRelayMust(t, wakes.trySend())
-		closing, ok := nextCommand(t, commands.receiver()).(CommandRequestClose)
+		closing, ok := nextCommand(t, commands.rx).(CommandRequestClose)
 		if !ok || closing.RequestID != "close-01" {
 			t.Fatalf("expected the close, got %#v", closing)
 		}
@@ -4124,7 +4126,7 @@ func TestASelfStartedTurnHoldsPromptPromotionAndCheckpointAdmission(t *testing.T
 	// A turn-end marker settles the autonomous cycle, then promotion sends the
 	// queued prompt exactly once.
 	runtimeRelayEmit(t, events, core.RuntimeEventClaudeTurnResult{ClaudeTurnResult: claudeResult("task-notification")})
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-mid-turn", "also look at this")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-mid-turn", "also look at this")
 	waitUntil(t, func() bool { return !harnessTurnOpen(relay) }, "the cycle result did not settle the harness turn")
 
 	runtimeRelayEmit(t, events, core.RuntimeEventPromptFinished{
@@ -4195,7 +4197,7 @@ func TestABridgeRestartReleasesAHeldPromptAfterSessionReadiness(t *testing.T) {
 	runtimeRelayNoCommand(t, commands)
 
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-after-restart", "continue after restart")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-after-restart", "continue after restart")
 	runtime.Gosched()
 	runtimeRelayNoCommand(t, commands)
 
@@ -4243,7 +4245,7 @@ func TestHarnessExitDuringATurnReleasesHeldPromptAfterWorkerRecovery(t *testing.
 	coordinator, stopRecovered := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stopRecovered()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-after-exit", "continue after harness exit")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-after-exit", "continue after harness exit")
 	runtime.Gosched()
 	runtimeRelayNoCommand(t, commands)
 
@@ -4300,7 +4302,7 @@ func TestCancelTurnDuringAClaudeHarnessTurnDispatchesQueuedPromptOnce(t *testing
 		startOrdinal = autonomous.StartOrdinal
 	}
 	runtimeRelayMust(t, wakes.trySend())
-	cancel, ok := nextCommand(t, commands.receiver()).(CommandRequestCancelUnpromptedTurn)
+	cancel, ok := nextCommand(t, commands.rx).(CommandRequestCancelUnpromptedTurn)
 	dispatched, isAutonomous := cancel.Target.(core.TurnInterruptTargetAutonomous)
 	if !ok || !isAutonomous {
 		t.Fatal("the autonomous target must reach the ACP command loop")
@@ -4316,7 +4318,7 @@ func TestCancelTurnDuringAClaudeHarnessTurnDispatchesQueuedPromptOnce(t *testing
 	interrupted.Subtype = "error_during_execution"
 	interrupted.IsError = true
 	runtimeRelayEmit(t, events, core.RuntimeEventClaudeTurnResult{ClaudeTurnResult: interrupted})
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-after-stop", "continue with this")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-after-stop", "continue with this")
 	waitUntil(t, func() bool { return !harnessTurnOpen(relay) }, "the interrupted cycle's result did not end the turn")
 	state := runtimeRelayOperationalState(relay)
 	if state.Execution != core.RelayExecutionStateRunning {
@@ -4366,7 +4368,7 @@ func TestAModelChangeAnswerOpensNoTurnAndAnUnansweredStopEndsOne(t *testing.T) {
 
 		runtimeRelaySubmitLocked(t, relay, "model-haiku", core.RelayCommandSetConfig{Key: "model", Value: "haiku"})
 		runtimeRelayMust(t, wakes.trySend())
-		config, ok := nextCommand(t, commands.receiver()).(CommandRequestSetConfig)
+		config, ok := nextCommand(t, commands.rx).(CommandRequestSetConfig)
 		if !ok {
 			t.Fatal("the model change must reach the prompt loop")
 		}
@@ -4397,7 +4399,7 @@ func TestAModelChangeAnswerOpensNoTurnAndAnUnansweredStopEndsOne(t *testing.T) {
 		waitUntil(t, func() bool { return harnessTurnOpen(relay) }, "agent output at idle did not open a turn")
 		runtimeRelaySubmitLocked(t, relay, "interrupt-turn", core.RelayCommandCancelTurn{})
 		runtimeRelayMust(t, wakes.trySend())
-		cancel, ok := nextCommand(t, commands.receiver()).(CommandRequestCancel)
+		cancel, ok := nextCommand(t, commands.rx).(CommandRequestCancel)
 		if !ok {
 			t.Fatal("the interrupt must reach the prompt loop as a cancel")
 		}
@@ -4475,7 +4477,7 @@ func TestCheckpointWaitsForAnInFlightConfigCommand(t *testing.T) {
 	defer stop()
 
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-	if id, ok := runtimeRelaySetConfigID(nextCommand(t, commands.receiver())); !ok || id != "config-before" {
+	if id, ok := runtimeRelaySetConfigID(nextCommand(t, commands.rx)); !ok || id != "config-before" {
 		t.Fatalf("expected the configuration change, got %q", id)
 	}
 	if barrier := runtimeRelayOperationalState(relay).CheckpointBarrier; barrier != nil {
@@ -4686,7 +4688,8 @@ func TestCheckpointSubmittedAfterEarlierWakeWaitsForQueuedRuntimeEvent(t *testin
 	// a cut strictly after that warning, even if a fresh event arrives before
 	// the next dispatch attempt once the watermark advances past the checkpoint.
 	select {
-	case queued := <-eventRx:
+	case <-eventRx.Ready():
+		queued, _, _ := eventRx.TryRecv()
 		if _, ok := queued.(core.RuntimeEventWarning); !ok {
 			t.Fatalf("queued event %T", queued)
 		}
@@ -4738,21 +4741,20 @@ func TestCheckpointWakeIsNotStarvedByARuntimeEventFlood(t *testing.T) {
 	})
 	relay := newTestRelayCell(t, durable)
 	eventsQueue := newRuntimeEventQueue(8)
-	events := eventsQueue.out
-	events <- core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
+	events := eventsQueue
+	sendTestEvent(events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	for sequence := range 7 {
-		events <- core.RuntimeEventWarning{Message: fmt.Sprintf("queued flood event %d", sequence)}
+		sendTestEvent(events, core.RuntimeEventWarning{Message: fmt.Sprintf("queued flood event %d", sequence)})
 	}
 	wakes := newDispatchWakeChannel()
 	runtimeRelayMust(t, wakes.trySend())
 	commands := newCommandChannel(1)
-	floodStop := make(chan struct{})
+	floodCtx, stopFlood := context.WithCancel(context.Background())
+	defer stopFlood()
 	flood := core.Spawn(func() struct{} {
 		sequence := uint64(7)
 		for {
-			select {
-			case events <- core.RuntimeEventWarning{Message: fmt.Sprintf("live flood event %d", sequence)}:
-			case <-floodStop:
+			if events.Send(floodCtx, core.RuntimeEventWarning{Message: fmt.Sprintf("live flood event %d", sequence)}) != nil {
 				return struct{}{}
 			}
 			sequence++
@@ -4764,21 +4766,21 @@ func TestCheckpointWakeIsNotStarvedByARuntimeEventFlood(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for runtimeRelayOperationalState(relay).CheckpointReady == nil {
 		if !time.Now().Before(deadline) {
-			close(floodStop)
+			stopFlood()
 			t.Fatal("runtime event flood starved the checkpoint wake")
 		}
 		runtime.Gosched()
 	}
 
-	close(floodStop)
+	stopFlood()
 	runtimeRelayJoin(t, flood, "event flood")
 	var err error
 	relay.Write(func(locked *DurableRelay) {
 		_, _, err = locked.CancelCheckpointBarrierOnDisconnect("checkpoint-during-event-flood")
 	})
 	runtimeRelayMust(t, err)
-	events <- core.RuntimeEventStopped{}
-	close(events)
+	sendTestEvent(events, core.RuntimeEventStopped{})
+	events.closeSenders()
 	runtimeRelayJoinOk(t, coordinator, "relay coordinator")
 }
 
@@ -4802,7 +4804,7 @@ func TestCheckpointFreezesEffectfulCommandsSubmittedAfterTheBarrier(t *testing.T
 
 	runtimeRelaySubmitLocked(t, relay, "complete-checkpoint", core.RelayCommandCompleteCheckpoint{BarrierCommandID: "barrier-before-config"})
 	runtimeRelayMust(t, wakes.trySend())
-	if id, ok := runtimeRelaySetConfigID(nextCommand(t, commands.receiver())); !ok || id != "config-after" {
+	if id, ok := runtimeRelaySetConfigID(nextCommand(t, commands.rx)); !ok || id != "config-after" {
 		t.Fatalf("expected the configuration change, got %q", id)
 	}
 
@@ -7662,7 +7664,7 @@ func TestCapacityRetryDispatchesWithoutAControllerAfterTheDeadline(t *testing.T)
 		synctest.Wait()
 		runtimeRelayNoCommand(t, commands)
 		time.Sleep(2 * time.Second)
-		assertPrompt(t, nextCommand(t, commands.receiver()), retry.CommandID, "Continue")
+		assertPrompt(t, nextCommand(t, commands.rx), retry.CommandID, "Continue")
 		runtimeRelayNoCommand(t, commands)
 		runtimeRelayEmit(t, events, core.RuntimeEventStopped{})
 		runtimeRelayJoinOk(t, coordinator, "relay coordinator")
@@ -8588,7 +8590,7 @@ func TestAReadyBarrierKeepsDrainingRuntimeEventsPastTheChannelCapacity(t *testin
 	}
 	for _, message := range sent {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := events.send(ctx, core.RuntimeEventNotice{Message: message})
+		err := events.Send(ctx, core.RuntimeEventNotice{Message: message})
 		cancel()
 		if err != nil {
 			t.Fatal("the coordinator stopped draining runtime events behind the barrier")
@@ -8600,7 +8602,7 @@ func TestAReadyBarrierKeepsDrainingRuntimeEventsPastTheChannelCapacity(t *testin
 	// first and takes the relay after, so here wait for the relay to hold
 	// all of them too.
 	waitUntil(t, func() bool {
-		if len(events.receiver()) != 0 {
+		if events.rx.Len() != 0 {
 			return false
 		}
 		return RelayReadValue(relay, func(observed *DurableRelay) bool {
@@ -8685,7 +8687,7 @@ func TestExpiredMailboxHookLeaseStartsIdleWakeWithoutAnotherRequest(t *testing.T
 
 	runtimeRelaySubmitLocked(t, relay, "lease-timer-active-prompt", runtimeRelayTestsPrompt("active"))
 	runtimeRelayMust(t, wakeDispatch(relay, wakes))
-	assertPrompt(t, nextCommand(t, commands.receiver()), "lease-timer-active-prompt", "active")
+	assertPrompt(t, nextCommand(t, commands.rx), "lease-timer-active-prompt", "active")
 
 	event := core.MailboxEvent{
 		Key:         "parent:message:lease-timer",
@@ -8938,7 +8940,7 @@ func TestASubAgentsPromptOutcomeCarriesItsFactsAndTheNextPromptWaitsForThem(t *t
 	commands := newCommandChannel(4)
 	coordinator := runtimeRelaySpawnCapturingCoordinator(t, relay, events.receiver(), wakes, commands, observer)
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-first", "first")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-first", "first")
 	runtimeRelayEmit(t, events, core.RuntimeEventPromptFinished{
 		Diagnostic: nil,
 		RequestID:  "prompt-first",
@@ -8954,7 +8956,7 @@ func TestASubAgentsPromptOutcomeCarriesItsFactsAndTheNextPromptWaitsForThem(t *t
 	}
 
 	runtimeRelayWriteFile(t, filepath.Join(work, "release"), nil)
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-second", "second")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-second", "second")
 	facts, published := promptOutcomeFacts(relay)
 	if !published {
 		t.Fatal("the outcome is published")
@@ -8994,7 +8996,7 @@ func TestACaptureCancelledByTheHarnessStoppingPublishesUnavailableFacts(t *testi
 	commands := newCommandChannel(4)
 	coordinator := runtimeRelaySpawnCapturingCoordinator(t, relay, events.receiver(), wakes, commands, observer)
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-only", "only")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-only", "only")
 	runtimeRelayEmit(t, events, core.RuntimeEventPromptFinished{
 		Diagnostic: nil,
 		RequestID:  "prompt-only",
@@ -9036,7 +9038,7 @@ func TestACancellationAcceptedDuringACaptureEndsIt(t *testing.T) {
 	commands := newCommandChannel(4)
 	coordinator := runtimeRelaySpawnCapturingCoordinator(t, relay, events.receiver(), wakes, commands, observer)
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-only", "only")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-only", "only")
 	runtimeRelayEmit(t, events, core.RuntimeEventPromptFinished{
 		Diagnostic: nil,
 		RequestID:  "prompt-only",
@@ -9078,7 +9080,7 @@ func TestACancellationAcceptedBeforeACaptureStartsEndsIt(t *testing.T) {
 	commands := newCommandChannel(4)
 	coordinator := runtimeRelaySpawnCapturingCoordinator(t, relay, events.receiver(), wakes, commands, observer)
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-only", "only")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-only", "only")
 	// Accepted with no wake sent, then the turn finishes: the cancellation is
 	// still undelivered when the capture starts.
 	runtimeRelaySubmitLocked(t, relay, "cancel-1", core.RelayCommandCancel{})
@@ -9113,7 +9115,7 @@ func TestAnOrdinarySessionsPromptOutcomeCarriesNoFacts(t *testing.T) {
 	coordinator, stop := runtimeRelaySpawnCoordinator(relay, events.receiver(), wakes, commands)
 	defer stop()
 	runtimeRelayEmit(t, events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
-	assertPrompt(t, nextCommand(t, commands.receiver()), "prompt-only", "only")
+	assertPrompt(t, nextCommand(t, commands.rx), "prompt-only", "only")
 	runtimeRelayEmit(t, events, core.RuntimeEventPromptFinished{
 		Diagnostic: nil,
 		RequestID:  "prompt-only",

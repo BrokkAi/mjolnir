@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/acp-go/schema"
 	acpunstable "github.com/BrokkAi/acp-go/schema/unstable"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -488,7 +489,7 @@ type servedSession struct {
 	ctx               context.Context
 	connection        *acp.Connection
 	spec              *LaunchSpec
-	requests          <-chan CommandRequest
+	requests          *async.MpscReceiver[CommandRequest]
 	events            *RuntimeEventSender
 	terminals         *TerminalRegistry
 	pending           *PendingElicitations
@@ -535,7 +536,7 @@ func (s *servedSession) sessionModesConfigured() error {
 	return s.emit(core.RuntimeEventSessionModesConfigured{Modes: cloneModes(s.modes)})
 }
 
-func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests <-chan CommandRequest, events *RuntimeEventSender, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
+func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, requests *async.MpscReceiver[CommandRequest], events *RuntimeEventSender, terminals *TerminalRegistry, pendingElicitations *PendingElicitations, planImplementationSlot *PlanImplementationSlot, opened *Shared[*OpenedSession], agentOutputCount *AgentOutputCount, lastAgentMessage *LastAgentMessage, liveHistoryEnabled *atomic.Bool, nativeSessionUsed *atomic.Bool, sessionOpen BridgeSessionOpen, grokUsage *Collector, boundary *responseTap) (SessionRestart, error) {
 	emit := func(event core.RuntimeEvent) error { return emitRuntimeEvent(ctx, events, event) }
 	harness := spec.Harness
 	meta := jsonvalue.Object{
@@ -1207,7 +1208,10 @@ func (s *servedSession) serve() (SessionRestart, error) {
 				return SessionRestartReloadLogins{Value: string(s.sessionID)}, nil
 			}
 			continue
-		case received, ok := <-s.requests:
+		case <-s.requests.Ready():
+			// Only this task takes requests, so Ready is a queued request
+			// or a closed channel, which ends the session.
+			received, ok, _ := s.requests.TryRecv()
 			if !ok {
 				return nil, nil
 			}
@@ -1698,7 +1702,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			steeringTimeout = timerC(steeringDeadline)
 		}
 		var restored PlanModeRestoration
-		if modeRestoration != nil && len(s.requests) == 0 {
+		if modeRestoration != nil && s.requests.Len() == 0 {
 			restored = modeRestoration
 		}
 		var event turnEvent
@@ -1771,7 +1775,10 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				event = turnSteerPrepared
 			case steerPromptOutcome = <-steerSent:
 				event = turnSteerPromptAnswered
-			case command, commandOpen = <-s.requests:
+			case <-s.requests.Ready():
+				// A closed channel is a command that ends the turn
+				// (commandOpen false), so it is never waited on again.
+				command, commandOpen, _ = s.requests.TryRecv()
 				event = turnCommand
 			case restoredMode = <-restored:
 				event = turnModeRestored

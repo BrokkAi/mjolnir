@@ -516,7 +516,8 @@ func TestAntigravityCoordinatorOrdersStopAfterBufferedOutputAndPreservesBackgrou
 		t.Fatal(err)
 	}
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		if prompt, ok := command.(CommandRequestPrompt); !ok || prompt.RequestID != "test-prompt" {
 			t.Fatalf("dispatched %#v", command)
 		}

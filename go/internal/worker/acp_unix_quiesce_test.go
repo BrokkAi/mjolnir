@@ -167,16 +167,16 @@ func TestMcodeFailedPromptRequestsRestartAfterPublishingCompletion(t *testing.T)
 			}
 		}
 	}()
-	requests := make(chan CommandRequest, 4)
+	requests := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	spec := silentBridgeSpec(core.StallPolicy{})
 	spec.Harness = core.HarnessKindMcode
 	shared := spec.OperatorAway
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
-	requests <- CommandRequestPrompt{RequestID: "prompt-0001", Prompt: []acpschema.ContentBlock{{
+	sendTestCommand(requests, CommandRequestPrompt{RequestID: "prompt-0001", Prompt: []acpschema.ContentBlock{{
 		Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: "work"},
-	}}}
+	}}})
 	acpTestsWaitForEventWithin(t, events, ioTimeout, func(event core.RuntimeEvent) bool {
 		finished, ok := event.(core.RuntimeEventPromptFinished)
 		return ok && finished.RequestID == "prompt-0001"
@@ -192,7 +192,7 @@ func TestMcodeFailedPromptRequestsRestartAfterPublishingCompletion(t *testing.T)
 	if !ok || resume.Value != "native" {
 		t.Fatalf("restart %#v", restart)
 	}
-	close(requests)
+	requests.rx.Close()
 	client.Close()
 	select {
 	case <-fakeDone:

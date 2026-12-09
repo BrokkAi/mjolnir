@@ -769,7 +769,8 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 		t.Fatalf("accepted prompt was not represented in relay state: %#v", state.State)
 	}
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("a command was dispatched before preparation completed: %#v", command)
 	default:
 	}
@@ -779,16 +780,17 @@ func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T
 		t.Fatalf("preparation stopped with %#v, %v", stop, err)
 	}
 	eventsQueue := newRuntimeEventQueue(16)
-	events := eventsQueue.out
+	events := eventsQueue
 	shellEventsQueue := newRuntimeEventQueue(1)
 	shells := NewUserShellRegistry(root, map[string]string{}, RuntimeEventSenderFrom(shellEventsQueue))
 	coordinatorCtx, abort := context.WithCancel(context.Background())
 	coordinator := core.Spawn(func() error {
 		return runRelayCoordinatorWithVerdict(coordinatorCtx, relay, runtimeEventReceiverFrom(eventsQueue), dispatchWake, commands, shells, nil, nil, nil)
 	})
-	events <- core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
+	sendTestEvent(events, core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		prompt, ok := command.(CommandRequestPrompt)
 		if !ok || prompt.RequestID != "prompt-during-preparation" {
 			t.Fatalf("dispatched %#v", command)
@@ -1650,7 +1652,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 		spec, shell map[string]string
 	}
 	reload := core.Spawn(func() reloaded {
-		command := <-commands.receiver()
+		command := recvTest(commands.rx)
 		request, ok := command.(CommandRequestReloadLaunchConfig)
 		if !ok {
 			panic(fmt.Sprintf("expected a replacement harness launch, got %#v", command))
@@ -1900,7 +1902,8 @@ func exerciseTimedOutPreparationWriterRefusal(
 		t.Fatalf("message = %q", message)
 	}
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("a refused restart sent %#v", command)
 	default:
 	}
@@ -1933,7 +1936,7 @@ func exerciseTimedOutPreparationWriterRefusal(
 	}
 
 	accepted := core.Spawn(func() struct{} {
-		command := <-commands.receiver()
+		command := recvTest(commands.rx)
 		reload, ok := command.(CommandRequestReloadLaunchConfig)
 		if !ok {
 			panic(fmt.Sprintf("expected restart C to reach the ACP runtime, got %#v", command))
@@ -2258,7 +2261,8 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 		t.Fatal("the owner serves an endpoint")
 	}
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("the failure sent %#v", command)
 	default:
 	}
@@ -2279,7 +2283,8 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 		t.Fatalf("%+v", refusal.Error)
 	}
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("the refusal sent %#v", command)
 	default:
 	}
@@ -2287,7 +2292,7 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 		t.Fatalf("the refusal bound the socket: %v", err)
 	}
 	acceptor := core.Spawn(func() (failure error) {
-		command := <-commands.receiver()
+		command := recvTest(commands.rx)
 		reload, ok := command.(CommandRequestReloadLaunchConfig)
 		if !ok {
 			return fmt.Errorf("expected reload, got %#v", command)
@@ -2497,7 +2502,8 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	}
 	unchanged()
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		t.Fatalf("a refused restart sent %#v", command)
 	default:
 	}
@@ -2512,7 +2518,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		})
 	})
 	rejector := core.Spawn(func() struct{} {
-		if reload, ok := (<-commands.receiver()).(CommandRequestReloadLaunchConfig); ok {
+		if reload, ok := (recvTest(commands.rx)).(CommandRequestReloadLaunchConfig); ok {
 			reload.Resolved.answer(ReloadResolution{Kind: ReloadResolutionRefusedBeforeCommit, Message: "turn active"})
 		}
 		return struct{}{}
@@ -2540,7 +2546,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 		delivered   bool
 	}
 	acceptor := core.Spawn(func() reloadedLaunch {
-		reload, ok := (<-okCommands.receiver()).(CommandRequestReloadLaunchConfig)
+		reload, ok := (recvTest(okCommands.rx)).(CommandRequestReloadLaunchConfig)
 		if !ok {
 			return reloadedLaunch{}
 		}
