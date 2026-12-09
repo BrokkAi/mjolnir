@@ -801,7 +801,8 @@ func historyTakeMessage(message *indexedMessage, skip int, take int) (any, messa
 
 // historyResponseActive is the header's active flag: answered only for a
 // Mjolnir row of a session this daemon holds, where the ownership snapshot
-// knows whether it currently has a live worker. Every other row omits it.
+// knows whether it is active (see topLevelSnapshot.sessionActive). Every
+// other row omits it.
 func historyResponseActive(ownership *topLevelSnapshot, row *brokksessionwiki.SessionRow) (bool, bool) {
 	if ownership == nil || row.Tool != mjolnirTool {
 		return false, false

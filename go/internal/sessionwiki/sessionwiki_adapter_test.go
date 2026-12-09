@@ -1591,6 +1591,20 @@ func TestEndedFollowsTheNewestMessageAndNotLifecycleChanges(t *testing.T) {
 	state.Sessions.Insert(sessionID, renamed)
 	sync("after a rename", time.UnixMilli(secondMs), 3)
 
+	// A context reset hides the earlier messages from the index but not
+	// from the conversation: ended keeps the last message before it. The
+	// watermark passes UpdatedAt so the change token moves.
+	clearMs := secondMs + 5_400_000
+	cleared := &core.TranscriptItem{
+		StableID:        core.ContextBoundaryPrefix + "clear-1",
+		Position:        4,
+		CreatedAtMs:     clearMs,
+		LastChangedAtMs: clearMs,
+		Body:            core.TranscriptBodySystem{Text: "context cleared"},
+	}
+	saveProjection(clearMs, item(1, firstMs, "first prompt"), restart, item(3, secondMs, "second prompt"), cleared)
+	sync("after a context reset", time.UnixMilli(secondMs), 0)
+
 	// Messages without a timestamp of their own leave only the fallback.
 	// The watermark passes UpdatedAt so the change token moves.
 	saveProjection(secondMs+7_200_000, item(1, 0, "first prompt"), restart, item(3, 0, "second prompt"))

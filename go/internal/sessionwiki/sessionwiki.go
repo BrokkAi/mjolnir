@@ -459,7 +459,8 @@ type indexedTranscript struct {
 	messages []brokksessionwiki.Message
 	title    *string
 	// lastActivity is the newest timestamp of a message that is not a
-	// notice; nil when none carries one.
+	// notice, including messages before a context reset; nil when none
+	// carries one.
 	lastActivity *time.Time
 }
 
@@ -703,13 +704,14 @@ func (x *transcriptIndex[R]) finish(title *string, legacyOutput func(records []R
 	var messages []brokksessionwiki.Message
 	var lastActivity *time.Time
 	for _, entry := range x.messages {
-		if !inContext(entry.position) {
-			continue
-		}
-		messages = append(messages, entry.message)
-		// A timestamp at the epoch is an item that carried none.
+		// Activity counts the whole transcript: a context reset hides
+		// earlier messages from the index, not from the conversation. A
+		// timestamp at the epoch is an item that carried none.
 		if ts := entry.message.Ts; !entry.notice && ts != nil && ts.Unix() > 0 && (lastActivity == nil || ts.After(*lastActivity)) {
 			lastActivity = ts
+		}
+		if inContext(entry.position) {
+			messages = append(messages, entry.message)
 		}
 	}
 	return indexedTranscript{messages: messages, title: title, lastActivity: lastActivity}

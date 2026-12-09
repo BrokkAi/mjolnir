@@ -39,8 +39,9 @@ type topLevelSnapshot struct {
 	// topLevelSessionIDs is the top-level sessions Mjolnir records, whether
 	// or not they are indexed.
 	topLevelSessionIDs map[string]struct{}
-	// activeSessionIDs is the subset of topLevelSessionIDs whose durable
-	// state currently has a live worker (core.SessionState.HasLiveWorker).
+	// activeSessionIDs is the subset of topLevelSessionIDs that are not
+	// stopped: their durable state has, or is starting or stopping, a
+	// worker (core.SessionState.HasLiveWorker).
 	activeSessionIDs map[string]struct{}
 	// childPointers is every sub-agent keyed by its Mjolnir id and
 	// lowercased native id, so a query for a child can say where its report
@@ -196,8 +197,10 @@ func (s *topLevelSnapshot) ownsSession(sessionID string) bool {
 }
 
 // sessionActive reports whether this daemon holds sessionID as a top-level
-// session and, when it does, whether that session currently has a live
-// worker: stopped and closed sessions report false. The fact has one
+// session and, when it does, whether that session is active: it has a
+// worker, or is starting or stopping one, so its transcript may still
+// grow. A resuming session is active before its worker exists; stopped
+// and closed sessions report false. The fact has one
 // owner, core.SessionState.HasLiveWorker, applied when the snapshot is
 // built; known is false for sessions this daemon does not hold (another
 // instance's row, or a native tool's), where no answer exists.
