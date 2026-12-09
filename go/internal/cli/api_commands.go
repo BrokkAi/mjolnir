@@ -934,6 +934,11 @@ func respond(ctx context.Context, args respondArgs) error {
 	if text == nil {
 		return errors.New("provide a JSON response or --response-file")
 	}
+	// serde_json reads the text before the type does: what is not JSON is
+	// refused in its words, with the line and column.
+	if err := core.SerdeJSONValueError([]byte(*text)); err != nil {
+		return fmt.Errorf("parse elicitation response JSON: %w", err)
+	}
 	var response core.ElicitationResponse
 	if err := json.Unmarshal([]byte(*text), &response); err != nil {
 		return fmt.Errorf("parse elicitation response JSON: %w", err)
