@@ -30,6 +30,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // groupCMustSend is Rust's `reply.send(value).unwrap()`: the receiver must
@@ -882,32 +883,8 @@ func TestACheckinDuringFailedFinalizationPreservesTheVerdictOnRetry(t *testing.T
 	aFinding := "a finding"
 	finishChild(t, host, environment, session, child, &aFinding)
 	gate.awaitEntered(t)
-	queued := environment.mailboxEvents()
-	if len(queued) == 0 {
-		t.Fatal("the verdict is queued before the final save")
-	}
-	first := queued[len(queued)-1]
-	firstBody, isVerdict := first.Body.(core.MailboxEventBodyReviewVerdict)
-	if !isVerdict {
-		t.Fatalf("expected a review verdict, got %T", first.Body)
-	}
-	firstFindings, isFindings := firstBody.Verdict.(core.ReviewVerdictFindings)
-	if !isFindings {
-		t.Fatalf("expected findings, got %T", firstBody.Verdict)
-	}
-	evidence := firstFindings.Evidence
-	if evidence.ChainRound == nil || *evidence.ChainRound != 3 {
-		t.Fatalf("the chain round is Some(3), got %v", evidence.ChainRound)
-	}
-	if evidence.Checkin == nil || *evidence.Checkin != core.ReviewCheckinTargetUser {
-		t.Fatalf("the check-in goes to the user, got %v", evidence.Checkin)
-	}
-	// Rust clones the event; its body is kept as the encoding that holds every
-	// member, so a later change to the queued event cannot hide behind shared
-	// pointers.
-	firstEncoded, err := json.Marshal(first.Body)
-	if err != nil {
-		t.Fatalf("encode the first verdict: %v", err)
+	if len(environment.mailboxEvents()) != 0 {
+		t.Fatal("verdict escaped before review save")
 	}
 	host.RecordSupervisorCheckin(session)
 	open, err := host.HasOpenReview(testContext(t), session)
@@ -927,19 +904,23 @@ func TestACheckinDuringFailedFinalizationPreservesTheVerdictOnRetry(t *testing.T
 	})
 	state = environment.storedState()
 	chain, tracked := state.ReviewChains["/workspace/app"]
-	if !tracked || chain.Round != 3 || chain.CheckedInRound != 3 {
-		t.Fatalf("the chain is at round 3, checked in at 3, got %+v (tracked %v)", chain, tracked)
+	if !tracked || chain.Round != 3 || !chain.IsArmed() || chain.CheckinDecisionID == nil {
+		t.Fatalf("retry did not arm the card-backed round 3: %+v (tracked %v)", chain, tracked)
 	}
-	retried := slices.IndexFunc(environment.mailboxEvents(), func(event core.MailboxEvent) bool { return event.Key == first.Key })
-	if retried < 0 {
-		t.Fatal("the first verdict is still in the mailbox")
+	queued := environment.mailboxEvents()
+	if len(queued) != 1 {
+		t.Fatalf("expected one committed verdict, got %d", len(queued))
 	}
-	retriedEncoded, err := json.Marshal(environment.mailboxEvents()[retried].Body)
-	if err != nil {
-		t.Fatalf("encode the retried verdict: %v", err)
+	firstBody, ok := queued[0].Body.(core.MailboxEventBodyReviewVerdict)
+	if !ok {
+		t.Fatalf("expected verdict, got %T", queued[0].Body)
 	}
-	if string(retriedEncoded) != string(firstEncoded) {
-		t.Fatalf("the retried verdict is %s, want %s", retriedEncoded, firstEncoded)
+	findings, ok := firstBody.Verdict.(core.ReviewVerdictFindings)
+	if !ok || findings.Evidence.ChainRound == nil || *findings.Evidence.ChainRound != 3 || findings.Evidence.Checkin == nil || len(findings.Evidence.CheckinDecisionIDs) != 1 {
+		t.Fatalf("retry lost the round 3 card-backed gate: %#v", firstBody.Verdict)
+	}
+	if _, err := host.RespondReviewCheckin(testContext(t), store.RespondDecisionInput{SessionID: session, DecisionID: *chain.CheckinDecisionID, Kind: core.DecisionResponseKindOption, OptionID: "continue"}, "/workspace/app", 3); err != nil {
+		t.Fatal(err)
 	}
 	child = openPush(t, manager, host, environment)
 	anotherFinding := "another finding"
@@ -1429,6 +1410,12 @@ func TestSetReviewBaselineMovesTheBaseAndClearsTheDeclinedList(t *testing.T) {
 	}
 	if _, tracked := after.ReviewChains["/workspace/linked"]; tracked {
 		t.Fatal("the chain of /workspace/linked is cleared")
+	}
+	environment.mu.Lock()
+	withdrawn := append([]string(nil), environment.withdrawnRoots...)
+	environment.mu.Unlock()
+	if !slices.Equal(withdrawn, []string{"/workspace/linked"}) {
+		t.Fatalf("withdrawn gate roots: %v", withdrawn)
 	}
 	if len(after.DeclinedFindings) < 2 {
 		t.Fatalf("both declined findings stay, got %+v", after.DeclinedFindings)

@@ -498,10 +498,12 @@ const ReviewCheckinInterval uint32 = 3
 
 // ReviewChainState counts the findings rounds of one repository root.
 type ReviewChainState struct {
-	Round               uint32  `json:"round"`
-	CheckedInRound      uint32  `json:"checked_in_round"`
-	LastCountedReviewID *string `json:"last_counted_review_id,omitempty"`
-	LastCountedArmed    bool    `json:"last_counted_armed,omitempty"`
+	CheckinDecisionID   *string              `json:"checkin_decision_id,omitempty"`
+	CheckinTarget       *ReviewCheckinTarget `json:"checkin_target,omitempty"`
+	Round               uint32               `json:"round"`
+	CheckedInRound      uint32               `json:"checked_in_round"`
+	LastCountedReviewID *string              `json:"last_counted_review_id,omitempty"`
+	LastCountedArmed    bool                 `json:"last_counted_armed,omitempty"`
 }
 
 // IsArmed reports whether enough rounds have passed since the last check-in
@@ -652,6 +654,8 @@ func (s *TurnReviewState) RecordFindingsRound(roots []string, reviewID string) {
 		}
 		chain := s.ReviewChains[root]
 		if chain.LastCountedReviewID == nil || *chain.LastCountedReviewID != reviewID {
+			chain.CheckinDecisionID = nil
+			chain.CheckinTarget = nil
 			chain.Round = saturatingAddUint32(chain.Round, 1)
 			chain.LastCountedReviewID = &reviewID
 			chain.LastCountedArmed = chain.IsArmed()
@@ -681,15 +685,56 @@ func (s *TurnReviewState) ArmedRoots(roots []string) []ArmedReviewRoot {
 // RecordSupervisorCheckin records a check-in at the round of every armed
 // chain, and reports whether there was one.
 func (s *TurnReviewState) RecordSupervisorCheckin() bool {
-	changed := false
+	return len(s.RecordSupervisorCheckinRoots()) != 0
+}
+
+// RecordSupervisorCheckinRoots disarms all armed chains and returns their roots.
+func (s *TurnReviewState) RecordSupervisorCheckinRoots() []string {
+	return s.RecordSupervisorCheckinExcept(nil)
+}
+
+func (s *TurnReviewState) RecordSupervisorCheckinExcept(skip map[string]struct{}) []string {
+	var roots []string
 	for root, chain := range s.ReviewChains {
-		if chain.IsArmed() {
+		if _, excluded := skip[root]; excluded {
+			continue
+		}
+		if chain.IsArmed() && chain.CheckinDecisionID == nil {
 			chain.CheckedInRound = chain.Round
+			chain.CheckinTarget = nil
+			s.ReviewChains[root] = chain
+			roots = append(roots, root)
+		}
+	}
+	slices.Sort(roots)
+	return roots
+}
+
+func (s *TurnReviewState) ClearSupervisorRoots(roots []string) bool {
+	changed := false
+	for _, root := range roots {
+		chain, ok := s.ReviewChains[root]
+		if ok && chain.IsArmed() && chain.CheckinDecisionID == nil {
+			chain.CheckedInRound = chain.Round
+			chain.CheckinTarget = nil
 			s.ReviewChains[root] = chain
 			changed = true
 		}
 	}
 	return changed
+}
+
+// RecordRootCheckin only clears the exact armed round.
+func (s *TurnReviewState) RecordRootCheckin(root string, round uint32) bool {
+	chain, ok := s.ReviewChains[root]
+	if !ok || !chain.IsArmed() || chain.Round != round {
+		return false
+	}
+	chain.CheckedInRound = round
+	chain.CheckinDecisionID = nil
+	chain.CheckinTarget = nil
+	s.ReviewChains[root] = chain
+	return true
 }
 
 // ReplaceFindings stores record as the outstanding verdict for its roots,

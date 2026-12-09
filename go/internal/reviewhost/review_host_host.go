@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -53,6 +54,32 @@ func (h TurnReviewHost) String() string { return "TurnReviewHost" }
 
 func (h TurnReviewHost) RecordSupervisorCheckin(sessionID string) {
 	_ = h.Events.Send(HostEventRecordSupervisorCheckin{SessionID: sessionID})
+}
+
+// RecordRootCheckin persists the exact root and round before returning.
+func (h TurnReviewHost) RecordRootCheckin(ctx context.Context, sessionID, root string, round uint32) error {
+	reply, answer := async.NewOneshot[error]()
+	if err := sendHostEvent(h.Events, HostEventRecordRootCheckin{SessionID: sessionID, Root: root, Round: round, Reply: reply}); err != nil {
+		return err
+	}
+	result, err := answer.Recv(ctx)
+	if err != nil {
+		return err
+	}
+	return result
+}
+
+// RespondReviewCheckin atomically records the answer and its root unlock.
+func (h TurnReviewHost) RespondReviewCheckin(ctx context.Context, in store.RespondDecisionInput, root string, round uint32) (store.RespondDecisionOutcome, error) {
+	reply, answer := async.NewOneshot[async.Result[store.RespondDecisionOutcome]]()
+	if err := sendHostEvent(h.Events, HostEventRespondReviewCheckin{In: in, Root: root, Round: round, Reply: reply}); err != nil {
+		return store.RespondDecisionOutcome{}, err
+	}
+	result, err := answer.Recv(ctx)
+	if err != nil {
+		return store.RespondDecisionOutcome{}, err
+	}
+	return result.Value, result.Err
 }
 
 // SpawnIn is the same, against a caller-supplied environment. config is read

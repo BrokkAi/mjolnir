@@ -26,6 +26,10 @@ import (
 // DefaultSaveReviewerOutcome and DefaultCloseReview for the two that go
 // through SaveState.
 type ReviewEnvironment interface {
+	RespondReviewCheckinDecision(in store.RespondDecisionInput, state *core.TurnReviewState) (store.RespondDecisionOutcome, error)
+	SaveStateAndWithdraw(sessionID string, state *core.TurnReviewState, roots []string) error
+	CommitSupervisorCheckin(sessionID string, state *core.TurnReviewState) ([]string, error)
+
 	// Check refuses, with a sentence for a person, when this session cannot
 	// be reviewed under profile.
 	Check(sessionID, profile string) error
@@ -84,9 +88,8 @@ type ReviewEnvironment interface {
 	// interrupted reviews. Default: none.
 	ActiveGroups() ([]SessionReviewRow, error)
 
-	// EnqueueVerdict queues a verdict message. Default: the error "review
-	// verdict mailbox is unavailable".
-	EnqueueVerdict(sessionID string, event *core.MailboxEvent) error
+	// DeliverVerdict atomically saves the review state and verdict.
+	DeliverVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, clearedRoots []string) (map[string]core.ReviewChainState, error)
 
 	// ReviewerChildren is the reviewer children the durable sub-agent index
 	// owns. Default: none.
@@ -130,9 +133,17 @@ func (ReviewEnvironmentDefaults) ReviewRefusal(string) error { return nil }
 // ActiveGroups is the default: no groups.
 func (ReviewEnvironmentDefaults) ActiveGroups() ([]SessionReviewRow, error) { return nil, nil }
 
-// EnqueueVerdict is the default: the mailbox is unavailable.
-func (ReviewEnvironmentDefaults) EnqueueVerdict(string, *core.MailboxEvent) error {
-	return errors.New("review verdict mailbox is unavailable")
+func (ReviewEnvironmentDefaults) RespondReviewCheckinDecision(in store.RespondDecisionInput, state *core.TurnReviewState) (store.RespondDecisionOutcome, error) {
+	return store.RespondDecisionOutcome{}, errors.New("review check-in response unavailable")
+}
+func (ReviewEnvironmentDefaults) SaveStateAndWithdraw(string, *core.TurnReviewState, []string) error {
+	return errors.New("atomic review save unavailable")
+}
+func (ReviewEnvironmentDefaults) CommitSupervisorCheckin(_ string, state *core.TurnReviewState) ([]string, error) {
+	return state.RecordSupervisorCheckinRoots(), nil
+}
+func (ReviewEnvironmentDefaults) DeliverVerdict(string, string, *core.TurnReviewState, core.FinishedReviewResolution, []core.MailboxEvent, []string) (map[string]core.ReviewChainState, error) {
+	return nil, errors.New("review verdict delivery unavailable")
 }
 
 // ReviewerChildren is the default: none.

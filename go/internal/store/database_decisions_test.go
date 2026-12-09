@@ -134,11 +134,14 @@ func TestDecisionAwayAndVisibility(t *testing.T) {
 	if _, err = proposeDecisionWith(conn, proposal); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = upsertReviewCheckinCardWith(conn, "lead", "review", "/repo", 3, "findings"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = setWith(conn, true, 0); err != nil {
 		t.Fatal(err)
 	}
 	var body string
-	if err = conn.QueryRow("SELECT event_json FROM mailbox_outbox WHERE target_session_id='lead'").Scan(&body); err != nil || !strings.Contains(body, "open_cards") {
+	if err = conn.QueryRow("SELECT event_json FROM mailbox_outbox WHERE target_session_id='lead'").Scan(&body); err != nil || !strings.Contains(body, "open_cards") || strings.Contains(body, "Review design check-in") {
 		t.Fatalf("away notice %s: %v", body, err)
 	}
 	for _, state := range []string{"lost", "error", "closing"} {
@@ -154,7 +157,7 @@ func TestDecisionAwayAndVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	cards, err := loadOpenDecisionCardsWith(conn)
-	if err != nil || len(cards) != 1 || !cards[0].Suspended {
+	if err != nil || len(cards) != 2 || !cards[0].Suspended || !cards[1].Suspended {
 		t.Fatalf("stopped: %#v %v", cards, err)
 	}
 }
@@ -959,5 +962,132 @@ func TestDecisionCleanupBySessionUsesAnIndex(t *testing.T) {
 		if strings.Contains(joined, "SCAN") || !strings.Contains(joined, "SEARCH "+table) || !strings.Contains(joined, "INDEX "+index) {
 			t.Fatalf("deleting %s by session plans as %q, want a search using %s", table, joined, index)
 		}
+	}
+}
+
+func TestReviewCheckinCardLifecycle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := upsertReviewCheckinCardWith(conn, "lead", "review3", "/repo", 3, "findings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,headline,options_json,kind,review_root,review_round) VALUES ('duplicate','lead','open',0,0,'duplicate','[]','review_checkin','/repo',3)`); err == nil {
+		t.Fatal("unique open review gate index allowed a duplicate")
+	}
+	retry, err := upsertReviewCheckinCardWith(conn, "lead", "review3", "/repo", 3, "findings")
+	if err != nil || retry.DecisionID != first.DecisionID {
+		t.Fatalf("retry: %#v %v", retry, err)
+	}
+	if _, err = appendDecisionContextWith(conn, AppendDecisionContextInput{SessionID: "lead", DecisionID: first.DecisionID, RequestID: "append", Append: core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: "analysis"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = withdrawDecisionWith(conn, "lead", first.DecisionID); err == nil {
+		t.Fatal("agent withdrew gate")
+	}
+	if _, err = respondDecisionWith(conn, RespondDecisionInput{SessionID: "lead", DecisionID: first.DecisionID, Kind: core.DecisionResponseKindDismiss}); err == nil {
+		t.Fatal("dismissed gate")
+	}
+	later, err := upsertReviewCheckinCardWith(conn, "lead", "review6", "/repo", 6, "findings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = upsertReviewCheckinCardWith(conn, "lead", "review3", "/repo", 3, "findings"); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := readDecision(conn, "lead", later.DecisionID)
+	if err != nil || latest.Status != core.DecisionCardStatusOpen {
+		t.Fatalf("stale retry withdrew newer card: %#v %v", latest, err)
+	}
+	first, err = readDecision(conn, "lead", first.DecisionID)
+	if err != nil || first.Status != core.DecisionCardStatusWithdrawn {
+		t.Fatalf("earlier card not withdrawn: %#v %v", first, err)
+	}
+	if _, err = respondDecisionWith(conn, RespondDecisionInput{SessionID: "lead", DecisionID: later.DecisionID, Kind: core.DecisionResponseKindOption, OptionID: "continue"}); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("outbox count %d: %v", count, err)
+	}
+}
+
+func TestReviewCheckinExcludedFromAwayNotices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = upsertReviewCheckinCardWith(conn, "lead", "review", "/repo", 3, "findings"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = setWith(conn, true, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = setWith(conn, false, 0); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("away notices for gate: %d %v", n, err)
+	}
+}
+
+func TestReviewCheckinAtomicRollbackOnReviewSaveFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	card, err := upsertReviewCheckinCardWith(conn, "lead", "review", "/repo", 3, "findings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec(`CREATE TRIGGER fail_review_save BEFORE INSERT ON turn_review_state BEGIN SELECT RAISE(ABORT, 'injected save failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	var state core.TurnReviewState
+	for _, id := range []string{"1", "2", "3"} {
+		state.RecordFindingsRound([]string{"/repo"}, id)
+	}
+	state.RecordRootCheckin("/repo", 3)
+	in := RespondDecisionInput{SessionID: "lead", DecisionID: card.DecisionID, Kind: core.DecisionResponseKindOption, OptionID: "continue"}
+	if _, err = respondReviewCheckinDecisionWith(conn, in, &state); err == nil {
+		t.Fatal("expected injected save failure")
+	}
+	card, err = readDecision(conn, "lead", card.DecisionID)
+	if err != nil || card.Status != core.DecisionCardStatusOpen {
+		t.Fatalf("card changed despite rollback: %#v %v", card, err)
+	}
+	var count int
+	if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("mailbox changed despite rollback: %d %v", count, err)
 	}
 }

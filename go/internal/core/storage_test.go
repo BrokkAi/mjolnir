@@ -36,6 +36,12 @@ func TestReviewChainDeduplicatesRetriesAndRearmsAfterCheckin(t *testing.T) {
 	if got, want := state.ArmedRoots([]string{a, b}), []ArmedReviewRoot{{Root: a, Round: 6}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("armed %v, want %v", got, want)
 	}
+	if state.RecordRootCheckin(a, 3) || len(state.ArmedRoots([]string{a})) != 1 {
+		t.Fatal("stale round 3 check-in disarmed round 6")
+	}
+	if !state.RecordRootCheckin(a, 6) || len(state.ArmedRoots([]string{a})) != 0 {
+		t.Fatal("round 6 check-in did not disarm its root")
+	}
 	state.AdvanceReviewBases([]string{a})
 	if got := state.ArmedRoots([]string{a, b}); len(got) != 0 {
 		t.Fatalf("armed after the base moved: %v", got)
@@ -109,5 +115,33 @@ func TestTheDeclinedListKeepsTheNewestEntriesWithinItsByteBudget(t *testing.T) {
 	}
 	if size > DeclinedFindingsBytes {
 		t.Fatalf("size %d", size)
+	}
+}
+
+func TestReviewChainSupervisorCheckinSkipsCardBackedRoots(t *testing.T) {
+	var state TurnReviewState
+	for _, id := range []string{"1", "2", "3"} {
+		state.RecordFindingsRound([]string{"/card", "/legacy", "/parent", "/direct"}, id)
+	}
+	card := "dec_review_test"
+	user := ReviewCheckinTargetUser
+	parent := ReviewCheckinTargetParent
+	for root, target := range map[string]*ReviewCheckinTarget{"/card": &user, "/parent": &parent, "/direct": &user} {
+		chain := state.ReviewChains[root]
+		chain.CheckinTarget = target
+		if root == "/card" {
+			chain.CheckinDecisionID = &card
+		}
+		state.ReviewChains[root] = chain
+	}
+	roots := state.RecordSupervisorCheckinRoots()
+	if !reflect.DeepEqual(roots, []string{"/direct", "/legacy", "/parent"}) {
+		t.Fatalf("cleared: %v", roots)
+	}
+	if len(state.ArmedRoots([]string{"/card"})) != 1 {
+		t.Fatal("chat cleared card gate")
+	}
+	if !state.RecordRootCheckin("/card", 3) || state.ReviewChains["/card"].CheckinDecisionID != nil || state.ReviewChains["/card"].CheckinTarget != nil {
+		t.Fatal("answer did not clear gate metadata")
 	}
 }

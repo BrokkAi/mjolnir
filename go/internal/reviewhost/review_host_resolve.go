@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -195,26 +194,24 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 	for index, delta := range deltas {
 		roots[index] = delta.Root
 	}
-	owner, loaded := s.ReviewState[key.SessionID]
-	if !loaded {
+	if _, loaded := s.ReviewState[key.SessionID]; !loaded {
 		s.DeliveryFailed(key, "the review state is not loaded")
 		return
 	}
-	// The latest verdict for a root replaces the outstanding one. A session
-	// whose worker cannot choose between verdicts keeps one.
-	undo := []core.PushFindingsRecord{}
-	for _, record := range owner.Part.PushFindings {
-		if !ConcurrentReviews(protocol) || slices.ContainsFunc(roots, func(root string) bool { return record.Covers(root) }) {
-			undo = append(undo, clonePushFindingsRecord(record))
-		}
+	slot.LeavingRow = true
+	state, err := s.Compose(key.SessionID)
+	if err != nil {
+		slot.LeavingRow = false
+		s.DeliveryFailed(key, err.Error())
+		return
 	}
 	if ConcurrentReviews(protocol) {
-		owner.Part.RetireFindings(roots)
+		state.RetireFindings(roots)
 	} else {
-		owner.Part.PushFindings = nil
+		state.PushFindings = nil
 	}
 	if findings, isFindings := verdict.(core.ReviewVerdictFindings); isFindings && verdict.IsComplete() {
-		owner.Part.RecordFindingsRound(roots, key.ReviewID)
+		state.RecordFindingsRound(roots, key.ReviewID)
 		baseCommits := map[string]string{}
 		for _, delta := range deltas {
 			if delta.BaseCommit != nil {
@@ -229,7 +226,7 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 			}
 			trees[delta.Root] = [2]string{delta.CurrentTree, head}
 		}
-		owner.Part.ReplaceFindings(core.PushFindingsRecord{
+		state.ReplaceFindings(core.PushFindingsRecord{
 			ReviewID:    key.ReviewID,
 			BaseCommits: baseCommits,
 			Trees:       trees,
@@ -238,15 +235,12 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 		})
 	}
 	if recorded {
-		owner.Part.AdvanceReviewBases(roots)
+		state.AdvanceReviewBases(roots)
 	}
 	resolution := core.FinishedReviewResolutionCompleted
 	if _, failed := verdict.(core.ReviewVerdictFailed); failed {
 		resolution = core.FinishedReviewResolutionFailed
 	}
-	slot.LeavingRow = true
-	slot.DeliveryUndo = &undo
-	state, err := s.Compose(key.SessionID)
 	if err == nil {
 		switch {
 		case s.Persistence == nil:
@@ -260,12 +254,22 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 				State:      state,
 				Verdict:    verdict,
 				Resolution: resolution,
-				Delivery:   delivery,
-				Admission:  admission,
+				ClearedRoots: func() []string {
+					if recorded {
+						return roots
+					}
+					return nil
+				}(),
+				Delivery:  delivery,
+				Admission: admission,
 			}
 			if sendErr := s.Persistence.Send(PersistenceRequestDeliver{Commit: commit}); sendErr != nil {
 				err = errors.New("review persistence stopped")
 			} else {
+				if s.PendingDeliveries == nil {
+					s.PendingDeliveries = make(map[string]*pendingDeliveryBarrier)
+				}
+				s.PendingDeliveries[key.SessionID] = &pendingDeliveryBarrier{Epoch: epoch}
 				handedOn = true
 			}
 		}
@@ -280,39 +284,11 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 // DeliveryFailed: a delivery step did not finish. The review stays open with
 // its group stored, and delivery tries again, unless the requester is gone.
 func (s *HostState) DeliveryFailed(key ReviewKey, errorText string) {
-	var undo *[]core.PushFindingsRecord
 	var epoch *uint64
 	if slot, held := s.Reviews[key]; held {
 		slot.LeavingRow = false
-		undo = slot.DeliveryUndo
-		slot.DeliveryUndo = nil
 		current := slot.Epoch
 		epoch = &current
-	}
-	// The verdict was not delivered, so its findings are not recorded: a save
-	// made before the retry must not carry them.
-	if owner, held := s.ReviewState[key.SessionID]; undo != nil && held {
-		owner.Part.PushFindings = slices.DeleteFunc(owner.Part.PushFindings, func(record core.PushFindingsRecord) bool {
-			return record.ReviewID == key.ReviewID
-		})
-		for _, original := range *undo {
-			position := slices.IndexFunc(owner.Part.PushFindings, func(record core.PushFindingsRecord) bool {
-				return record.ReviewID == original.ReviewID
-			})
-			if position >= 0 {
-				maps.Copy(owner.Part.PushFindings[position].Trees, original.Trees)
-			} else {
-				owner.Part.PushFindings = append(owner.Part.PushFindings, original)
-			}
-		}
-	}
-	if epoch != nil {
-		// A save queued while the delivery was in flight left this review out
-		// and carried its tentative findings; the lane runs it after the
-		// failed delivery. A save of the restored state follows it.
-		if err := s.Persist(key.SessionID, nil); err != nil {
-			slog.Warn("could not queue the repair of a failed delivery", "session_id", key.SessionID, "error", err)
-		}
 	}
 	s.CloseReviewerChild(key)
 	if epoch != nil {
@@ -457,20 +433,19 @@ func RecordApproval(ctx context.Context, completion PushCompletion) (Approval, e
 // messages that carry it, then the row the host composed without this review.
 // The host already took the delivery's commit, so a cancellation can no longer
 // stop it.
-func CommitDelivery(ctx context.Context, environment ReviewEnvironment, commit DeliveryCommit) (core.ReviewVerdict, error) {
-	result, err := blockingResult(ctx, "push verdict task stopped", func() (core.ReviewVerdict, error) {
+type deliveredReview struct {
+	verdict core.ReviewVerdict
+	chains  map[string]core.ReviewChainState
+	state   core.TurnReviewState
+}
+
+func CommitDelivery(ctx context.Context, environment ReviewEnvironment, commit DeliveryCommit) (deliveredReview, error) {
+	result, err := blockingResult(ctx, "push verdict task stopped", func() (deliveredReview, error) {
 		if commit.Admission != nil {
 			defer commit.Admission.Release()
 		}
-		for index := range commit.Events {
-			if err := environment.EnqueueVerdict(commit.SessionID, &commit.Events[index]); err != nil {
-				return nil, err
-			}
-		}
-		if err := environment.CloseReview(commit.SessionID, commit.ReviewID, &commit.State, commit.Resolution); err != nil {
-			return nil, err
-		}
-		return commit.Verdict, nil
+		chains, err := environment.DeliverVerdict(commit.SessionID, commit.ReviewID, &commit.State, commit.Resolution, commit.Events, commit.ClearedRoots)
+		return deliveredReview{verdict: commit.Verdict, chains: chains, state: commit.State}, err
 	})
 	if err != nil {
 		commit.Delivery.retry()

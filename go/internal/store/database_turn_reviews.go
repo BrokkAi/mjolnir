@@ -316,9 +316,24 @@ func saveTurnReviewStateInWith(path, sessionID string, state *core.TurnReviewSta
 		return err
 	}
 	defer transaction.Rollback()
-	previous, err := previousActiveGroups(transaction, sessionID)
+	queued, err := saveTurnReviewStateTransaction(transaction, sessionID, state, close, reports)
 	if err != nil {
 		return err
+	}
+	if err := transaction.Commit(); err != nil {
+		return err
+	}
+	if queued {
+		NotifyMailboxOutboxChanged()
+	}
+	return nil
+}
+
+// saveTurnReviewStateTransaction includes review reports and partial outbox events.
+func saveTurnReviewStateTransaction(conn *Transaction, sessionID string, state *core.TurnReviewState, close *reviewClose, reports []AcceptedReport) (bool, error) {
+	previous, err := previousActiveGroups(conn, sessionID)
+	if err != nil {
+		return false, err
 	}
 	var events []core.MailboxEvent
 	for index := range state.OpenReviews {
@@ -335,37 +350,35 @@ func saveTurnReviewStateInWith(path, sessionID string, state *core.TurnReviewSta
 		}
 		events = append(events, PartialReviewEvents(sessionID, prior, current)...)
 	}
-	if err := recordReviewReports(transaction, sessionID, previous, state, close, reports); err != nil {
-		return err
+	if err := recordReviewReports(conn, sessionID, previous, state, close, reports); err != nil {
+		return false, err
 	}
-	if err := saveTurnReviewStateWith(transaction, sessionID, state); err != nil {
-		return err
+	if err := saveTurnReviewStateWith(conn, sessionID, state); err != nil {
+		return false, err
 	}
 	queued := false
 	if len(events) > 0 {
 		var unpark bool
-		if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)", sessionID).Scan(&unpark); err != nil {
-			return err
+		if err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id=?1)", sessionID).Scan(&unpark); err != nil {
+			return false, err
 		}
 		for _, event := range events {
 			encoded, err := databaseMarshalJSON(event)
 			if err != nil {
-				return err
+				return false, err
 			}
-			enqueued, err := EnqueueMailboxEventWith(transaction, event.Key, sessionID, string(encoded), event.Wake, unpark)
+			enqueued, err := EnqueueMailboxEventWith(conn, event.Key, sessionID, string(encoded), event.Wake, unpark)
 			if err != nil {
-				return err
+				return false, err
 			}
 			queued = queued || enqueued.Inserted()
 		}
 	}
-	if err := transaction.Commit(); err != nil {
-		return err
-	}
-	if queued {
-		NotifyMailboxOutboxChanged()
-	}
-	return nil
+	return queued, nil
+}
+
+func closeTurnReviewStateWith(tx *Transaction, sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution) (bool, error) {
+	return saveTurnReviewStateTransaction(tx, sessionID, state, &reviewClose{reviewID: reviewID, resolution: resolution}, nil)
 }
 
 func previousActiveGroups(conn Queryer, sessionID string) ([]core.ActiveReviewGroup, error) {

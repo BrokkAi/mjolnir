@@ -274,12 +274,27 @@ func (s *HostState) decide(operation uint64, sessionID string, name string, requ
 		if !request.Changed {
 			return OperationAnswerDone{}, nil
 		}
-		// Only this repository starts a new range; other declined ranges
-		// remain.
-		if owner, held := s.ReviewState[sessionID]; held {
-			owner.Part.AdvanceReviewBases([]string{request.Root})
+		// Stage the base move; the actor applies it only after the card and row commit.
+		candidate, err := s.Compose(sessionID)
+		if err != nil {
+			return nil, err
 		}
-		return s.saved("push review baseline state", sessionID)
+		roots := []string{request.Root}
+		candidate.AdvanceReviewBases(roots)
+		reply, saved := async.NewOneshot[error]()
+		if s.Persistence == nil {
+			return nil, errPersistenceStopped
+		}
+		if s.PendingRootCheckins == nil {
+			s.PendingRootCheckins = make(map[string][]HostEvent)
+		}
+		s.PendingRootCheckins[sessionID] = nil
+		if err := s.Persistence.Send(PersistenceRequestSaveRootCheckin{SessionID: sessionID, BaselineRoots: roots, State: &candidate, Reply: reply}); err != nil {
+			delete(s.PendingRootCheckins, sessionID)
+			reply.Drop()
+			return nil, errPersistenceStopped
+		}
+		return OperationAnswerSaved{Saved: saved}, nil
 	}
 	panic(fmt.Sprintf("unknown operation request %T", request))
 }

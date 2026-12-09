@@ -41,6 +41,10 @@ The writer is off by default because its effect depends on the codebase. On Mjol
 
 Review requires a committed Git checkout. Tracked changes must be committed before review; untracked files are ignored.
 
+## Round 3 check-in
+
+After three consecutive non-clean before-push review rounds on a top-level session's worktree root, reviewhost atomically arms the review state, returns STOP, and creates a non-dismissible, non-withdrawable **Review check-in · Round 3** Decision Card. It includes a synthesis and **Continue**, **Redesign**, and **Push a clean subset** options. The agent freezes edits to that root, enriches the card with `append_decision_context`, and continues independent work on other roots or tasks. Your answer atomically unlocks that exact root and round and delivers the reply through the durable mailbox. Sub-agents with `handback` check in with their parent; other sub-agents use the user-reply check-in path.
+
 ## Request a review
 
 Claude Code, Codex, DSH, Kimi Code, and Antigravity sessions receive the `request_review` tool from the separate `mj-review` MCP server. When review is enabled for a primary session, these harnesses also receive the push gate. The agent commits its work and calls the tool before pushing. With no arguments it reviews the repository that contains the session's working directory. `request_review(paths)` reviews the named worktrees together in one review, for example a change that spans two repositories. A session can have several reviews open at once when they cover different worktrees: asking for review of worktree `c` while worktree `a` is under review starts a second review, and each delivers its own verdict. A request that names a worktree an open review already covers is refused, and the refusal says to request the free worktrees now or to wait for that verdict. A session whose worker predates concurrent review keeps one open review at a time. `/review` in Prompt, `mj review start`, and `POST /review` also start a push review of committed work. The verdict arrives as a message to the agent. If a review cannot start, the requester sees the reason. `mj review status` shows the open review and verdict.
