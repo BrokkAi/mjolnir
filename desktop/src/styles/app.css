@@ -1,0 +1,89 @@
+@import 'tailwindcss';
+
+/* Same colour tokens as web/src/styles/app.css so the two clients read as one
+   product. Dark is the default; the title bar toggle sets data-theme. */
+:root {
+  color-scheme: dark;
+  --mj-bg: #0b0d12;
+  --mj-surface: #11141b;
+  --mj-raised: #181c26;
+  --mj-line: #232937;
+  --mj-fg: #e7eaf0;
+  --mj-muted: #8f98ab;
+  --mj-accent: #6d97ff;
+  --mj-accent-fg: #0b0d12;
+  --mj-ok: #3ecf8e;
+  --mj-warn: #f2b84b;
+  --mj-danger: #ff6b6b;
+  --mj-add-bg: rgba(62, 207, 142, 0.12);
+  --mj-del-bg: rgba(255, 107, 107, 0.12);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --mj-bg: #f5f6f9;
+  --mj-surface: #ffffff;
+  --mj-raised: #eceff4;
+  --mj-line: #dde1ea;
+  --mj-fg: #141821;
+  --mj-muted: #586177;
+  --mj-accent: #2c5ce6;
+  --mj-accent-fg: #ffffff;
+  --mj-ok: #11875d;
+  --mj-warn: #a96b00;
+  --mj-danger: #d33a3a;
+  --mj-add-bg: rgba(17, 135, 93, 0.12);
+  --mj-del-bg: rgba(211, 58, 58, 0.1);
+}
+
+@theme inline {
+  --color-bg: var(--mj-bg);
+  --color-surface: var(--mj-surface);
+  --color-raised: var(--mj-raised);
+  --color-line: var(--mj-line);
+  --color-fg: var(--mj-fg);
+  --color-muted: var(--mj-muted);
+  --color-accent: var(--mj-accent);
+  --color-accent-fg: var(--mj-accent-fg);
+  --color-ok: var(--mj-ok);
+  --color-warn: var(--mj-warn);
+  --color-danger: var(--mj-danger);
+  --color-add: var(--mj-add-bg);
+  --color-del: var(--mj-del-bg);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--mj-bg);
+  color: var(--mj-fg);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--mj-line) transparent;
+}
+
+button {
+  cursor: pointer;
+}
+
+kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border: 1px solid var(--mj-line);
+  border-radius: 4px;
+  color: var(--mj-muted);
+  background: var(--mj-bg);
+}
