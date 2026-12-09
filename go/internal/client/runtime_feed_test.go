@@ -757,12 +757,52 @@ func TestOpenDecisionCardsNeverRideInASnapshotAndLeaveTheReplicaUnsynced(t *test
 	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameDelta, From: cursor, Cursor: next, Changes: &RuntimeDelta{}}); err != nil || !replica.DecisionCardsSynced {
 		t.Fatalf("a delta keeps the cards held: synced %v, %v", replica.DecisionCardsSynced, err)
 	}
-	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameSnapshot, Cursor: next, Projection: &RuntimeProjection{}}); err != nil || replica.DecisionCardsSynced {
-		t.Fatalf("a snapshot leaves the cards behind: synced %v, %v", replica.DecisionCardsSynced, err)
+	held := replica.Projection.DecisionCards.Len()
+	if held == 0 {
+		t.Fatal("the replica holds no cards to keep")
+	}
+	snapshot := func(cursor RuntimeCursor) {
+		t.Helper()
+		if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameSnapshot, Cursor: cursor, Projection: &RuntimeProjection{}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The cards are the same in every scope: a snapshot that only changes the
+	// scope, at the cursor the cards are held at, keeps them synced.
+	snapshot(next)
+	if !replica.DecisionCardsSynced || replica.DecisionCardsDeltaFrom != nil || replica.Projection.DecisionCards.Len() != held {
+		t.Fatalf("a scope change at the same cursor: synced %v, from %v, %d cards", replica.DecisionCardsSynced, replica.DecisionCardsDeltaFrom, replica.Projection.DecisionCards.Len())
+	}
+	// At a later cursor of the same daemon they are held at the earlier one,
+	// and only what changed since is read.
+	later := next
+	later.Sequence += 3
+	snapshot(later)
+	if replica.DecisionCardsSynced || replica.DecisionCardsDeltaFrom == nil || !replica.DecisionCardsDeltaFrom.Equal(next) || replica.Projection.DecisionCards.Len() != held {
+		t.Fatalf("a scope change at a later cursor: synced %v, from %v, %d cards", replica.DecisionCardsSynced, replica.DecisionCardsDeltaFrom, replica.Projection.DecisionCards.Len())
+	}
+	// Still waiting for them: the earlier base is kept.
+	latest := later
+	latest.Sequence += 2
+	snapshot(latest)
+	if replica.DecisionCardsSynced || replica.DecisionCardsDeltaFrom == nil || !replica.DecisionCardsDeltaFrom.Equal(next) {
+		t.Fatalf("a scope change while waiting: synced %v, from %v", replica.DecisionCardsSynced, replica.DecisionCardsDeltaFrom)
+	}
+	// Another daemon, or a reset, starts the cards again.
+	otherDaemon := latest
+	otherDaemon.Incarnation = "another-daemon"
+	snapshot(otherDaemon)
+	if replica.DecisionCardsSynced || replica.DecisionCardsDeltaFrom != nil || replica.Projection.DecisionCards.Len() != 0 {
+		t.Fatalf("a snapshot of another daemon: synced %v, from %v, %d cards", replica.DecisionCardsSynced, replica.DecisionCardsDeltaFrom, replica.Projection.DecisionCards.Len())
 	}
 	replica.DecisionCardsSynced = true
-	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameResetRequired}); err != nil || replica.DecisionCardsSynced {
+	replica.Projection.DecisionCards.Insert("dec_held", core.DecisionCard{DecisionID: "dec_held"})
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameResetRequired}); err != nil || replica.DecisionCardsSynced || replica.DecisionCardsDeltaFrom != nil {
 		t.Fatalf("a reset leaves the cards behind: synced %v, %v", replica.DecisionCardsSynced, err)
+	}
+	snapshot(latest)
+	if replica.DecisionCardsSynced || replica.DecisionCardsDeltaFrom != nil || replica.Projection.DecisionCards.Len() != 0 {
+		t.Fatalf("a snapshot after a reset kept cards: synced %v, from %v", replica.DecisionCardsSynced, replica.DecisionCardsDeltaFrom)
 	}
 }
 
@@ -825,9 +865,12 @@ func TestDeferredDecisionCardsKeepTheReplicaOnItsDeltaAndNameTheBase(t *testing.
 	if replica.DecisionCardsDeltaFrom == nil || !replica.DecisionCardsDeltaFrom.Equal(base) {
 		t.Fatalf("the base moved to %v", replica.DecisionCardsDeltaFrom)
 	}
-	// A snapshot or a reset starts from nothing.
-	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameSnapshot, Cursor: last, Projection: &RuntimeProjection{}}); err != nil || replica.DecisionCardsDeltaFrom != nil {
-		t.Fatalf("a snapshot kept the base %v: %v", replica.DecisionCardsDeltaFrom, err)
+	// A reset starts from nothing, and so does a snapshot after it.
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameResetRequired}); err != nil || replica.DecisionCardsDeltaFrom != nil {
+		t.Fatalf("a reset kept the base %v: %v", replica.DecisionCardsDeltaFrom, err)
+	}
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameSnapshot, Cursor: last, Projection: &RuntimeProjection{}}); err != nil || replica.DecisionCardsDeltaFrom != nil || replica.DecisionCardsSynced {
+		t.Fatalf("a snapshot after a reset kept the base %v: %v", replica.DecisionCardsDeltaFrom, err)
 	}
 }
 

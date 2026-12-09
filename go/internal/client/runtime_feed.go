@@ -2147,9 +2147,33 @@ func (r *RuntimeReplica) Apply(frame RuntimeFrame) (bool, error) {
 	switch frame.Kind {
 	case RuntimeFrameSnapshot:
 		acknowledged := r.AlertFrontier()
+		// The open cards are the same in every scope, so a snapshot of the
+		// same daemon, at or after the cursor the cards are held at, keeps
+		// them and reads only what changed since; any other snapshot starts
+		// them again.
+		heldCards := r.Projection.DecisionCards
+		var cardsBase *RuntimeCursor
+		sameDaemon := func(base RuntimeCursor) bool {
+			return base.Incarnation == frame.Cursor.Incarnation && base.Sequence <= frame.Cursor.Sequence
+		}
+		if r.Cursor != nil && sameDaemon(*r.Cursor) && r.DecisionCardsSynced {
+			base := *r.Cursor
+			cardsBase = &base
+		} else if r.DecisionCardsDeltaFrom != nil && !r.DecisionCardsSynced && sameDaemon(*r.DecisionCardsDeltaFrom) {
+			base := *r.DecisionCardsDeltaFrom
+			cardsBase = &base
+		}
 		r.Projection = *frame.Projection
 		r.DecisionCardsSynced = false
 		r.DecisionCardsDeltaFrom = nil
+		if cardsBase != nil {
+			r.Projection.DecisionCards = heldCards
+			if cardsBase.Sequence == frame.Cursor.Sequence {
+				r.DecisionCardsSynced = true
+			} else {
+				r.DecisionCardsDeltaFrom = cardsBase
+			}
+		}
 		retainAlerts(acknowledged, frame.Cursor.AlertSequence)
 		cursor := frame.Cursor
 		r.Cursor = &cursor

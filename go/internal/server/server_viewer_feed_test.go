@@ -398,7 +398,7 @@ func TestDecisionViewerFeedSendsOneFramePerCard(t *testing.T) {
 	if got := frameKinds(t, frames); !reflect.DeepEqual(got, want) {
 		t.Fatalf("connect frames = %v, want %v", got, want)
 	}
-	if strings.Contains(frames[0].data, "decision_cards") {
+	if strings.Contains(frames[0].data, `"decision_cards":`) {
 		t.Fatalf("the snapshot carries cards: %s", frames[0].data)
 	}
 	for i, id := range []string{"dec_gone", "dec_b", "dec_a"} {
@@ -415,7 +415,7 @@ func TestDecisionViewerFeedSendsOneFramePerCard(t *testing.T) {
 	if got := frameKinds(t, frames); !reflect.DeepEqual(got, want) {
 		t.Fatalf("change frames = %v, want %v", got, want)
 	}
-	if strings.Contains(frames[0].data, "decision_cards") {
+	if strings.Contains(frames[0].data, `"decision_cards":`) {
 		t.Fatalf("the delta carries cards: %s", frames[0].data)
 	}
 	if first := decodeFrame(t, frames[2])["card"].(map[string]any); first["decision_id"] != "dec_new" {
@@ -494,7 +494,7 @@ func TestDecisionViewerFeedStopsEncodingCardsWhenTheConnectionIsGone(t *testing.
 
 	var interrupted viewerFeed
 	var kinds []string
-	err := interrupted.write(views, nil, nil, func(frame encodedFrame) bool {
+	err := interrupted.write(views, nil, false, nil, func(frame encodedFrame) bool {
 		kinds = append(kinds, decodeFrame(t, frame)["kind"].(string))
 		return len(kinds) < 3
 	})
@@ -507,7 +507,7 @@ func TestDecisionViewerFeedStopsEncodingCardsWhenTheConnectionIsGone(t *testing.
 
 	var whole viewerFeed
 	kinds = nil
-	if err := whole.write(views, nil, nil, func(frame encodedFrame) bool {
+	if err := whole.write(views, nil, false, nil, func(frame encodedFrame) bool {
 		kinds = append(kinds, decodeFrame(t, frame)["kind"].(string))
 		return true
 	}); err != nil {
@@ -527,13 +527,84 @@ func TestDecisionViewerFeedStopsAChangeBatchWhenTheConnectionIsGone(t *testing.T
 	previous := feedSnapshot(4, feedRow(t, "a", "live"))
 	current := feedSnapshot(5, feedRow(t, "a", "live"))
 	current.DecisionCards = decisionSnapshotMap(decisionCardsOf(5, 16)...)
-	feed := viewerFeed{decisionCardsSent: true}
+	var feed viewerFeed
 	var kinds []string
-	err := feed.write(BrowserViews{Cursor: cursor, Current: &current, Base: &previous}, &client.RuntimeCursor{Incarnation: "runtime", Sequence: 4}, nil, func(frame encodedFrame) bool {
+	err := feed.write(BrowserViews{Cursor: cursor, Current: &current, Base: &previous}, &client.RuntimeCursor{Incarnation: "runtime", Sequence: 4}, true, nil, func(frame encodedFrame) bool {
 		kinds = append(kinds, decodeFrame(t, frame)["kind"].(string))
 		return len(kinds) < 3
 	})
 	if err != nil || !reflect.DeepEqual(kinds, []string{"delta", "decision_cards_batch", "decision_card"}) {
 		t.Fatalf("frames after the connection closed on the first card: %v, %v", kinds, err)
+	}
+}
+
+// A client that has taken every open card through the cursor it resumes at is
+// sent only what changed since: nothing at the same cursor, and from an older
+// one a delta that says whether a card batch follows. Any other client is
+// caught up on the whole deck.
+func TestDecisionViewerFeedResumesFromTheClientsLastCompleteCardBatch(t *testing.T) {
+	from := client.RuntimeCursor{Incarnation: "runtime", Sequence: 4}
+	cursor := client.RuntimeCursor{Incarnation: "runtime", Sequence: 5}
+	deck := decisionSnapshotMap(decisionCard("dec_a", 1, "a"), decisionCard("dec_b", 2, "b"))
+	older := feedSnapshot(4, feedRow(t, "a", "live"))
+	older.DecisionCards = deck
+	same := feedSnapshot(5, feedRow(t, "a", "live"), feedRow(t, "b", "live"))
+	same.DecisionCards = deck
+	changed := feedSnapshot(5, feedRow(t, "a", "live"))
+	changed.DecisionCards = decisionSnapshotMap(decisionCard("dec_a", 1, "a"), decisionCard("dec_b", 2, "edited"))
+
+	write := func(views BrowserViews, reconnect *client.RuntimeCursor, cardsSynced bool) []encodedFrame {
+		t.Helper()
+		var feed viewerFeed
+		var frames []encodedFrame
+		err := feed.write(views, reconnect, cardsSynced, nil, func(frame encodedFrame) bool {
+			frames = append(frames, frame)
+			return true
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return frames
+	}
+	kinds := func(frames []encodedFrame) []string { return frameKinds(t, frames) }
+
+	// At the same cursor there is nothing to send.
+	if frames := write(BrowserViews{Cursor: from, Current: &older, Base: &older}, &from, true); len(frames) != 0 {
+		t.Fatalf("a client with every card at its cursor was sent %v", kinds(frames))
+	}
+	// From an older cursor, with no card changed, the delta says so.
+	frames := write(BrowserViews{Cursor: cursor, Current: &same, Base: &older}, &from, true)
+	if !reflect.DeepEqual(kinds(frames), []string{"delta"}) || strings.Contains(frames[0].data, "decision_cards_changed") {
+		t.Fatalf("no card changed: %v %s", kinds(frames), frames[0].data)
+	}
+	// With one card changed, the delta says a batch follows, and the batch is
+	// that card alone.
+	frames = write(BrowserViews{Cursor: cursor, Current: &changed, Base: &older}, &from, true)
+	want := []string{"delta", "decision_cards_batch", "decision_card", "decision_cards_synced"}
+	if !reflect.DeepEqual(kinds(frames), want) || !strings.Contains(frames[0].data, `"decision_cards_changed":true`) {
+		t.Fatalf("one card changed: %v %s", kinds(frames), frames[0].data)
+	}
+	if card := decodeFrame(t, frames[2])["card"].(map[string]any); card["decision_id"] != "dec_b" {
+		t.Fatalf("the batch carried %v", card)
+	}
+	// A client that is not caught up, at either cursor, is sent every card.
+	for _, test := range []struct {
+		views BrowserViews
+		want  []string
+	}{
+		{BrowserViews{Cursor: from, Current: &older, Base: &older}, []string{"decision_cards_reset", "decision_card", "decision_card", "decision_cards_synced"}},
+		{BrowserViews{Cursor: cursor, Current: &changed, Base: &older}, []string{"delta", "decision_cards_reset", "decision_card", "decision_card", "decision_cards_synced"}},
+	} {
+		frames := write(test.views, &from, false)
+		if !reflect.DeepEqual(kinds(frames), test.want) || strings.Contains(frames[0].data, "decision_cards_changed") {
+			t.Fatalf("a client without its cards was sent %v, want %v", kinds(frames), test.want)
+		}
+	}
+	// A base the daemon no longer retains is a new snapshot and every card,
+	// whatever the client held.
+	frames = write(BrowserViews{Cursor: cursor, Current: &changed}, &from, true)
+	want = []string{"snapshot", "decision_cards_reset", "decision_card", "decision_card", "decision_cards_synced"}
+	if !reflect.DeepEqual(kinds(frames), want) {
+		t.Fatalf("an evicted base: %v, want %v", kinds(frames), want)
 	}
 }

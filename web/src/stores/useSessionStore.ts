@@ -59,6 +59,7 @@ interface SessionState {
   bootError: string | null;
   meta: SnapshotMetadata | null;
   decisionCards: DecisionCard[];
+  decisionCardsCursor: RuntimeCursor | null;
   sessionsById: Record<string, SessionRow>;
   /** Sessions whose detail row is older than the stream; a fetch replaces it in place. */
   staleDetailIds: Record<string, true>;
@@ -143,6 +144,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   bootError: null,
   meta: null,
   decisionCards: [],
+  decisionCardsCursor: null,
   sessionsById: {},
   staleDetailIds: {},
   detailEpochs: {},
@@ -210,6 +212,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       bootError: null,
       meta: null,
       decisionCards: [],
+      decisionCardsCursor: null,
       sessionsById: {},
       staleDetailIds: {},
       detailEpochs: {},
@@ -233,6 +236,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set(state => ({
       meta: meta as SnapshotMetadata,
       decisionCards: snapshot.decision_cards !== undefined ? sortDecisionCards(snapshot.decision_cards) : state.decisionCards,
+      decisionCardsCursor: snapshot.decision_cards !== undefined ? snapshot.cursor : null,
       sessionsById: rows,
       staleDetailIds: {},
       detailEpochs: Object.fromEntries(Object.keys(rows).map(id => [id, (state.detailEpochs[id] ?? 0) + 1])),
@@ -247,7 +251,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (frame.kind === 'reset_required') {
       decisionCardBatch = null;
       // The snapshot that follows on the same stream replaces everything.
-      set({ cursor: null });
+      set({ cursor: null, decisionCardsCursor: null });
       return false;
     }
     if (frame.kind === 'decision_cards_reset' || frame.kind === 'decision_cards_batch') {
@@ -266,7 +270,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const batch = decisionCardBatch;
       decisionCardBatch = null;
       if (batch?.mode === 'replace') {
-        set({ decisionCards: sortDecisionCards([...batch.entries.values()].filter((card): card is DecisionCard => card !== null)) });
+        set(state => ({ decisionCards: sortDecisionCards([...batch.entries.values()].filter((card): card is DecisionCard => card !== null)), decisionCardsCursor: state.cursor }));
       } else if (batch?.mode === 'patch') {
         set(state => {
           const byId = new Map(state.decisionCards.map(card => [card.decision_id, card]));
@@ -274,7 +278,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             if (card === null) byId.delete(id);
             else byId.set(id, card);
           }
-          return { decisionCards: sortDecisionCards(byId.values()) };
+          return { decisionCards: sortDecisionCards(byId.values()), decisionCardsCursor: state.cursor };
         });
       }
       return true;
@@ -364,6 +368,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         interned,
         meta: { ...(current.meta as SnapshotMetadata), ...(metadata as Partial<SnapshotMetadata>) },
         decisionCards: frame.metadata.decision_cards !== undefined ? sortDecisionCards(frame.metadata.decision_cards) : current.decisionCards,
+        decisionCardsCursor: frame.metadata.decision_cards !== undefined || (!frame.decision_cards_changed && sameCursor(current.decisionCardsCursor, frame.from))
+          ? frame.cursor : current.decisionCardsCursor,
         cursor: frame.cursor,
       };
     });
@@ -465,6 +471,7 @@ function startStream(): void {
   stopStream();
   stream = new ViewerEventStream({
     getCursor: () => useSessionStore.getState().cursor,
+    getDecisionCardsCursor: () => useSessionStore.getState().decisionCardsCursor,
     onStatus: status => useSessionStore.setState({ streamStatus: status }),
     onFrame: frame => {
       useSessionStore.getState().applyFrame(frame);

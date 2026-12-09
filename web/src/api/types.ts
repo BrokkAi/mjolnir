@@ -994,6 +994,7 @@ export type ViewerFrame =
     }
   | {
       kind: 'delta';
+      decision_cards_changed?: boolean;
       from: RuntimeCursor;
       cursor: RuntimeCursor;
       metadata: Partial<SnapshotMetadata> & { revision: number; server_time_ms: number; generated_at: string };

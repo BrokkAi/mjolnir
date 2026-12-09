@@ -83,6 +83,11 @@ type viewerFrameDelta struct {
 	DetailChanged        []string                       `json:"detail_changed"`
 	Interned             map[string]any                 `json:"interned"`
 	ConversationVersions map[string]conversationVersion `json:"conversation_versions,omitempty" serde:"default"`
+	// DecisionCardsChanged: the open cards changed, and a batch of them
+	// follows this delta. A client that holds the cards does not move its
+	// card cursor until the batch ends; without it, the cursor moves with the
+	// delta.
+	DecisionCardsChanged bool `json:"decision_cards_changed,omitempty" serde:"default"`
 }
 
 // viewerFrameResetRequired tells the client to start again from a snapshot
@@ -214,6 +219,9 @@ func (f viewerFrameDelta) MarshalJSON() ([]byte, error) {
 		}
 		frame.Set("conversation_versions", versions)
 	}
+	if f.DecisionCardsChanged {
+		frame.Set("decision_cards_changed", true)
+	}
 	return frame.MarshalJSON()
 }
 
@@ -279,7 +287,7 @@ type viewerFeedCapture struct {
 // encode is write collected: every frame the client needs for one read.
 func (f *viewerFeed) encode(views BrowserViews, reconnect *client.RuntimeCursor, conversationVersions map[string]conversationVersion) ([]encodedFrame, error) {
 	var frames []encodedFrame
-	err := f.write(views, reconnect, conversationVersions, func(frame encodedFrame) bool {
+	err := f.write(views, reconnect, false, conversationVersions, func(frame encodedFrame) bool {
 		frames = append(frames, frame)
 		return true
 	})
@@ -290,7 +298,11 @@ func (f *viewerFeed) encode(views BrowserViews, reconnect *client.RuntimeCursor,
 // emit as soon as it is encoded. The open cards have no size bound, so none
 // is encoded before the one ahead of it has been taken; emit returning false
 // ends the write at once, without encoding what remains.
-func (f *viewerFeed) write(views BrowserViews, reconnect *client.RuntimeCursor, conversationVersions map[string]conversationVersion, emit func(encodedFrame) bool) error {
+//
+// reconnectCardsSynced is whether a client resuming at reconnect has already
+// taken every open card through that cursor: then a retained base is all the
+// cards need, and only what changed since is sent.
+func (f *viewerFeed) write(views BrowserViews, reconnect *client.RuntimeCursor, reconnectCardsSynced bool, conversationVersions map[string]conversationVersion, emit func(encodedFrame) bool) error {
 	cursor, current := views.Cursor, views.Current
 	var resumed *viewerFeedCapture
 	if reconnect != nil && views.Base != nil {
@@ -300,6 +312,9 @@ func (f *viewerFeed) write(views BrowserViews, reconnect *client.RuntimeCursor, 
 	f.previous = &viewerFeedCapture{cursor: cursor, snapshot: current}
 	if previous == nil {
 		previous = resumed
+		if resumed != nil && reconnectCardsSynced && resumed.cursor.Incarnation == cursor.Incarnation {
+			f.decisionCardsSent = true
+		}
 	}
 	if previous != nil && previous.cursor.Incarnation == cursor.Incarnation {
 		from, base := previous.cursor, previous.snapshot
@@ -335,14 +350,20 @@ func (f *viewerFeed) write(views BrowserViews, reconnect *client.RuntimeCursor, 
 			emitAll(transcript, emit)
 			return nil
 		}
-		frames, reset, err := f.delta(base, current, from, cursor, changedVersions, conversationVersions)
+		cardsChanged := f.decisionCardsSent && !base.DecisionCards.Equal(current.DecisionCards, DecisionCardWireEqual)
+		frames, reset, err := f.delta(base, current, from, cursor, changedVersions, conversationVersions, cardsChanged)
 		if err != nil {
 			return err
+		}
+		if reset {
+			// The client starts over, so it is not caught up until the
+			// whole deck has been sent.
+			f.decisionCardsSent = false
 		}
 		if !emitAll(frames, emit) {
 			return nil
 		}
-		if reset || !f.decisionCardsSent {
+		if !f.decisionCardsSent {
 			_, err = f.writeDecisionCardCatchUp(cursor, current, emit)
 		} else {
 			_, err = f.writeDecisionCardDelta(cursor, base, current, emit)
@@ -496,6 +517,7 @@ func (f *viewerFeed) delta(
 	previous, current *ViewerSnapshot,
 	from, cursor client.RuntimeCursor,
 	changedVersions, allVersions map[string]conversationVersion,
+	cardsChanged bool,
 ) ([]encodedFrame, bool, error) {
 	now := core.EpochMillis()
 	metadata, err := changedMetadata(previous, current, now)
@@ -556,6 +578,7 @@ func (f *viewerFeed) delta(
 		DetailChanged:        detailChanged,
 		Interned:             interned,
 		ConversationVersions: changedVersions,
+		DecisionCardsChanged: cardsChanged,
 	}
 	data, err := delta.MarshalJSON()
 	if err != nil {

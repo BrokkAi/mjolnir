@@ -339,3 +339,77 @@ func TestDecisionViewerEventStream(t *testing.T) {
 	cancel()
 	<-finished
 }
+
+// A browser that resumes at a cursor with cards_since naming that same cursor
+// has every card through it and is sent only what changed; one that omits
+// cards_since, or names another cursor (a batch that never ended), is caught
+// up on the whole deck.
+func TestDecisionViewerEventsResumeCardsOnlyFromTheCursorTheClientCompleted(t *testing.T) {
+	for _, tc := range []struct {
+		name, query string
+		resumes     bool
+	}{
+		{"matching", "since=test:1&cards_since=test:1", true},
+		{"omitted", "since=test:1", false},
+		{"mismatched", "since=test:1&cards_since=test:0", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initial := ViewerSnapshot{Revision: 1, DecisionCards: decisionSnapshotMap(core.DecisionCard{DecisionID: "dec_a", SessionID: "lead", Headline: "Choose"})}
+			next := initial
+			next.Revision = 2
+			next.DecisionCards = decisionSnapshotMap(core.DecisionCard{DecisionID: "dec_b", SessionID: "lead", Headline: "Then"})
+			revisions, rx := sessionruntime.NewWatch(uint64(1))
+			var mu sync.Mutex
+			current := &initial
+			server := newTestServer(t, initial)
+			server.options.browser = BrowserSource{Revisions: rx, Views: func(cursor *client.RuntimeCursor) (BrowserViews, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				result := BrowserViews{Cursor: client.RuntimeCursor{Incarnation: "test", Sequence: current.Revision}, Current: current}
+				if cursor != nil && cursor.Sequence == 1 {
+					result.Base = &initial
+				}
+				return result, nil
+			}}
+			app := serve(server.options)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/viewer/events?format=changes&"+tc.query, nil).WithContext(ctx)
+			req.Header.Set("Cookie", loginCookie(t, app))
+			recorder := newStreamRecorder()
+			finished := make(chan struct{})
+			go func() { defer close(finished); app.ServeHTTP(recorder, req) }()
+
+			wait := func(marker string) {
+				t.Helper()
+				deadline := time.Now().Add(2 * time.Second)
+				for !strings.Contains(recorder.text(), marker) {
+					if time.Now().After(deadline) {
+						t.Fatalf("no %s: %s", marker, recorder.text())
+					}
+					time.Sleep(time.Millisecond)
+				}
+			}
+			if !tc.resumes {
+				wait(`"kind":"decision_cards_synced"`)
+			}
+			mu.Lock()
+			current = &next
+			mu.Unlock()
+			revisions.SendReplace(2)
+			wait(`"decision_cards_changed":true`)
+			if tc.resumes {
+				wait(`"kind":"decision_card_removed","decision_id":"dec_a"`)
+			}
+			cancel()
+			<-finished
+			text := recorder.text()
+			if got := strings.Contains(text, `"kind":"decision_cards_reset"`); got == tc.resumes {
+				t.Fatalf("whole deck sent %v, resuming %v: %s", got, tc.resumes, text)
+			}
+			if tc.resumes && (!strings.Contains(text, `"kind":"decision_cards_batch"`) || strings.Contains(text, `"kind":"snapshot"`)) {
+				t.Fatalf("a resumed client was not sent just the batch: %s", text)
+			}
+		})
+	}
+}

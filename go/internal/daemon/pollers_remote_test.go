@@ -718,6 +718,72 @@ func TestADroppedCardBaseFallsBackToASnapshotAndEveryCardKeepingAlerts(t *testin
 	}
 }
 
+// The open cards are the same in every scope, so a snapshot that changes the
+// scope reads no card the replica already holds.
+func TestAScopeChangeSnapshotAtTheSameCursorReadsNoCards(t *testing.T) {
+	const child = "MJ_TEST_SCOPE_SNAPSHOT_SAME"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(remoteTestModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "scope-snapshot-same").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	base := client.RuntimeCursor{Incarnation: "daemon", Sequence: 1, AlertSequence: 8}
+	daemon := &fakeCardDaemon{frames: []client.RuntimeFrame{{Kind: client.RuntimeFrameSnapshot, Cursor: base, Projection: &client.RuntimeProjection{}}}}
+	daemon.serve(t)
+	held := client.RuntimeReplica{Cursor: &base, DecisionCardsSynced: true}
+	held.Projection.Metadata.AlertHighSequence = 8
+	held.Projection.DecisionCards.Insert("dec_held", core.DecisionCard{DecisionID: "dec_held", SessionID: "lead", Headline: "held"})
+	replica := controller.NewMutex(held)
+	published, err := pollDaemonRuntime(t.Context(), replica, 0, core.NewWatch(map[string]struct{}{"parent": {}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if published.DecisionCards.Len() != 1 || published.DecisionCards.GetShared("dec_held") == nil {
+		t.Fatalf("published deck %v", core.SortedDecisionCards(published.DecisionCards))
+	}
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	if len(daemon.streamAsk) != 0 {
+		t.Fatalf("the card stream was asked %d times for a scope change", len(daemon.streamAsk))
+	}
+}
+
+func TestAScopeChangeSnapshotAtANewerCursorReadsOnlyTheChangesSince(t *testing.T) {
+	const child = "MJ_TEST_SCOPE_SNAPSHOT_NEWER"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(remoteTestModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "scope-snapshot-newer").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	base := client.RuntimeCursor{Incarnation: "daemon", Sequence: 1, AlertSequence: 8}
+	newer := client.RuntimeCursor{Incarnation: "daemon", Sequence: 4, AlertSequence: 8}
+	daemon := &fakeCardDaemon{
+		frames:  []client.RuntimeFrame{{Kind: client.RuntimeFrameSnapshot, Cursor: newer, Projection: &client.RuntimeProjection{}}},
+		streams: []string{cardLine(t, "dec_new", "new") + `{"done":true}` + "\n"},
+	}
+	daemon.serve(t)
+	held := client.RuntimeReplica{Cursor: &base, DecisionCardsSynced: true}
+	held.Projection.Metadata.AlertHighSequence = 8
+	held.Projection.DecisionCards.Insert("dec_held", core.DecisionCard{DecisionID: "dec_held", SessionID: "lead", Headline: "held"})
+	replica := controller.NewMutex(held)
+	published, err := pollDaemonRuntime(t.Context(), replica, 0, core.NewWatch(map[string]struct{}{"parent": {}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if published.DecisionCards.Len() != 2 || published.DecisionCards.GetShared("dec_held") == nil || published.DecisionCards.GetShared("dec_new") == nil {
+		t.Fatalf("published deck %v", core.SortedDecisionCards(published.DecisionCards))
+	}
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	if len(daemon.streamAsk) != 1 || daemon.streamAsk[0].From == nil || daemon.streamAsk[0].From.Sequence != 1 || daemon.streamAsk[0].Cursor.Sequence != 4 {
+		t.Fatalf("card streams %+v, want one from sequence 1 to 4", daemon.streamAsk)
+	}
+}
+
 func containsKey(set map[string]struct{}, key string) bool {
 	_, found := set[key]
 	return found

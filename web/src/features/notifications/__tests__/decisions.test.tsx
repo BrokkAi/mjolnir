@@ -251,3 +251,34 @@ it('applies a streamed patch in one publication and discards interrupted patches
     expect(notify).not.toHaveBeenCalled();
   } finally { unsubscribe(); }
 });
+
+it('tracks only fully synchronized decision-card cursors across deltas and resets', () => {
+  const store = useSessionStore.getState();
+  const delta = (from: number, to: number, changed = false) => ({
+    kind: 'delta' as const, from: cursor(from), cursor: cursor(to), decision_cards_changed: changed,
+    metadata: { revision: to, server_time_ms: to, generated_at: 't' }, sessions: [], detail_changed: [], interned: {},
+  });
+  store.applySnapshot(snapshot([row], { sequence: 1 }));
+  expect(useSessionStore.getState().decisionCardsCursor).toBeNull();
+  store.applyFrame({ kind: 'decision_cards_reset' });
+  store.applyFrame({ kind: 'decision_card', card });
+  store.applyFrame({ kind: 'decision_cards_synced' });
+  expect(useSessionStore.getState().decisionCardsCursor).toEqual(cursor(1));
+  store.applyFrame(delta(1, 2));
+  expect(useSessionStore.getState().decisionCardsCursor).toEqual(cursor(2));
+  store.applyFrame(delta(2, 3, true));
+  store.applyFrame({ kind: 'decision_cards_batch' });
+  store.applyFrame({ kind: 'decision_card', card });
+  expect(useSessionStore.getState().decisionCardsCursor).toEqual(cursor(2));
+  store.applyFrame({ kind: 'decision_cards_synced' });
+  expect(useSessionStore.getState().decisionCardsCursor).toEqual(cursor(3));
+  store.applyFrame(delta(3, 4, true));
+  store.applyFrame({ kind: 'reset_required' });
+  expect(useSessionStore.getState().decisionCardsCursor).toBeNull();
+  store.applySnapshot({ ...snapshot([row], { sequence: 5 }), decision_cards: [card] });
+  expect(useSessionStore.getState().decisionCardsCursor).toEqual(cursor(5));
+  store.applySnapshot(snapshot([row], { sequence: 6 }));
+  expect(useSessionStore.getState().decisionCardsCursor).toBeNull();
+  store.handleSignedOut();
+  expect(useSessionStore.getState().decisionCardsCursor).toBeNull();
+});
