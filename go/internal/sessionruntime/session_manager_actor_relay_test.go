@@ -12,7 +12,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -718,6 +720,33 @@ func TestReconnectRetriesSubagentAdmissionAfterLostOpenReply(t *testing.T) {
 
 	relayRoot := t.TempDir()
 	target := LeasedRelayTarget(relayRoot)
+	pidFile := filepath.Join(t.TempDir(), "proxies")
+	target.Spec.Env["MJ_TEST_PROXY_PIDS"] = pidFile
+	target.Spec.Args[1] = `printf '%s\n' "$$" >> "$MJ_TEST_PROXY_PIDS"; ` + target.Spec.Args[1]
+	defer func() {
+		smEventually(t, 30*time.Second, "relay proxies exited", func() bool {
+			data, err := os.ReadFile(pidFile)
+			if err != nil {
+				return os.IsNotExist(err)
+			}
+			for _, line := range strings.Fields(string(data)) {
+				pid, err := strconv.Atoi(line)
+				if err != nil {
+					return false
+				}
+				process, err := os.FindProcess(pid)
+				if err != nil {
+					return false
+				}
+				err = process.Signal(syscall.Signal(0))
+				_ = process.Release()
+				if !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
+					return false
+				}
+			}
+			return true
+		})
+	}()
 	if _, err := store.SetOperatorAway(true, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -774,6 +803,10 @@ func TestReconnectRetriesSubagentAdmissionAfterLostOpenReply(t *testing.T) {
 	if open, calls := smAdmissionState(t, relayRoot); !open || calls != 2 {
 		t.Fatalf("admission open=%v calls=%d, want open after 2 calls", open, calls)
 	}
+	smEventually(t, 30*time.Second, "observer connected", func() bool {
+		log, _ := os.ReadFile(filepath.Join(relayRoot, core.RelayRequestLog))
+		return strings.Contains(string(log), "poll_subagent_queue\n")
+	})
 }
 
 func TestReconnectRetriesMessageOnlyAdmissionAfterLostOpenReply(t *testing.T) {

@@ -3,6 +3,8 @@
 package sessionruntime
 
 import (
+	"fmt"
+	"os"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -27,5 +29,17 @@ func TestLatchRelayChildServesStdio(t *testing.T) {
 
 // TestLeasedRelayChildServesStdio is `stand_in_relay::leased_relay_child_serves_stdio`.
 func TestLeasedRelayChildServesStdio(t *testing.T) {
+	if path := os.Getenv("MJ_TEST_PROXY_PIDS"); path != "" {
+		file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprintln(file, os.Getpid()); err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	worker.ServeLeasedRelay()
 }
