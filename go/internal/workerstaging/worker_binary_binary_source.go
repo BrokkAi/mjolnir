@@ -345,7 +345,7 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 					recordBuildPin(cacheRoot, core.WorkerBuildID(), arch, requirement, outcome.cached)
 				}
 				slog.Info("worker source selected", "triple", requirement.Triple(arch), "source", availability.Source,
-					"path", availability.Path, "pinned", outcome.cached, "build", core.WorkerBuildID(),
+					"path", logDisplay(availability.Path), "pinned", logDisplay(outcome.cached), "build", core.WorkerBuildID(),
 					"resolve_ms", result.elapsed.Milliseconds(), "pin_ms", outcome.elapsed.Milliseconds())
 				pinned = WorkerBinarySourceResult{Availability: WorkerBinaryAvailabilityLocal{Path: outcome.cached, Source: availability.Source}}
 			} else {
@@ -510,6 +510,13 @@ func (u *pinnedCacheUse) drop() {
 	u.lock.Drop()
 	u.file.Close()
 }
+
+// logDisplay is a log field value written as Rust's tracing writes a `%`
+// (Display) field: as it is. A plain string field is written quoted and
+// escaped, which doubles every backslash of a Windows path.
+type logDisplay string
+
+func (d logDisplay) String() string { return string(d) }
 
 func isWorkerDigest(name string) bool {
 	if len(name) != 64 {
