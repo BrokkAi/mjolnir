@@ -4753,12 +4753,13 @@ func TestCheckpointWakeIsNotStarvedByARuntimeEventFlood(t *testing.T) {
 	defer stopFlood()
 	flood := core.Spawn(func() struct{} {
 		sequence := uint64(7)
-		for {
+		for floodCtx.Err() == nil {
 			if events.Send(floodCtx, core.RuntimeEventWarning{Message: fmt.Sprintf("live flood event %d", sequence)}) != nil {
 				return struct{}{}
 			}
 			sequence++
 		}
+		return struct{}{}
 	})
 	coordinator, stop := runtimeRelaySpawnCoordinator(relay, runtimeEventReceiverFrom(eventsQueue), wakes, commands)
 	defer stop()
