@@ -160,4 +160,6 @@ Release asset names: Rust `brokk-mjolnir-vX.Y.Z-<rust triple>.tar.gz|.zip` (unch
 
 ## Outcomes & Retrospective
 
-Not started.
+(2026-12-09) Everything in the four milestones is on master. A Rust or Go release install updates within its own build, Settings > Advanced > Implementation switches an install between them at the next interactive start, and every release from the next nightly on builds the Go Linux archives and publishes them when the switch check passes. The switch itself needed no change to the daemon or worker: the existing build order (version, commit time, executable file time) and the ordinary idle worker upgrade already hand a store from one build to the other, which the end-to-end check proved in both directions in 15 seconds. What was missing was around it: a naming scheme deployed Rust updaters cannot mistake, the Go version in the release commit, the updater's choice of build, and a release job that cannot let the Go build hold back the Rust release.
+
+Remaining: the first nightly release is the first run of `build-go-linux` and `check-go-linux` on GitHub's runners (a `preflight_tag` dispatch of release.yml would exercise them earlier, at the cost of a full release build including macOS). The daemon container image is still Rust only. The Go build is untested on a real macOS or Windows host and is not published for them.
