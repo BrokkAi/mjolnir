@@ -173,22 +173,42 @@ enabled = false
 	if !ok {
 		engineData = filepath.Join(hostHome, ".local/share")
 	}
-	engineStorage, err := commandOutput(newCommand("podman", "info", "--format", "{{.Store.ConfigFile}}"))
+	// Every Podman this test runs, directly or through `mj`, gets an
+	// environment built here and nothing ambient: a CONTAINER_HOST or
+	// CONTAINERS_* of the caller must not point one at a different engine.
+	curatedEnvironment := func(extra ...string) []string {
+		var environment []string
+		for _, name := range []string{"USER", "PATH", "XDG_RUNTIME_DIR"} {
+			if value, ok := os.LookupEnv(name); ok {
+				environment = append(environment, name+"="+value)
+			}
+		}
+		return append(environment, extra...)
+	}
+	// Discovery sees the engine as the caller's own account does.
+	discovery := exec.Command("podman", "info", "--format", "{{.Store.ConfigFile}}")
+	discovery.Env = curatedEnvironment("HOME="+hostHome, "XDG_DATA_HOME="+engineData)
+	engineStorage, err := commandOutput(discovery)
 	if err != nil {
 		t.Fatal(err)
 	}
+	engineEnvironment := curatedEnvironment(
+		"HOME="+root,
+		"XDG_CONFIG_HOME="+filepath.Join(root, "xdg-config"),
+		"XDG_DATA_HOME="+engineData)
+	if engineStorage != "" {
+		engineEnvironment = append(engineEnvironment, "CONTAINERS_STORAGE_CONF="+engineStorage)
+	}
+	// podmanCmd is a Podman against the same engine and storage as the
+	// sessions `mj` provisions.
+	podmanCmd := func(args ...string) *exec.Cmd {
+		command := exec.Command("podman", args...)
+		command.Env = slices.Clone(engineEnvironment)
+		return command
+	}
 	cli := func(args ...string) (string, error) {
 		command := exec.Command(mjExecutable(t).executable)
-		command.Env = nil
-		for _, name := range []string{"USER", "PATH", "XDG_RUNTIME_DIR"} {
-			if value, ok := os.LookupEnv(name); ok {
-				command.Env = append(command.Env, name+"="+value)
-			}
-		}
-		command.Env = append(command.Env,
-			"HOME="+root,
-			"XDG_CONFIG_HOME="+filepath.Join(root, "xdg-config"),
-			"XDG_DATA_HOME="+engineData,
+		command.Env = append(slices.Clone(engineEnvironment),
 			"MJ_CONFIG_DIR="+config,
 			"MJ_DATA_DIR="+filepath.Join(root, "data"),
 			"MJ_DAEMON_OWNER_PID="+strconv.Itoa(os.Getpid()),
@@ -196,9 +216,6 @@ enabled = false
 		command.Args = append(command.Args, "--instance", instance)
 		command.Args = append(command.Args, args...)
 		command.Dir = root
-		if engineStorage != "" {
-			command.Env = append(command.Env, "CONTAINERS_STORAGE_CONF="+engineStorage)
-		}
 		return commandOutput(command)
 	}
 
@@ -241,7 +258,7 @@ enabled = false
 			return err
 		}
 		checkout := filepath.Join(workspace, "project")
-		inspected, err := commandOutput(newCommand("podman", "inspect", "--format", "{{json .Mounts}}", container))
+		inspected, err := commandOutput(podmanCmd("inspect", "--format", "{{json .Mounts}}", container))
 		if err != nil {
 			return err
 		}
@@ -260,7 +277,7 @@ enabled = false
 		}) {
 			return fmt.Errorf("the session should mount its Git snapshot read-only")
 		}
-		if _, err := commandOutput(newCommand("podman", "exec", "--workdir", checkout, container, "sh", "-ceu", `
+		if _, err := commandOutput(podmanCmd("exec", "--workdir", checkout, container, "sh", "-ceu", `
 test "$(git rev-parse HEAD)" = "$1"
 test "$(git rev-parse refs/mj/base)" = "$2"
 test "$(git for-each-ref --format='%(refname)')" = refs/mj/base
@@ -273,7 +290,7 @@ case "$1" in *.git) test -d "$1";; *) exit 1;; esac
 `, "verify-cutoff", at, base, later)); err != nil {
 			return err
 		}
-		probe, err := core.RunWithInput(newCommand("podman", "exec", container, "git", "ls-remote", "--", source), nil)
+		probe, err := core.RunWithInput(podmanCmd("exec", container, "git", "ls-remote", "--", source), nil)
 		if err != nil {
 			return err
 		}
@@ -322,7 +339,7 @@ case "$1" in *.git) test -d "$1";; *) exit 1;; esac
 			return err
 		}
 		checkout = filepath.Join(workspace, "project")
-		if _, err := commandOutput(newCommand("podman", "exec", "--workdir", checkout, container, "sh", "-ceu", `
+		if _, err := commandOutput(podmanCmd("exec", "--workdir", checkout, container, "sh", "-ceu", `
 test "$(git rev-parse HEAD)" = "$1"
 test -z "$(git branch --show-current)"
 test "$(git symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/base
@@ -337,12 +354,12 @@ test ! -e .git/objects/info/alternates
 	}()
 	_, stopped := cli("daemon", "stop")
 	cleanup := func() error {
-		owned, err := commandOutput(newCommand("podman", "ps", "--all", "--quiet", "--filter", "label=dev.mj.instance="+instance))
+		owned, err := commandOutput(podmanCmd("ps", "--all", "--quiet", "--filter", "label=dev.mj.instance="+instance))
 		if err != nil {
 			return err
 		}
 		if owned != "" {
-			_, err = commandOutput(newCommand("podman", append([]string{"rm", "--force"}, strings.Split(owned, "\n")...)...))
+			_, err = commandOutput(podmanCmd(append([]string{"rm", "--force"}, strings.Split(owned, "\n")...)...))
 		}
 		return err
 	}()
