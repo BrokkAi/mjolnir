@@ -44,6 +44,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -164,7 +165,7 @@ type rootProbeExecutor struct {
 	probeFails bool
 	// What the worker liveness probe answers.
 	worker   string
-	purposes Mutex[[]string]
+	purposes async.Mutex[[]string]
 }
 
 // recorded is a copy of the purposes run so far.
@@ -378,7 +379,7 @@ type realTargetsRecordedRelease struct {
 	core.CommandExecutorDefaults
 	releaseStatus int
 	checkout      string
-	releases      Mutex[[]releaseRecord]
+	releases      async.Mutex[[]releaseRecord]
 }
 
 // recorded is a copy of the releases answered so far.
@@ -430,7 +431,7 @@ func (e *realTargetsRecordedRelease) Execute(command *core.CommandSpec) (core.Co
 // Answers every command with success and records them in order.
 type recordingTargets struct {
 	core.CommandExecutorDefaults
-	commands Mutex[[]core.CommandSpec]
+	commands async.Mutex[[]core.CommandSpec]
 }
 
 // recorded is a copy of the commands run so far, in order.

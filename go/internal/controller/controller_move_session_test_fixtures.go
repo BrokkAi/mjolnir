@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -233,18 +234,18 @@ type RecordingProcessExecutor struct {
 	core.CommandExecutorDefaults
 	// The worker's checkpoint restore and export, run in this process.
 	Worker        WorkerCheckpoint
-	PurposesField Mutex[[]string]
+	PurposesField async.Mutex[[]string]
 	// Every command line, so a test can prove which paths were never named.
-	CommandLinesField  Mutex[[]string]
-	NoticesField       Mutex[[]string]
+	CommandLinesField  async.Mutex[[]string]
+	NoticesField       async.Mutex[[]string]
 	MoveStopCallsField atomic.Uint64
 	// Purpose substring whose command fails instead of running.
 	FailPurpose  *string
 	TestLiveness *string
 	Cancelled    atomic.Bool
-	DrainWait    *Notify
+	DrainWait    *async.Notify
 	HandoffGate  *core.Gate
-	HandoffWork  Mutex[*core.UpgradeWork]
+	HandoffWork  async.Mutex[*core.UpgradeWork]
 	Shutdown     atomic.Bool
 	// Resumable work under this label cannot reacquire admission, as when a
 	// daemon handoff has closed it.

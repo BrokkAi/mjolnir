@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -141,12 +141,12 @@ func selectionBackend(t *testing.T, offers map[string][]string) (*ApiBackend, *r
 		report := reports[id]
 		quotas[id] = accounts.QuotaReportPublication{LoginError: nil, CacheIdentity: "test-identity", LastGood: nil, Report: &report}
 	}
-	_, updates := sessionruntime.NewWatch(quotas)
-	refreshes := core.NewUnbounded[quotaRefreshIntent]()
+	_, updates := async.NewWatch(quotas)
+	refreshes := async.NewUnbounded[quotaRefreshIntent]()
 	exports := &recordingExports{parent: apiParentRecord("parent-1", "parent")}
 	backend := NewApiBackend(client.NewSessionControl(apiControl{"parent-1"}), nil, exports)
 	backend = backend.WithProfileCatalog(catalog)
-	backend = backend.withQuotaReports(controller.NewMutex(quotas))
+	backend = backend.withQuotaReports(async.NewMutex(quotas))
 	backend = backend.withQuotaPublications(updates)
 	backend = backend.withQuotaRefresh(refreshes)
 	backend = backend.WithRejectedLogins(&sessionruntime.DeliveryRegistry{})

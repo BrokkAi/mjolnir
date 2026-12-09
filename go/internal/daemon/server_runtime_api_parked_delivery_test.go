@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -22,7 +23,7 @@ func parkedScriptedBackend(exports *parkingTestExports, id string) (*ApiBackend,
 	op.RelayProtocolVersion = &exports.protocol
 	mode := core.MailboxDeliveryModeTurnBoundary
 	op.MailboxDelivery = &mode
-	script := &parkingScript{submitted: core.NewUnbounded[parkingSubmission]()}
+	script := &parkingScript{submitted: async.NewUnbounded[parkingSubmission]()}
 	session := &parkingScriptedSession{parkingViewSession: parkingViewSession{id: id, view: view}, script: script, ordinal: 9}
 	backend := NewApiBackend(client.NewSessionControl(parkingScriptedControl{session: session}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, exports)
 	return &backend, script

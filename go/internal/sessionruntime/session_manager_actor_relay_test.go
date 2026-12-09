@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -26,19 +27,19 @@ import (
 )
 
 func TestSessionAdoptionDeadlineAlsoBoundsAnUnansweredManagerRequest(t *testing.T) {
-	commands, requests := NewMpsc[ManagerCommand](1)
-	modelPolicies, _ := NewWatch(map[string]SessionModelPolicy{})
-	_, sessionCPU := NewWatch(SessionCpuTable{})
+	commands, requests := async.NewMpsc[ManagerCommand](1)
+	modelPolicies, _ := async.NewWatch(map[string]SessionModelPolicy{})
+	_, sessionCPU := async.NewWatch(SessionCpuTable{})
 	control := SessionManagerControl{
 		SessionGate:      core.NewRecoveryGate(),
 		CredentialWakes:  NewCredentialWakes(),
-		HarnessFailure:   &OnceLock[HarnessFailureHandler]{},
-		GuardianStage1:   &OnceLock[GuardianStage1]{},
-		GuardianStats:    &OnceLock[GuardianStatsRecorder]{},
-		SyncRepositories: &OnceLock[SyncRepositoryProvider]{},
+		HarnessFailure:   &async.OnceLock[HarnessFailureHandler]{},
+		GuardianStage1:   &async.OnceLock[GuardianStage1]{},
+		GuardianStats:    &async.OnceLock[GuardianStatsRecorder]{},
+		SyncRepositories: &async.OnceLock[SyncRepositoryProvider]{},
 		ModelPolicies:    modelPolicies,
 		Commands:         commands,
-		Launches:         core.NewUnbounded[StartingEvent](),
+		Launches:         async.NewUnbounded[StartingEvent](),
 		SessionCPU:       sessionCPU,
 	}
 	type waited struct {
@@ -90,11 +91,11 @@ func TestPendingPlanIsAppliedBeforeCommandRejectsMissingTarget(t *testing.T) {
 	target.WorkerRecovery = plan
 	corrected := *plan
 	corrected.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"starting"}))
-	recovery, recoveryRx := NewWatch(target.WorkerRecovery)
-	_, commandsRx := NewMpsc[ActorCommand](1)
-	releases := core.NewUnbounded[ReturnedConnection]()
-	_, retirementRx := NewWatch(false)
-	viewTx, _ := NewWatch(client.ManagedSessionView{
+	recovery, recoveryRx := async.NewWatch(target.WorkerRecovery)
+	_, commandsRx := async.NewMpsc[ActorCommand](1)
+	releases := async.NewUnbounded[ReturnedConnection]()
+	_, retirementRx := async.NewWatch(false)
+	viewTx, _ := async.NewWatch(client.ManagedSessionView{
 		Error: &client.ViewError{Kind: client.ViewErrorKindTargetMissing, Message: "old workspace missing"},
 	})
 	updates, _ := CoalescedUpdateChannel()
@@ -437,12 +438,12 @@ func TestMailboxDeliverySerializesClearCompletionAndRechecksStaleBatches(t *test
 	target := LeasedRelayTarget(root)
 	target.Spec.Env[core.RelaySessionConfigured] = "1"
 	target.Spec.Env[core.ClearMailboxControl] = "1"
-	commandsTx, commandsRx := NewMpsc[ActorCommand](8)
-	releases := core.NewUnbounded[ReturnedConnection]()
-	_, retirementRx := NewWatch(false)
-	viewTx, view := NewWatch(client.ManagedSessionView{})
+	commandsTx, commandsRx := async.NewMpsc[ActorCommand](8)
+	releases := async.NewUnbounded[ReturnedConnection]()
+	_, retirementRx := async.NewWatch(false)
+	viewTx, view := async.NewWatch(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
-	_, recoveryRx := NewWatch(target.WorkerRecovery)
+	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	actorDone := make(chan struct{})
 	ctx, stopActor := context.WithCancel(context.Background())
 	defer stopActor()

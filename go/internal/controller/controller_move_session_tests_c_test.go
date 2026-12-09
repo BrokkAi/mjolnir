@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -279,7 +280,7 @@ func stagedRunCase(t *testing.T, mode string) {
 		stagedAssertCandidatesEmpty(t, fixture.WorkerRoot)
 	case "failed":
 		executeError := tcRequireError(t, result)
-		outcome, err := fixture.Controller.FinishMoveResult(&operation, sessionruntime.Result[struct{}]{Err: executeError}, executor)
+		outcome, err := fixture.Controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: executeError}, executor)
 		requireNoError(t, err)
 		session := tcLoadSession(t)
 		if session.LastProfile != InPlaceDestinationProfile {
@@ -446,7 +447,7 @@ func TestInPlaceMoveDatabaseFailureAfterCommitKeepsFenceUntilRecovery(t *testing
 	if receipt.AcceptedReloadOperationID == nil || *receipt.AcceptedReloadOperationID != operation.OperationID {
 		t.Fatalf("accepted reload operation id = %v, want %q", receipt.AcceptedReloadOperationID, operation.OperationID)
 	}
-	outcome, err := fixture.Controller.FinishMoveResult(&operation, sessionruntime.Result[struct{}]{Err: executeError}, executor)
+	outcome, err := fixture.Controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: executeError}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "interrupted" {
 		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
@@ -801,7 +802,7 @@ func TestLostHoldReplyKeepsTheFenceAndTheSameOperationFinishes(t *testing.T) {
 	if operation.OperationID != firstID {
 		t.Fatalf("operation id = %q, want %q", operation.OperationID, firstID)
 	}
-	outcome, err := fixture.Controller.FinishMoveResult(&operation, sessionruntime.Result[struct{}]{Err: executeError}, executor)
+	outcome, err := fixture.Controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: executeError}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "interrupted" {
 		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
@@ -825,7 +826,7 @@ func TestLostHoldReplyKeepsTheFenceAndTheSameOperationFinishes(t *testing.T) {
 	executor = stagedMoveExecutor()
 	retried := tcLoadMove(t)
 	requireNoError(t, fixture.Controller.ExecuteMove(ctx, &admission, &retried, nil, executor, &channels.Control, MoveSourceRelay{}))
-	outcome, err = fixture.Controller.FinishMoveResult(&retried, sessionruntime.Result[struct{}]{}, executor)
+	outcome, err = fixture.Controller.FinishMoveResult(&retried, async.Result[struct{}]{}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "completed" {
 		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
@@ -873,7 +874,7 @@ func TestInternalHoldErrorAfterCommitKeepsTheFenceUntilRetry(t *testing.T) {
 	if !operation.InPlaceState.IsFenced() {
 		t.Fatal("the Move must keep its fence")
 	}
-	outcome, err := fixture.Controller.FinishMoveResult(&operation, sessionruntime.Result[struct{}]{Err: executeError}, executor)
+	outcome, err := fixture.Controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: executeError}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "interrupted" {
 		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
@@ -885,7 +886,7 @@ func TestInternalHoldErrorAfterCommitKeepsTheFenceUntilRetry(t *testing.T) {
 	// The retry reuses the committed hold and finishes the Move.
 	retried := tcLoadMove(t)
 	requireNoError(t, fixture.Controller.ExecuteMove(ctx, &admission, &retried, nil, executor, &channels.Control, MoveSourceRelay{}))
-	outcome, err = fixture.Controller.FinishMoveResult(&retried, sessionruntime.Result[struct{}]{}, executor)
+	outcome, err = fixture.Controller.FinishMoveResult(&retried, async.Result[struct{}]{}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "completed" {
 		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))
@@ -975,7 +976,7 @@ func TestRetryingDispatchReleasedReleasesAndClearsTheQueueHold(t *testing.T) {
 
 	channels := StartSourceRelayManager(ctx, relayRoot)
 	requireNoError(t, fixture.Controller.ExecuteMove(ctx, &admission, &operation, nil, executor, &channels.Control, MoveSourceRelay{}))
-	outcome, err := fixture.Controller.FinishMoveResult(&operation, sessionruntime.Result[struct{}]{}, executor)
+	outcome, err := fixture.Controller.FinishMoveResult(&operation, async.Result[struct{}]{}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "completed" {
 		t.Fatalf("outcome = %s", tcMoveOutcomeText(outcome))

@@ -16,9 +16,9 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -101,7 +101,7 @@ func (n *notificationReconciler) reconcile(ctx context.Context, runtimeArg clien
 }
 
 // A refused observation waits on the admission owner, not an unrelated runtime event.
-func waitForNotificationChange(ctx context.Context, observation notificationObservation, revisions *sessionruntime.WatchReceiver[uint64], cancellation context.Context, retryAfter time.Duration) (bool, error) {
+func waitForNotificationChange(ctx context.Context, observation notificationObservation, revisions *async.WatchReceiver[uint64], cancellation context.Context, retryAfter time.Duration) (bool, error) {
 	feedClosed := func(err error) error {
 		return fmt.Errorf("notification runtime feed closed: %w", err)
 	}

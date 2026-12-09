@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -109,7 +110,7 @@ func preparePhonePrompt(text string, images []server.ViewerPromptImage, files []
 	return prompt, history, nil
 }
 
-func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller, services phoneActionServices, action server.ControllerAction, actionID uint64, started *core.Unbounded[phoneActionStarted], control *phoneActionControl) error {
+func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller, services phoneActionServices, action server.ControllerAction, actionID uint64, started *async.Unbounded[phoneActionStarted], control *phoneActionControl) error {
 	switch action := action.(type) {
 	case server.ControllerActionPushSubscribe:
 		if _, err := store.Blocking(ctx, func() (struct{}, error) {
@@ -167,7 +168,7 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 			}
 		}
 		title, sessionTitleOverride := newSessionTitles(action.Title, action.ProjectDirectory, action.BundleID, action.ProfileID)
-		published, publication := sessionruntime.NewOneshot[sessionruntime.Result[struct{}]]()
+		published, publication := async.NewOneshot[async.Result[struct{}]]()
 		if control.lifecycle == nil {
 			panic("New action has a daemon create control")
 		}

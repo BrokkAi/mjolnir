@@ -5,7 +5,7 @@ package daemonfeed
 import (
 	"context"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -55,11 +55,11 @@ func (s *ChannelSource[T]) PollNow() (T, bool) {
 // UnboundedSource is an unbounded channel as a feed source (tokio's
 // mpsc::UnboundedReceiver).
 type UnboundedSource[T any] struct {
-	channel *core.Unbounded[T]
+	channel *async.Unbounded[T]
 }
 
 // NewUnboundedSource is the feed source over channel.
-func NewUnboundedSource[T any](channel *core.Unbounded[T]) *UnboundedSource[T] {
+func NewUnboundedSource[T any](channel *async.Unbounded[T]) *UnboundedSource[T] {
 	return &UnboundedSource[T]{channel: channel}
 }
 
@@ -76,14 +76,14 @@ func (s *UnboundedSource[T]) PollNow() (T, bool) {
 // watch::Receiver): Wait answers with the current value once it changed
 // since this receiver last read it.
 type WatchSource[T any] struct {
-	watch *core.Watch[T]
+	watch *async.WatchCell[T]
 	// seen is the version of the value this receiver last read. One loop
 	// owns the source, as it owns a `&mut watch::Receiver`.
 	seen uint64
 }
 
 // NewWatchSource is a receiver of watch that has seen its current value.
-func NewWatchSource[T any](watch *core.Watch[T]) *WatchSource[T] {
+func NewWatchSource[T any](watch *async.WatchCell[T]) *WatchSource[T] {
 	_, version, _ := watch.Read()
 	return &WatchSource[T]{watch: watch, seen: version}
 }

@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -213,14 +213,14 @@ func sameQuotaRequest(a, b accounts.QuotaRefreshRequest) bool {
 //
 // The poller ends when the batch sender closes or the update receiver
 // closes.
-func SpawnQuotaRefresher(cache QuotaCacheLoader) (*sessionruntime.WatchSender[QuotaRefreshBatch], *sessionruntime.MpscReceiver[QuotaUpdate]) {
+func SpawnQuotaRefresher(cache QuotaCacheLoader) (*async.WatchSender[QuotaRefreshBatch], *async.MpscReceiver[QuotaUpdate]) {
 	return spawnQuotaRefresherWith(cache, accounts.ClaudeLauncherManaged{})
 }
 
 // [`spawn_quota_refresher`] with the program Claude grant renewals run.
-func spawnQuotaRefresherWith(cache QuotaCacheLoader, launcher accounts.ClaudeLauncher) (*sessionruntime.WatchSender[QuotaRefreshBatch], *sessionruntime.MpscReceiver[QuotaUpdate]) {
-	profilesTx, profilesRx := sessionruntime.NewWatch(QuotaRefreshBatch{})
-	updatesTx, updatesRx := sessionruntime.NewMpsc[QuotaUpdate](32)
+func spawnQuotaRefresherWith(cache QuotaCacheLoader, launcher accounts.ClaudeLauncher) (*async.WatchSender[QuotaRefreshBatch], *async.MpscReceiver[QuotaUpdate]) {
+	profilesTx, profilesRx := async.NewWatch(QuotaRefreshBatch{})
+	updatesTx, updatesRx := async.NewMpsc[QuotaUpdate](32)
 	// Grant renewal is its own task: a slow lock, harness preparation or
 	// `claude auth login` must not hold up a probe, and a usage hold must
 	// not hold up a renewal.
@@ -241,7 +241,7 @@ type owedStart struct {
 	cycles  map[uint64]struct{}
 }
 
-func runQuotaRefresher(cache QuotaCacheLoader, profilesRx *sessionruntime.WatchReceiver[QuotaRefreshBatch], updates sessionruntime.MpscSender[QuotaUpdate]) {
+func runQuotaRefresher(cache QuotaCacheLoader, profilesRx *async.WatchReceiver[QuotaRefreshBatch], updates async.MpscSender[QuotaUpdate]) {
 	ctx := context.Background()
 	defer profilesRx.Close()
 	var quotas accounts.QuotaManager
@@ -475,11 +475,11 @@ type grantRenewal struct {
 // a slow renewal never delays another profile's. `recheck` is how long a task
 // sleeps at most, so a login file replaced behind its back is seen within one
 // interval. Task failures are logged.
-func spawnClaudeGrantRefresher(batches *sessionruntime.WatchReceiver[QuotaRefreshBatch], recheck time.Duration, renewal grantRenewal, updates *sessionruntime.MpscSender[QuotaUpdate]) {
+func spawnClaudeGrantRefresher(batches *async.WatchReceiver[QuotaRefreshBatch], recheck time.Duration, renewal grantRenewal, updates *async.MpscSender[QuotaUpdate]) {
 	goLogged("the Claude grant refresher", func() {
 		ctx := context.Background()
 		defer batches.Close()
-		tasks := sessionruntime.NewJoinSet[struct{}]()
+		tasks := async.NewJoinSet[struct{}]()
 		running := map[uint64]accounts.QuotaRefreshRequest{}
 	loop:
 		for {
@@ -534,7 +534,7 @@ func spawnClaudeGrantRefresher(batches *sessionruntime.WatchReceiver[QuotaRefres
 // [`mj_controller::quota::refresh_claude_grant`], remembering its previous due
 // time to detect a login changed by another process. It ends when the profile
 // leaves the batch or is configured differently.
-func renewClaudeGrantWhenDue(ctx context.Context, request accounts.QuotaRefreshRequest, batches *sessionruntime.WatchReceiver[QuotaRefreshBatch], recheck time.Duration, renewal grantRenewal, updates *sessionruntime.MpscSender[QuotaUpdate]) {
+func renewClaudeGrantWhenDue(ctx context.Context, request accounts.QuotaRefreshRequest, batches *async.WatchReceiver[QuotaRefreshBatch], recheck time.Duration, renewal grantRenewal, updates *async.MpscSender[QuotaUpdate]) {
 	var previousDueAtMs *int64
 	for {
 		batch := batches.BorrowAndUpdate()
@@ -640,7 +640,7 @@ func renewalStateOf(dueAtMs *int64) core.RenewalState {
 // Bring the manager in line with a new batch: drop profiles that left or
 // changed, and adopt the stored report of each new one when it is still
 // current. Reports whether the consumer is still listening.
-func adoptProfiles(ctx context.Context, quotas *accounts.QuotaManager, identities map[string]string, batch *QuotaRefreshBatch, cache QuotaCacheLoader, updates sessionruntime.MpscSender[QuotaUpdate]) bool {
+func adoptProfiles(ctx context.Context, quotas *accounts.QuotaManager, identities map[string]string, batch *QuotaRefreshBatch, cache QuotaCacheLoader, updates async.MpscSender[QuotaUpdate]) bool {
 	keep := map[string]struct{}{}
 	for _, request := range slices.Concat(batch.Profiles, batch.Extra) {
 		keep[request.ProfileID] = struct{}{}
@@ -695,7 +695,7 @@ func adoptProfiles(ctx context.Context, quotas *accounts.QuotaManager, identitie
 type profileChecks struct {
 	// ctx is the parent of every check's task.
 	ctx   context.Context
-	tasks *sessionruntime.JoinSet[accounts.ProbeResult]
+	tasks *async.JoinSet[accounts.ProbeResult]
 	// Each running check, by profile: the map holds one per profile.
 	running map[string]runningCheck
 	// Profiles a refresh-all asked for while their check ran, which may
@@ -714,7 +714,7 @@ type profileChecks struct {
 func newProfileChecks(ctx context.Context) *profileChecks {
 	return &profileChecks{
 		ctx:     ctx,
-		tasks:   sessionruntime.NewJoinSet[accounts.ProbeResult](),
+		tasks:   async.NewJoinSet[accounts.ProbeResult](),
 		running: map[string]runningCheck{},
 		owed:    map[string]map[uint64]struct{}{},
 	}
@@ -765,7 +765,7 @@ func (p *profileChecks) openCycle(generation uint64, owed []string) uint64 {
 // for a profile whose identity is still the one checked, so the
 // consumer's probing set follows reports alone. Reports whether the
 // consumer is still listening.
-func (p *profileChecks) finish(ctx context.Context, joined sessionruntime.JoinResult[accounts.ProbeResult], quotas *accounts.QuotaManager, batch *QuotaRefreshBatch, updates sessionruntime.MpscSender[QuotaUpdate]) bool {
+func (p *profileChecks) finish(ctx context.Context, joined async.JoinResult[accounts.ProbeResult], quotas *accounts.QuotaManager, batch *QuotaRefreshBatch, updates async.MpscSender[QuotaUpdate]) bool {
 	var result *accounts.ProbeResult
 	failure := ""
 	if joined.Err != nil {
@@ -821,7 +821,7 @@ func (p *profileChecks) finish(ctx context.Context, joined sessionruntime.JoinRe
 // in the order they opened, as the serial poller did: a cycle that opened
 // after a refresh's cannot end its notice first. Reports whether the
 // consumer is still listening.
-func (p *profileChecks) reportFinished(ctx context.Context, updates sessionruntime.MpscSender[QuotaUpdate]) bool {
+func (p *profileChecks) reportFinished(ctx context.Context, updates async.MpscSender[QuotaUpdate]) bool {
 	for len(p.open) > 0 {
 		cycle, generation := p.open[0].V0, p.open[0].V1
 		waits := false
@@ -1070,7 +1070,7 @@ func refreshImages(ctx context.Context, config core.Config, report func(daemonfe
 		results hostResults
 		ran     bool
 	}
-	hosts := sessionruntime.NewJoinSet[hostOutcome]()
+	hosts := async.NewJoinSet[hostOutcome]()
 	var groups []*imageHostGroup
 	targetIDs := make([]string, 0, len(config.Targets))
 	for id := range config.Targets {

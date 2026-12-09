@@ -1,7 +1,7 @@
 // Port of mj-cli/src/dashboard/io/spawn.rs.
 //
 // The spawn helpers that run the dashboard's background jobs. tokio's
-// UnboundedSender is a core.Unbounded; a JoinHandle<()> is a dashboardTask;
+// UnboundedSender is an async.Unbounded; a JoinHandle<()> is a dashboardTask;
 // tokio_util's DropGuard is the context.CancelFunc the caller must call
 // where Rust drops the guard; Arc<AtomicBool> is *atomic.Bool; a
 // tokio::sync::Semaphore shared by Arc is a buffered channel of slots. An
@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -82,7 +83,7 @@ func (t *dashboardTask) join(ctx context.Context) error {
 // report hands one finished answer to the dashboard. A closed channel means
 // the dashboard has already shut down, which is not a failure, so every
 // helper reports through here instead of deciding that for itself.
-func report[T any](operation string, updates *core.Unbounded[T], update T) {
+func report[T any](operation string, updates *async.Unbounded[T], update T) {
 	if err := updates.Send(update); err != nil {
 		slog.Debug("dashboard background result dropped after shutdown", "operation", operation, "error", err.Error())
 	}
@@ -238,7 +239,7 @@ func spawnDetachedBlocking(operation string, job func() struct{}) {
 // caller can quietly drop one.
 func spawnIO[T any](
 	operation string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	work func() (T, error),
 	toUpdate func(T, error) dashboardIoUpdate,
 ) *dashboardTask {
@@ -256,7 +257,7 @@ func spawnIO[T any](
 // on the dashboard's I/O channel, as spawnIO does for blocking work.
 func spawnAsyncIO[T any](
 	operation string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	work func(ctx context.Context) (T, error),
 	toUpdate func(T, error) dashboardIoUpdate,
 ) {
@@ -277,7 +278,7 @@ func spawnAsyncIO[T any](
 func spawnCriticalIO[T any](
 	tracker client.CriticalOperationTracker,
 	label string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	work func() (T, error),
 	toUpdate func(T, error) dashboardIoUpdate,
 ) *dashboardTask {
@@ -300,7 +301,7 @@ func spawnCriticalIO[T any](
 func spawnAsyncJob[T any](
 	tracker *client.CriticalOperationTracker,
 	label string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	timeout time.Duration,
 	work func(ctx context.Context) (T, error),
 	toUpdate func(T, error) dashboardIoUpdate,
@@ -341,7 +342,7 @@ func spawnAsyncJob[T any](
 func spawnCriticalAsync[T any](
 	tracker client.CriticalOperationTracker,
 	label string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	timeout time.Duration,
 	work func(ctx context.Context) (T, error),
 	toUpdate func(T, error) dashboardIoUpdate,
@@ -351,7 +352,7 @@ func spawnCriticalAsync[T any](
 
 func spawnBackgroundAsync[T any](
 	label string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	timeout time.Duration,
 	work func(ctx context.Context) (T, error),
 	toUpdate func(T, error) dashboardIoUpdate,
@@ -422,7 +423,7 @@ func fillWorkspaceManagementDrafts(ctx context.Context, daemonClient *client.Htt
 func spawnWorkspaceManagementOperation(
 	generation uint64,
 	label string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker *client.CriticalOperationTracker,
 	work func(ctx context.Context) (workspaceManagementResult, error),
 ) *dashboardTask {
@@ -435,7 +436,7 @@ func spawnWorkspaceManagementOperation(
 	return spawnBackgroundAsync(label, updates, saveAckTimeout, work, toUpdate)
 }
 
-func spawnWorkspaceManagementLoad(generation uint64, updates *core.Unbounded[dashboardIoUpdate]) *dashboardTask {
+func spawnWorkspaceManagementLoad(generation uint64, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	namesUpdates := updates
 	return spawnWorkspaceManagementOperation(
 		generation,
@@ -469,7 +470,7 @@ func spawnWorkspaceManagementLoad(generation uint64, updates *core.Unbounded[das
 // after the dashboard opened. Loading is deliberately separate from the
 // runtime snapshot so a late result cannot overwrite a pane size the local
 // client already edited.
-func spawnWorkspacePaneSizesLoad(workspaceIDs []string, updates *core.Unbounded[dashboardIoUpdate]) *dashboardTask {
+func spawnWorkspacePaneSizesLoad(workspaceIDs []string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	return spawnBackgroundAsync(
 		"load workspace pane sizes",
 		updates,
@@ -492,7 +493,7 @@ func spawnWorkspacePaneSizesLoad(workspaceIDs []string, updates *core.Unbounded[
 // spawnWorkspaceLayoutsLoad reads conversation layouts for workspace ids
 // discovered after the dashboard opened, for the same reason pane sizes are
 // read separately.
-func spawnWorkspaceLayoutsLoad(workspaceIDs []string, updates *core.Unbounded[dashboardIoUpdate]) *dashboardTask {
+func spawnWorkspaceLayoutsLoad(workspaceIDs []string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	return spawnBackgroundAsync(
 		"load workspace layouts",
 		updates,
@@ -515,7 +516,7 @@ func spawnWorkspaceLayoutsLoad(workspaceIDs []string, updates *core.Unbounded[da
 func spawnWorkspaceCreate(
 	generation uint64,
 	name string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
 	return spawnWorkspaceManagementOperation(
@@ -544,7 +545,7 @@ func spawnWorkspaceRename(
 	generation uint64,
 	workspaceID string,
 	name string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
 	return spawnWorkspaceManagementOperation(
@@ -567,7 +568,7 @@ func spawnWorkspaceRename(
 	)
 }
 
-func spawnWorkspaceCloseCancel(workspaceID string, updates *core.Unbounded[dashboardIoUpdate]) *dashboardTask {
+func spawnWorkspaceCloseCancel(workspaceID string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	return spawnBackgroundAsync(
 		"cancel workspace close",
 		updates,
@@ -586,7 +587,7 @@ func spawnWorkspaceCloseCancel(workspaceID string, updates *core.Unbounded[dashb
 // spawnWorkspaceClose: the daemon owns stopping. Detaching the UI must not
 // wait for checkpoints, and ordinary save acknowledgement deadlines are too
 // short for them.
-func spawnWorkspaceClose(generation uint64, workspaceID string, updates *core.Unbounded[dashboardIoUpdate]) *dashboardTask {
+func spawnWorkspaceClose(generation uint64, workspaceID string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	return spawnDashboardTask(func(ctx context.Context) {
 		closingWorkspaceID := workspaceID
 		// The close is its own task: aborting this one stops only the
@@ -614,7 +615,7 @@ func spawnWorkspaceClose(generation uint64, workspaceID string, updates *core.Un
 func spawnWorkspaceDraftRecovery(
 	generation uint64,
 	draftID string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
 	return spawnWorkspaceManagementOperation(
@@ -638,7 +639,7 @@ func spawnWorkspaceDraftRecovery(
 	)
 }
 
-func spawnWorkspaceDraftsReload(generation uint64, updates *core.Unbounded[dashboardIoUpdate]) *dashboardTask {
+func spawnWorkspaceDraftsReload(generation uint64, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	return spawnWorkspaceManagementOperation(
 		generation,
 		"refreshing workspace drafts",
@@ -660,7 +661,7 @@ func spawnWorkspaceDraftDiscard(
 	generation uint64,
 	workspaceID string,
 	draftID *string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
 	discardUpdates := updates
@@ -707,7 +708,7 @@ const saveAckTimeout = 15 * time.Second
 func spawnCancellableIO[T any](
 	tracker client.CriticalOperationTracker,
 	label string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	work func(cancelled *atomic.Bool) (T, error),
 	toUpdate func(T, error) dashboardIoUpdate,
 ) *dashboardTask {
@@ -718,7 +719,7 @@ func spawnCancellableIO[T any](
 func spawnCancellableIOWithToken[T any](
 	tracker client.CriticalOperationTracker,
 	label string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	work func(cancelled *atomic.Bool) (T, error),
 	toUpdate func(T, error) dashboardIoUpdate,
 ) (*atomic.Bool, *dashboardTask) {
@@ -742,7 +743,7 @@ func spawnCancellableIOWithToken[T any](
 func spawnCancellableHTTP[T any](
 	tracker client.CriticalOperationTracker,
 	label string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	work func(ctx context.Context) (T, error),
 	toUpdate func(T, error) dashboardIoUpdate,
 ) *atomic.Bool {
@@ -789,7 +790,7 @@ func spawnCancellableHTTP[T any](
 
 // spawnFirstRunSetup discovers and saves first-run configuration without
 // blocking terminal input.
-func spawnFirstRunSetup(updates *core.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) *dashboardTask {
+func spawnFirstRunSetup(updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) *dashboardTask {
 	progress := updates
 	return spawnCancellableIO(
 		tracker,
@@ -857,7 +858,7 @@ func spawnFirstRunSetup(updates *core.Unbounded[dashboardIoUpdate], tracker clie
 
 // spawnAvailabilityCheck asks the daemon to check launch availability.
 // Results arrive on the feed.
-func spawnAvailabilityCheck(updates *core.Unbounded[dashboardIoUpdate]) {
+func spawnAvailabilityCheck(updates *async.Unbounded[dashboardIoUpdate]) {
 	spawnBackgroundAsync(
 		"asking the daemon to check availability",
 		updates,
@@ -875,7 +876,7 @@ func spawnAvailabilityCheck(updates *core.Unbounded[dashboardIoUpdate]) {
 
 // spawnProfileLoginStatuses reads saved-profile sign-in status off the
 // dashboard's loop.
-func spawnProfileLoginStatuses(generation uint64, updates *core.Unbounded[dashboardIoUpdate]) *dashboardTask {
+func spawnProfileLoginStatuses(generation uint64, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	return spawnIO(
 		"reading profile sign-in status",
 		updates,
@@ -894,7 +895,7 @@ func spawnSetupDiscovery(
 	generation uint64,
 	scope tui.DetectScope,
 	machines []client.DaemonPair[core.MachineID, core.Machine],
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
 	label := "detecting runtimes"
@@ -916,7 +917,7 @@ func spawnSetupDiscovery(
 	)
 }
 
-func spawnGuardianStats(generation uint64, updates *core.Unbounded[dashboardIoUpdate]) {
+func spawnGuardianStats(generation uint64, updates *async.Unbounded[dashboardIoUpdate]) {
 	spawnIO(
 		"loading Guardian stats",
 		updates,
@@ -936,7 +937,7 @@ func spawnSetupSave(
 	original string,
 	updated string,
 	loginProfile *string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
 	return spawnCriticalAsync(
@@ -960,7 +961,7 @@ func spawnSetupSave(
 func spawnQuotaPreferredSave(
 	profileID string,
 	preferred bool,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
 	return spawnCriticalAsync(
@@ -981,7 +982,7 @@ func spawnQuotaPreferredSave(
 
 func spawnSpinnerStyleSave(
 	style core.SpinnerStyle,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
 	return spawnCriticalIO(
@@ -1010,7 +1011,7 @@ func spawnSpinnerStyleSave(
 func spawnProjectSourceResolution(
 	sessionID string,
 	sessionName string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
 	reportedSessionID := sessionID
@@ -1040,7 +1041,7 @@ type lifecycleOperationRequest struct {
 	sessionName string
 	kind        tui.SessionOperationKind
 	cancelled   *atomic.Bool
-	updates     *core.Unbounded[dashboardLifecycleUpdate]
+	updates     *async.Unbounded[dashboardLifecycleUpdate]
 }
 
 // lifecycleSubmission keeps client ownership until the daemon confirms
@@ -1121,7 +1122,7 @@ func spawnMaterializedSessionProjection(
 	projection materializedProjection,
 	viewedThroughEventOrdinal uint64,
 	previous tui.MaterializedProjectionCache,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	permits chan struct{},
 ) {
 	sessionID := projection.materialized.SessionID
@@ -1161,7 +1162,7 @@ func spawnMaterializedSessionProjection(
 // spawnStoppedSubagentTranscript loads the stored tail of a stopped
 // sub-agent's conversation: as much as a live chat keeps, off the event
 // loop.
-func spawnStoppedSubagentTranscript(sessionID string, updates *core.Unbounded[dashboardIoUpdate]) {
+func spawnStoppedSubagentTranscript(sessionID string, updates *async.Unbounded[dashboardIoUpdate]) {
 	reportedSessionID := sessionID
 	spawnBackgroundAsync(
 		"load a stopped sub-agent's transcript",
@@ -1193,7 +1194,7 @@ func spawnNotificationMessageRead(
 	request tui.NotificationReadRequest,
 	generation uint64,
 	permits chan struct{},
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 ) *dashboardTask {
 	sessionID := request.SessionID
 	source := request.Source
@@ -1256,7 +1257,7 @@ func spawnStoredSessionSummary(
 	viewedThroughEventOrdinal uint64,
 	generation uint64,
 	permits chan struct{},
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 ) *dashboardTask {
 	reportedSessionID := sessionID
 	return spawnDashboardTask(func(ctx context.Context) {
@@ -1297,7 +1298,7 @@ func spawnStoredSessionSummary(
 	})
 }
 
-func spawnLifecycleReload(reload lifecycleReload, updates *core.Unbounded[dashboardIoUpdate]) {
+func spawnLifecycleReload(reload lifecycleReload, updates *async.Unbounded[dashboardIoUpdate]) {
 	spawnBackgroundAsync(
 		"reload lifecycle state",
 		updates,
@@ -1313,7 +1314,7 @@ func spawnDashboardRename(
 	sessionID string,
 	sessionName string,
 	title string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	spawnCriticalAsync(
@@ -1336,7 +1337,7 @@ func spawnDashboardNotificationsIgnored(
 	sessionID string,
 	sessionName string,
 	ignored bool,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	spawnCriticalAsync(
@@ -1360,7 +1361,7 @@ func spawnDashboardChangeWorkspace(
 	sessionName string,
 	workspaceID string,
 	workspaceName string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	spawnCriticalAsync(
@@ -1388,7 +1389,7 @@ type configRenameRequest struct {
 
 func spawnConfigRename(
 	request configRenameRequest,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	what, oldID, newID, profile := request.what, request.oldID, request.newID, request.profile
@@ -1426,7 +1427,7 @@ func spawnConfigRename(
 // spawnQuotaRefreshRequest asks the daemon, the only process that probes
 // quota, to probe now. The request returns once the daemon has accepted it;
 // the reports arrive through the runtime feed.
-func spawnQuotaRefreshRequest(updates *core.Unbounded[dashboardIoUpdate]) {
+func spawnQuotaRefreshRequest(updates *async.Unbounded[dashboardIoUpdate]) {
 	spawnBackgroundAsync(
 		"asking the daemon to refresh quota",
 		updates,
@@ -1442,7 +1443,7 @@ func spawnQuotaRefreshRequest(updates *core.Unbounded[dashboardIoUpdate]) {
 	)
 }
 
-func spawnCapacityRefreshRequest(updates *core.Unbounded[dashboardIoUpdate]) {
+func spawnCapacityRefreshRequest(updates *async.Unbounded[dashboardIoUpdate]) {
 	spawnBackgroundAsync(
 		"asking the daemon to refresh capacity",
 		updates,
@@ -1461,7 +1462,7 @@ func spawnCapacityRefreshRequest(updates *core.Unbounded[dashboardIoUpdate]) {
 // spawnQuotaProbeRequest asks the daemon to probe one profile's quota now,
 // even a disabled profile's. The answer arrives through the runtime feed
 // like any other.
-func spawnQuotaProbeRequest(profileID string, updates *core.Unbounded[dashboardIoUpdate]) {
+func spawnQuotaProbeRequest(profileID string, updates *async.Unbounded[dashboardIoUpdate]) {
 	completion := profileID
 	spawnBackgroundAsync(
 		fmt.Sprintf("asking the daemon to refresh %s's quota", profileID),
@@ -1490,7 +1491,7 @@ type containerSettingsRequest struct {
 func spawnDashboardContainerSettings(
 	request containerSettingsRequest,
 	sessionName string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	sessionID := request.sessionID
@@ -1555,7 +1556,7 @@ func spawnTerminalDraftPersist(
 	session namedSession,
 	revision uint64,
 	draft core.DetachedSessionDraft,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
 	sessionID, sessionName := session.id, session.name
@@ -1581,7 +1582,7 @@ func spawnReadReceiptPersist(
 	session namedSession,
 	through uint64,
 	retryDelay time.Duration,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	sessionID, sessionName := session.id, session.name
@@ -1609,7 +1610,7 @@ func spawnReadReceiptPersist(
 	)
 }
 
-func spawnClipboardRead(target tui.DashboardPasteTarget, updates *core.Unbounded[dashboardIoUpdate]) *dashboardTask {
+func spawnClipboardRead(target tui.DashboardPasteTarget, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	return spawnIO(
 		"read clipboard",
 		updates,
@@ -1622,7 +1623,7 @@ func spawnClipboardRead(target tui.DashboardPasteTarget, updates *core.Unbounded
 
 // spawnClipboardWrite writes copied text to the desktop clipboard off the
 // render loop.
-func spawnClipboardWrite(text string, updates *core.Unbounded[dashboardIoUpdate]) *dashboardTask {
+func spawnClipboardWrite(text string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	return spawnIO(
 		"write clipboard",
 		updates,
@@ -1635,7 +1636,7 @@ func spawnClipboardWrite(text string, updates *core.Unbounded[dashboardIoUpdate]
 
 func spawnCreateBundle(
 	sources []string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	spawnAsyncJob(
@@ -1660,7 +1661,7 @@ func spawnCreateBundle(
 
 func spawnRemoveBundle(
 	bundleID string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	removed := bundleID
@@ -1683,7 +1684,7 @@ func spawnRemoveBundle(
 func spawnImportedSessionApply(
 	imported dashboardImportSuccess,
 	pending pendingDashboardImport,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	spawnCriticalAsync(
@@ -1727,7 +1728,7 @@ func spawnImportedSessionApply(
 
 // spawnResumeCandidates loads the stopped sessions the resume dialog lists.
 // The runtime feed carries only live sessions.
-func spawnResumeCandidates(discoveryID uint64, updates *core.Unbounded[dashboardIoUpdate]) *dashboardTask {
+func spawnResumeCandidates(discoveryID uint64, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	return spawnBackgroundAsync(
 		"load suspended sessions",
 		updates,
@@ -1745,7 +1746,7 @@ func spawnResumeCandidates(discoveryID uint64, updates *core.Unbounded[dashboard
 
 // spawnResumeRecord fetches the whole record of the session picked in the
 // resume dialog.
-func spawnResumeRecord(sessionID string, updates *core.Unbounded[dashboardIoUpdate]) *dashboardTask {
+func spawnResumeRecord(sessionID string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	requested := sessionID
 	return spawnBackgroundAsync(
 		"load session to resume",
@@ -1765,7 +1766,7 @@ func spawnResumeRecord(sessionID string, updates *core.Unbounded[dashboardIoUpda
 func spawnCheckpointArchiveSizeRefresh(
 	generation uint64,
 	targets map[string]string,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 ) {
 	// Rust returns no handle, so nothing can wait on this job.
 	spawnDetachedBlocking("spawnCheckpointArchiveSizeRefresh", func() struct{} {
@@ -1807,8 +1808,8 @@ type goRecipeSave struct {
 func spawnDashboardCreateSession(
 	action tui.DashboardAction,
 	goSave *goRecipeSave,
-	updates *core.Unbounded[dashboardIoUpdate],
-	lifecycleUpdates *core.Unbounded[dashboardLifecycleUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
+	lifecycleUpdates *async.Unbounded[dashboardLifecycleUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	cancelled := new(atomic.Bool)
@@ -1940,7 +1941,7 @@ func spawnDashboardCreateSession(
 func followDaemonCreation(
 	operation string,
 	sessionID string,
-	lifecycleUpdates *core.Unbounded[dashboardLifecycleUpdate],
+	lifecycleUpdates *async.Unbounded[dashboardLifecycleUpdate],
 	cancelled *atomic.Bool,
 ) {
 	success, err := blockOnResult(func(ctx context.Context) (daemonfeed.LifecycleSuccess, error) {
@@ -2084,7 +2085,7 @@ func spawnWikiSearch(
 	requestID uint64,
 	query string,
 	delay time.Duration,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 ) context.CancelFunc {
 	ctx, cancel := context.WithCancel(context.Background())
 	spawnDetached("spawnWikiSearch", func() struct{} {
@@ -2131,7 +2132,7 @@ func spawnWikiSearch(
 	return cancel
 }
 
-func spawnWikiSync(dialog bool, episode uint64, updates *core.Unbounded[dashboardIoUpdate]) context.CancelFunc {
+func spawnWikiSync(dialog bool, episode uint64, updates *async.Unbounded[dashboardIoUpdate]) context.CancelFunc {
 	ctx, cancel := context.WithCancel(context.Background())
 	spawnDetached("spawnWikiSync", func() struct{} {
 		answers := updates
@@ -2204,7 +2205,7 @@ func followWikiSync(
 // waits on the index. A task whose request id is no longer the newest when
 // it wakes stops without asking the daemon, and the dashboard drops an
 // answer that names an older request.
-func spawnSessionsTextSearch(requestID uint64, query string, updates *core.Unbounded[dashboardIoUpdate]) context.CancelFunc {
+func spawnSessionsTextSearch(requestID uint64, query string, updates *async.Unbounded[dashboardIoUpdate]) context.CancelFunc {
 	ctx, cancel := context.WithCancel(context.Background())
 	spawnDetached("spawnSessionsTextSearch", func() struct{} {
 		if !sleepOrDone(ctx, wikiSearchDebounce) {
@@ -2240,7 +2241,7 @@ const wikiSearchLimit = 50
 // work.
 const wikiBriefChars = 4_000
 
-func spawnWikiBrief(wikiID string, updates *core.Unbounded[dashboardIoUpdate]) {
+func spawnWikiBrief(wikiID string, updates *async.Unbounded[dashboardIoUpdate]) {
 	spawnDetached("spawnWikiBrief", func() struct{} {
 		ctx := context.Background()
 		brief, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (string, error) {
@@ -2272,7 +2273,7 @@ const wikiHitsContext = 1
 // match.
 const wikiHitsChars = 2_000
 
-func spawnWikiHits(wikiID string, query string, updates *core.Unbounded[dashboardIoUpdate]) {
+func spawnWikiHits(wikiID string, query string, updates *async.Unbounded[dashboardIoUpdate]) {
 	spawnDetached("spawnWikiHits", func() struct{} {
 		ctx := context.Background()
 		hits, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (*client.WikiHitTranscript, error) {
@@ -2293,8 +2294,8 @@ func spawnWikiHits(wikiID string, query string, updates *core.Unbounded[dashboar
 func spawnDashboardRestoreSession(
 	request client.WikiRestoreRequest,
 	retryLaunch tui.DashboardAction,
-	updates *core.Unbounded[dashboardIoUpdate],
-	lifecycleUpdates *core.Unbounded[dashboardLifecycleUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
+	lifecycleUpdates *async.Unbounded[dashboardLifecycleUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	cancelled := new(atomic.Bool)

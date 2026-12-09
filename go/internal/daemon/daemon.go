@@ -16,6 +16,7 @@ import (
 	"weak"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -69,7 +70,7 @@ const forceDestroyPreemptTimeout time.Duration = 8 * time.Second
 type LifecycleControl struct {
 	state            *atomic.Uint32
 	Cancelled        *atomic.Bool
-	cancelCauseField *controller.Mutex[*string]
+	cancelCauseField *async.Mutex[*string]
 	// Cancelled once, and never reset, when daemon shutdown stops the
 	// operation, whether or not a person already cancelled it. It is
 	// independent of `state`, which keeps deciding commit versus cancel, so a
@@ -89,7 +90,7 @@ func NewLifecycleControl() LifecycleControl {
 	return LifecycleControl{
 		state:            new(atomic.Uint32),
 		Cancelled:        new(atomic.Bool),
-		cancelCauseField: controller.NewMutex[*string](nil),
+		cancelCauseField: async.NewMutex[*string](nil),
 		shutdown:         shutdown,
 		shutdownCancel:   cancel,
 	}
@@ -218,7 +219,7 @@ type quotaBoard struct {
 		V0 string
 		V1 uint64
 	}
-	refresh *core.Unbounded[quotaRefreshIntent]
+	refresh *async.Unbounded[quotaRefreshIntent]
 }
 
 //sumtype:decl
@@ -254,82 +255,82 @@ type surfaceNotice struct {
 
 type RuntimeState struct {
 	launchID         *string
-	attachmentsField controller.Mutex[map[string]attachment]
-	phoneStatusField controller.Mutex[client.WebViewerStatus]
+	attachmentsField async.Mutex[map[string]attachment]
+	phoneStatusField async.Mutex[client.WebViewerStatus]
 	WebViewer        *ViewerControl
-	apiCredential    sessionruntime.OnceLock[string]
+	apiCredential    async.OnceLock[string]
 	everAttached     atomic.Bool
 	revisions        runtimeRevisions
-	workspacesTx     *sessionruntime.WatchSender[[]core.WorkspaceRecord]
-	workspaceRefresh controller.Mutex[struct{}]
+	workspacesTx     *async.WatchSender[[]core.WorkspaceRecord]
+	workspaceRefresh async.Mutex[struct{}]
 	sessionManager   sessionruntime.SessionManagerControl
 	// Shared with the role-assignment sync task, which invalidates the
 	// owner's last persisted snapshot when a write fails.
-	ownerField   *controller.Mutex[runtimeStateOwner]
-	roleSyncTask controller.Mutex[*core.JoinHandle[struct{}]]
+	ownerField   *async.Mutex[runtimeStateOwner]
+	roleSyncTask async.Mutex[*core.JoinHandle[struct{}]]
 	// Rebuilt by the delegation service when the API server starts; weak so
 	// the backend's ExportRuntime reference does not form an Arc cycle.
-	reportBackend         controller.Mutex[*ApiBackend]
+	reportBackend         async.Mutex[*ApiBackend]
 	rejectedLogins        *sessionruntime.DeliveryRegistry
-	credentialTargets     *core.Watch[[]core.CredentialSyncTarget]
-	feed                  controller.Mutex[runtimeHistory]
-	browser               controller.Mutex[browserState]
-	availabilityField     controller.Mutex[availability]
-	availabilityRequested *controller.Notify
-	recentLaunch          *sessionruntime.WatchSender[*core.RecentLaunch]
-	recentLaunchUpdate    controller.Mutex[struct{}]
-	committed             *core.Watch[store.CommittedPublication]
+	credentialTargets     *async.WatchCell[[]core.CredentialSyncTarget]
+	feed                  async.Mutex[runtimeHistory]
+	browser               async.Mutex[browserState]
+	availabilityField     async.Mutex[availability]
+	availabilityRequested *async.Notify
+	recentLaunch          *async.WatchSender[*core.RecentLaunch]
+	recentLaunchUpdate    async.Mutex[struct{}]
+	committed             *async.WatchCell[store.CommittedPublication]
 	// Automatic recovery attempts for fenced in-place Moves, keyed by
 	// session. See `maybe_recover_fenced_in_place_move`.
-	fencedMoveRecovery controller.Mutex[map[string]fencedMoveRecoveryState]
-	sourceStopRecovery controller.Mutex[map[string]sourceStopRecoveryState]
+	fencedMoveRecovery async.Mutex[map[string]fencedMoveRecoveryState]
+	sourceStopRecovery async.Mutex[map[string]sourceStopRecoveryState]
 	// Archive refusals for unchanged session records, reset on daemon restart.
-	workspaceCloses controller.Mutex[map[string]*atomic.Bool]
-	loginTerminals  controller.Mutex[map[string]loginInput]
+	workspaceCloses async.Mutex[map[string]*atomic.Bool]
+	loginTerminals  async.Mutex[map[string]loginInput]
 	// Resume ownership can precede its durable workspace assignment.
-	workspaceResumeAdmission controller.Mutex[map[string]*controller.RwLock[struct{}]]
+	workspaceResumeAdmission async.Mutex[map[string]*async.RwLock[struct{}]]
 	// Work waiting for one session's harness to become ready: the prompts a
 	// person typed while it started, and the hand-off a restored session
 	// carries. One ordered queue per session, each drained by one task.
-	startupPrompts controller.Mutex[map[string]startupQueue]
-	startupEnqueue controller.Mutex[struct{}]
+	startupPrompts async.Mutex[map[string]startupQueue]
+	startupEnqueue async.Mutex[struct{}]
 	// Orders worker admission against Move source sealing, independently per session.
-	startupDeliveryGates controller.Mutex[map[string]weak.Pointer[controller.Mutex[struct{}]]]
+	startupDeliveryGates async.Mutex[map[string]weak.Pointer[async.Mutex[struct{}]]]
 	// Per-target cancel admission: deduplicates concurrent and stale-projection
 	// interrupts targeting the same observed worker turn without letting
 	// delayed snapshots overwrite newer turns.
-	interruptAdmissions controller.Mutex[map[string][]interruptAdmissionEntry]
+	interruptAdmissions async.Mutex[map[string][]interruptAdmissionEntry]
 	controllerLoader    func() (controller.Controller, error)
-	configMutation      controller.Mutex[inactivity]
-	inactivityChanged   *controller.Notify
+	configMutation      async.Mutex[inactivity]
+	inactivityChanged   *async.Notify
 	projectsField       *mjimport.Catalog
 	profileCatalog      sharedProfileCatalog
 	sessionGateField    *core.RecoveryGate
 	// Per-workspace-owner gate serializing borrower sub-agent registration
 	// against checkout-mutating blocker remediation. Weak references reclaim
 	// entries automatically once no caller holds the gate.
-	borrowerRegistrationGates controller.Mutex[map[string]weak.Pointer[controller.RwLock[struct{}]]]
+	borrowerRegistrationGates async.Mutex[map[string]weak.Pointer[async.RwLock[struct{}]]]
 	workerUpgradeObserver     *WorkerUpgradeObserver
 	// Recent background notices, newest last, with the id of the next one.
 	// Bounded: a surface that never attaches must not make this grow.
-	notices      controller.Mutex[[]surfaceNotice]
+	notices      async.Mutex[[]surfaceNotice]
 	nextNoticeID atomic.Uint64
 	// Dashboard requests made on the person's behalf (`mj ui`).
-	uiRequests controller.Mutex[uiRequestBoard]
+	uiRequests async.Mutex[uiRequestBoard]
 	// What the quota poller last published, and how to wake it. The poller
 	// is the only process that asks a provider for quota; everything else
 	// reads this.
-	quota controller.Mutex[quotaBoard]
+	quota async.Mutex[quotaBoard]
 	// The one capacity poller and what it shares; set once the daemon
 	// starts it.
-	capacity sessionruntime.OnceLock[capacityFeed]
+	capacity async.OnceLock[capacityFeed]
 	// Serializes a new container reservation with the durable creation of the
 	// provisioning session that represents it.
-	containerAdmission controller.Mutex[struct{}]
+	containerAdmission async.Mutex[struct{}]
 	// Resume reservations that precede their durable `Provisioning` state.
-	containerReservations controller.Mutex[map[string]containerCapacityReservation]
+	containerReservations async.Mutex[map[string]containerCapacityReservation]
 	// What `[review]` last said, republished by the target refresher.
-	reviewConfig *controller.Mutex[core.ReviewConfig]
+	reviewConfig *async.Mutex[core.ReviewConfig]
 	// Turn review runs here, in the process that owns every session, so a
 	// review happens whether the terminal, the phone, or nobody is attached.
 	reviewHost      reviewhost.TurnReviewHost
@@ -342,10 +343,10 @@ type RuntimeState struct {
 	// Trailing-60m quota velocity, durable placement reservations, and local
 	// category burn observations.
 	quotaTelemetry       *accounts.QuotaTelemetryStore
-	preferredProfileLock controller.Mutex[struct{}]
+	preferredProfileLock async.Mutex[struct{}]
 	// Wakes the quota telemetry task when role-assignment config changes, so
 	// refresh-time protection is recomputed without waiting for the poll.
-	quotaReserveRefresh *controller.Notify
+	quotaReserveRefresh *async.Notify
 }
 
 // One monotonic cursor shared by daemon snapshots and their wake-up feed.
@@ -355,12 +356,12 @@ type RuntimeState struct {
 // backwards, so publication compares against the last visible cursor.
 type runtimeRevisions struct {
 	allocated *atomic.Uint64
-	published *sessionruntime.WatchSender[uint64]
+	published *async.WatchSender[uint64]
 }
 
 // Rust: `RuntimeRevisions::new`.
 func newRuntimeRevisions(initial uint64) runtimeRevisions {
-	published, initialReceiver := sessionruntime.NewWatch(initial)
+	published, initialReceiver := async.NewWatch(initial)
 	// Rust drops the first receiver; subscribers come from `subscribe`.
 	initialReceiver.Close()
 	allocated := new(atomic.Uint64)
@@ -393,7 +394,7 @@ func (r *runtimeRevisions) notifier() func() {
 	return func() { revisions.publish() }
 }
 
-func (r *runtimeRevisions) subscribe() *sessionruntime.WatchReceiver[uint64] {
+func (r *runtimeRevisions) subscribe() *async.WatchReceiver[uint64] {
 	return r.published.Subscribe()
 }
 
@@ -627,7 +628,7 @@ type lifecycleProgress struct {
 	lastStageChange      time.Time
 	nextStream           uint64
 	streams              map[uint64]activeStream
-	stallProgressChanged *controller.Notify
+	stallProgressChanged *async.Notify
 }
 
 type activeStream struct {
@@ -652,7 +653,7 @@ type activeLifecycle struct {
 	moveOperationID *string
 	// Durable intent bound by Restart admission; cleanup names this exact owner.
 	restartIntent *string
-	upgradeWork   *controller.Mutex[*core.UpgradeWork]
+	upgradeWork   *async.Mutex[*core.UpgradeWork]
 	phase         lifecyclePhase
 	operationID   string
 	// The one owner of whether this operation may still be cancelled.
@@ -887,11 +888,11 @@ type lifecycleFailure struct {
 
 // One lifecycle operation's outcome, and the channel every waiter reads it
 // from. `None` means the operation is still running.
-type lifecycleResult = sessionruntime.Result[daemonLifecycleResult]
+type lifecycleResult = async.Result[daemonLifecycleResult]
 
-type lifecycleWatch = *sessionruntime.WatchReceiver[*lifecycleResult]
+type lifecycleWatch = *async.WatchReceiver[*lifecycleResult]
 
-type lifecycleAcceptance = *sessionruntime.WatchReceiver[*sessionruntime.Result[struct{}]]
+type lifecycleAcceptance = *async.WatchReceiver[*async.Result[struct{}]]
 
 type startedLifecycle struct {
 	receipt    client.LifecycleReceipt

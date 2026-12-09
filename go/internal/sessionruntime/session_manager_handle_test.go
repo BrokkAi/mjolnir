@@ -8,19 +8,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // Hard-won: post-create credential sync: closed actor channels used to turn a deferred job into a hard failure.
 func TestRelayJobSentToClosedActorIsDeferred(t *testing.T) {
-	commands, receiver := NewMpsc[ActorCommand](1)
+	commands, receiver := async.NewMpsc[ActorCommand](1)
 	receiver.Close()
-	_, view := NewWatch(client.ManagedSessionView{})
+	_, view := async.NewWatch(client.ManagedSessionView{})
 	handle := &ManagedSessionHandle{
 		SessionID: "session-1",
 		Commands:  commands,
-		Releases:  core.NewUnbounded[ReturnedConnection](),
+		Releases:  async.NewUnbounded[ReturnedConnection](),
 		View:      view,
 	}
 	job, result := smRelayJobPair(true)
@@ -41,13 +41,13 @@ func TestRelayJobSentToClosedActorIsDeferred(t *testing.T) {
 
 // Hard-won: 26296a699: a refused delegation claim lost its deferral marker, so every retry logged a warning.
 func TestRefusedClaimKeepsItsDeferralMarker(t *testing.T) {
-	commands, receiver := NewMpsc[ActorCommand](1)
+	commands, receiver := async.NewMpsc[ActorCommand](1)
 	receiver.Close()
-	_, view := NewWatch(client.ManagedSessionView{})
+	_, view := async.NewWatch(client.ManagedSessionView{})
 	handle := &ManagedSessionHandle{
 		SessionID: "session-1",
 		Commands:  commands,
-		Releases:  core.NewUnbounded[ReturnedConnection](),
+		Releases:  async.NewUnbounded[ReturnedConnection](),
 		View:      view,
 	}
 	_, err := handle.ClaimSubagentRequests(context.Background(), []string{"request-1"})

@@ -32,6 +32,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
 )
@@ -1553,8 +1554,8 @@ type peerSendAttempt struct {
 // idempotent; every path that holds the guard releases it.
 type peerSendInFlightGuard struct {
 	cell        *queueStateCell
-	completed   *core.Watch[struct{}]
-	generations *core.Watch[uint64]
+	completed   *async.WatchCell[struct{}]
+	generations *async.WatchCell[uint64]
 	requestID   string
 	released    sync.Once
 }
@@ -2021,10 +2022,10 @@ type SubagentEndpoint struct {
 	// completed is woken whenever a result lands, so a socket call awaiting
 	// its own request returns the moment the daemon completes it (tokio's
 	// Notify::notify_waiters).
-	completed *core.Watch[struct{}]
+	completed *async.WatchCell[struct{}]
 	// generationWatch is the queue's generation, published by every write so
 	// a connection waiting for a change (`WaitForChange`) wakes.
-	generationWatch *core.Watch[uint64]
+	generationWatch *async.WatchCell[uint64]
 	// presence is set by the worker startup once daemon connections are
 	// tracked. Tests that drive the queue directly leave it nil.
 	presence *DaemonPresence
@@ -2103,8 +2104,8 @@ func SubagentEndpointOpen(root string) (*SubagentEndpoint, error) {
 		admission:       defaultSocketAdmission(),
 		handbackGate:    newSubagentHandbackGate(),
 		state:           &queueStateCell{state: state},
-		completed:       core.NewWatch(struct{}{}),
-		generationWatch: core.NewWatch[uint64](0),
+		completed:       async.NewWatchCell(struct{}{}),
+		generationWatch: async.NewWatchCell[uint64](0),
 		localPeer:       loadLocalPeer(root),
 	}
 	if err := endpoint.importLegacyResults(); err != nil {
@@ -3965,7 +3966,7 @@ func (e *SubagentEndpoint) execute(ctx context.Context, action core.SubagentTool
 	return reply.Result, nil
 }
 
-func (e *SubagentEndpoint) generations() *core.Watch[uint64] {
+func (e *SubagentEndpoint) generations() *async.WatchCell[uint64] {
 	return e.generationWatch
 }
 

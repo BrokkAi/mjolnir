@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -2273,7 +2274,7 @@ func spawnWorkerDiagnosis(
 	ctrl *controller.Controller,
 	sessionID string,
 	episodeID uint64,
-	updates *core.Unbounded[dashboardIoUpdate],
+	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
 	cancelled := new(atomic.Bool)

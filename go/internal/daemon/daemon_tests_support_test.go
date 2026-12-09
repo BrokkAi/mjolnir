@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -159,7 +160,7 @@ type testRemoteManager struct {
 	// stop, in order.
 	stoppedTasks []string
 	shutdown     *sessionruntime.SessionManagerShutdown
-	targets      *sessionruntime.WatchSender[[]sessiontypes.RelaySessionTarget]
+	targets      *async.WatchSender[[]sessiontypes.RelaySessionTarget]
 }
 
 // newTestRemoteManager is `TestRemoteManager::for_sessions`: the first

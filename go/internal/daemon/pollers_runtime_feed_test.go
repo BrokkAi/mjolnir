@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 func feedSessionRecord(id string) core.SessionRecord {
@@ -589,8 +589,8 @@ func rawChunkText(item *core.TranscriptItem) string {
 	return text.String()
 }
 
-func storedResult(projection storedProjection) sessionruntime.Result[storedProjection] {
-	return sessionruntime.Result[storedProjection]{Value: projection}
+func storedResult(projection storedProjection) async.Result[storedProjection] {
+	return async.Result[storedProjection]{Value: projection}
 }
 
 // Hard-won: 372572b0: a normal stopped-daemon missing daemon.json was reported as a runtime file error.

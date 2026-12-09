@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -133,7 +134,7 @@ func startTestDashboardHTTPAPIOn(t *testing.T, state *RuntimeState, listener net
 	if err != nil {
 		t.Fatal(err)
 	}
-	actionTx, _ := sessionruntime.NewMpsc[server.ControllerRequest](1)
+	actionTx, _ := async.NewMpsc[server.ControllerRequest](1)
 	options, err := server.NewServerOptions(
 		address,
 		snapshots,
@@ -224,7 +225,7 @@ func (m *testRemoteManager) controlForTest() sessionruntime.SessionManagerContro
 
 // nextSubmit is the free `next_submit`: the text of the next prompt the
 // daemon submits, and the reply to answer it with.
-func nextSubmit(t *testing.T, manager *testRemoteManager) (string, *sessionruntime.OneshotSender[sessionruntime.ClientSubmitReply]) {
+func nextSubmit(t *testing.T, manager *testRemoteManager) (string, *async.OneshotSender[sessionruntime.ClientSubmitReply]) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

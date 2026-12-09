@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -1524,7 +1525,7 @@ func (m *testRemoteManager) nextSubmit() pendingSubmission {
 type pendingSubmission struct {
 	sessionID string
 	commandID string
-	reply     *sessionruntime.OneshotSender[sessionruntime.ClientSubmitReply]
+	reply     *async.OneshotSender[sessionruntime.ClientSubmitReply]
 }
 
 // Control: nothing alive, nothing to wait for; and a parent that is no

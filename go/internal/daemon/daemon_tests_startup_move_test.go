@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -121,12 +121,12 @@ func startupTestQueue(t *testing.T, state *RuntimeState, action client.StartupPr
 }
 
 // startupTestAccept is `reply.send(Ok(ordinal)).unwrap()`.
-func startupTestAccept(reply *sessionruntime.OneshotSender[sessionruntime.ClientSubmitReply], ordinal uint64) {
+func startupTestAccept(reply *async.OneshotSender[sessionruntime.ClientSubmitReply], ordinal uint64) {
 	reply.Send(sessionruntime.ClientSubmitReply{Ordinal: ordinal})
 }
 
 // startupTestNotifiedWithin is `timeout(d, notify.notified()).await.is_ok()`.
-func startupTestNotifiedWithin(t *testing.T, notify *controller.Notify, d time.Duration) bool {
+func startupTestNotifiedWithin(t *testing.T, notify *async.Notify, d time.Duration) bool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), d)
 	defer cancel()
@@ -274,8 +274,8 @@ func TestStartupDeliveryAndMoveSourceSealingAreSerialized(t *testing.T) {
 	}
 	startupTestPublish(t, manager, "session-1", client.ManagedSessionView{})
 	startupTestQueue(t, state, queuedPromptAction("waiting before move"))
-	sourceStarted := controller.NewNotify()
-	destinationReady := controller.NewNotify()
+	sourceStarted := async.NewNotify()
+	destinationReady := async.NewNotify()
 	watch, err := state.startOrJoinLifecycle(t.Context(), "session-1", lifecycleKindMove,
 		func(ctx context.Context, state *RuntimeState, id string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 			sourceStarted.NotifyOne()
@@ -927,8 +927,8 @@ func TestStartupWithoutMoveOriginIgnoresHistoricalFailedMoveAfterResume(t *testi
 	// Retrying that same Move is a current owner, even while its older
 	// failure is still the committed durable snapshot.
 	control := NewLifecycleControl()
-	release := controller.NewNotify()
-	started := controller.NewNotify()
+	release := async.NewNotify()
+	started := async.NewNotify()
 	historicalID := historical.OperationID
 	watch, err := state.admitLifecycle(t.Context(), "session-1", lifecycleKindMove,
 		lifecycleStart{

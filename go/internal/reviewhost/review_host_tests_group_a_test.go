@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -71,7 +72,7 @@ func gaIsRecordReviewed(_ *string, action client.ReviewerAction) bool {
 
 // gaCapturedChange is the capture of one change of /workspace/app, the way
 // the worker answers it.
-func gaCapturedChange(baseline, current, patch, diffstat string, changedLines int) sessionruntime.Result[client.ReviewerOutcome] {
+func gaCapturedChange(baseline, current, patch, diffstat string, changedLines int) async.Result[client.ReviewerOutcome] {
 	base, head := "basecommit", "headcommit"
 	return accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{{
 		BaseCommit:   &base,
@@ -89,7 +90,7 @@ func gaCapturedChange(baseline, current, patch, diffstat string, changedLines in
 }
 
 // gaOneLineChange is the capture most of these tests answer with.
-func gaOneLineChange(baseline, current string) sessionruntime.Result[client.ReviewerOutcome] {
+func gaOneLineChange(baseline, current string) async.Result[client.ReviewerOutcome] {
 	return gaCapturedChange(baseline, current, "diff --git a/a b/a\n@@\n+one\n", "1 file changed, 1 insertion(+)", 1)
 }
 
@@ -125,7 +126,7 @@ func gaHasReviewerChild(shown client.RuntimeReviewView, child string) bool {
 }
 
 // gaReplyAccepted is `reply.send(..).unwrap()`: the host still waits for it.
-func gaReplyAccepted(t *testing.T, reply reviewerReply, outcome sessionruntime.Result[client.ReviewerOutcome]) {
+func gaReplyAccepted(t *testing.T, reply reviewerReply, outcome async.Result[client.ReviewerOutcome]) {
 	t.Helper()
 	if !reply.Send(outcome) {
 		t.Fatal("the host still waits for the reviewer's reply")

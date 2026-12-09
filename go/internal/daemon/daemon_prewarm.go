@@ -32,8 +32,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -287,7 +287,7 @@ func prewarmSpawn(state *RuntimeState, cancellation context.Context) *core.JoinH
 			profile string
 		}
 		lastFailures := map[failureKey]string{}
-		tasks := sessionruntime.NewJoinSet[hostResult]()
+		tasks := async.NewJoinSet[hostResult]()
 		defer func() {
 			tasks.AbortAll()
 			for {
@@ -376,7 +376,7 @@ func prewarmSpawn(state *RuntimeState, cancellation context.Context) *core.JoinH
 			// waiter took is recorded whichever event ended the wait.
 			waitCtx, stopWaiting := context.WithCancel(cancellation)
 			type joinedTask struct {
-				result sessionruntime.JoinResult[hostResult]
+				result async.JoinResult[hostResult]
 				ok     bool
 			}
 			joining := !tasks.IsEmpty()
@@ -432,7 +432,7 @@ func prewarmSpawn(state *RuntimeState, cancellation context.Context) *core.JoinH
 			}
 			// The feed's sender is gone: nothing more will be planned. The
 			// other error is the wait this loop ended itself.
-			if errors.Is(changed, sessionruntime.ErrChannelClosed) {
+			if errors.Is(changed, async.ErrChannelClosed) {
 				return struct{}{}
 			}
 		}

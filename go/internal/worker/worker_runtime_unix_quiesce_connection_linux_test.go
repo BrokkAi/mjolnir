@@ -23,6 +23,7 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -109,7 +110,7 @@ func TestQuiescenceDoesNotWaitForDaemonRoutedSubagentReply(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	cut := RelayWriteValue(relay, func(guard *DurableRelay) core.RelayCursor { return readyCheckpoint(guard, "barrier-1") })
-	preparation := core.NewWatch(preparationSnapshot{state: core.HarnessPreparationPreparing{Step: "test", SinceMs: 0}})
+	preparation := async.NewWatchCell(preparationSnapshot{state: core.HarnessPreparationPreparing{Step: "test", SinceMs: 0}})
 	cancel, cancelled := quiesceCancelFlag()
 	server := preparationStartControlServer(t, root, relay, newDispatchWakeChannel(), preparation, cancel)
 	answer := server.request(t, "quiesce", quiesceTestRequest(root, "barrier-1", cut))
@@ -169,7 +170,7 @@ func TestQuiescencePreparationWaitsForCancelledBlockingMutation(t *testing.T) {
 	// runSerializedProjectMemoryIO), so it is not joined until the mutation
 	// is released: the gate is held by the same blocking mutation either way.
 	mutation.abort()
-	preparation := core.NewWatch(preparationSnapshot{state: core.HarnessPreparationPreparing{Step: "test", SinceMs: 0}})
+	preparation := async.NewWatchCell(preparationSnapshot{state: core.HarnessPreparationPreparing{Step: "test", SinceMs: 0}})
 	cancel, cancelled := quiesceCancelFlag()
 	server := preparationStartControlServer(t, root, relay, newDispatchWakeChannel(), preparation, cancel)
 	requested := make(chan quiesceExchanged, 1)
@@ -339,7 +340,7 @@ func TestQuiescenceSocketDeliversReplyBeforeShutdownInBothPaths(t *testing.T) {
 		}
 	}
 	runtime := defaultConnectionRuntime()
-	runtime.preparation = core.NewWatch(snapshot)
+	runtime.preparation = async.NewWatchCell(snapshot)
 	connection := quiesceServe(t, relay, runtime)
 	shutdown := relay.quiesceShutdown
 	teardown := core.Spawn(func() struct{} {

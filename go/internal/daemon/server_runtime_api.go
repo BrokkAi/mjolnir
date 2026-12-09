@@ -25,6 +25,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -760,17 +761,17 @@ type ApiBackend struct {
 	// override (Rust's `impl SubagentBackend for ApiBackend`).
 	server.SubagentBackendDefaults
 	sessions       client.SessionControl
-	bundleSlots    *controller.Semaphore
-	preflightSlots *controller.Semaphore
+	bundleSlots    *async.Semaphore
+	preflightSlots *async.Semaphore
 	// The daemon operations the export path needs: session records, and the
 	// checkpoint a bundle export is read from.
 	exports ExportRuntime
 	// Latest background-refreshed quota reports, used to rank configured
 	// session and sub-agent profile choices without exposing credential
 	// aliases to their callers.
-	quotaReports      *controller.Mutex[accounts.QuotaReportMap]
-	quotaPublications *sessionruntime.WatchReceiver[accounts.QuotaReportMap]
-	quotaRefresh      *core.Unbounded[quotaRefreshIntent]
+	quotaReports      *async.Mutex[accounts.QuotaReportMap]
+	quotaPublications *async.WatchReceiver[accounts.QuotaReportMap]
+	quotaRefresh      *async.Unbounded[quotaRefreshIntent]
 	// Profiles whose login the credential sync found refused; session and
 	// sub-agent selection refuse them until their login file changes.
 	rejectedLogins *sessionruntime.DeliveryRegistry
@@ -813,7 +814,7 @@ func (quotaReadReady) isQuotaRead()   {}
 func (quotaReadPending) isQuotaRead() {}
 
 type quotaWait struct {
-	receiver *sessionruntime.WatchReceiver[accounts.QuotaReportMap]
+	receiver *async.WatchReceiver[accounts.QuotaReportMap]
 }
 
 func (q *quotaWait) wait(ctx context.Context) error {
@@ -1032,10 +1033,10 @@ func (a *ApiBackend) startFollowupWithID(ctx context.Context, sessionID string, 
 func NewApiBackend(sessions client.SessionControl, sessionStates SessionStateSource, exports ExportRuntime) ApiBackend {
 	return ApiBackend{
 		sessions:       sessions,
-		bundleSlots:    controller.NewSemaphore(maxConcurrentBundleCreations),
-		preflightSlots: controller.NewSemaphore(maxConcurrentPreflights),
+		bundleSlots:    async.NewSemaphore(maxConcurrentBundleCreations),
+		preflightSlots: async.NewSemaphore(maxConcurrentPreflights),
 		exports:        exports,
-		quotaReports:   controller.NewMutex(accounts.QuotaReportMap{}),
+		quotaReports:   async.NewMutex(accounts.QuotaReportMap{}),
 		rejectedLogins: &sessionruntime.DeliveryRegistry{},
 		// Nothing is adopted until the daemon hands its configuration
 		// over, so a backend built without one — every test that does not
@@ -1045,17 +1046,17 @@ func NewApiBackend(sessions client.SessionControl, sessionStates SessionStateSou
 	}
 }
 
-func (a *ApiBackend) withQuotaReports(quotaReports *controller.Mutex[accounts.QuotaReportMap]) ApiBackend {
+func (a *ApiBackend) withQuotaReports(quotaReports *async.Mutex[accounts.QuotaReportMap]) ApiBackend {
 	a.quotaReports = quotaReports
 	return *a
 }
 
-func (a *ApiBackend) withQuotaPublications(publications *sessionruntime.WatchReceiver[accounts.QuotaReportMap]) ApiBackend {
+func (a *ApiBackend) withQuotaPublications(publications *async.WatchReceiver[accounts.QuotaReportMap]) ApiBackend {
 	a.quotaPublications = publications
 	return *a
 }
 
-func (a *ApiBackend) withQuotaRefresh(refresh *core.Unbounded[quotaRefreshIntent]) ApiBackend {
+func (a *ApiBackend) withQuotaRefresh(refresh *async.Unbounded[quotaRefreshIntent]) ApiBackend {
 	a.quotaRefresh = refresh
 	return *a
 }
@@ -3971,10 +3972,10 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 		output core.CommandOutput
 		bytes  uint64
 	}
-	transfer := core.SpawnBlockingIn(ctx, func() sessionruntime.Result[transferred] {
+	transfer := core.SpawnBlockingIn(ctx, func() async.Result[transferred] {
 		workerRoot, err := core.WorkerRoot(&layout.Backend, sessionID)
 		if err != nil {
-			return sessionruntime.Result[transferred]{Err: err}
+			return async.Result[transferred]{Err: err}
 		}
 		argv := []string{workerRoot + "/hel", "worker", "write-file", "--root", root, "--path", relative}
 		if expectedLen != nil {
@@ -3985,14 +3986,14 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 		}
 		command, err := core.CommandOnLocator(core.SshTrafficClassBulk, &layout.Backend, sessionID, argv, "session file write")
 		if err != nil {
-			return sessionruntime.Result[transferred]{Err: err}
+			return async.Result[transferred]{Err: err}
 		}
 		counting := &countingReader{inner: reader}
 		output, err := core.NewCancellableProcessExecutor(cancelled).ExecuteWithAbortableStdin(&command, counting, uploadAbort)
 		if err != nil {
-			return sessionruntime.Result[transferred]{Err: err}
+			return async.Result[transferred]{Err: err}
 		}
-		return sessionruntime.Result[transferred]{Value: transferred{output: output, bytes: counting.bytes}}
+		return async.Result[transferred]{Value: transferred{output: output, bytes: counting.bytes}}
 	})
 	var finished transferred
 	for waiting := true; waiting; {
@@ -4061,7 +4062,7 @@ func workerCommandWithInput(ctx context.Context, layout controller.SessionExport
 // An older `hel` answers clap's usage failure. A root whose `hel` is absent
 // answers 127 through a POSIX shell, SSH, or container exec; a local target
 // reports the failed lookup as a `NotFound` I/O error instead.
-func shouldStageControlWorker(locator *core.TargetsTargetLocator, result sessionruntime.Result[core.CommandOutput]) bool {
+func shouldStageControlWorker(locator *core.TargetsTargetLocator, result async.Result[core.CommandOutput]) bool {
 	if result.Err == nil {
 		return int32(result.Value.Status) == clapUsageExitCode || int32(result.Value.Status) == controlNotFoundExitCode
 	}
@@ -4104,16 +4105,16 @@ func workerCommandStaging(ctx context.Context, layout controller.SessionExportLa
 	// the target command instead of leaving it to run to its timeout.
 	output, err := exportBlocking(ctx, purpose, func() (core.CommandOutput, error) {
 		executor := core.CancellableProcessExecutorWithTimeout(exportTimeout).WithCancellation(ctx)
-		run := func(binary string) sessionruntime.Result[core.CommandOutput] {
+		run := func(binary string) async.Result[core.CommandOutput] {
 			command, err := workerCommandSpecFor(&layout, sessionID, binary, slices.Clone(arguments), purpose)
 			if err != nil {
-				return sessionruntime.Result[core.CommandOutput]{Err: err}
+				return async.Result[core.CommandOutput]{Err: err}
 			}
 			if input != nil {
 				command = command.WithSensitiveStdin(slices.Clone(*input))
 			}
 			output, err := executor.Execute(&command)
-			return sessionruntime.Result[core.CommandOutput]{Value: output, Err: err}
+			return async.Result[core.CommandOutput]{Value: output, Err: err}
 		}
 		first := run("hel")
 		// A worker installed before this subcommand existed answers clap's
@@ -4203,7 +4204,7 @@ func (a *ApiBackend) viewerProjection() (client.RuntimeProjection, error) {
 	return projection, nil
 }
 
-func (a *ApiBackend) preflightSlot(ctx context.Context) (*controller.SemaphorePermit, error) {
+func (a *ApiBackend) preflightSlot(ctx context.Context) (*async.SemaphorePermit, error) {
 	// The semaphore stays open: acquiring fails only when `ctx` ends, which
 	// is the caller's future being dropped in Rust.
 	return a.preflightSlots.Acquire(ctx)
@@ -4221,7 +4222,7 @@ func viewerActivity(label string) (*core.UpgradeWork, error) {
 	return work, nil
 }
 
-func joinViewerTask[T any](result sessionruntime.Result[T]) (T, error) {
+func joinViewerTask[T any](result async.Result[T]) (T, error) {
 	if result.Err != nil {
 		slog.Warn("viewer request task failed", "error", result.Err)
 		var zero T
@@ -4235,12 +4236,12 @@ func storedViewerWork[T any](ctx context.Context, label string, work func() (T, 
 	if err != nil {
 		return server.InnerResult[T, string]{}, err
 	}
-	joined, joinErr := core.SpawnBlockingIn(ctx, func() sessionruntime.Result[T] {
+	joined, joinErr := core.SpawnBlockingIn(ctx, func() async.Result[T] {
 		defer admission.Release()
 		value, err := work()
-		return sessionruntime.Result[T]{Value: value, Err: err}
+		return async.Result[T]{Value: value, Err: err}
 	}).Join(ctx)
-	value, err := flattenStored(sessionruntime.Result[sessionruntime.Result[T]]{Value: joined, Err: joinErr})
+	value, err := flattenStored(async.Result[async.Result[T]]{Value: joined, Err: joinErr})
 	if err != nil {
 		return server.InnerErr[T, string](err.Error()), nil
 	}
@@ -4253,9 +4254,9 @@ func savedProject(ctx context.Context, created *controller.QuickBundleCreation) 
 	if !found {
 		return core.SavedProject{}, errors.New("created project is missing")
 	}
-	snapshotted, err := core.SpawnBlockingIn(ctx, func() sessionruntime.Result[core.ProjectBundleSnapshot] {
+	snapshotted, err := core.SpawnBlockingIn(ctx, func() async.Result[core.ProjectBundleSnapshot] {
 		project, err := mjimport.Snapshot(&bundle, core.CancellableProcessExecutorWithTimeout(15*time.Second), false)
-		return sessionruntime.Result[core.ProjectBundleSnapshot]{Value: project, Err: err}
+		return async.Result[core.ProjectBundleSnapshot]{Value: project, Err: err}
 	}).Join(ctx)
 	if err != nil {
 		return core.SavedProject{}, err
@@ -4408,7 +4409,7 @@ func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSourc
 		}
 		return server.InnerOk[server.CreateBundleResponse, server.BundleFailure](server.CreateBundleResponse{BundleID: created.BundleID, Project: project})
 	}).Join(ctx)
-	return joinViewerTask(sessionruntime.Result[server.InnerResult[server.CreateBundleResponse, server.BundleFailure]]{Value: joined, Err: joinErr})
+	return joinViewerTask(async.Result[server.InnerResult[server.CreateBundleResponse, server.BundleFailure]]{Value: joined, Err: joinErr})
 }
 
 // Rust: `SubagentBackend::preflight_new`.
@@ -4492,7 +4493,7 @@ func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSession
 			answer, err := operation(detached)
 			return finished{answer, err}
 		}).Join(ctx)
-		outcome, err := joinViewerTask(sessionruntime.Result[finished]{Value: joined, Err: joinErr})
+		outcome, err := joinViewerTask(async.Result[finished]{Value: joined, Err: joinErr})
 		if err != nil {
 			return preflightResult{}, err
 		}
@@ -4606,7 +4607,7 @@ func (a *ApiBackend) PrepareMove(ctx context.Context, selection core.MoveSelecti
 		}
 		return server.InnerErr[core.MovePreparation, *core.Refusal](nil)
 	}).Join(ctx)
-	return joinViewerTask(sessionruntime.Result[server.InnerResult[core.MovePreparation, *core.Refusal]]{Value: joined, Err: joinErr})
+	return joinViewerTask(async.Result[server.InnerResult[core.MovePreparation, *core.Refusal]]{Value: joined, Err: joinErr})
 }
 
 // Rust: `SubagentBackend::mark_conversation_read`.
@@ -4620,10 +4621,10 @@ func (a *ApiBackend) MarkConversationRead(ctx context.Context, clientID string, 
 	if err != nil {
 		return server.InnerResult[struct{}, string]{}, err
 	}
-	joined, joinErr := core.SpawnBlockingIn(ctx, func() sessionruntime.Result[uint64] {
+	joined, joinErr := core.SpawnBlockingIn(ctx, func() async.Result[uint64] {
 		defer admission.Release()
 		persisted, err := store.PersistReadReceipt(clientID, record.WorkspaceID, sessionID, through)
-		return sessionruntime.Result[uint64]{Value: persisted, Err: err}
+		return async.Result[uint64]{Value: persisted, Err: err}
 	}).Join(ctx)
 	var message string
 	switch {
@@ -4831,7 +4832,7 @@ func (a *ApiBackend) StopBackgroundTask(ctx context.Context, sessionID string, b
 		}
 		return server.InnerErr[struct{}, server.BackgroundTaskStopFailure](server.BackgroundTaskStopFailureInternal)
 	}).Join(ctx)
-	return joinViewerTask(sessionruntime.Result[server.InnerResult[struct{}, server.BackgroundTaskStopFailure]]{Value: joined, Err: joinErr})
+	return joinViewerTask(async.Result[server.InnerResult[struct{}, server.BackgroundTaskStopFailure]]{Value: joined, Err: joinErr})
 }
 
 // Rust: `SubagentBackend::push_notice`.

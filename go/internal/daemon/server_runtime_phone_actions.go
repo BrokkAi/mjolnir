@@ -15,9 +15,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
 
@@ -95,7 +95,7 @@ type phoneActionStarted struct {
 	// Registration turned review off because the folder has no Git commits.
 	reviewNotice    *string
 	capacityWarning *string
-	published       *sessionruntime.OneshotSender[sessionruntime.Result[struct{}]]
+	published       *async.OneshotSender[async.Result[struct{}]]
 }
 
 // The phone replies the control loop still owes.
@@ -113,10 +113,10 @@ type phoneActionStarted struct {
 //
 // Rust derives: Default
 type pendingActionReplies struct {
-	value map[uint64]*sessionruntime.OneshotSender[server.ActionOutcome]
+	value map[uint64]*async.OneshotSender[server.ActionOutcome]
 }
 
-func (p *pendingActionReplies) accept(actionID uint64, action server.ControllerAction, reply *sessionruntime.OneshotSender[server.ActionOutcome]) {
+func (p *pendingActionReplies) accept(actionID uint64, action server.ControllerAction, reply *async.OneshotSender[server.ActionOutcome]) {
 	waits := false
 	switch action := action.(type) {
 	case server.ControllerActionNew, server.ControllerActionSetPlanMode, server.ControllerActionStartReview:
@@ -129,7 +129,7 @@ func (p *pendingActionReplies) accept(actionID uint64, action server.ControllerA
 	}
 	if waits {
 		if p.value == nil {
-			p.value = map[uint64]*sessionruntime.OneshotSender[server.ActionOutcome]{}
+			p.value = map[uint64]*async.OneshotSender[server.ActionOutcome]{}
 		}
 		p.value[actionID] = reply
 		return
@@ -223,7 +223,7 @@ func pruneTickInterval() time.Duration {
 }
 
 // Nested in `prune_tick_interval` in Rust.
-var pruneTickIntervalInterval sessionruntime.OnceLock[time.Duration]
+var pruneTickIntervalInterval async.OnceLock[time.Duration]
 
 func requestDaemonControllerReload(daemonRuntime *RuntimeState, reason string) {
 	goLogged("phone controller reload", func() {

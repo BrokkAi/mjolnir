@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -583,7 +584,7 @@ func (r *RuntimeState) startReviewerChild(ctx context.Context, child string) err
 	return err
 }
 
-func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]]) (client.RegisteredSession, *string, *string, error) {
+func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]]) (client.RegisteredSession, *string, *string, error) {
 	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsWeb)
 }
 
@@ -605,7 +606,7 @@ type createRegistration struct {
 	oracleNotice *string
 }
 
-func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]], defaults createDefaults) (client.RegisteredSession, *string, *string, error) {
+func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults) (client.RegisteredSession, *string, *string, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
 	// Rust drops it with the failed future.
@@ -893,7 +894,7 @@ func (c createInputs) dropPublication() {
 // endAcceptanceWithLifecycle drops the acceptance sender of a lifecycle when
 // the lifecycle's result is in, whether or not its work ever ran: Rust drops
 // the sender with the work's closure.
-func endAcceptanceWithLifecycle(what string, sessionID string, result lifecycleWatch, accepted *sessionruntime.WatchSender[*sessionruntime.Result[struct{}]]) {
+func endAcceptanceWithLifecycle(what string, sessionID string, result lifecycleWatch, accepted *async.WatchSender[*async.Result[struct{}]]) {
 	watcher := result.Clone()
 	goLogged(what, func() {
 		defer watcher.Close()
@@ -905,7 +906,7 @@ func endAcceptanceWithLifecycle(what string, sessionID string, result lifecycleW
 }
 
 func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.SessionRecord, requestKey string, control LifecycleControl) (startedLifecycle, error) {
-	accepted, acceptance := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
+	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	scheduledAt := time.Now()
 	started, err := r.admitPreparedLifecycle(ctx, record.ID, lifecycleKindCreate,
 		lifecycleStartRequest(requestKey, nil, &control), acceptance,
@@ -971,7 +972,7 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					notice = "Relaunching the stored launch request. Prompts that failed with the previous launch are not resent."
 				}
 				state.pushPublicNotice(sessionID, notice)
-				accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+				accepted.SendReplace(&async.Result[struct{}]{})
 				return nil
 			}(); err != nil {
 				return nil, err
@@ -1206,7 +1207,7 @@ type createInputs struct {
 }
 
 // Tells a create that its phone was told the session exists.
-type publication = *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]]
+type publication = *async.OneshotReceiver[async.Result[struct{}]]
 
 // How a wait for a session's creation ended.
 //

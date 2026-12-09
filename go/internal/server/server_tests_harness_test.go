@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -119,8 +120,8 @@ func anySnapshot() ViewerSnapshot { return sampleSnapshot() }
 const testCookieKey = "01234567890123456789012345678901"
 
 // testBrowserSource is `test_browser_source`.
-func testBrowserSource(snapshotRx *sessionruntime.WatchReceiver[ViewerSnapshot]) BrowserSource {
-	revisions, rx := sessionruntime.NewWatch(uint64(0))
+func testBrowserSource(snapshotRx *async.WatchReceiver[ViewerSnapshot]) BrowserSource {
+	revisions, rx := async.NewWatch(uint64(0))
 	return BrowserSource{
 		Revisions: rx,
 		Views: func(*client.RuntimeCursor) (BrowserViews, error) {
@@ -135,21 +136,21 @@ func testBrowserSource(snapshotRx *sessionruntime.WatchReceiver[ViewerSnapshot])
 // change the snapshot, and the receiver of the actions the server forwards.
 type testServer struct {
 	options    ServerOptions
-	snapshotTx *sessionruntime.WatchSender[ViewerSnapshot]
-	actions    *sessionruntime.MpscReceiver[ControllerRequest]
+	snapshotTx *async.WatchSender[ViewerSnapshot]
+	actions    *async.MpscReceiver[ControllerRequest]
 	// bundles and purges are the calls a FakeBackend forwards for the test to
 	// answer (apiOptionsWithClientState).
-	bundles *sessionruntime.MpscReceiver[BundleCall]
-	purges  *sessionruntime.MpscReceiver[PurgeCall]
+	bundles *async.MpscReceiver[BundleCall]
+	purges  *async.MpscReceiver[PurgeCall]
 }
 
 // newTestOptions is `test_options` over the given snapshot: generated
 // credentials, and a gate of its own as `set_upgrade_gate` gives the server.
 func newTestOptions(t *testing.T, snapshot ViewerSnapshot) *testServer {
 	t.Helper()
-	snapshotTx, snapshotRx := sessionruntime.NewWatch(snapshot)
-	_, conversationRx := sessionruntime.NewWatch(core.NewSnapshotMap[string, client.WebBrowserTranscript]())
-	actionTx, actions := sessionruntime.NewMpsc[ControllerRequest](8)
+	snapshotTx, snapshotRx := async.NewWatch(snapshot)
+	_, conversationRx := async.NewWatch(core.NewSnapshotMap[string, client.WebBrowserTranscript]())
+	actionTx, actions := async.NewMpsc[ControllerRequest](8)
 	options, err := NewServerOptions(
 		netip.MustParseAddrPort("127.0.0.1:0"),
 		snapshotRx,

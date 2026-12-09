@@ -8,11 +8,11 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -42,12 +42,12 @@ func TestQuotaPrepareIgnoresStaleProfileForAllSessionKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := accounts.QuotaRefreshRequestForProfile("profile-b", &profile, cwd)
-	reports := controller.NewMutex(accounts.QuotaReportMap{"profile-b": {CacheIdentity: request.CacheIdentity(), Report: &observed}})
-	_, feed := sessionruntime.NewWatch(*reports.Lock())
+	reports := async.NewMutex(accounts.QuotaReportMap{"profile-b": {CacheIdentity: request.CacheIdentity(), Report: &observed}})
+	_, feed := async.NewWatch(*reports.Lock())
 	reports.Unlock()
 	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
 	catalog.Sync(&config)
-	refresh := core.NewUnbounded[quotaRefreshIntent]()
+	refresh := async.NewUnbounded[quotaRefreshIntent]()
 	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
 	backend = backend.withQuotaReports(reports)
 	backend = backend.withQuotaPublications(feed)

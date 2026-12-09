@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -760,7 +761,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		moved := sourceRelay
 		sourceRelay = MoveSourceRelay{}
 		executed := c.ExecuteMove(ctx, admission, &operation, &checked, executor, manager, moved)
-		return c.finishMoveResultWithSubagentRecovery(ctx, admission, &operation, sessionruntime.Result[struct{}]{Err: executed}, executor, manager)
+		return c.finishMoveResultWithSubagentRecovery(ctx, admission, &operation, async.Result[struct{}]{Err: executed}, executor, manager)
 	})
 }
 

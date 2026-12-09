@@ -520,6 +520,7 @@ var goPackageCrates = map[string]string{
 	"cmd/summary_probe":         "summary_probe",
 	"internal/accounts":         "mj_accounts",
 	"internal/anvilclient":      "anvil_client",
+	"internal/async":            "mj_core",
 	"internal/brokksessionwiki": "brokk_sessionwiki",
 	"internal/buildcache":       "mj_build_cache",
 	"internal/buildid":          "mj_build_id",

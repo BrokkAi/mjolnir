@@ -32,6 +32,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -83,9 +84,9 @@ func sameProbe(probe Probe) ModelProbe {
 
 // gate is the `tokio::sync::watch` channel of a bool a fixture probe waits
 // on: a release sent before a waiter arrives is still observed.
-type gate struct{ watch *core.Watch[bool] }
+type gate struct{ watch *async.WatchCell[bool] }
 
-func newGate(open bool) *gate { return &gate{watch: core.NewWatch(open)} }
+func newGate(open bool) *gate { return &gate{watch: async.NewWatchCell(open)} }
 
 func (g *gate) send(open bool) { g.watch.SendReplace(open) }
 
@@ -168,7 +169,7 @@ func heldProbe(hold *gate, probe Probe) Probe {
 // gatedProbe is a probe that reports each discovery it starts and then
 // waits for the test to release it, so a test can hold a discovery in
 // flight and see who shares it. It counts and reports when the probe runs.
-func gatedProbe(calls *atomic.Int64, started *core.Unbounded[string], release *gate) Probe {
+func gatedProbe(calls *atomic.Int64, started *async.Unbounded[string], release *gate) Probe {
 	return func(profile string) ProbeRun {
 		return func(ctx context.Context) (core.ProfileConfig, error) {
 			calls.Add(1)
@@ -182,7 +183,7 @@ func gatedProbe(calls *atomic.Int64, started *core.Unbounded[string], release *g
 }
 
 // receive is `started.recv().await.unwrap()`.
-func receive(t *testing.T, started *core.Unbounded[string]) string {
+func receive(t *testing.T, started *async.Unbounded[string]) string {
 	t.Helper()
 	value, ok := started.Recv(context.Background())
 	if !ok {

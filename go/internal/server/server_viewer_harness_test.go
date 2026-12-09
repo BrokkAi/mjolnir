@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // viewerReceiptCall is the `mark_conversation_read` request a test answers
@@ -54,9 +54,9 @@ type viewerPreflightCall struct {
 // backend's.
 type callBackend struct {
 	viewerTestBackend
-	bundles    *sessionruntime.MpscSender[BundleCall]
-	receipts   *sessionruntime.MpscSender[viewerReceiptCall]
-	preflights *sessionruntime.MpscSender[viewerPreflightCall]
+	bundles    *async.MpscSender[BundleCall]
+	receipts   *async.MpscSender[viewerReceiptCall]
+	preflights *async.MpscSender[viewerPreflightCall]
 	// stored is signalled by each stored-state call that reaches the backend.
 	stored chan struct{}
 }
@@ -128,10 +128,10 @@ func (b *callBackend) DiscoverProjects(ctx context.Context, _ core.ProjectDiscov
 type viewerApp struct {
 	handler    http.Handler
 	server     *testServer
-	actions    *sessionruntime.MpscReceiver[ControllerRequest]
-	receipts   *sessionruntime.MpscReceiver[viewerReceiptCall]
-	preflights *sessionruntime.MpscReceiver[viewerPreflightCall]
-	bundles    *sessionruntime.MpscReceiver[BundleCall]
+	actions    *async.MpscReceiver[ControllerRequest]
+	receipts   *async.MpscReceiver[viewerReceiptCall]
+	preflights *async.MpscReceiver[viewerPreflightCall]
+	bundles    *async.MpscReceiver[BundleCall]
 }
 
 // newViewerApp is `app_with_backend`: the sample snapshot adjusted by adjust,
@@ -148,10 +148,10 @@ func newViewerApp(t *testing.T, conversations map[string]client.WebBrowserTransc
 	for id, transcript := range conversations {
 		published.Insert(id, transcript)
 	}
-	_, server.options.ConversationRx = sessionruntime.NewWatch(published)
-	receiptTx, receipts := sessionruntime.NewMpsc[viewerReceiptCall](8)
-	preflightTx, preflights := sessionruntime.NewMpsc[viewerPreflightCall](8)
-	bundleTx, bundles := sessionruntime.NewMpsc[BundleCall](8)
+	_, server.options.ConversationRx = async.NewWatch(published)
+	receiptTx, receipts := async.NewMpsc[viewerReceiptCall](8)
+	preflightTx, preflights := async.NewMpsc[viewerPreflightCall](8)
+	bundleTx, bundles := async.NewMpsc[BundleCall](8)
 	app := viewerApp{
 		server:     server,
 		actions:    server.actions,
@@ -174,7 +174,7 @@ func newPlainViewerApp(t *testing.T) viewerApp { return newViewerApp(t, nil, nil
 func newBundleViewerApp(t *testing.T) viewerApp {
 	t.Helper()
 	app := newViewerApp(t, nil, nil, nil)
-	bundleTx, bundles := sessionruntime.NewMpsc[BundleCall](8)
+	bundleTx, bundles := async.NewMpsc[BundleCall](8)
 	app.bundles = bundles
 	app.server.options.SetSubagentBackend(&callBackend{bundles: &bundleTx})
 	app.handler = serve(app.server.options)
@@ -218,7 +218,7 @@ func receive[T any](t *testing.T, channel <-chan T, what string) T {
 }
 
 // receiveCall is `receiver.recv().await.unwrap()`.
-func receiveCall[T any](t *testing.T, calls *sessionruntime.MpscReceiver[T], what string) T {
+func receiveCall[T any](t *testing.T, calls *async.MpscReceiver[T], what string) T {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()
@@ -230,13 +230,13 @@ func receiveCall[T any](t *testing.T, calls *sessionruntime.MpscReceiver[T], wha
 }
 
 // noCall is `receiver.try_recv().is_err()`.
-func noCall[T any](calls *sessionruntime.MpscReceiver[T]) bool {
+func noCall[T any](calls *async.MpscReceiver[T]) bool {
 	_, ok, _ := calls.TryRecv()
 	return !ok
 }
 
 // receiveAction is `actions.recv().await.unwrap()`.
-func receiveAction(t *testing.T, actions *sessionruntime.MpscReceiver[ControllerRequest]) ControllerRequest {
+func receiveAction(t *testing.T, actions *async.MpscReceiver[ControllerRequest]) ControllerRequest {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()
@@ -248,7 +248,7 @@ func receiveAction(t *testing.T, actions *sessionruntime.MpscReceiver[Controller
 }
 
 // noAction is `actions.try_recv().is_err()`.
-func noAction(actions *sessionruntime.MpscReceiver[ControllerRequest]) bool {
+func noAction(actions *async.MpscReceiver[ControllerRequest]) bool {
 	_, ok, _ := actions.TryRecv()
 	return !ok
 }

@@ -18,10 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -89,7 +89,7 @@ func groupBShutdown(t *testing.T, host TurnReviewHost) {
 
 // groupBSend is `reply.send(result).unwrap()`: the request still waits for its
 // answer.
-func groupBSend(t *testing.T, reply reviewerReply, result sessionruntime.Result[client.ReviewerOutcome]) {
+func groupBSend(t *testing.T, reply reviewerReply, result async.Result[client.ReviewerOutcome]) {
 	t.Helper()
 	if !reply.Send(result) {
 		t.Fatal("the reviewer request still waits for its reply")

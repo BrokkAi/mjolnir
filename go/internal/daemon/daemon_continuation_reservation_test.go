@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -97,7 +98,7 @@ func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *tes
 	}
 	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
 	backend = backend.WithProfileCatalog(catalog)
-	backend = backend.withQuotaReports(controller.NewMutex(reports))
+	backend = backend.withQuotaReports(async.NewMutex(reports))
 	state.installReportBackend(&backend)
 	choose := func() planMove {
 		t.Helper()

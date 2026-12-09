@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -11,7 +12,7 @@ import (
 
 func reminderBackend() (*ApiBackend, *parkingScript) {
 	view := client.ManagedSessionView{}
-	script := &parkingScript{submitted: core.NewUnbounded[parkingSubmission]()}
+	script := &parkingScript{submitted: async.NewUnbounded[parkingSubmission]()}
 	session := &parkingScriptedSession{parkingViewSession: parkingViewSession{id: "child-1", view: view}, script: script, ordinal: 1}
 	backend := NewApiBackend(client.NewSessionControl(parkingScriptedControl{session: session}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, apiNoExports{})
 	return &backend, script

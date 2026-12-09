@@ -30,6 +30,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -215,7 +216,7 @@ type preparationControlServer struct {
 	conn   *net.UnixConn
 }
 
-func preparationStartControlServer(t *testing.T, root string, relay *RelayCell, dispatchWake *dispatchWakeChannel, preparation *core.Watch[preparationSnapshot], preparationCancel context.CancelFunc) preparationControlServer {
+func preparationStartControlServer(t *testing.T, root string, relay *RelayCell, dispatchWake *dispatchWakeChannel, preparation *async.WatchCell[preparationSnapshot], preparationCancel context.CancelFunc) preparationControlServer {
 	t.Helper()
 	runtime := defaultConnectionRuntime()
 	runtime.preparation = preparation
@@ -352,7 +353,7 @@ func TestAdoptionWaitCapturesBetweenTurnsAndDisconnectReleasesQueuedWork(t *test
 			temp := t.TempDir()
 			relay := preparationTestRelay(t, temp)
 			wake := newDispatchWakeChannel()
-			preparation := core.NewWatch(preparationSnapshot{})
+			preparation := async.NewWatchCell(preparationSnapshot{})
 			server := preparationStartControlServer(t, temp, relay, wake, preparation, func() {})
 			server.request(t, "hello", preparationHello())
 			for _, submitted := range []struct {
@@ -495,7 +496,7 @@ func TestAnAbortedAcceptLoopLeavesItsConnectionsRelayStateAlone(t *testing.T) {
 			temp := t.TempDir()
 			relay := preparationTestRelay(t, temp)
 			wake := newDispatchWakeChannel()
-			preparation := core.NewWatch(preparationSnapshot{})
+			preparation := async.NewWatchCell(preparationSnapshot{})
 			server := preparationStartControlServer(t, temp, relay, wake, preparation, func() {})
 			server.request(t, "hello", preparationHello())
 			if mode == "barrier" {
@@ -616,7 +617,7 @@ func TestFailingProjectRecipeRecordsNoticeAndContinuesPreparation(t *testing.T) 
 		t.Fatal(err)
 	}
 	relay := preparationTestRelay(t, root)
-	status := core.NewWatch(preparationSnapshot{})
+	status := async.NewWatchCell(preparationSnapshot{})
 	config := launchConfig(root)
 	if config.Environment == nil {
 		config.Environment = map[string]string{}
@@ -707,7 +708,7 @@ func preparationStartedServices(t *testing.T, root string, relay *RelayCell, com
 func TestHelloAttachAndPromptQueueWorkWhileFakePreparationIsBlocked(t *testing.T) {
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
-	status := core.NewWatch(preparationSnapshot{})
+	status := async.NewWatchCell(preparationSnapshot{})
 	cancellation, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dispatchWake := newDispatchWakeChannel()
@@ -822,7 +823,7 @@ func TestPanickingPreparationEndsWithATypedStartupFailure(t *testing.T) {
 		panic("fake profile step panicked")
 	}
 	temp := t.TempDir()
-	status := core.NewWatch(preparationSnapshot{
+	status := async.NewWatchCell(preparationSnapshot{
 		state: core.HarnessPreparationPreparing{Step: "subagent-profile", SinceMs: time.Now().UnixMilli()},
 	})
 	cancellation, cancel := context.WithCancel(context.Background())
@@ -844,7 +845,7 @@ func TestPanickingPreparationEndsWithATypedStartupFailure(t *testing.T) {
 // once: the worker exits, which is the only way to end that thread.
 func TestBlockingPreparationDeadlineFailsWithoutWaitingForItsThread(t *testing.T) {
 	root := t.TempDir()
-	status := core.NewWatch(preparationSnapshot{})
+	status := async.NewWatchCell(preparationSnapshot{})
 	cancellation, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	releaseBlocking := make(chan struct{})
@@ -925,7 +926,7 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 		t.Run(string(order), func(t *testing.T) {
 			root := t.TempDir()
 			relay := preparationTestRelay(t, root)
-			status := core.NewWatch(preparationSnapshot{
+			status := async.NewWatchCell(preparationSnapshot{
 				state: core.HarnessPreparationPreparing{Step: "acp-setup", SinceMs: 1},
 			})
 			cancellation, cancel := context.WithCancel(context.Background())
@@ -1028,7 +1029,7 @@ func TestACloseDuringPreparationAndStartedHaveOneOrder(t *testing.T) {
 func TestCloseDuringPreparationKillsTheFakeHarnessProcessGroup(t *testing.T) {
 	root := t.TempDir()
 	relay := preparationTestRelay(t, root)
-	status := core.NewWatch(preparationSnapshot{})
+	status := async.NewWatchCell(preparationSnapshot{})
 	cancellation, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dispatchWake := newDispatchWakeChannel()
@@ -1594,7 +1595,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	if err := enforceExecutionPolicy(&startupConfig); err != nil {
 		t.Fatal(err)
 	}
-	status := core.NewWatch(preparationSnapshot{})
+	status := async.NewWatchCell(preparationSnapshot{})
 	startup, err := prepareHarnessEnvironment(context.Background(), root, &startupConfig, relay, status, true)
 	if err != nil {
 		t.Fatal(err)
@@ -2061,7 +2062,7 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 		t.Fatal(err)
 	}
 	relay := NewRelayCell(durable)
-	preparation := core.NewWatch(preparationSnapshot{
+	preparation := async.NewWatchCell(preparationSnapshot{
 		services: &preparedConnectionServices{
 			commands: newCommandChannel(1),
 			quiesce:  newQuiesceQueue(),
@@ -2216,7 +2217,7 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 	shutdown := &sharedSubagentsShutdownGuard{owner: shared}
 	defer shutdown.Release()
 	commands := newCommandChannel(1)
-	preparation := core.NewWatch(preparationSnapshot{
+	preparation := async.NewWatchCell(preparationSnapshot{
 		state: core.HarnessPreparationStarted{},
 		services: &preparedConnectionServices{
 			commands: commands,

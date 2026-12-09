@@ -24,6 +24,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	acpunstable "github.com/BrokkAi/acp-go/schema/unstable"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -143,7 +144,7 @@ func runRelayCoordinator(ctx context.Context, relay *RelayCell, events *runtimeE
 type refMonitor struct {
 	// trigger counts tool completions; the loop probes once per change it has
 	// not yet seen, however many completions that is.
-	trigger *core.Watch[uint64]
+	trigger *async.WatchCell[uint64]
 	stop    context.CancelFunc
 	done    chan struct{}
 }
@@ -166,7 +167,7 @@ func gitRefsEqual(left, right []gitRefProbe) bool {
 // dropping the trigger and its runtime joins what is left, Go has no drop.
 func startRefMonitor(root string, relay *RelayCell) *refMonitor {
 	ctx, cancel := context.WithCancel(context.Background())
-	monitor := &refMonitor{trigger: core.NewWatch[uint64](0), stop: cancel, done: make(chan struct{})}
+	monitor := &refMonitor{trigger: async.NewWatchCell[uint64](0), stop: cancel, done: make(chan struct{})}
 	changes := relay.gitRefChanges
 	go func() {
 		defer close(monitor.done)

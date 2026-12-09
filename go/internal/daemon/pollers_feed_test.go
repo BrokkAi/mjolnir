@@ -10,13 +10,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 )
 
 func TestAWatchFeedReadsEachPublicationOnceAndLosesNoneToACancelledWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		watch := core.NewWatch(0)
+		watch := async.NewWatchCell(0)
 		source := daemonfeed.NewWatchSource(watch)
 		feed := daemonfeed.NewFeed[int](source)
 

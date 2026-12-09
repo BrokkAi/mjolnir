@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -31,15 +31,15 @@ const quotaRetryBackoffCeiling time.Duration = 10 * 60 * time.Second
 type outcome interface{ isOutcome() }
 
 type outcomeQuotaPrepared struct {
-	value sessionruntime.Result[plan]
+	value async.Result[plan]
 }
 
 type outcomeQuotaChanged struct {
-	value sessionruntime.Result[struct{}]
+	value async.Result[struct{}]
 }
 
 type outcomeSubmitted struct {
-	value sessionruntime.Result[*client.ManagedSessionView]
+	value async.Result[*client.ManagedSessionView]
 }
 
 func (outcomeQuotaPrepared) isOutcome() {}
@@ -65,7 +65,7 @@ func (continuationPhaseSubmitting) isContinuationPhase()   {}
 type pending struct {
 	phase           continuationPhase
 	generation      uint64
-	abort           sessionruntime.AbortHandle
+	abort           async.AbortHandle
 	view            client.ManagedSessionView
 	user            string
 	completed       string
@@ -448,7 +448,7 @@ type environment struct {
 	log         *core.DecisionLog
 	control     sessionruntime.SessionManagerControl
 	sessionGate *core.RecoveryGate
-	schedules   *controller.Mutex[map[string]schedule]
+	schedules   *async.Mutex[map[string]schedule]
 	claim       func(string) claim
 	// The daemon's session records. The map is shared, so taking it on each
 	// update costs a pointer copy rather than one string per session.
@@ -508,11 +508,11 @@ const (
 // feed reports the service's decision instead of guessing a cause.
 type updateFeed struct {
 	updates sessionruntime.SessionManagerUpdates
-	service *core.JoinHandle[sessionruntime.Result[feedEnd]]
+	service *core.JoinHandle[async.Result[feedEnd]]
 }
 
 // Rust: `UpdateFeed::new`.
-func newUpdateFeed(updates sessionruntime.SessionManagerUpdates, service *core.JoinHandle[sessionruntime.Result[feedEnd]]) updateFeed {
+func newUpdateFeed(updates sessionruntime.SessionManagerUpdates, service *core.JoinHandle[async.Result[feedEnd]]) updateFeed {
 	return updateFeed{updates: updates, service: service}
 }
 
@@ -580,7 +580,7 @@ func continuationSpawn(state *RuntimeState, input sessionruntime.SessionManagerU
 	environment := environment{
 		control:     state.sessionManager,
 		sessionGate: state.sessionGateField,
-		schedules:   controller.NewMutex(map[string]schedule{}),
+		schedules:   async.NewMutex(map[string]schedule{}),
 		claim:       func(id string) claim { return continuationClaim(state, id) },
 		live:        state.sessionRecords,
 		quota: func(ctx context.Context, id string, view client.ManagedSessionView) (plan, error) {
@@ -616,7 +616,7 @@ func continuationSpawn(state *RuntimeState, input sessionruntime.SessionManagerU
 	return newUpdateFeed(updates, service)
 }
 
-func spawnIn(environment environment, input sessionruntime.SessionManagerUpdates, cancellation context.Context) (sessionruntime.SessionManagerUpdates, *core.JoinHandle[sessionruntime.Result[feedEnd]]) {
+func spawnIn(environment environment, input sessionruntime.SessionManagerUpdates, cancellation context.Context) (sessionruntime.SessionManagerUpdates, *core.JoinHandle[async.Result[feedEnd]]) {
 	return spawnWithGate(environment, input, cancellation, core.UpgradeGate())
 }
 
@@ -655,8 +655,8 @@ type continuationService struct {
 	latest            map[string]client.ManagedSessionView
 	retryAfter        map[string]quotaRetry
 	skips             quotaSkips
-	jobs              *sessionruntime.JoinSet[continuationJob]
-	seedJobs          *sessionruntime.JoinSet[seedResult]
+	jobs              *async.JoinSet[continuationJob]
+	seedJobs          *async.JoinSet[seedResult]
 	seedAfter         map[string]time.Time
 	assessed          map[string]uint64
 	rechecks          map[string]struct{}
@@ -667,9 +667,9 @@ type continuationService struct {
 	preferRecheck bool
 }
 
-func spawnWithGate(environment environment, input sessionruntime.SessionManagerUpdates, cancellation context.Context, gate *core.Gate) (sessionruntime.SessionManagerUpdates, *core.JoinHandle[sessionruntime.Result[feedEnd]]) {
+func spawnWithGate(environment environment, input sessionruntime.SessionManagerUpdates, cancellation context.Context, gate *core.Gate) (sessionruntime.SessionManagerUpdates, *core.JoinHandle[async.Result[feedEnd]]) {
 	tx, rx := sessionruntime.CoalescedUpdateChannel()
-	task := core.Spawn(func() sessionruntime.Result[feedEnd] {
+	task := core.Spawn(func() async.Result[feedEnd] {
 		// The service holds the only sender; closing the feed's wake is
 		// dropping it, so a consumer sees the end once the service has one.
 		defer rx.Wake.Close()
@@ -682,8 +682,8 @@ func spawnWithGate(environment environment, input sessionruntime.SessionManagerU
 			pending:           map[string]*pending{},
 			latest:            map[string]client.ManagedSessionView{},
 			retryAfter:        map[string]quotaRetry{},
-			jobs:              sessionruntime.NewJoinSet[continuationJob](),
-			seedJobs:          sessionruntime.NewJoinSet[seedResult](),
+			jobs:              async.NewJoinSet[continuationJob](),
+			seedJobs:          async.NewJoinSet[seedResult](),
 			seedAfter:         map[string]time.Time{},
 			assessed:          map[string]uint64{},
 			rechecks:          map[string]struct{}{},
@@ -702,14 +702,14 @@ func spawnWithGate(environment environment, input sessionruntime.SessionManagerU
 		if took := time.Since(stopping); took >= 250*time.Millisecond {
 			slog.Info("session update service stopped", "seed_jobs", seedJobs, "jobs", jobs, "duration_ms", took.Milliseconds())
 		}
-		return sessionruntime.Result[feedEnd]{Value: end}
+		return async.Result[feedEnd]{Value: end}
 	})
 	return *rx, task
 }
 
 // shutdownJoinSet is tokio's `JoinSet::shutdown`: abort every task and wait
 // for each to finish.
-func shutdownJoinSet[T any](set *sessionruntime.JoinSet[T]) {
+func shutdownJoinSet[T any](set *async.JoinSet[T]) {
 	set.AbortAll()
 	for !set.IsEmpty() {
 		set.JoinNext(context.Background())
@@ -910,12 +910,12 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 		session := id
 		quotaView := view
 		var phase continuationPhase
-		var abort sessionruntime.AbortHandle
+		var abort async.AbortHandle
 		if reconcile {
 			abort = s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
 				defer upgradeWork.Release()
 				result, err := wait(ctx, env2(env), session, &quotaView, nil)
-				return continuationJob{session, epoch, outcomeSubmitted{value: sessionruntime.Result[*client.ManagedSessionView]{Value: result, Err: err}}}
+				return continuationJob{session, epoch, outcomeSubmitted{value: async.Result[*client.ManagedSessionView]{Value: result, Err: err}}}
 			})
 			phase = continuationPhaseSubmitting{}
 		} else {
@@ -924,7 +924,7 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 			abort = s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
 				defer taskWork.Release()
 				prepared, err := resolve(ctx, session, quotaView)
-				return continuationJob{session, epoch, outcomeQuotaPrepared{value: sessionruntime.Result[plan]{Value: prepared, Err: err}}}
+				return continuationJob{session, epoch, outcomeQuotaPrepared{value: async.Result[plan]{Value: prepared, Err: err}}}
 			})
 			phase = continuationPhaseResolving{value: upgradeWork}
 		}
@@ -1002,19 +1002,19 @@ func (s *continuationService) startSeed(id string, snapshot *core.ManagedSession
 	})
 }
 
-func (s *continuationService) handleSeedResult(result sessionruntime.JoinResult[seedResult]) {
+func (s *continuationService) handleSeedResult(result async.JoinResult[seedResult]) {
 	switch {
 	case result.Err == nil && result.Value.err != nil:
 		slog.Warn("Jev authorization seed unavailable", "session", result.Value.session, "error", result.Value.err.Error())
-	case result.Err != nil && !errors.Is(result.Err, sessionruntime.ErrAborted):
+	case result.Err != nil && !errors.Is(result.Err, async.ErrAborted):
 		slog.Error("Jev authorization seed task failed", "error", result.Err.Error())
 	}
 }
 
-func (s *continuationService) handleJobResult(result sessionruntime.JoinResult[continuationJob]) {
+func (s *continuationService) handleJobResult(result async.JoinResult[continuationJob]) {
 	env := &s.environment
 	if result.Err != nil {
-		if errors.Is(result.Err, sessionruntime.ErrAborted) {
+		if errors.Is(result.Err, async.ErrAborted) {
 			return
 		}
 		slog.Error("quota recovery task failed", "error", result.Err.Error())
@@ -1077,7 +1077,7 @@ func (s *continuationService) handleJobResult(result sessionruntime.JoinResult[c
 		p.abort = s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
 			defer taskWork.Release()
 			prepared, err := resolve(ctx, session, view)
-			return continuationJob{session, epoch, outcomeQuotaPrepared{value: sessionruntime.Result[plan]{Value: prepared, Err: err}}}
+			return continuationJob{session, epoch, outcomeQuotaPrepared{value: async.Result[plan]{Value: prepared, Err: err}}}
 		})
 		s.pending[id] = p
 		kept = true
@@ -1105,7 +1105,7 @@ func (s *continuationService) handleJobResult(result sessionruntime.JoinResult[c
 
 // handlePrepared acts on what the quota resolver planned for a session and
 // reports whether it put the request back in the map.
-func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending, result sessionruntime.Result[plan]) (kept bool) {
+func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending, result async.Result[plan]) (kept bool) {
 	env := &s.environment
 	if result.Err == nil {
 		switch planned := result.Value.(type) {
@@ -1122,7 +1122,7 @@ func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending
 			wait := planned.value
 			p.abort = s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
 				err := wait.wait(ctx)
-				return continuationJob{session, epoch, outcomeQuotaChanged{value: sessionruntime.Result[struct{}]{Err: err}}}
+				return continuationJob{session, epoch, outcomeQuotaChanged{value: async.Result[struct{}]{Err: err}}}
 			})
 			s.publish(id, p.view, true)
 			s.pending[id] = p
@@ -1141,7 +1141,7 @@ func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending
 				p.phase = continuationPhaseSubmitting{}
 				p.abort = s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
 					submitted, err := quotaSchedule(ctx, taskEnv, session, view, scheduled, gate, work)
-					return continuationJob{session, epoch, outcomeSubmitted{value: sessionruntime.Result[*client.ManagedSessionView]{Value: submitted, Err: err}}}
+					return continuationJob{session, epoch, outcomeSubmitted{value: async.Result[*client.ManagedSessionView]{Value: submitted, Err: err}}}
 				})
 				s.pending[id] = p
 				return true
@@ -1156,7 +1156,7 @@ func (s *continuationService) handlePrepared(id string, epoch uint64, p *pending
 
 // describePlanResult is `{result:?}` of a `Result<Box<Plan>>`, as far as the
 // log line reads it: the plan's variant, or the error.
-func describePlanResult(result sessionruntime.Result[plan]) string {
+func describePlanResult(result async.Result[plan]) string {
 	if result.Err != nil {
 		return "Err(" + result.Err.Error() + ")"
 	}
@@ -1317,7 +1317,7 @@ func (s *continuationService) dueRecovery(id string) {
 	abort := s.jobs.Spawn(s.ctx, func(ctx context.Context) continuationJob {
 		defer upgradeWork.Release()
 		resumed, err := resume(ctx, taskEnv, session, &current, clearIt)
-		return continuationJob{session, epoch, outcomeSubmitted{value: sessionruntime.Result[*client.ManagedSessionView]{Value: resumed, Err: err}}}
+		return continuationJob{session, epoch, outcomeSubmitted{value: async.Result[*client.ManagedSessionView]{Value: resumed, Err: err}}}
 	})
 	s.pending[id] = &pending{
 		phase:           continuationPhaseSubmitting{},

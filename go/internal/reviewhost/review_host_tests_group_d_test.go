@@ -34,6 +34,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -111,7 +112,7 @@ func groupDAcceptedValue(t *testing.T, value any) {
 
 // groupDAnswer is `reply.send(result).unwrap()` for a reviewer request: the
 // host is still waiting for the answer.
-func groupDAnswer(t *testing.T, reply reviewerReply, result sessionruntime.Result[client.ReviewerOutcome]) {
+func groupDAnswer(t *testing.T, reply reviewerReply, result async.Result[client.ReviewerOutcome]) {
 	t.Helper()
 	if !reply.Send(result) {
 		t.Fatal("the host is still waiting for the reviewer answer")
@@ -391,7 +392,7 @@ func TestPushRecordingWaitsPastTenSecondsWithoutLosingCleanVerdict(t *testing.T)
 		_, action, reply := manager.nextReviewer(groupDIsRecordReviewed)
 		order := sessionruntime.NewSessionRequestOrder()
 		release := make(chan struct{})
-		priorReply, _ := sessionruntime.NewOneshot[sessionruntime.Result[client.ReviewerOutcome]]()
+		priorReply, _ := async.NewOneshot[async.Result[client.ReviewerOutcome]]()
 		order.Dispatch(sessionruntime.RemoteSessionRequestReviewer{
 			SessionID: session,
 			Role:      nil,
@@ -598,7 +599,7 @@ func TestPushRecordingPermanentRefusalDeliversFailureWithoutRetrying(t *testing.
 	child := openPush(t, manager, host, environment)
 	finishChild(t, host, environment, session, child, strPtr("No findings."))
 	_, _, reply := manager.nextReviewer(groupDIsRecordReviewed)
-	groupDAnswer(t, reply, sessionruntime.Result[client.ReviewerOutcome]{Err: &sessionruntime.RelayRejected{
+	groupDAnswer(t, reply, async.Result[client.ReviewerOutcome]{Err: &sessionruntime.RelayRejected{
 		Err: core.RelayProtocolError{
 			Code:      core.RelayErrorCodeInvalidState,
 			Message:   "repository is gone",
@@ -739,7 +740,7 @@ func TestPushStateChangesDoNotBlockDaemonHandoff(t *testing.T) {
 		})
 		order := sessionruntime.NewSessionRequestOrder()
 		release := make(chan struct{})
-		priorReply, _ := sessionruntime.NewOneshot[sessionruntime.Result[client.ReviewerOutcome]]()
+		priorReply, _ := async.NewOneshot[async.Result[client.ReviewerOutcome]]()
 		order.Dispatch(sessionruntime.RemoteSessionRequestReviewer{
 			SessionID: session,
 			Role:      nil,
@@ -1416,7 +1417,7 @@ func groupDRestoreAndObserve(t *testing.T, host TurnReviewHost, session string) 
 // the end of the test).
 func groupDStartWorkspacePush(t *testing.T, host TurnReviewHost, session string) {
 	t.Helper()
-	startReply, _ := sessionruntime.NewOneshot[Result[any]]()
+	startReply, _ := async.NewOneshot[async.Result[any]]()
 	if err := host.Events.Send(HostEventStartPush{SessionID: session, Scope: ReviewScopeWorkspace{}, Reply: startReply}); err != nil {
 		t.Fatalf("the host takes the review request: %v", err)
 	}
@@ -1551,7 +1552,7 @@ func TestConfirmReviewOpenWaitsAfterAFailedOpenUntilAViewRetries(t *testing.T) {
 		t.Fatal("the first publication opens the review")
 	}
 
-	confirmReply, confirmed := sessionruntime.NewOneshot[struct{}]()
+	confirmReply, confirmed := async.NewOneshot[struct{}]()
 	if err := host.Events.Send(HostEventConfirmReviewOpen{SessionID: session, Reply: confirmReply}); err != nil {
 		t.Fatalf("the host takes the confirmation: %v", err)
 	}
@@ -1597,7 +1598,7 @@ func TestConfirmReviewOpenUnblocksWhenTheReviewIsCancelled(t *testing.T) {
 	if !opened {
 		t.Fatal("the first publication opens the review")
 	}
-	confirmReply, confirmed := sessionruntime.NewOneshot[struct{}]()
+	confirmReply, confirmed := async.NewOneshot[struct{}]()
 	if err := host.Events.Send(HostEventConfirmReviewOpen{SessionID: session, Reply: confirmReply}); err != nil {
 		t.Fatalf("the host takes the confirmation: %v", err)
 	}

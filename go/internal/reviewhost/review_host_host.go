@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -18,7 +19,7 @@ import (
 // TurnReviewHost is a handle on the review host. Cheap to copy; every method
 // is a message.
 type TurnReviewHost struct {
-	Events *core.Unbounded[HostEvent]
+	Events *async.Unbounded[HostEvent]
 	Shared *HostShared
 }
 
@@ -40,7 +41,7 @@ type HostShared struct {
 	Views   map[ViewKey]client.RuntimeReviewView
 	Changed func()
 	// Shutdown is the result of the one shutdown (nil is Ok).
-	Shutdown OnceCell[error]
+	Shutdown async.OnceCell[error]
 	// Stopping is set when the daemon asks the host to stop, before the
 	// host's task ends. A host gone without it set stopped on its own.
 	Stopping atomic.Bool
@@ -62,8 +63,8 @@ func SpawnIn(control sessionruntime.SessionManagerControl, config ReviewConfigSo
 // SpawnInNotifying starts the host's task and the persistence lane's, and
 // calls changed whenever a surface view is added, changed or removed.
 func SpawnInNotifying(control sessionruntime.SessionManagerControl, config ReviewConfigSource, environment ReviewEnvironment, changed func()) TurnReviewHost {
-	events := core.NewUnbounded[HostEvent]()
-	persistence := core.NewUnbounded[PersistenceRequest]()
+	events := async.NewUnbounded[HostEvent]()
+	persistence := async.NewUnbounded[PersistenceRequest]()
 	shared := &HostShared{
 		Views:   map[ViewKey]client.RuntimeReviewView{},
 		Changed: changed,
@@ -140,8 +141,8 @@ func (h TurnReviewHost) Observe(sessionID string, view *client.ManagedSessionVie
 // ask sends a request that carries a reply to the host and waits for the
 // reply. A host that stopped, before or while the caller waited, is a
 // StartRefusal; a caller that gave up is told so.
-func (h TurnReviewHost) ask(ctx context.Context, request func(reply PushReply) HostEvent) (any, error) {
-	reply, answer := sessionruntime.NewOneshot[Result[any]]()
+func (h TurnReviewHost) ask(ctx context.Context, request func(reply *async.OneshotSender[async.Result[any]]) HostEvent) (any, error) {
+	reply, answer := async.NewOneshot[async.Result[any]]()
 	if err := sendHostEvent(h.Events, request(reply)); err != nil {
 		return nil, StartRefusal("the review host stopped")
 	}
@@ -164,7 +165,7 @@ func (h TurnReviewHost) BeginPush(ctx context.Context, sessionID string, scope R
 // against the default branch when the session has no stacked base of its own.
 // The error is a StartRefusal.
 func (h TurnReviewHost) BeginPushWithBase(ctx context.Context, sessionID string, scope ReviewScope, defaultBase bool) (any, error) {
-	return h.ask(ctx, func(reply PushReply) HostEvent {
+	return h.ask(ctx, func(reply *async.OneshotSender[async.Result[any]]) HostEvent {
 		return HostEventStartPush{SessionID: sessionID, Scope: scope, DefaultBase: defaultBase, Reply: reply}
 	})
 }
@@ -172,14 +173,14 @@ func (h TurnReviewHost) BeginPushWithBase(ctx context.Context, sessionID string,
 // OverridePush declines findings of a push review. The error is a
 // StartRefusal.
 func (h TurnReviewHost) OverridePush(ctx context.Context, sessionID string, path *string, overrides []core.ReviewOverride) (any, error) {
-	return h.ask(ctx, func(reply PushReply) HostEvent {
+	return h.ask(ctx, func(reply *async.OneshotSender[async.Result[any]]) HostEvent {
 		return HostEventOverridePush{SessionID: sessionID, Path: path, Overrides: overrides, Reply: reply}
 	})
 }
 
 // SetPushBase moves a push review base. The error is a StartRefusal.
 func (h TurnReviewHost) SetPushBase(ctx context.Context, sessionID string, commit string, path *string) (any, error) {
-	return h.ask(ctx, func(reply PushReply) HostEvent {
+	return h.ask(ctx, func(reply *async.OneshotSender[async.Result[any]]) HostEvent {
 		return HostEventSetPushBase{SessionID: sessionID, Commit: commit, Path: path, Reply: reply}
 	})
 }
@@ -200,7 +201,7 @@ func (h TurnReviewHost) Start(ctx context.Context, sessionID string) error {
 // attempt also resolves the caller, so a disconnected worker never blocks a
 // `RequestReview`; the next view retries the publication.
 func (h TurnReviewHost) ConfirmReviewOpen(ctx context.Context, sessionID string) {
-	reply, answer := sessionruntime.NewOneshot[struct{}]()
+	reply, answer := async.NewOneshot[struct{}]()
 	if err := sendHostEvent(h.Events, HostEventConfirmReviewOpen{SessionID: sessionID, Reply: reply}); err != nil {
 		return
 	}
@@ -212,7 +213,7 @@ func (h TurnReviewHost) ConfirmReviewOpen(ctx context.Context, sessionID string)
 // session with an open review is waiting for its verdict. The error is an
 // OpenReviewUnknown.
 func (h TurnReviewHost) HasOpenReview(ctx context.Context, sessionID string) (bool, error) {
-	reply, answer := sessionruntime.NewOneshot[Result[bool]]()
+	reply, answer := async.NewOneshot[async.Result[bool]]()
 	if err := sendHostEvent(h.Events, HostEventHasOpenReview{SessionID: sessionID, Reply: reply}); err != nil {
 		return false, h.stopped()
 	}
@@ -278,7 +279,7 @@ func (h TurnReviewHost) ReviewerEndedWithoutHandback(ctx context.Context, sessio
 }
 
 func (h TurnReviewHost) reportReviewer(ctx context.Context, sessionID string, childSessionID string, report ReviewerReport) error {
-	reply, result := sessionruntime.NewOneshot[error]()
+	reply, result := async.NewOneshot[error]()
 	if err := sendHostEvent(h.Events, HostEventReviewerFinished{
 		SessionID:      sessionID,
 		ChildSessionID: childSessionID,
@@ -300,7 +301,7 @@ func (h TurnReviewHost) reportReviewer(ctx context.Context, sessionID string, ch
 // Resolve handles a legacy serialized resolution request. Only before-push
 // cancellation remains valid; ordinary turn reviews resolve themselves.
 func (h TurnReviewHost) Resolve(ctx context.Context, sessionID string, resolution core.Resolution) error {
-	reply, answer := sessionruntime.NewOneshot[error]()
+	reply, answer := async.NewOneshot[error]()
 	if err := sendHostEvent(h.Events, HostEventResolve{SessionID: sessionID, Resolution: resolution, Reply: reply}); err != nil {
 		return errors.New("the review host stopped")
 	}
@@ -319,7 +320,7 @@ func (h TurnReviewHost) Resolve(ctx context.Context, sessionID string, resolutio
 func (h TurnReviewHost) Shutdown(ctx context.Context) error {
 	h.Shared.Stopping.Store(true)
 	result, completed := h.Shared.Shutdown.GetOrInit(ctx, func(ctx context.Context) (error, bool) {
-		reply, answer := sessionruntime.NewOneshot[error]()
+		reply, answer := async.NewOneshot[error]()
 		if err := sendHostEvent(h.Events, HostEventShutdown{Reply: reply}); err != nil {
 			return errors.New("the review host stopped"), true
 		}
@@ -387,7 +388,7 @@ func (h TurnReviewHost) QuestionTarget(ctx context.Context, sessionID string, el
 	if !parsed {
 		return QuestionTarget{}, false
 	}
-	reply, result := sessionruntime.NewOneshot[*QuestionTarget]()
+	reply, result := async.NewOneshot[*QuestionTarget]()
 	if err := sendHostEvent(h.Events, HostEventQuestionTarget{
 		SessionID:      sessionID,
 		ChildSessionID: child,

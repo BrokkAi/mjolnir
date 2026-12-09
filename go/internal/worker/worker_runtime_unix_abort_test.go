@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -190,7 +191,7 @@ func TestAnAbortedCredentialInstallLeavesTheRelayAlone(t *testing.T) {
 	}()
 	wake := newDispatchWakeChannel()
 	connection := defaultConnectionRuntime()
-	connection.preparation = core.NewWatch(preparationSnapshot{})
+	connection.preparation = async.NewWatchCell(preparationSnapshot{})
 	credentials := newSharedCredentials(credentialEndpointResult{endpoint: CredentialEndpoint{
 		Harness: core.HarnessKindCodex,
 		Home:    home,
@@ -251,7 +252,7 @@ func TestAnAbortedBackgroundTaskStopKeepsItsPendingClaudeStop(t *testing.T) {
 			}
 			connection := defaultConnectionRuntime()
 			connection.commands = commands
-			connection.preparation = core.NewWatch(preparationSnapshot{})
+			connection.preparation = async.NewWatchCell(preparationSnapshot{})
 			server := startControlServer(t, temp, relay, newDispatchWakeChannel(), connection,
 				newSharedCredentials(credentialEndpointResult{err: errors.New("fixture has no credentials")}))
 			server.request(t, "hello", preparationHello())
@@ -328,7 +329,7 @@ func TestAnAbortedAntigravityStopSampleLeavesTheRelayAlone(t *testing.T) {
 	makeAbortTestFifo(t, summary)
 	wake := newDispatchWakeChannel()
 	connection := defaultConnectionRuntime()
-	connection.preparation = core.NewWatch(preparationSnapshot{})
+	connection.preparation = async.NewWatchCell(preparationSnapshot{})
 	server := startControlServer(t, temp, relay, wake, connection,
 		newSharedCredentials(antigravityDispatchCredentialEndpoint(core.HarnessKindAntigravity, home)))
 	server.request(t, "hello", preparationHello())
@@ -388,7 +389,7 @@ func TestAnAbortedInPlaceRestartIsNotRecordedComplete(t *testing.T) {
 	commands := newCommandChannel(1)
 	connection := defaultConnectionRuntime()
 	connection.commands = commands
-	connection.preparation = core.NewWatch(preparationSnapshot{})
+	connection.preparation = async.NewWatchCell(preparationSnapshot{})
 	server := startControlServer(t, root, relay, newDispatchWakeChannel(), connection,
 		newSharedCredentials(credentialEndpointResult{endpoint: endpoint}))
 	server.request(t, "hello", preparationHello())

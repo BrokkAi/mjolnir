@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -174,13 +175,13 @@ func (m *delegationMailbox) enqueue(id string, value *DelegationObservation) {
 // freely.
 type DelegationSender struct {
 	mailbox *delegationMailbox
-	wake    MpscSender[struct{}]
+	wake    async.MpscSender[struct{}]
 }
 
 // DelegationUpdates is the feed's one reader.
 type DelegationUpdates struct {
 	mailbox *delegationMailbox
-	wake    *MpscReceiver[struct{}]
+	wake    *async.MpscReceiver[struct{}]
 }
 
 // DelegationPublisher publishes one session's observations under a
@@ -288,6 +289,6 @@ func DelegationChannel() (DelegationSender, *DelegationUpdates) {
 		current: map[string]delegationCurrent{},
 		pending: map[string]*DelegationObservation{},
 	}
-	wake, wakes := NewMpsc[struct{}](1)
+	wake, wakes := async.NewMpsc[struct{}](1)
 	return DelegationSender{mailbox: mailbox, wake: wake}, &DelegationUpdates{mailbox: mailbox, wake: wakes}
 }

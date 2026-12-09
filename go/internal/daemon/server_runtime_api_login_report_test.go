@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -299,7 +300,7 @@ func TestPendingChildLoginReconciliationBlocksReportingUntilCurrentLoginIsRefuse
 	}
 	f := newChildLoginFixture(t, "same", "same")
 	cause := f.result.Trigger
-	syncHandle := core.CredentialSyncHandle{Targets: core.NewWatch([]core.CredentialSyncTarget{}), Triggers: core.NewUnbounded[core.SyncTrigger]()}
+	syncHandle := core.CredentialSyncHandle{Targets: async.NewWatchCell([]core.CredentialSyncTarget{}), Triggers: async.NewUnbounded[core.SyncTrigger]()}
 	tracker := CredentialSyncSignalTracker{}
 	tracker.Observe(cause.SessionID, "helper", core.CredentialSyncSignal{Ordinal: cause.Ordinal, Reason: cause.Reason, LoginFingerprint: cause.LoginFingerprint})
 	ScheduleDueCredentialSyncs(&tracker, &syncHandle, f.rejected, time.Now())

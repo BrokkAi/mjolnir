@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -54,14 +54,14 @@ func buildOf(build string) *string { return &build }
 func upgradeFailure(detail string) WorkerUpgradeResult {
 	return WorkerUpgradeResult{
 		SessionID: "session-1",
-		Outcome:   sessionruntime.Result[controller.WorkerUpgradeOutcome]{Err: errors.New(detail)},
+		Outcome:   async.Result[controller.WorkerUpgradeOutcome]{Err: errors.New(detail)},
 	}
 }
 
 func upgradeSuccess(outcome controller.WorkerUpgradeOutcome) WorkerUpgradeResult {
 	return WorkerUpgradeResult{
 		SessionID: "session-1",
-		Outcome:   sessionruntime.Result[controller.WorkerUpgradeOutcome]{Value: outcome},
+		Outcome:   async.Result[controller.WorkerUpgradeOutcome]{Value: outcome},
 	}
 }
 
@@ -239,7 +239,7 @@ func TestAPreemptedAttemptIsNeitherASuccessNorAFailure(t *testing.T) {
 	policy := policyState{}
 	preempted := WorkerUpgradeResult{
 		SessionID: "session-1",
-		Outcome:   sessionruntime.Result[controller.WorkerUpgradeOutcome]{Err: errors.New("operation cancelled")},
+		Outcome:   async.Result[controller.WorkerUpgradeOutcome]{Err: errors.New("operation cancelled")},
 		Cancelled: true,
 	}
 	policy.record(&preempted, now)

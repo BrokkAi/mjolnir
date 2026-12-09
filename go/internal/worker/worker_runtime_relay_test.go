@@ -50,6 +50,7 @@ import (
 	sqlite "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -8749,7 +8750,7 @@ func TestCpuUsageAnswersFromTheSamplerWithoutJournaling(t *testing.T) {
 	relay := runtimeRelayCell(t, temp, "1.0.0")
 	wake := newDispatchWakeChannel()
 	fatal := make(chan error, 1)
-	cpu := core.NewWatch(cpuRead{})
+	cpu := async.NewWatchCell(cpuRead{})
 	server, client := runtimeRelayPair(t)
 	connection := defaultConnectionRuntime()
 	connection.cpu = cpu

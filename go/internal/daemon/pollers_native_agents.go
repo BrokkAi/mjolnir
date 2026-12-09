@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -36,7 +36,7 @@ type nativeAgentFailure struct {
 type nativeAgentRead struct {
 	id        string
 	requested core.NativeAgentSummary
-	result    sessionruntime.Result[core.NativeAgentView]
+	result    async.Result[core.NativeAgentView]
 }
 
 // nativeAgentLoader keeps one view per native agent the daemon published a
@@ -72,12 +72,12 @@ type nativeAgentTasks struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	running int
-	results *core.Unbounded[nativeAgentCompletion]
+	results *async.Unbounded[nativeAgentCompletion]
 }
 
 func newNativeAgentTasks() *nativeAgentTasks {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &nativeAgentTasks{ctx: ctx, cancel: cancel, results: core.NewUnbounded[nativeAgentCompletion]()}
+	return &nativeAgentTasks{ctx: ctx, cancel: cancel, results: async.NewUnbounded[nativeAgentCompletion]()}
 }
 
 // spawn starts one read on its own goroutine; a panic in it is reported as the
@@ -271,7 +271,7 @@ func (n *nativeAgentLoader) startReads(load func(context.Context, core.NativeAge
 		// until it is settled or the loader is closed.
 		tasks.spawn(func(taskCtx context.Context) nativeAgentRead {
 			view, err := load(taskCtx, summary)
-			return nativeAgentRead{id: id, requested: summary, result: sessionruntime.Result[core.NativeAgentView]{Value: view, Err: err}}
+			return nativeAgentRead{id: id, requested: summary, result: async.Result[core.NativeAgentView]{Value: view, Err: err}}
 		})
 	}
 }

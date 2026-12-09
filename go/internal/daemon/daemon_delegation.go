@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
@@ -196,7 +197,7 @@ type completed interface{ isCompleted() }
 // real failure carries its cause).
 type completedExecuted struct {
 	v0 delegationResult
-	v1 sessionruntime.Result[delivery]
+	v1 async.Result[delivery]
 }
 
 type completedDelivered struct{}
@@ -224,17 +225,17 @@ func (completedQuotaSources) isCompleted() {}
 
 type quotaSourceReader = func(controller.Controller) []accounts.QuotaRefreshRequest
 
-func delegationSpawn(state *RuntimeState, manager sessionruntime.SessionManagerControl, updates sessionruntime.DelegationUpdates, cancellation context.Context) (services, *core.JoinHandle[sessionruntime.Result[struct{}]]) {
+func delegationSpawn(state *RuntimeState, manager sessionruntime.SessionManagerControl, updates sessionruntime.DelegationUpdates, cancellation context.Context) (services, *core.JoinHandle[async.Result[struct{}]]) {
 	return spawnWithQuotaSourceReader(state, manager, updates, cancellation, func(held controller.Controller) []accounts.QuotaRefreshRequest {
 		return QuotaRefreshProfiles(&held)
 	})
 }
 
-func spawnWithQuotaSourceReader(state *RuntimeState, manager sessionruntime.SessionManagerControl, updates sessionruntime.DelegationUpdates, cancellation context.Context, quotaSourceReader quotaSourceReader) (services, *core.JoinHandle[sessionruntime.Result[struct{}]]) {
+func spawnWithQuotaSourceReader(state *RuntimeState, manager sessionruntime.SessionManagerControl, updates sessionruntime.DelegationUpdates, cancellation context.Context, quotaSourceReader quotaSourceReader) (services, *core.JoinHandle[async.Result[struct{}]]) {
 	held := newPolicy(state, &manager, cancellation, quotaSourceReader)
 	services := held.Services
-	task := core.Spawn(func() sessionruntime.Result[struct{}] {
-		return sessionruntime.Result[struct{}]{Err: delegationRun(context.Background(), state, updates, held, cancellation)}
+	task := core.Spawn(func() async.Result[struct{}] {
+		return async.Result[struct{}]{Err: delegationRun(context.Background(), state, updates, held, cancellation)}
 	})
 	return services, task
 }
@@ -267,7 +268,7 @@ func intervalTicks(ctx context.Context, period time.Duration) <-chan struct{} {
 // notifySignals is `notify.notified()` in a select: a channel that holds one
 // signal per notification, as many as the notify stores permits (at most
 // one) while nobody takes them. The waiter ends with ctx.
-func notifySignals(ctx context.Context, notify *controller.Notify) <-chan struct{} {
+func notifySignals(ctx context.Context, notify *async.Notify) <-chan struct{} {
 	signals := make(chan struct{}, 1)
 	go func() {
 		for notify.Notified(ctx) == nil {
@@ -304,7 +305,7 @@ func spawnPowerRankingRefresh(state *RuntimeState, cancellation context.Context)
 	})
 }
 
-func spawnQuotaTelemetryRefresh(state *RuntimeState, reports *controller.Mutex[map[string]accounts.QuotaReportPublication], quotasRx *sessionruntime.WatchReceiver[map[string]accounts.QuotaReportPublication], cancellation context.Context) {
+func spawnQuotaTelemetryRefresh(state *RuntimeState, reports *async.Mutex[map[string]accounts.QuotaReportPublication], quotasRx *async.WatchReceiver[map[string]accounts.QuotaReportPublication], cancellation context.Context) {
 	_ = core.Spawn(func() struct{} {
 		pollTick := intervalTicks(cancellation, 10*time.Minute)
 		categoryTick := intervalTicks(cancellation, 60*time.Minute)
@@ -354,7 +355,7 @@ func spawnQuotaTelemetryRefresh(state *RuntimeState, reports *controller.Mutex[m
 // refreshQuotaTelemetry is one trigger of the quota telemetry task: it reads
 // what the reserve planning needs, refreshes the telemetry off the task, and
 // publishes the projections it produced.
-func refreshQuotaTelemetry(state *RuntimeState, reports *controller.Mutex[map[string]accounts.QuotaReportPublication], cancellation context.Context) {
+func refreshQuotaTelemetry(state *RuntimeState, reports *async.Mutex[map[string]accounts.QuotaReportPublication], cancellation context.Context) {
 	type owned struct {
 		config core.Config
 		pinned map[string]accounts.PinnedSession
@@ -502,14 +503,14 @@ type delegationLoop struct {
 	// ctx is the parent of the tasks the loop starts.
 	ctx          context.Context
 	dispatch     subagentDispatch
-	jobs         *sessionruntime.JoinSet[sessionruntime.Result[completed]]
+	jobs         *async.JoinSet[async.Result[completed]]
 	identities   map[uint64]identity
 	observations map[string]*sessionruntime.DelegationObservation
-	completions  *sessionruntime.JoinSet[sessionruntime.Result[childCompletion]]
+	completions  *async.JoinSet[async.Result[childCompletion]]
 	// A request's durable execution, told before its delivery starts: a
 	// reviewer's ended turn waits for the execution of its handback, never for
 	// the delivery of the result.
-	executed *core.Unbounded[string]
+	executed *async.Unbounded[string]
 	// Each completion carries the observation versions it judged, so a change
 	// that arrives while it runs is never lost behind the wait it ends in.
 	completionIDs map[uint64]delegationJudgement
@@ -556,11 +557,11 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 		backend:       backend,
 		policy:        &pol,
 		ctx:           ctx,
-		jobs:          sessionruntime.NewJoinSet[sessionruntime.Result[completed]](),
+		jobs:          async.NewJoinSet[async.Result[completed]](),
 		identities:    map[uint64]identity{},
 		observations:  map[string]*sessionruntime.DelegationObservation{},
-		completions:   sessionruntime.NewJoinSet[sessionruntime.Result[childCompletion]](),
-		executed:      core.NewUnbounded[string](),
+		completions:   async.NewJoinSet[async.Result[childCompletion]](),
+		executed:      async.NewUnbounded[string](),
 		completionIDs: map[uint64]delegationJudgement{},
 		noticed:       map[string]uint64{},
 		retry:         map[string]completionRetry{},
@@ -573,12 +574,12 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 		if config, started := pol.StartQuotaSourceScan(); started {
 			held := controller.Controller{Config: config, State: core.NewStateState()}
 			reader := pol.QuotaSourceReader
-			task := loop.jobs.Spawn(ctx, func(ctx context.Context) sessionruntime.Result[completed] {
+			task := loop.jobs.Spawn(ctx, func(ctx context.Context) async.Result[completed] {
 				requests, err := delegationQuotaSourceScan(ctx, func() []accounts.QuotaRefreshRequest { return reader(held) })
 				if err != nil {
-					return sessionruntime.Result[completed]{Err: err}
+					return async.Result[completed]{Err: err}
 				}
-				return sessionruntime.Result[completed]{Value: completedQuotaSources{value: requests}}
+				return async.Result[completed]{Value: completedQuotaSources{value: requests}}
 			})
 			pol.QuotaSourceTaskStarted(task.ID())
 		}
@@ -658,9 +659,9 @@ func (l *delegationLoop) startReady() {
 		parent := id.V0
 		deferral := l.dispatch.Deferral(id)
 		slog.Debug("delegation dispatch", "parent_session_id", parent, "request_id", id.V1)
-		task := l.jobs.Spawn(l.ctx, func(ctx context.Context) sessionruntime.Result[completed] {
+		task := l.jobs.Spawn(l.ctx, func(ctx context.Context) async.Result[completed] {
 			done, err := l.runJob(ctx, parent, work, deferral)
-			return sessionruntime.Result[completed]{Value: done, Err: err}
+			return async.Result[completed]{Value: done, Err: err}
 		})
 		l.identities[task.ID()] = id
 	}
@@ -745,7 +746,7 @@ func (l *delegationLoop) runJob(ctx context.Context, parent string, work job, de
 		// Durable results can wait for the replacement daemon.
 		admission.Release()
 		delivered, err := deliverBackground(ctx, l.state, parent, result, deferral)
-		outcome := sessionruntime.Result[delivery]{Value: delivered}
+		outcome := async.Result[delivery]{Value: delivered}
 		if err != nil {
 			outcome.Err = alternateError(err)
 		}
@@ -786,9 +787,9 @@ func (l *delegationLoop) startCompletions() {
 		}
 		childID := child
 		seen := *observation
-		task := l.completions.Spawn(l.ctx, func(ctx context.Context) sessionruntime.Result[childCompletion] {
+		task := l.completions.Spawn(l.ctx, func(ctx context.Context) async.Result[childCompletion] {
 			done, err := completeChild(ctx, l.state, l.backend, childID, seen)
-			return sessionruntime.Result[childCompletion]{Value: done, Err: err}
+			return async.Result[childCompletion]{Value: done, Err: err}
 		})
 		l.completionIDs[task.ID()] = delegationJudgement{child: child, ordinal: outcome.CompletedOrdinal, judged: l.versions.clone()}
 	}
@@ -840,7 +841,7 @@ func (l *delegationLoop) observed(id string, observation *sessionruntime.Delegat
 
 // taskError is the error a joined task ended with: its panic or abort, or
 // what its work returned.
-func taskError[T any](joined sessionruntime.JoinResult[sessionruntime.Result[T]]) error {
+func taskError[T any](joined async.JoinResult[async.Result[T]]) error {
 	if joined.Err != nil {
 		return joined.Err
 	}
@@ -853,17 +854,17 @@ func taskCause(err error) string {
 	return core.ErrorChain(err)[0]
 }
 
-func (l *delegationLoop) jobFinished(joined sessionruntime.JoinResult[sessionruntime.Result[completed]]) {
+func (l *delegationLoop) jobFinished(joined async.JoinResult[async.Result[completed]]) {
 	err := taskError(joined)
 	if l.policy.IsQuotaSourceTask(joined.ID) {
 		switch {
 		case err != nil:
-			l.policy.QuotaSourcesFinished(joined.ID, sessionruntime.Result[[]accounts.QuotaRefreshRequest]{Err: err})
+			l.policy.QuotaSourcesFinished(joined.ID, async.Result[[]accounts.QuotaRefreshRequest]{Err: err})
 		default:
 			if sources, ok := joined.Value.Value.(completedQuotaSources); ok {
-				l.policy.QuotaSourcesFinished(joined.ID, sessionruntime.Result[[]accounts.QuotaRefreshRequest]{Value: sources.value})
+				l.policy.QuotaSourcesFinished(joined.ID, async.Result[[]accounts.QuotaRefreshRequest]{Value: sources.value})
 			} else {
-				l.policy.QuotaSourcesFinished(joined.ID, sessionruntime.Result[[]accounts.QuotaRefreshRequest]{Err: errors.New("quota source scan returned the wrong result")})
+				l.policy.QuotaSourcesFinished(joined.ID, async.Result[[]accounts.QuotaRefreshRequest]{Err: errors.New("quota source scan returned the wrong result")})
 			}
 		}
 		return
@@ -915,7 +916,7 @@ func (l *delegationLoop) jobFinished(joined sessionruntime.JoinResult[sessionrun
 	}
 }
 
-func (l *delegationLoop) completionFinished(joined sessionruntime.JoinResult[sessionruntime.Result[childCompletion]]) {
+func (l *delegationLoop) completionFinished(joined async.JoinResult[async.Result[childCompletion]]) {
 	judgement, found := l.completionIDs[joined.ID]
 	if !found {
 		return
@@ -998,7 +999,7 @@ func (l *delegationLoop) stop() error {
 		if !ok {
 			break
 		}
-		if joined.Err != nil && !errors.Is(joined.Err, sessionruntime.ErrAborted) {
+		if joined.Err != nil && !errors.Is(joined.Err, async.ErrAborted) {
 			slog.Error("delegation task failed during shutdown", "error", joined.Err)
 		}
 	}
@@ -1007,7 +1008,7 @@ func (l *delegationLoop) stop() error {
 		if !ok {
 			break
 		}
-		if joined.Err != nil && !errors.Is(joined.Err, sessionruntime.ErrAborted) {
+		if joined.Err != nil && !errors.Is(joined.Err, async.ErrAborted) {
 			slog.Error("delegation completion failed during shutdown", "error", joined.Err)
 		}
 	}

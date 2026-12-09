@@ -20,12 +20,12 @@ import (
 	"time"
 	"weak"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -219,7 +219,7 @@ func (o *feedObserver) result() (error, error) {
 
 // feedAwaitRevision is `revisions.changed().await.unwrap()` racing the
 // observer, which must not stop: `stopped` is the panic text when it does.
-func feedAwaitRevision(t *testing.T, revisions *sessionruntime.WatchReceiver[uint64], observer *feedObserver, stopped string) {
+func feedAwaitRevision(t *testing.T, revisions *async.WatchReceiver[uint64], observer *feedObserver, stopped string) {
 	t.Helper()
 	select {
 	case <-revisions.ChangedReady():

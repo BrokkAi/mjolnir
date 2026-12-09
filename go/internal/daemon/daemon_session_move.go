@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -529,7 +530,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 	}
 	key := string(encoded)
 	sessionID := selection.SessionID
-	accepted, acceptance := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
+	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	origin := core.LifecycleOriginPerson
 	if quotaMove != nil {
 		origin = core.LifecycleOriginAutomatic
@@ -596,7 +597,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 						quotaMove,
 						executor,
 						manager,
-						func() { accepted.SendReplace(&sessionruntime.Result[struct{}]{}) },
+						func() { accepted.SendReplace(&async.Result[struct{}]{}) },
 					)
 				})
 		}()

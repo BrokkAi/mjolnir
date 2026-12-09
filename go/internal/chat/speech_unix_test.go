@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
-func driveFakeVoiceWorker(t *testing.T, script string, cancel *core.Unbounded[VoiceCommand]) (string, error, []string, []string) {
+func driveFakeVoiceWorker(t *testing.T, script string, cancel *async.Unbounded[VoiceCommand]) (string, error, []string, []string) {
 	t.Helper()
 	command := exec.Command("/bin/sh", "-c", script)
 	stdin, err := command.StdinPipe()
@@ -45,8 +45,8 @@ func driveFakeVoiceWorker(t *testing.T, script string, cancel *core.Unbounded[Vo
 }
 
 // voiceNeverCancelled is a command channel whose sender stays alive.
-func voiceNeverCancelled() *core.Unbounded[VoiceCommand] {
-	return core.NewUnbounded[VoiceCommand]()
+func voiceNeverCancelled() *async.Unbounded[VoiceCommand] {
+	return async.NewUnbounded[VoiceCommand]()
 }
 
 func TestForwardsEventsAndReturnsResult(t *testing.T) {
@@ -132,7 +132,7 @@ func TestCancelClosesStdinAndDiscardsWorkerResult(t *testing.T) {
 		done
 		printf '%s\n' '{"event":"result","text":"must-not-reach-ui"}'
 	`
-	cancel := core.NewUnbounded[VoiceCommand]()
+	cancel := async.NewUnbounded[VoiceCommand]()
 	if err := cancel.Send(VoiceCommandCancel); err != nil {
 		t.Fatalf("queue cancel: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestFinishSendsNewlineAndDrainsLargeUploadOutput(t *testing.T) {
 		done
 		printf '%s\n' '{"event":"result","text":"uploaded transcript"}'
 	`
-	finish := core.NewUnbounded[VoiceCommand]()
+	finish := async.NewUnbounded[VoiceCommand]()
 	if err := finish.Send(VoiceCommandFinish); err != nil {
 		t.Fatalf("queue finish: %v", err)
 	}

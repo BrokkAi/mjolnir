@@ -16,9 +16,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // Why the previous daemon of this instance is gone, judged from what it left
@@ -176,13 +176,13 @@ func reportUncleanPreviousDaemon(previousLaunch *core.DaemonLaunch) {
 	metadata, err := client.ReadMetadataAny()
 	reportUncleanPreviousDaemonAt(
 		core.CurrentDataLayout().Root(),
-		sessionruntime.Result[client.DaemonMetadata]{Value: metadata, Err: err},
+		async.Result[client.DaemonMetadata]{Value: metadata, Err: err},
 		previousLaunch,
 		hostBootTime,
 	)
 }
 
-func reportUncleanPreviousDaemonAt(dataDir string, previous sessionruntime.Result[client.DaemonMetadata], previousLaunch *core.DaemonLaunch, hostBootTime func() (time.Time, bool)) {
+func reportUncleanPreviousDaemonAt(dataDir string, previous async.Result[client.DaemonMetadata], previousLaunch *core.DaemonLaunch, hostBootTime func() (time.Time, bool)) {
 	exits := readExitRecords(dataDir)
 	claimed := map[string]struct{}{}
 	for _, exit := range exits {

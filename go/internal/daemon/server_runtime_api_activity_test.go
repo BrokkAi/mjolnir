@@ -12,9 +12,9 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -91,7 +91,7 @@ func busyActivityError(t *testing.T) error {
 
 // Hard-won: 3c668c3d: one SQLITE_BUSY recorder failure terminated the native API server.
 func TestRecorderRetriesTheSameDiffAfterAFailureAndKeepsRunning(t *testing.T) {
-	sender, receiver := sessionruntime.NewWatch(activitySnapshot(t, nil))
+	sender, receiver := async.NewWatch(activitySnapshot(t, nil))
 	type changeList = []struct {
 		V0 string
 		V1 core.ApiActivityState

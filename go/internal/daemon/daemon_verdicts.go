@@ -13,10 +13,9 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -793,7 +792,7 @@ type interruptAdmissionEntry struct {
 type interruptAdmissionState interface{ isInterruptAdmissionState() }
 
 type interruptAdmissionStateInFlight struct {
-	value *sessionruntime.WatchReceiver[*sessionruntime.Result[struct{}]]
+	value *async.WatchReceiver[*async.Result[struct{}]]
 }
 
 type interruptAdmissionStateAccepted struct{}
@@ -809,7 +808,7 @@ type interruptAdmissionLeader struct {
 }
 
 type interruptAdmissionWaitInFlight struct {
-	value *sessionruntime.WatchReceiver[*sessionruntime.Result[struct{}]]
+	value *async.WatchReceiver[*async.Result[struct{}]]
 }
 
 type interruptAdmissionAlreadyAccepted struct{}
@@ -819,10 +818,10 @@ func (interruptAdmissionWaitInFlight) isInterruptAdmission()    {}
 func (interruptAdmissionAlreadyAccepted) isInterruptAdmission() {}
 
 type interruptAdmissionGuard struct {
-	admissions *controller.Mutex[map[string][]interruptAdmissionEntry]
+	admissions *async.Mutex[map[string][]interruptAdmissionEntry]
 	sessionID  string
 	key        interruptTargetKey
-	resultTx   *sessionruntime.WatchSender[*sessionruntime.Result[struct{}]]
+	resultTx   *async.WatchSender[*async.Result[struct{}]]
 	settled    bool
 }
 
@@ -849,7 +848,7 @@ func (i *interruptAdmissionGuard) removeInFlight(admissions map[string][]interru
 	}
 }
 
-func (i *interruptAdmissionGuard) finish(result sessionruntime.Result[struct{}]) error {
+func (i *interruptAdmissionGuard) finish(result async.Result[struct{}]) error {
 	i.settled = true
 	admissions := i.admissions.Lock()
 	if entries, ok := (*admissions)[i.sessionID]; ok {
@@ -867,7 +866,7 @@ func (i *interruptAdmissionGuard) finish(result sessionruntime.Result[struct{}])
 	i.admissions.Unlock()
 	shared := result
 	if result.Err != nil {
-		shared = sessionruntime.Result[struct{}]{Err: errors.New(result.Err.Error())}
+		shared = async.Result[struct{}]{Err: errors.New(result.Err.Error())}
 	}
 	// The send fails only when every receiver is gone: nobody waits.
 	_ = i.resultTx.Send(&shared)
@@ -883,7 +882,7 @@ func (i *interruptAdmissionGuard) Drop() {
 	i.removeInFlight(*admissions)
 	i.admissions.Unlock()
 	// The send fails only when every receiver is gone: nobody waits.
-	_ = i.resultTx.Send(&sessionruntime.Result[struct{}]{Err: errors.New("interrupt submission was cancelled")})
+	_ = i.resultTx.Send(&async.Result[struct{}]{Err: errors.New("interrupt submission was cancelled")})
 }
 
 func (r *RuntimeState) admitTurnInterrupt(runtimeArg *client.RuntimeProjection, id string, key interruptTargetKey) interruptAdmission {
@@ -909,7 +908,7 @@ func (r *RuntimeState) admitTurnInterrupt(runtimeArg *client.RuntimeProjection, 
 		}
 		return interruptAdmissionAlreadyAccepted{}
 	}
-	resultTx, resultRx := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
+	resultTx, resultRx := async.NewWatch[*async.Result[struct{}]](nil)
 	(*admissions)[id] = append(entries, interruptAdmissionEntry{
 		key:   key,
 		state: interruptAdmissionStateInFlight{value: resultRx},
@@ -963,7 +962,7 @@ func (r *RuntimeState) submitTurnInterrupt(ctx context.Context, runtimeArg *clie
 	case interruptAdmissionAlreadyAccepted:
 		return nil
 	case interruptAdmissionWaitInFlight:
-		outcome, err := admission.value.WaitFor(ctx, func(result *sessionruntime.Result[struct{}]) bool { return result != nil })
+		outcome, err := admission.value.WaitFor(ctx, func(result *async.Result[struct{}]) bool { return result != nil })
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
@@ -974,7 +973,7 @@ func (r *RuntimeState) submitTurnInterrupt(ctx context.Context, runtimeArg *clie
 	case interruptAdmissionLeader:
 		guard := admission.value
 		defer guard.Drop()
-		var result sessionruntime.Result[struct{}]
+		var result async.Result[struct{}]
 		result.Err = func() error {
 			worker, err := r.sessionManager.Session(ctx, id)
 			if err != nil {

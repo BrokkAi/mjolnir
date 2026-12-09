@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -49,8 +49,8 @@ func lifecycleTestState(t *testing.T) *RuntimeState {
 func TestLifecycleAcceptanceWaitsForPreparationButNotExecution(t *testing.T) {
 	ctx := context.Background()
 	state := lifecycleTestState(t)
-	prepared, preparation := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
-	release := controller.NewNotify()
+	prepared, preparation := async.NewWatch[*async.Result[struct{}]](nil)
+	release := async.NewNotify()
 	started, err := state.admitPreparedLifecycle(ctx, "session-acceptance", lifecycleKindResume,
 		lifecycleStartRequest("selected-destination", nil, nil), preparation,
 		func(ctx context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
@@ -87,7 +87,7 @@ func TestLifecycleAcceptanceWaitsForPreparationButNotExecution(t *testing.T) {
 		t.Fatalf("acceptance returned before preparation finished: %+v", early)
 	default:
 	}
-	prepared.SendReplace(&sessionruntime.Result[struct{}]{})
+	prepared.SendReplace(&async.Result[struct{}]{})
 	confirmed := <-acceptance
 	if confirmed.err != nil {
 		t.Fatal(confirmed.err)

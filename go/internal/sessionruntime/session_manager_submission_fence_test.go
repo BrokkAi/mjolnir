@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -39,7 +40,7 @@ func TestActorSubmissionFenceMarkerSurvivesSubmitReply(t *testing.T) {
 		if !uncertain {
 			err = fmt.Errorf("%w: %w", NotSent{}, err)
 		}
-		reply, response := NewOneshot[SubmitReply]()
+		reply, response := async.NewOneshot[SubmitReply]()
 		failure := SubmitFailureOf(err)
 		reply.Send(SubmitReply{Failure: &failure})
 		_, received := PendingRelaySubmit{Response: response}.Wait(context.Background())
@@ -77,14 +78,14 @@ type smSubmissionActor struct {
 
 func smStartSubmissionActor(t *testing.T, target *sessiontypes.RelaySessionTarget, connection **StandaloneSession, gate *core.RecoveryGate) *smSubmissionActor {
 	t.Helper()
-	commandsTx, commandsRx := NewMpsc[ActorCommand](8)
-	viewTx, view := NewWatch(client.ManagedSessionView{})
+	commandsTx, commandsRx := async.NewMpsc[ActorCommand](8)
+	viewTx, view := async.NewWatch(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
 	updates.SessionGate = gate
 	handle := &ManagedSessionHandle{
 		SessionID: core.LeasedRelaySession,
 		Commands:  commandsTx,
-		Releases:  core.NewUnbounded[ReturnedConnection](),
+		Releases:  async.NewUnbounded[ReturnedConnection](),
 		View:      view,
 	}
 	ctx, stop := context.WithCancel(context.Background())
@@ -150,14 +151,14 @@ func TestInstallPromptContextIsFencedWithoutDroppingConnection(t *testing.T) {
 	RegisterLeasedRelaySession()
 	root := t.TempDir()
 	target := LeasedRelayTarget(root)
-	commandsTx, commandsRx := NewMpsc[ActorCommand](8)
-	releases := core.NewUnbounded[ReturnedConnection]()
-	_, retirementRx := NewWatch(false)
-	viewTx, view := NewWatch(client.ManagedSessionView{})
+	commandsTx, commandsRx := async.NewMpsc[ActorCommand](8)
+	releases := async.NewUnbounded[ReturnedConnection]()
+	_, retirementRx := async.NewWatch(false)
+	viewTx, view := async.NewWatch(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
 	gate := core.NewRecoveryGate()
 	updates.SessionGate = gate
-	_, recoveryRx := NewWatch(target.WorkerRecovery)
+	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	ctx, stopActor := context.WithCancel(context.Background())
 	defer stopActor()
 	actorDone := make(chan struct{})
@@ -443,8 +444,8 @@ func TestActorSubmissionCheckFailureKeepsConnection(t *testing.T) {
 	before := latest()
 	event := core.MailboxEvent{Key: "missing-event", Source: "test", Wake: false, CreatedAtMs: 1, Body: core.MailboxEventBodyPlainText{Text: "not sent"}}
 	updates, _ := CoalescedUpdateChannel()
-	viewTx, _ := NewWatch(client.ManagedSessionView{})
-	reply, response := NewOneshot[SubmitReply]()
+	viewTx, _ := async.NewWatch(client.ManagedSessionView{})
+	reply, response := async.NewOneshot[SubmitReply]()
 	var repairWaiting *core.RefusalCause
 	DeliverSubmit(ctx, &target, &connection, DeferredSubmit{
 		QueuedAt:  time.Now(),

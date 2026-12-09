@@ -34,6 +34,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/buildid"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -3195,7 +3196,7 @@ const catalogWait = 10 * time.Second
 func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
 	ids := setup.CatalogProfileIDs(config)
 	if len(ids) == 0 {
-		return setup.CatalogsRead{Value: map[string]setup.Result[core.ProfileConfig]{}}
+		return setup.CatalogsRead{Value: map[string]async.Result[core.ProfileConfig]{}}
 	}
 	connecting, cancel := context.WithTimeout(ctx, catalogWait)
 	api, err := apiClientConnectRunning(connecting)
@@ -3203,7 +3204,7 @@ func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
 	if err != nil {
 		return setup.CatalogsNotChecked{Value: "no running Mjolnir daemon reported the models"}
 	}
-	read := make([]setup.Result[core.ProfileConfig], len(ids))
+	read := make([]async.Result[core.ProfileConfig], len(ids))
 	var reading sync.WaitGroup
 	for index, id := range ids {
 		reading.Add(1)
@@ -3214,17 +3215,17 @@ func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
 			choices, err := api.models(asking, id, nil, true, false)
 			switch {
 			case err == nil:
-				read[index] = setup.Result[core.ProfileConfig]{Value: choices}
+				read[index] = async.Result[core.ProfileConfig]{Value: choices}
 			case errors.Is(asking.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
-				read[index] = setup.Result[core.ProfileConfig]{Err: fmt.Errorf(
+				read[index] = async.Result[core.ProfileConfig]{Err: fmt.Errorf(
 					"its models were still being discovered after %d seconds", uint64(catalogWait/time.Second))}
 			default:
-				read[index] = setup.Result[core.ProfileConfig]{Err: err}
+				read[index] = async.Result[core.ProfileConfig]{Err: err}
 			}
 		}()
 	}
 	reading.Wait()
-	catalogs := make(map[string]setup.Result[core.ProfileConfig], len(ids))
+	catalogs := make(map[string]async.Result[core.ProfileConfig], len(ids))
 	for index, id := range ids {
 		catalogs[id] = read[index]
 	}

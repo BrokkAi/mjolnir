@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 func TestSessionMirrorSweepKeepsReferencedBuilds(t *testing.T) {
@@ -207,15 +207,15 @@ func TestUntrackedDaemonRetiresPredecessorLaunchSidecar(t *testing.T) {
 // Hard-won: #1383: a service finishing on cancellation made clean daemon shutdown fail.
 func TestServiceCompletionSelectedBeforeShutdownIsNotUnexpected(t *testing.T) {
 	cancellation := newCancellationToken(context.Background())
-	task := core.Spawn(func() sessionruntime.Result[struct{}] {
+	task := core.Spawn(func() async.Result[struct{}] {
 		<-cancellation.Done()
-		return sessionruntime.Result[struct{}]{}
+		return async.Result[struct{}]{}
 	})
 	cancelToken(cancellation)
 	// Both select branches must be ready. Force the service branch to win,
 	// reproducing the daemon's losing order without scheduler timing.
 	<-task.Done()
-	outcome := sessionruntime.Result[struct{}]{Err: errors.New("outcome was never recorded")}
+	outcome := async.Result[struct{}]{Err: errors.New("outcome was never recorded")}
 	if err := superviseService(t.Context(), task, &outcome, cancellation, "GitHub watch service"); err != nil {
 		t.Fatalf("a service that completed on cancellation was unexpected: %v", err)
 	}
@@ -226,8 +226,8 @@ func TestServiceCompletionSelectedBeforeShutdownIsNotUnexpected(t *testing.T) {
 
 func TestServiceCompletionWhileServingIsUnexpected(t *testing.T) {
 	cancellation := newCancellationToken(context.Background())
-	task := core.Spawn(func() sessionruntime.Result[struct{}] { return sessionruntime.Result[struct{}]{} })
-	outcome := sessionruntime.Result[struct{}]{Err: errors.New("outcome was never recorded")}
+	task := core.Spawn(func() async.Result[struct{}] { return async.Result[struct{}]{} })
+	outcome := async.Result[struct{}]{Err: errors.New("outcome was never recorded")}
 	err := superviseService(t.Context(), task, &outcome, cancellation, "GitHub watch service")
 	if err == nil {
 		t.Fatal("a service that stopped while serving was accepted")
@@ -242,16 +242,16 @@ func TestServiceCompletionWhileServingIsUnexpected(t *testing.T) {
 
 func TestServiceFailureDuringShutdownIsPreservedForCleanup(t *testing.T) {
 	cancellation := newCancellationToken(context.Background())
-	task := core.Spawn(func() sessionruntime.Result[struct{}] {
+	task := core.Spawn(func() async.Result[struct{}] {
 		<-cancellation.Done()
-		return sessionruntime.Result[struct{}]{Err: errors.New("service cleanup failed")}
+		return async.Result[struct{}]{Err: errors.New("service cleanup failed")}
 	})
 	cancelToken(cancellation)
-	outcome := sessionruntime.Result[struct{}]{}
+	outcome := async.Result[struct{}]{}
 	if err := superviseService(t.Context(), task, &outcome, cancellation, "GitHub watch service"); err != nil {
 		t.Fatalf("supervise: %v", err)
 	}
-	daemonOutcome := sessionruntime.Result[struct{}]{}
+	daemonOutcome := async.Result[struct{}]{}
 	recordDaemonCleanup(&daemonOutcome, "join GitHub watch service", outcome)
 	if daemonOutcome.Err == nil {
 		t.Fatal("the service's failure was dropped")

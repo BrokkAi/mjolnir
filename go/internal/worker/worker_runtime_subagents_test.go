@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
 )
@@ -46,7 +47,7 @@ func configureKimiSubagentMCP(root string, sessionID string, home string, role *
 
 // ensureServing opens the endpoint and serves its socket (Rust's test-only
 // SharedSubagents::ensure_serving).
-func (s *sharedSubagents) ensureServing(runtime *core.Runtime, root string, relay *RelayCell, _ core.HarnessKind, subagentKind *core.SubagentKind, handbackTool bool, preparation *core.Watch[preparationSnapshot]) (*SubagentEndpoint, error) {
+func (s *sharedSubagents) ensureServing(runtime *core.Runtime, root string, relay *RelayCell, _ core.HarnessKind, subagentKind *core.SubagentKind, handbackTool bool, preparation *async.WatchCell[preparationSnapshot]) (*SubagentEndpoint, error) {
 	return s.ensureEndpoint(runtime, root, relay, subagentKind, handbackTool, true, preparation)
 }
 

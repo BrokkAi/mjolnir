@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -346,7 +347,7 @@ func phoneCommands(session *server.ViewerSession, operational *core.RelayOperati
 }
 
 // Nested in `phone_commands` in Rust.
-var phoneCommandsBaseCommands sessionruntime.OnceLock[[]server.ViewerMjCommand]
+var phoneCommandsBaseCommands async.OnceLock[[]server.ViewerMjCommand]
 
 // The open reviews, keyed by session, for one snapshot.
 type viewerMoveRecoveries = map[string]sessiontypes.ViewerMoveRecovery

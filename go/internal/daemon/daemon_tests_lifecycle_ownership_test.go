@@ -13,10 +13,10 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 func TestLateStageCallbacksCannotChangeAReplacementLifecycle(t *testing.T) {
@@ -232,15 +232,15 @@ func TestMoveDestinationOwnershipIsTypedAndSurvivesCancellation(t *testing.T) {
 	isolateTestStore(t)
 	state := testRuntimeState(t)
 	insertTestSession(state, runtimeTestSession("moving", "workspace", core.SessionStateRunning))
-	_, result := sessionruntime.NewWatch[*lifecycleResult](nil)
-	_, acceptance := sessionruntime.NewWatch(&sessionruntime.Result[struct{}]{})
+	_, result := async.NewWatch[*lifecycleResult](nil)
+	_, acceptance := async.NewWatch(&async.Result[struct{}]{})
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.lifecycle["moving"] = &activeLifecycle{
 			origin:                core.LifecycleOriginPerson,
 			acceptance:            acceptance,
 			moveOperationID:       nil,
 			restartIntent:         nil,
-			upgradeWork:           controller.NewMutex[*core.UpgradeWork](nil),
+			upgradeWork:           async.NewMutex[*core.UpgradeWork](nil),
 			phase:                 lifecyclePhaseExecuting{},
 			operationID:           "current",
 			control:               NewLifecycleControl(),

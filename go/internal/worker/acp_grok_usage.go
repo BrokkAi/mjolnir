@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -212,14 +213,14 @@ type Collector struct {
 	pending PendingUsage
 	// changed is woken whenever a notification is recorded (Rust Notify).
 	// Created on first use under mu.
-	changed *core.Watch[struct{}]
+	changed *async.WatchCell[struct{}]
 }
 
 // changedWatch is the change notifier, created on first use. The caller
 // holds c.mu.
-func (c *Collector) changedWatch() *core.Watch[struct{}] {
+func (c *Collector) changedWatch() *async.WatchCell[struct{}] {
 	if c.changed == nil {
-		c.changed = core.NewWatch(struct{}{})
+		c.changed = async.NewWatchCell(struct{}{})
 	}
 	return c.changed
 }

@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -783,11 +784,11 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 // Wait for a start slot of the container's gate. Cancellation is checked
 // every 25 ms, and releases the wait without stopping any worker.
 // Nested in `unpark_subagent_worker` in Rust.
-func acquireContainerStartForWake(ctx context.Context, gate *Semaphore, executor core.CommandExecutor) (*SemaphorePermit, error) {
+func acquireContainerStartForWake(ctx context.Context, gate *async.Semaphore, executor core.CommandExecutor) (*async.SemaphorePermit, error) {
 	acquiring, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type acquisition struct {
-		permit *SemaphorePermit
+		permit *async.SemaphorePermit
 		err    error
 	}
 	done := make(chan acquisition, 1)

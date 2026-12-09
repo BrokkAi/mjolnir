@@ -18,6 +18,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -44,10 +45,10 @@ type historyRequest struct {
 type historyBackend struct {
 	inner         client.SessionHandle
 	formView      *client.ManagedSessionView
-	responses     *core.Unbounded[historyAnswer]
+	responses     *async.Unbounded[historyAnswer]
 	responseError *string
-	listings      *core.Unbounded[string]
-	requests      *core.Unbounded[historyRequest]
+	listings      *async.Unbounded[string]
+	requests      *async.Unbounded[historyRequest]
 }
 
 func (b historyBackend) Session(_ context.Context, sessionID string) (client.SessionHandle, error) {
@@ -149,7 +150,7 @@ func (b historyBackend) Reviewer(context.Context, *string, client.ReviewerAction
 
 // formChat is an attached chat whose live view holds request as its one
 // pending form, with the channel its answers arrive on.
-func formChat(session string, request core.ElicitationRequest) (*chat.ActiveChat, *core.Unbounded[historyAnswer]) {
+func formChat(session string, request core.ElicitationRequest) (*chat.ActiveChat, *async.Unbounded[historyAnswer]) {
 	return formChatWithError(session, request, nil)
 }
 
@@ -157,9 +158,9 @@ func formChatWithError(
 	session string,
 	request core.ElicitationRequest,
 	responseError *string,
-) (*chat.ActiveChat, *core.Unbounded[historyAnswer]) {
+) (*chat.ActiveChat, *async.Unbounded[historyAnswer]) {
 	fixture := client.NewReplacementSessionTestFixture(session, 1)
-	answers := core.NewUnbounded[historyAnswer]()
+	answers := async.NewUnbounded[historyAnswer]()
 	materialized := core.MaterializedSessionEmpty(session)
 	materialized.PendingElicitations = []core.ElicitationRequest{request}
 	relay := core.NewRelaySnapshot(session)
@@ -176,8 +177,8 @@ func formChatWithError(
 		formView:      &view,
 		responses:     answers,
 		responseError: responseError,
-		listings:      core.NewUnbounded[string](),
-		requests:      core.NewUnbounded[historyRequest](),
+		listings:      async.NewUnbounded[string](),
+		requests:      async.NewUnbounded[historyRequest](),
 	}
 	active := chat.ActiveChatOpen(
 		client.NewSessionHandle(backend),
@@ -275,7 +276,7 @@ func requireDashboardAction(t *testing.T, got, want DashboardAction, message ...
 	}
 }
 
-func recvAnswer(t *testing.T, answers *core.Unbounded[historyAnswer]) historyAnswer {
+func recvAnswer(t *testing.T, answers *async.Unbounded[historyAnswer]) historyAnswer {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -286,7 +287,7 @@ func recvAnswer(t *testing.T, answers *core.Unbounded[historyAnswer]) historyAns
 	return answer
 }
 
-func noAnswer(t *testing.T, answers *core.Unbounded[historyAnswer]) {
+func noAnswer(t *testing.T, answers *async.Unbounded[historyAnswer]) {
 	t.Helper()
 	if _, ok, _ := answers.TryRecv(); ok {
 		t.Fatal("an answer was sent")
@@ -1833,9 +1834,9 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	// background search owner. Enter accepts a recalled prompt, then sends
 	// only on a separate key press.
 	fixture := client.NewReplacementSessionTestFixture("q1", 1)
-	received := core.NewUnbounded[historyRequest]()
-	listed := core.NewUnbounded[string]()
-	persistence := core.NewUnbounded[chat.ChatDaemonRequest]()
+	received := async.NewUnbounded[historyRequest]()
+	listed := async.NewUnbounded[string]()
+	persistence := async.NewUnbounded[chat.ChatDaemonRequest]()
 	history := client.NewSessionControl(historyBackend{
 		inner:    fixture.Stopped,
 		requests: received,

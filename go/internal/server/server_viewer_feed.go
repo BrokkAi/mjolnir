@@ -14,9 +14,9 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 const maxDeltaBytes = 16 * 1024 * 1024
@@ -39,7 +39,7 @@ type ReadBrowserViews func(cursor *client.RuntimeCursor) (BrowserViews, error)
 // BrowserSource is where the browser feed reads: a revision that moves when
 // anything is published, and a reader of the retained captures.
 type BrowserSource struct {
-	Revisions *sessionruntime.WatchReceiver[uint64]
+	Revisions *async.WatchReceiver[uint64]
 	Views     ReadBrowserViews
 }
 

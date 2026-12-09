@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -969,11 +970,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// The computation still finishes on the blocking pool and its result is
 	// discarded; it owns nothing but its own inputs, so nothing leaks beyond
 	// that CPU.
-	var projectionBuild *core.JoinHandle[sessionruntime.Result[core.MaterializedSession]]
+	var projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]]
 	if rebuildProjection {
-		projectionBuild = core.SpawnBlocking(func() sessionruntime.Result[core.MaterializedSession] {
+		projectionBuild = core.SpawnBlocking(func() async.Result[core.MaterializedSession] {
 			materialized, err := transcript.MaterializedSessionFromCanonical(sessionID, canonicalSession)
-			return sessionruntime.Result[core.MaterializedSession]{Value: materialized, Err: err}
+			return async.Result[core.MaterializedSession]{Value: materialized, Err: err}
 		})
 	}
 	var githubToken *string

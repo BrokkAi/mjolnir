@@ -19,6 +19,7 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -462,7 +463,7 @@ func TestDiscardingChangesSinceACheckpointStopsTheSubAgents(t *testing.T) {
 	}
 	liveMust(t, os.WriteFile(checkpoint.ArchivePath, bytes, 0o666))
 
-	release := controller.NewNotify()
+	release := async.NewNotify()
 	child, err := parent.state.startOrJoinLifecycle(t.Context(), workingChild, lifecycleKindStopSubagent,
 		func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 			if err := release.Notified(ctx); err != nil {
@@ -551,8 +552,8 @@ func TestAcceptedSuspendFailureIsPublishedWithoutAnObserver(t *testing.T) {
 	parent := liveParentWithAWorkingSubAgent(t, parentRecoveryInstalled)
 	before := liveStoredState(t)
 	checkpoint := *liveSession(t, &before, core.LatchRelaySession).Checkpoint
-	release := controller.NewNotify()
-	acceptance, watch := sessionruntime.NewWatch(&sessionruntime.Result[struct{}]{})
+	release := async.NewNotify()
+	acceptance, watch := async.NewWatch(&async.Result[struct{}]{})
 	child, err := parent.state.admitPreparedLifecycle(t.Context(), workingChild, lifecycleKindStopSubagent,
 		lifecycleStartRequest(liveStoppedKey(t), nil, nil), watch,
 		func(ctx context.Context, _ *RuntimeState, _ string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {

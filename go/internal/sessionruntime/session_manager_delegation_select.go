@@ -1,7 +1,7 @@
 // Go support for the delegation coordinator's `tokio::select!` loop
 // (mj-daemon/src/daemon/delegation.rs `run`). It has no Rust counterpart: Go
 // has no select over a blocking receive, so the feed offers a Ready channel
-// and a non-blocking take, as the channel types of select_support.go do.
+// and a non-blocking take, as the channel types of package async do (async/select.go).
 
 package sessionruntime
 

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -63,11 +64,11 @@ func (c *Controller) moveKeepSelection(source *core.SessionRecord, selection *co
 // FinishMoveResult has no context, so a prepared-destination cleanup it runs
 // cannot find the caller's worker permit; a caller that holds one calls
 // finishMoveResult with the context that carries it.
-func (c *Controller) FinishMoveResult(operation *core.MoveOperation, result sessionruntime.Result[struct{}], executor core.CommandExecutor) (core.MoveOutcome, error) {
+func (c *Controller) FinishMoveResult(operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor) (core.MoveOutcome, error) {
 	return c.finishMoveResult(context.Background(), operation, result, executor)
 }
 
-func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveOperation, result sessionruntime.Result[struct{}], executor core.CommandExecutor) (core.MoveOutcome, error) {
+func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor) (core.MoveOutcome, error) {
 	id := operation.Selection.SessionID
 	latest, err := store.LoadSessionRecord(id)
 	if err != nil {
@@ -358,7 +359,7 @@ func (c *Controller) SourceHasRequestQueue(id string) bool {
 	return sessionruntime.WorkerSubagentQueueEnabled(&policy, session.HarnessKind, handbackTool, true)
 }
 
-func (c *Controller) finishMoveResultWithSubagentRecovery(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, result sessionruntime.Result[struct{}], executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
+func (c *Controller) finishMoveResultWithSubagentRecovery(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, result async.Result[struct{}], executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
 	finished, err := c.finishMoveResult(ctx, operation, result, executor)
 	if err != nil {
 		return core.MoveOutcome{}, err

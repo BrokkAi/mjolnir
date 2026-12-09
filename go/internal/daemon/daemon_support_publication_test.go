@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -34,7 +34,7 @@ func TestResultPublicationDoesNotWaitForConfiguration(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		failure := "durably failed"
-		publishBackgroundResults(state, slices.Values([]WorkerUpgradeResult{{SessionID: "finished-upgrade", Outcome: sessionruntime.Result[controller.WorkerUpgradeOutcome]{Err: errors.New("harness preparation failed")}, appliedPreparationFailure: &failure}}))
+		publishBackgroundResults(state, slices.Values([]WorkerUpgradeResult{{SessionID: "finished-upgrade", Outcome: async.Result[controller.WorkerUpgradeOutcome]{Err: errors.New("harness preparation failed")}, appliedPreparationFailure: &failure}}))
 		stream, err := listener.Accept()
 		if err != nil {
 			served <- err

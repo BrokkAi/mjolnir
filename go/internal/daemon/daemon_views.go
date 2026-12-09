@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -678,7 +679,7 @@ func (r *RuntimeState) recordLifecycleCommandActivity(sessionID string, operatio
 
 // A stage change or stream start wakes a paused clock. Byte progress
 // can only postpone a stream's deadline, so it needs no notification.
-func (r *RuntimeState) watchLifecycleStall(ctx context.Context, sessionID string, kind lifecycleKind, progressChanged *controller.Notify) (string, bool) {
+func (r *RuntimeState) watchLifecycleStall(ctx context.Context, sessionID string, kind lifecycleKind, progressChanged *async.Notify) (string, bool) {
 	for {
 		switch progress := r.cancelStalledLifecycle(sessionID, kind, lifecycleStallBound).(type) {
 		case lifecycleStallProgressRunning:
@@ -810,7 +811,7 @@ const pushSurfaceNoticeRetainedNotices int = 32
 // Connect the quota poller's wake-up channel. The poller is the daemon's
 // only prober; a surface that wants a fresh reading asks the daemon, and
 // this is how the ask reaches the poller.
-func (r *RuntimeState) attachQuotaRefresh(refresh *core.Unbounded[quotaRefreshIntent]) {
+func (r *RuntimeState) attachQuotaRefresh(refresh *async.Unbounded[quotaRefreshIntent]) {
 	board := r.quota.Lock()
 	defer r.quota.Unlock()
 	board.refresh = refresh

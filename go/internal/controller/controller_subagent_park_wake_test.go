@@ -26,6 +26,7 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -62,14 +63,14 @@ type wakeTarget struct {
 	cancelled         atomic.Bool
 	deadBeforeStart   atomic.Bool
 	failedBootJournal *failedBootJournal
-	purposes          Mutex[[]string]
-	admission         Mutex[*core.UpgradeWork]
+	purposes          async.Mutex[[]string]
+	admission         async.Mutex[*core.UpgradeWork]
 	gate              *core.Gate
-	observing         *Notify
+	observing         *async.Notify
 }
 
 func newWakeTarget(t *testing.T) *wakeTarget {
-	return &wakeTarget{t: t, gate: core.NewGate(), observing: NewNotify()}
+	return &wakeTarget{t: t, gate: core.NewGate(), observing: async.NewNotify()}
 }
 
 func (w *wakeTarget) recordPurpose(purpose string) {
@@ -899,7 +900,7 @@ func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
 		operation.OperationID = "failed-boot-move"
 		operation.InPlace = true
 		operation.Phase = core.MovePhaseDestinationStarting
-		outcome, err := controller.FinishMoveResult(&operation, sessionruntime.Result[struct{}]{Err: unparkErr}, executor)
+		outcome, err := controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: unparkErr}, executor)
 		requireNoError(t, err)
 		want := "interrupted"
 		if rolledBack {
@@ -942,7 +943,7 @@ func TestParkedMoveFailureSettlementUsesTheDurableBootState(t *testing.T) {
 			t.Fatalf("cached state = %q", state)
 		}
 		outcome, err := controller.FinishMoveResult(&operation,
-			sessionruntime.Result[struct{}]{Err: errors.New("temporary readiness disconnect")}, newWakeTarget(t))
+			async.Result[struct{}]{Err: errors.New("temporary readiness disconnect")}, newWakeTarget(t))
 		requireNoError(t, err)
 		if outcome.Outcome != "interrupted" {
 			t.Fatalf("%+v", outcome)
@@ -965,7 +966,7 @@ func TestParkedMoveFailureSettlementUsesTheDurableBootState(t *testing.T) {
 			t.Fatalf("cached state = %q", state)
 		}
 		outcome, err = controller.FinishMoveResult(&operation,
-			sessionruntime.Result[struct{}]{Err: errors.New("worker exited")}, newWakeTarget(t))
+			async.Result[struct{}]{Err: errors.New("worker exited")}, newWakeTarget(t))
 		requireNoError(t, err)
 		if outcome.Outcome != "failed" {
 			t.Fatalf("%+v", outcome)
@@ -982,7 +983,7 @@ func TestParkedMoveFailureSettlementUsesTheDurableBootState(t *testing.T) {
 			store.SubagentUnparkFailureWorkingDirectoryUnavailable{Value: "checkout disappeared"}))
 		controller.State.Sessions.GetMut(core.LatchRelaySession).State = core.SessionStateRunning
 		outcome, err = controller.FinishMoveResult(&operation,
-			sessionruntime.Result[struct{}]{Err: errors.New("checkout disappeared")}, newWakeTarget(t))
+			async.Result[struct{}]{Err: errors.New("checkout disappeared")}, newWakeTarget(t))
 		requireNoError(t, err)
 		if outcome.Outcome != "failed" {
 			t.Fatalf("%+v", outcome)

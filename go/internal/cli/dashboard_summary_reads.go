@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
 
@@ -77,7 +77,7 @@ func newSummaryReads() *summaryReads {
 // reconcile makes the owned reads exactly wanted (session id to the event
 // ordinal viewed) plus item: it cancels the others, starts the missing ones,
 // and answers the sessions whose summary reads it cancelled, in order.
-func (s *summaryReads) reconcile(wanted map[string]uint64, item *tui.NotificationReadRequest, updates *core.Unbounded[dashboardIoUpdate]) []string {
+func (s *summaryReads) reconcile(wanted map[string]uint64, item *tui.NotificationReadRequest, updates *async.Unbounded[dashboardIoUpdate]) []string {
 	requests := make(map[readKey]uint64, len(wanted)+1)
 	for id, viewed := range wanted {
 		requests[readKeySummary{id: id}] = viewed

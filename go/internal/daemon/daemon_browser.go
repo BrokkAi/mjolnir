@@ -10,10 +10,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 type conversationPreview struct {
@@ -124,12 +124,12 @@ type browserState struct {
 	inputs browserInputs
 	// The conversation endpoint reads the latest transcript. History needs
 	// only the summary that the session row reads.
-	transcripts *sessionruntime.WatchSender[core.SnapshotMap[string, client.WebBrowserTranscript]]
+	transcripts *async.WatchSender[core.SnapshotMap[string, client.WebBrowserTranscript]]
 }
 
 // Rust: `Default::default` for `BrowserState`. `NewRuntimeState` installs it.
 func defaultBrowserState() browserState {
-	transcripts, initial := sessionruntime.NewWatch(core.NewSnapshotMap[string, client.WebBrowserTranscript]())
+	transcripts, initial := async.NewWatch(core.NewSnapshotMap[string, client.WebBrowserTranscript]())
 	// Rust keeps only the sender; receivers come from `subscribe`.
 	initial.Close()
 	return browserState{transcripts: transcripts}
@@ -210,8 +210,8 @@ func (b *browserState) capture(owner *runtimeStateOwner, before *client.RuntimeP
 	return b.inputs
 }
 
-func (r *RuntimeState) browserConversations() *sessionruntime.WatchReceiver[core.SnapshotMap[string, client.WebBrowserTranscript]] {
-	var receiver *sessionruntime.WatchReceiver[core.SnapshotMap[string, client.WebBrowserTranscript]]
+func (r *RuntimeState) browserConversations() *async.WatchReceiver[core.SnapshotMap[string, client.WebBrowserTranscript]] {
+	var receiver *async.WatchReceiver[core.SnapshotMap[string, client.WebBrowserTranscript]]
 	r.browser.With(func(browser *browserState) {
 		receiver = browser.transcripts.Subscribe()
 	})

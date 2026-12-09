@@ -7,14 +7,15 @@ import (
 	"fmt"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
-func (s *HostState) SetPushBase(sessionID string, commit string, path *string, reply PushReply) {
+func (s *HostState) SetPushBase(sessionID string, commit string, path *string, reply *async.OneshotSender[async.Result[any]]) {
 	if refusal := s.PushOperationRefusal(sessionID); refusal != nil {
-		reply.Send(Result[any]{Err: StartRefusal(*refusal)})
+		reply.Send(async.Result[any]{Err: StartRefusal(*refusal)})
 		return
 	}
 	s.SpawnOperation(sessionID, reply, "baseline update",

@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -68,15 +69,15 @@ func (hostCacheTargetSsh) isHostCacheTarget()   {}
 
 // Process-wide wakeup notifier so the daemon's 48-hour expiry timer re-checks
 // SQLite whenever a new `host_snapshot_cache` row is published.
-var cacheWakeup sessionruntime.OnceLock[*Notify]
+var cacheWakeup async.OnceLock[*async.Notify]
 
 // HostSnapshotCacheWakeup is `get_or_init`: the first caller to set the
 // notifier wins, and everyone gets that one.
-func HostSnapshotCacheWakeup() *Notify {
+func HostSnapshotCacheWakeup() *async.Notify {
 	if existing, ok := cacheWakeup.Get(); ok {
 		return existing
 	}
-	cacheWakeup.Set(NewNotify())
+	cacheWakeup.Set(async.NewNotify())
 	existing, _ := cacheWakeup.Get()
 	return existing
 }

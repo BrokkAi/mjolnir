@@ -25,8 +25,8 @@ import (
 
 	"github.com/charmbracelet/x/term"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -406,7 +406,7 @@ func Run(ctx context.Context, args MigrateOptions, daemon MigrationDaemonControl
 
 type probeRequest = struct {
 	V0 string
-	V1 *sessionruntime.OneshotSender[sessionruntime.Result[bool]]
+	V1 *async.OneshotSender[async.Result[bool]]
 }
 
 func migrationFenceNote(stageID string) string {
@@ -500,7 +500,7 @@ func runStream(ctx context.Context, args *MigrateOptions, source sourceSnapshot,
 				if value, ok := cache[key]; ok {
 					return value, nil
 				}
-				reply, response := sessionruntime.NewOneshot[sessionruntime.Result[bool]]()
+				reply, response := async.NewOneshot[async.Result[bool]]()
 				select {
 				case requests <- probeRequest{V0: path, V1: reply}:
 				case <-ctx.Done():
@@ -533,7 +533,7 @@ wait:
 			preflight = result.preflight
 			break wait
 		case request := <-requests:
-			var reply sessionruntime.Result[bool]
+			var reply async.Result[bool]
 			found, err := stream.ProbePaths(ctx, []string{request.V0})
 			if err != nil {
 				reply.Err = err

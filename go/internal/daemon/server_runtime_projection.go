@@ -8,10 +8,9 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // Transcript projection parses every stored ACP content chunk. Keep that work
@@ -49,14 +48,14 @@ type conversationProjectionResult struct {
 	sessionID  string
 	key        conversationProjectionKey
 	generation uint64
-	result     sessionruntime.Result[client.WebBrowserTranscript]
+	result     async.Result[client.WebBrowserTranscript]
 }
 
 // Owns the one-at-a-time/latest-state scheduling for each session. The
 // control loop remains the sole owner of these maps; background tasks only
 // return completed browser projections through `results`.
 type conversationProjectionDispatcher struct {
-	projectors map[string]*controller.Mutex[client.BrowserTranscriptProjector]
+	projectors map[string]*async.Mutex[client.BrowserTranscriptProjector]
 	inFlight   map[string]struct {
 		V0 conversationProjectionKey
 		V1 uint64
@@ -64,15 +63,15 @@ type conversationProjectionDispatcher struct {
 	pending     map[string]conversationProjectionRequest
 	completed   map[string]conversationProjectionKey
 	generations map[string]uint64
-	permits     *controller.Semaphore
-	results     sessionruntime.MpscSender[conversationProjectionResult]
+	permits     *async.Semaphore
+	results     async.MpscSender[conversationProjectionResult]
 	shutdown    context.Context
 }
 
 // Rust: `ConversationProjectionDispatcher::new`.
-func newConversationProjectionDispatcher(results sessionruntime.MpscSender[conversationProjectionResult], shutdown context.Context) conversationProjectionDispatcher {
+func newConversationProjectionDispatcher(results async.MpscSender[conversationProjectionResult], shutdown context.Context) conversationProjectionDispatcher {
 	return conversationProjectionDispatcher{
-		projectors: map[string]*controller.Mutex[client.BrowserTranscriptProjector]{},
+		projectors: map[string]*async.Mutex[client.BrowserTranscriptProjector]{},
 		inFlight: map[string]struct {
 			V0 conversationProjectionKey
 			V1 uint64
@@ -80,7 +79,7 @@ func newConversationProjectionDispatcher(results sessionruntime.MpscSender[conve
 		pending:     map[string]conversationProjectionRequest{},
 		completed:   map[string]conversationProjectionKey{},
 		generations: map[string]uint64{},
-		permits:     controller.NewSemaphore(maxConcurrentConversationProjections),
+		permits:     async.NewSemaphore(maxConcurrentConversationProjections),
 		results:     results,
 		shutdown:    shutdown,
 	}
@@ -180,7 +179,7 @@ func (c *conversationProjectionDispatcher) start(request conversationProjectionR
 	sessionID := request.materialized.SessionID
 	projector, found := c.projectors[sessionID]
 	if !found {
-		projector = controller.NewMutex(client.BrowserTranscriptProjector{})
+		projector = async.NewMutex(client.BrowserTranscriptProjector{})
 		c.projectors[sessionID] = projector
 	}
 	queuedAt := time.Now()
@@ -212,7 +211,7 @@ func (c *conversationProjectionDispatcher) start(request conversationProjectionR
 		// the permit is returned only once it has finished.
 		transcript, joinErr := projection.Join(context.Background())
 		permit.Release()
-		var result sessionruntime.Result[client.WebBrowserTranscript]
+		var result async.Result[client.WebBrowserTranscript]
 		if joinErr != nil {
 			result.Err = fmt.Errorf("transcript projection task failed: %w", joinErr)
 		} else {

@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -25,7 +25,7 @@ import (
 
 type services struct {
 	Backend *ApiBackend
-	refresh *core.Unbounded[quotaRefreshIntent]
+	refresh *async.Unbounded[quotaRefreshIntent]
 }
 
 func (s *services) refreshQuotas() {
@@ -38,17 +38,17 @@ type policy struct {
 	state             *RuntimeState
 	QuotaSourceReader quotaSourceReader
 	catalog           *profilecatalog.ProfileCatalog
-	reports           *controller.Mutex[accounts.QuotaReportMap]
+	reports           *async.Mutex[accounts.QuotaReportMap]
 	// The catalog reads the published reports through its own lock
 	// (profilecatalog.QuotaReports), which is not the lock `reports` has.
 	// This is the catalog's copy, replaced under `reports` every time
 	// `reports` is published, so the catalog reads what the daemon published.
 	catalogReports *profilecatalog.QuotaReports
 	rejected       *sessionruntime.DeliveryRegistry
-	quotasTx       *sessionruntime.WatchSender[accounts.QuotaReportMap]
-	profilesTx     *sessionruntime.WatchSender[QuotaRefreshBatch]
-	QuotaRx        *sessionruntime.MpscReceiver[QuotaUpdate]
-	RefreshRx      *core.Unbounded[quotaRefreshIntent]
+	quotasTx       *async.WatchSender[accounts.QuotaReportMap]
+	profilesTx     *async.WatchSender[QuotaRefreshBatch]
+	QuotaRx        *async.MpscReceiver[QuotaUpdate]
+	RefreshRx      *async.Unbounded[quotaRefreshIntent]
 	batch          QuotaRefreshBatch
 	quotaSources   quotaSourceScan
 	catalogConfig  *core.Config
@@ -286,9 +286,9 @@ func newPolicy(state *RuntimeState, manager *sessionruntime.SessionManagerContro
 	if !state.profileCatalog.Set(catalog) {
 		panic("daemon catalogue installed once")
 	}
-	reports := controller.NewMutex(accounts.QuotaReportMap{})
-	quotasTx, quotas := sessionruntime.NewWatch(accounts.QuotaReportMap{})
-	refresh := core.NewUnbounded[quotaRefreshIntent]()
+	reports := async.NewMutex(accounts.QuotaReportMap{})
+	quotasTx, quotas := async.NewWatch(accounts.QuotaReportMap{})
+	refresh := async.NewUnbounded[quotaRefreshIntent]()
 	faultRefresh := refresh
 	health := accounts.ProfileHealthShared()
 	health.Lock()
@@ -500,7 +500,7 @@ func (p *policy) IsQuotaSourceTask(task uint64) bool {
 	return policyQuotaSourceScanRunning(p.quotaSources, task)
 }
 
-func (p *policy) QuotaSourcesFinished(task uint64, result sessionruntime.Result[[]accounts.QuotaRefreshRequest]) {
+func (p *policy) QuotaSourcesFinished(task uint64, result async.Result[[]accounts.QuotaRefreshRequest]) {
 	if result.Err != nil {
 		slog.Warn("quota source scan task failed", "error", result.Err)
 	}
@@ -877,7 +877,7 @@ func scheduleObservedCredentialSyncs(signals *CredentialSyncSignalTracker, crede
 	}
 }
 
-func replaceSourceRequests(batch *QuotaRefreshBatch, profiles *sessionruntime.WatchSender[QuotaRefreshBatch], requests []accounts.QuotaRefreshRequest) bool {
+func replaceSourceRequests(batch *QuotaRefreshBatch, profiles *async.WatchSender[QuotaRefreshBatch], requests []accounts.QuotaRefreshRequest) bool {
 	if quotaRequestsEqual(requests, batch.Profiles) {
 		return false
 	}

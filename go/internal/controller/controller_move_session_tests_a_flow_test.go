@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -449,9 +450,9 @@ type handoffObservingExecutor struct {
 	core.CommandExecutorDefaults
 	t                   *testing.T
 	gate                *core.Gate
-	work                Mutex[*core.UpgradeWork]
+	work                async.Mutex[*core.UpgradeWork]
 	shutdown            atomic.Bool
-	observedLabels      Mutex[[][]string]
+	observedLabels      async.Mutex[[][]string]
 	closeOnStopChildren bool
 }
 
@@ -602,7 +603,7 @@ func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *tes
 
 	// finish_move_result preserves the durable Move as "interrupted" when
 	// shutdown_interrupted() is set even if the process-global gate is open.
-	outcome, err := controller.FinishMoveResult(&operation, sessionruntime.Result[struct{}]{Err: result}, executor)
+	outcome, err := controller.FinishMoveResult(&operation, async.Result[struct{}]{Err: result}, executor)
 	requireNoError(t, err)
 	if outcome.Outcome != "interrupted" {
 		t.Fatalf("outcome = %+v", outcome)

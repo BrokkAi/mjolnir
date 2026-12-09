@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -774,20 +775,20 @@ func NewCommandID(prefix string) (string, error) { return core.NewCommandID(pref
 type ReplacementSessionTestFixture struct {
 	Stopped         SessionHandle
 	Control         SessionControl
-	Submitted       *core.Unbounded[core.RelayCommand]
-	ReplacementView *core.Watch[ManagedSessionView]
+	Submitted       *async.Unbounded[core.RelayCommand]
+	ReplacementView *async.WatchCell[ManagedSessionView]
 }
 
 // replacementTestSession is the fixture's SessionHandleBackend.
 type replacementTestSession struct {
 	// history, when set, receives prompt searches for a test to answer
 	// (test-only in Rust).
-	history         *core.Unbounded[historyTestRequest]
+	history         *async.Unbounded[historyTestRequest]
 	sessionID       string
 	stopped         bool
 	acceptedOrdinal uint64
-	submitted       *core.Unbounded[core.RelayCommand]
-	view            *core.Watch[ManagedSessionView]
+	submitted       *async.Unbounded[core.RelayCommand]
+	view            *async.WatchCell[ManagedSessionView]
 	// seen is the view's change signal as of this handle's last
 	// observation; it is closed once the view changes after that. A handle
 	// is shared between goroutines, and a clone reads it, so seenMu guards it.
@@ -944,7 +945,7 @@ func (c replacementTestControl) Session(ctx context.Context, sessionID string) (
 func NewReplacementSessionTestFixture(sessionID string, acceptedOrdinal uint64) ReplacementSessionTestFixture {
 	// The stopped session's view has lost its sender: it never changes, and
 	// waiting for a change fails.
-	stoppedView := core.NewWatch(ManagedSessionView{})
+	stoppedView := async.NewWatchCell(ManagedSessionView{})
 	stopped := NewSessionHandle(&replacementTestSession{
 		sessionID:       sessionID,
 		stopped:         true,
@@ -954,8 +955,8 @@ func NewReplacementSessionTestFixture(sessionID string, acceptedOrdinal uint64) 
 		viewClosed:      true,
 	})
 
-	view := core.NewWatch(ManagedSessionView{})
-	submitted := core.NewUnbounded[core.RelayCommand]()
+	view := async.NewWatchCell(ManagedSessionView{})
+	submitted := async.NewUnbounded[core.RelayCommand]()
 	replacement := NewSessionHandle(&replacementTestSession{
 		sessionID:       sessionID,
 		acceptedOrdinal: acceptedOrdinal,

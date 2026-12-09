@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -99,7 +100,7 @@ func oracleTestBackend(t *testing.T, exports *oracleTestExports) *ApiBackend {
 	view := continuationTestView("oracle-1", false)
 	protocol := core.RelayProtocolVersion
 	view.Snapshot.Operational.Mut().RelayProtocolVersion = &protocol
-	script := &parkingScript{submitted: core.NewUnbounded[parkingSubmission]()}
+	script := &parkingScript{submitted: async.NewUnbounded[parkingSubmission]()}
 	session := &parkingScriptedSession{parkingViewSession: parkingViewSession{id: "oracle-1", view: view}, script: script, ordinal: 9}
 	backend.sessions = client.NewSessionControl(parkingScriptedControl{session: session})
 	backend.exports = exports

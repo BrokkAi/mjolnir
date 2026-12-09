@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -110,7 +111,7 @@ type cpuRead struct {
 // sampleCpu is the one sampler per serving worker; the serving loop
 // supervises it. It publishes a cpuRead to sender every ten seconds until
 // ctx ends.
-func sampleCpu(ctx context.Context, sender *core.Watch[cpuRead], accounting core.CpuAccountingMode) {
+func sampleCpu(ctx context.Context, sender *async.WatchCell[cpuRead], accounting core.CpuAccountingMode) {
 	if runtime.GOOS == "windows" {
 		// Windows workers measure nothing: report no usage and wait.
 		sender.SendReplace(cpuRead{})

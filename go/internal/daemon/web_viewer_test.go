@@ -15,18 +15,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 func viewerTestOptions(t *testing.T, address netip.AddrPort) server.ServerOptions {
 	t.Helper()
-	_, snapshots := sessionruntime.NewWatch(server.ViewerSnapshot{})
-	_, conversations := sessionruntime.NewWatch(core.SnapshotMap[string, client.WebBrowserTranscript]{})
-	actions, _ := sessionruntime.NewMpsc[server.ControllerRequest](1)
-	_, revisions := sessionruntime.NewWatch(uint64(0))
+	_, snapshots := async.NewWatch(server.ViewerSnapshot{})
+	_, conversations := async.NewWatch(core.SnapshotMap[string, client.WebBrowserTranscript]{})
+	actions, _ := async.NewMpsc[server.ControllerRequest](1)
+	_, revisions := async.NewWatch(uint64(0))
 	options, err := server.NewServerOptions(address, snapshots, conversations,
 		server.ServerRequests{ActionTx: actions},
 		server.BrowserSource{

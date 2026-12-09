@@ -13,11 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // RuntimeLaunchConfigFrom is Rust's `From<&RuntimeMetadata>`.
@@ -188,7 +187,7 @@ func (RuntimeFeedUpdateError) isRuntimeFeedUpdate()          {}
 // Dropping a subscription cancels even a pending daemon long poll. The task
 // owns no writer or relay connection; blocking projection reads are bounded.
 type RuntimeFeed struct {
-	Updates *sessionruntime.MpscReceiver[RuntimeFeedUpdate]
+	Updates *async.MpscReceiver[RuntimeFeedUpdate]
 	task    *core.JoinHandle[struct{}]
 	// stop ends the context every poll and read of the task runs under.
 	stop context.CancelFunc
@@ -204,7 +203,7 @@ type storedProjection = *struct {
 	V1 core.ProjectionWindow
 }
 
-var projectionReaders = controller.NewSemaphore(4)
+var projectionReaders = async.NewSemaphore(4)
 
 // A tail fetched at a cursor the daemon no longer holds. The feed takes a
 // new snapshot and fetches again; nothing about the session is wrong.
@@ -216,7 +215,7 @@ func (t *tailCursorExpired) Error() string {
 }
 
 func spawnRuntimeFeedWith(workspaceID string, poll func(context.Context, string, uint64) (client.RuntimeProjection, error), load func(context.Context, string) (storedProjection, error)) RuntimeFeed {
-	tx, updates := sessionruntime.NewMpsc[RuntimeFeedUpdate](32)
+	tx, updates := async.NewMpsc[RuntimeFeedUpdate](32)
 	ctx, stop := context.WithCancel(context.Background())
 	task := core.Spawn(func() struct{} {
 		// The consumer's receive ends once the task has: Rust's receiver
@@ -244,14 +243,14 @@ func refreshFailureNotice(errorArg error) string {
 // it read for and what the store held (Rust's `(RuntimeSessionView, Result)`).
 type runtimeProjectionRead struct {
 	runtime client.RuntimeSessionView
-	stored  sessionruntime.Result[storedProjection]
+	stored  async.Result[storedProjection]
 }
 
 // runRuntimeFeed follows the daemon's runtime publication: each snapshot,
 // then the views of the sessions whose published state moved, read from the
 // store by a bounded number of readers. It ends quietly when ctx ends or the
 // consumer is gone, and with an error when a reader task fails.
-func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.Context, string, uint64) (client.RuntimeProjection, error), load func(context.Context, string) (storedProjection, error), tx sessionruntime.MpscSender[RuntimeFeedUpdate]) error {
+func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.Context, string, uint64) (client.RuntimeProjection, error), load func(context.Context, string) (storedProjection, error), tx async.MpscSender[RuntimeFeedUpdate]) error {
 	revision := uint64(0)
 	var convergence projectionConvergence
 	published := map[string]publishedView{}
@@ -319,7 +318,7 @@ func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.C
 		}
 		// Independent session reads overlap, without flooding SQLite or
 		// leaving an unbounded number of blocking reads after cancellation.
-		tasks := sessionruntime.NewJoinSet[runtimeProjectionRead]()
+		tasks := async.NewJoinSet[runtimeProjectionRead]()
 		retry := false
 		ended, err := func() (bool, error) {
 			defer tasks.AbortAll()
@@ -328,7 +327,7 @@ func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.C
 					runtimeArg := pending[0]
 					pending = pending[1:]
 					tasks.Spawn(ctx, func(taskCtx context.Context) runtimeProjectionRead {
-						var stored sessionruntime.Result[storedProjection]
+						var stored async.Result[storedProjection]
 						if runtimeArg.Operational != nil {
 							stored.Value, stored.Err = load(taskCtx, runtimeArg.SessionID)
 						}
@@ -382,7 +381,7 @@ func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.C
 	}
 }
 
-func runtimeProjectionView(runtimeArg client.RuntimeSessionView, stored sessionruntime.Result[storedProjection], convergence *projectionConvergence) (client.ManagedSessionView, bool) {
+func runtimeProjectionView(runtimeArg client.RuntimeSessionView, stored async.Result[storedProjection], convergence *projectionConvergence) (client.ManagedSessionView, bool) {
 	if runtimeArg.Operational == nil {
 		return client.ManagedSessionView{
 			Attention:            runtimeArg.Attention,

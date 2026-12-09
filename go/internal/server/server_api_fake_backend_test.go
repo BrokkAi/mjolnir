@@ -44,6 +44,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -123,7 +124,7 @@ func (r *oneshotReceiver[T]) Recv(ctx context.Context) (T, bool) {
 // dropped reply is the 503 `controller unavailable`.
 func captureViewerCall[T, E, R any](
 	ctx context.Context,
-	calls sessionruntime.MpscSender[R],
+	calls async.MpscSender[R],
 	build func(reply *oneshotSender[InnerResult[T, E]]) R,
 ) (InnerResult[T, E], error) {
 	reply, answer := newOneshot[InnerResult[T, E]]()
@@ -207,7 +208,7 @@ type fakeSubmission struct {
 type fakeSession struct {
 	sessionID   string
 	view        client.ManagedSessionView
-	liveRx      *sessionruntime.WatchReceiver[client.ManagedSessionView]
+	liveRx      *async.WatchReceiver[client.ManagedSessionView]
 	submissions *recorder[fakeSubmission]
 }
 
@@ -389,8 +390,8 @@ type FakeBackend struct {
 	// profile backend fake (Go-only: a test that needs the dashboard
 	// operations answered).
 	dashboardBackend     DashboardBackend
-	bundleCalls          *sessionruntime.MpscSender[BundleCall]
-	purgeCalls           *sessionruntime.MpscSender[PurgeCall]
+	bundleCalls          *async.MpscSender[BundleCall]
+	purgeCalls           *async.MpscSender[PurgeCall]
 	wikiRestoreRequests  recorder[client.WikiRestoreRequest]
 	nativeHistoryCursors recorder[*NativeAgentHistoryCursor]
 	loginErrors          map[string]string
@@ -460,7 +461,7 @@ type FakeBackend struct {
 	// tests that set this, which is the lag a configuration change has to
 	// survive.
 	liveView   *client.ManagedSessionView
-	liveViewRx *sessionruntime.WatchReceiver[client.ManagedSessionView]
+	liveViewRx *async.WatchReceiver[client.ManagedSessionView]
 	// shutdown and upgradeGate are built on first use: shutdownContext,
 	// cancelShutdown and gate.
 	shutdown       context.Context
@@ -1193,8 +1194,8 @@ func apiOptionsWithClientState(
 	options.ShutdownCancel = backend.shutdownStop
 	backend.mu.Unlock()
 	options.upgradeGate = backend.gate()
-	bundleCalls, bundles := sessionruntime.NewMpsc[BundleCall](8)
-	purgeCalls, purges := sessionruntime.NewMpsc[PurgeCall](8)
+	bundleCalls, bundles := async.NewMpsc[BundleCall](8)
+	purgeCalls, purges := async.NewMpsc[PurgeCall](8)
 	backend.mu.Lock()
 	backend.bundleCalls = &bundleCalls
 	backend.purgeCalls = &purgeCalls

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
@@ -92,19 +93,19 @@ func operational(t *testing.T) core.RelayOperationalState {
 }
 
 // reviewerReply is the reply of one reviewer request the test answers.
-type reviewerReply = *sessionruntime.OneshotSender[sessionruntime.Result[client.ReviewerOutcome]]
+type reviewerReply = *async.OneshotSender[async.Result[client.ReviewerOutcome]]
 
 // submitReply is the reply of one submit the test answers.
-type submitReply = *sessionruntime.OneshotSender[sessionruntime.ClientSubmitReply]
+type submitReply = *async.OneshotSender[sessionruntime.ClientSubmitReply]
 
 // accepted is `Ok(outcome)` for a reviewer request.
-func accepted(outcome client.ReviewerOutcome) sessionruntime.Result[client.ReviewerOutcome] {
-	return sessionruntime.Result[client.ReviewerOutcome]{Value: outcome}
+func accepted(outcome client.ReviewerOutcome) async.Result[client.ReviewerOutcome] {
+	return async.Result[client.ReviewerOutcome]{Value: outcome}
 }
 
 // refused is `Err(error)` for a reviewer request.
-func refused(message string) sessionruntime.Result[client.ReviewerOutcome] {
-	return sessionruntime.Result[client.ReviewerOutcome]{Err: errors.New(message)}
+func refused(message string) async.Result[client.ReviewerOutcome] {
+	return async.Result[client.ReviewerOutcome]{Err: errors.New(message)}
 }
 
 // submitOK is `Ok(1)` for a submit.
@@ -149,7 +150,7 @@ type fakeManager struct {
 	// heldReviewerReplies are reviewer actions held unanswered.
 	heldReviewerReplies []heldReviewerReply
 	shutdown            *sessionruntime.SessionManagerShutdown
-	targets             *sessionruntime.WatchSender[[]sessiontypes.RelaySessionTarget]
+	targets             *async.WatchSender[[]sessiontypes.RelaySessionTarget]
 }
 
 // newFakeManager builds the manager and waits until it is managing the
@@ -356,7 +357,7 @@ func (m *fakeManager) nextReviewOpenWhilePreparing() (bool, submitReply) {
 
 // answerFor is a plausible answer to any reviewer action, for the steps a
 // test is not asserting on.
-func answerFor(action client.ReviewerAction) sessionruntime.Result[client.ReviewerOutcome] {
+func answerFor(action client.ReviewerAction) async.Result[client.ReviewerOutcome] {
 	switch action := action.(type) {
 	case client.ReviewerActionCaptureDelta:
 		return accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{}})
@@ -1468,7 +1469,7 @@ func nextScopedCapture(manager *fakeManager) ([]string, reviewerReply) {
 }
 
 // deltaReply is a capture of these roots, each at tree.
-func deltaReply(roots []string, tree string) sessionruntime.Result[client.ReviewerOutcome] {
+func deltaReply(roots []string, tree string) async.Result[client.ReviewerOutcome] {
 	repositories := make([]core.RepoDelta, len(roots))
 	for index, root := range roots {
 		repositories[index] = pushDelta(root, tree)
@@ -1588,7 +1589,7 @@ func drainUntil(t *testing.T, manager *fakeManager, deadline time.Duration, read
 // currently holds.
 func reviewOpenSessions(t *testing.T, host TurnReviewHost) []string {
 	t.Helper()
-	reply, answer := sessionruntime.NewOneshot[[]string]()
+	reply, answer := async.NewOneshot[[]string]()
 	if err := host.Events.Send(HostEventReviewOpenSessions{Reply: reply}); err != nil {
 		t.Fatalf("the host takes the request: %v", err)
 	}

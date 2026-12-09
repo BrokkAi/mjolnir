@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -519,7 +520,7 @@ func (r *RuntimeState) startSuspendSessionOrigin(ctx context.Context, sessionID 
 	if err != nil {
 		return startedLifecycle{}, err
 	}
-	accepted, acceptance := sessionruntime.NewWatch[*sessionruntime.Result[struct{}]](nil)
+	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	start := lifecycleStartRequest(string(encoded), nil, &control)
 	start.origin = origin
 	recoveryPermanent := false
@@ -591,7 +592,7 @@ func (r *RuntimeState) suspendRefusedByQueuedWork(ctx context.Context, sessionID
 // suspend's admission, makes its intent durable, tells its caller it was
 // accepted, and runs the close. Everything it takes before the close is
 // given back on every way out.
-func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, sessionAdmission *core.SessionAdmission, control LifecycleControl, consent core.SuspendConsent, invocation suspendInvocation, origin core.LifecycleOrigin, accepted *sessionruntime.WatchSender[*sessionruntime.Result[struct{}]]) (daemonLifecycleResult, error) {
+func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, sessionAdmission *core.SessionAdmission, control LifecycleControl, consent core.SuspendConsent, invocation suspendInvocation, origin core.LifecycleOrigin, accepted *async.WatchSender[*async.Result[struct{}]]) (daemonLifecycleResult, error) {
 	state := r
 	acceptedOrigins := map[string]core.AcceptedOrigin{}
 	if invocation == suspendInvocationRecovery {
@@ -619,7 +620,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	}
 	isSubagent := loaded.State.Subagents.ContainsKey(sessionID)
 	if invocation == suspendInvocationParent && !loaded.State.CanSuspendOwnedChild(sessionID) {
-		accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+		accepted.SendReplace(&async.Result[struct{}]{})
 		return daemonLifecycleResultDone{}, nil
 	}
 	if current := loaded.State.Sessions.GetShared(sessionID); current != nil && current.State == core.SessionStateError {
@@ -850,7 +851,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 			return nil, recorded
 		}
 	}
-	accepted.SendReplace(&sessionruntime.Result[struct{}]{})
+	accepted.SendReplace(&async.Result[struct{}]{})
 	runSuspendTestHook(ctx, &suspendAfterAcceptanceTestHook)
 	outcome, outcomeErr := state.suspendAdmitted(ctx, sessionAdmission, sessionID, control, consent, &acceptedRecord,
 		invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || invocation == suspendInvocationRecovery, heldReservation, closeKind)

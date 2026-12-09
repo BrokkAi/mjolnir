@@ -42,6 +42,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -912,11 +913,11 @@ type indexer struct {
 	// mu guards state (Rust's Mutex<SyncState>).
 	mu      sync.Mutex
 	state   syncState
-	updates *core.Watch[WikiSyncState]
+	updates *async.WatchCell[WikiSyncState]
 	// notify is tokio's Notify: one stored permit wakes run.
 	notify          chan struct{}
 	nativeScanCache *mjimport.NativeScanCache
-	completed       *core.Watch[uint64]
+	completed       *async.WatchCell[uint64]
 }
 
 // syncCountKey is a phase and adapter index, the key of syncState.counts.
@@ -965,10 +966,10 @@ func newIndexer() *indexer {
 	view := WikiSyncState{Epoch: epoch}
 	return &indexer{
 		state:           syncState{view: view, counts: map[syncCountKey]int{}},
-		updates:         core.NewWatch(view),
+		updates:         async.NewWatchCell(view),
 		notify:          make(chan struct{}, 1),
 		nativeScanCache: mjimport.NewNativeScanCache(),
-		completed:       core.NewWatch[uint64](0),
+		completed:       async.NewWatchCell[uint64](0),
 	}
 }
 
@@ -1006,7 +1007,7 @@ func (w WikiIndexer) State() WikiSyncState {
 	return state.view
 }
 
-func (w WikiIndexer) Watch() *core.Watch[WikiSyncState] { return w.inner.updates }
+func (w WikiIndexer) Watch() *async.WatchCell[WikiSyncState] { return w.inner.updates }
 
 // WatchAfter waits for the next publication, or answers immediately for
 // another epoch.
@@ -1066,7 +1067,7 @@ func (w WikiIndexer) Status() client.WikiStatus {
 	return client.WikiStatus{State: IndexState()}
 }
 
-func (w WikiIndexer) Changes() *core.Watch[uint64] { return w.inner.completed }
+func (w WikiIndexer) Changes() *async.WatchCell[uint64] { return w.inner.completed }
 
 // lock takes i.mu and returns the state it guards; release it with
 // i.mu.Unlock().

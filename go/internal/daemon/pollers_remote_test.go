@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -137,11 +137,11 @@ func bootstrapPollKeepsTails(t *testing.T) {
 		t.Fatal("expected runtime bootstrap")
 	}
 	identity, shutdown, httpServer := tailAPI(t, metadata, state)
-	replica := controller.NewMutex(client.RuntimeBootstrap{
+	replica := async.NewMutex(client.RuntimeBootstrap{
 		Cursor:     bootstrapFrame.Cursor,
 		Projection: *bootstrapFrame.Projection,
 	}.IntoReplica())
-	scopes := core.NewWatch(map[string]struct{}{})
+	scopes := async.NewWatchCell(map[string]struct{}{})
 	accepted := make(chan struct{}, 1)
 	scopeRequested := make(chan struct{}, 1)
 	releaseScope := make(chan struct{}, 1)
@@ -308,7 +308,7 @@ func TestExpiredSessionTailCursorClearsTheReplicaCursorBeforeRetry(t *testing.T)
 	}()
 
 	cursor := client.RuntimeCursor{Incarnation: "previous-daemon", Sequence: 42}
-	replica := controller.NewMutex(client.RuntimeReplica{Cursor: &cursor})
+	replica := async.NewMutex(client.RuntimeReplica{Cursor: &cursor})
 	_, err = loadSessionTail(t.Context(), replica, "session-7")
 	if err == nil {
 		t.Fatal("an expired cursor requires a fresh runtime snapshot")
@@ -330,8 +330,8 @@ func TestExpiredSessionTailCursorClearsTheReplicaCursorBeforeRetry(t *testing.T)
 // Hard-won: eb348fefb: empty unchanged alert updates woke the dashboard on every stream revision.
 func TestARepublishedSnapshotWakesTheSurfaceOnlyForWhatChanged(t *testing.T) {
 	skipWhenUnported(t, func() {
-		stateWatch := core.NewWatch(daemonfeed.RuntimeStateUpdate{})
-		noticesWatch := core.NewWatch([]client.RuntimeNotice{})
+		stateWatch := async.NewWatchCell(daemonfeed.RuntimeStateUpdate{})
+		noticesWatch := async.NewWatchCell([]client.RuntimeNotice{})
 		state := daemonfeed.NewFeed[daemonfeed.RuntimeStateUpdate](daemonfeed.NewWatchSource(stateWatch))
 		notices := daemonfeed.NewFeed[[]client.RuntimeNotice](daemonfeed.NewWatchSource(noticesWatch))
 		first := daemonfeed.RuntimeStateUpdate{
@@ -362,7 +362,7 @@ func TestARepublishedSnapshotWakesTheSurfaceOnlyForWhatChanged(t *testing.T) {
 			t.Fatalf("the revision is still current: %d", got)
 		}
 
-		alerts := core.NewUnbounded[daemonfeed.AlertBatch]()
+		alerts := async.NewUnbounded[daemonfeed.AlertBatch]()
 		previous := uint64(7)
 		metadata := client.RuntimeMetadata{AlertHighSequence: 7}
 		if err := publishAlerts(alerts, &previous, &metadata); err != nil {

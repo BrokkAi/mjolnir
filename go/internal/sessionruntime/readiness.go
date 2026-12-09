@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -720,7 +721,7 @@ type taskGroup[T any] struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wake   chan<- struct{}
-	done   *core.Unbounded[taskOutcome[T]]
+	done   *async.Unbounded[taskOutcome[T]]
 	// discard disposes of a value that finished after the group was closed,
 	// which nobody will ever collect.
 	discard func(T)
@@ -731,7 +732,7 @@ type taskGroup[T any] struct {
 
 func newTaskGroup[T any](parent context.Context, wake chan<- struct{}, discard func(T)) *taskGroup[T] {
 	ctx, cancel := context.WithCancel(parent)
-	return &taskGroup[T]{ctx: ctx, cancel: cancel, wake: wake, done: core.NewUnbounded[taskOutcome[T]](), discard: discard}
+	return &taskGroup[T]{ctx: ctx, cancel: cancel, wake: wake, done: async.NewUnbounded[taskOutcome[T]](), discard: discard}
 }
 
 func (g *taskGroup[T]) spawn(work func(ctx context.Context) T) uint64 {
@@ -844,12 +845,12 @@ func (a *connectAttempts[R]) tryJoin() (taskOutcome[connectAttemptResult[R]], bo
 
 // settle is the outcome of one attempt that finished: the attempt's own result,
 // or the error of a task that panicked or was aborted.
-func (a *connectAttempts[R]) settle(joined taskOutcome[connectAttemptResult[R]]) (Result[R], error) {
+func (a *connectAttempts[R]) settle(joined taskOutcome[connectAttemptResult[R]]) (async.Result[R], error) {
 	if joined.err != nil {
-		return Result[R]{}, fmt.Errorf("worker relay connection task failed: %w", joined.err)
+		return async.Result[R]{}, fmt.Errorf("worker relay connection task failed: %w", joined.err)
 	}
 	delete(a.started, joined.id)
-	return Result[R]{Value: joined.value.relay, Err: joined.value.err}, nil
+	return async.Result[R]{Value: joined.value.relay, Err: joined.value.err}, nil
 }
 
 // allStartedBefore is whether every attempt still in flight began before

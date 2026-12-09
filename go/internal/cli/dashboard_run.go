@@ -20,6 +20,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -120,7 +121,7 @@ func startFeedArm[T any](arms *loopArms, name string, gate *time.Time, feed *dae
 
 // runDashboardForWorkspace runs the dashboard over loaded until the person
 // quits, detaches, or an upgraded daemon asks the terminal to restart.
-func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, screen *dashboardScreen, openWorkspaceManager bool, goStart *dashboardGo, daemonPresence *core.Watch[DaemonPresence], resume *upgradeResume, updateNotice controller.StartupUpdateNotice, hooks DaemonHooks) (exit dashboardExit, runErr error) {
+func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, screen *dashboardScreen, openWorkspaceManager bool, goStart *dashboardGo, daemonPresence *async.WatchCell[DaemonPresence], resume *upgradeResume, updateNotice controller.StartupUpdateNotice, hooks DaemonHooks) (exit dashboardExit, runErr error) {
 	// The loop's scheduler statistics are the OS thread's, and Rust's loop
 	// never leaves the main thread; see dashboard_loop_stalls.go.
 	runtime.LockOSThread()
@@ -1067,7 +1068,7 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 
 // openDashboardContext takes the terminal and starts every background feed
 // over the state loaded before it (DashboardContext::open).
-func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, events terminalEvents, daemonPresence *core.Watch[DaemonPresence], hooks DaemonHooks) (*dashboardContext, error) {
+func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, events terminalEvents, daemonPresence *async.WatchCell[DaemonPresence], hooks DaemonHooks) (*dashboardContext, error) {
 	workspaceNames := make(map[string]string, len(loaded.workspaces))
 	for _, workspace := range loaded.workspaces {
 		workspaceNames[workspace.ID] = workspace.Name
@@ -1138,11 +1139,11 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 	dashboard.SetQuotaSnapshot(remoteWorker.Quotas.Borrow())
 	runtimeLaunch := remoteWorker.Config.Borrow()
 	dashboard.SetRuntimeConfig(runtimeLaunch.Config, runtimeLaunch.Availability)
-	lifecycleUpdates := core.NewUnbounded[dashboardLifecycleUpdate]()
+	lifecycleUpdates := async.NewUnbounded[dashboardLifecycleUpdate]()
 	criticalOperations, criticalOperationsChanged := client.NewCriticalOperationTracker()
 	importUpdates := make(chan importProfileUpdate, 32)
 	importTasks := make(chan dashboardImportUpdate, 8)
-	dashboardIo := core.NewUnbounded[dashboardIoUpdate]()
+	dashboardIo := async.NewUnbounded[dashboardIoUpdate]()
 	knownWorkspaceLayouts := make(map[string]struct{}, len(loaded.layouts))
 	for id := range loaded.layouts {
 		knownWorkspaceLayouts[id] = struct{}{}

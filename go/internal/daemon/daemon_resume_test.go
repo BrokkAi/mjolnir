@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -1252,7 +1253,7 @@ func TestRetiredHarnessRequiresExplicitDestroy(t *testing.T) {
 
 	// The browser projection reaches `installCapturedRecords` (server_runtime
 	// run.rs), a stub until its unit lands.
-	var snapshots *sessionruntime.WatchReceiver[server.ViewerSnapshot]
+	var snapshots *async.WatchReceiver[server.ViewerSnapshot]
 	skipWhenUnported(t, func() {
 		subscribed, err := state.subscribeBrowserViews()
 		resumeMust(t, err)
@@ -1574,7 +1575,7 @@ func TestRemovedHostObservationPreservesCheckpointAsError(t *testing.T) {
 	state, _ := resumeStoreRuntimeWithManager(t, session.ID)
 	// `enqueue_removed_hosts` (process.rs) is a stub until its unit lands.
 	skipWhenUnported(t, func() {
-		tasks := sessionruntime.NewJoinSet[string]()
+		tasks := async.NewJoinSet[string]()
 		inflight := map[string]struct{}{}
 		configPath := core.ConfigPath()
 		resumeMust(t, os.MkdirAll(filepath.Dir(configPath), 0o777))

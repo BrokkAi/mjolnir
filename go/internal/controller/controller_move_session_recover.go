@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -67,7 +68,7 @@ func (c *Controller) RecoverMoveManagedControlled(ctx context.Context, admission
 			ctx,
 			admission,
 			&operation,
-			sessionruntime.Result[struct{}]{Err: err},
+			async.Result[struct{}]{Err: err},
 			executor,
 			manager,
 		)

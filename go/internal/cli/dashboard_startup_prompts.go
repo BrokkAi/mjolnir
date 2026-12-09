@@ -14,6 +14,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -426,7 +427,7 @@ func (p *startupPrompts) sortedPending() []string {
 	return sortedKeys(p.pending)
 }
 
-func (p *startupPrompts) flushHeld(state *core.StateState, updates *core.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
+func (p *startupPrompts) flushHeld(state *core.StateState, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
 	type readyPrompt struct {
 		order     uint64
 		sessionID string
@@ -526,11 +527,11 @@ func (p *startupPrompts) cancelUnadmitted(dashboard *tui.DashboardState, chats m
 	}
 }
 
-func (p *startupPrompts) enqueue(session namedSession, prompt chat.StartupPrompt, inheritedDraft *string, updates *core.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
+func (p *startupPrompts) enqueue(session namedSession, prompt chat.StartupPrompt, inheritedDraft *string, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
 	p.enqueueInner(session, prompt, inheritedDraft, updates, tracker, false)
 }
 
-func (p *startupPrompts) resume(session namedSession, prompt chat.StartupPrompt, inheritedDraft *string, updates *core.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
+func (p *startupPrompts) resume(session namedSession, prompt chat.StartupPrompt, inheritedDraft *string, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
 	if _, ok := p.pending[session.id][prompt.CommandID]; ok {
 		return
 	}
@@ -598,7 +599,7 @@ func (p *startupPrompts) mailbox(sessionID string) *sessionMailbox {
 	return mailbox
 }
 
-func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupPrompt, inheritedDraft *string, updates *core.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker, recovering bool) {
+func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupPrompt, inheritedDraft *string, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker, recovering bool) {
 	sessionID := session.id
 	label := fmt.Sprintf("queueing a prompt for session %s", session.name)
 	guard := tracker.Begin(label)
@@ -716,7 +717,7 @@ func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupP
 	p.nextOrder++
 }
 
-func (p *startupPrompts) withdraw(session namedSession, prompt chat.StartupPrompt, updates *core.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
+func (p *startupPrompts) withdraw(session namedSession, prompt chat.StartupPrompt, updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) {
 	sessionID := session.id
 	if waiting, ok := p.pending[sessionID][prompt.CommandID].(*trackedPromptWaiting); ok {
 		waiting.recalled = true
@@ -812,7 +813,7 @@ func (p *startupPrompts) withdrawalNeedsReceipt(sessionID, commandID string) boo
 	return false
 }
 
-func (p *startupPrompts) poll(updates *core.Unbounded[dashboardIoUpdate]) {
+func (p *startupPrompts) poll(updates *async.Unbounded[dashboardIoUpdate]) {
 	now := time.Now()
 	for _, sessionID := range p.sortedPending() {
 		entries := p.pending[sessionID]

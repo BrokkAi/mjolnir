@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sync/atomic"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -181,7 +182,7 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 	retryIDs := map[string]struct{}{}
 	retriedFenced := map[string]uint64{}
 	attempted := map[string]uint64{}
-	tasks := sessionruntime.NewJoinSet[*fencedPrune]()
+	tasks := async.NewJoinSet[*fencedPrune]()
 	for {
 		revisions.BorrowAndUpdate()
 		type held struct {

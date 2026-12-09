@@ -12,6 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -153,7 +154,7 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 	acceptedDashboard := tui.NewDashboardState(config, core.NewStateState(), map[string]client.ProfileQuota{})
 	acceptedDashboard.AdoptStandbyComposer("session", reopened.TakeLiveComposer())
 	accepted := startupPrompts{mailboxes: map[string]*sessionMailbox{"session": heldMailbox()}}
-	updates := core.NewUnbounded[dashboardIoUpdate]()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
 	tracker, _ := client.NewCriticalOperationTracker()
 	accepted.resume(namedSession{id: "session", name: "Session name"}, retry.Prompt, retry.InheritedDraft, updates, tracker)
 	if waiting, ok := accepted.pending["session"][prompt.CommandID].(*trackedPromptWaiting); !ok ||
@@ -365,7 +366,7 @@ func TestDurableRefusalsRestoreImagesOnceWithoutDuplicatingRecalledInput(t *test
 
 func TestUnadmittedMovePromptsWaitForExactOriginAndReturnToDraftOnCancel(t *testing.T) {
 	var pending startupPrompts
-	updates := core.NewUnbounded[dashboardIoUpdate]()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
 	tracker, _ := client.NewCriticalOperationTracker()
 	moveA := "move-a"
 	pending.beginMove("session", &moveA)

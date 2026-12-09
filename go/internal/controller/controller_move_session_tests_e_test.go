@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -134,7 +134,7 @@ func TestMoveOutcomeMissingSessionReturnsError(t *testing.T) {
 		t.Helper()
 		_, err := controller.FinishMoveResult(
 			&operation,
-			sessionruntime.Result[struct{}]{Err: errors.New("recovery session is missing")},
+			async.Result[struct{}]{Err: errors.New("recovery session is missing")},
 			core.ProcessExecutor{},
 		)
 		if err == nil {

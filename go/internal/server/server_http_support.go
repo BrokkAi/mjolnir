@@ -39,8 +39,8 @@
 //     named for what it cancels (`shutdown`, `cancellation`), taken after the
 //     call's own ctx; the token a struct owns is a context.Context plus its
 //     context.CancelFunc.
-//   - `watch`, `mpsc` and `oneshot` channels are the sessionruntime types
-//     (runtime_support.go there).
+//   - `watch`, `mpsc` and `oneshot` channels are the types of package
+//     async.
 //   - Option<T> is *T; BTreeMap is a map (serde_json sorts its keys on
 //     output, so Go's encoder matches); BTreeSet<String> is a
 //     map[string]struct{}; Arc<T> is *T or T by whether identity matters

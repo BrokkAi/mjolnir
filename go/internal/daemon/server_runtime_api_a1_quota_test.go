@@ -9,11 +9,10 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // quotaReport is the test helper `quota`: a report with windows of the given
@@ -95,11 +94,11 @@ func TestQuotaReaderWaitsForMatchingPublicationAndReturnsCompletedErrors(t *test
 		report := reports[id]
 		quotas[id] = accounts.QuotaReportPublication{CacheIdentity: "test-identity", Report: &report}
 	}
-	publications, updates := sessionruntime.NewWatch(maps.Clone(quotas))
-	refreshes := core.NewUnbounded[quotaRefreshIntent]()
+	publications, updates := async.NewWatch(maps.Clone(quotas))
+	refreshes := async.NewUnbounded[quotaRefreshIntent]()
 	backend := NewApiBackend(client.SessionControl{}, nil, refusingExports{})
 	backend = backend.WithProfileCatalog(catalog)
-	backend = backend.withQuotaReports(controller.NewMutex(quotas))
+	backend = backend.withQuotaReports(async.NewMutex(quotas))
 	backend = backend.withQuotaPublications(updates)
 	backend = backend.withQuotaRefresh(refreshes)
 

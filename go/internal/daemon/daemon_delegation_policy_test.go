@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -243,8 +244,8 @@ func TestALaterAuthWarningDoesNotDisplaceTheFailedTurnsReconciliation(t *testing
 	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
 	for _, warningSeenFirst := range []bool{false, true} {
 		credentials := core.CredentialSyncHandle{
-			Targets:  core.NewWatch([]core.CredentialSyncTarget{}),
-			Triggers: core.NewUnbounded[core.SyncTrigger](),
+			Targets:  async.NewWatchCell([]core.CredentialSyncTarget{}),
+			Triggers: async.NewUnbounded[core.SyncTrigger](),
 		}
 		rejected := &sessionruntime.DeliveryRegistry{}
 		var tracker CredentialSyncSignalTracker
@@ -396,7 +397,7 @@ func TestNativeCodexProviderEditRepublishesOnlyChangedSourceRequests(t *testing.
 	config.Profiles = map[string]core.HarnessProfile{"codex": codex, "claude": claude}
 	controllerArg := controller.Controller{Config: config, State: core.NewStateState()}
 	before := QuotaRefreshProfiles(&controllerArg)
-	profilesTx, profilesRx := sessionruntime.NewWatch(QuotaRefreshBatch{})
+	profilesTx, profilesRx := async.NewWatch(QuotaRefreshBatch{})
 	batch := QuotaRefreshBatch{Profiles: before}
 
 	writeProvider("ZAI_API_KEY_TWO")

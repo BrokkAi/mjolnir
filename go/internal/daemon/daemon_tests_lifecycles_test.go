@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -53,8 +53,8 @@ func TestResumableLifecyclesReleaseAdmissionAndReacquireNamedControl(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		release := controller.NewNotify()
-		started := controller.NewNotify()
+		release := async.NewNotify()
+		started := async.NewNotify()
 		holdsAdmission := func(state *RuntimeState) bool {
 			return withOwner(state, func(owner *runtimeStateOwner) bool {
 				active, ok := owner.lifecycle[id]

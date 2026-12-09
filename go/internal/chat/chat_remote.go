@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -417,7 +418,7 @@ func chatRemoteResultFailureMessage(result chatRemoteResult) (string, bool) {
 	return err.Error(), true
 }
 
-func publishChatRemoteResult(results *core.Unbounded[chatRemoteResult], attached *atomic.Bool, result chatRemoteResult) {
+func publishChatRemoteResult(results *async.Unbounded[chatRemoteResult], attached *atomic.Bool, result chatRemoteResult) {
 	if !attached.Load() {
 		if message, ok := chatRemoteResultFailureMessage(result); ok {
 			slog.Error("detached chat operation failed", "error", message)
@@ -497,7 +498,7 @@ func (r chatRemoteOperationReceiver) recv(ctx context.Context) (chatRemoteOperat
 
 // remoteResults is the chat's receiving end of the result feed.
 type remoteResults struct {
-	receiver *core.Unbounded[chatRemoteResult]
+	receiver *async.Unbounded[chatRemoteResult]
 	attached *atomic.Bool
 }
 
@@ -525,7 +526,7 @@ type chatRemoteSupervisor struct {
 	operationSender *chatRemoteOperationSender
 	// results is nil once transferred or closed.
 	results   *remoteResults
-	resultsTx *core.Unbounded[chatRemoteResult]
+	resultsTx *async.Unbounded[chatRemoteResult]
 	attached  *atomic.Bool
 	// worker is nil once taken.
 	worker *core.JoinHandle[struct{}]
@@ -535,7 +536,7 @@ type chatRemoteSupervisor struct {
 // (ChatRemoteSupervisor::spawn).
 func spawnChatRemoteSupervisor(session client.SessionHandle, sessionManager client.SessionControl) *chatRemoteSupervisor {
 	operationsTx, operationsRx := newChatRemoteOperationQueue(chatRemoteQueueCapacity)
-	results := core.NewUnbounded[chatRemoteResult]()
+	results := async.NewUnbounded[chatRemoteResult]()
 	attached := &atomic.Bool{}
 	attached.Store(true)
 	worker := core.Spawn(func() struct{} {
@@ -586,7 +587,7 @@ func (s *chatRemoteSupervisor) recv(ctx context.Context) (chatRemoteResult, bool
 
 // transferResults hands the result feed to the composer: the receiver
 // follows accepted work, even when the worker-facing view is dropped.
-func (s *chatRemoteSupervisor) transferResults(updates *core.Unbounded[composerIoUpdate]) *remoteResultForwarder {
+func (s *chatRemoteSupervisor) transferResults(updates *async.Unbounded[composerIoUpdate]) *remoteResultForwarder {
 	results := s.results
 	if results == nil {
 		return nil
@@ -682,7 +683,7 @@ func runChatRemoteWorker(
 	session client.SessionHandle,
 	sessionManager client.SessionControl,
 	operations chatRemoteOperationReceiver,
-	results *core.Unbounded[chatRemoteResult],
+	results *async.Unbounded[chatRemoteResult],
 	attached *atomic.Bool,
 ) {
 	pending := newRemoteTasks()
@@ -760,7 +761,7 @@ func enqueueChatRemoteOperation(
 	sessionManager client.SessionControl,
 	operation chatRemoteOperation,
 	pending *remoteTasks,
-	results *core.Unbounded[chatRemoteResult],
+	results *async.Unbounded[chatRemoteResult],
 	attached *atomic.Bool,
 ) {
 	publish := func(result chatRemoteResult) { publishChatRemoteResult(results, attached, result) }

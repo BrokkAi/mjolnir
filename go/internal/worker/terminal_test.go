@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -96,7 +97,7 @@ func TestAShellLineCarriesTheCommandVerbatimAndQuotesTheArguments(t *testing.T) 
 // finishes. Its exit is already published, so teardown signals no process
 // group: the PID is never used.
 func registerStuckTerminal(t *testing.T, registry *TerminalRegistry, terminalID string) {
-	exit := core.NewWatch[*TerminalExit](&TerminalExit{})
+	exit := async.NewWatchCell[*TerminalExit](&TerminalExit{})
 	pending := make(chan struct{})
 	t.Cleanup(func() { close(pending) })
 	registry.mu.Lock()

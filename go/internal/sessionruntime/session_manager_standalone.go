@@ -18,6 +18,7 @@ import (
 	acpunstable "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -133,11 +134,11 @@ type StandaloneSession struct {
 	SubagentPeerAccepted     core.SharedSnapshot[map[string]struct{}]
 	subagentQueue            *SubagentQueueObserver
 	subagentQueueError       *string
-	historyJobs              *JoinSet[core.HistoryResult]
+	historyJobs              *async.JoinSet[core.HistoryResult]
 	historyExecute           HistoryExecutor
 	operatorPresenceRevision *uint64
-	historyActive            map[string]AbortHandle
-	guardianJobs             *JoinSet[core.GuardianReviewResult]
+	historyActive            map[string]async.AbortHandle
+	guardianJobs             *async.JoinSet[core.GuardianReviewResult]
 	guardianActive           map[string]struct{}
 	// lifetime is the context of what this connection starts (history and
 	// guardian jobs, the queue observer); Close cancels it.
@@ -160,7 +161,7 @@ type ConnectionActivityRelayChanged struct {
 // ConnectionActivityGuardianCompleted: a guardian review finished (or its task
 // failed, in which case Result.Err is set).
 type ConnectionActivityGuardianCompleted struct {
-	Result JoinResult[core.GuardianReviewResult]
+	Result async.JoinResult[core.GuardianReviewResult]
 }
 
 func (ConnectionActivityRelayChanged) isConnectionActivity()      {}
@@ -278,9 +279,9 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 		ProjectMemory:        target.ProjectMemory,
 		memorySyncTrigger:    true,
 		liveSyncTrigger:      &attach,
-		historyJobs:          NewJoinSet[core.HistoryResult](),
-		historyActive:        map[string]AbortHandle{},
-		guardianJobs:         NewJoinSet[core.GuardianReviewResult](),
+		historyJobs:          async.NewJoinSet[core.HistoryResult](),
+		historyActive:        map[string]async.AbortHandle{},
+		guardianJobs:         async.NewJoinSet[core.GuardianReviewResult](),
 		guardianActive:       map[string]struct{}{},
 		lifetime:             lifetime,
 		cancelLifetime:       cancelLifetime,
@@ -711,11 +712,11 @@ func (s *StandaloneSession) SyncInPlace(ctx context.Context) (bool, error) {
 // CPU usage reply when it was asked for.
 type syncReadsResult struct {
 	Changed  bool
-	CPUReply *Result[*core.SessionCpuUsage]
+	CPUReply *async.Result[*core.SessionCpuUsage]
 }
 
 func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadActor, cpu bool) (syncReadsResult, error) {
-	var cpuReply *Result[*core.SessionCpuUsage]
+	var cpuReply *async.Result[*core.SessionCpuUsage]
 	if s.ProtocolVersion() >= core.RelayOperatorAwayProtocol {
 		presence, err := relayBlocking(ctx, "read operator away setting", func() (core.OperatorPresence, error) {
 			return store.LoadOperatorPresence()
@@ -764,7 +765,7 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 		if err != nil {
 			return syncReadsResult{}, err
 		}
-		replies := map[string]Result[core.RelayResponsePayload]{}
+		replies := map[string]async.Result[core.RelayResponsePayload]{}
 		for index, method := range methods {
 			replies[method] = answers[index]
 		}
@@ -797,7 +798,7 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 		}
 		if reply, ok := replies["cpu_usage"]; ok {
 			delete(replies, "cpu_usage")
-			cpuResult := Result[*core.SessionCpuUsage]{Err: reply.Err}
+			cpuResult := async.Result[*core.SessionCpuUsage]{Err: reply.Err}
 			if reply.Err == nil {
 				if usage, isUsage := reply.Value.(core.RelayResponsePayloadCpuUsage); isUsage {
 					cpuResult.Value = usage.Usage
@@ -922,7 +923,7 @@ func (s *StandaloneSession) flushHistory(ctx context.Context) error {
 			if err := s.Client.CompleteHistoryRequest(ctx, completed.Value); err != nil {
 				return err
 			}
-		case errors.Is(completed.Err, ErrAborted):
+		case errors.Is(completed.Err, async.ErrAborted):
 			// Aborted because the worker no longer lists the request.
 			continue
 		default:
@@ -933,11 +934,11 @@ func (s *StandaloneSession) flushHistory(ctx context.Context) error {
 				if !more {
 					break
 				}
-				if result.Err != nil && !errors.Is(result.Err, ErrAborted) {
+				if result.Err != nil && !errors.Is(result.Err, async.ErrAborted) {
 					slog.Error("history task failed during cleanup", "error", result.Err.Error())
 				}
 			}
-			s.historyActive = map[string]AbortHandle{}
+			s.historyActive = map[string]async.AbortHandle{}
 		}
 	}
 }
@@ -973,7 +974,7 @@ func (s *StandaloneSession) applyHistory(ctx context.Context, pending []core.His
 func (s *StandaloneSession) cancelGuardianJobs() {
 	// Dropping the JoinSet aborts the tasks without waiting for a model.
 	s.guardianJobs.AbortAll()
-	s.guardianJobs = NewJoinSet[core.GuardianReviewResult]()
+	s.guardianJobs = async.NewJoinSet[core.GuardianReviewResult]()
 	s.guardianActive = map[string]struct{}{}
 }
 
@@ -992,7 +993,7 @@ func (s *StandaloneSession) applyGuardian(ctx context.Context, requests []core.G
 	}
 }
 
-func (s *StandaloneSession) deliverGuardianReview(ctx context.Context, result JoinResult[core.GuardianReviewResult]) error {
+func (s *StandaloneSession) deliverGuardianReview(ctx context.Context, result async.JoinResult[core.GuardianReviewResult]) error {
 	if result.Err == nil {
 		delete(s.guardianActive, result.Value.RequestID)
 		return s.Client.CompleteGuardianRequest(ctx, result.Value)

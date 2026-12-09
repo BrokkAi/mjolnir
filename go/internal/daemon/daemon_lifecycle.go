@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -449,7 +449,7 @@ func (r *RuntimeState) admitLifecycleModeInner(ctx context.Context, sessionID st
 // decision: a draining handoff (for a request that yields to it), the
 // running operation's result, a registry revision, or the caller's cancel.
 // Rust's biased `select!` takes the handoff first, and so does this.
-func (r *RuntimeState) waitLifecycleAdmissionChange(ctx context.Context, yieldsToDrain bool, result lifecycleWatch, revisions *sessionruntime.WatchReceiver[uint64], control *LifecycleControl) error {
+func (r *RuntimeState) waitLifecycleAdmissionChange(ctx context.Context, yieldsToDrain bool, result lifecycleWatch, revisions *async.WatchReceiver[uint64], control *LifecycleControl) error {
 	drained, stopDrain := watchDraining(ctx, yieldsToDrain)
 	defer stopDrain()
 	cancelled, stopCancelled := watchCancelled(ctx, control)
@@ -738,7 +738,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		destroyAdmission = admitted.Clone()
 		held.add(destroyAdmission.Release)
 	}
-	upgradeWork := controller.NewMutex(admitted)
+	upgradeWork := async.NewMutex(admitted)
 	var operationControl LifecycleControl
 	if control != nil {
 		operationControl = *control
@@ -756,17 +756,17 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		operationControl.GrantCommit()
 	}
 	cancelled := operationControl.Cancelled
-	resultTx, resultRx := sessionruntime.NewWatch[*lifecycleResult](nil)
+	resultTx, resultRx := async.NewWatch[*lifecycleResult](nil)
 	immediateAcceptance := acceptance == nil
 	if acceptance == nil {
-		acceptanceTx, acceptanceRx := sessionruntime.NewWatch(&sessionruntime.Result[struct{}]{})
+		acceptanceTx, acceptanceRx := async.NewWatch(&async.Result[struct{}]{})
 		// Its sender is gone: the acceptance can never change.
 		acceptanceTx.Close()
 		acceptance = acceptanceRx
 	}
-	var stallProgressChanged *controller.Notify
+	var stallProgressChanged *async.Notify
 	if watchCreateStall || kind == lifecycleKindUnpark {
-		stallProgressChanged = controller.NewNotify()
+		stallProgressChanged = async.NewNotify()
 	}
 	var moveGuard *sessionruntime.MoveMutationGuard
 	if kind == lifecycleKindMove {
@@ -889,14 +889,14 @@ type lifecycleTask struct {
 	operationControl        LifecycleControl
 	cancelled               *atomic.Bool
 	work                    lifecycleWork
-	upgradeWork             *controller.Mutex[*core.UpgradeWork]
+	upgradeWork             *async.Mutex[*core.UpgradeWork]
 	parkAdmission           *core.ForegroundAdmission
 	parkMemory              *core.ProjectMemorySyncGuard
 	watchCreateStall        bool
-	stallProgressChanged    *controller.Notify
+	stallProgressChanged    *async.Notify
 	supersededRestartIntent *string
 	moveOperationID         *string
-	resultTx                *sessionruntime.WatchSender[*lifecycleResult]
+	resultTx                *async.WatchSender[*lifecycleResult]
 	completedChannel        lifecycleWatch
 }
 
@@ -1336,7 +1336,7 @@ func (t *lifecycleTask) execute(ctx context.Context, sessionAdmission core.Sessi
 // lockStartupDelivery takes the session's startup delivery gate, polling the
 // cancel flag every 100 ms while it waits. It answers whether the gate is
 // held and whether the cancel ended the wait first.
-func (t *lifecycleTask) lockStartupDelivery(ctx context.Context, gate *controller.Mutex[struct{}]) (held bool, cancelled bool) {
+func (t *lifecycleTask) lockStartupDelivery(ctx context.Context, gate *async.Mutex[struct{}]) (held bool, cancelled bool) {
 	lockCtx, stopLock := context.WithCancel(ctx)
 	defer stopLock()
 	acquired := make(chan bool, 1)
@@ -1468,7 +1468,7 @@ func (l *lifecycleHold) Describe() core.HoldDetail {
 }
 
 type lifecycleAdmission struct {
-	value *controller.Mutex[*core.UpgradeWork]
+	value *async.Mutex[*core.UpgradeWork]
 }
 
 // Rust: `Drop::drop`.

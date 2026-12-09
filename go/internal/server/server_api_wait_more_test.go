@@ -21,6 +21,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -906,7 +907,7 @@ func TestWaitForClearWaitsForLiveSnapshotToReachCompletionFrontier(t *testing.T)
 		operational.Execution = execution
 		return workerView(materialized, operational, true, 1, nil)
 	}
-	liveTx, liveRx := sessionruntime.NewWatch(makeView(preClear, core.RelayExecutionStateRunning))
+	liveTx, liveRx := async.NewWatch(makeView(preClear, core.RelayExecutionStateRunning))
 	cleared := core.CommandResultWorker("api-clear", core.RelayCommandKindClearContext, core.CommandResultKindSucceeded, nil, nil)
 	cleared.AcceptedOrdinal = ptr(uint64(5))
 	backend := &FakeBackend{liveViewRx: liveRx}
@@ -1047,7 +1048,7 @@ func TestWaitPreservesMatchingJevAssessmentWhenRelayDisconnects(t *testing.T) {
 		})
 	}
 
-	liveTx, liveRx := sessionruntime.NewWatch(makeDisconnectedView(assessmentOf(&turn, core.StatusPending, nil)))
+	liveTx, liveRx := async.NewWatch(makeDisconnectedView(assessmentOf(&turn, core.StatusPending, nil)))
 	backend := &FakeBackend{
 		liveViewRx: liveRx,
 		turnStates: []*TurnState{{
@@ -1118,7 +1119,7 @@ func TestWaitForPromptStaysOpenWhenRelayDisconnectsWithStaleRunningSnapshot(t *t
 		CompletedAtMs:     6,
 		Outcome:           core.TurnOutcomeKindCompleted{StopReason: "end_turn"},
 	}
-	liveTx, liveRx := sessionruntime.NewWatch(workerView(running, runningOperational, false, 1, &client.ViewError{
+	liveTx, liveRx := async.NewWatch(workerView(running, runningOperational, false, 1, &client.ViewError{
 		Kind:    client.ViewErrorKindUnreachable,
 		Message: "disconnected before publishing completion",
 	}))

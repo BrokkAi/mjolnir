@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -50,13 +50,13 @@ type waitingNotice struct {
 	reason   string
 }
 
-func waitingNotices() *controller.Mutex[map[string]waitingNotice] {
+func waitingNotices() *async.Mutex[map[string]waitingNotice] {
 	return waitingNoticesNotices()
 }
 
 // Nested in `waiting_notices` in Rust.
-var waitingNoticesNotices = sync.OnceValue(func() *controller.Mutex[map[string]waitingNotice] {
-	return controller.NewMutex(map[string]waitingNotice{})
+var waitingNoticesNotices = sync.OnceValue(func() *async.Mutex[map[string]waitingNotice] {
+	return async.NewMutex(map[string]waitingNotice{})
 })
 
 func waitedMs(createdAtMs uint64) int64 {
@@ -290,7 +290,7 @@ func processPending(ctx context.Context, state *RuntimeState, sessions sessionru
 		machine   core.RecipientDelivery
 		pending   *string
 	}
-	active := sessionruntime.NewJoinSet[sessionDelivery]()
+	active := async.NewJoinSet[sessionDelivery]()
 	next := 0
 	for {
 		for active.Len() < sessionConcurrency && next < len(sessionIDs) {
@@ -336,7 +336,7 @@ func processPending(ctx context.Context, state *RuntimeState, sessions sessionru
 				if !joined {
 					return nil
 				}
-				if aborted.Err != nil && !errors.Is(aborted.Err, sessionruntime.ErrAborted) {
+				if aborted.Err != nil && !errors.Is(aborted.Err, async.ErrAborted) {
 					slog.Warn("mailbox delivery task failed during shutdown", "error", aborted.Err)
 				}
 			}

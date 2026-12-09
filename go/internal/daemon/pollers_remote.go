@@ -14,8 +14,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -33,20 +33,20 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 		return daemonfeed.RemoteDashboardWorkerPoller{}, err
 	}
 	metadata := &bootstrap.Projection.Metadata
-	alerts := core.NewUnbounded[daemonfeed.AlertBatch]()
+	alerts := async.NewUnbounded[daemonfeed.AlertBatch]()
 	if err := alerts.Send(daemonfeed.AlertBatch{Sequence: metadata.AlertHighSequence, Events: nil}); err != nil {
 		return daemonfeed.RemoteDashboardWorkerPoller{}, fmt.Errorf("initialize alert stream: %w", err)
 	}
 	alertSequence := metadata.AlertHighSequence
-	reviews := core.NewWatch(metadata.Reviews)
-	notices := core.NewWatch(metadata.Notices)
-	uiRequests := core.NewWatch(metadata.UIRequests)
-	quotas := core.NewWatch(metadata.Quotas.IntoInner())
-	capabilities := core.NewWatch(metadata.ProfileCapabilities.IntoInner())
-	config := core.NewWatch(RuntimeLaunchConfigFrom(metadata))
+	reviews := async.NewWatchCell(metadata.Reviews)
+	notices := async.NewWatchCell(metadata.Notices)
+	uiRequests := async.NewWatchCell(metadata.UIRequests)
+	quotas := async.NewWatchCell(metadata.Quotas.IntoInner())
+	capabilities := async.NewWatchCell(metadata.ProfileCapabilities.IntoInner())
+	config := async.NewWatchCell(RuntimeLaunchConfigFrom(metadata))
 	initialNativeAgents := bootstrap.Projection.NativeAgents
-	state := core.NewWatch(runtimeStateUpdate(bootstrap.Projection, core.SnapshotMap[string, core.NativeAgentView]{}))
-	health := core.NewWatch(daemonfeed.RuntimeFeedHealth{})
+	state := async.NewWatchCell(runtimeStateUpdate(bootstrap.Projection, core.SnapshotMap[string, core.NativeAgentView]{}))
+	health := async.NewWatchCell(daemonfeed.RuntimeFeedHealth{})
 	var initialScope map[string]struct{}
 	if bootstrap.Cursor != nil {
 		initialScope = maps.Clone(map[string]struct{}(bootstrap.Cursor.SubagentParents))
@@ -54,7 +54,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 	if initialScope == nil {
 		initialScope = map[string]struct{}{}
 	}
-	scopes := core.NewWatch(initialScope)
+	scopes := async.NewWatchCell(initialScope)
 	managerTask := channels.Shutdown.Task
 	requests := channels.Requests
 	targets := channels.Targets
@@ -88,7 +88,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 			state.Close()
 			health.Close()
 		}()
-		replica := controller.NewMutex(bootstrap)
+		replica := async.NewMutex(bootstrap)
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
 		feed := spawnRuntimeFeedWith(workspaceID,
@@ -239,7 +239,7 @@ func optionalStringEqual(a, b *string) bool {
 }
 
 // Only a new frontier or a nonempty batch can wake the alert consumer.
-func publishAlerts(tx *core.Unbounded[daemonfeed.AlertBatch], previous *uint64, metadata *client.RuntimeMetadata) error {
+func publishAlerts(tx *async.Unbounded[daemonfeed.AlertBatch], previous *uint64, metadata *client.RuntimeMetadata) error {
 	if *previous == metadata.AlertHighSequence && len(metadata.AlertEvents) == 0 {
 		return nil
 	}
@@ -255,7 +255,7 @@ func publishAlerts(tx *core.Unbounded[daemonfeed.AlertBatch], previous *uint64, 
 // republishes the whole snapshot whenever any session moves. Sending only
 // what changed keeps a streaming session from waking the surface for
 // reviews, notices, or quotas it already has.
-func sendIfChanged[T any](tx *core.Watch[T], value T) bool {
+func sendIfChanged[T any](tx *async.WatchCell[T], value T) bool {
 	return tx.SendIfModified(func(current *T) bool {
 		if reflect.DeepEqual(*current, value) {
 			return false
@@ -341,7 +341,7 @@ func optionalCardsEqual(a, b *core.SnapshotMap[string, client.NotificationCard])
 // The same for the records snapshot, whose revision moves with every
 // daemon publication even when nothing the surface shows did. The revision
 // is still kept current for the next reader, without a wakeup.
-func publishRuntimeState(tx *core.Watch[daemonfeed.RuntimeStateUpdate], next daemonfeed.RuntimeStateUpdate) bool {
+func publishRuntimeState(tx *async.WatchCell[daemonfeed.RuntimeStateUpdate], next daemonfeed.RuntimeStateUpdate) bool {
 	return tx.SendIfModified(func(current *daemonfeed.RuntimeStateUpdate) bool {
 		current.Revision = next.Revision
 		if runtimeStateUpdateEqual(current, &next) {
@@ -355,7 +355,7 @@ func publishRuntimeState(tx *core.Watch[daemonfeed.RuntimeStateUpdate], next dae
 // A handle for a session exists exactly while the daemon publishes a view for
 // it, which is while the daemon runs its relay actor. The daemon decides; this
 // surface only mirrors it, so no local record or lifecycle can strand a handle.
-func mirrorDaemonView(ctx context.Context, targetsArg *sessionruntime.WatchSender[[]WorkerPollTarget], publisher sessionruntime.RemoteSessionPublisher, sessionID string, view client.ManagedSessionView) error {
+func mirrorDaemonView(ctx context.Context, targetsArg *async.WatchSender[[]WorkerPollTarget], publisher sessionruntime.RemoteSessionPublisher, sessionID string, view client.ManagedSessionView) error {
 	targetsArg.SendIfModified(func(targets *[]WorkerPollTarget) bool {
 		for _, target := range *targets {
 			if target.SessionID == sessionID {
@@ -373,7 +373,7 @@ func mirrorDaemonView(ctx context.Context, targetsArg *sessionruntime.WatchSende
 	return publisher.Publish(ctx, sessionID, view)
 }
 
-func mirrorDaemonRemoval(targetsArg *sessionruntime.WatchSender[[]WorkerPollTarget], sessionID string) {
+func mirrorDaemonRemoval(targetsArg *async.WatchSender[[]WorkerPollTarget], sessionID string) {
 	targetsArg.SendIfModified(func(targets *[]WorkerPollTarget) bool {
 		before := len(*targets)
 		*targets = slices.DeleteFunc(slices.Clone(*targets), func(target WorkerPollTarget) bool {
@@ -388,7 +388,7 @@ func mirrorDaemonRemoval(targetsArg *sessionruntime.WatchSender[[]WorkerPollTarg
 // Deltas keep a held tail at the replica's cursor, so it is current. A tail
 // not held yet is fetched from the daemon as it was at that same cursor, so
 // the deltas that follow apply to it. Nothing here reads the store.
-func loadSessionTail(ctx context.Context, replica *controller.Mutex[client.RuntimeReplica], sessionID string) (storedProjection, error) {
+func loadSessionTail(ctx context.Context, replica *async.Mutex[client.RuntimeReplica], sessionID string) (storedProjection, error) {
 	held, ok := lockUnlessDone(ctx, replica)
 	if !ok {
 		return nil, ctx.Err()
@@ -450,7 +450,7 @@ func loadSessionTail(ctx context.Context, replica *controller.Mutex[client.Runti
 	}
 }
 
-func pollDaemonRuntime(ctx context.Context, replica *controller.Mutex[client.RuntimeReplica], afterRevision uint64, scopes *core.Watch[map[string]struct{}]) (client.RuntimeProjection, error) {
+func pollDaemonRuntime(ctx context.Context, replica *async.Mutex[client.RuntimeReplica], afterRevision uint64, scopes *async.WatchCell[map[string]struct{}]) (client.RuntimeProjection, error) {
 	for {
 		// Subscribing before the read marks the current scope seen: a
 		// change after it ends this long poll, as `borrow_and_update` then
@@ -629,7 +629,7 @@ func forwardRemoteSessionRequest(ctx context.Context, request sessionruntime.Rem
 		}
 		request.Reply.Send(err)
 	case sessionruntime.RemoteSessionRequestReviewer:
-		request.Reply.Send(sessionruntime.Result[client.ReviewerOutcome]{Err: errors.New("review capture is owned by the daemon")})
+		request.Reply.Send(async.Result[client.ReviewerOutcome]{Err: errors.New("review capture is owned by the daemon")})
 	}
 }
 

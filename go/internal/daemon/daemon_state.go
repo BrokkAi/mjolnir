@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -119,22 +120,22 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		initialRevision = uint64(micros)
 	}
 	revisions := newRuntimeRevisions(initialRevision)
-	workspacesTx, workspacesReceiver := sessionruntime.NewWatch(workspaces)
+	workspacesTx, workspacesReceiver := async.NewWatch(workspaces)
 	workspacesReceiver.Close()
 	// The host reads `[review]` at each trigger decision. The target
 	// refresher already reloads config.toml every 500 ms and installs the
 	// result here, so arming needs no reload machinery of its own.
-	reviewConfig := controller.NewMutex(controllerArg.Config.Review)
+	reviewConfig := async.NewMutex(controllerArg.Config.Review)
 	// A session's own review choice is read from the latest committed
 	// records, which the writer publishes without the owner's lock.
-	var committedSessions *core.Watch[store.CommittedPublication]
+	var committedSessions *async.WatchCell[store.CommittedPublication]
 	if store.DatabaseWriterInstalled() {
 		if subscribed, err := store.SubscribeCommittedState(); err == nil {
 			committedSessions = subscribed
 		}
 	}
-	profileCatalog := new(sessionruntime.OnceLock[*profilecatalog.ProfileCatalog])
-	reviewerRuntime := new(sessionruntime.OnceLock[*RuntimeState])
+	profileCatalog := new(async.OnceLock[*profilecatalog.ProfileCatalog])
+	reviewerRuntime := new(async.OnceLock[*RuntimeState])
 	reviewHost := spawnNotifying(
 		sessionManager,
 		func(sessionID string) core.ReviewConfig {
@@ -160,10 +161,10 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		reviewHost.ChildEnded(child, reason)
 	})
 	runtimeOwner.sessionGate = sessionGate
-	owner := controller.NewMutex(runtimeOwner)
-	var quotaReserveRefresh *controller.Notify
+	owner := async.NewMutex(runtimeOwner)
+	var quotaReserveRefresh *async.Notify
 	owner.With(func(held *runtimeStateOwner) { quotaReserveRefresh = held.quotaReserveRefresh })
-	recentLaunch, recentLaunchReceiver := sessionruntime.NewWatch[*core.RecentLaunch](nil)
+	recentLaunch, recentLaunchReceiver := async.NewWatch[*core.RecentLaunch](nil)
 	recentLaunchReceiver.Close()
 	state := &RuntimeState{
 		launchID:              nil,
@@ -173,11 +174,11 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		sessionManager:        sessionManager,
 		ownerField:            owner,
 		rejectedLogins:        &sessionruntime.DeliveryRegistry{},
-		credentialTargets:     core.NewWatch([]core.CredentialSyncTarget{}),
-		availabilityRequested: controller.NewNotify(),
+		credentialTargets:     async.NewWatchCell([]core.CredentialSyncTarget{}),
+		availabilityRequested: async.NewNotify(),
 		recentLaunch:          recentLaunch,
 		controllerLoader:      controllerLoader,
-		inactivityChanged:     controller.NewNotify(),
+		inactivityChanged:     async.NewNotify(),
 		projectsField:         new(mjimport.Catalog),
 		profileCatalog:        profileCatalog,
 		sessionGateField:      sessionGate,
@@ -201,11 +202,11 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 	initLocked(&state.sourceStopRecovery, map[string]sourceStopRecoveryState{})
 	initLocked(&state.workspaceCloses, map[string]*atomic.Bool{})
 	initLocked(&state.loginTerminals, map[string]loginInput{})
-	initLocked(&state.workspaceResumeAdmission, map[string]*controller.RwLock[struct{}]{})
+	initLocked(&state.workspaceResumeAdmission, map[string]*async.RwLock[struct{}]{})
 	initLocked(&state.startupPrompts, map[string]startupQueue{})
-	initLocked(&state.startupDeliveryGates, map[string]weak.Pointer[controller.Mutex[struct{}]]{})
+	initLocked(&state.startupDeliveryGates, map[string]weak.Pointer[async.Mutex[struct{}]]{})
 	initLocked(&state.interruptAdmissions, map[string][]interruptAdmissionEntry{})
-	initLocked(&state.borrowerRegistrationGates, map[string]weak.Pointer[controller.RwLock[struct{}]]{})
+	initLocked(&state.borrowerRegistrationGates, map[string]weak.Pointer[async.RwLock[struct{}]]{})
 	initLocked(&state.containerReservations, map[string]containerCapacityReservation{})
 	initLocked(&state.browser, defaultBrowserState())
 	return state
@@ -293,7 +294,7 @@ func (r *RuntimeState) projects() *mjimport.Catalog {
 	return r.projectsField
 }
 
-func (r *RuntimeState) borrowerRegistrationGate(sessionID string) *controller.RwLock[struct{}] {
+func (r *RuntimeState) borrowerRegistrationGate(sessionID string) *async.RwLock[struct{}] {
 	type workspaceOwnerID struct {
 		id string
 		ok bool
@@ -310,11 +311,11 @@ func (r *RuntimeState) borrowerRegistrationGate(sessionID string) *controller.Rw
 	}
 	gates := r.borrowerRegistrationGates.Lock()
 	defer r.borrowerRegistrationGates.Unlock()
-	maps.DeleteFunc(*gates, func(_ string, gate weak.Pointer[controller.RwLock[struct{}]]) bool { return gate.Value() == nil })
+	maps.DeleteFunc(*gates, func(_ string, gate weak.Pointer[async.RwLock[struct{}]]) bool { return gate.Value() == nil })
 	if existing := (*gates)[owned.id].Value(); existing != nil {
 		return existing
 	}
-	gate := controller.NewRwLock(struct{}{})
+	gate := async.NewRwLock(struct{}{})
 	(*gates)[owned.id] = weak.Make(gate)
 	return gate
 }
@@ -585,14 +586,14 @@ func (r *RuntimeState) prepareArchiveHandoff(ctx context.Context, sessionID stri
 	return fmt.Sprintf("%s %s", mjimport.ArchiveHandoffPreamble, handoff), nil
 }
 
-func (r *RuntimeState) startupDeliveryGate(sessionID string) *controller.Mutex[struct{}] {
+func (r *RuntimeState) startupDeliveryGate(sessionID string) *async.Mutex[struct{}] {
 	gates := r.startupDeliveryGates.Lock()
 	defer r.startupDeliveryGates.Unlock()
-	maps.DeleteFunc(*gates, func(_ string, gate weak.Pointer[controller.Mutex[struct{}]]) bool { return gate.Value() == nil })
+	maps.DeleteFunc(*gates, func(_ string, gate weak.Pointer[async.Mutex[struct{}]]) bool { return gate.Value() == nil })
 	if existing := (*gates)[sessionID].Value(); existing != nil {
 		return existing
 	}
-	gate := controller.NewMutex(struct{}{})
+	gate := async.NewMutex(struct{}{})
 	(*gates)[sessionID] = weak.Make(gate)
 	return gate
 }
@@ -676,13 +677,13 @@ func (r *RuntimeState) startupCanSubmit(sessionID string, moveOrigin *string, op
 
 // Hold the delivery reservation until worker acceptance, never across the
 // wait for a destination to appear. Each attempt uses the current actor.
-func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string, commandID string, moveOrigin *string) (sessionruntime.ManagedSessionHandle, *controller.Mutex[struct{}], error) {
+func (r *RuntimeState) waitForReadySession(ctx context.Context, sessionID string, commandID string, moveOrigin *string) (sessionruntime.ManagedSessionHandle, *async.Mutex[struct{}], error) {
 	deadline := time.Now().Add(30 * time.Minute)
 	// One attempt: the delivery gate is held for it, and handed to the caller
 	// only with a ready session.
 	type attempt struct {
 		handle sessionruntime.ManagedSessionHandle
-		gate   *controller.Mutex[struct{}]
+		gate   *async.Mutex[struct{}]
 		ready  bool
 		// checkDeadline: the attempt found the session not ready yet, so the
 		// wait is bounded; a Move still owning the source only waits.
@@ -923,11 +924,11 @@ func (r *RuntimeState) phoneStatus() client.WebViewerStatus {
 	return *status
 }
 
-func (r *RuntimeState) workspaces() *sessionruntime.WatchReceiver[[]core.WorkspaceRecord] {
+func (r *RuntimeState) workspaces() *async.WatchReceiver[[]core.WorkspaceRecord] {
 	return r.workspacesTx.Subscribe()
 }
 
-func (r *RuntimeState) Revisions() *sessionruntime.WatchReceiver[uint64] {
+func (r *RuntimeState) Revisions() *async.WatchReceiver[uint64] {
 	return r.revisions.subscribe()
 }
 
@@ -1834,8 +1835,8 @@ func (c childReview) holds() bool {
 	return c != childReviewClosed
 }
 
-func spawnRoleSync(path string, owner *controller.Mutex[runtimeStateOwner]) (*core.Unbounded[roleSyncRequest], *core.JoinHandle[struct{}]) {
-	requests := core.NewUnbounded[roleSyncRequest]()
+func spawnRoleSync(path string, owner *async.Mutex[runtimeStateOwner]) (*async.Unbounded[roleSyncRequest], *core.JoinHandle[struct{}]) {
+	requests := async.NewUnbounded[roleSyncRequest]()
 	task := core.Spawn(func() struct{} {
 		for {
 			request, ok := requests.Recv(context.Background())
@@ -2132,7 +2133,7 @@ func errorChainText(err error) string {
 }
 
 // initLocked sets what a lock guards before the lock is shared.
-func initLocked[T any](m *controller.Mutex[T], value T) {
+func initLocked[T any](m *async.Mutex[T], value T) {
 	slot := m.Lock()
 	*slot = value
 	m.Unlock()
@@ -2141,7 +2142,7 @@ func initLocked[T any](m *controller.Mutex[T], value T) {
 // lockUnlessDone takes the lock and returns the value it guards, or gives up
 // as soon as ctx ends (tokio's biased `select!` between `cancelled()` and
 // `lock()`). A lock acquired after the caller gave up is released at once.
-func lockUnlessDone[T any](ctx context.Context, m *controller.Mutex[T]) (*T, bool) {
+func lockUnlessDone[T any](ctx context.Context, m *async.Mutex[T]) (*T, bool) {
 	if ctx.Err() != nil {
 		return nil, false
 	}
@@ -2209,7 +2210,7 @@ func WithControllerOf[T any](r *RuntimeState, read func(*controller.Controller) 
 // answers its acknowledgement; the admission it holds ends after SQLite
 // answered. A panic ends the request like a dropped one: no acknowledgement,
 // no admission held.
-func runRoleSyncRequest(path string, owner *controller.Mutex[runtimeStateOwner], request roleSyncRequest) {
+func runRoleSyncRequest(path string, owner *async.Mutex[runtimeStateOwner], request roleSyncRequest) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Warn("role assignment sync task failed", "panic", recovered, "stack", string(debug.Stack()))
@@ -2233,7 +2234,7 @@ func runRoleSyncRequest(path string, owner *controller.Mutex[runtimeStateOwner],
 		owner.Unlock()
 	}
 	if request.ack != nil {
-		var outcome sessionruntime.Result[struct{}]
+		var outcome async.Result[struct{}]
 		if writeErr != nil {
 			outcome.Err = errors.New(writeErr.Error())
 		}

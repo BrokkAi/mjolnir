@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -363,11 +364,11 @@ func TestProcessStreamPipeAppliesEnvCwdAndRemoteSpecsCarrySshSession(t *testing.
 
 // failingTransferFakeEc2 is `FailingTransferFakeEc2`.
 type failingTransferFakeEc2 struct {
-	rules *Mutex[map[string][]Ec2IngressRule]
+	rules *async.Mutex[map[string][]Ec2IngressRule]
 }
 
 func newFailingTransferFakeEc2() *failingTransferFakeEc2 {
-	return &failingTransferFakeEc2{rules: NewMutex(map[string][]Ec2IngressRule{})}
+	return &failingTransferFakeEc2{rules: async.NewMutex(map[string][]Ec2IngressRule{})}
 }
 
 func (f *failingTransferFakeEc2) AuthorizeIngress(key *Ec2GrantKey, _ *Ec2GrantRoute, description string) error {

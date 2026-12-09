@@ -4,9 +4,9 @@ package daemon
 
 import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -68,7 +68,7 @@ type WorkerPollTarget = sessiontypes.RelaySessionTarget
 
 type capacityPollUpdate struct {
 	target                core.DeploymentCapacityTarget
-	Result                sessionruntime.Result[*core.DeploymentCapacityUsage]
+	Result                async.Result[*core.DeploymentCapacityUsage]
 	SampledAtEpochSeconds uint64
 	// The newest refresh request taken before the probe that produced
 	// `result` started. The probe measured the host after that request, so

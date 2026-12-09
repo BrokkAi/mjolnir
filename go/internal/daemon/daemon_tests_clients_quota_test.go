@@ -15,10 +15,9 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
-	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -212,7 +211,7 @@ func TestAQuotaRefreshRequestWakesTheDaemonsPollerAndFailsWithoutOne(t *testing.
 		t.Fatal("no quota poller is attached, so nothing can probe")
 	}
 
-	woken := core.NewUnbounded[quotaRefreshIntent]()
+	woken := async.NewUnbounded[quotaRefreshIntent]()
 	state.attachQuotaRefresh(woken)
 	for range 3 {
 		if err := api.HTTP.RefreshQuota(ctx); err != nil {
@@ -255,7 +254,7 @@ func TestAProbeQuotaRequestTargetsNamedProfilesEvenDisabledOnes(t *testing.T) {
 		t.Fatalf("unexpected refusal: %v", err)
 	}
 
-	woken := core.NewUnbounded[quotaRefreshIntent]()
+	woken := async.NewUnbounded[quotaRefreshIntent]()
 	state.attachQuotaRefresh(woken)
 	if err := api.HTTP.ProbeQuotaProfiles(ctx, []string{"dsh"}, true); err != nil {
 		t.Fatalf("probe the disabled profile: %v", err)
@@ -381,14 +380,14 @@ func TestPublishedQuotaReachesAnAttachedClientThroughTheRuntimeFeed(t *testing.T
 // inertLifecycle is an `ActiveLifecycle` of `kind` that is running and owns
 // nothing: the literal the guard tests insert into the registry.
 func inertLifecycle(kind lifecycleKind, startedAtEpochSeconds uint64, resumeWorkspaceID *string) *activeLifecycle {
-	_, result := sessionruntime.NewWatch[*lifecycleResult](nil)
-	_, acceptance := sessionruntime.NewWatch(&sessionruntime.Result[struct{}]{})
+	_, result := async.NewWatch[*lifecycleResult](nil)
+	_, acceptance := async.NewWatch(&async.Result[struct{}]{})
 	return &activeLifecycle{
 		origin:                core.LifecycleOriginPerson,
 		acceptance:            acceptance,
 		moveOperationID:       nil,
 		restartIntent:         nil,
-		upgradeWork:           controller.NewMutex[*core.UpgradeWork](nil),
+		upgradeWork:           async.NewMutex[*core.UpgradeWork](nil),
 		phase:                 lifecyclePhaseExecuting{},
 		operationID:           "resume-operation",
 		control:               NewLifecycleControl(),

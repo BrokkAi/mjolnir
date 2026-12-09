@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -237,7 +238,7 @@ func (p *pollableWorkerInputs) prepare() []sessiontypes.RelaySessionTarget {
 			copied := *operation
 			move = &copied
 		}
-		if target, ok := workerPollTarget(&ctrl, session, sessionruntime.Result[*core.MoveOperation]{Value: move}); ok {
+		if target, ok := workerPollTarget(&ctrl, session, async.Result[*core.MoveOperation]{Value: move}); ok {
 			targets = append(targets, target)
 		}
 	}
@@ -248,7 +249,7 @@ func (p *pollableWorkerInputs) prepare() []sessiontypes.RelaySessionTarget {
 // work receives copied inputs and reports its result back to this owner.
 type runtimeStateOwner struct {
 	controllerField controller.Controller
-	roleSync        *core.Unbounded[roleSyncRequest]
+	roleSync        *async.Unbounded[roleSyncRequest]
 	// The snapshot last handed to the persistence task. `None` after a write
 	// failed, so the next install retries the transition it swallowed.
 	lastRoleSnapshot *core.RoleAssignmentSnapshot
@@ -282,14 +283,14 @@ type runtimeStateOwner struct {
 	// Wakes the quota telemetry task when `[subagents.*]` or `[review]`
 	// changes, so refresh-time role protection follows an edited config
 	// within seconds instead of the 10-minute poll.
-	quotaReserveRefresh *controller.Notify
+	quotaReserveRefresh *async.Notify
 }
 
 type roleSyncRequest struct {
 	snapshot     core.RoleAssignmentSnapshot
 	observedAtMs int64
 	// Answers `Ok(())` once the snapshot is persisted, or the write's failure.
-	ack *sessionruntime.OneshotSender[sessionruntime.Result[struct{}]]
+	ack *async.OneshotSender[async.Result[struct{}]]
 	// Held from the queue until SQLite answers, so a daemon handoff waits for
 	// every accepted role-change write. Absent once the handoff has closed
 	// admission; the shutdown epilogue still drains the queue.
@@ -340,7 +341,7 @@ func (storeStateBootstrap) isStoreState()   {}
 func (storeStateCurrent) isStoreState()     {}
 func (storeStateUnavailable) isStoreState() {}
 
-func (r *runtimeStateOwner) installCredentials(inputs *pollableWorkerInputs, closing closingSnapshot, targetsArg []core.CredentialSyncTarget, publication *core.Watch[[]core.CredentialSyncTarget], wake *sessionruntime.CredentialWakes) bool {
+func (r *runtimeStateOwner) installCredentials(inputs *pollableWorkerInputs, closing closingSnapshot, targetsArg []core.CredentialSyncTarget, publication *async.WatchCell[[]core.CredentialSyncTarget], wake *sessionruntime.CredentialWakes) bool {
 	complete := r.pollableWorkerInputs() == inputs && r.closingSessions().equal(closing)
 	if !complete && len(targetsArg) == 0 {
 		return false
@@ -571,14 +572,14 @@ func (r *runtimeStateOwner) publishView(sessionID string, view client.ManagedSes
 	r.sessions.Insert(sessionID, runtime)
 }
 
-func (r *runtimeStateOwner) installConfig(config core.Config) *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]] {
+func (r *runtimeStateOwner) installConfig(config core.Config) *async.OneshotReceiver[async.Result[struct{}]] {
 	snapshot := core.RoleAssignmentSnapshotFromConfig(&config)
-	var ack *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]]
+	var ack *async.OneshotReceiver[async.Result[struct{}]]
 	if r.lastRoleSnapshot == nil || !r.lastRoleSnapshot.Equal(snapshot) {
 		persisted := snapshot
 		r.lastRoleSnapshot = &persisted
 		if r.roleSync != nil {
-			sender, receiver := sessionruntime.NewOneshot[sessionruntime.Result[struct{}]]()
+			sender, receiver := async.NewOneshot[async.Result[struct{}]]()
 			request := roleSyncRequest{
 				snapshot:     snapshot,
 				observedAtMs: core.EpochMillis(),
@@ -608,7 +609,7 @@ func (r *runtimeStateOwner) installConfig(config core.Config) *sessionruntime.On
 	return ack
 }
 
-func (r *runtimeStateOwner) roleSyncBarrier() *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]] {
+func (r *runtimeStateOwner) roleSyncBarrier() *async.OneshotReceiver[async.Result[struct{}]] {
 	if r.roleSync == nil {
 		return nil
 	}
@@ -620,7 +621,7 @@ func (r *runtimeStateOwner) roleSyncBarrier() *sessionruntime.OneshotReceiver[se
 	} else {
 		snapshot = core.RoleAssignmentSnapshotFromConfig(&r.controllerField.Config)
 	}
-	sender, receiver := sessionruntime.NewOneshot[sessionruntime.Result[struct{}]]()
+	sender, receiver := async.NewOneshot[async.Result[struct{}]]()
 	request := roleSyncRequest{snapshot: snapshot, observedAtMs: core.EpochMillis(), ack: sender}
 	if admission, err := core.UpgradeActivity("role assignment sync"); err == nil {
 		request.admission = admission
@@ -642,7 +643,7 @@ func (r *runtimeStateOwner) invalidateRoleSnapshot(snapshot *core.RoleAssignment
 	}
 }
 
-func (r *runtimeStateOwner) setRoleSync(sender *core.Unbounded[roleSyncRequest]) {
+func (r *runtimeStateOwner) setRoleSync(sender *async.Unbounded[roleSyncRequest]) {
 	r.roleSync = sender
 }
 
@@ -679,11 +680,11 @@ func newRuntimeStateOwner(controllerArg controller.Controller, reviewerEnded rev
 		backgroundPolicies:  map[string]backgroundPolicyState{},
 		store:               storeStateBootstrap{},
 		reviewerEnded:       reviewerEnded,
-		quotaReserveRefresh: controller.NewNotify(),
+		quotaReserveRefresh: async.NewNotify(),
 	}
 }
 
-func (r *runtimeStateOwner) installController(controllerArg controller.Controller) *sessionruntime.OneshotReceiver[sessionruntime.Result[struct{}]] {
+func (r *runtimeStateOwner) installController(controllerArg controller.Controller) *async.OneshotReceiver[async.Result[struct{}]] {
 	if _, bootstrap := r.store.(storeStateBootstrap); !bootstrap {
 		return r.installConfig(controllerArg.Config)
 	}
@@ -999,7 +1000,7 @@ func (r *RuntimeState) CredentialProfile(profileID string) (*core.HarnessProfile
 }
 
 // Rust: `CredentialSyncRuntime::credential_targets`.
-func (r *RuntimeState) CredentialTargets() *core.Watch[[]core.CredentialSyncTarget] {
+func (r *RuntimeState) CredentialTargets() *async.WatchCell[[]core.CredentialSyncTarget] {
 	return r.credentialTargets
 }
 

@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -242,12 +243,12 @@ type hostSweepLedgerKey struct {
 // The sweep's memory of unreachable hosts, per data directory so isolated
 // instances never share it. It is a retry delay only: the rows themselves
 // stay in SQLite, so a restarted daemon simply tries every host once.
-func leftoversHostSweepBackoff() *Mutex[map[hostSweepLedgerKey]hostSweepBackoff] {
+func leftoversHostSweepBackoff() *async.Mutex[map[hostSweepLedgerKey]hostSweepBackoff] {
 	return hostSweepBackoffLedger
 }
 
 // Nested in `host_sweep_backoff` in Rust: the one ledger of the process.
-var hostSweepBackoffLedger = NewMutex(map[hostSweepLedgerKey]hostSweepBackoff{})
+var hostSweepBackoffLedger = async.NewMutex(map[hostSweepLedgerKey]hostSweepBackoff{})
 
 func hostSweepKey(host string) (string, string) {
 	return core.CurrentDataLayout().Root(), host

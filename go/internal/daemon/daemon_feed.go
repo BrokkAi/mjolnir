@@ -14,10 +14,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -41,7 +41,7 @@ type runtimeHistory struct {
 		V0 uint64
 		V1 *server.ViewerSnapshot
 	}
-	browserWatch    *sessionruntime.WatchSender[server.ViewerSnapshot]
+	browserWatch    *async.WatchSender[server.ViewerSnapshot]
 	bytes           int
 	nativeOwners    nativeOwners
 	full            client.RuntimeProjection
@@ -366,7 +366,7 @@ func (r *RuntimeState) browserViews(requested *client.RuntimeCursor) (server.Bro
 	return history.browserViews(requested), nil
 }
 
-func (r *RuntimeState) subscribeBrowserViews() (*sessionruntime.WatchReceiver[server.ViewerSnapshot], error) {
+func (r *RuntimeState) subscribeBrowserViews() (*async.WatchReceiver[server.ViewerSnapshot], error) {
 	if _, err := r.captureRuntime(); err != nil {
 		return nil, err
 	}
@@ -374,7 +374,7 @@ func (r *RuntimeState) subscribeBrowserViews() (*sessionruntime.WatchReceiver[se
 	defer r.feed.Unlock()
 	current := history.latestBrowserView()
 	if history.browserWatch == nil {
-		sender, initial := sessionruntime.NewWatch(*current)
+		sender, initial := async.NewWatch(*current)
 		// Subscribers come from `Subscribe`; Rust drops the first receiver.
 		initial.Close()
 		history.browserWatch = sender
@@ -382,7 +382,7 @@ func (r *RuntimeState) subscribeBrowserViews() (*sessionruntime.WatchReceiver[se
 	return history.browserWatch.Subscribe(), nil
 }
 
-func (r *RuntimeState) followBrowserViews(ctx context.Context, revisions *sessionruntime.WatchReceiver[uint64]) error {
+func (r *RuntimeState) followBrowserViews(ctx context.Context, revisions *async.WatchReceiver[uint64]) error {
 	for revisions.Changed(ctx) == nil {
 		revisions.BorrowAndUpdate()
 		if _, err := core.SpawnBlockingIn(ctx, func() error {

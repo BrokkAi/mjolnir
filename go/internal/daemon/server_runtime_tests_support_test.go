@@ -11,11 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -104,9 +104,9 @@ func (p *phoneProjectSources) resolved(controllerArg *controller.Controller) cor
 
 // newConversationProjectionDispatcherWithPermits is projection.rs
 // `ConversationProjectionDispatcher::with_permits`.
-func newConversationProjectionDispatcherWithPermits(results sessionruntime.MpscSender[conversationProjectionResult], shutdown context.Context, permits int) conversationProjectionDispatcher {
+func newConversationProjectionDispatcherWithPermits(results async.MpscSender[conversationProjectionResult], shutdown context.Context, permits int) conversationProjectionDispatcher {
 	dispatcher := newConversationProjectionDispatcher(results, shutdown)
-	dispatcher.permits = controller.NewSemaphore(permits)
+	dispatcher.permits = async.NewSemaphore(permits)
 	return dispatcher
 }
 

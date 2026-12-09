@@ -3,6 +3,7 @@
 package daemonfeed
 
 import (
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -19,28 +20,28 @@ type AlertBatch struct {
 // RemoteDashboardWorkerPoller is every feed a dashboard follows from the
 // daemon's runtime publication.
 type RemoteDashboardWorkerPoller struct {
-	Alerts   *core.Unbounded[AlertBatch]
+	Alerts   *async.Unbounded[AlertBatch]
 	Updates  *sessionruntime.SessionManagerUpdates
 	Control  sessionruntime.SessionManagerControl
 	Shutdown *sessionruntime.SessionManagerShutdown
-	State    *core.Watch[RuntimeStateUpdate]
+	State    *async.WatchCell[RuntimeStateUpdate]
 	// SubagentParents is the sending side: the dashboard says which
 	// sessions' sub-agents it shows.
-	SubagentParents *core.Watch[map[string]struct{}]
+	SubagentParents *async.WatchCell[map[string]struct{}]
 	// Reviews the daemon is running for this workspace's sessions.
-	Reviews *core.Watch[[]client.RuntimeReviewView]
+	Reviews *async.WatchCell[[]client.RuntimeReviewView]
 	// Notices are background events the daemon wants reported once, oldest
 	// first.
-	Notices *core.Watch[[]client.RuntimeNotice]
+	Notices *async.WatchCell[[]client.RuntimeNotice]
 	// UIRequests are dashboard requests made on the person's behalf
 	// (`mj ui`), oldest first.
-	UIRequests *core.Watch[[]client.UiRequest]
+	UIRequests *async.WatchCell[[]client.UiRequest]
 	// Quotas is what the daemon knows about quota. The daemon is the only
 	// prober.
-	Quotas              *core.Watch[client.QuotaSnapshot]
-	ProfileCapabilities *core.Watch[core.ProfileCapabilitiesSnapshot]
-	Config              *core.Watch[RuntimeLaunchConfig]
-	Health              *core.Watch[RuntimeFeedHealth]
+	Quotas              *async.WatchCell[client.QuotaSnapshot]
+	ProfileCapabilities *async.WatchCell[core.ProfileCapabilitiesSnapshot]
+	Config              *async.WatchCell[RuntimeLaunchConfig]
+	Health              *async.WatchCell[RuntimeFeedHealth]
 }
 
 // RuntimeLaunchConfig is the configuration and launch verdicts from the

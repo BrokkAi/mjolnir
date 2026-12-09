@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
@@ -28,7 +29,7 @@ func TestAChildHandsBackOneReportPerTurn(t *testing.T) {
 	accepted := uint64(3)
 	view.Snapshot.Materialized.ActiveTurn = &core.MaterializedTurn{CommandID: "task", AcceptedOrdinal: &accepted, TurnStartPosition: 3, StartedAtMs: 1}
 	backendFor := func(id string) *ApiBackend {
-		script := &parkingScript{submitted: core.NewUnbounded[parkingSubmission]()}
+		script := &parkingScript{submitted: async.NewUnbounded[parkingSubmission]()}
 		session := &parkingScriptedSession{parkingViewSession: parkingViewSession{id: id, view: view}, script: script, ordinal: 1}
 		backend := NewApiBackend(client.NewSessionControl(parkingScriptedControl{session: session}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, newParkingTestExports(core.SessionStateRunning, nil, false))
 		return &backend

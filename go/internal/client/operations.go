@@ -10,7 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
 // CriticalOperationTracker counts the daemon-owned operations that hold a
@@ -24,7 +24,7 @@ type criticalOperationTrackerInner struct {
 	mu         sync.Mutex
 	operations map[uint64]criticalOperation
 	// changed carries a generation that moves on every begin and release.
-	changed *core.Watch[uint64]
+	changed *async.WatchCell[uint64]
 }
 
 type criticalOperation struct {
@@ -41,8 +41,8 @@ type CriticalOperationGuard struct {
 
 // NewCriticalOperationTracker is an empty tracker and the watch of its
 // generation, which moves whenever an operation begins or ends.
-func NewCriticalOperationTracker() (CriticalOperationTracker, *core.Watch[uint64]) {
-	changed := core.NewWatch[uint64](0)
+func NewCriticalOperationTracker() (CriticalOperationTracker, *async.WatchCell[uint64]) {
+	changed := async.NewWatchCell[uint64](0)
 	inner := &criticalOperationTrackerInner{operations: map[uint64]criticalOperation{}, changed: changed}
 	inner.nextID.Store(1)
 	return CriticalOperationTracker{inner: inner}, changed

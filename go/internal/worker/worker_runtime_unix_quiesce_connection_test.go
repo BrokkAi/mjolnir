@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -271,7 +272,7 @@ func TestQuiescencePipelinedInputCancelsDrainingInBothPaths(t *testing.T) {
 			}
 			defer stopCoordinator()
 			runtime := defaultConnectionRuntime()
-			runtime.preparation = core.NewWatch(snapshot)
+			runtime.preparation = async.NewWatchCell(snapshot)
 			connection := quiesceServe(t, relay, runtime)
 			frames := append(quiesceFrame("quiesce", quiesceTestRequest(root, "barrier-1", cut)), "{}\n"...)
 			if _, err := connection.client.Write(frames); err != nil {

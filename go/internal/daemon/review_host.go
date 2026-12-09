@@ -8,6 +8,7 @@
 package daemon
 
 import (
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/reviewhost"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -15,7 +16,7 @@ import (
 
 // Starts the host's task, reviewing through the real controller.
 func Spawn(control sessionruntime.SessionManagerControl, config reviewhost.ReviewConfigSource) reviewhost.TurnReviewHost {
-	return spawnNotifying(control, config, func() {}, nil, new(sessionruntime.OnceLock[*RuntimeState]))
+	return spawnNotifying(control, config, func() {}, nil, new(async.OnceLock[*RuntimeState]))
 }
 
 // Starts the production host and calls `changed` whenever a surface view

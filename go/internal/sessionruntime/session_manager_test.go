@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -243,7 +244,7 @@ func TestReconnectDelayBacksOffAndStopsAtTheCeiling(t *testing.T) {
 
 // Hard-won: #1037: A request-only sub-agent update must reach the drain before the worker socket ceiling.
 func TestANewSubagentRequestPublishesWithoutATranscriptChange(t *testing.T) {
-	viewTx, viewRx := NewWatch(client.ManagedSessionView{})
+	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
 	updatesTx, updatesRx := CoalescedUpdateChannel()
 
 	// Establish a baseline view and drain its first-publish notification.
@@ -275,7 +276,7 @@ func TestANewSubagentRequestPublishesWithoutATranscriptChange(t *testing.T) {
 }
 
 func TestPublishingRelayStateThatMovedWithoutTheFrontierNotifiesWatchers(t *testing.T) {
-	viewTx, viewRx := NewWatch(client.ManagedSessionView{})
+	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
 	updatesTx, updatesRx := CoalescedUpdateChannel()
 	PublishView("session-1", smViewAtOrdinal(7), viewTx, updatesTx)
 	updatesRx.TryRecv()
@@ -322,7 +323,7 @@ func TestASettledBackgroundTaskPublishesTheTurnItCanStillOpen(t *testing.T) {
 }
 
 func TestLosingTheRelayRepublishesTheSameSnapshotAsDisconnected(t *testing.T) {
-	viewTx, viewRx := NewWatch(client.ManagedSessionView{})
+	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
 	updatesTx, updatesRx := CoalescedUpdateChannel()
 	PublishView("session-1", smViewAtOrdinal(7), viewTx, updatesTx)
 	updatesRx.TryRecv()
@@ -533,7 +534,7 @@ func TestDelegationBypassesAnUnconsumedDashboardAndObservesRequestOnlyChanges(t 
 	updates, _ := CoalescedUpdateChannel()
 	updates.Observer = feed.Register("parent")
 	view := smViewAtOrdinal(1)
-	watch, _ := NewWatch(client.ManagedSessionView{})
+	watch, _ := async.NewWatch(client.ManagedSessionView{})
 	PublishView("parent", view, watch, updates)
 	_, observation, ok := observations.Recv(ctx)
 	if !ok || observation == nil {

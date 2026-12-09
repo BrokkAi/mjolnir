@@ -12,10 +12,10 @@ import (
 	"net"
 	"syscall"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // cancellationKey is the context key under which a daemon cancellation token
@@ -221,7 +221,7 @@ type writeResponseReplyKind struct {
 
 // Nested in `write_response` in Rust.
 type writeResponseResponseKind struct {
-	result sessionruntime.Result[writeResponseReplyKind]
+	result async.Result[writeResponseReplyKind]
 }
 
 // UnmarshalJSON reads `{"result": {"Ok": {"reply": ..}} | {"Err": ..}}`,
@@ -238,7 +238,7 @@ func (v *writeResponseResponseKind) UnmarshalJSON(data []byte) error {
 	case len(wire.Result) != 1:
 		return errors.New("expected an externally tagged result with one variant")
 	case wire.Result["Err"] != nil:
-		*v = writeResponseResponseKind{result: sessionruntime.Result[writeResponseReplyKind]{Err: errors.New("error")}}
+		*v = writeResponseResponseKind{result: async.Result[writeResponseReplyKind]{Err: errors.New("error")}}
 		return nil
 	case wire.Result["Ok"] != nil:
 		var reply struct {
@@ -250,7 +250,7 @@ func (v *writeResponseResponseKind) UnmarshalJSON(data []byte) error {
 		if reply.Reply == nil {
 			return errors.New("missing field `reply`")
 		}
-		*v = writeResponseResponseKind{result: sessionruntime.Result[writeResponseReplyKind]{Value: writeResponseReplyKind{reply: *reply.Reply}}}
+		*v = writeResponseResponseKind{result: async.Result[writeResponseReplyKind]{Value: writeResponseReplyKind{reply: *reply.Reply}}}
 		return nil
 	}
 	return errors.New("unknown variant of result, expected `Ok` or `Err`")

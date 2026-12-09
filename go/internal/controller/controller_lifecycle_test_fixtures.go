@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -24,7 +25,7 @@ import (
 // `core.CommandExecutor`, so it implements that interface.
 type DeferredCleanupExecutor struct {
 	core.CommandExecutorDefaults
-	Statuses Mutex[[]int32]
+	Statuses async.Mutex[[]int32]
 }
 
 // Rust: `CommandExecutor::pause_deadline`.

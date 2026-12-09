@@ -18,7 +18,7 @@
 //
 // Library replacements: rusqlite's Connection is store.Connection (and
 // store.Queryer for code that only runs statements), tokio's watch channel
-// core.Watch, serde_json::Value a JSON value in acp-go's jsonvalue
+// async.WatchCell, serde_json::Value a JSON value in acp-go's jsonvalue
 // representation (`any`), BTreeSet<String> a map[string]struct{}, and
 // tracing log/slog.
 //

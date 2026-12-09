@@ -18,6 +18,8 @@ import (
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
 // RelayWriterClosed is the error of an operation submitted to a writer that
@@ -129,13 +131,13 @@ type relayWriter struct {
 // spawnRelayWriter starts the goroutine that owns relay (Rust's
 // `writer::spawn`). After every write it publishes the drain gate and counts
 // the release before it delivers the reply.
-func spawnRelayWriter(relay *DurableRelay, gate *atomic.Pointer[drainGateSnapshot], released *relayReleaseWatch) *relayWriter {
+func spawnRelayWriter(relay *DurableRelay, gate *atomic.Pointer[drainGateSnapshot], released *async.WatchCell[uint64]) *relayWriter {
 	writer := &relayWriter{queue: newRelayWriterQueue(), exited: make(chan struct{})}
 	go writer.run(relay, gate, released)
 	return writer
 }
 
-func (w *relayWriter) run(relay *DurableRelay, gate *atomic.Pointer[drainGateSnapshot], released *relayReleaseWatch) {
+func (w *relayWriter) run(relay *DurableRelay, gate *atomic.Pointer[drainGateSnapshot], released *async.WatchCell[uint64]) {
 	defer close(w.exited)
 	finished := false
 	defer func() {
@@ -178,13 +180,13 @@ func (w *relayWriter) run(relay *DurableRelay, gate *atomic.Pointer[drainGateSna
 // gate is republished when its facts changed (an unchanged relay keeps the
 // same pointer), and the release is counted, which wakes the connections
 // waiting for a change.
-func publishRelayWrite(relay *DurableRelay, gate *atomic.Pointer[drainGateSnapshot], released *relayReleaseWatch) {
+func publishRelayWrite(relay *DurableRelay, gate *atomic.Pointer[drainGateSnapshot], released *async.WatchCell[uint64]) {
 	if next := relay.drainGateSnapshot(); *gate.Load() != next {
 		// A new snapshot is allocated only when the facts changed.
 		changed := next
 		gate.Store(&changed)
 	}
-	released.bump()
+	released.SendModify(func(count *uint64) { *count++ })
 }
 
 // relayReply is the oneshot a caller waits on: the value, or the writer

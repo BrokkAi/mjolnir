@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -69,13 +70,13 @@ func TestUnresponsiveLiveRelayWorkerIsRestartedAndReconnected(t *testing.T) {
 			}),
 		},
 	}
-	commandsTx, commandsRx := NewMpsc[ActorCommand](4)
+	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
 	_ = commandsTx
-	releases := core.NewUnbounded[ReturnedConnection]()
-	_, retirementRx := NewWatch(false)
-	viewTx, viewRx := NewWatch(client.ManagedSessionView{})
+	releases := async.NewUnbounded[ReturnedConnection]()
+	_, retirementRx := async.NewWatch(false)
+	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
-	_, recoveryRx := NewWatch(target.WorkerRecovery)
+	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
 	var cancelled atomic.Bool
 	foreground, err := updates.SessionGate.EnterForeground(context.Background(), core.LeasedRelaySession, "test reconnect lifecycle",
 		core.LifecycleOriginPerson, &cancelled, core.ProcessExecutor{})

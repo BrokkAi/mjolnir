@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
@@ -33,7 +34,7 @@ const usageReportRereadInterval = 30 * time.Second
 
 // sync starts a reader for the dashboard's current usage request, replacing
 // one for an earlier request. It reads every 30 seconds until a read fails.
-func (l *usageReportLoader) sync(dashboard *tui.DashboardState, updates *core.Unbounded[dashboardIoUpdate]) {
+func (l *usageReportLoader) sync(dashboard *tui.DashboardState, updates *async.Unbounded[dashboardIoUpdate]) {
 	generation, query, requested := dashboard.SessionUsageRequest()
 	if (l.generation == nil && !requested) || (l.generation != nil && requested && *l.generation == generation) {
 		return

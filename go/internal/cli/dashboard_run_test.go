@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -304,7 +305,7 @@ func TestAProseQuestionSurvivesWorkerPollingAndBackgroundProjection(t *testing.T
 		t.Fatal("the assessed projection is queued")
 	}
 	delete(pending, "session-1")
-	updates := core.NewUnbounded[dashboardIoUpdate]()
+	updates := async.NewUnbounded[dashboardIoUpdate]()
 	skipWhileUnported(t, "spawn_materialized_session_projection (cli-io, dashboard/io/spawn.rs)", func() {
 		spawnMaterializedSessionProjection(queued.projection, 0, tui.MaterializedProjectionCache{}, updates, make(chan struct{}, 1))
 	})

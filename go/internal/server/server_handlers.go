@@ -21,6 +21,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
@@ -622,7 +623,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 	if err != nil {
 		return nil, err
 	}
-	reply, outcomeRx := sessionruntime.NewOneshot[ActionOutcome]()
+	reply, outcomeRx := async.NewOneshot[ActionOutcome]()
 	if err := state.actionTx.Send(ctx, ControllerRequest{Action: decoded, Reply: reply}); err != nil {
 		return nil, apiErrorControllerUnavailable()
 	}

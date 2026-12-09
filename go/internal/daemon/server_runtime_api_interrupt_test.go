@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -17,7 +18,7 @@ func legacyInterruptBackend(recovered bool) (*ApiBackend, *parkingScript) {
 		accepted := uint64(10)
 		view.Snapshot.Materialized.ActiveTurn = &core.MaterializedTurn{CommandID: "newer-turn", AcceptedOrdinal: &accepted, TurnStartPosition: 11, StartedAtMs: 10}
 	}
-	script := &parkingScript{submitted: core.NewUnbounded[parkingSubmission]()}
+	script := &parkingScript{submitted: async.NewUnbounded[parkingSubmission]()}
 	session := &parkingScriptedSession{parkingViewSession: parkingViewSession{id: "child-1", view: view}, script: script, ordinal: 3}
 	backend := NewApiBackend(client.NewSessionControl(parkingScriptedControl{session: session}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, newParkingTestExports(core.SessionStateRunning, nil, false))
 	return &backend, script

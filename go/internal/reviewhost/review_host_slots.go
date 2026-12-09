@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -84,14 +85,14 @@ func Answer(reply *OpenReply, result error) {
 		return
 	}
 	if result != nil {
-		reply.Reply.Send(Result[any]{Err: result})
+		reply.Reply.Send(async.Result[any]{Err: result})
 		return
 	}
-	reply.Reply.Send(Result[any]{Value: reply.Accepted})
+	reply.Reply.Send(async.Result[any]{Value: reply.Accepted})
 }
 
 // Unexpected words an outcome the host did not ask for.
-func Unexpected(outcome Result[client.ReviewerOutcome]) string {
+func Unexpected(outcome async.Result[client.ReviewerOutcome]) string {
 	if outcome.Err != nil {
 		return outcome.Err.Error()
 	}

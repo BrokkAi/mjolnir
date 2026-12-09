@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -41,11 +42,11 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 				return request.CacheIdentity()
 			}
 			identity := identityFor(&config)
-			reports := controller.NewMutex(accounts.QuotaReportMap{"claude": {CacheIdentity: identity}})
-			sender, feed := sessionruntime.NewWatch(accounts.QuotaReportMap{"claude": {CacheIdentity: identity}})
+			reports := async.NewMutex(accounts.QuotaReportMap{"claude": {CacheIdentity: identity}})
+			sender, feed := async.NewWatch(accounts.QuotaReportMap{"claude": {CacheIdentity: identity}})
 			catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
 			catalog.Sync(&config)
-			refresh := core.NewUnbounded[quotaRefreshIntent]()
+			refresh := async.NewUnbounded[quotaRefreshIntent]()
 			backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
 			backend = backend.withQuotaReports(reports)
 			backend = backend.withQuotaPublications(feed)

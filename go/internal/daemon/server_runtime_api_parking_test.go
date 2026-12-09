@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -151,7 +152,7 @@ type parkingScript struct {
 	onFailure      func()
 	reservedSyncs  atomic.Int64
 	connectedAfter time.Time
-	submitted      *core.Unbounded[parkingSubmission]
+	submitted      *async.Unbounded[parkingSubmission]
 }
 type parkingScriptedSession struct {
 	parkingViewSession

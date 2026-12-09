@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -68,7 +68,7 @@ func TestACreateStoppedForShutdownBeforePublicationLeavesNothingToResume(t *test
 	state := testRuntimeStateLoadingTheStore(t)
 	control := NewLifecycleControl()
 	// The phone never publishes: the sender stays alive and silent.
-	publisher, publication := sessionruntime.NewOneshot[sessionruntime.Result[struct{}]]()
+	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 	defer publisher.Drop()
 	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 	defer cancel()

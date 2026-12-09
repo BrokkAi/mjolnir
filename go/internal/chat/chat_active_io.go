@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -158,7 +159,7 @@ func (c *ActiveChat) awaitWakeups(ctx context.Context) []pumpWakeup {
 }
 
 // tryRecv takes the next queued message without waiting.
-func tryRecv[T any](feed *core.Unbounded[T]) (T, bool) {
+func tryRecv[T any](feed *async.Unbounded[T]) (T, bool) {
 	return feed.Recv(remoteTryRecvContext)
 }
 

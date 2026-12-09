@@ -15,11 +15,11 @@ import (
 	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // Rust: `TerminalStreams::terminal_runtime_changes`.
@@ -35,7 +35,7 @@ func (r *RuntimeState) TerminalRuntimeChanges(ctx context.Context, request clien
 func (r *RuntimeState) TerminalAdoptRecovery(request client.RecoveryAdoptionRequest, shutdown context.Context, upgradeGate *core.Gate) server.TerminalStream {
 	token, cancelToken := context.WithCancel(shutdown)
 	control := adoptionCancellation{token: token, cancelToken: cancelToken, processes: new(atomic.Bool)}
-	tx, rx := sessionruntime.NewMpsc[*ndjsonLineLine](1)
+	tx, rx := async.NewMpsc[*ndjsonLineLine](1)
 	workControl := control
 	goLogged("recovery adoption", func() {
 		// A drain or a cancelled stream stops the adoption's processes; the
@@ -64,7 +64,7 @@ func (r *RuntimeState) TerminalAdoptRecovery(request client.RecoveryAdoptionRequ
 // line handed out last is released when the writer comes back for more or the
 // stream is closed.
 type adoptionStream struct {
-	rx    *sessionruntime.MpscReceiver[*ndjsonLineLine]
+	rx    *async.MpscReceiver[*ndjsonLineLine]
 	guard adoptionStreamGuard
 	mu    sync.Mutex
 	// pending is the line handed out last.
@@ -268,10 +268,10 @@ func (s *loginStream) Close() {
 	s.closeOutput.Do(func() { close(s.outputClosed) })
 }
 
-func (r *RuntimeState) streamAdoption(ctx context.Context, request client.RecoveryAdoptionRequest, output sessionruntime.MpscSender[*ndjsonLineLine], cancellation *adoptionCancellation) {
-	progress, waiting := sessionruntime.NewWatch[*[]string](nil)
+func (r *RuntimeState) streamAdoption(ctx context.Context, request client.RecoveryAdoptionRequest, output async.MpscSender[*ndjsonLineLine], cancellation *adoptionCancellation) {
+	progress, waiting := async.NewWatch[*[]string](nil)
 	defer waiting.Close()
-	installed, installation := sessionruntime.NewOneshot[controller.AdoptionPublication]()
+	installed, installation := async.NewOneshot[controller.AdoptionPublication]()
 	defer installation.Drop()
 	control := controller.AdoptionControl{
 		Cancelled:     cancellation.token,
@@ -510,7 +510,7 @@ type admissionHold interface {
 // Hyper can stop polling the body while its socket is backpressured. The
 // sender holds admission until the bytes leave Hyper's write queue or drain
 // cancels the delivery, even when the body itself is no longer being polled.
-func sendAdoptionResult[T admissionHold](ctx context.Context, output sessionruntime.MpscSender[*ndjsonLineLine], cancellation context.Context, event client.AdoptionEvent, admission T, acknowledged *sessionruntime.OneshotSender[struct{}]) {
+func sendAdoptionResult[T admissionHold](ctx context.Context, output async.MpscSender[*ndjsonLineLine], cancellation context.Context, event client.AdoptionEvent, admission T, acknowledged *async.OneshotSender[struct{}]) {
 	// However the delivery ends, the admission is released and then the
 	// acknowledgement is sent, as Rust drops the pair.
 	defer func() {
@@ -518,7 +518,7 @@ func sendAdoptionResult[T admissionHold](ctx context.Context, output sessionrunt
 		delivered := acknowledge{value: acknowledged}
 		delivered.Drop()
 	}()
-	onDrop, released := sessionruntime.NewOneshot[struct{}]()
+	onDrop, released := async.NewOneshot[struct{}]()
 	line := ndjsonLine(event, onDrop)
 	waitCtx, stopWaiting := contextEndedBy(ctx, cancellation)
 	defer stopWaiting()
@@ -533,7 +533,7 @@ func sendAdoptionResult[T admissionHold](ctx context.Context, output sessionrunt
 }
 
 type acknowledge struct {
-	value *sessionruntime.OneshotSender[struct{}]
+	value *async.OneshotSender[struct{}]
 	once  sync.Once
 }
 
@@ -550,7 +550,7 @@ func (a *acknowledge) Drop() {
 // ndjsonLine encodes one event as a line. acknowledged, when set, is sent once
 // the line's bytes have been released (Rust ties it to the last clone of the
 // `Bytes`). A line that cannot be encoded carries the error.
-func ndjsonLine(event any, acknowledged *sessionruntime.OneshotSender[struct{}]) *ndjsonLineLine {
+func ndjsonLine(event any, acknowledged *async.OneshotSender[struct{}]) *ndjsonLineLine {
 	line := &ndjsonLineLine{acknowledged: acknowledge{value: acknowledged}}
 	bytes, err := core.SerdeJSON(event)
 	if err != nil {
@@ -577,17 +577,17 @@ func (l *ndjsonLineLine) AsRef() []byte {
 
 // Worker quiescence is unbounded. Only the synchronous controller operations
 // leave async workers; the wait must never occupy a blocking-pool thread.
-func spawnAdoptionOperation[T any](operation func(ctx context.Context) (T, error)) *core.JoinHandle[sessionruntime.Result[T]] {
-	return core.Spawn(func() sessionruntime.Result[T] {
-		result := func() (result sessionruntime.Result[T]) {
+func spawnAdoptionOperation[T any](operation func(ctx context.Context) (T, error)) *core.JoinHandle[async.Result[T]] {
+	return core.Spawn(func() async.Result[T] {
+		result := func() (result async.Result[T]) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					slog.Error("adoption controller task panicked", "panic", recovered)
-					result = sessionruntime.Result[T]{Err: errors.New("adoption controller task panicked; check session state before retrying")}
+					result = async.Result[T]{Err: errors.New("adoption controller task panicked; check session state before retrying")}
 				}
 			}()
 			value, err := operation(context.Background())
-			return sessionruntime.Result[T]{Value: value, Err: err}
+			return async.Result[T]{Value: value, Err: err}
 		}()
 		if result.Err != nil {
 			slog.Error("adoption controller task failed", "error", errorChainText(result.Err))

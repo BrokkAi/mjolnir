@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -570,7 +571,7 @@ type ProfileCatalog struct {
 	noticeMu     sync.Mutex
 	notice       NoticeCallback
 	// revisions is tokio's watch channel of the publication revision.
-	revisions                  *core.Watch[uint64]
+	revisions                  *async.WatchCell[uint64]
 	legacyReviewUpgradeStarted atomic.Bool
 	configPath                 *string
 	// quotaReports is the daemon's latest quota report per profile. Without
@@ -590,7 +591,7 @@ type ProfileCatalog struct {
 func NewProfileCatalog(cancellation context.Context) *ProfileCatalog {
 	return &ProfileCatalog{
 		cancellation:      cancellation,
-		revisions:         core.NewWatch[uint64](0),
+		revisions:         async.NewWatchCell[uint64](0),
 		homeEditRetryWait: homeEditRetryWait,
 	}
 }
@@ -675,7 +676,7 @@ func (c *ProfileCatalog) publish() {
 // revisions: changed is closed by the first publish after the receiver last
 // caught up.
 type revisionReceiver struct {
-	watch   *core.Watch[uint64]
+	watch   *async.WatchCell[uint64]
 	changed <-chan struct{}
 	stop    func()
 }

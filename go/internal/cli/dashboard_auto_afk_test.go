@@ -13,14 +13,14 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // recordedTransport records each reported generation and holds the first
 // report until the test acknowledges it.
 type recordedTransport struct {
-	generations *core.Unbounded[uint64]
+	generations *async.Unbounded[uint64]
 	mu          sync.Mutex
 	// firstAck is taken by the first report; nil afterwards.
 	firstAck chan struct{}
@@ -47,10 +47,10 @@ func (t *recordedTransport) report(ctx context.Context, generation uint64) error
 // startRecordedReporter runs runReporter over a fresh signal watch, with no
 // interval and a two-second report deadline. stop aborts it and waits for
 // it to end.
-func startRecordedReporter() (signal *sessionruntime.WatchSender[activitySignal], observed *core.Unbounded[uint64], ack chan struct{}, stop func()) {
-	signal, receiver := sessionruntime.NewWatch(activitySignal{enabled: true})
+func startRecordedReporter() (signal *async.WatchSender[activitySignal], observed *async.Unbounded[uint64], ack chan struct{}, stop func()) {
+	signal, receiver := async.NewWatch(activitySignal{enabled: true})
 	errs := make(chan string, 1)
-	observed = core.NewUnbounded[uint64]()
+	observed = async.NewUnbounded[uint64]()
 	ack = make(chan struct{})
 	ctx, abort := context.WithCancel(context.Background())
 	worker := core.Spawn(func() struct{} {
@@ -63,7 +63,7 @@ func startRecordedReporter() (signal *sessionruntime.WatchSender[activitySignal]
 	}
 }
 
-func nextObservedGeneration(t *testing.T, observed *core.Unbounded[uint64]) uint64 {
+func nextObservedGeneration(t *testing.T, observed *async.Unbounded[uint64]) uint64 {
 	t.Helper()
 	generation, ok := observed.Recv(context.Background())
 	if !ok {

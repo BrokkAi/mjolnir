@@ -28,6 +28,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -207,7 +208,7 @@ func TestHandleEventResultReportsWhichEventsTheChatConsumed(t *testing.T) {
 
 func TestControlCQueuesAbandonedPromptPersistenceAndKeepsLocalHistory(t *testing.T) {
 	fixture := client.NewReplacementSessionTestFixture("abandoned-prompt", 72)
-	persistence := core.NewUnbounded[ChatDaemonRequest]()
+	persistence := async.NewUnbounded[ChatDaemonRequest]()
 	chat := ActiveChatOpenWithPersistence(
 		fixture.Stopped,
 		"bundle-1",
@@ -3456,11 +3457,11 @@ type delayedSubmitAnswer struct {
 // answer them, and whose prompt listings can be answered by the test.
 type delayedNativeSession struct {
 	delegate     client.SessionHandle
-	replies      *core.Unbounded[delayedSubmit]
-	submittedIDs *core.Unbounded[string]
+	replies      *async.Unbounded[delayedSubmit]
+	submittedIDs *async.Unbounded[string]
 	// history, when set, takes session-prompt listings instead of the
 	// delegate.
-	history *core.Unbounded[sessionPromptsCall]
+	history *async.Unbounded[sessionPromptsCall]
 }
 
 func (s *delayedNativeSession) ToolCallDetail(context.Context, string) (core.ToolCallDetailResult, error) {
@@ -3546,7 +3547,7 @@ func (s *delayedNativeSession) Reviewer(ctx context.Context, _ *string, action c
 }
 
 // activeRecv receives from a test feed within limit.
-func activeRecv[T any](t *testing.T, feed *core.Unbounded[T], limit time.Duration, failure string) T {
+func activeRecv[T any](t *testing.T, feed *async.Unbounded[T], limit time.Duration, failure string) T {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
@@ -3572,7 +3573,7 @@ func TestNativeAcknowledgementsSurviveDroppingTheViewThatSubmittedThem(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			observed := core.NewUnbounded[delayedSubmit]()
+			observed := async.NewUnbounded[delayedSubmit]()
 			session := client.NewSessionHandle(&delayedNativeSession{delegate: delegate, replies: observed})
 			source := ActiveChatOpen(session, "bundle", nil, fixture.Control, SessionHeaderIdentity{}, "", NewNotices())
 			decoded, err := base64.StdEncoding.DecodeString(activeTestImage(t).DataBase64)
@@ -3779,10 +3780,10 @@ func TestAnAcceptedPromptListsTheSessionsPromptsAgainForUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listings := core.NewUnbounded[sessionPromptsCall]()
+	listings := async.NewUnbounded[sessionPromptsCall]()
 	session := client.NewSessionHandle(&delayedNativeSession{
 		delegate: delegate,
-		replies:  core.NewUnbounded[delayedSubmit](),
+		replies:  async.NewUnbounded[delayedSubmit](),
 		history:  listings,
 	})
 	chat := activeOpenChat(t, session, nil, fixture.Control, SessionHeaderIdentity{}, "")
@@ -3826,10 +3827,10 @@ func TestStandbyAndParkedComposersKeepOneSessionHistoryRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listings := core.NewUnbounded[sessionPromptsCall]()
+	listings := async.NewUnbounded[sessionPromptsCall]()
 	session := client.NewSessionHandle(&delayedNativeSession{
 		delegate: delegate,
-		replies:  core.NewUnbounded[delayedSubmit](),
+		replies:  async.NewUnbounded[delayedSubmit](),
 		history:  listings,
 	})
 	defaults := core.DefaultConfig()
@@ -3947,8 +3948,8 @@ func TestUnconfirmedSubmissionCanBeResentWithItsIdentityOrDismissed(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		observed := core.NewUnbounded[delayedSubmit]()
-		observedIDs := core.NewUnbounded[string]()
+		observed := async.NewUnbounded[delayedSubmit]()
+		observedIDs := async.NewUnbounded[string]()
 		session := client.NewSessionHandle(&delayedNativeSession{
 			delegate:     delegate,
 			replies:      observed,

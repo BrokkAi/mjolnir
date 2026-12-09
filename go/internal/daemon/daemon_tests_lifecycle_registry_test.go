@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -504,15 +505,15 @@ func TestCompletedStopStaysVisibleUntilCleanupTakesOwnership(t *testing.T) {
 	state := testRuntimeState(t)
 	ctx, cancel := context.WithTimeout(t.Context(), lifecycleRegistryTestTimeout)
 	defer cancel()
-	complete, result := sessionruntime.NewWatch[*lifecycleResult](nil)
-	_, acceptance := sessionruntime.NewWatch(&sessionruntime.Result[struct{}]{})
+	complete, result := async.NewWatch[*lifecycleResult](nil)
+	_, acceptance := async.NewWatch(&async.Result[struct{}]{})
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.lifecycle["cleanup-gap"] = &activeLifecycle{
 			origin:                core.LifecycleOriginPerson,
 			acceptance:            acceptance,
 			moveOperationID:       nil,
 			restartIntent:         nil,
-			upgradeWork:           controller.NewMutex[*core.UpgradeWork](nil),
+			upgradeWork:           async.NewMutex[*core.UpgradeWork](nil),
 			phase:                 lifecyclePhaseExecuting{},
 			operationID:           "closing-operation",
 			control:               NewLifecycleControl(),
