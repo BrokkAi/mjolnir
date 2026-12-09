@@ -408,31 +408,59 @@ func canonicalWindowsPrefix(prefix string) (bool, string) {
 // Paths that compare 0 are what Rust's `Path ==` calls equal: a trailing or
 // repeated separator, or an inner `.`, does not make two paths differ.
 func comparePaths(a, b string) int {
-	left, right := pathComponents(a), pathComponents(b)
+	left, right := comparisonComponents(a), comparisonComponents(b)
 	for i := 0; i < len(left) && i < len(right); i++ {
-		if left[i].kind != right[i].kind {
-			return int(left[i].kind) - int(right[i].kind)
-		}
-		if left[i].kind == pathComponentRootDir {
-			continue
-		}
-		a, b := left[i].text, right[i].text
-		if runtime.GOOS == "windows" && left[i].kind == pathComponentPrefix {
-			av, an := canonicalWindowsPrefix(a)
-			bv, bn := canonicalWindowsPrefix(b)
-			if av != bv {
-				if av {
-					return -1
-				}
-				return 1
-			}
-			a, b = an, bn
-		}
-		if order := strings.Compare(a, b); order != 0 {
+		if order := compareComponents(left[i], right[i]); order != 0 {
 			return order
 		}
 	}
 	return len(left) - len(right)
+}
+
+// comparisonComponents is pathComponents for comparing paths. A UNC or
+// device prefix (`\\server\share`, `\\.\COM1`) is a root of its own, so
+// one written without a separator after it gets the root it implies, and
+// `\\server\share` equals `\\server\share\` (#1909). A drive (`C:`) is
+// relative to that drive's current directory, and a verbatim `\\?\` path
+// is taken as written, so neither gains a root.
+func comparisonComponents(path string) []pathComponent {
+	components := pathComponents(path)
+	if runtime.GOOS != "windows" || len(components) == 0 || components[0].kind != pathComponentPrefix {
+		return components
+	}
+	prefix := components[0].text
+	implicitRoot := len(prefix) > 2 && isPathSeparator(prefix[0]) && isPathSeparator(prefix[1]) &&
+		!strings.HasPrefix(prefix, `\\?\`)
+	if !implicitRoot || (len(components) > 1 && components[1].kind == pathComponentRootDir) {
+		return components
+	}
+	root := pathComponent{kind: pathComponentRootDir, start: components[0].end, end: components[0].end}
+	return append([]pathComponent{components[0], root}, components[1:]...)
+}
+
+// compareComponents orders two components at the same position: by kind,
+// then by text, with Windows prefixes compared in their canonical spelling
+// and every root equal to every other.
+func compareComponents(left, right pathComponent) int {
+	if left.kind != right.kind {
+		return int(left.kind) - int(right.kind)
+	}
+	if left.kind == pathComponentRootDir {
+		return 0
+	}
+	a, b := left.text, right.text
+	if runtime.GOOS == "windows" && left.kind == pathComponentPrefix {
+		av, an := canonicalWindowsPrefix(a)
+		bv, bn := canonicalWindowsPrefix(b)
+		if av != bv {
+			if av {
+				return -1
+			}
+			return 1
+		}
+		a, b = an, bn
+	}
+	return strings.Compare(a, b)
 }
 
 // ComparePaths is Rust's `Path` ordering for callers outside this package
@@ -447,7 +475,7 @@ func pathStripPrefix(path, base string) (string, bool) {
 	if !pathStartsWith(path, base) {
 		return "", false
 	}
-	left, prefix := pathComponents(path), len(pathComponents(base))
+	left, prefix := comparisonComponents(path), len(comparisonComponents(base))
 	if prefix == len(left) {
 		return "", true
 	}
@@ -455,14 +483,15 @@ func pathStripPrefix(path, base string) (string, bool) {
 }
 
 // pathStartsWith is Rust's `Path::starts_with`: whether `base` is a
-// component prefix of `path`.
+// component prefix of `path`. Components compare as comparePaths compares
+// them, so a path is within every spelling of a base it equals.
 func pathStartsWith(path, base string) bool {
-	left, right := pathComponents(path), pathComponents(base)
+	left, right := comparisonComponents(path), comparisonComponents(base)
 	if len(right) > len(left) {
 		return false
 	}
 	for i := range right {
-		if left[i].kind != right[i].kind || left[i].text != right[i].text {
+		if compareComponents(left[i], right[i]) != 0 {
 			return false
 		}
 	}
