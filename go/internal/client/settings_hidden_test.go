@@ -147,8 +147,11 @@ func TestPageActionPreservesTypedEnvironmentValuesThroughSave(t *testing.T) {
 	if !IsMarker(settingsPath(incoming, "mcp", "servers", "docs", "env", "API_KEY")) {
 		t.Error("the MCP server's literal is not hidden")
 	}
-	if from, _ := settingsString(settingsPath(incoming, "mcp", "servers", "docs", "env", "FROM", "from_env")); from != "HOME" {
-		t.Errorf("the MCP server's reference changed: %v", settingsPath(incoming, "mcp", "servers", "docs", "env", "FROM"))
+	if from := settingsPath(incoming, "mcp", "servers", "docs", "env", "FROM"); !wiretypes.SettingsEqual(from, settingsJSON(t, `{"from_env": "HOME"}`)) {
+		t.Errorf("the MCP server's reference changed: %s", settingsDisplay(from))
+	}
+	if shown := settingsDisplay(incoming); strings.Contains(shown, "mcp-secret") {
+		t.Errorf("the MCP server's literal is still in the shown draft: %s", shown)
 	}
 	settingsSet(&incoming, "edited-secret", "profiles", "old", "environment", "TOKEN")
 	settingsSet(&incoming, "new-secret", "profiles", "old", "environment", "NEW")
