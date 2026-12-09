@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -123,5 +124,87 @@ func TestSendMessageUsesATurnForAProtocol33Child(t *testing.T) {
 	pending, err := store.PendingMailboxEvents(10)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("pending = %#v, %v", pending, err)
+	}
+}
+
+func TestParentCheckinRequiresNewMailboxOrLegacyPromptAcceptance(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	exports := newParkingTestExports(core.SessionStateRunning, nil, true)
+	modern, _ := parkedScriptedBackend(exports, "child-1")
+	for _, spec := range []struct {
+		id   string
+		peer bool
+	}{{"mailbox", false}, {"mailbox", false}, {"peer-catchup", true}, {"peer-catchup", true}} {
+		if _, err := modern.deliverToOwnChild(t.Context(), "child-1", "continue", spec.id, 7, core.PeerEvidenceFromMailbox(spec.peer)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exports.mu.Lock()
+	checkins := append([]string(nil), exports.checkins...)
+	exports.checkins = nil
+	exports.mu.Unlock()
+	if !reflect.DeepEqual(checkins, []string{"child-1", "child-1"}) {
+		t.Fatalf("checkins = %v", checkins)
+	}
+	exports.setChildState(core.SessionStateStopped)
+	if _, err := modern.deliverToOwnChild(t.Context(), "child-1", "continue", "stopped", 7, core.PeerEvidenceFromMailbox(false)); err == nil {
+		t.Fatal("stopped child accepted message")
+	}
+	exports.mu.Lock()
+	n := len(exports.checkins)
+	exports.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("stopped checkins = %d", n)
+	}
+	exports.setChildState(core.SessionStateRunning)
+	exports.protocol = core.RelayLegacyMailboxProtocol
+	failure, failureScript := parkedScriptedBackend(exports, "child-1")
+	failureScript.failures = []bool{true}
+	if _, err := failure.deliverToOwnChild(t.Context(), "child-1", "continue", "failed-turn", 7, core.PeerEvidenceFromMailbox(false)); err == nil {
+		t.Fatal("unconfirmed failure accepted")
+	}
+	exports.mu.Lock()
+	n = len(exports.checkins)
+	exports.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("failed checkins = %d", n)
+	}
+	projection := core.MaterializedSessionEmpty("child-1")
+	projection.AppliedEventOrdinal = 9
+	projection.AppliedEventDigest = fmt.Sprintf("%064x", 9)
+	ordinal := uint64(9)
+	projection.QueuedPrompts = append(projection.QueuedPrompts, core.MaterializedQueuedPrompt{CommandID: core.GeneratedPromptSubagentInputID("replayed-turn"), Kind: core.QueuedCommandKindPrompt{}, Content: []any{}, QueuedAtMs: 1, AcceptedOrdinal: &ordinal})
+	if err := store.SaveMaterializedSession(&projection); err != nil {
+		t.Fatal(err)
+	}
+	legacy, delivered := parkedScriptedBackend(exports, "child-1")
+	replay, err := legacy.deliverToOwnChild(t.Context(), "child-1", "continue", "replayed-turn", 7, core.PeerEvidenceFromMailbox(false))
+	if err != nil || replay.TurnID == nil || *replay.TurnID != 9 {
+		t.Fatalf("replay = %#v, %v", replay, err)
+	}
+	if _, ok, _ := delivered.submitted.TryRecv(); ok {
+		t.Fatal("replay sent prompt")
+	}
+	exports.mu.Lock()
+	n = len(exports.checkins)
+	exports.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("replay checkins = %d", n)
+	}
+	accepted, err := legacy.deliverToOwnChild(t.Context(), "child-1", "continue", "new-turn", 7, core.PeerEvidenceFromMailbox(false))
+	if err != nil || accepted.TurnID == nil || *accepted.TurnID != 9 {
+		t.Fatalf("accepted = %#v, %v", accepted, err)
+	}
+	if _, ok, _ := delivered.submitted.TryRecv(); !ok {
+		t.Fatal("new prompt absent")
+	}
+	exports.mu.Lock()
+	checkins = append([]string(nil), exports.checkins...)
+	exports.mu.Unlock()
+	if !reflect.DeepEqual(checkins, []string{"child-1"}) {
+		t.Fatalf("checkins = %v", checkins)
 	}
 }
