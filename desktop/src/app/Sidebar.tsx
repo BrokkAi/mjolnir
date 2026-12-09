@@ -126,17 +126,22 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
           selected ? 'border-accent bg-raised' : shown ? 'border-line bg-raised/50' : 'border-transparent hover:bg-raised/60'
         }`}
       >
-        <button
-          type="button"
-          aria-label={folded ? 'Show sub-agents' : 'Hide sub-agents'}
-          onClick={event => {
-            event.stopPropagation();
-            setCollapsed(row.id, !folded);
-          }}
-          className={`mt-0.5 h-4 w-3 shrink-0 text-muted ${kids.length ? '' : 'invisible'}`}
-        >
-          {folded ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-        </button>
+        {kids.length > 0 ? (
+          <button
+            type="button"
+            aria-label={folded ? 'Show sub-agents' : 'Hide sub-agents'}
+            aria-expanded={!folded}
+            onClick={event => {
+              event.stopPropagation();
+              setCollapsed(row.id, !folded);
+            }}
+            className="mt-0.5 h-4 w-3 shrink-0 text-muted hover:text-fg"
+          >
+            {folded ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+          </button>
+        ) : (
+          <span className="w-3 shrink-0" aria-hidden />
+        )}
         <span className="mt-0.5">
           <AttentionGlyph attention={row.attention} />
         </span>

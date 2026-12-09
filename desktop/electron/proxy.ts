@@ -5,7 +5,7 @@
 // cookie, keeps a renewed one, and reacts when the local daemon was restarted
 // under the app.
 
-import type { Connections } from './connections.ts';
+import type { Connections, Target } from './connections.ts';
 import type { Fetch } from './daemon.ts';
 
 /** Request headers that describe the renderer's own origin and must not reach the daemon. */
@@ -36,9 +36,12 @@ export async function forward(request: Request, connections: Connections, fetchI
   // The body is read once so a refused request can be sent again unchanged.
   const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer();
 
+  /** The address and session the last attempt used, to tell whether they were since replaced. */
+  let used: Target | null = null;
   const send = async (): Promise<Response | null> => {
     await connections.settled();
     const target = connections.target();
+    used = target;
     if (!target) return null;
     const outgoing = new Headers(headers);
     if (target.cookie) outgoing.set('cookie', target.cookie);
@@ -52,6 +55,14 @@ export async function forward(request: Request, connections: Connections, fetchI
     await connections.noteCookies(target.origin, response);
     return response;
   };
+  /**
+   * Find the local daemon again, unless another request already did since
+   * this one was sent: then the newer address and session are simply used.
+   */
+  const recover = async (): Promise<void> => {
+    await connections.settled();
+    if (connections.target() === used) await connections.refreshLocal();
+  };
 
   let response: Response | null;
   try {
@@ -61,7 +72,7 @@ export async function forward(request: Request, connections: Connections, fetchI
     // and send the same request once more.
     if (response?.status === 401 && connections.activeIsLocal && url.pathname !== '/auth/session') {
       await response.arrayBuffer().catch(() => undefined);
-      await connections.refreshLocal();
+      await recover();
       response = await send();
     }
   } catch (error) {
@@ -71,7 +82,7 @@ export async function forward(request: Request, connections: Connections, fetchI
     // on another port. Find (and if needed start) it, then try once more. A
     // connection that was never made delivered nothing, so this is safe for
     // any method.
-    await connections.refreshLocal();
+    await recover();
     try {
       response = await send();
     } catch {

@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Bot, Eye, FileDiff, Info, LoaderCircle, RotateCw, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { getSessionDiff } from '@/api/client';
 import type { NativeAgent, SessionDiff, SessionRow } from '@/api/types';
-import { UnifiedDiffView } from '@/features/conversation/UnifiedDiffView';
 import { describeError } from '@/features/conversation/format';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
+import { DiffView } from './DiffView';
 import { snippet } from './model';
 import { useDesktop, type PanelMode } from './store';
 import { AttentionGlyph, Button, IconButton } from './ui';
@@ -14,14 +14,20 @@ function Empty({ children }: { children: ReactNode }) {
   return <div className="px-4 py-8 text-center text-muted">{children}</div>;
 }
 
+/** Above this many changed files the panel shows one file at a time. */
+const WHOLE_DIFF_FILE_LIMIT = 40;
+
 /**
- * The session's working-tree diff. The whole diff loads once per session and
- * again when a turn ends or the person asks; picking a file asks the daemon
- * for that path alone, as the web viewer does, so a large tree stays cheap.
+ * The session's working-tree diff. The daemon answers an unfiltered request
+ * with the file list and a summary, and a request that names paths with their
+ * patch. So the list loads first; the patch then loads for the selected file,
+ * or for every changed file when there are few enough to read as one diff.
+ * Both load again when a turn ends or the person asks.
  */
 function Changes({ session }: { session: SessionRow }) {
   const id = session.id;
-  const [diff, setDiff] = useState<SessionDiff | null>(null);
+  const [index, setIndex] = useState<SessionDiff | null>(null);
+  const [patch, setPatch] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [path, setPath] = useState<string | null>(null);
@@ -36,37 +42,63 @@ function Changes({ session }: { session: SessionRow }) {
   }, [working]);
 
   useEffect(() => {
-    setPath(null);
-    setDiff(null);
-  }, [id]);
-
-  useEffect(() => {
     const abort = new AbortController();
     setLoading(true);
     setError(null);
-    getSessionDiff(id, path ? { paths: [path] } : {}, abort.signal)
-      .then(result => setDiff(result))
+    getSessionDiff(id, {}, abort.signal)
+      .then(result => {
+        setIndex(result);
+        // A file that is no longer changed cannot stay selected.
+        setPath(current => (current && result.tracked_files?.some(file => file.path === current) ? current : null));
+      })
       .catch(failure => {
-        if (!abort.signal.aborted) setError(describeError(failure));
+        if (abort.signal.aborted) return;
+        setIndex(null);
+        setError(describeError(failure));
       })
       .finally(() => {
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [id, path, reload]);
+  }, [id, reload]);
 
-  const tracked = diff?.tracked_files ?? [];
-  const untracked = diff?.untracked_files ?? [];
+  const tracked = useMemo(() => index?.tracked_files ?? [], [index]);
+  const untracked = index?.untracked_files ?? [];
+  const tooMany = tracked.length > WHOLE_DIFF_FILE_LIMIT;
+  const wanted = useMemo(
+    () => (path ? [path] : tooMany ? [] : tracked.filter(file => !file.binary).map(file => file.path)),
+    [path, tooMany, tracked],
+  );
+  const wantedKey = wanted.join('\n');
+
+  useEffect(() => {
+    if (!index || wanted.length === 0) {
+      setPatch(null);
+      return;
+    }
+    const abort = new AbortController();
+    setPatch(null);
+    getSessionDiff(id, { paths: wanted }, abort.signal)
+      .then(result => setPatch(result.diff))
+      .catch(failure => {
+        if (!abort.signal.aborted) setError(describeError(failure));
+      });
+    return () => abort.abort();
+    // `wanted` is fully described by its joined key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, index, wantedKey]);
+
   const totals = tracked.reduce((sum, file) => ({ add: sum.add + (file.insertions ?? 0), del: sum.del + (file.deletions ?? 0) }), { add: 0, del: 0 });
+  const empty = index && tracked.length === 0 && untracked.length === 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-[12px] text-muted">
-        {diff ? (
+        {index ? (
           <span className="truncate">
-            {tracked.length} changed{untracked.length > 0 && `, ${diff.untracked_total ?? untracked.length} untracked`} ·{' '}
-            <span className="text-ok">+{totals.add}</span> <span className="text-danger">−{totals.del}</span> ·{' '}
-            <span className="font-mono">{(diff.base || 'base').slice(0, 10)}</span> → <span className="font-mono">{(diff.head || 'working tree').slice(0, 10)}</span>
+            {tracked.length} changed{untracked.length > 0 && `, ${index.untracked_total ?? untracked.length} untracked`} ·{' '}
+            <span className="text-ok">+{totals.add}</span> <span className="text-danger">−{totals.del}</span>
+            {index.base && <> · since <span className="font-mono">{index.base.slice(0, 9)}</span></>}
           </span>
         ) : (
           <span>Working tree changes</span>
@@ -78,23 +110,18 @@ function Changes({ session }: { session: SessionRow }) {
         </span>
       </div>
       {error && <p role="alert" className="border-b border-danger/40 bg-danger/10 px-3 py-2 text-[12px] text-danger">{error}</p>}
-      {loading && !diff && <Empty><LoaderCircle className="mx-auto size-5 animate-spin" aria-hidden /></Empty>}
-      {diff && tracked.length === 0 && untracked.length === 0 && !error && <Empty>This session has not changed any files.</Empty>}
-      {diff && (tracked.length > 0 || untracked.length > 0) && (
+      {loading && !index && <Empty><LoaderCircle className="mx-auto size-5 animate-spin" aria-hidden /></Empty>}
+      {empty && !error && <Empty>This session has not changed any files.</Empty>}
+      {index && !empty && (
         <>
           <ul className="max-h-[32%] shrink-0 overflow-y-auto border-b border-line py-1 font-mono text-[12px]" aria-label="Changed files">
-            {path && (
-              <li>
-                <button type="button" onClick={() => setPath(null)} className="w-full px-3 py-0.5 text-left font-sans text-accent hover:bg-raised">Show all files</button>
-              </li>
-            )}
             {tracked.map(file => (
               <li key={file.path}>
                 <button
                   type="button"
                   aria-pressed={path === file.path}
                   onClick={() => setPath(path === file.path ? null : file.path)}
-                  className={`flex w-full items-center gap-2 px-3 py-0.5 text-left hover:bg-raised ${path === file.path ? 'bg-raised' : ''}`}
+                  className={`flex w-full items-center gap-2 px-3 py-0.5 text-left hover:bg-raised ${path === file.path ? 'bg-raised text-fg' : ''}`}
                 >
                   <span className="min-w-0 flex-1 truncate" title={file.path}>{file.path}</span>
                   {file.binary ? <span className="text-muted">binary</span> : (
@@ -106,12 +133,25 @@ function Changes({ session }: { session: SessionRow }) {
             {untracked.map(file => (
               <li key={file} className="flex items-center gap-2 px-3 py-0.5 text-muted">
                 <span className="min-w-0 flex-1 truncate" title={file}>{file}</span>
-                <span className="shrink-0">untracked</span>
+                <span className="shrink-0 font-sans">untracked</span>
               </li>
             ))}
           </ul>
           <div className="min-h-0 flex-1 overflow-auto">
-            {diff.diff ? <UnifiedDiffView text={diff.diff} className="text-[12px]" /> : <Empty>No tracked changes to show{path ? ' for this file' : ''}.</Empty>}
+            {path && (
+              <button type="button" onClick={() => setPath(null)} className="block w-full border-b border-line px-3 py-1 text-left text-[12px] text-accent hover:bg-raised">
+                Showing {path}. Show all files
+              </button>
+            )}
+            {wanted.length === 0 ? (
+              <Empty>{tooMany ? `${tracked.length} files changed. Pick one above to read its diff.` : 'Only untracked or binary files changed; there is no diff to show.'}</Empty>
+            ) : patch === null ? (
+              !error && <Empty><LoaderCircle className="mx-auto size-5 animate-spin" aria-hidden /></Empty>
+            ) : patch ? (
+              <DiffView text={patch} />
+            ) : (
+              <Empty>No differences in {path ?? 'the changed files'}.</Empty>
+            )}
           </div>
         </>
       )}
