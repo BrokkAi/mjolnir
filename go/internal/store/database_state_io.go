@@ -912,6 +912,9 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 // (such as \u2028, \u2029, or \u003c) still preserves its spill reference when
 // re-encoded by core.SerdeJSON.
 func compactTranscriptBodyEqual(stored, current []byte) bool {
+	if !json.Valid(stored) || !json.Valid(current) {
+		return false
+	}
 	var left, right any
 	leftDec := json.NewDecoder(bytes.NewReader(stored))
 	leftDec.UseNumber()
