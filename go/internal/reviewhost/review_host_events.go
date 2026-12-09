@@ -40,16 +40,18 @@ type HostEventRespondReviewCheckin struct {
 }
 
 type HostEventRootCheckinSaved struct {
-	SessionID, Root string
-	Round           uint32
-	SupervisorRoots []string
-	BaselineRoots   []string
-	Supervisor      bool
-	Response        *async.OneshotSender[async.Result[store.RespondDecisionOutcome]]
-	Outcome         store.RespondDecisionOutcome
-	Changed         bool
-	Err             error
-	Reply           *async.OneshotSender[error]
+	ReconcileRequest uint64
+	Reconciled       *Prepared
+	SessionID, Root  string
+	Round            uint32
+	SupervisorRoots  []string
+	BaselineRoots    []string
+	Supervisor       bool
+	Response         *async.OneshotSender[async.Result[store.RespondDecisionOutcome]]
+	Outcome          store.RespondDecisionOutcome
+	Changed          bool
+	Err              error
+	Reply            *async.OneshotSender[error]
 }
 
 // HostEventRecordSupervisorCheckin records a supervisor check-in.
@@ -368,6 +370,9 @@ func dropHostEvent(event HostEvent) {
 	case HostEventRespondReviewCheckin:
 		event.Reply.Drop()
 	case HostEventRootCheckinSaved:
+		if event.Reconciled != nil {
+			event.Reconciled.release()
+		}
 		if event.Response != nil {
 			event.Response.Drop()
 		}
@@ -535,8 +540,9 @@ type OperationRequestFinishOverride struct{}
 // OperationRequestFinishBase: a baseline moved in Root: stop covering it with
 // declined findings.
 type OperationRequestFinishBase struct {
-	Root    string
-	Changed bool
+	ReviewBase *string
+	Root       string
+	Changed    bool
 }
 
 func (OperationRequestReserveOverride) isOperationRequest() {}
@@ -596,16 +602,18 @@ type PersistenceRequestSaveAcknowledged struct {
 }
 
 type PersistenceRequestSaveRootCheckin struct {
-	SessionID, Root string
-	Round           uint32
-	SupervisorRoots []string
-	BaselineRoots   []string
-	Supervisor      bool
-	ResponseInput   *store.RespondDecisionInput
-	Response        *async.OneshotSender[async.Result[store.RespondDecisionOutcome]]
-	Changed         bool
-	State           *core.TurnReviewState
-	Reply           *async.OneshotSender[error]
+	ReconcileRequest uint64
+	Reconciled       *Prepared
+	SessionID, Root  string
+	Round            uint32
+	SupervisorRoots  []string
+	BaselineRoots    []string
+	Supervisor       bool
+	ResponseInput    *store.RespondDecisionInput
+	Response         *async.OneshotSender[async.Result[store.RespondDecisionOutcome]]
+	Changed          bool
+	State            *core.TurnReviewState
+	Reply            *async.OneshotSender[error]
 }
 
 // PersistenceRequestSaveReviewerOutcome saves a reviewer's settled outcome.
@@ -1292,7 +1300,7 @@ func PersistenceLoop(ctx context.Context, environment ReviewEnvironment, events 
 					request.SupervisorRoots = saved.cleared
 				}
 			}
-			saved := HostEventRootCheckinSaved{SessionID: request.SessionID, Root: request.Root, Round: request.Round, SupervisorRoots: request.SupervisorRoots, BaselineRoots: request.BaselineRoots, Supervisor: request.Supervisor, Err: err, Reply: request.Reply, Response: request.Response, Outcome: result, Changed: request.Changed}
+			saved := HostEventRootCheckinSaved{SessionID: request.SessionID, Root: request.Root, Round: request.Round, SupervisorRoots: request.SupervisorRoots, BaselineRoots: request.BaselineRoots, ReconcileRequest: request.ReconcileRequest, Reconciled: request.Reconciled, Supervisor: request.Supervisor, Err: err, Reply: request.Reply, Response: request.Response, Outcome: result, Changed: request.Changed}
 			if err := events.Send(saved); err != nil {
 				dropHostEvent(saved)
 			}

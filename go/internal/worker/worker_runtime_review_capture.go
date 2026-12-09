@@ -198,16 +198,24 @@ func (c *reviewCapture) setReviewBase(ctx context.Context, path *string, commit 
 		if _, _, err := workerreview.SetReviewBase(git, root, laterCommit); err != nil {
 			return nil, err
 		}
+		reviewBase, err := workerreview.WorktreeReviewBaseState(git, root)
+		if err != nil {
+			return nil, err
+		}
 		return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadReviewBaseSet{
-			Root: root, Commit: laterCommit, Tree: laterTree, Changed: false,
+			Root: root, Commit: laterCommit, Tree: laterTree, Changed: false, ReviewBase: &reviewBase,
 		}}, nil
 	}
 	setCommit, setTree, err := workerreview.SetReviewBase(git, root, commit)
 	if err != nil {
 		return nil, err
 	}
+	reviewBase, err := workerreview.WorktreeReviewBaseState(git, root)
+	if err != nil {
+		return nil, err
+	}
 	return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadReviewBaseSet{
-		Root: root, Commit: setCommit, Tree: setTree, Changed: true,
+		Root: root, Commit: setCommit, Tree: setTree, Changed: true, ReviewBase: &reviewBase,
 	}}, nil
 }
 

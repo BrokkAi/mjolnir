@@ -296,8 +296,21 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 					owner.Part.RecordRootCheckin(event.Root, event.Round)
 				}
 			}
-		} else if event.Reply == nil && event.Response == nil {
+		} else if event.Supervisor {
 			slog.Warn("could not persist supervisor review check-in", "session_id", event.SessionID, "error", event.Err)
+		}
+		if event.Reconciled != nil {
+			if event.Err == nil {
+				s.prepared(event.ReconcileRequest, async.Result[Prepared]{Value: *event.Reconciled})
+			} else {
+				prep := s.Preparations[event.ReconcileRequest]
+				delete(s.Preparations, event.ReconcileRequest)
+				event.Reconciled.release()
+				s.Publish(event.SessionID)
+				if prep != nil {
+					prep.Reply.Send(async.Result[any]{Err: StartRefusal(fmt.Sprintf("could not reconcile review base: %s", event.Err))})
+				}
+			}
 		}
 		if event.Reply != nil {
 			event.Reply.Send(event.Err)

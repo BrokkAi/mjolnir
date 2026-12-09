@@ -211,7 +211,11 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 		state.PushFindings = nil
 	}
 	if findings, isFindings := verdict.(core.ReviewVerdictFindings); isFindings && verdict.IsComplete() {
-		state.RecordFindingsRound(roots, key.ReviewID)
+		bases := make(map[string]*string, len(deltas))
+		for _, delta := range deltas {
+			bases[delta.Root] = delta.ReviewBase
+		}
+		state.RecordFindingsRoundWithBases(roots, key.ReviewID, bases)
 		baseCommits := map[string]string{}
 		for _, delta := range deltas {
 			if delta.BaseCommit != nil {

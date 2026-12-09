@@ -498,6 +498,7 @@ const ReviewCheckinInterval uint32 = 3
 
 // ReviewChainState counts the findings rounds of one repository root.
 type ReviewChainState struct {
+	BaseState           *string              `json:"base_state,omitempty"`
 	CheckinDecisionID   *string              `json:"checkin_decision_id,omitempty"`
 	CheckinTarget       *ReviewCheckinTarget `json:"checkin_target,omitempty"`
 	Round               uint32               `json:"round"`
@@ -648,12 +649,21 @@ const DeclinedFindingsBytes = 24 * 1024
 // RecordFindingsRound counts review reviewID as one findings round of each
 // root, once.
 func (s *TurnReviewState) RecordFindingsRound(roots []string, reviewID string) {
+	s.RecordFindingsRoundWithBases(roots, reviewID, nil)
+}
+
+func (s *TurnReviewState) RecordFindingsRoundWithBases(roots []string, reviewID string, bases map[string]*string) {
 	for _, root := range roots {
 		if s.ReviewChains == nil {
 			s.ReviewChains = map[string]ReviewChainState{}
 		}
 		chain := s.ReviewChains[root]
 		if chain.LastCountedReviewID == nil || *chain.LastCountedReviewID != reviewID {
+			chain.BaseState = nil
+			if base := bases[root]; base != nil {
+				value := *base
+				chain.BaseState = &value
+			}
 			chain.CheckinDecisionID = nil
 			chain.CheckinTarget = nil
 			chain.Round = saturatingAddUint32(chain.Round, 1)

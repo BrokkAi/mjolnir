@@ -430,6 +430,11 @@ func capturePushableCommits(runner checkpoint.GitCommandRunner, root string, ses
 		}
 	}
 	delta.BaseKind = &kind
+	reviewBase, err := WorktreeReviewBaseState(runner, root)
+	if err != nil {
+		return PushCapture{}, err
+	}
+	delta.ReviewBase = &reviewBase
 	return PushCapture{Delta: delta, Base: base, HeadCommit: head, Stacked: stacked}, nil
 }
 
@@ -1002,6 +1007,33 @@ func CheckedGit(runner checkpoint.GitCommandRunner, root string, args []string) 
 		return nil, fmt.Errorf("git %s: %s", strings.Join(args, " "), captureLossy(output.Stderr))
 	}
 	return output.Stdout, nil
+}
+
+// WorktreeReviewBaseState identifies the worktree's selected full and stacked bases.
+func WorktreeReviewBaseState(runner checkpoint.GitCommandRunner, root string) (string, error) {
+	scope, err := checkpoint.SessionStartScope(runner, root)
+	if err != nil {
+		return "", err
+	}
+	raw, err := CheckedGit(runner, root, []string{"for-each-ref", "--format=%(refname)=%(objectname)", checkpoint.PushReviewBaseRef(scope), "refs/mj/push-base-stacked/"})
+	if err != nil {
+		return "", err
+	}
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		ref, oid, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		if name, ok := checkpoint.ReviewBaseRefName(scope, ref); ok {
+			lines = append(lines, name+":"+oid)
+		}
+	}
+	if len(lines) == 0 {
+		return "none", nil
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, "\n"), nil
 }
 
 // SetReviewBase makes revision the base of the next push review of root.

@@ -557,6 +557,10 @@ func cloneTurnReviewState(state core.TurnReviewState) core.TurnReviewState {
 	if state.ReviewChains != nil {
 		cloned.ReviewChains = make(map[string]core.ReviewChainState, len(state.ReviewChains))
 		for root, chain := range state.ReviewChains {
+			if chain.BaseState != nil {
+				base := *chain.BaseState
+				chain.BaseState = &base
+			}
 			cloned.ReviewChains[root] = chain
 		}
 	}

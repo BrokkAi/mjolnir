@@ -843,6 +843,22 @@ func PushReviewBaseStackedRef(scope string, remoteID string) (string, error) {
 	return "refs/mj/push-base-stacked/" + remoteID + "/" + digestBytes([]byte(scope)), nil
 }
 
+// ReviewBaseRefName identifies the scope-independent part of a worktree base ref.
+func ReviewBaseRefName(scope, ref string) (string, bool) {
+	if ref == PushReviewBaseRef(scope) {
+		return "full", true
+	}
+	tail, ok := strings.CutPrefix(ref, "refs/mj/push-base-stacked/")
+	if !ok {
+		return "", false
+	}
+	remote, digest, ok := strings.Cut(tail, "/")
+	if !ok || digest != strings.TrimPrefix(PushReviewBaseRef(scope), "refs/mj/push-base/") || ValidateReviewRemoteID(remote) != nil {
+		return "", false
+	}
+	return "stacked/" + remote, true
+}
+
 // MigrateReviewRef moves a legacy session-start ref without overwriting a
 // concurrent initializer or deleting a legacy value that changed after it
 // was read.

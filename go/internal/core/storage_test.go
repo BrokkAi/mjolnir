@@ -145,3 +145,20 @@ func TestReviewChainSupervisorCheckinSkipsCardBackedRoots(t *testing.T) {
 		t.Fatal("answer did not clear gate metadata")
 	}
 }
+
+func TestReviewChainBaseStateRemainsCompatibleWithOlderRows(t *testing.T) {
+	var chain ReviewChainState
+	if err := json.Unmarshal([]byte(`{"round":3,"checked_in_round":0}`), &chain); err != nil {
+		t.Fatal(err)
+	}
+	if chain.BaseState != nil || !chain.IsArmed() {
+		t.Fatalf("legacy state: %#v", chain)
+	}
+	var state TurnReviewState
+	base := "none"
+	state.RecordFindingsRoundWithBases([]string{"/repo"}, "review", map[string]*string{"/repo": &base})
+	base = "changed externally"
+	if got := state.ReviewChains["/repo"].BaseState; got == nil || *got != "none" {
+		t.Fatalf("base token was not copied: %v", got)
+	}
+}

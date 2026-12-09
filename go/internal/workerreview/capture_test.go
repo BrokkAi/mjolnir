@@ -1555,3 +1555,63 @@ func TestStackedOverrideBaselineStaysStackedAndCannotHideFullBaseline(t *testing
 		t.Fatal("a later review base was found")
 	}
 }
+
+func TestWorktreeReviewBaseStateTracksOnlySelectedRefs(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	git := checkpoint.SystemGit{}
+	before, err := WorktreeReviewBaseState(git, root)
+	if err != nil || before != "none" {
+		t.Fatalf("initial token %q: %v", before, err)
+	}
+	start := testsGit(root, "rev-parse", "HEAD")
+	tree := testsGit(root, "rev-parse", "HEAD^{tree}")
+	if err := checkpoint.RecordReviewedTree(git, root, tree, start); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SetReviewBase(git, root, start); err != nil {
+		t.Fatal(err)
+	}
+	full, err := WorktreeReviewBaseState(git, root)
+	if err != nil || full != "full:"+start {
+		t.Fatalf("full token %q: %v", full, err)
+	}
+	remote := "abcd1234"
+	if err := RecordReviewBaseWithScope(git, root, tree, start, &remote); err != nil {
+		t.Fatal(err)
+	}
+	both, err := WorktreeReviewBaseState(git, root)
+	if err != nil || both != full+"\nstacked/"+remote+":"+start {
+		t.Fatalf("stacked token %q: %v", both, err)
+	}
+	if err := checkpoint.RecordOverriddenTree(git, root, tree, start); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CapturePushableCommitsWithMode(git, root, start, ReviewBaseModeDefault); err != nil {
+		t.Fatal(err)
+	}
+	testsGit(root, "checkout", "-qb", "other")
+	pushTestCommit(t, root, "other")
+	testsGit(root, "checkout", "main")
+	testsGit(root, "merge", "--no-ff", "-qm", "merge", "other")
+	after, err := WorktreeReviewBaseState(git, root)
+	if err != nil || after != both {
+		t.Fatalf("ordinary git changed token %q: %v", after, err)
+	}
+	linked := filepath.Join(temp, "linked")
+	testsGit(root, "worktree", "add", "-qb", "linked-branch", linked)
+	scope, err := checkpoint.SessionStartScope(git, linked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testsGit(root, "update-ref", checkpoint.PushReviewBaseRef(scope), start)
+	stacked, err := checkpoint.PushReviewBaseStackedRef(scope, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testsGit(root, "update-ref", stacked, start)
+	relocated, err := WorktreeReviewBaseState(git, linked)
+	if err != nil || relocated != both {
+		t.Fatalf("relocated token %q: %v", relocated, err)
+	}
+}

@@ -63,6 +63,7 @@ func runSetBase(ctx context.Context, control sessionruntime.SessionManagerContro
 	if err != nil {
 		return nil, StartRefusal(err.Error())
 	}
+	// ReviewBase lets the next daemon reconcile a ref move if handoff wins.
 	admission.Release()
 	outcome, err := PushAction(ctx, control, sessionID, client.ReviewerActionSetReviewBase{Path: target, Commit: commit})
 	if err != nil {
@@ -72,7 +73,7 @@ func runSetBase(ctx context.Context, control sessionruntime.SessionManagerContro
 	if !isBase {
 		return nil, StartRefusal("the worker did not confirm the review base")
 	}
-	if err := link.AskSaved(ctx, OperationRequestFinishBase{Root: base.Root, Changed: base.Changed}); err != nil {
+	if err := link.AskSaved(ctx, OperationRequestFinishBase{Root: base.Root, Changed: base.Changed, ReviewBase: base.ReviewBase}); err != nil {
 		return nil, err
 	}
 	if !base.Changed {
@@ -81,7 +82,7 @@ func runSetBase(ctx context.Context, control sessionruntime.SessionManagerContro
 			{Key: "repository", Value: base.Root},
 			{Key: "commit", Value: base.Commit},
 			{Key: "tree", Value: base.Tree},
-			{Key: "message", Value: fmt.Sprintf("The review base already includes later reviewed commit %s; the base and declined findings are unchanged.", base.Commit)},
+			{Key: "message", Value: fmt.Sprintf("The review base already includes later reviewed commit %s.", base.Commit)},
 		}, nil
 	}
 	return jsonvalue.Object{

@@ -107,6 +107,10 @@ func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, stat
 	updated.ReviewChains = maps.Clone(state.ReviewChains)
 	result.chains = make(map[string]core.ReviewChainState)
 	for _, event := range events {
+		var existing bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1 AND target_session_id=?2)", event.Key, sessionID).Scan(&existing); err != nil {
+			return result, err
+		}
 		if body, ok := event.Body.(core.MailboxEventBodyReviewVerdict); ok {
 			if findings, ok := body.Verdict.(core.ReviewVerdictFindings); ok && findings.Evidence.Checkin != nil {
 				chain, exists := updated.ReviewChains[body.Repository]
@@ -122,7 +126,7 @@ func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, stat
 						target = core.ReviewCheckinTargetParent
 					}
 					var cardID *string
-					if subagent == nil && findings.Evidence.ChainRound != nil {
+					if !existing && subagent == nil && findings.Evidence.ChainRound != nil {
 						card, err := upsertReviewCheckinCardTx(tx, sessionID, reviewID, body.Repository, *findings.Evidence.ChainRound, findings.Synthesis)
 						if err != nil {
 							return result, err
@@ -147,12 +151,7 @@ func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, stat
 		if err != nil {
 			return result, err
 		}
-		// An older daemon may have queued this verdict before closing the review.
-		// Keep its immutable payload: a delivery may already hold a copy.
-		var existing bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1 AND target_session_id=?2)", event.Key, sessionID).Scan(&existing); err != nil {
-			return result, err
-		}
+		// Previously queued verdicts are immutable, and retain their chat gate.
 		if existing {
 			continue
 		}

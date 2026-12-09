@@ -106,6 +106,12 @@ func TestDeliverReviewVerdictAtomicAndRouting(t *testing.T) {
 			if chain.CheckinTarget == nil || *chain.CheckinTarget != wantTarget || (chain.CheckinDecisionID != nil) != !tc.child {
 				t.Fatalf("stored gate metadata: %#v", chain)
 			}
+			if !tc.child {
+				cleared, err := commitSupervisorCheckinWith(conn, "lead", &saved)
+				if err != nil || len(cleared) != 0 {
+					t.Fatalf("fresh card gate cleared by chat: %v %v", cleared, err)
+				}
+			}
 			rendered := core.RenderMailboxEvent(&out)
 			if tc.child && !tc.handback && (strings.Contains(rendered, "handback") || strings.Contains(rendered, "append_decision_context")) {
 				t.Fatalf("unavailable tools in verdict: %s", rendered)
@@ -267,13 +273,18 @@ func TestDeliverReviewVerdictReconcilesLegacyOutbox(t *testing.T) {
 				t.Fatal(err)
 			}
 			chain := saved.ReviewChains["/repo"]
-			if !chain.IsArmed() || chain.CheckinDecisionID == nil || len(saved.OpenReviews) != 0 {
+			if !chain.IsArmed() || chain.CheckinDecisionID != nil || len(saved.OpenReviews) != 0 {
 				t.Fatalf("review not closed with card gate: %#v", saved)
 			}
-			card, err := readDecision(conn, "lead", *chain.CheckinDecisionID)
-			if err != nil || card.Status != core.DecisionCardStatusOpen {
-				t.Fatalf("card %#v %v", card, err)
+			var count int
+			if err := conn.QueryRow("SELECT count(*) FROM decision_cards").Scan(&count); err != nil || count != 0 {
+				t.Fatalf("unexpected cards: %d %v", count, err)
 			}
+			cleared, err := commitSupervisorCheckinWith(conn, "lead", &saved)
+			if err != nil || len(cleared) != 1 || cleared[0] != "/repo" {
+				t.Fatalf("legacy chat did not clear: %v %v", cleared, err)
+			}
+
 		})
 	}
 }

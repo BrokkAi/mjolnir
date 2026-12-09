@@ -98,10 +98,11 @@ func (c *RelayClient) RecordOverridden(ctx context.Context, role *string, trees 
 // path, the commit, the tree and whether the base changed (Rust's
 // `(PathBuf, String, String, bool)`).
 type ReviewBase struct {
-	Path    string
-	Commit  string
-	Tree    string
-	Changed bool
+	ReviewBase *string
+	Path       string
+	Commit     string
+	Tree       string
+	Changed    bool
 }
 
 // SetReviewBase makes a reviewed or overridden commit the base of the next
@@ -119,7 +120,7 @@ func (c *RelayClient) SetReviewBase(ctx context.Context, role *string, path *str
 		return ReviewBase{}, err
 	}
 	if set, ok := payload.(core.RelayResponsePayloadReviewBaseSet); ok {
-		return ReviewBase{Path: set.Root, Commit: set.Commit, Tree: set.Tree, Changed: set.Changed}, nil
+		return ReviewBase{Path: set.Root, Commit: set.Commit, Tree: set.Tree, Changed: set.Changed, ReviewBase: set.ReviewBase}, nil
 	}
 	return ReviewBase{}, errors.New("relay returned an unexpected review base response")
 }

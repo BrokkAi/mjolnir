@@ -272,7 +272,14 @@ func (s *HostState) decide(operation uint64, sessionID string, name string, requ
 		return s.saved("push review override state", sessionID)
 	case OperationRequestFinishBase:
 		if !request.Changed {
-			return OperationAnswerDone{}, nil
+			owner := s.ReviewState[sessionID]
+			if owner == nil || request.ReviewBase == nil {
+				return OperationAnswerDone{}, nil
+			}
+			chain, ok := owner.Part.ReviewChains[request.Root]
+			if !ok || chain.BaseState == nil || *chain.BaseState == *request.ReviewBase {
+				return OperationAnswerDone{}, nil
+			}
 		}
 		// Stage the base move; the actor applies it only after the card and row commit.
 		candidate, err := s.Compose(sessionID)
