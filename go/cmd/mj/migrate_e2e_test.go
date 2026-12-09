@@ -41,6 +41,21 @@ import (
 // MaxAuthTries before OpenSSH tries the fixture's own key.
 var noSSHConfig = []string{"-F", "/dev/null", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"}
 
+// openSSHQuote is value as one word of OpenSSH's configuration syntax, which
+// sshd_config and `ssh -o` both parse: a path with a space would otherwise be
+// two words (UserKnownHostsFile takes a list of files). Inside double quotes a
+// backslash escapes a quote or a backslash.
+func openSSHQuote(value string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value) + `"`
+}
+
+// userKnownHosts is the `ssh -o` option naming the known_hosts file of a
+// session that reaches the fixture sshd. The unreachable `.invalid` machines in
+// config.toml keep the unquoted form: mj reads their `UserKnownHostsFile=`
+// argument itself (to copy it, and to decide a probe is not skipped), and no
+// OpenSSH ever opens that file.
+func userKnownHosts(path string) string { return "UserKnownHostsFile=" + openSSHQuote(path) }
+
 type sshd struct {
 	*groupChild
 	directory  string
@@ -104,7 +119,7 @@ func startSshd(t *testing.T) *sshd {
 	}
 	config := filepath.Join(directory, "sshd_config")
 	body := fmt.Sprintf("Port %d\nListenAddress 127.0.0.1\nHostKey %s\nPidFile %s\nAuthorizedKeysFile %s\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nAcceptEnv HOME SESSIONWIKI_DATA MJ_DAEMON_OWNER_PID MJ_CHAOS_ISOLATED MJ_TEST_HOOK MJ_TEST_HOOK_DIR MJ_TEST_RECEIVER_CONTROL\n",
-		port, host, filepath.Join(directory, "pid"), authorized)
+		port, openSSHQuote(host), openSSHQuote(filepath.Join(directory, "pid")), openSSHQuote(authorized))
 	if err := os.WriteFile(config, []byte(body), 0o666); err != nil {
 		t.Fatal(err)
 	}
@@ -249,20 +264,25 @@ func (w *world) migrationWithPaths(destination string, extra []string, hook stri
 		"--remote-command", filepath.Join(w.b.path(), "receive-mj"),
 		"--dest-data-dir", dataDir,
 		"--dest-config-dir", configDir)
-	hookEnv := ""
+	// SetEnv takes a word per variable, so each is quoted whole.
+	environment := []string{"HOME=" + w.b.path(), "SESSIONWIKI_DATA=" + w.wikiDir(true), fmt.Sprintf("MJ_DAEMON_OWNER_PID=%d", os.Getpid())}
 	if hook != "" {
 		if w.receiver == nil {
 			w.t.Fatalf("hook %s needs the receiver control channel: call hookedReceiver first", hook)
 		}
-		hookEnv = fmt.Sprintf(" MJ_CHAOS_ISOLATED=1 MJ_TEST_HOOK=%s MJ_TEST_HOOK_DIR=%s %s=%s",
-			hook, w.hooksDir, receiverControlEnv, w.receiver.address())
+		environment = append(environment, "MJ_CHAOS_ISOLATED=1", "MJ_TEST_HOOK="+hook, "MJ_TEST_HOOK_DIR="+w.hooksDir,
+			receiverControlEnv+"="+w.receiver.address())
+	}
+	var setEnv []string
+	for _, entry := range environment {
+		setEnv = append(setEnv, openSSHQuote(entry))
 	}
 	for _, arg := range append(slices.Clone(noSSHConfig), []string{
 		"-i", w.sshd.key,
 		"-p", strconv.Itoa(w.sshd.port),
 		"-o", "StrictHostKeyChecking=yes",
-		"-o", "UserKnownHostsFile=" + w.sshd.knownHosts,
-		"-o", fmt.Sprintf("SetEnv=HOME=%s SESSIONWIKI_DATA=%s MJ_DAEMON_OWNER_PID=%d%s", w.b.path(), w.wikiDir(true), os.Getpid(), hookEnv),
+		"-o", userKnownHosts(w.sshd.knownHosts),
+		"-o", "SetEnv=" + strings.Join(setEnv, " "),
 	}...) {
 		command.Args = append(command.Args, "--ssh-arg", arg)
 	}
@@ -1283,10 +1303,10 @@ func TestDryRunSourceProbeKeepsDestinationUntouched(t *testing.T) {
 		filepath.Join(w.b.path(), "receive-mj"),
 		"--dest-data-dir", filepath.Join(w.b.path(), "data"),
 		"--dest-config-dir", filepath.Join(w.b.path(), "config"))
-	for _, arg := range append(slices.Clone(noSSHConfig), "-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+knownHosts) {
+	for _, arg := range append(slices.Clone(noSSHConfig), "-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "StrictHostKeyChecking=yes", "-o", userKnownHosts(knownHosts)) {
 		command.Args = append(command.Args, "--ssh-arg", arg)
 	}
-	for _, arg := range append(slices.Clone(noSSHConfig), "-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "UserKnownHostsFile="+knownHosts) {
+	for _, arg := range append(slices.Clone(noSSHConfig), "-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", userKnownHosts(knownHosts)) {
 		command.Args = append(command.Args, "--source-ssh-arg", arg)
 	}
 	success(t, run(t, command))
@@ -1302,7 +1322,7 @@ func TestDryRunSourceProbeKeepsDestinationUntouched(t *testing.T) {
 		filepath.Join(w.b.path(), "receive-mj"),
 		"--dest-data-dir", filepath.Join(w.b.path(), "data"),
 		"--dest-config-dir", filepath.Join(w.b.path(), "config"))
-	for _, arg := range append(slices.Clone(noSSHConfig), "-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "UserKnownHostsFile="+knownHosts) {
+	for _, arg := range append(slices.Clone(noSSHConfig), "-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", userKnownHosts(knownHosts)) {
 		command.Args = append(command.Args, "--ssh-arg", arg)
 	}
 	for _, arg := range append(slices.Clone(noSSHConfig), "-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null") {
@@ -1413,7 +1433,7 @@ func TestLocalEngineAppearingDuringPresyncRequiresEngineProbe(t *testing.T) {
 	logPath := filepath.Join(w.a.path(), "new-engine.log")
 	command := w.migrationWithSource("127.0.0.1", nil, "", false)
 	command.Args = append(command.Args, "--source-host", "127.0.0.1")
-	for _, arg := range append(slices.Clone(noSSHConfig), "-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", "UserKnownHostsFile="+w.sshd.knownHosts) {
+	for _, arg := range append(slices.Clone(noSSHConfig), "-i", w.sshd.key, "-p", strconv.Itoa(w.sshd.port), "-o", userKnownHosts(w.sshd.knownHosts)) {
 		command.Args = append(command.Args, "--source-ssh-arg", arg)
 	}
 	migration := startMigration(t, withHook(command, "migrate_after_phase1", hooks), logPath)
@@ -1560,7 +1580,7 @@ func TestConfiguredDestinationSshToSelfIsProbedInPreflight(t *testing.T) {
 		if withIdentity {
 			extraArgs = append(extraArgs, "-i", w.sshd.key)
 		}
-		extraArgs = append(extraArgs, "-p", strconv.Itoa(w.sshd.port), "-o", "UserKnownHostsFile="+w.sshd.knownHosts)
+		extraArgs = append(extraArgs, "-p", strconv.Itoa(w.sshd.port), "-o", userKnownHosts(w.sshd.knownHosts))
 		mustWrite(t, filepath.Join(w.a.path(), "config/config.toml"),
 			[]byte(fmt.Sprintf("version = 1\n[phone]\nenabled = false\n[machines.morannon]\nkind = 'ssh'\nhost = '127.0.0.1'\nextra_args = %s\n", marshalString(t, extraArgs))), 0o666)
 	}
