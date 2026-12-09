@@ -30,12 +30,16 @@ import (
 // feedback. Make one with newNotificationsPane (Rust's Default).
 type NotificationsPane struct {
 	// priority is the deck's filter, selection and scroll position.
-	priority    priorityState
-	skipped     []SkippedCard
-	errors      map[string]string
-	gesture     *NotificationGesture
-	controls    []NotificationGesture
-	messageRead *NotificationMessageRead
+	priority priorityState
+	// priorityExpandedArea is where the last frame drew the expanded card;
+	// nil when Priority is not on screen. The wheel scrolls the card there
+	// and steps through the deck elsewhere in the viewport.
+	priorityExpandedArea *uv.Rectangle
+	skipped              []SkippedCard
+	errors               map[string]string
+	gesture              *NotificationGesture
+	controls             []NotificationGesture
+	messageRead          *NotificationMessageRead
 	// replies is keyed by session; iterate it in sorted key order, as
 	// Rust's BTreeMap does.
 	replies    map[string]*QuickReply
@@ -1461,7 +1465,8 @@ func renderPriorityCard(
 	inlineForm := formRequested && formOpen && formFits
 	sessionID := dashboard.notificationDestination(entry)
 	replyError := ""
-	if reply, ok := pane.replies[sessionID]; ok {
+	// Unsent-reply notes are for a card that can be replied to.
+	if reply, ok := pane.replies[sessionID]; ok && entry.allowsQuickReply() {
 		var messages []string
 		if reply.error != nil {
 			messages = append(messages, *reply.error)

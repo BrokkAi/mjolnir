@@ -789,6 +789,17 @@ func TestAFailureCardNeverSubmitsOrFillsAReply(t *testing.T) {
 	if gesture := dashboard.gestureForNotification(&dashboard.notificationEntries()[0], CommandIdNotificationSend); gesture.text != "" {
 		t.Fatalf("the gesture carries %q", gesture.text)
 	}
+	// Unsent text kept for the session is not offered on the failure either.
+	dashboard.quickReplyMut("broken").keepUnsent("older reply", nil)
+	rendered := strings.Join(drawn(dashboard, 140, 44), "\n")
+	for _, banned := range []string{"Saved draft", "Not sent", "Alt+Enter restores"} {
+		if strings.Contains(rendered, banned) {
+			t.Fatalf("the failure card offers %q:\n%s", banned, rendered)
+		}
+	}
+	if !strings.Contains(rendered, "Go to Session") {
+		t.Fatal("the failure card lost its buttons")
+	}
 	if action := dashboard.HandleKey(key(tea.KeyEnter)); action == nil {
 		t.Fatal("Enter does nothing")
 	} else if _, sent := action.(DashboardActionNotificationReply); sent {
@@ -835,5 +846,87 @@ func TestAShortPriorityViewportStepsThroughTheDeckFromItsTitle(t *testing.T) {
 	lines = newRatatuiTestTerminal(100, 44).drawPriority(dashboard, map[string]*chat.ActiveChat{})
 	if strings.Contains(lines[0], "‹") {
 		t.Fatalf("step buttons beside previews: %s", lines[0])
+	}
+}
+
+// Leaving the deck remembers the card that was expanded by default: a newer
+// card that arrives while the person is in the conversation does not take its
+// place.
+func TestPriorityReturnsToTheCardThatWasExpandedByDefault(t *testing.T) {
+	dashboard := priorityDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", 40)})
+	dashboard.focus = FocusNotifications
+	if dashboard.notifications.priority.selected != nil || entryIDs(dashboard)[0] != "dec_a" {
+		t.Fatal("the fixture starts on the default head")
+	}
+	dashboard.HandleKey(altKey('g'))
+	if dashboard.ViewingPriority() {
+		t.Fatal("Go to Session stayed on Priority")
+	}
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", 40), decisionAt("dec_b", "d2", 90)})
+	dashboard.ShowPriority()
+	if head := entryIDs(dashboard)[0]; head != "dec_a" {
+		t.Fatalf("returned to %q, not the card that was left", head)
+	}
+}
+
+// The wheel scrolls the expanded card where the pointer is over it, and steps
+// through the deck anywhere else, so cards hidden below the previews are
+// reachable.
+func TestThePriorityWheelScrollsTheCardOrStepsTheDeck(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	dashboard.state.Mut().Sessions.Clear()
+	for index := range 12 {
+		session := runningSession()
+		session.ID = fmt.Sprintf("n%02d", index)
+		session.Title = fmt.Sprintf("Waiter %02d", index)
+		session.ACPSessionTitle = nil
+		session.UpdatedAt = ""
+		dashboard.state.Mut().Sessions.Insert(session.ID, session)
+		serveAttention(dashboard, []string{session.ID}, core.SessionAttentionNeedsInput)
+		recency := uint64(1000 - index)
+		var lines []string
+		for line := range 60 {
+			lines = append(lines, fmt.Sprintf("body line %d", line))
+		}
+		message := strings.Join(lines, "\n")
+		details := dashboard.sessionDetails.Mut()
+		if *details == nil {
+			*details = map[string]*SessionDetail{}
+		}
+		(*details)[session.ID] = &SessionDetail{lastActivityAtMs: &recency, lastAgentMessage: &message}
+	}
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	drawn(dashboard, 140, 44)
+	expanded := *dashboard.notifications.priorityExpandedArea
+	if head := entryIDs(dashboard)[0]; head != "n00" {
+		t.Fatalf("head %q", head)
+	}
+	wheel := func(at uv.Position) {
+		dashboard.HandleMouse(mouseAt(tea.MouseWheelMsg{Button: tea.MouseWheelDown}, at))
+		drawn(dashboard, 140, 44)
+	}
+	// Over the card: its body scrolls, the selection stays.
+	wheel(uv.Pos(expanded.Min.X+4, expanded.Min.Y+2))
+	if dashboard.notifications.scroll == 0 || entryIDs(dashboard)[0] != "n00" {
+		t.Fatalf("scroll %d head %q", dashboard.notifications.scroll, entryIDs(dashboard)[0])
+	}
+	// Over a preview row: the deck steps.
+	expanded = *dashboard.notifications.priorityExpandedArea
+	wheel(uv.Pos(expanded.Min.X+4, expanded.Max.Y))
+	if head := entryIDs(dashboard)[0]; head != "n01" {
+		t.Fatalf("head %q after the wheel over a preview", head)
+	}
+	if dashboard.notifications.scroll != 0 {
+		t.Fatal("the new card opens at its beginning")
+	}
+	// Enough steps reach cards that were hidden behind the ▼ count.
+	for range 10 {
+		expanded = *dashboard.notifications.priorityExpandedArea
+		wheel(uv.Pos(expanded.Min.X+4, expanded.Max.Y))
+	}
+	if head := entryIDs(dashboard)[0]; head != "n11" {
+		t.Fatalf("the last card is not reachable: head %q", head)
 	}
 }

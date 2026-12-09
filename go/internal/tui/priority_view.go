@@ -61,6 +61,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		shown:             true,
 	}
 	dashboard.notificationsArea = &area
+	pane.priorityExpandedArea = nil
 	focused := dashboard.focus == FocusNotifications
 
 	deck := dashboard.priorityDeck()
@@ -193,6 +194,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		entry := &deck[index]
 		if index == selected {
 			card := uv.Rect(inner.Min.X, y, inner.Dx(), expandedHeight)
+			pane.priorityExpandedArea = &card
 			renderPriorityCard(frame, card, dashboard, entry, text, activeChat, focused)
 			y += expandedHeight
 			continue

@@ -132,6 +132,12 @@ func (d *DashboardState) ShowPriority() {
 
 // ShowSession makes the selected session the main viewport.
 func (d *DashboardState) ShowSession() {
+	// Leaving the deck remembers the card that was expanded, even when it
+	// was only the head by default: a newer card must not take its place
+	// while the person is away.
+	if d.mainView == MainViewPriority && d.notifications.priority.selected == nil {
+		d.selectPriorityCard(0)
+	}
 	d.mainView = MainViewSession
 	d.normalizeFocus()
 }
@@ -333,4 +339,15 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 		d.ShowPriority()
 	}
 	return DashboardActionNone{}
+}
+
+// wheelPriority is one wheel notch over the Priority viewport: over the
+// expanded card it scrolls the card, anywhere else it steps through the deck,
+// which the next frame scrolls into view.
+func (d *DashboardState) wheelPriority(direction, column, row int) {
+	if area := d.notifications.priorityExpandedArea; area != nil && rectContains(*area, column, row) {
+		d.scrollNotification(int16(3 * direction))
+		return
+	}
+	d.movePriorityCard(direction)
 }
