@@ -88,15 +88,17 @@ func TestRouterLayersWrapRoutesFromTheInnermostAndSplitRouteLayersFromLayers(t *
 	if got := strings.Join(order, "|"); got != "router in|route in|method in|method out|route out|router out" {
 		t.Fatalf("layer order = %s", got)
 	}
-	// The 404 passes through Layer's layers only. The 405 of /a also passes
-	// through the layer its own route carries, as a MethodRouter's layer wraps
-	// its fallback; /b was added after the layers, so it has none.
+	// The 404 passes through Layer's layers only. The 405 of /a passes through
+	// every layer of its path, RouteLayer's included: axum's Router::route_layer
+	// wraps each path's method router with its fallback, which is why the Rust
+	// daemon answers a wrong method without credentials with 401 and not 405.
+	// /b was added after the layers, so it has none.
 	order = nil
 	if code := request(handler, http.MethodGet, "/missing", nil, "").Code; code != 404 || strings.Join(order, "|") != "router in|router out" {
 		t.Fatalf("404 = %d through %v", code, order)
 	}
 	order = nil
-	if code := request(handler, http.MethodPost, "/a", nil, "").Code; code != 405 || strings.Join(order, "|") != "router in|method in|method out|router out" {
+	if code := request(handler, http.MethodPost, "/a", nil, "").Code; code != 405 || strings.Join(order, "|") != "router in|route in|method in|method out|route out|router out" {
 		t.Fatalf("405 = %d through %v", code, order)
 	}
 	order = nil

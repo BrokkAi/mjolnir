@@ -786,11 +786,9 @@ type routerRoute struct {
 	middleware []routerLayer
 }
 
-// routerLayer is one layer of a route. routeOnly marks a layer `RouteLayer`
-// added: it runs for a matched method only, not for the 405 of its path.
+// routerLayer is one layer of a route.
 type routerLayer struct {
 	middleware Middleware
-	routeOnly  bool
 }
 
 // NewRouter is `Router::new()`.
@@ -826,11 +824,14 @@ func (r *Router) Layer(middleware Middleware) *Router {
 }
 
 // RouteLayer is axum's `Router::route_layer`: the middleware wraps every route
-// added so far, but only a request that matches a route reaches it, so an
-// authentication layer does not turn a 404 or a 405 into a 401.
+// added so far, but only a request whose path matches a route reaches it, so
+// an authentication layer does not turn a 404 into a 401. It wraps each
+// path's whole method router, the 405 of a method the path does not serve
+// included: a request without credentials is refused before it learns which
+// methods exist.
 func (r *Router) RouteLayer(middleware Middleware) *Router {
 	for i := range r.routes {
-		r.routes[i].middleware = append(r.routes[i].middleware, routerLayer{middleware: middleware, routeOnly: true})
+		r.routes[i].middleware = append(r.routes[i].middleware, routerLayer{middleware: middleware})
 	}
 	return r
 }
@@ -1081,12 +1082,10 @@ func (h *routerHandler) runChain(r *http.Request, layers []Middleware, final fun
 	return next(r)
 }
 
-func routeLayers(layers []routerLayer, matched bool) []Middleware {
-	var out []Middleware
-	for _, layer := range layers {
-		if matched || !layer.routeOnly {
-			out = append(out, layer.middleware)
-		}
+func routeLayers(layers []routerLayer) []Middleware {
+	out := make([]Middleware, len(layers))
+	for i, layer := range layers {
+		out[i] = layer.middleware
 	}
 	return out
 }
@@ -1106,14 +1105,17 @@ func (h *routerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return StatusResponse(http.StatusNotFound), nil
 		})
 	} else if route, head := group.route(r.Method); route == nil {
-		response = h.runChain(r, routeLayers(group.routes[0].middleware, false), func(*http.Request) (*Response, error) {
-			refusal := StatusResponse(http.StatusMethodNotAllowed)
-			refusal.Header.Set("Allow", group.allowHeader())
-			return refusal, nil
+		response = h.runChain(r, routeLayers(group.routes[0].middleware), func(*http.Request) (*Response, error) {
+			return StatusResponse(http.StatusMethodNotAllowed), nil
 		})
+		// axum's method router names the path's methods on whatever answers
+		// a method it does not serve, a layer's refusal as much as the 405.
+		if response.Header.Get("Allow") == "" {
+			response.Header.Set("Allow", group.allowHeader())
+		}
 	} else {
 		request, invalid := h.withPathValues(r, group, values)
-		response = h.runChain(request, routeLayers(route.middleware, true), func(request *http.Request) (*Response, error) {
+		response = h.runChain(request, routeLayers(route.middleware), func(request *http.Request) (*Response, error) {
 			if invalid != nil {
 				return nil, invalid
 			}
