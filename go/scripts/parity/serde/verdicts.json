@@ -140,6 +140,62 @@
   "mj-worker/src/worker_runtime/util_mcp/cron.rs::Job::missing-type": {
    "verdict": "false-positive",
    "note": "Serialize-only view; Go writes the same members (worker_runtime_util_mcp_cron.go:60-75)."
+  },
+  "mj-client/src/runtime_feed.rs::RuntimeDelta::key-only-in-go::key=decision_cards; go_type=KeyChanges[core.DecisionCard]": {
+   "verdict": "intentional",
+   "note": "Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope); no Rust source names them (git grep for decision_card, DecisionCard, open_cards, propose_decision, respond-decision in *.rs finds nothing). Rust RuntimeDelta (mj-client/src/runtime_feed.rs:1068) has no such field; Go adds DecisionCards (go/internal/wiretypes/runtime_feed.go:1852, `decision_cards,omitempty`), left out of a delta that carries no card change."
+  },
+  "mj-client/src/runtime_feed.rs::RuntimeDelta::key-only-in-go::key=decision_cards_deferred; go_type=bool": {
+   "verdict": "intentional",
+   "note": "Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope); no Rust source names them (git grep for decision_card, DecisionCard, open_cards, propose_decision, respond-decision in *.rs finds nothing). Rust RuntimeDelta (mj-client/src/runtime_feed.rs:1068) has no such field; Go adds DecisionCardsDeferred (go/internal/wiretypes/runtime_feed.go:1856, `decision_cards_deferred,omitempty`), written only when true."
+  },
+  "mj-core/src/mailbox.rs::MailboxEventBody::variant-field-only-in-go::variant=OperatorAway; key=open_cards": {
+   "verdict": "intentional",
+   "note": "Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope); no Rust source names them (git grep for decision_card, DecisionCard, open_cards, propose_decision, respond-decision in *.rs finds nothing). Rust OperatorAway carries only `request` (mj-core/src/mailbox.rs:257-259); Go adds OpenCards (go/internal/core/mailbox.go:282, `open_cards,omitempty`). A body with cards needs relay protocol 112 (MinimumRelayProtocol, mailbox.go:415-420), above Rust's 111, so it is not sent as this shape to a Rust worker."
+  },
+  "mj-core/src/mailbox.rs::MailboxEventBody::variant-field-only-in-go::variant=OperatorBack; key=open_cards": {
+   "verdict": "intentional",
+   "note": "Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope); no Rust source names them (git grep for decision_card, DecisionCard, open_cards, propose_decision, respond-decision in *.rs finds nothing). Rust OperatorBack carries only `requests` (mj-core/src/mailbox.rs:260-262); Go adds OpenCards (go/internal/core/mailbox.go:297, `open_cards,omitempty`). A body with cards needs relay protocol 112 (MinimumRelayProtocol, mailbox.go:422-427), above Rust's 111."
+  },
+  "mj-core/src/subagent.rs::SubagentToolAction::variant-only-in-go::variant=SubagentToolActionAppendDecisionContext": {
+   "verdict": "intentional",
+   "note": "Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope); no Rust source names them (git grep for decision_card, DecisionCard, open_cards, propose_decision, respond-decision in *.rs finds nothing). Rust SubagentToolAction (mj-core/src/subagent.rs:498) has no such variant; Go adds SubagentToolActionAppendDecisionContext (go/internal/core/subagent.go:786, action `append_decision_context`)."
+  },
+  "mj-core/src/subagent.rs::SubagentToolAction::variant-only-in-go::variant=SubagentToolActionProposeDecision": {
+   "verdict": "intentional",
+   "note": "Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope); no Rust source names them (git grep for decision_card, DecisionCard, open_cards, propose_decision, respond-decision in *.rs finds nothing). Rust SubagentToolAction (mj-core/src/subagent.rs:498) has no such variant; Go adds SubagentToolActionProposeDecision (go/internal/core/subagent.go:783, action `propose_decision`)."
+  },
+  "mj-core/src/subagent.rs::SubagentToolAction::variant-only-in-go::variant=SubagentToolActionWithdrawDecision": {
+   "verdict": "intentional",
+   "note": "Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope); no Rust source names them (git grep for decision_card, DecisionCard, open_cards, propose_decision, respond-decision in *.rs finds nothing). Rust SubagentToolAction (mj-core/src/subagent.rs:498) has no such variant; Go adds SubagentToolActionWithdrawDecision (go/internal/core/subagent.go:790, action `withdraw_decision`)."
+  },
+  "mj-server/src/server/actions.rs::ControllerAction::variant-only-in-go::variant=ControllerActionRespondDecision": {
+   "verdict": "intentional",
+   "note": "Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope); no Rust source names them (git grep for decision_card, DecisionCard, open_cards, propose_decision, respond-decision in *.rs finds nothing). Rust ControllerAction (mj-server/src/server/actions.rs:26) has no such variant; Go adds ControllerActionRespondDecision (go/internal/server/server_actions.go:612, action `respond-decision`, registered at :224)."
+  },
+  "mj-server/src/server/viewer_feed.rs::ViewerFrame::variant-field-only-in-go::variant=Delta; key=decision_cards_changed": {
+   "verdict": "intentional",
+   "note": "Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope); no Rust source names them (git grep for decision_card, DecisionCard, open_cards, propose_decision, respond-decision in *.rs finds nothing). Rust ViewerFrame::Delta (mj-server/src/server/viewer_feed.rs:45) has no such field; Go adds DecisionCardsChanged (go/internal/server/server_viewer_feed.go:90), written only when true (:222-224)."
+  },
+  "mj-server/src/server/viewer_feed.rs::ViewerFrame::variant-only-in-go::variant=viewerFrameDecisionCard": {
+   "verdict": "intentional",
+   "note": "Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope); no Rust source names them (git grep for decision_card, DecisionCard, open_cards, propose_decision, respond-decision in *.rs finds nothing). Rust ViewerFrame (mj-server/src/server/viewer_feed.rs:45) has no such variant; Go adds viewerFrameDecisionCard (go/internal/server/server_viewer_feed.go:113, kind `decision_card`)."
+  },
+  "mj-server/src/server/viewer_feed.rs::ViewerFrame::variant-only-in-go::variant=viewerFrameDecisionCardRemoved": {
+   "verdict": "intentional",
+   "note": "Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope); no Rust source names them (git grep for decision_card, DecisionCard, open_cards, propose_decision, respond-decision in *.rs finds nothing). Rust ViewerFrame (mj-server/src/server/viewer_feed.rs:45) has no such variant; Go adds viewerFrameDecisionCardRemoved (go/internal/server/server_viewer_feed.go:121)."
+  },
+  "mj-server/src/server/viewer_feed.rs::ViewerFrame::variant-only-in-go::variant=viewerFrameDecisionCardsBatch": {
+   "verdict": "intentional",
+   "note": "Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope); no Rust source names them (git grep for decision_card, DecisionCard, open_cards, propose_decision, respond-decision in *.rs finds nothing). Rust ViewerFrame (mj-server/src/server/viewer_feed.rs:45) has no such variant; Go adds viewerFrameDecisionCardsBatch (go/internal/server/server_viewer_feed.go:109, kind `decision_cards_batch`)."
+  },
+  "mj-server/src/server/viewer_feed.rs::ViewerFrame::variant-only-in-go::variant=viewerFrameDecisionCardsReset": {
+   "verdict": "intentional",
+   "note": "Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope); no Rust source names them (git grep for decision_card, DecisionCard, open_cards, propose_decision, respond-decision in *.rs finds nothing). Rust ViewerFrame (mj-server/src/server/viewer_feed.rs:45) has no such variant; Go adds viewerFrameDecisionCardsReset (go/internal/server/server_viewer_feed.go:104, kind `decision_cards_reset`)."
+  },
+  "mj-server/src/server/viewer_feed.rs::ViewerFrame::variant-only-in-go::variant=viewerFrameDecisionCardsSynced": {
+   "verdict": "intentional",
+   "note": "Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope); no Rust source names them (git grep for decision_card, DecisionCard, open_cards, propose_decision, respond-decision in *.rs finds nothing). Rust ViewerFrame (mj-server/src/server/viewer_feed.rs:45) has no such variant; Go adds viewerFrameDecisionCardsSynced (go/internal/server/server_viewer_feed.go:117, kind `decision_cards_synced`)."
   }
  },
  "hand_read": [
