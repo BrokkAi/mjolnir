@@ -511,12 +511,18 @@ func TestSendMessageToEachRunsConcurrentlyAndPreservesOrderedResults(t *testing.
 		t.Fatalf("unexpected results: %#v", result.value)
 	}
 	wantRecipients := []string{"first-recipient", "second-recipient", "third-recipient"}
+	for _, delivered := range results[1:] {
+		if subagentHas(delivered, "accepted") {
+			t.Fatalf("a delivered entry must not be marked unaccepted: %#v", delivered)
+		}
+	}
 	for i, want := range wantRecipients {
 		if got := subagentText(results[i], "recipient"); got != want {
 			t.Fatalf("result %d recipient=%q, want %q", i, got, want)
 		}
 	}
-	if got := subagentText(results[0], "error"); got != "Sub-agent request was not accepted: this operation's queue is full; retry later." {
+	if got := subagentText(results[0], "error"); got != "Sub-agent request was not accepted: this operation's queue is full; retry later." ||
+		subagentValue(results[0], "accepted") != false {
 		t.Fatalf("failure result lost its error: %#v", results[0])
 	}
 	if subagentText(results[1], "status") != "accepted" || subagentText(results[1], "via") != "mailbox" ||

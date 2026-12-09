@@ -706,12 +706,20 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 // worker's request queue and turns its answer into what the model reads.
 // Both MCP servers use it, so every tool shares one path to the daemon.
 func subagentMCPExecute(socket string, action core.SubagentToolAction, progress *Progress, budget func(core.SubagentToolAction) time.Duration) (any, bool, error) {
+	value, isError, _, err := subagentMCPExecuteNoting(socket, action, progress, budget)
+	return value, isError, err
+}
+
+// subagentMCPExecuteNoting is subagentMCPExecute that also reports refused:
+// the worker's reply said it did not accept the request (`accepted: false`
+// on the reply, which the model-facing answer leaves out), so nothing ran.
+func subagentMCPExecuteNoting(socket string, action core.SubagentToolAction, progress *Progress, budget func(core.SubagentToolAction) time.Duration) (value any, isError, refused bool, err error) {
 	// Each call is its own request. The id keeps the worker's queue and the
 	// daemon from running one request twice; it is never the model's to
 	// set.
 	requestID, err := core.NewSessionID()
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	timeout := budget(action)
 	request := core.SubagentToolRequest{
@@ -721,26 +729,27 @@ func subagentMCPExecute(socket string, action core.SubagentToolAction, progress 
 	}
 	reply, answered, err := send(socket, &request, timeout, progress)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if !answered {
 		value, isError := unansweredReply(requestID, request.Action, timeout)
-		return value, isError, nil
+		return value, isError, false, nil
 	}
+	accepted, _ := subagentMCPGet(reply, "accepted")
+	refused = accepted == false
 	if result, ok := subagentMCPGet(reply, "result"); ok && result != nil {
-		isError := false
 		if flag, ok := subagentMCPGet(result, "is_error"); ok {
 			isError, _ = flag.(bool)
 		}
-		return modelFacing(requestID, result), isError, nil
+		return modelFacing(requestID, result), isError, refused, nil
 	}
 	daemon := daemonContactFromReply(reply)
 	if closing, ok := request.Action.(core.SubagentToolActionCloseAgent); ok {
 		return stillClosingReply(requestID, closing.ChildSessionID,
-			"Mjolnir took this close but has not confirmed it, so this child is not known to be gone."), false, nil
+			"Mjolnir took this close but has not confirmed it, so this child is not known to be gone."), false, refused, nil
 	}
-	value, isError := pendingReply(requestID, request.Action, daemon)
-	return value, isError, nil
+	value, isError = pendingReply(requestID, request.Action, daemon)
+	return value, isError, refused, nil
 }
 
 // sendMessageToEach sends one message to several sessions. Each recipient
@@ -763,6 +772,7 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 	type outcome struct {
 		value   any
 		isError bool
+		refused bool
 		err     error
 	}
 	outcomes := make([]outcome, len(recipients))
@@ -779,8 +789,8 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			action := core.SubagentToolActionSendMessage{ChildSessionID: recipient, Message: message}
-			value, isError, err := subagentMCPExecute(socket, action, quiet, budget)
-			outcomes[i] = outcome{value, isError, err}
+			value, isError, refused, err := subagentMCPExecuteNoting(socket, action, quiet, budget)
+			outcomes[i] = outcome{value, isError, refused, err}
 		})
 	}
 	finished := make(chan struct{})
@@ -814,6 +824,11 @@ func sendMessageToEach(socket string, recipients []string, message string, progr
 			entry = append(entry, answer...)
 		} else {
 			entry = append(entry, jsonvalue.Member{Key: "result", Value: outcome.value})
+		}
+		// Every entry the worker refused says so the same way, so a caller
+		// resends exactly the entries with accepted false.
+		if _, has := entry.Get("accepted"); outcome.refused && !has {
+			entry.Set("accepted", false)
 		}
 		// A refusal in plain text (a full worker queue) carries no `error`
 		// member of its own; every failed entry must have one.
@@ -1353,7 +1368,7 @@ func runReview(reader io.Reader, writer io.Writer, socket string, harness *core.
 func sendMessageTool() jsonvalue.Object {
 	return tool(
 		"send_message",
-		"Send a message to another Mjolnir session, including managed children, by `session_id`, using its full ID or a unique case-insensitive hexadecimal prefix of at least 8 characters. Mjolnir refuses your own session, an unknown or destroyed target, and a stopped (suspended) target. A parked child is restarted before delivery. The parked child starts a turn and can take tens of seconds. Supported mid-turn harnesses, including OpenAI-backed Codex, deliver to a busy recipient at the next tool boundary without turn cancellation. An idle recipient wakes. When mailbox delivery is unavailable, Mjolnir queues a turn. A session that is still starting accepts the message and queues it until startup ends. If startup fails, you are told the message was not delivered. The response includes the resolved full session ID and delivery timing when the worker reports it. The recipient sees your full session ID and a reply instruction; they can use send_message with that ID or its unique prefix. To send the same message to several sessions, pass `session_ids` instead of `session_id`. Mjolnir delivers to each recipient separately, so one refused recipient does not stop the others, and returns `results` in the order given, each with `recipient` and that recipient's answer or `error`. The call itself is not marked as an error when recipients fail, so check every entry in `results` and resend only to a recipient whose entry says it was not accepted. Do not poll, and do not resend an acknowledged message.",
+		"Send a message to another Mjolnir session, including managed children, by `session_id`, using its full ID or a unique case-insensitive hexadecimal prefix of at least 8 characters. Mjolnir refuses your own session, an unknown or destroyed target, and a stopped (suspended) target. A parked child is restarted before delivery. The parked child starts a turn and can take tens of seconds. Supported mid-turn harnesses, including OpenAI-backed Codex, deliver to a busy recipient at the next tool boundary without turn cancellation. An idle recipient wakes. When mailbox delivery is unavailable, Mjolnir queues a turn. A session that is still starting accepts the message and queues it until startup ends. If startup fails, you are told the message was not delivered. The response includes the resolved full session ID and delivery timing when the worker reports it. The recipient sees your full session ID and a reply instruction; they can use send_message with that ID or its unique prefix. To send the same message to several sessions, pass `session_ids` instead of `session_id`. Mjolnir delivers to each recipient separately, so one refused recipient does not stop the others, and returns `results` in the order given, each with `recipient` and that recipient's answer or `error`. The call itself is not marked as an error when recipients fail, so check every entry in `results` and resend only to a recipient whose entry has `accepted: false`. Do not poll, and do not resend an acknowledged message.",
 		subagentObject(
 			"type", "object",
 			"properties", subagentObject(
