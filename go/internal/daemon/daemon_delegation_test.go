@@ -785,11 +785,24 @@ func (h *heldChild) childEndedWithSettle(turn *core.MaterializedTurnOutcome, tas
 	operational.TaskSettledAtMs = taskSettledAtMs
 	operational.LatestOrdinal = turn.CompletedOrdinal
 	view.Snapshot.Operational = core.NewSharedSnapshot(operational)
-	h.publishAndWait("child", view, turn.CompletedOrdinal, "the child's view is served")
+	h.publishAndWait("child", view, func(served client.ManagedSessionView) bool {
+		if served.Snapshot == nil {
+			return false
+		}
+		current := served.Snapshot.Operational.Get()
+		return current.LatestOrdinal == turn.CompletedOrdinal &&
+			slices.Equal(current.BackgroundCommands, tasks) &&
+			(len(served.Snapshot.Materialized.QueuedPrompts) > 0) == queued
+	}, "the child's view is served")
 }
 
-// publishAndWait publishes a view and waits until the actor serves it.
-func (h *heldChild) publishAndWait(session string, view client.ManagedSessionView, latestOrdinal uint64, what string) {
+// publishAndWait publishes a view and waits until the actor serves a view
+// matching served. The predicate must name the facts the test then acts on,
+// not only the ordinal: republishing a view at the same ordinal with
+// different facts (a queued prompt gone, background tasks present) is
+// already "served" by ordinal alone while the actor still holds the old
+// view, and a reader under load then decides on the stale facts.
+func (h *heldChild) publishAndWait(session string, view client.ManagedSessionView, served func(client.ManagedSessionView) bool, what string) {
 	h.t.Helper()
 	if err := h.manager.publisher.Publish(h.t.Context(), session, view); err != nil {
 		h.t.Fatal(err)
@@ -800,8 +813,7 @@ func (h *heldChild) publishAndWait(session string, view client.ManagedSessionVie
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		served := handle.View()
-		if served.Snapshot != nil && served.Snapshot.Operational.Get().LatestOrdinal == latestOrdinal {
+		if served(handle.View()) {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -864,12 +876,26 @@ func (h *heldChild) parentView(execution core.MaterializedExecutionState, latest
 	operational.LatestOrdinal = latestOrdinal
 	operational.UndeliveredMailboxEventKeys = undelivered
 	view.Snapshot.Operational = core.NewSharedSnapshot(operational)
-	h.publishAndWait("parent", view, latestOrdinal, "the parent's view is served")
+	h.publishAndWait("parent", view, func(served client.ManagedSessionView) bool {
+		if served.Snapshot == nil {
+			return false
+		}
+		current := served.Snapshot.Operational.Get()
+		return current.LatestOrdinal == latestOrdinal &&
+			slices.Equal(current.UndeliveredMailboxEventKeys, undelivered)
+	}, "the parent's view is served")
 }
 
 // park is the park lifecycle, with the worker answering what it is asked. Past
 // the task stop it fails (the test has no worker target), so only what reached
 // the worker is observed; the outcome is returned.
+//
+// The answering runs until the park finishes, not until requests pause:
+// answerSubmissions' 300 ms idle exit left a slow park's StopBackgroundTask
+// request unanswered until the park's own 120 s bound, and the test then saw
+// no stop at all (CI run 48172046267, 123.6 s). A stop is recorded before its
+// reply is sent and the park waits for that reply, so by the time the park
+// finishes every stop it issued is in stoppedTasks.
 func (h *heldChild) park() (controller.ParkOutcome, error) {
 	h.t.Helper()
 	type parked struct {
@@ -881,9 +907,27 @@ func (h *heldChild) park() (controller.ParkOutcome, error) {
 		outcome, err := h.state.ParkSubagent(h.t.Context(), "child")
 		finished <- parked{outcome, err}
 	}()
-	h.manager.answerSubmissions(nil)
-	result := <-finished
-	return result.outcome, result.err
+	for {
+		select {
+		case result := <-finished:
+			return result.outcome, result.err
+		default:
+		}
+		ctx, cancel := context.WithTimeout(h.t.Context(), 50*time.Millisecond)
+		request, ok := h.manager.requests.Recv(ctx)
+		cancel()
+		if !ok {
+			continue
+		}
+		switch request := request.(type) {
+		case sessionruntime.RemoteSessionRequestSubmit:
+			request.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 99})
+		case sessionruntime.RemoteSessionRequestStopBackgroundTask:
+			h.manager.stoppedTasks = append(h.manager.stoppedTasks, request.BackgroundTaskID)
+			request.Reply.Send(nil)
+		default:
+		}
+	}
 }
 
 func (h *heldChild) told() int {

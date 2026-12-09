@@ -210,14 +210,25 @@ func (s *HostState) RegisterReviewerChild(key ReviewKey, role string, prompt str
 	}
 	requestKey := registration.RequestKey
 	writer := role == core.BriefWriterRole
+	// The registration task owns the reviewer's reservation from here on:
+	// clear this slot's and the stored group's handles to it, so dropping
+	// the slot while RegisterChild is still running cannot release the
+	// reservation out from under the commit. The task's copy is the single
+	// owner (the driver snapshot holds no ResolvedReviewSettings), and its
+	// defer Release below gives the placement back if registration fails.
 	var reviewer *ReviewerIdentity
 	if writer {
 		if group.BriefWriter != nil {
 			chosen := *group.BriefWriter
+			group.BriefWriter.Reservation = core.ReviewReservation{}
 			reviewer = &chosen
 		}
 	} else if index < len(group.Reviewers) {
 		chosen := group.Reviewers[index]
+		group.Reviewers[index].Reservation = core.ReviewReservation{}
+		if index < len(slot.Reviewers) {
+			slot.Reviewers[index].Reservation = core.ReviewReservation{}
+		}
 		reviewer = &chosen
 	}
 	if reviewer == nil {
@@ -244,6 +255,12 @@ func (s *HostState) RegisterReviewerChild(key ReviewKey, role string, prompt str
 	}
 	spawnTask("reviewer registration", func() {
 		child, err := blockingResult(ctx, "reviewer registration stopped", func() (string, error) {
+			// The blocking registration call itself owns the reservation
+			// (transferred out of the slot above): if host shutdown cancels
+			// ctx while RegisterChild is still running, blockingResult returns
+			// early, so releasing here (not in the outer task) keeps the
+			// reservation held until RegisterChild either commits it or fails.
+			defer reviewer.Reservation.Release()
 			return environment.RegisterChild(sessionID, reviewer, childRole, startupPrompt, requestKey, workingDirectory)
 		})
 		if sendErr := sendHostEvent(events, HostEventChildRegistered{

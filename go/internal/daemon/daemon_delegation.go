@@ -984,7 +984,12 @@ func (l *delegationLoop) takeRetry(id string) *completionRetry {
 }
 
 // stop aborts the running jobs and completions and waits for each, as `run`
-// does when its cancellation fires.
+// does when its cancellation fires: Rust awaits join_next to completion
+// after abort_all, and every task here runs under the per-task context
+// AbortAll cancels, so each unwinds and its result is collected before
+// stop returns. Joining under the already-cancelled loop context would
+// instead abandon tasks still unwinding, touching the store after `run`
+// has returned.
 func (l *delegationLoop) stop() error {
 	l.jobs.AbortAll()
 	l.completions.AbortAll()

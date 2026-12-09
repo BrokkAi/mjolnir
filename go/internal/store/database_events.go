@@ -209,7 +209,7 @@ func recordAPIActivitiesWith(connection *Connection, activities []APIActivityUpd
 		if !exists {
 			continue
 		}
-		body, err := eventsSerdeText(json.Marshal(update.Activity))
+		body, err := eventsSerdeText(core.SerdeJSON(update.Activity))
 		if err != nil {
 			return err
 		}
