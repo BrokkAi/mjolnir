@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -92,8 +93,6 @@ func (s *Struct) collect(t reflect.Type) {
 type Options struct {
 	Deny             bool     // serde deny_unknown_fields
 	Extra            []string // tag members of an enum, also allowed under Deny
-	ExactCase        bool     // serde matches a member to a field by exact name; encoding/json ignores case
-	RejectDup        bool     // a repeated member that is a field: "duplicate field `x`"
 	RejectNull       bool     // null for a non-null field (and for each of Required): "invalid type: null for field `x`"
 	Required         []string // members that must be present, instead of the struct's own (required when t is nil)
 	StringLists      []string // members that are Vec<String>: a null element is refused
@@ -102,92 +101,57 @@ type Options struct {
 }
 
 // Decode checks data against v's struct type as Check does, then decodes it
-// into v, a pointer to a struct without its own UnmarshalJSON. With
-// ExactCase and without Deny, members that match a field only by case are
-// dropped first, as serde ignores them.
+// into v, a pointer to a struct without its own UnmarshalJSON.
 func Decode(data []byte, v any, o Options) error {
-	t := reflect.TypeOf(v)
-	if _, err := Check(data, t, o); err != nil {
+	if _, err := Check(data, reflect.TypeOf(v), o); err != nil {
 		return err
-	}
-	if o.ExactCase && !o.Deny {
-		var err error
-		if data, err = withoutFoldedMembers(data, Of(t).Known, o.Extra); err != nil {
-			return err
-		}
 	}
 	return json.Unmarshal(data, v)
 }
 
-// withoutFoldedMembers is data without the members that match a field only
-// by case, which encoding/json would fill and serde ignores. Members that
-// are fields or enum tags (extra) stay, in input order and repeated as they
-// are, so the decode that follows still sees every value. data is returned
-// as it is when there is no such member or when it is not an object.
-func withoutFoldedMembers(data []byte, known, extra []string) ([]byte, error) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
-		return data, nil
+// Check reports the first thing serde's derived Deserialize would refuse
+// in data, a JSON object, for the struct type t (nil: no struct, only
+// o.Required). It reads data once, in input order, and returns the object's
+// members; a member repeated in data keeps its last value. An unknown member
+// is refused as it is met; then each field in declaration order is checked
+// for absence and null.
+func Check(data []byte, t reflect.Type, o Options) (map[string]json.RawMessage, error) {
+	var s Struct
+	if t != nil {
+		s = *Of(t)
 	}
-	var kept bytes.Buffer
-	kept.WriteByte('{')
-	dropped := false
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	open, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	if open != json.Delim('{') {
+		if o.LenientNonObject {
+			return nil, nil
+		}
+		return nil, o.notObject(data)
+	}
+	members := map[string]json.RawMessage{}
 	for decoder.More() {
 		key, err := decoder.Token()
 		if err != nil {
 			return nil, err
 		}
 		name, _ := key.(string)
+		if o.Deny && !slices.Contains(s.Known, name) && !slices.Contains(o.Extra, name) {
+			return nil, Unknown(name, s.Known)
+		}
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
 			return nil, err
 		}
-		if !slices.Contains(known, name) && !slices.Contains(extra, name) &&
-			slices.ContainsFunc(known, func(field string) bool { return strings.EqualFold(name, field) }) {
-			dropped = true
-			continue
-		}
-		if kept.Len() > 1 {
-			kept.WriteByte(',')
-		}
-		quoted, err := json.Marshal(name)
-		if err != nil {
-			return nil, err
-		}
-		kept.Write(quoted)
-		kept.WriteByte(':')
-		kept.Write(value)
+		members[name] = value
 	}
-	if !dropped {
-		return data, nil
-	}
-	kept.WriteByte('}')
-	return kept.Bytes(), nil
-}
-
-// Check reports the first thing serde's derived Deserialize would refuse
-// in data, a JSON object, for the struct type t (nil: no struct, only
-// o.Required). It returns the object's members. Members repeated in data
-// keep their last value. Unknown and repeated members are found in input
-// order, then each field in declaration order is checked for absence and
-// null.
-func Check(data []byte, t reflect.Type, o Options) (map[string]json.RawMessage, error) {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil {
-		if o.LenientNonObject {
-			return nil, nil
-		}
-		if json.Valid(data) {
-			return nil, o.notObject(data)
-		}
+	if _, err := decoder.Token(); err != nil { // the closing brace
 		return nil, err
 	}
-	if members == nil && !o.LenientNonObject {
-		return nil, o.notObject(data)
-	}
-	var s Struct
-	if t != nil {
-		s = *Of(t)
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errors.New("trailing characters")
 	}
 	required := s.Required
 	order := s.Known
@@ -196,11 +160,6 @@ func Check(data []byte, t reflect.Type, o Options) (map[string]json.RawMessage, 
 		// not name follow.
 		required = o.Required
 		order = slices.Concat(o.Required, s.Known)
-	}
-	if o.Deny || o.RejectDup {
-		if err := o.checkMembers(data, &s); err != nil {
-			return nil, err
-		}
 	}
 	for _, name := range order {
 		value, present := members[name]
@@ -226,45 +185,13 @@ func Check(data []byte, t reflect.Type, o Options) (map[string]json.RawMessage, 
 	return members, nil
 }
 
-// checkMembers walks data's members in input order for the first unknown or
-// repeated one.
-func (o Options) checkMembers(data []byte, s *Struct) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	if _, err := decoder.Token(); err != nil {
-		return err
-	}
-	var seen map[string]bool
-	if o.RejectDup {
-		seen = map[string]bool{}
-	}
-	for decoder.More() {
-		key, err := decoder.Token()
-		if err != nil {
-			return err
-		}
-		name, _ := key.(string)
-		isField := slices.Contains(s.Known, name)
-		if o.Deny && !isField && !slices.Contains(o.Extra, name) {
-			return Unknown(name, s.Known)
-		}
-		if seen != nil && isField {
-			if seen[name] {
-				return fmt.Errorf("duplicate field `%s`", name)
-			}
-			seen[name] = true
-		}
-		var skipped json.RawMessage
-		if err := decoder.Decode(&skipped); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (o Options) notObject(data []byte) error {
 	noun := o.Noun
 	if noun == "" {
 		noun = "map"
+	}
+	if isNull(data) { // serde_json words null so, not as a unit value
+		return fmt.Errorf("invalid type: null, expected a %s", noun)
 	}
 	return fmt.Errorf("invalid type: %s, expected a %s", Unexpected(data), noun)
 }
@@ -321,7 +248,7 @@ func Unexpected(data []byte) string {
 	case 't', 'f':
 		return "boolean `" + string(trimmed) + "`"
 	case 'n':
-		return "null"
+		return "unit value"
 	}
 	if bytes.ContainsAny(trimmed, ".eE") {
 		return "floating point `" + string(trimmed) + "`"

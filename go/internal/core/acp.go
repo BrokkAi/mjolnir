@@ -1759,8 +1759,12 @@ func agentDecodeStrict(data []byte, v any) error {
 }
 
 // agentRequireFields refuses a JSON object that lacks one of names, with
-// serde's "missing field" error. A non-object is left to the decoder.
+// serde's "missing field" error. A non-object is left to the decoder, except
+// null, which is an object without members.
 func agentRequireFields(data []byte, names ...string) error {
+	if string(bytes.TrimSpace(data)) == "null" && len(names) > 0 {
+		return serdejson.MissingField(names[0])
+	}
 	_, err := serdejson.Check(data, nil, serdejson.Options{Required: names, LenientNonObject: true})
 	return err
 }

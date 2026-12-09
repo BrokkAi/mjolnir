@@ -7,8 +7,11 @@ null struct: invalid type: null, expected a map
 null struct named struct: invalid type: null, expected a struct
 array for struct: invalid type: sequence, expected a map
 string for struct: invalid type: string "x", expected a struct
-invalid JSON: unexpected end of JSON input
+invalid JSON: unexpected EOF
 non-object lenient: <nil>
+null lenient: <nil>
+invalid JSON lenient: unexpected EOF
+trailing characters: trailing characters
 null field refused: invalid type: null for field `count`
 null field left to decoder: <nil>
 null for a pointer and a nullable field: <nil>
@@ -20,12 +23,11 @@ unknown field not denied: <nil>
 unknown member comes before missing field: unknown field `zzz`, expected one of `shared`, `name`, `count`, `items`, `maybe`, `opt`, `defaults`, `any`
 first unknown in input order: unknown field `yyy`, expected one of `shared`, `name`, `count`, `items`, `maybe`, `opt`, `defaults`, `any`
 case mismatch is unknown: unknown field `NAME`, expected one of `shared`, `name`, `count`, `items`, `maybe`, `opt`, `defaults`, `any`
-duplicate field: duplicate field `name`
-duplicate of unknown member ignored: <nil>
 RequireFields [a] on {"b":1}: missing field `a`
 RequireFields [a b] on {"b":1}: missing field `a`
 RequireFields on null: invalid type: null, expected a map
 required names without a struct, null refused: invalid type: null for field `a`
+Unexpected null: unit value
 Expected []: there are no fields
 Expected [a]: expected `a`
 Expected [a b]: expected `a` or `b`
