@@ -103,6 +103,7 @@ func (d *daemonStageReportingExecutor[E]) stagedStream(command *core.CommandSpec
 		state := d.state
 		sessionID := d.sessionID
 		purpose := command.Purpose
+		defer state.endLifecycleStream(sessionID, operationID, streamID)
 		observed := command.Observe(func(activity core.CommandActivity) {
 			state.recordLifecycleCommandActivity(sessionID, operationID, streamID, purpose, activity)
 		})
