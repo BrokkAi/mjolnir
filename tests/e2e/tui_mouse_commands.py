@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
+import shlex
 import shutil
 import sqlite3
 import sys
@@ -71,7 +72,7 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
         name(value)
 
     tmux.run("new-session", "-d", "-s", "mouse-commands", "-x", "140", "-y", "40",
-             "-c", str(lab.project), "--", str(tmux.binary))
+             "-c", str(lab.project), "--", shlex.quote(str(tmux.binary)))
     tmux.session = "mouse-commands"
     screen = tmux.wait_for_any(
         ("Sessions", "No live session"),
