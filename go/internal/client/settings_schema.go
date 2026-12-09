@@ -88,6 +88,7 @@ func Defaults(path []string, value any) any {
 			{Key: "tool_output", Value: "grouped"},
 			{Key: "tool_output_lines", Value: uint64(core.DefaultToolOutputLines)},
 			{Key: "auto_afk_minutes", Value: uint64(0)},
+			{Key: "implementation", Value: nil},
 		}
 	case first == "notify":
 		return jsonvalue.Object{
@@ -403,6 +404,7 @@ var settingsLabels = map[string]string{
 	"tool_output":                        "Tool calls",
 	"tool_output_lines":                  "Tool output lines",
 	"auto_afk_minutes":                   "Auto-AFK after (minutes)",
+	"implementation":                     "Implementation",
 	"notify":                             "Notifications",
 	"mode":                               "Notify through",
 	"bell":                               "Ring the terminal bell",
@@ -566,6 +568,8 @@ func NullLabel(path []string, draft any) string {
 	// without a UTF-8 locale, Unicode otherwise.
 	case settingsPathIs(path, "advanced", "symbols"):
 		return "Follows the terminal"
+	case settingsPathIs(path, "advanced", "implementation"):
+		return "Keeps the installed build"
 	// The backend emits no CPU or memory flag, so the container competes
 	// for the whole machine.
 	case settingsPathIs(path, "targets", "*", "cpus"), settingsPathIs(path, "targets", "*", "memory"):
@@ -670,10 +674,17 @@ func SectionSummary(key string, draft any, theme func(value, draft any) string) 
 		if minutes, ok := settingsU64(settingsGet(section, "auto_afk_minutes")); ok && minutes > 0 {
 			autoAfk = fmt.Sprintf(" · auto-AFK after %d min", minutes)
 		}
-		if on == 0 {
-			return "All off" + order + tools + autoAfk, true
+		build := ""
+		switch implementation, _ := settingsString(settingsGet(section, "implementation")); implementation {
+		case "go":
+			build = " · Go build"
+		case "rust":
+			build = " · Rust build"
 		}
-		return fmt.Sprintf("%d on%s%s%s", on, order, tools, autoAfk), true
+		if on == 0 {
+			return "All off" + order + tools + autoAfk + build, true
+		}
+		return fmt.Sprintf("%d on%s%s%s%s", on, order, tools, autoAfk, build), true
 	case "notify":
 		mode, _ := settingsString(settingsGet(section, "mode"))
 		switch mode {
@@ -1074,6 +1085,10 @@ func Choices(path []string, draft any) []any {
 	if key == "symbols" && len(path) > 0 && path[0] == "advanced" {
 		return []any{nil, "unicode", "ascii"}
 	}
+	// Unset keeps whichever build is installed, so it is a choice too.
+	if settingsPathIs(path, "advanced", "implementation") {
+		return []any{nil, "rust", "go"}
+	}
 	if key == "profile" {
 		choices := []any{nil}
 		if entries, ok := settingsObject(settingsGet(draft, "profiles")); ok {
@@ -1186,7 +1201,7 @@ func SpecificHelp(path []string) (string, bool) {
 	case last == "phone":
 		return "Web access changes take effect when the background server next starts. Remote access requires a certificate and key.", true
 	case last == "advanced":
-		return "Display options, activity clocks, session order, symbols, tool calls, and automatic AFK.", true
+		return "Display options, activity clocks, session order, symbols, tool calls, automatic AFK, and which build runs.", true
 	case last == "notify":
 		return "How to be told when a session you are not looking at asks a question, fails, or finishes.", true
 	case last == "mode" && first == "notify":
@@ -1209,6 +1224,8 @@ func SpecificHelp(path []string) (string, bool) {
 		return "Output rows under each inline tool call: the first and last lines, with a count of the rest. 0 hides output.", true
 	case last == "auto_afk_minutes":
 		return "Enter AFK after this many minutes without input in the terminal or web UI. Input resets the timer. 0 disables automatic AFK. Use the AFK return action to come back.", true
+	case last == "implementation":
+		return "Run the Rust or the Go build. mj installs the other build of the newest release the next time it starts in a terminal; sessions keep running. The Go build is published for Linux release installs only.", true
 	case last == "bundles":
 		return "Projects can contain one or more repositories. Choose the main repository where the agent starts.", true
 	case last == "repositories":

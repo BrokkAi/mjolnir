@@ -13,7 +13,9 @@ git push
 
 Use `patch`, `major`, or an exact version instead of `minor` when appropriate.
 The plugin updates the workspace version, internal dependency requirements,
-and Cargo.lock, then creates one commit. Repository configuration disables
+and Cargo.lock, then creates one commit. Its pre-release hook
+(`scripts/sync-go-version.sh`) gives the Go build's `PackageVersion` in
+`go/internal/core/worker_build.go` the same version in that commit. Repository configuration disables
 tagging, publishing, and automatic pushing during this preparation step.
 Without `--execute`, it only previews the change.
 
@@ -74,7 +76,9 @@ before it can publish the release.
 A release publishes:
 
 - one GitHub Release with five platform archives, their SHA-256 sidecars and
-  `daemon-image.txt`, which also becomes the latest-release update feed;
+  `daemon-image.txt`, which also becomes the latest-release update feed, plus
+  the Go build's two Linux archives and their sidecars when it passed its
+  checks (see "The Go build" below);
 - all 34 publishable workspace crates on crates.io, in dependency order;
 - the `@brokkai/mjolnir` npm wrapper after its four platform packages;
 - the multi-architecture `ghcr.io/brokkai/mjolnir/daemon:<version>` image; and
@@ -135,6 +139,28 @@ again. Invited owners must accept at crates.io before they count; until then
 the script reports them as pending. `--check` reports the state of a crate
 without changing it. Then add the crate to the publication order in
 `.github/workflows/publish.yml`.
+
+## The Go build
+
+Every release also builds the Go build of `mj` (`go/`) for Linux and
+publishes `brokk-mjolnir-go-vX.Y.Z-linux-amd64.tar.gz` and
+`brokk-mjolnir-go-vX.Y.Z-linux-arm64.tar.gz` with `.sha256` sidecars beside
+the Rust archives. The names carry no Rust target triple on purpose: every
+Rust updater and `install.sh` take the first `brokk-mjolnir-*` asset ending
+in `-<triple>.tar.gz`, and must never take a Go archive. Go installs update
+from these archives, and Settings > Advanced > Implementation switches an
+install between the two builds.
+
+`build-go-linux` builds them with `go/scripts/package-linux-release.sh`, and
+`check-go-linux` runs `tests/e2e/implementation_switch.py` on the tag's two
+x86_64 archives: one store's daemon and session move from the Rust build to
+the Go build and back. The Go archives are published only when both pass.
+Neither job decides the release: `publish-npm.yml` publishes only after a
+successful run, so a Go failure leaves the run green, adds an error
+annotation named "Go build not published" that says what failed, and the
+release goes out without the Go archives. Go installs keep their version
+until a release carries the Go build again; fix the cause on master for the
+next release. A backfill never builds the Go archives.
 
 ## Nightly release
 

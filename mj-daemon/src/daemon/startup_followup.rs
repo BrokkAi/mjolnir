@@ -216,25 +216,46 @@ pub(crate) async fn configure_startup(
     }
     // The step's stable command id makes a retry after a daemon restart a
     // duplicate the worker answers with the original acceptance.
-    match handle
-        .set_config_with_id(command_id.to_owned(), key.to_owned(), value.to_owned())
-        .await
-    {
-        Ok(ordinal) => Ok(Some(ordinal)),
+    let submitted = handle
+        .submit(
+            command_id.to_owned(),
+            RelayCommand::SetConfig {
+                key: key.to_owned(),
+                value: value.to_owned(),
+            },
+        )
+        .await;
+    let ordinal = match submitted {
+        Ok(ordinal) => ordinal,
         Err(error) if optional => {
             tracing::warn!(key, value, %error, "optional startup configuration was rejected");
+            return Ok(None);
+        }
+        // A lost acknowledgement leaves the outcome unknown: the step stays
+        // delivering and the next round settles it from the worker's result.
+        Err(error) if error.is::<mj_client::session::DeliveryUnconfirmed>() => return Err(error),
+        // Any other submit failure is definite: the worker refused the
+        // command or never received it.
+        Err(error) => return Err(StartupRejected(format!("{error:#}")).into()),
+    };
+    match handle
+        .await_configuration_result(command_id.to_owned(), ordinal)
+        .await
+    {
+        Ok(Ok(ordinal)) => Ok(Some(ordinal)),
+        Ok(Err(reason)) => {
+            settle_configuration_result(handle.session_id(), Some(reason), optional, key, value)
+                .map(|()| None)
+                .map_err(|reason| StartupRejected(reason).into())
+        }
+        Err(error) if optional => {
+            tracing::warn!(key, value, %error, "optional startup configuration could not be confirmed");
             Ok(None)
         }
-        // A lost acknowledgement is no refusal: the step stays delivering and
+        // Accepted, but its result could not be learned (none arrived in
+        // time, or the connection dropped): the worker may still apply it, so
         // the next round settles it from the worker's result.
-        Err(error)
-            if error
-                .downcast_ref::<mj_client::session::DeliveryUnconfirmed>()
-                .is_some() =>
-        {
-            Err(error)
-        }
-        Err(error) => Err(StartupRejected(format!("{error:#}")).into()),
+        Err(error) => Err(error),
     }
 }
 

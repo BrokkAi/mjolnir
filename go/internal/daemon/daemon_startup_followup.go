@@ -205,19 +205,38 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 	}
 	// The step's stable command id makes a retry after a daemon restart a
 	// duplicate the worker answers with the original acceptance.
-	ordinal, err := handle.SetConfigWithID(ctx, commandID, key, value)
+	ordinal, err := handle.Submit(ctx, commandID, core.RelayCommandSetConfig{Key: key, Value: value})
 	switch {
 	case err == nil:
-		return ordinal, true, nil
 	case optional:
 		slog.Warn("optional startup configuration was rejected", "key", key, "value", value, "error", err)
 		return 0, false, nil
 	case errors.Is(err, client.DeliveryUnconfirmed{}):
-		// A lost acknowledgement is no refusal: the step stays delivering and
-		// the next round settles it from the worker's result.
+		// A lost acknowledgement leaves the outcome unknown: the step stays
+		// delivering and the next round settles it from the worker's result.
 		return 0, false, err
 	default:
+		// Any other submit failure is definite: the worker refused the
+		// command or never received it.
 		return 0, false, &startupRejected{Value: errorChainText(err)}
+	}
+	ordinal, rejection, err := handle.AwaitConfigurationResult(ctx, commandID, ordinal)
+	switch {
+	case err == nil && rejection == nil:
+		return ordinal, true, nil
+	case err == nil:
+		if reason, rejected := settleConfigurationResult(handle.SessionID(), rejection, optional, key, value); rejected {
+			return 0, false, &startupRejected{Value: reason}
+		}
+		return 0, false, nil
+	case optional && ctx.Err() == nil:
+		slog.Warn("optional startup configuration could not be confirmed", "key", key, "value", value, "error", err)
+		return 0, false, nil
+	default:
+		// Accepted, but its result could not be learned (none arrived in
+		// time, or the connection dropped): the worker may still apply it, so
+		// the next round settles it from the worker's result.
+		return 0, false, err
 	}
 }
 
