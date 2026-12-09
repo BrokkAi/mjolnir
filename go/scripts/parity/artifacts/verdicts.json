@@ -85,6 +85,23 @@
       "verdict": "Counterpart is renamed or generated; see the matching compat:alias/* or compat:primary/* record.",
       "watch": []
     },
+    "constant-go-only:DECISION_CARDS_REVISION": {
+      "consequence": "Assessed in manual:compat:primary/store-revision.",
+      "evidence": "`decisionCardsRevision = 189` (`go/internal/store/database.go:37`) is the store revision that adds the decision-card tables. Rust's newest revision is `GITHUB_QUERY_REVISION = 188` (`mj-store/src/database.rs:46`), and no Rust source names the feature. Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope).",
+      "kind": "constant-candidate",
+      "snapshot": {
+        "declarations": [
+          {
+            "expression": "189",
+            "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
+            "path": "go/internal/store/database.go"
+          }
+        ],
+        "evidence_watch": {}
+      },
+      "verdict": "Go-only by decision; Rust has no counterpart.",
+      "watch": []
+    },
     "constant-go-only:DSH_CURRENT_VERSION": {
       "consequence": "Not counted as a shared constant parity failure; review if it becomes a shared contract value.",
       "evidence": "Declaration and file hash are recorded in the measured snapshot; same-name pairing found no counterpart for `DSH_CURRENT_VERSION`.",
@@ -304,6 +321,23 @@
         "evidence_watch": {}
       },
       "verdict": "Lexical candidate only; no same-name cross-language counterpart is asserted.",
+      "watch": []
+    },
+    "constant-go-only:RELAY_OPERATOR_AWAY_OPEN_CARDS_PROTOCOL": {
+      "consequence": "Assessed in manual:compat:primary/relay-range.",
+      "evidence": "`RelayOperatorAwayOpenCardsProtocol = 112` (`go/internal/core/relay.go:340`) gates the `open_cards` field of the operator-away and operator-back mailbox bodies. Rust's newest relay protocol is `RELAY_PROJECT_MEMORY_DELTA_PROTOCOL = 111` (`mj-core/src/relay.rs:296`). Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope).",
+      "kind": "constant-candidate",
+      "snapshot": {
+        "declarations": [
+          {
+            "expression": "112",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
+            "path": "go/internal/core/relay.go"
+          }
+        ],
+        "evidence_watch": {}
+      },
+      "verdict": "Go-only by decision; Rust has no counterpart.",
       "watch": []
     },
     "constant-go-only:TARGET_CONVERSION_ERROR_RECORDED_KIND_MISMATCH": {
@@ -599,7 +633,7 @@
             [
               {
                 "expression": "46 // 46 adds connection-only AWS credential provisioning and renewal.",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -616,7 +650,7 @@
             [
               {
                 "expression": "44 // 44 compresses project-memory trees with gzip, retaining plain-tree decoding.",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -633,7 +667,7 @@
             [
               {
                 "expression": "48 // 48 adds durable dismissal of an inferred question for an exact completed turn.",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -650,7 +684,7 @@
             [
               {
                 "expression": "RelayAtomicSuspendProtocol",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -667,7 +701,7 @@
             [
               {
                 "expression": "50 // 50 carries a warning when merged-work review is skipped on old Git.",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -684,7 +718,7 @@
             [
               {
                 "expression": "45 // 45 adds operator-away mode: SetOperatorAway and the OperatorAway mailbox body.",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -700,8 +734,8 @@
             ],
             [
               {
-                "expression": "RelayProjectMemoryDeltaProtocol",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "expression": "RelayOperatorAwayOpenCardsProtocol",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -718,7 +752,7 @@
             [
               {
                 "expression": "43 // 43 adds push-scoped review capture, reviewed-tree recording and verdict mailboxes.",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -735,7 +769,7 @@
             [
               {
                 "expression": "42 // 42 says in a review capture why the worker could not tell the turn's commits from other history, which a protocol-41 controller cannot decode.",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -752,7 +786,7 @@
             [
               {
                 "expression": "47 // 47 adds connection-only sync of the host's slopcop login.",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -769,7 +803,7 @@
             [
               {
                 "expression": "38 // 38 replaces delegation-history snapshots with acknowledged queue changes.",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -786,7 +820,7 @@
             [
               {
                 "expression": "41 // 41 adds structured child reports and always installs mailbox drain hooks.",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -803,7 +837,7 @@
             [
               {
                 "expression": "39 // 39 adds explicit, durable parent waits that leave child workers running.",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -820,7 +854,7 @@
             [
               {
                 "expression": "40 // 40 publishes worker-owned controls and binds Apply queued to a queue head.",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -837,7 +871,7 @@
             [
               {
                 "expression": "49 // 49 adds repository-scoped review capture for linked worktrees.",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -960,8 +994,8 @@
                 "path": "go/internal/brokksessionwiki/index.go"
               },
               {
-                "expression": "githubQueryRevision",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "expression": "decisionCardsRevision",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -978,7 +1012,7 @@
             [
               {
                 "expression": "paneMinimum + paneMinimum + 2",
-                "file_sha256": "bfdc66c27cde460a92d571b64c798131c0fb796e0920d27c092607291ccb314b",
+                "file_sha256": "e68b2ce995f8fa9f190b772810c7c62cbe30ee6ba683d97f3ed0d44241f1b220",
                 "path": "go/internal/tui/combined.go"
               }
             ]
@@ -995,7 +1029,7 @@
             [
               {
                 "expression": "schemaVersion",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -1517,7 +1551,7 @@
             [
               {
                 "expression": "185",
-                "file_sha256": "3a88d0eabd2d2865a3ae5045ca505e36983a380b220a331041932b82f6ef305e",
+                "file_sha256": "e9bd66661d288407fc132694525a487d9000011bfb087b28744cb5f040c8024e",
                 "path": "go/internal/store/database_schema.go"
               }
             ]
@@ -1534,7 +1568,7 @@
             [
               {
                 "expression": "185",
-                "file_sha256": "3a88d0eabd2d2865a3ae5045ca505e36983a380b220a331041932b82f6ef305e",
+                "file_sha256": "e9bd66661d288407fc132694525a487d9000011bfb087b28744cb5f040c8024e",
                 "path": "go/internal/store/database_schema.go"
               }
             ]
@@ -1636,7 +1670,7 @@
             [
               {
                 "expression": "186",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -1687,7 +1721,7 @@
             [
               {
                 "expression": "185",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -1704,7 +1738,7 @@
             [
               {
                 "expression": "30",
-                "file_sha256": "3a88d0eabd2d2865a3ae5045ca505e36983a380b220a331041932b82f6ef305e",
+                "file_sha256": "e9bd66661d288407fc132694525a487d9000011bfb087b28744cb5f040c8024e",
                 "path": "go/internal/store/database_schema.go"
               }
             ]
@@ -1840,7 +1874,7 @@
             [
               {
                 "expression": "188",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -1874,7 +1908,7 @@
             [
               {
                 "expression": "178",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -1891,7 +1925,7 @@
             [
               {
                 "expression": "184",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -1942,7 +1976,7 @@
             [
               {
                 "expression": "33",
-                "file_sha256": "3a88d0eabd2d2865a3ae5045ca505e36983a380b220a331041932b82f6ef305e",
+                "file_sha256": "e9bd66661d288407fc132694525a487d9000011bfb087b28744cb5f040c8024e",
                 "path": "go/internal/store/database_schema.go"
               }
             ]
@@ -1959,7 +1993,7 @@
             [
               {
                 "expression": "180",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -1993,7 +2027,7 @@
             [
               {
                 "expression": "179",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -2095,7 +2129,7 @@
             [
               {
                 "expression": "173",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -2163,7 +2197,7 @@
             [
               {
                 "expression": "183",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -2231,7 +2265,7 @@
             [
               {
                 "expression": "3",
-                "file_sha256": "bfdc66c27cde460a92d571b64c798131c0fb796e0920d27c092607291ccb314b",
+                "file_sha256": "e68b2ce995f8fa9f190b772810c7c62cbe30ee6ba683d97f3ed0d44241f1b220",
                 "path": "go/internal/tui/combined.go"
               }
             ]
@@ -2265,7 +2299,7 @@
             [
               {
                 "expression": "181",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -2282,7 +2316,7 @@
             [
               {
                 "expression": "3",
-                "file_sha256": "bfdc66c27cde460a92d571b64c798131c0fb796e0920d27c092607291ccb314b",
+                "file_sha256": "e68b2ce995f8fa9f190b772810c7c62cbe30ee6ba683d97f3ed0d44241f1b220",
                 "path": "go/internal/tui/combined.go"
               }
             ]
@@ -2333,7 +2367,7 @@
             [
               {
                 "expression": "84",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2350,7 +2384,7 @@
             [
               {
                 "expression": "106",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2367,7 +2401,7 @@
             [
               {
                 "expression": "63",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2384,7 +2418,7 @@
             [
               {
                 "expression": "70",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2401,7 +2435,7 @@
             [
               {
                 "expression": "51",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2418,7 +2452,7 @@
             [
               {
                 "expression": "55",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2435,7 +2469,7 @@
             [
               {
                 "expression": "86",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2452,7 +2486,7 @@
             [
               {
                 "expression": "58",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2469,7 +2503,7 @@
             [
               {
                 "expression": "97",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2486,7 +2520,7 @@
             [
               {
                 "expression": "75",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2503,7 +2537,7 @@
             [
               {
                 "expression": "95",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2520,7 +2554,7 @@
             [
               {
                 "expression": "96",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2537,7 +2571,7 @@
             [
               {
                 "expression": "103",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2554,7 +2588,7 @@
             [
               {
                 "expression": "37",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2571,7 +2605,7 @@
             [
               {
                 "expression": "101",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2588,7 +2622,7 @@
             [
               {
                 "expression": "73",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2605,7 +2639,7 @@
             [
               {
                 "expression": "77",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2622,7 +2656,7 @@
             [
               {
                 "expression": "29",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2639,7 +2673,7 @@
             [
               {
                 "expression": "79",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2656,7 +2690,7 @@
             [
               {
                 "expression": "107",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2690,7 +2724,7 @@
             [
               {
                 "expression": "90",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2707,7 +2741,7 @@
             [
               {
                 "expression": "56",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2724,7 +2758,7 @@
             [
               {
                 "expression": "65",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2741,7 +2775,7 @@
             [
               {
                 "expression": "110",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2758,7 +2792,7 @@
             [
               {
                 "expression": "62",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2775,7 +2809,7 @@
             [
               {
                 "expression": "87",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2792,7 +2826,7 @@
             [
               {
                 "expression": "89",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2809,7 +2843,7 @@
             [
               {
                 "expression": "88",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2826,7 +2860,7 @@
             [
               {
                 "expression": "83",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2843,7 +2877,7 @@
             [
               {
                 "expression": "82",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2860,7 +2894,7 @@
             [
               {
                 "expression": "23",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2877,7 +2911,7 @@
             [
               {
                 "expression": "61",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2894,7 +2928,7 @@
             [
               {
                 "expression": "68",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2911,7 +2945,7 @@
             [
               {
                 "expression": "69",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2928,7 +2962,7 @@
             [
               {
                 "expression": "102",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2945,7 +2979,7 @@
             [
               {
                 "expression": "60",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2962,7 +2996,7 @@
             [
               {
                 "expression": "81",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2979,7 +3013,7 @@
             [
               {
                 "expression": "33",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -2996,7 +3030,7 @@
             [
               {
                 "expression": "74",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3013,7 +3047,7 @@
             [
               {
                 "expression": "104",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3030,7 +3064,7 @@
             [
               {
                 "expression": "1",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3047,7 +3081,7 @@
             [
               {
                 "expression": "80",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3064,7 +3098,7 @@
             [
               {
                 "expression": "71",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3081,7 +3115,7 @@
             [
               {
                 "expression": "64",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3098,7 +3132,7 @@
             [
               {
                 "expression": "100",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3115,7 +3149,7 @@
             [
               {
                 "expression": "109",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3132,7 +3166,7 @@
             [
               {
                 "expression": "76",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3149,7 +3183,7 @@
             [
               {
                 "expression": "111",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3166,7 +3200,7 @@
             [
               {
                 "expression": "31",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3183,7 +3217,7 @@
             [
               {
                 "expression": "98",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3200,7 +3234,7 @@
             [
               {
                 "expression": "59",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3217,7 +3251,7 @@
             [
               {
                 "expression": "99",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3234,7 +3268,7 @@
             [
               {
                 "expression": "78",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3251,7 +3285,7 @@
             [
               {
                 "expression": "94",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3268,7 +3302,7 @@
             [
               {
                 "expression": "72",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3285,7 +3319,7 @@
             [
               {
                 "expression": "85",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3302,7 +3336,7 @@
             [
               {
                 "expression": "93",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3319,7 +3353,7 @@
             [
               {
                 "expression": "52",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3336,7 +3370,7 @@
             [
               {
                 "expression": "92",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3353,7 +3387,7 @@
             [
               {
                 "expression": "36",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3370,7 +3404,7 @@
             [
               {
                 "expression": "108",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3387,7 +3421,7 @@
             [
               {
                 "expression": "91",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3404,7 +3438,7 @@
             [
               {
                 "expression": "57",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3421,7 +3455,7 @@
             [
               {
                 "expression": "36",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3438,7 +3472,7 @@
             [
               {
                 "expression": "34",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3455,7 +3489,7 @@
             [
               {
                 "expression": "31",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3472,7 +3506,7 @@
             [
               {
                 "expression": "54",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3489,7 +3523,7 @@
             [
               {
                 "expression": "105",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3506,7 +3540,7 @@
             [
               {
                 "expression": "53",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3523,7 +3557,7 @@
             [
               {
                 "expression": "66",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3540,7 +3574,7 @@
             [
               {
                 "expression": "67",
-                "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
                 "path": "go/internal/core/relay.go"
               }
             ]
@@ -3591,7 +3625,7 @@
             [
               {
                 "expression": "176",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -3676,7 +3710,7 @@
             [
               {
                 "expression": "\"vX.Y.Z\"",
-                "file_sha256": "d7b59f6b4a2f192d04e1b80128b8472722589696cb8fc494a4e49daf6e5f162c",
+                "file_sha256": "0b33fa2a5a827f505a1223cb34afe3eefc340a390843bac5d763811011ddd645",
                 "path": "go/internal/tui/lib.go"
               }
             ]
@@ -3710,7 +3744,7 @@
             [
               {
                 "expression": "3",
-                "file_sha256": "bfdc66c27cde460a92d571b64c798131c0fb796e0920d27c092607291ccb314b",
+                "file_sha256": "e68b2ce995f8fa9f190b772810c7c62cbe30ee6ba683d97f3ed0d44241f1b220",
                 "path": "go/internal/tui/combined.go"
               }
             ]
@@ -3744,7 +3778,7 @@
             [
               {
                 "expression": "182",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -3761,7 +3795,7 @@
             [
               {
                 "expression": "187",
-                "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
                 "path": "go/internal/store/database.go"
               }
             ]
@@ -3816,6 +3850,16 @@
                 "expression": "\"org.brokk.mjolnir.revision\"",
                 "file_sha256": "38fbbe6eb6f28f0e5e0bf998485c8ec5bdf0946065a1d06f3de9ade519a50b13",
                 "path": "go/internal/cli/daemon_container.go"
+              }
+            ]
+          ],
+          [
+            "DECISION_CARDS_REVISION",
+            [
+              {
+                "expression": "189",
+                "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
+                "path": "go/internal/store/database.go"
               }
             ]
           ],
@@ -3946,6 +3990,16 @@
                 "expression": "\"incompatible_protocol\"",
                 "file_sha256": "b1a49d1eb723d0ceec10f8d29f994c98c6c584102c2431798b4c9262f908e45a",
                 "path": "go/internal/core/relay_protocol.go"
+              }
+            ]
+          ],
+          [
+            "RELAY_OPERATOR_AWAY_OPEN_CARDS_PROTOCOL",
+            [
+              {
+                "expression": "112",
+                "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
+                "path": "go/internal/core/relay.go"
               }
             ]
           ],
@@ -4650,7 +4704,7 @@
         "go": [
           {
             "expression": "46 // 46 adds connection-only AWS credential provisioning and renewal.",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -4674,7 +4728,7 @@
         "go": [
           {
             "expression": "44 // 44 compresses project-memory trees with gzip, retaining plain-tree decoding.",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -4698,7 +4752,7 @@
         "go": [
           {
             "expression": "48 // 48 adds durable dismissal of an inferred question for an exact completed turn.",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -4722,7 +4776,7 @@
         "go": [
           {
             "expression": "RelayAtomicSuspendProtocol",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -4746,7 +4800,7 @@
         "go": [
           {
             "expression": "50 // 50 carries a warning when merged-work review is skipped on old Git.",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -4770,7 +4824,7 @@
         "go": [
           {
             "expression": "45 // 45 adds operator-away mode: SetOperatorAway and the OperatorAway mailbox body.",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -4786,15 +4840,15 @@
       "watch": []
     },
     "constant:RELAY_PROTOCOL_VERSION": {
-      "consequence": "No value divergence was identified for this declaration pair.",
-      "evidence": "**RELAY_PROTOCOL_VERSION — same effective value (syntax differs):** Rust `mj-core/src/relay.rs` = `RELAY_PROJECT_MEMORY_DELTA_PROTOCOL`; Go `go/internal/core/relay.go` = `RelayProjectMemoryDeltaProtocol`. Verified equivalent in the paired source contexts after resolving aliases, comments, duration units, raw-string delimiters and numeric separators; no compatibility consequence.",
+      "consequence": "Differs on purpose. The Go build advertises relay protocol 1..=112 and the Rust build 1..=111, so the ranges still overlap. The one body that needs 112 is an operator-away or operator-back notice carrying open_cards (go/internal/core/mailbox.go:415-427), which the Go daemon renders as text for a worker below that (go/internal/daemon/daemon_mailbox_delivery.go:783).",
+      "evidence": "Rust `mj-core/src/relay.rs:297` = `RELAY_PROJECT_MEMORY_DELTA_PROTOCOL` (111, :296); Go `go/internal/core/relay.go:341` = `RelayOperatorAwayOpenCardsProtocol` (112, :340). Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope). Every other numeric `RELAY_*` constant of relay.rs has the same value in relay.go (86 compared by name and value on 2026-12-09 at Rust 42f0d04f4).",
       "kind": "constant-pair",
       "snapshot": {
         "evidence_watch": {},
         "go": [
           {
-            "expression": "RelayProjectMemoryDeltaProtocol",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "expression": "RelayOperatorAwayOpenCardsProtocol",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -4806,7 +4860,7 @@
           }
         ]
       },
-      "verdict": "Same effective value despite different source expressions.",
+      "verdict": "Differs by decision: Go 112, Rust 111.",
       "watch": []
     },
     "constant:RELAY_PUSH_REVIEW_PROTOCOL": {
@@ -4818,7 +4872,7 @@
         "go": [
           {
             "expression": "43 // 43 adds push-scoped review capture, reviewed-tree recording and verdict mailboxes.",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -4842,7 +4896,7 @@
         "go": [
           {
             "expression": "42 // 42 says in a review capture why the worker could not tell the turn's commits from other history, which a protocol-41 controller cannot decode.",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -4866,7 +4920,7 @@
         "go": [
           {
             "expression": "47 // 47 adds connection-only sync of the host's slopcop login.",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -4890,7 +4944,7 @@
         "go": [
           {
             "expression": "38 // 38 replaces delegation-history snapshots with acknowledged queue changes.",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -4914,7 +4968,7 @@
         "go": [
           {
             "expression": "41 // 41 adds structured child reports and always installs mailbox drain hooks.",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -4938,7 +4992,7 @@
         "go": [
           {
             "expression": "39 // 39 adds explicit, durable parent waits that leave child workers running.",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -4962,7 +5016,7 @@
         "go": [
           {
             "expression": "40 // 40 publishes worker-owned controls and binds Apply queued to a queue head.",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -4986,7 +5040,7 @@
         "go": [
           {
             "expression": "49 // 49 adds repository-scoped review capture for linked worktrees.",
-            "file_sha256": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+            "file_sha256": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
             "path": "go/internal/core/relay.go"
           }
         ],
@@ -5146,8 +5200,8 @@
       "watch": []
     },
     "constant:SCHEMA_VERSION": {
-      "consequence": "No value divergence was identified for this declaration pair.",
-      "evidence": "**SCHEMA_VERSION — same effective value (syntax differs):** Rust `mj-store/src/database.rs` = `GITHUB_QUERY_REVISION`; Go `go/internal/store/database.go` = `githubQueryRevision`. Verified equivalent in the paired source contexts after resolving aliases, comments, duration units, raw-string delimiters and numeric separators; no compatibility consequence.",
+      "consequence": "Differs on purpose. A store a Go daemon has migrated is at revision 189 with compatibility floor 189 (the 189 migration is marked breaking, go/internal/store/database_schema.go:5742-5776), and the Rust build, which supports 188, refuses a store whose floor is above what it supports (mj-store/src/database/schema.rs:54-61). Going back from the Go build to the Rust build on the same store is therefore not possible. Migration SQL itself stays out of scope by the flag-day decision.",
+      "evidence": "Rust `mj-store/src/database.rs:47` = `GITHUB_QUERY_REVISION` (188, :46); Go `go/internal/store/database.go:38` = `decisionCardsRevision` (189, :37). Go `go/internal/brokksessionwiki/index.go` `10` is an unrelated index format version that shares the name. Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope).",
       "kind": "constant-pair",
       "snapshot": {
         "evidence_watch": {},
@@ -5158,8 +5212,8 @@
             "path": "go/internal/brokksessionwiki/index.go"
           },
           {
-            "expression": "githubQueryRevision",
-            "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+            "expression": "decisionCardsRevision",
+            "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
             "path": "go/internal/store/database.go"
           }
         ],
@@ -5171,7 +5225,7 @@
           }
         ]
       },
-      "verdict": "Same effective value despite different source expressions.",
+      "verdict": "Differs by decision: Go 189, Rust 188.",
       "watch": []
     },
     "constant:SIDEBAR_MINIMUM": {
@@ -5183,7 +5237,7 @@
         "go": [
           {
             "expression": "paneMinimum + paneMinimum + 2",
-            "file_sha256": "bfdc66c27cde460a92d571b64c798131c0fb796e0920d27c092607291ccb314b",
+            "file_sha256": "e68b2ce995f8fa9f190b772810c7c62cbe30ee6ba683d97f3ed0d44241f1b220",
             "path": "go/internal/tui/combined.go"
           }
         ],
@@ -5199,15 +5253,15 @@
       "watch": []
     },
     "constant:STORE_SCHEMA_VERSION": {
-      "consequence": "No value divergence was identified for this declaration pair.",
-      "evidence": "**STORE_SCHEMA_VERSION — same effective value (syntax differs):** Rust `mj-store/src/database.rs` = `SCHEMA_VERSION`; Go `go/internal/store/database.go` = `schemaVersion`. Verified equivalent in the paired source contexts after resolving aliases, comments, duration units, raw-string delimiters and numeric separators; no compatibility consequence.",
+      "consequence": "Differs on purpose. A store a Go daemon has migrated is at revision 189 with compatibility floor 189 (the 189 migration is marked breaking, go/internal/store/database_schema.go:5742-5776), and the Rust build, which supports 188, refuses a store whose floor is above what it supports (mj-store/src/database/schema.rs:54-61). Going back from the Go build to the Rust build on the same store is therefore not possible. Migration SQL itself stays out of scope by the flag-day decision.",
+      "evidence": "Rust `mj-store/src/database.rs:49` = `SCHEMA_VERSION` (188); Go `go/internal/store/database.go:47` = `schemaVersion` (189). Both are aliases of the value judged in constant:SCHEMA_VERSION. Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope).",
       "kind": "constant-pair",
       "snapshot": {
         "evidence_watch": {},
         "go": [
           {
             "expression": "schemaVersion",
-            "file_sha256": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
+            "file_sha256": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
             "path": "go/internal/store/database.go"
           }
         ],
@@ -5219,7 +5273,7 @@
           }
         ]
       },
-      "verdict": "Same effective value despite different source expressions.",
+      "verdict": "Differs by decision: Go 189, Rust 188.",
       "watch": []
     },
     "constant:SUPERVISORS_PROTOCOL": {
@@ -5727,7 +5781,7 @@
           "go/scripts/sync-assets.sh": "5527a1501296f9b1a3673b8933bda67722f1838e0a82f7daad5552c87b2d3608"
         },
         "go_embed_sources": {
-          "go/internal/core/session_instructions.go": "c93a3bb0f62eaa1509107e4b06fbeaebdcd56c17302cef3cf0e49a2cdd798cbe"
+          "go/internal/core/session_instructions.go": "b32699be5f86de0f62b4bdaaf4dfa094d1c990b365cdb229469beecb4cf40439"
         },
         "go_embedded_copies": [
           "go/internal/core/assets/instructions/brief_writer.md"
@@ -5755,7 +5809,7 @@
           "go/scripts/sync-assets.sh": "5527a1501296f9b1a3673b8933bda67722f1838e0a82f7daad5552c87b2d3608"
         },
         "go_embed_sources": {
-          "go/internal/core/session_instructions.go": "c93a3bb0f62eaa1509107e4b06fbeaebdcd56c17302cef3cf0e49a2cdd798cbe"
+          "go/internal/core/session_instructions.go": "b32699be5f86de0f62b4bdaaf4dfa094d1c990b365cdb229469beecb4cf40439"
         },
         "go_embedded_copies": [
           "go/internal/core/assets/instructions/review_rubric.md"
@@ -5867,7 +5921,7 @@
           "go/scripts/sync-assets.sh": "5527a1501296f9b1a3673b8933bda67722f1838e0a82f7daad5552c87b2d3608"
         },
         "go_embed_sources": {
-          "go/internal/core/subagent.go": "a10dddcf8c396f7552be2330493b7e3badf83ecf5dc655f394a00e2b9d3417c4"
+          "go/internal/core/subagent.go": "79062e13da54ccebb77401f223b5dc41c71a40a3ab5a8769b816655c19643854"
         },
         "go_embedded_copies": [
           "go/internal/core/assets/orchestrator-delegation.md"
@@ -5895,7 +5949,7 @@
           "go/scripts/sync-assets.sh": "5527a1501296f9b1a3673b8933bda67722f1838e0a82f7daad5552c87b2d3608"
         },
         "go_embed_sources": {
-          "go/internal/core/subagent.go": "a10dddcf8c396f7552be2330493b7e3badf83ecf5dc655f394a00e2b9d3417c4"
+          "go/internal/core/subagent.go": "79062e13da54ccebb77401f223b5dc41c71a40a3ab5a8769b816655c19643854"
         },
         "go_embedded_copies": [
           "go/internal/core/assets/subagent-delegation.md"
@@ -18820,18 +18874,21 @@
       "watch": []
     },
     "fixture:mj-worker/tests/golden/session-instructions-parent.txt": {
-      "consequence": "Fixture bytes are available under go/.",
-      "evidence": "SHA-256 8023a6eb762e57ef172f5b8a5fe66eafee390c2e7c401f807a6952ebee684006 matches Go file(s): go/internal/worker/testdata/tests/golden/session-instructions-parent.txt.",
+      "consequence": "The parent-session instructions a Go worker writes differ from Rust's by that passage. The other four session-instructions goldens of the worker are byte-identical.",
+      "evidence": "Rust SHA-256 8023a6eb762e57ef172f5b8a5fe66eafee390c2e7c401f807a6952ebee684006; Go `go/internal/worker/testdata/tests/golden/session-instructions-parent.txt` SHA-256 a2de0f45aadf6706bcf0a4eeabc0f4982eda5f4e2eed29bbb2fded33745a7598. `diff` shows one changed line, line 11: before \"Call mj-agents tools directly.\" the Go text adds four sentences on propose_decision, append_decision_context and withdraw_decision, which are `decisionInstructions` in `go/internal/core/session_instructions.go:171`. Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope). The plan asks for this golden to be regenerated with the Go-only text.",
       "kind": "artifact",
       "snapshot": {
         "evidence_watch": {},
-        "exact_go_copies": [
-          "go/internal/worker/testdata/tests/golden/session-instructions-parent.txt"
-        ],
+        "exact_go_copies": [],
         "rust_sha256": "8023a6eb762e57ef172f5b8a5fe66eafee390c2e7c401f807a6952ebee684006",
-        "same_name_go_candidates": []
+        "same_name_go_candidates": [
+          [
+            "go/internal/worker/testdata/tests/golden/session-instructions-parent.txt",
+            "a2de0f45aadf6706bcf0a4eeabc0f4982eda5f4e2eed29bbb2fded33745a7598"
+          ]
+        ]
       },
-      "verdict": "Byte-identical Go copy recorded.",
+      "verdict": "Differs by decision: the Go copy carries the Decision Cards guidance.",
       "watch": []
     },
     "fixture:mj-worker/tests/golden/session-instructions-reviewer.txt": {
@@ -18946,17 +19003,17 @@
       ]
     },
     "manual:compat:alias/store-compatibility-floors": {
-      "consequence": "Store read/write compatibility floors agree; migration SQL is separately out of scope by owner decision.",
-      "evidence": "Current minimum-compatible floor is 188 on both sides (Rust `MINIMUM_COMPATIBLE_VERSION = GITHUB_QUERY_REVISION`, `mj-store/src/database/schema.rs:10`, written by the revision-188 migration at :4390; Go `minimumCompatibleVersion = githubQueryRevision`, `go/internal/store/database_schema_test.go:33`, written at `database_schema.go:5730`). Fresh baseline revision and floor are 185 (`schema.rs:463,467`; `database_schema.go:1018,1023`). Legacy baseline revision is 33 with floor 32 (`schema.rs:471,476`; `database_schema.go:1028`, `database_schema_test.go:4800`).",
+      "consequence": "Differs on purpose. A store a Go daemon has migrated is at revision 189 with compatibility floor 189 (the 189 migration is marked breaking, go/internal/store/database_schema.go:5742-5776), and the Rust build, which supports 188, refuses a store whose floor is above what it supports (mj-store/src/database/schema.rs:54-61). Going back from the Go build to the Rust build on the same store is therefore not possible. Migration SQL itself stays out of scope by the flag-day decision.",
+      "evidence": "Current minimum-compatible floor: Rust 188 (`MINIMUM_COMPATIBLE_VERSION = GITHUB_QUERY_REVISION`, `mj-store/src/database/schema.rs:10`, written by the revision-188 migration at :4390); Go 189 (`minimumCompatibleVersion = decisionCardsRevision`, `go/internal/store/database_schema_test.go:33`, written by the revision-189 migration at `database_schema.go:5774`). Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope). Fresh baseline revision and floor are 185 in both (`schema.rs:463,467`; `database_schema.go:1018,1023`). Legacy baseline revision is 33 with floor 32 in both (`schema.rs:471,476`; `database_schema.go:1028`, the test constant `legacyBaselineMinimumCompatibleVersion`).",
       "kind": "manual",
       "snapshot": {
         "evidence_watch": {
-          "go/internal/store/database_schema.go": "3a88d0eabd2d2865a3ae5045ca505e36983a380b220a331041932b82f6ef305e",
-          "go/internal/store/database_schema_test.go": "633dffcebc2e942bde12f471586e2ae7ff619a65508c0ef8cae88abb6da368dd",
+          "go/internal/store/database_schema.go": "e9bd66661d288407fc132694525a487d9000011bfb087b28744cb5f040c8024e",
+          "go/internal/store/database_schema_test.go": "9e529369ee91ba43bfcbd9014e34b89dad01f9addf68bf3dfbfcb2ac8afb201e",
           "mj-store/src/database/schema.rs": "a98fcda1b67ccebec0b79cba85801452f5a495bf5356418cc59f6fb24b9fcd23"
         }
       },
-      "verdict": "Same value or format after resolving renamed declarations.",
+      "verdict": "Current floor differs by decision (Go 189, Rust 188); baseline floors match.",
       "watch": [
         "mj-store/src/database/schema.rs",
         "go/internal/store/database_schema.go",
@@ -19040,35 +19097,35 @@
       ]
     },
     "manual:compat:primary/relay-range": {
-      "consequence": "Relay peers advertise the same negotiated protocol range.",
-      "evidence": "Current relay protocol is 111 and minimum supported relay protocol is 1 in Rust (`mj-core/src/relay.rs:296-297,301`) and Go (`go/internal/core/relay.go:339-340,344`). All 87 numeric `RELAY_*` constants of relay.rs were compared with relay.go by name and value on 2026-12-09; none differs.",
+      "consequence": "Differs on purpose. The Go build advertises relay protocol 1..=112 and the Rust build 1..=111, so the ranges still overlap. The one body that needs 112 is an operator-away or operator-back notice carrying open_cards (go/internal/core/mailbox.go:415-427), which the Go daemon renders as text for a worker below that (go/internal/daemon/daemon_mailbox_delivery.go:783).",
+      "evidence": "Current relay protocol is 111 in Rust (`mj-core/src/relay.rs:296-297`) and 112 in Go (`go/internal/core/relay.go:340-341`); minimum supported is 1 in both (`relay.rs:301`, `relay.go:345`). Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope). The other 86 numeric `RELAY_*` constants of relay.rs were compared with relay.go by name and value on 2026-12-09; none differs.",
       "kind": "manual",
       "snapshot": {
         "evidence_watch": {
-          "go/internal/core/relay.go": "085c23a8da2be964af004da51404de1c03b80fc5c1bba3285fdfd6020c3656a6",
+          "go/internal/core/relay.go": "108d730bb03284e1b79fa391bc6ef44acafd0e96dd55d2657de6cd7c1db97c87",
           "mj-core/src/relay.rs": "701f7b44fc2eace9d97506d8b88a3913165f697f66316e1647c9746e241b74a9"
         }
       },
-      "verdict": "Shared compatibility value matches.",
+      "verdict": "Differs by decision: Go 1..=112, Rust 1..=111.",
       "watch": [
         "mj-core/src/relay.rs",
         "go/internal/core/relay.go"
       ]
     },
     "manual:compat:primary/store-revision": {
-      "consequence": "Store read/write compatibility floors agree. Migration SQL remains out of scope by owner decision.",
-      "evidence": "Current store schema revision is 188 in Rust (`mj-store/src/database.rs:46-49`) and Go (`go/internal/store/database.go:36-37,46`); current minimum-compatible revision is 188; fresh baseline is revision/floor 185; historical baseline is revision 33 and minimum floor 32 (lines in manual:compat:alias/store-compatibility-floors).",
+      "consequence": "Differs on purpose. A store a Go daemon has migrated is at revision 189 with compatibility floor 189 (the 189 migration is marked breaking, go/internal/store/database_schema.go:5742-5776), and the Rust build, which supports 188, refuses a store whose floor is above what it supports (mj-store/src/database/schema.rs:54-61). Going back from the Go build to the Rust build on the same store is therefore not possible. Migration SQL itself stays out of scope by the flag-day decision.",
+      "evidence": "Current store schema revision is 188 in Rust (`mj-store/src/database.rs:46-49`) and 189 in Go (`go/internal/store/database.go:36-38,47`). Decision Cards (#1889) are in go/ and web/ only by the owner's decision (.agents/plans/priority-decision-cards.md, Decision Log: Go-only scope). Fresh baseline is revision/floor 185 and the historical baseline is revision 33 with floor 32 in both (lines in manual:compat:alias/store-compatibility-floors).",
       "kind": "manual",
       "snapshot": {
         "evidence_watch": {
-          "go/internal/store/database.go": "3d85a0661fe1e59faffac9ea84013ec99bfa32e3f170622efba4bfb4253da9dc",
-          "go/internal/store/database_schema.go": "3a88d0eabd2d2865a3ae5045ca505e36983a380b220a331041932b82f6ef305e",
-          "go/internal/store/database_schema_test.go": "633dffcebc2e942bde12f471586e2ae7ff619a65508c0ef8cae88abb6da368dd",
+          "go/internal/store/database.go": "acba03ed3ac90bc104a9095a36bfe2543615199d53a78135a44bd81845a11891",
+          "go/internal/store/database_schema.go": "e9bd66661d288407fc132694525a487d9000011bfb087b28744cb5f040c8024e",
+          "go/internal/store/database_schema_test.go": "9e529369ee91ba43bfcbd9014e34b89dad01f9addf68bf3dfbfcb2ac8afb201e",
           "mj-store/src/database.rs": "0f61461cc32b5f529e097cedfb0211a0d71d75467e1a17e0819ad7508316e09a",
           "mj-store/src/database/schema.rs": "a98fcda1b67ccebec0b79cba85801452f5a495bf5356418cc59f6fb24b9fcd23"
         }
       },
-      "verdict": "Shared compatibility value matches.",
+      "verdict": "Differs by decision: Go 189, Rust 188.",
       "watch": [
         "mj-store/src/database.rs",
         "go/internal/store/database.go",
@@ -19447,10 +19504,10 @@
         "evidence_watch": {},
         "go_embed_sources": {
           "go/internal/core/config_harness.go": "e512c23baa7f2323277b9a6959b71c001daf6b3075d39a53ef394c46728a5816",
-          "go/internal/core/session_instructions.go": "c93a3bb0f62eaa1509107e4b06fbeaebdcd56c17302cef3cf0e49a2cdd798cbe",
+          "go/internal/core/session_instructions.go": "b32699be5f86de0f62b4bdaaf4dfa094d1c990b365cdb229469beecb4cf40439",
           "go/internal/core/session_keep.go": "ff52dbd77442e6f3996ba23f9dc0c237512899b91ace6d8b7e2d7968675f968f",
           "go/internal/core/skills_managed.go": "a1f9d3a8babf6d90fc9631afe4dc68e00017b57c212f0eb670579439f6ed61fc",
-          "go/internal/core/subagent.go": "a10dddcf8c396f7552be2330493b7e3badf83ecf5dc655f394a00e2b9d3417c4"
+          "go/internal/core/subagent.go": "79062e13da54ccebb77401f223b5dc41c71a40a3ab5a8769b816655c19643854"
         },
         "go_files": {
           "instructions/brief_writer.md": "ca30bcc143ef3261092d4731ab30795584d3a54c39b956f6ab2969fbf1717aec",
@@ -19537,38 +19594,38 @@
         },
         "go_files": {
           "apple-touch-icon.png": "be7a8262ed49117e0dc7a916b214a45df880e62cb078b782a44d01b529fabb8b",
-          "assets/ConversationView-DPTUgdXq.js": "fca7c8588e6e53f73b1dbf7a946f295125ee1e6da88c39b20b8c20a6c691a4a8",
-          "assets/DashboardView-CgemfIL1.js": "ece69b9eceb2dfe25325dbf942def2c1f3b5218afd71e3a8b1fd66ece05cde8c",
-          "assets/MarkdownContent-DurcrW93.js": "3becece186eb2bdb35f9ca5316263a7d9f4b56f75645723276b489db0ec49410",
-          "assets/MoveView-etgbdypl.js": "a9a79d18f8ad58a80a1a120dcec76c4a378b285627094c57766ee50828447619",
-          "assets/NewSessionView-CXyOq1e4.js": "472ad04627e2ac67536b25b0fc5d7c93b3d1bbb7097c1ae0d4888d696c8a239a",
-          "assets/NotificationsView-cOZ2o758.js": "1962f3c090fab64e76bf006bc8c0f140a4ce2445bb3505fd54a1b0a58a77771a",
-          "assets/PushBanner-BVBBX2sH.js": "aab4e5f8ec11e30ba09b6307de64c28f9618a71aabdf67fdb70cc0feda746d07",
-          "assets/QuotaView-D-Wc25is.js": "5d606cd1e9e82be5505e575d16b81f45940dfcddd9ac91faec12d76f05a24681",
+          "assets/ConversationView-BNfU_X1Y.js": "870046477c1f383484a76a8954c1ecbb1b7614151613f688b2ab00997ec6a8d6",
+          "assets/DashboardView-BGXhcCeW.js": "fa11fc842a342fd5bbd5aaef79e152bffb576638b509053ef996be6b5ee8ae23",
+          "assets/MarkdownContent-Jt36Vqds.js": "6370fcac76df67736343e6a81f716b3176aadf2a47b2059db93bfcb611ae2b69",
+          "assets/MoveView-CiCwFrKF.js": "0cc7401497aaa81b40367b2811ee784e343d8a11ff05dc40005ba6b077c1912d",
+          "assets/NewSessionView-BpqJ_Q9G.js": "309acb131a4d031135578a90062ef1616d262e1e2ff7280e586b27f405440692",
+          "assets/NotificationsView-rUGGVBHD.js": "030e5f592a834d3c5f1448b137e7635129e40da4d84943add8fc3c6d59bf07a5",
+          "assets/PushBanner-hyI0GzaT.js": "6918591ba7c9a59382d1cb6315c30523232e7dd19b51b3d45722f20d241d5ff0",
+          "assets/QuotaView-Bbi_H9dK.js": "ccfa3f7fe06f5327fe0b554d645c5d4e050dfddfa271a06927d2cf19b5006289",
           "assets/RawConversionPreview-C9IMhlvO.js": "5a429d1355838303a8df3e2e7f2033294bede095870afcc5177f638fdd9e1c62",
-          "assets/ResumeView-CJPEtxPF.js": "eb2c68a782e43dc33903cfc955207258320b8c468199d8a712e57e575671a0b7",
-          "assets/SettingsView-CexoogXF.js": "bf2ef3631f6c47699aca0cabc5da23f7eeca17a72cb2e26aca13ffc936936080",
-          "assets/TargetsView-8hKYxVf9.js": "3bf6419fba8379450f779c02940ee4ba482ba16c8058395f9c66152fef683705",
-          "assets/UsageView-BJ49RlU-.js": "7ad128784de1b85c1f0ec0d631be5b0d169348cdedb8573428e5d2ede9073058",
-          "assets/chevron-right-CxfMFVqx.js": "2a57a8f7d3b1ee133546bef6691612c89d7f64c916282e17422bead0b8ed4d0f",
-          "assets/circle-x-CyHOfX2k.js": "e9f58a48b84c87f7627bb0d9a6dee0666e45e0330186a4e7d9692aee661aa55c",
-          "assets/clock-DAGUO6Ab.js": "fe791555e3e8c31e5ad22f9206debc649d8b924c3de1d39f3a732f56478cf5fd",
-          "assets/copySessionId-ChDMPoQw.js": "a058d9b0a9e4ed9151ee21490733138045a3d8a49de68230e2f000acd71196ea",
-          "assets/gib-CqQi89UQ.js": "b4f1eea69af480b9506b15e7f568b43908948d59073d2cb6adf5c589c4155185",
-          "assets/index-Bh1z6ps9.js": "1df2f103305e2dd69675f7002be3909e0a6a204df05ba27b7cbb62d923c1f418",
-          "assets/index-BzAHByoR.css": "af9e46571fed9d52eb767b7ee346172ede968af5fdb7368ae70d70fa67bdef83",
+          "assets/ResumeView-BJUnTX9A.js": "e98d24da93fbe1f8e2c61f4c4c5121855a03eb3d907711d60d168323a8edc696",
+          "assets/SettingsView-D3Tk5x1z.js": "c7fe01429dbc70745bcf40d28e7a94b5846a1e7b3f05c9910d0cf2656f1debe9",
+          "assets/TargetsView-C0_4tWen.js": "4061262c2f28ac800dfb2010292f354769c8f825c8377d5e6782e4a13bb12958",
+          "assets/UsageView-ZDXuVMKr.js": "0f177b677bf7858d9e7f02757e9201d5ca5a447c995f4f64fcb695c51545c70f",
+          "assets/chevron-right-2hmtSxNT.js": "16677a6eb6abab0bda74a9d012959ba6d906fed15e8b348749b51d45b691ee9b",
+          "assets/circle-x-Cf-bvvmT.js": "acdfb5388311c9d8a6b078c664fe121c58599a968b4b418aac62739415c7f643",
+          "assets/clock-BVP0kmiY.js": "0c2a72da95fecd6efe88806f60a21418954dfffca0433872c3c1b940b04e0df9",
+          "assets/copySessionId-CBYui0Wa.js": "8111b8d5d5cfc16796e1a540b8a15f82e29c92db6a2dc6675d4f273e3a3bd086",
+          "assets/gib-tSdDd2Cr.js": "9f1f3f6c631730eeeeea4b2a4ed3703f164e1996a220b96ee3cfb1f3b0d25e53",
+          "assets/index-CzLtO_pt.css": "9da44e968651f52bacb927c94a40c3eb91d1220a9b8ebc66d32878bdba252421",
+          "assets/index-DZieEnOX.js": "f9b3fada85b4e530283293abee19e2a7e9e46ea0ec69a2d6ba1904fd47ad62d5",
           "assets/jetbrains-mono-6fWv1k7M.woff2": "83c005d49d8a6a50474c73a5a36ac0468076e9c4a29da7bdb14995d80560a5be",
           "assets/markdown-ByKv083j.js": "9cbbd7f07e701c4e405b2e3dac4c4010f524da8f2fa3f48c7cd822c9040eaa57",
-          "assets/message-square-DpfiIHIu.js": "cd453c062328342699c2b6e947ae7d6bd5a8b0df710d2c11d9fa66a70a3eefcd",
+          "assets/message-square-Cix07faJ.js": "86e76c2f4e869fb0a4165b8d6cf8e2e107c1f97324f66db9bb451c7a4ed3ff42",
           "assets/notificationsLogic-CoTCpLmp.js": "a3bcff0fa089b647150b3e98c2d3c49710a69dde4f3ec6e3eb5d94ef4ad06228",
           "assets/react-CYB-yf_v.js": "29e2d59d0a179bc9ab9f82071098e589bdfe87d2b63582917077d7ad6cf8f66b",
-          "assets/rotate-ccw-4YEmqPUN.js": "299082146b34eafdd40d262ca271516d223625b826c3e0dfe8e9a8f93423ccbf",
-          "assets/search-EBuYuR5u.js": "433ac34d977ce79e2e20a662b18b35808b04dd57ba5d6a57776d7f94cae70f90",
-          "assets/shield-alert-47My1N3s.js": "c7cf85efc1db52e7b39cb7ba5d459fdaab29185ba783d02c2be80a9a141b4916",
+          "assets/rotate-ccw-0Y90k5Jo.js": "370d5716194d9feb17137ae5d0f4e71ed05cae5b3d341bc82d19268f03525201",
+          "assets/search-DLFgjB_h.js": "074ee3d160352e01234df8afc0e33acb6781d34043fa113084148e3b1c971193",
+          "assets/shield-alert-DuEAqy6k.js": "7ef2345227bcd6d28df8b731e939dce017c0ca8fcdcd43db1be49209f344332b",
           "icon-192.png": "147bf65147a35c75b1fcf89bc849dc2ae4a0f111f9539d5d7cd8c1b864a4edce",
           "icon-512.png": "9830c6830de5708ab88dd04bb114fe2c34166349ed0b23cfde4e186d5d0ea810",
           "icon.svg": "0f88c85bbe15192615e3c8c9f55b965a6f2ed4c50172e8b5fedab0188f9ad0b2",
-          "index.html": "b6ac3e227d35a13c48e9ebadce636eb57bbc3c358efcbe973ddb8efec04ab99c",
+          "index.html": "551c93dd589c2bc97563c6758790589bb1f6ff0a29d24860fddcddecc314705c",
           "manifest.webmanifest": "a0185ec799fb39e356dc0a35490174e81d82ed00e68d04937f2eb8d592eaed8f",
           "maskable-512.png": "9830c6830de5708ab88dd04bb114fe2c34166349ed0b23cfde4e186d5d0ea810",
           "push-sync.js": "441e2edcc59f2481e2d584bb9e72cae55c4a6cccca93a4489042b717a1d66e47",
@@ -19576,38 +19633,38 @@
         },
         "rust_files": {
           "apple-touch-icon.png": "be7a8262ed49117e0dc7a916b214a45df880e62cb078b782a44d01b529fabb8b",
-          "assets/ConversationView-DPTUgdXq.js": "fca7c8588e6e53f73b1dbf7a946f295125ee1e6da88c39b20b8c20a6c691a4a8",
-          "assets/DashboardView-CgemfIL1.js": "ece69b9eceb2dfe25325dbf942def2c1f3b5218afd71e3a8b1fd66ece05cde8c",
-          "assets/MarkdownContent-DurcrW93.js": "3becece186eb2bdb35f9ca5316263a7d9f4b56f75645723276b489db0ec49410",
-          "assets/MoveView-etgbdypl.js": "a9a79d18f8ad58a80a1a120dcec76c4a378b285627094c57766ee50828447619",
-          "assets/NewSessionView-CXyOq1e4.js": "472ad04627e2ac67536b25b0fc5d7c93b3d1bbb7097c1ae0d4888d696c8a239a",
-          "assets/NotificationsView-cOZ2o758.js": "1962f3c090fab64e76bf006bc8c0f140a4ce2445bb3505fd54a1b0a58a77771a",
-          "assets/PushBanner-BVBBX2sH.js": "aab4e5f8ec11e30ba09b6307de64c28f9618a71aabdf67fdb70cc0feda746d07",
-          "assets/QuotaView-D-Wc25is.js": "5d606cd1e9e82be5505e575d16b81f45940dfcddd9ac91faec12d76f05a24681",
+          "assets/ConversationView-BNfU_X1Y.js": "870046477c1f383484a76a8954c1ecbb1b7614151613f688b2ab00997ec6a8d6",
+          "assets/DashboardView-BGXhcCeW.js": "fa11fc842a342fd5bbd5aaef79e152bffb576638b509053ef996be6b5ee8ae23",
+          "assets/MarkdownContent-Jt36Vqds.js": "6370fcac76df67736343e6a81f716b3176aadf2a47b2059db93bfcb611ae2b69",
+          "assets/MoveView-CiCwFrKF.js": "0cc7401497aaa81b40367b2811ee784e343d8a11ff05dc40005ba6b077c1912d",
+          "assets/NewSessionView-BpqJ_Q9G.js": "309acb131a4d031135578a90062ef1616d262e1e2ff7280e586b27f405440692",
+          "assets/NotificationsView-rUGGVBHD.js": "030e5f592a834d3c5f1448b137e7635129e40da4d84943add8fc3c6d59bf07a5",
+          "assets/PushBanner-hyI0GzaT.js": "6918591ba7c9a59382d1cb6315c30523232e7dd19b51b3d45722f20d241d5ff0",
+          "assets/QuotaView-Bbi_H9dK.js": "ccfa3f7fe06f5327fe0b554d645c5d4e050dfddfa271a06927d2cf19b5006289",
           "assets/RawConversionPreview-C9IMhlvO.js": "5a429d1355838303a8df3e2e7f2033294bede095870afcc5177f638fdd9e1c62",
-          "assets/ResumeView-CJPEtxPF.js": "eb2c68a782e43dc33903cfc955207258320b8c468199d8a712e57e575671a0b7",
-          "assets/SettingsView-CexoogXF.js": "bf2ef3631f6c47699aca0cabc5da23f7eeca17a72cb2e26aca13ffc936936080",
-          "assets/TargetsView-8hKYxVf9.js": "3bf6419fba8379450f779c02940ee4ba482ba16c8058395f9c66152fef683705",
-          "assets/UsageView-BJ49RlU-.js": "7ad128784de1b85c1f0ec0d631be5b0d169348cdedb8573428e5d2ede9073058",
-          "assets/chevron-right-CxfMFVqx.js": "2a57a8f7d3b1ee133546bef6691612c89d7f64c916282e17422bead0b8ed4d0f",
-          "assets/circle-x-CyHOfX2k.js": "e9f58a48b84c87f7627bb0d9a6dee0666e45e0330186a4e7d9692aee661aa55c",
-          "assets/clock-DAGUO6Ab.js": "fe791555e3e8c31e5ad22f9206debc649d8b924c3de1d39f3a732f56478cf5fd",
-          "assets/copySessionId-ChDMPoQw.js": "a058d9b0a9e4ed9151ee21490733138045a3d8a49de68230e2f000acd71196ea",
-          "assets/gib-CqQi89UQ.js": "b4f1eea69af480b9506b15e7f568b43908948d59073d2cb6adf5c589c4155185",
-          "assets/index-Bh1z6ps9.js": "1df2f103305e2dd69675f7002be3909e0a6a204df05ba27b7cbb62d923c1f418",
-          "assets/index-BzAHByoR.css": "af9e46571fed9d52eb767b7ee346172ede968af5fdb7368ae70d70fa67bdef83",
+          "assets/ResumeView-BJUnTX9A.js": "e98d24da93fbe1f8e2c61f4c4c5121855a03eb3d907711d60d168323a8edc696",
+          "assets/SettingsView-D3Tk5x1z.js": "c7fe01429dbc70745bcf40d28e7a94b5846a1e7b3f05c9910d0cf2656f1debe9",
+          "assets/TargetsView-C0_4tWen.js": "4061262c2f28ac800dfb2010292f354769c8f825c8377d5e6782e4a13bb12958",
+          "assets/UsageView-ZDXuVMKr.js": "0f177b677bf7858d9e7f02757e9201d5ca5a447c995f4f64fcb695c51545c70f",
+          "assets/chevron-right-2hmtSxNT.js": "16677a6eb6abab0bda74a9d012959ba6d906fed15e8b348749b51d45b691ee9b",
+          "assets/circle-x-Cf-bvvmT.js": "acdfb5388311c9d8a6b078c664fe121c58599a968b4b418aac62739415c7f643",
+          "assets/clock-BVP0kmiY.js": "0c2a72da95fecd6efe88806f60a21418954dfffca0433872c3c1b940b04e0df9",
+          "assets/copySessionId-CBYui0Wa.js": "8111b8d5d5cfc16796e1a540b8a15f82e29c92db6a2dc6675d4f273e3a3bd086",
+          "assets/gib-tSdDd2Cr.js": "9f1f3f6c631730eeeeea4b2a4ed3703f164e1996a220b96ee3cfb1f3b0d25e53",
+          "assets/index-CzLtO_pt.css": "9da44e968651f52bacb927c94a40c3eb91d1220a9b8ebc66d32878bdba252421",
+          "assets/index-DZieEnOX.js": "f9b3fada85b4e530283293abee19e2a7e9e46ea0ec69a2d6ba1904fd47ad62d5",
           "assets/jetbrains-mono-6fWv1k7M.woff2": "83c005d49d8a6a50474c73a5a36ac0468076e9c4a29da7bdb14995d80560a5be",
           "assets/markdown-ByKv083j.js": "9cbbd7f07e701c4e405b2e3dac4c4010f524da8f2fa3f48c7cd822c9040eaa57",
-          "assets/message-square-DpfiIHIu.js": "cd453c062328342699c2b6e947ae7d6bd5a8b0df710d2c11d9fa66a70a3eefcd",
+          "assets/message-square-Cix07faJ.js": "86e76c2f4e869fb0a4165b8d6cf8e2e107c1f97324f66db9bb451c7a4ed3ff42",
           "assets/notificationsLogic-CoTCpLmp.js": "a3bcff0fa089b647150b3e98c2d3c49710a69dde4f3ec6e3eb5d94ef4ad06228",
           "assets/react-CYB-yf_v.js": "29e2d59d0a179bc9ab9f82071098e589bdfe87d2b63582917077d7ad6cf8f66b",
-          "assets/rotate-ccw-4YEmqPUN.js": "299082146b34eafdd40d262ca271516d223625b826c3e0dfe8e9a8f93423ccbf",
-          "assets/search-EBuYuR5u.js": "433ac34d977ce79e2e20a662b18b35808b04dd57ba5d6a57776d7f94cae70f90",
-          "assets/shield-alert-47My1N3s.js": "c7cf85efc1db52e7b39cb7ba5d459fdaab29185ba783d02c2be80a9a141b4916",
+          "assets/rotate-ccw-0Y90k5Jo.js": "370d5716194d9feb17137ae5d0f4e71ed05cae5b3d341bc82d19268f03525201",
+          "assets/search-DLFgjB_h.js": "074ee3d160352e01234df8afc0e33acb6781d34043fa113084148e3b1c971193",
+          "assets/shield-alert-DuEAqy6k.js": "7ef2345227bcd6d28df8b731e939dce017c0ca8fcdcd43db1be49209f344332b",
           "icon-192.png": "147bf65147a35c75b1fcf89bc849dc2ae4a0f111f9539d5d7cd8c1b864a4edce",
           "icon-512.png": "9830c6830de5708ab88dd04bb114fe2c34166349ed0b23cfde4e186d5d0ea810",
           "icon.svg": "0f88c85bbe15192615e3c8c9f55b965a6f2ed4c50172e8b5fedab0188f9ad0b2",
-          "index.html": "b6ac3e227d35a13c48e9ebadce636eb57bbc3c358efcbe973ddb8efec04ab99c",
+          "index.html": "551c93dd589c2bc97563c6758790589bb1f6ff0a29d24860fddcddecc314705c",
           "manifest.webmanifest": "a0185ec799fb39e356dc0a35490174e81d82ed00e68d04937f2eb8d592eaed8f",
           "maskable-512.png": "9830c6830de5708ab88dd04bb114fe2c34166349ed0b23cfde4e186d5d0ea810",
           "push-sync.js": "441e2edcc59f2481e2d584bb9e72cae55c4a6cccca93a4489042b717a1d66e47",
