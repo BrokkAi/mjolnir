@@ -54,11 +54,13 @@ type runtimeHistory struct {
 	decisionCardsStoreRev  uint64
 	decisionCardsDBPath    string
 	decisionCardsChangeSeq int64
-	// decisionCardsBySession is the open card IDs of each session in full,
-	// so a session's cards are found without scanning the others.
-	decisionCardsBySession core.SnapshotMap[string, core.SnapshotMap[string, struct{}]]
-	attentionSource        client.RuntimeProjection
-	committed              *store.CommittedState
+	// rawOpenDecisionCards is every open card in the store at that sequence,
+	// whatever its session; full.DecisionCards is the deck shown, derived
+	// from it and full.Records alone.
+	rawOpenDecisionCards          core.SnapshotMap[string, core.DecisionCard]
+	rawOpenDecisionCardsBySession core.SnapshotMap[string, core.SnapshotMap[string, struct{}]]
+	attentionSource               client.RuntimeProjection
+	committed                     *store.CommittedState
 	// Family-scoped views recently served, oldest first. A terminal's next
 	// poll finds its base here and scopes only the changes since.
 	scopedField []struct {
@@ -581,7 +583,7 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 	if err != nil {
 		return client.RuntimeCursor{}, err
 	}
-	full.DecisionCards = openCards.cards
+	full.DecisionCards = openCards.visible
 
 	var availabilityReport *setup.AvailabilityReport
 	r.availabilityField.With(func(state *availability) { availabilityReport = state.report })
@@ -751,7 +753,8 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 	history.decisionCardsStoreRev = storeRev
 	history.decisionCardsDBPath = dbPath
 	history.decisionCardsChangeSeq = openCards.changeSeq
-	history.decisionCardsBySession = openCards.bySession
+	history.rawOpenDecisionCards = openCards.raw
+	history.rawOpenDecisionCardsBySession = openCards.bySession
 	return history.cursor(), nil
 }
 
@@ -768,28 +771,38 @@ func sessionDecisionVisibilityChanges(before, after core.SnapshotMap[string, cor
 	return changed
 }
 
-// decisionCardIndex is the open cards with what finds them again: the
-// sessions they belong to, and the card change sequence they are read at.
+// decisionCardIndex is every open card in the store, with what finds them
+// again, and the deck shown, derived from them and the session records alone.
 type decisionCardIndex struct {
-	cards     core.SnapshotMap[string, core.DecisionCard]
+	// raw is every open card whatever its session, never suspended.
+	raw core.SnapshotMap[string, core.DecisionCard]
+	// bySession is the IDs of the open cards of each session.
 	bySession core.SnapshotMap[string, core.SnapshotMap[string, struct{}]]
+	// visible is the deck shown: the cards of the sessions whose cards are
+	// shown, suspended while their session is stopped.
+	visible core.SnapshotMap[string, core.DecisionCard]
+	// changeSeq is the card change sequence raw was read at.
 	changeSeq int64
 }
 
-// put makes card the open card with its ID, keeping the entry already held
+// putRaw makes card the open card with its ID, keeping the entry already held
 // when it is the same to every client.
-func (i *decisionCardIndex) put(card core.DecisionCard) {
-	if held := i.cards.GetShared(card.DecisionID); held == nil || !server.DecisionCardWireEqual(held, &card) {
-		i.cards.Insert(card.DecisionID, card)
+func (i *decisionCardIndex) putRaw(card core.DecisionCard) *core.DecisionCard {
+	held := i.raw.GetShared(card.DecisionID)
+	if held == nil || !server.DecisionCardWireEqual(held, &card) {
+		i.raw.Insert(card.DecisionID, card)
+		held = i.raw.GetShared(card.DecisionID)
 	}
 	ids, _ := i.bySession.Get(card.SessionID)
 	ids.Insert(card.DecisionID, struct{}{})
 	i.bySession.Insert(card.SessionID, ids)
+	return held
 }
 
-// drop makes the card with this ID not open.
-func (i *decisionCardIndex) drop(id, session string) {
-	i.cards.Remove(id)
+// dropRaw makes the card with this ID not open.
+func (i *decisionCardIndex) dropRaw(id, session string) {
+	i.raw.Remove(id)
+	i.visible.Remove(id)
 	ids, found := i.bySession.Get(session)
 	if !found {
 		return
@@ -802,84 +815,104 @@ func (i *decisionCardIndex) drop(id, session string) {
 	}
 }
 
-func visibleCardOf(visible store.VisibleDecisionCard) core.DecisionCard {
-	card := visible.Card
-	card.Suspended = visible.Suspended
-	return card
+// reconcile brings the shown deck to what raw says about one card, as its
+// session's record says it is to be shown: the one place a card's visibility
+// and suspension are decided, from the record the capture holds, so the two
+// can never come from different moments.
+func (i *decisionCardIndex) reconcile(raw *core.DecisionCard, records core.SnapshotMap[string, core.SessionRecord]) {
+	record := records.GetShared(raw.SessionID)
+	if record == nil || !core.DecisionSessionVisible(record.State, record.Archived) {
+		i.visible.Remove(raw.DecisionID)
+		return
+	}
+	card := *raw
+	card.Suspended = record.State == core.SessionStateStopped
+	if held := i.visible.GetShared(card.DecisionID); held == nil || !server.DecisionCardWireEqual(held, &card) {
+		i.visible.Insert(card.DecisionID, card)
+	}
 }
 
-// readOpenDecisionCards is the open cards for the capture being made. The
-// cards held are reused whole while nothing that decides them has moved;
-// otherwise only the cards written since the sequence they were read at, and
-// the cards of the sessions whose state changed, are read, and every other
-// card keeps its shared entry.
+// readOpenDecisionCards is the deck for the capture being made. The store is
+// read for the cards alone: all of them the first time, then only those
+// written since the sequence they were last read at, and only when a decision
+// write has committed. Which cards are shown, and which suspended, comes from
+// the session records of this capture, so a session changing state costs no
+// read at all, and every card not touched keeps its shared entry.
 func (r *runtimeHistory) readOpenDecisionCards(records core.SnapshotMap[string, core.SessionRecord], storeRev uint64, dbPath string) (decisionCardIndex, error) {
-	held := decisionCardIndex{cards: r.full.DecisionCards, bySession: r.decisionCardsBySession, changeSeq: r.decisionCardsChangeSeq}
+	held := decisionCardIndex{raw: r.rawOpenDecisionCards, bySession: r.rawOpenDecisionCardsBySession, visible: r.full.DecisionCards, changeSeq: r.decisionCardsChangeSeq}
 	if r.decisionCardsLoaded && r.decisionCardsDBPath == dbPath {
 		changedSessions := sessionDecisionVisibilityChanges(r.full.Records, records)
 		if r.decisionCardsStoreRev == storeRev && len(changedSessions) == 0 {
 			return held, nil
 		}
-		delta, err := store.LoadDecisionCardDelta(r.decisionCardsChangeSeq, changedSessions)
-		if err != nil {
-			return decisionCardIndex{}, err
+		incremental := true
+		if r.decisionCardsStoreRev != storeRev {
+			delta, err := store.LoadRawDecisionCardDelta(r.decisionCardsChangeSeq)
+			if err != nil {
+				return decisionCardIndex{}, err
+			}
+			if incremental = !delta.NeedFullReload; incremental {
+				for _, change := range delta.Changes {
+					if !change.Open {
+						held.dropRaw(change.DecisionID, change.SessionID)
+						continue
+					}
+					held.reconcile(held.putRaw(*change.Card), records)
+				}
+				held.changeSeq = delta.Seq
+			}
 		}
-		if !delta.NeedFullReload && delta.Seq >= r.decisionCardsChangeSeq {
-			for _, change := range delta.Changes {
-				if change.Visible {
-					card := *change.Card
-					card.Suspended = change.Suspended
-					held.put(card)
-				} else {
-					held.drop(change.DecisionID, change.SessionID)
-				}
-			}
+		if incremental {
 			for _, session := range changedSessions {
-				open := map[string]struct{}{}
-				for _, visible := range delta.SessionCards {
-					if visible.Card.SessionID == session {
-						open[visible.Card.DecisionID] = struct{}{}
-						held.put(visibleCardOf(visible))
-					}
+				ids, found := held.bySession.Get(session)
+				if !found {
+					continue
 				}
-				ids, _ := held.bySession.Get(session)
-				var closed []string
+				gone := records.GetShared(session) == nil
+				var open []string
 				for id := range ids.Keys() {
-					if _, stillOpen := open[id]; !stillOpen {
-						closed = append(closed, id)
-					}
+					open = append(open, id)
 				}
-				for _, id := range closed {
-					held.drop(id, session)
+				for _, id := range open {
+					if gone {
+						held.dropRaw(id, session)
+					} else {
+						held.reconcile(held.raw.GetShared(id), records)
+					}
 				}
 			}
-			held.changeSeq = delta.Seq
 			return held, nil
 		}
 	}
-	// First read, another store, or one older than the sequence held: read
+	// First read, another store, or one that is not the one read before:
 	// every open card, still keeping the entries that did not change.
-	visibleCards, seq, err := store.LoadOpenDecisionCardsSnapshot()
+	cards, seq, err := store.LoadRawOpenDecisionCardsSnapshot()
 	if err != nil {
 		return decisionCardIndex{}, err
 	}
 	fresh := decisionCardIndex{changeSeq: seq}
 	if r.decisionCardsDBPath == dbPath {
-		fresh.cards = r.full.DecisionCards
+		fresh.raw, fresh.visible = r.rawOpenDecisionCards, r.full.DecisionCards
 	}
-	open := make(map[string]struct{}, len(visibleCards))
-	for _, visible := range visibleCards {
-		open[visible.Card.DecisionID] = struct{}{}
-		fresh.put(visibleCardOf(visible))
+	open := make(map[string]struct{}, len(cards))
+	for _, card := range cards {
+		open[card.DecisionID] = struct{}{}
+		fresh.reconcile(fresh.putRaw(card), records)
 	}
 	var closed []string
-	for id := range fresh.cards.All() {
+	for id := range fresh.raw.All() {
 		if _, stillOpen := open[id]; !stillOpen {
 			closed = append(closed, id)
 		}
 	}
 	for _, id := range closed {
-		fresh.cards.Remove(id)
+		card := fresh.raw.GetShared(id)
+		fresh.dropRaw(id, card.SessionID)
+	}
+	for id := range fresh.visible.All() {
+		if _, stillOpen := open[id]; !stillOpen {
+			fresh.visible.Remove(id)
+		}
 	}
 	return fresh, nil
 }

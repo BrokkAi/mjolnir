@@ -86,10 +86,21 @@ interface SessionState {
   handleSignedOut: () => void;
 }
 
-let decisionCardSyncMap: Map<string, DecisionCard> | null = null;
+let decisionCardBatch: { mode: 'replace' | 'patch'; entries: Map<string, DecisionCard | null> } | null = null;
+
+function compareDecisionCards(a: DecisionCard, b: DecisionCard): number {
+  return b.created_at_ms - a.created_at_ms || (a.decision_id < b.decision_id ? -1 : a.decision_id > b.decision_id ? 1 : 0);
+}
 
 function sortDecisionCards(cards: Iterable<DecisionCard>): DecisionCard[] {
-  return [...cards].sort((a, b) => b.created_at_ms - a.created_at_ms || (a.decision_id < b.decision_id ? -1 : a.decision_id > b.decision_id ? 1 : 0));
+  return [...cards].sort(compareDecisionCards);
+}
+
+function upsertSortedDecisionCard(cards: readonly DecisionCard[], card: DecisionCard): DecisionCard[] {
+  const result = cards.filter(existing => existing.decision_id !== card.decision_id);
+  const index = result.findIndex(existing => compareDecisionCards(card, existing) < 0);
+  result.splice(index < 0 ? result.length : index, 0, card);
+  return result;
 }
 
 let stream: ViewerEventStream | undefined;
@@ -187,7 +198,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     stopStream();
     detailRequests.clear();
     for (const id of [...detailRetries.keys()]) cancelDetailRetry(id);
-    decisionCardSyncMap = null;
+    decisionCardBatch = null;
     // Nothing from the previous viewer survives a sign-out in this tab.
     useTranscriptStore.getState().clearAll();
     clearAllDraftState();
@@ -218,7 +229,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       rows[row.id] = row;
     }
     const { sessions: _sessions, cursor, interned: _interned, ...meta } = snapshot;
-    if (snapshot.decision_cards !== undefined) decisionCardSyncMap = null;
+    decisionCardBatch = null;
     set(state => ({
       meta: meta as SnapshotMetadata,
       decisionCards: snapshot.decision_cards !== undefined ? sortDecisionCards(snapshot.decision_cards) : state.decisionCards,
@@ -234,37 +245,49 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   applyFrame: frame => {
     if (frame.kind === 'reset_required') {
-      decisionCardSyncMap = null;
+      decisionCardBatch = null;
       // The snapshot that follows on the same stream replaces everything.
       set({ cursor: null });
       return false;
     }
-    if (frame.kind === 'decision_cards_reset') {
-      decisionCardSyncMap = new Map();
+    if (frame.kind === 'decision_cards_reset' || frame.kind === 'decision_cards_batch') {
+      decisionCardBatch = { mode: frame.kind === 'decision_cards_reset' ? 'replace' : 'patch', entries: new Map() };
       return true;
     }
     if (frame.kind === 'decision_card') {
-      if (decisionCardSyncMap !== null) {
-        decisionCardSyncMap.set(frame.card.decision_id, frame.card);
+      if (decisionCardBatch !== null) {
+        decisionCardBatch.entries.set(frame.card.decision_id, frame.card);
         return true;
       }
-      set(state => ({ decisionCards: sortDecisionCards([...state.decisionCards.filter(card => card.decision_id !== frame.card.decision_id), frame.card]) }));
+      set(state => ({ decisionCards: upsertSortedDecisionCard(state.decisionCards, frame.card) }));
       return true;
     }
     if (frame.kind === 'decision_cards_synced') {
-      if (decisionCardSyncMap !== null) {
-        const cards = sortDecisionCards(decisionCardSyncMap.values());
-        decisionCardSyncMap = null;
-        set({ decisionCards: cards });
+      const batch = decisionCardBatch;
+      decisionCardBatch = null;
+      if (batch?.mode === 'replace') {
+        set({ decisionCards: sortDecisionCards([...batch.entries.values()].filter((card): card is DecisionCard => card !== null)) });
+      } else if (batch?.mode === 'patch') {
+        set(state => {
+          const byId = new Map(state.decisionCards.map(card => [card.decision_id, card]));
+          for (const [id, card] of batch.entries) {
+            if (card === null) byId.delete(id);
+            else byId.set(id, card);
+          }
+          return { decisionCards: sortDecisionCards(byId.values()) };
+        });
       }
       return true;
     }
     if (frame.kind === 'decision_card_removed') {
-      if (decisionCardSyncMap !== null) {
-        decisionCardSyncMap.delete(frame.decision_id);
+      if (decisionCardBatch !== null) {
+        if (decisionCardBatch.mode === 'replace') decisionCardBatch.entries.delete(frame.decision_id);
+        else decisionCardBatch.entries.set(frame.decision_id, null);
         return true;
       }
-      set(state => ({ decisionCards: state.decisionCards.filter(card => card.decision_id !== frame.decision_id) }));
+      set(state => state.decisionCards.some(card => card.decision_id === frame.decision_id)
+        ? { decisionCards: state.decisionCards.filter(card => card.decision_id !== frame.decision_id) }
+        : state);
       return true;
     }
     if (frame.kind === 'snapshot') {
@@ -302,6 +325,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (row && row.id !== id) throw new Error('Invalid runtime session changes');
       return [id, row ? resolveSessionInterned(row, interned) : null] as const;
     });
+    if (frame.metadata.decision_cards !== undefined) decisionCardBatch = null;
     set(current => {
       const sessionsById = { ...current.sessionsById };
       const staleDetailIds = { ...current.staleDetailIds };

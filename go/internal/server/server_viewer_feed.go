@@ -98,6 +98,11 @@ type viewerFrameResetRequired struct{}
 // cards it holds (`"kind":"decision_cards_reset"`).
 type viewerFrameDecisionCardsReset struct{}
 
+// viewerFrameDecisionCardsBatch starts a batch of changes: the client holds
+// its publishing until the synced marker that ends it
+// (`"kind":"decision_cards_batch"`).
+type viewerFrameDecisionCardsBatch struct{}
+
 // viewerFrameDecisionCard is one open card, new or changed
 // (`"kind":"decision_card"`).
 type viewerFrameDecisionCard struct{ Card core.DecisionCard }
@@ -114,6 +119,7 @@ func (viewerFrameSnapshot) isViewerFrame()            {}
 func (viewerFrameDelta) isViewerFrame()               {}
 func (viewerFrameResetRequired) isViewerFrame()       {}
 func (viewerFrameDecisionCardsReset) isViewerFrame()  {}
+func (viewerFrameDecisionCardsBatch) isViewerFrame()  {}
 func (viewerFrameDecisionCard) isViewerFrame()        {}
 func (viewerFrameDecisionCardsSynced) isViewerFrame() {}
 func (viewerFrameDecisionCardRemoved) isViewerFrame() {}
@@ -219,6 +225,11 @@ func (f viewerFrameResetRequired) MarshalJSON() ([]byte, error) {
 // MarshalJSON writes a frame with its `kind` tag.
 func (viewerFrameDecisionCardsReset) MarshalJSON() ([]byte, error) {
 	return []byte(`{"kind":"decision_cards_reset"}`), nil
+}
+
+// MarshalJSON writes a frame with its `kind` tag.
+func (viewerFrameDecisionCardsBatch) MarshalJSON() ([]byte, error) {
+	return []byte(`{"kind":"decision_cards_batch"}`), nil
 }
 
 // MarshalJSON writes a frame with its `kind` tag.
@@ -400,21 +411,29 @@ func (f *viewerFeed) writeDecisionCardCatchUp(cursor client.RuntimeCursor, curre
 }
 
 // writeDecisionCardDelta sends the cards that changed or closed between two
-// publications: changed ones newest first, then closed ones by ID.
+// publications, as one batch from a batch marker to a synced marker, so a
+// client catching up on many publishes once: changed cards newest first, then
+// closed ones by ID. Nothing is sent when no card changed.
 func (f *viewerFeed) writeDecisionCardDelta(cursor client.RuntimeCursor, previous, current *ViewerSnapshot, emit func(encodedFrame) bool) (bool, error) {
-	var changed []core.DecisionCard
+	var changed []*core.DecisionCard
 	var removed []string
 	for id, card := range previous.DecisionCards.Changes(current.DecisionCards, DecisionCardWireEqual) {
 		if card == nil {
 			removed = append(removed, id)
 		} else {
-			changed = append(changed, *card)
+			changed = append(changed, card)
 		}
 	}
-	core.SortDecisionCards(changed)
+	if len(changed) == 0 && len(removed) == 0 {
+		return true, nil
+	}
+	slices.SortFunc(changed, func(a, b *core.DecisionCard) int { return core.CompareDecisionCards(*a, *b) })
 	slices.Sort(removed)
+	if more, err := emitViewerFrame(cursor, viewerFrameDecisionCardsBatch{}, emit); err != nil || !more {
+		return false, err
+	}
 	for _, card := range changed {
-		if more, err := emitViewerFrame(cursor, viewerFrameDecisionCard{Card: card}, emit); err != nil || !more {
+		if more, err := emitViewerFrame(cursor, viewerFrameDecisionCard{Card: *card}, emit); err != nil || !more {
 			return false, err
 		}
 	}
@@ -423,7 +442,7 @@ func (f *viewerFeed) writeDecisionCardDelta(cursor client.RuntimeCursor, previou
 			return false, err
 		}
 	}
-	return true, nil
+	return emitViewerFrame(cursor, viewerFrameDecisionCardsSynced{}, emit)
 }
 
 // DecisionCardWireEqual is whether two cards serialize alike: the same to

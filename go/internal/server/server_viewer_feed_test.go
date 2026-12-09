@@ -411,17 +411,17 @@ func TestDecisionViewerFeedSendsOneFramePerCard(t *testing.T) {
 	snapshot.DecisionCards = decisionSnapshotMap(decisionCard("dec_a", 1, "old"), decisionCard("dec_b", 2, "edited"), decisionCard("dec_new", 4, "new"))
 	frames, err = feed.update(snapshot)
 	frames = mustEncode(t, frames, err)
-	want = []string{"delta", "decision_card", "decision_card", "decision_card_removed"}
+	want = []string{"delta", "decision_cards_batch", "decision_card", "decision_card", "decision_card_removed", "decision_cards_synced"}
 	if got := frameKinds(t, frames); !reflect.DeepEqual(got, want) {
 		t.Fatalf("change frames = %v, want %v", got, want)
 	}
 	if strings.Contains(frames[0].data, "decision_cards") {
 		t.Fatalf("the delta carries cards: %s", frames[0].data)
 	}
-	if first := decodeFrame(t, frames[1])["card"].(map[string]any); first["decision_id"] != "dec_new" {
+	if first := decodeFrame(t, frames[2])["card"].(map[string]any); first["decision_id"] != "dec_new" {
 		t.Fatalf("changed cards are not newest first: %v", first)
 	}
-	if removed := decodeFrame(t, frames[3]); removed["decision_id"] != "dec_gone" {
+	if removed := decodeFrame(t, frames[4]); removed["decision_id"] != "dec_gone" {
 		t.Fatalf("removed card = %v", removed)
 	}
 
@@ -516,5 +516,24 @@ func TestDecisionViewerFeedStopsEncodingCardsWhenTheConnectionIsGone(t *testing.
 	want := []string{"snapshot", "decision_cards_reset", "decision_card", "decision_card", "decision_card", "decision_card", "decision_card", "decision_cards_synced"}
 	if !reflect.DeepEqual(kinds, want) || !whole.decisionCardsSent {
 		t.Fatalf("frames %v (sent %v), want %v", kinds, whole.decisionCardsSent, want)
+	}
+}
+
+// A batch of card changes ends at its synced marker only when the client took
+// every frame: one that is gone after the first card is sent no more and no
+// more is encoded for it.
+func TestDecisionViewerFeedStopsAChangeBatchWhenTheConnectionIsGone(t *testing.T) {
+	cursor := client.RuntimeCursor{Incarnation: "runtime", Sequence: 5}
+	previous := feedSnapshot(4, feedRow(t, "a", "live"))
+	current := feedSnapshot(5, feedRow(t, "a", "live"))
+	current.DecisionCards = decisionSnapshotMap(decisionCardsOf(5, 16)...)
+	feed := viewerFeed{decisionCardsSent: true}
+	var kinds []string
+	err := feed.write(BrowserViews{Cursor: cursor, Current: &current, Base: &previous}, &client.RuntimeCursor{Incarnation: "runtime", Sequence: 4}, nil, func(frame encodedFrame) bool {
+		kinds = append(kinds, decodeFrame(t, frame)["kind"].(string))
+		return len(kinds) < 3
+	})
+	if err != nil || !reflect.DeepEqual(kinds, []string{"delta", "decision_cards_batch", "decision_card"}) {
+		t.Fatalf("frames after the connection closed on the first card: %v, %v", kinds, err)
 	}
 }

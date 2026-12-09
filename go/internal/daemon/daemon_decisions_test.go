@@ -720,3 +720,77 @@ func TestOpenDecisionCardsAreReadIncrementallyFromTheStoreSequence(t *testing.T)
 	}
 	sameAs("deleting another session", held, before, "dec_l1", "dec_l3")
 }
+
+// Whether a card is suspended is decided by the session record the capture
+// holds, never by a second read of the session's state from the store: a
+// store that has moved on by the time the cards are read cannot leave a card
+// active beside a stopped session, nor stuck there afterwards.
+func TestADecisionCardIsSuspendedByTheCapturedSessionRecordNotByTheStore(t *testing.T) {
+	const child = "MJ_TEST_DECISION_RECORD_SUSPENSION"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("mj_daemon::decision::tests", t.Name())).Env(child, "1").Env("MJ_INSTANCE", "decision-suspension").Env("MJ_JEV_DISABLED", "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("suspension")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := runtimeTestSession("decision-suspension", workspace.ID, core.SessionStateStopped)
+	if err := store.SaveSession(&lead); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	ctx := t.Context()
+	suspended := func(id string) bool {
+		t.Helper()
+		if _, err := state.captureRuntime(); err != nil {
+			t.Fatal(err)
+		}
+		history := state.feed.Lock()
+		defer state.feed.Unlock()
+		card := history.full.DecisionCards.GetShared(id)
+		if card == nil {
+			t.Fatalf("card %s is not shown", id)
+		}
+		return card.Suspended
+	}
+	setRecord := func(sessionState core.SessionState) {
+		t.Helper()
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			owner.editSessions(func(m *core.SnapshotMap[string, core.SessionRecord]) any {
+				m.GetMut(lead.ID).State = sessionState
+				return nil
+			})
+			return struct{}{}
+		})
+	}
+
+	// The store already says running while the record the capture holds
+	// still says stopped.
+	movesRawExec(t, "UPDATE sessions SET state='running' WHERE session_id=?1", lead.ID)
+	proposal := core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}
+	if _, err := state.ProposeDecision(ctx, store.ProposeDecisionInput{SessionID: lead.ID, RequestID: "c1", Proposal: proposal}); err != nil {
+		t.Fatal(err)
+	}
+	if !suspended("dec_c1") {
+		t.Fatal("a card was shown active beside a stopped session record")
+	}
+	appendInput := core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "Why?", Answer: "Because"}}}
+	if _, err := state.AppendDecisionContext(ctx, store.AppendDecisionContextInput{SessionID: lead.ID, DecisionID: "dec_c1", RequestID: "append", Append: appendInput}); err != nil {
+		t.Fatal(err)
+	}
+	if !suspended("dec_c1") {
+		t.Fatal("a card written again followed the store's session state, not the record's")
+	}
+
+	// The record then moves with no card written, and the card follows it.
+	setRecord(core.SessionStateRunning)
+	if suspended("dec_c1") {
+		t.Fatal("the card stayed suspended after its session's record resumed")
+	}
+	setRecord(core.SessionStateStopped)
+	if !suspended("dec_c1") {
+		t.Fatal("the card stayed active after its session's record stopped")
+	}
+}

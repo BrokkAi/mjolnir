@@ -830,3 +830,70 @@ func TestDeferredDecisionCardsKeepTheReplicaOnItsDeltaAndNameTheBase(t *testing.
 		t.Fatalf("a snapshot kept the base %v: %v", replica.DecisionCardsDeltaFrom, err)
 	}
 }
+
+// A session with open cards stays in the scope while it has any, and leaves
+// with the last one; the cards are followed by what changed, so a deck that
+// did not change is not looked at again.
+func TestScopedProjectionFollowsSessionsWithOpenCardsByTheCardsThatChange(t *testing.T) {
+	record := func(id string, state core.SessionState) core.SessionRecord {
+		return core.SessionRecord{ID: id, State: state}
+	}
+	card := func(id, session string) core.DecisionCard {
+		return core.DecisionCard{DecisionID: id, SessionID: session, Headline: "Choose"}
+	}
+	var full RuntimeProjection
+	for _, id := range []string{"stopped", "other"} {
+		full.Records.Insert(id, record(id, core.SessionStateStopped))
+	}
+	full.Records.Insert("live", record("live", core.SessionStateRunning))
+	full.DecisionCards.Insert("c1", card("c1", "stopped"))
+	full.DecisionCards.Insert("c2", card("c2", "stopped"))
+	full.DecisionCards.Insert("c3", card("c3", "other"))
+
+	scoped := NewScopedProjection(&full, nil)
+	if !scoped.Projection.Records.ContainsKey("stopped") || !scoped.Projection.Records.ContainsKey("other") {
+		t.Fatal("sessions with open cards are not in the scope")
+	}
+	advance := func(before, after *RuntimeProjection) {
+		t.Helper()
+		scoped = scoped.Advance(before, after)
+	}
+	step := func(edit func(*RuntimeProjection)) *RuntimeProjection {
+		after := full
+		edit(&after)
+		advance(&full, &after)
+		full = after
+		return &full
+	}
+	step(func(p *RuntimeProjection) { p.DecisionCards.Remove("c2") })
+	if !scoped.Projection.Records.ContainsKey("stopped") {
+		t.Fatal("a session left the scope with a card still open")
+	}
+	step(func(p *RuntimeProjection) { p.DecisionCards.Remove("c1") })
+	if scoped.Projection.Records.ContainsKey("stopped") || !scoped.Projection.Records.ContainsKey("other") {
+		t.Fatalf("closing the last card did not drop exactly its session: %v", scoped.Projection.Records.Keys())
+	}
+	step(func(p *RuntimeProjection) { p.DecisionCards.Insert("c4", card("c4", "stopped")) })
+	if !scoped.Projection.Records.ContainsKey("stopped") {
+		t.Fatal("a new card did not bring its session into the scope")
+	}
+	// A card that moves between sessions moves the session with it.
+	step(func(p *RuntimeProjection) { p.DecisionCards.Insert("c3", card("c3", "stopped")) })
+	if scoped.Projection.Records.ContainsKey("other") || !scoped.Projection.Records.ContainsKey("stopped") {
+		t.Fatal("a card that changed session left its old session in scope")
+	}
+
+	// An unrelated change with the deck untouched leaves the counts as they
+	// are: a card the selection never counted does not count after it.
+	ghost := full
+	ghost.Records.Insert("ghost", record("ghost", core.SessionStateStopped))
+	ghost.DecisionCards.Insert("ghost-card", card("ghost-card", "ghost"))
+	scoped = NewScopedProjection(&full, nil)
+	after := ghost
+	after.Records.Insert("live", core.SessionRecord{ID: "live", State: core.SessionStateRunning, LastError: new(string)})
+	before := ghost
+	scoped = scoped.Advance(&before, &after)
+	if scoped.Projection.Records.ContainsKey("ghost") {
+		t.Fatal("an unchanged deck was walked again")
+	}
+}

@@ -214,3 +214,40 @@ it('publishes a complete catch-up once, discards interrupted buffers, and update
     expect(useSessionStore.getState().decisionCards).toEqual(expected);
   } finally { unsubscribe(); }
 });
+
+it('applies a streamed patch in one publication and discards interrupted patches', () => {
+  const existing = Array.from({ length: 8 }, (_, i) => ({ ...card, decision_id: `old${i}`, headline: `Old ${i}`, created_at_ms: 1 }));
+  useSessionStore.getState().applySnapshot({ ...snapshot([row], { sequence: 1 }), decision_cards: existing });
+  const store = useSessionStore.getState();
+  const notify = vi.fn();
+  const unsubscribe = useSessionStore.subscribe(notify);
+  try {
+    store.applyFrame({ kind: 'decision_cards_batch' });
+    const additions = Array.from({ length: 20 }, (_, i) => ({ ...card, decision_id: `new${String(i).padStart(2, '0')}`, created_at_ms: i % 3 }));
+    for (const item of additions) store.applyFrame({ kind: 'decision_card', card: item });
+    const edited = { ...existing[0], headline: 'Edited', created_at_ms: 4 };
+    store.applyFrame({ kind: 'decision_card', card: edited });
+    store.applyFrame({ kind: 'decision_card_removed', decision_id: existing[1].decision_id });
+    expect(notify).not.toHaveBeenCalled();
+    expect(useSessionStore.getState().decisionCards).toEqual(existing);
+    store.applyFrame({ kind: 'decision_cards_synced' });
+    expect(notify).toHaveBeenCalledTimes(1);
+    const expected = [edited, ...existing.slice(2), ...additions].sort((a, b) => b.created_at_ms - a.created_at_ms || (a.decision_id < b.decision_id ? -1 : a.decision_id > b.decision_id ? 1 : 0));
+    expect(useSessionStore.getState().decisionCards).toEqual(expected);
+
+    store.applyFrame({ kind: 'decision_cards_batch' });
+    store.applyFrame({ kind: 'decision_card_removed', decision_id: edited.decision_id });
+    store.applyFrame({ kind: 'decision_card', card: { ...card, decision_id: 'partial' } });
+    store.applySnapshot(snapshot([row], { sequence: 2 }));
+    store.applyFrame({ kind: 'decision_cards_synced' });
+    expect(useSessionStore.getState().decisionCards).toEqual(expected);
+
+    store.applyFrame({ kind: 'decision_card', card: { ...card, decision_id: 'Z', created_at_ms: 4 } });
+    expect(useSessionStore.getState().decisionCards[0].decision_id).toBe('Z');
+    store.applyFrame({ kind: 'decision_card_removed', decision_id: 'Z' });
+    expect(useSessionStore.getState().decisionCards).toEqual(expected);
+    notify.mockClear();
+    store.applyFrame({ kind: 'decision_card_removed', decision_id: 'missing' });
+    expect(notify).not.toHaveBeenCalled();
+  } finally { unsubscribe(); }
+});

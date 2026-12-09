@@ -403,14 +403,29 @@ type ScopedProjection struct {
 // scopeSelection is what decides membership besides each session's own
 // record and relation.
 type scopeSelection struct {
-	decisionSessions map[string]struct{}
+	// decisionCounts is the open Decision Cards of each session. It is kept
+	// from one selection to the next by the cards that changed, never by
+	// walking them all.
+	decisionCounts core.SnapshotMap[string, int]
 	// operations is the sessions with an active lifecycle or move operation.
 	operations map[string]struct{}
 	// ancestors is the opened parents and all of their ancestors.
 	ancestors map[string]struct{}
 }
 
+// scopeSelectionOf is the selection for full: the base, and the cards counted.
 func scopeSelectionOf(full *RuntimeProjection, parents map[string]struct{}) scopeSelection {
+	selection := scopeSelectionBaseOf(full, parents)
+	for _, card := range full.DecisionCards.All() {
+		count, _ := selection.decisionCounts.Get(card.SessionID)
+		selection.decisionCounts.Insert(card.SessionID, count+1)
+	}
+	return selection
+}
+
+// scopeSelectionBaseOf is the selection without the cards: the sessions with
+// an operation and the opened families' ancestors.
+func scopeSelectionBaseOf(full *RuntimeProjection, parents map[string]struct{}) scopeSelection {
 	operations := map[string]struct{}{}
 	for _, operation := range full.Metadata.Lifecycles {
 		operations[operation.SessionID] = struct{}{}
@@ -440,11 +455,7 @@ func scopeSelectionOf(full *RuntimeProjection, parents map[string]struct{}) scop
 			id = relation.ParentSessionID
 		}
 	}
-	decisionSessions := make(map[string]struct{}, full.DecisionCards.Len())
-	for _, card := range full.DecisionCards.All() {
-		decisionSessions[card.SessionID] = struct{}{}
-	}
-	return scopeSelection{operations: operations, ancestors: ancestors, decisionSessions: decisionSessions}
+	return scopeSelection{operations: operations, ancestors: ancestors}
 }
 
 func (s *scopeSelection) keeps(full *RuntimeProjection, parents map[string]struct{}, id string) bool {
@@ -478,7 +489,7 @@ func (s *scopeSelection) keeps(full *RuntimeProjection, parents map[string]struc
 	}
 	_, operation := s.operations[id]
 	_, ancestor := s.ancestors[id]
-	_, decision := s.decisionSessions[id]
+	decision := s.decisionCounts.ContainsKey(id)
 	return notification || operation || decision || (!record.Archived && (live || inFamily || ancestor))
 }
 
@@ -539,13 +550,39 @@ func (s *ScopedProjection) Advance(before, after *RuntimeProjection) ScopedProje
 	if parents == nil {
 		parents = map[string]struct{}{}
 	}
-	selection := scopeSelectionOf(after, parents)
+	selection := scopeSelectionBaseOf(after, parents)
+	// The sessions with open cards follow the cards that changed; an
+	// unchanged deck is not looked at, and its counts stay as they are.
+	selection.decisionCounts = s.selection.decisionCounts
+	cardSessions := map[string]struct{}{}
+	for id, card := range before.DecisionCards.Changes(after.DecisionCards, feedJSONEqual[core.DecisionCard]) {
+		old := before.DecisionCards.GetShared(id)
+		if old != nil && card != nil && old.SessionID == card.SessionID {
+			continue
+		}
+		if old != nil {
+			count, _ := selection.decisionCounts.Get(old.SessionID)
+			if count <= 1 {
+				selection.decisionCounts.Remove(old.SessionID)
+				cardSessions[old.SessionID] = struct{}{}
+			} else {
+				selection.decisionCounts.Insert(old.SessionID, count-1)
+			}
+		}
+		if card != nil {
+			count, _ := selection.decisionCounts.Get(card.SessionID)
+			if count == 0 {
+				cardSessions[card.SessionID] = struct{}{}
+			}
+			selection.decisionCounts.Insert(card.SessionID, count+1)
+		}
+	}
 	result := s.Projection
 	result.Revision = after.Revision
 	result.Metadata = after.Metadata
 	result.DecisionCards = after.DecisionCards
 
-	candidates := map[string]struct{}{}
+	candidates := cardSessions
 	for id := range before.Records.Changes(after.Records, feedJSONEqual[core.SessionRecord]) {
 		candidates[id] = struct{}{}
 	}
@@ -558,7 +595,6 @@ func (s *ScopedProjection) Advance(before, after *RuntimeProjection) ScopedProje
 	for _, sets := range [][2]map[string]struct{}{
 		{s.selection.operations, selection.operations},
 		{s.selection.ancestors, selection.ancestors},
-		{s.selection.decisionSessions, selection.decisionSessions},
 	} {
 		for id := range sets[0] {
 			if _, both := sets[1][id]; !both {

@@ -793,11 +793,11 @@ func TestDecisionResponseMustFitTheWorkerMailboxBudget(t *testing.T) {
 	}
 }
 
-func decisionDeltaIDs(delta DecisionCardDelta) []string {
+func decisionDeltaIDs(delta RawDecisionCardDelta) []string {
 	var ids []string
 	for _, change := range delta.Changes {
 		id := change.DecisionID
-		if !change.Visible {
+		if !change.Open {
 			id += "-closed"
 		}
 		ids = append(ids, id)
@@ -831,15 +831,15 @@ func TestDecisionCardDeltaReadsOnlyTheCardsWrittenSinceASequence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	delta := func(after int64, sessions ...string) DecisionCardDelta {
+	delta := func(after int64) RawDecisionCardDelta {
 		t.Helper()
-		got, err := decisionCardDeltaWith(conn, after, sessions)
+		got, err := rawDecisionCardDeltaWith(conn, after)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return got
 	}
-	expect := func(after int64, want ...string) DecisionCardDelta {
+	expect := func(after int64, want ...string) RawDecisionCardDelta {
 		t.Helper()
 		got := delta(after)
 		if !reflect.DeepEqual(decisionDeltaIDs(got), want) {
@@ -907,22 +907,22 @@ func TestDecisionCardDeltaReadsOnlyTheCardsWrittenSinceASequence(t *testing.T) {
 		t.Fatalf("a card written after the newest was deleted took number %d, not above %d: %v", c5, newest, err)
 	}
 
-	// A session whose cards changed without a write is read whole, alone.
-	got = delta(c5, "lead")
-	if len(got.Changes) != 0 || got.NeedFullReload {
+	// The whole of what is open, whatever its session, at that sequence.
+	open, seq, err := rawOpenDecisionCardsWith(conn)
+	if err != nil || seq != c5 {
+		t.Fatalf("snapshot at sequence %d: %v", seq, err)
+	}
+	var ids []string
+	for _, card := range open {
+		ids = append(ids, card.DecisionID)
+	}
+	if !reflect.DeepEqual(ids, []string{"dec_c5", "dec_c1"}) && !reflect.DeepEqual(ids, []string{"dec_c1", "dec_c5"}) {
+		t.Fatalf("the open cards: %v", ids)
+	}
+	if got := delta(c5); len(got.Changes) != 0 || got.NeedFullReload || got.Seq != c5 {
 		t.Fatalf("nothing was written since %d: %#v", c5, got)
 	}
-	var cards []string
-	for _, visible := range got.SessionCards {
-		cards = append(cards, visible.Card.DecisionID)
-	}
-	if !reflect.DeepEqual(cards, []string{"dec_c5", "dec_c1"}) && !reflect.DeepEqual(cards, []string{"dec_c1", "dec_c5"}) {
-		t.Fatalf("the open cards of the changed session: %v", cards)
-	}
-	if got = delta(c5, "other"); len(got.SessionCards) != 0 {
-		t.Fatalf("a deleted session has open cards: %v", got.SessionCards)
-	}
-	if got = delta(c5 + 100); !got.NeedFullReload {
+	if got := delta(c5 + 100); !got.NeedFullReload {
 		t.Fatal("a store older than the reader's sequence was read as a delta")
 	}
 }

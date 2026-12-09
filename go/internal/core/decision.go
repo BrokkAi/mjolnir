@@ -115,6 +115,26 @@ type DecisionCard struct {
 	ContextQA      []DecisionQA            `json:"context_qa,omitempty"`
 }
 
+// decisionHiddenSessionStates are the session states whose open cards are
+// not shown.
+var decisionHiddenSessionStates = []SessionState{
+	SessionStateClosing, SessionStateDestroying, SessionStateDestroyedWithDataLoss,
+	SessionStateLost, SessionStateError, SessionStateStartupCleanup,
+}
+
+// DecisionHiddenSessionStates is the session states whose open cards are not
+// shown.
+func DecisionHiddenSessionStates() []SessionState {
+	return slices.Clone(decisionHiddenSessionStates)
+}
+
+// DecisionSessionVisible is whether the open cards of a session in this state
+// are shown: the one rule, for whoever holds the session's record. A card is
+// suspended while its session is stopped.
+func DecisionSessionVisible(state SessionState, archived bool) bool {
+	return !archived && !slices.Contains(decisionHiddenSessionStates, state)
+}
+
 // CompareDecisionCards is the display order of two cards: newest first, then
 // by decision ID.
 func CompareDecisionCards(a, b DecisionCard) int {
