@@ -3,12 +3,17 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -116,6 +121,7 @@ type closeDryRunExports struct {
 	*parkingTestExports
 	orchestratorCloses []string
 	preflightDryRun    bool
+	preflightCalls     int
 }
 
 func (e *closeDryRunExports) CloseOrchestrator(_ context.Context, id string) (any, error) {
@@ -124,6 +130,7 @@ func (e *closeDryRunExports) CloseOrchestrator(_ context.Context, id string) (an
 }
 
 func (e *closeDryRunExports) SuspendPreflight(_ context.Context, id string, dryRun bool, _, _ bool) (core.SuspendPreflight, error) {
+	e.preflightCalls++
 	e.preflightDryRun = dryRun
 	size := uint64(2048)
 	return core.SuspendPreflight{SessionID: id, DryRun: &core.DryRunEstimate{GitDeltaBytes: &size}}, nil
@@ -172,5 +179,97 @@ func TestCloseDryRunOnOwningChildReturnsPreflightAndClosesNothing(t *testing.T) 
 	state, found, err := store.LoadSessionState(child)
 	if err != nil || !found || state != core.SessionStateRunning {
 		t.Fatalf("child state = %v, found=%v, %v; want Running", state, found, err)
+	}
+}
+
+// A stopped owning child with its target still attached takes the
+// deferred-cleanup route: a real close only tears the target down, so the
+// preview must not inventory a checkout that may already be gone.
+func TestCloseDryRunOnStoppedOwningChildReportsDeferredCleanupWithoutPreflight(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	const (
+		parent = "parent-1"
+		child  = "84296e42d46364080fb92a03e559d111"
+	)
+	parentRecord := runtimeTestSession(parent, core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeSaveSession(t, &parentRecord)
+	childRecord := runtimeTestSession(child, core.DefaultWorkspaceID, core.SessionStateStopped)
+	workerRoot := filepath.Join(core.ShortTempDir(t), child)
+	if err := os.Mkdir(workerRoot, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	childRecord.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	relation := runtimeTestSubagent(child, parent)
+	relation.Orchestrator = true
+	resumeRegisterSubagent(t, &childRecord, relation, true)
+
+	exports := &closeDryRunExports{parkingTestExports: newParkingTestExports(core.SessionStateRunning, nil, false)}
+	response := closeDryRunResponse(t, closeDryRunBackend(exports), child, "close-dry-run-stopped")
+	if response["child_session_id"] != child || response["dry_run"] != true || response["closed"] != false {
+		t.Fatalf("response = %v", response)
+	}
+	if response["route"] != "deferred_cleanup" {
+		t.Fatalf("route = %v, want deferred_cleanup", response["route"])
+	}
+	if _, present := response["preflight"]; present {
+		t.Fatalf("a deferred-cleanup dry run carries no preflight: %v", response)
+	}
+	if exports.preflightCalls != 0 {
+		t.Fatalf("the preflight was inventoried %d times for a route that takes no checkpoint", exports.preflightCalls)
+	}
+	if note, _ := response["note"].(string); !strings.Contains(note, "already stopped") {
+		t.Fatalf("note = %q, want it to say the child is already stopped", note)
+	}
+	if len(exports.orchestratorCloses) != 0 {
+		t.Fatalf("a dry-run close was executed: %v", exports.orchestratorCloses)
+	}
+	state, found, err := store.LoadSessionState(child)
+	if err != nil || !found || state != core.SessionStateStopped {
+		t.Fatalf("child state = %v, found=%v, %v; want Stopped", state, found, err)
+	}
+}
+
+// The unsealed-Move guidance is added to a close failure, not substituted
+// for it: the lifecycle reference the close error carries must survive.
+func TestCloseGuidanceForUnsealedMoveKeepsTheLifecycleReference(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	const child = core.LatchRelaySession
+	fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	defer fixture.Drop()
+	source := fixture.Controller.State.Sessions.GetShared(child)
+	if source == nil {
+		t.Fatalf("the fixture has no session %s", child)
+	}
+	record := *source
+	record.State = core.SessionStateError
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	operation := controller.InPlaceOperation(&fixture.Controller, controller.InPlaceDestinationProfile)
+	operation.Phase = core.MovePhaseCancelled
+	operation.QueueAdmissionStarted = false
+	operation.QueueAdmissionFinished = false
+	operation.RecoverySession = nil
+	if err := store.SaveMoveOperation(&operation); err != nil {
+		t.Fatal(err)
+	}
+	failure := lifecycleFailureInternal("checkpoint failed")
+	const reference = "lifecycle-0123456789abcdef0123456789abcdef"
+	closeErr := fmt.Errorf("%s: %w", failure.publicMessage(lifecycleKindSuspend.failurePrefix(), reference), errors.New("checkpoint failed"))
+
+	guided := parentUnsealedMoveGuidance(t.Context(), child, closeErr)
+	text := errorChainText(guided)
+	if strings.Count(text, "Reference "+reference) != 1 {
+		t.Fatalf("guided error %q must carry the lifecycle reference exactly once", text)
+	}
+	if !strings.Contains(text, "checkpoint failed") {
+		t.Fatalf("guided error %q lost the close failure detail", text)
+	}
+	if !strings.Contains(text, "no longer blocks parent handback") || !strings.Contains(text, "`mj resume`") {
+		t.Fatalf("guided error %q lacks the unsealed-Move guidance", text)
 	}
 }

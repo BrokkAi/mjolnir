@@ -1494,32 +1494,48 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 			return nil, err
 		}
 		if action.DryRun {
-			// A dry-run close changes nothing and admits no lifecycle:
-			// an owning child answers with the same suspend preflight
-			// `mj suspend --dry-run` prints, a borrowed child with the
-			// route a close would take. The preflight inventories the
-			// shared workspace for a borrowed child, which says nothing
-			// about what its close does, so it is not included there.
-			if !ownsEnvironment {
-				return jsonvalue.Object{
-					{Key: "child_session_id", Value: childSessionID},
-					{Key: "closed", Value: false},
-					{Key: "dry_run", Value: true},
-					{Key: "route", Value: "borrowed"},
-					{Key: "note", Value: "Closing this child stops it and keeps the shared workspace; no checkpoint is taken and no environment is torn down."},
-				}, nil
-			}
-			preflight, err := a.exports.SuspendPreflight(ctx, childSessionID, true, false, false)
+			// A dry-run close changes nothing and admits no lifecycle.
+			// The preview is decided by the same routing a real close
+			// takes (daemonCloseRoute on the durable record): only the
+			// graceful route checkpoints, so only it inventories the
+			// workspace for a suspend preflight. The other routes have
+			// no checkpoint left to preview — a stopped child's checkout
+			// may already be gone — and report their route instead.
+			record, err := apiBlocking(ctx, "read child for close preview", func() (*core.SessionRecord, error) {
+				return store.ReadDurableSessionRecord(childSessionID)
+			})
 			if err != nil {
 				return nil, err
 			}
-			return jsonvalue.Object{
+			if record == nil {
+				return nil, fmt.Errorf("unknown session %s", childSessionID)
+			}
+			route := daemonCloseRoute(record, ownsEnvironment)
+			response := jsonvalue.Object{
 				{Key: "child_session_id", Value: childSessionID},
 				{Key: "closed", Value: false},
 				{Key: "dry_run", Value: true},
-				{Key: "route", Value: "standalone_orchestrator"},
-				{Key: "preflight", Value: *apiValueObject(preflight)},
-			}, nil
+				{Key: "route", Value: route.String()},
+			}
+			switch route {
+			case closeRouteGraceful:
+				preflight, err := a.exports.SuspendPreflight(ctx, childSessionID, true, false, false)
+				if err != nil {
+					return nil, err
+				}
+				response.Set("preflight", *apiValueObject(preflight))
+			case closeRouteBorrower:
+				response.Set("note", "Closing this child stops it and keeps the shared workspace; no checkpoint is taken and no environment is torn down.")
+			case closeRouteRecoverInterrupted:
+				response.Set("note", "Closing this child finishes its interrupted close from the checkpoint the first close verified; no new checkpoint is taken.")
+			case closeRouteSettleWithoutCheckpoint:
+				response.Set("note", "Closing this child takes no checkpoint, because there is nothing to archive; it tears down what is left and settles the session stopped.")
+			case closeRouteDeferredCleanup:
+				response.Set("note", "This child is already stopped; closing it only tears down its remaining target. No checkpoint is taken.")
+			case closeRouteDone:
+				response.Set("note", "This child is already stopped with nothing left to tear down; closing it changes nothing.")
+			}
+			return response, nil
 		}
 		if ownsEnvironment {
 			result, err := a.exports.CloseOrchestrator(ctx, childSessionID)
