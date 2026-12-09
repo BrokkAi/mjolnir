@@ -908,6 +908,10 @@ func TestAReviewerEndingUnderADestroyedRequesterDropsTheReview(t *testing.T) {
 	// resolved and only the owner check can end the review.
 	host.ChildEnded(children[0], "the reviewer's session ended (removed)")
 	waitUntilReviewResolves(t, host, session)
+	// The failed outcome save queued a save of the restored state before the
+	// owner check dropped the review. That save belongs to the first attempt,
+	// not to a retry, and it can still be in the lane when the view goes.
+	waitUntilPersistenceCatchesUp(t, host, environment)
 
 	attempts := environment.deletedOwnerSaves.Load()
 	// The end-report retry would come after one second.

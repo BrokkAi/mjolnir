@@ -203,13 +203,15 @@ func TestSlowQuotaSchedulingFinishesAndYieldsToAPersonsMove(t *testing.T) {
 		}
 		// The connections the client dropped end as their processes would:
 		// on their own, or killed by the reaper once its grace for a dropped
-		// proxy has passed. A bubble may not end before they do.
-		settled := time.Now().Add(10 * time.Minute)
-		for relays.Running() > 0 {
-			if time.Now().After(settled) {
-				t.Fatalf("%d relay connections outlived the session manager", relays.Running())
-			}
-			time.Sleep(10 * time.Millisecond)
+		// proxy has passed. A bubble may not end before they and their
+		// reapers do. A reaper polls its proxy, so it can still be between
+		// two polls when the last connection has ended; the session runtime
+		// owns the record of both.
+		if err := sessionruntime.RelayProxiesEndedForTest(ctx); err != nil {
+			t.Fatalf("relay proxies outlived the session manager: %v", err)
+		}
+		if running := relays.Running(); running > 0 {
+			t.Fatalf("%d relay connections outlived the session manager", running)
 		}
 		synctest.Wait()
 	})
