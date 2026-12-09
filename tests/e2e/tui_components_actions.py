@@ -207,11 +207,14 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
     from tui_components_tmux import locate_text
 
     deadline = time.monotonic() + 30 * TIMEOUT_SCALE
+    confirmed = False
     while time.monotonic() < deadline:
         if any(
             row["id"] == session_id and row["state"] == "suspended"
             for row in lab.snapshot()["sessions"]
         ):
+            if not confirmed:
+                raise ScenarioFailure("session suspended before any confirmation button was clicked")
             break
         screen = tmux.capture()
         interrupt = "Interrupt & suspend" in screen
@@ -226,6 +229,7 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
                 time.sleep(0.3 * TIMEOUT_SCALE)
                 x, y = locate_text(tmux.capture(), label, last=True)
                 tmux.mouse_click(x + 2, y)
+                confirmed = True
             else:
                 time.sleep(0.1)
         except ScenarioFailure:
@@ -373,13 +377,6 @@ def create_through_dialog(lab, tmux, evidence):
     if not before:
         tmux.wait_for("Select a session to open its conversation.")
         record(tmux, evidence, "new-create-keeps-selection", "wait for background creation", "Create leaves the conversation empty until explicitly selected")
-        # Opening while the worker is still provisioning can lose the
-        # attach for good (a failed open is not retried), so select only
-        # once the session is running.
-        lab.wait_snapshot(
-            lambda value: any(row["id"] == added[0]["id"] and row.get("state") == "running" for row in value.get("sessions", [])),
-            "created session running before opening",
-        )
         from tui_components_tmux import locate_text
         title = added[0]["title"]
         x, y = locate_text(tmux.wait_for(title), title)

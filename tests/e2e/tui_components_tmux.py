@@ -872,6 +872,8 @@ def main() -> int:
         # The lab daemon inherits this run's environment, so publishing the
         # explicit choice here reaches both the daemon and the tmux pane.
         os.environ["MJ_WORKER_BINARY"] = str(worker)
+    elif os.environ.get("MJ_WORKER_BINARY"):
+        os.environ["MJ_WORKER_BINARY"] = str(pathlib.Path(os.environ["MJ_WORKER_BINARY"]).resolve())
 
     # Lab uses short temporary runtime paths for Unix socket limits. Build outputs
     # and the final preserved evidence remain under target.

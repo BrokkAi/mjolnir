@@ -28,7 +28,7 @@ class SelectionLab(Lab):
         env = super().environment()
         worker = self.worker_binary
         if worker is None and os.environ.get("MJ_WORKER_BINARY"):
-            worker = pathlib.Path(os.environ["MJ_WORKER_BINARY"])
+            worker = pathlib.Path(os.environ["MJ_WORKER_BINARY"]).resolve()
         env.update({
             "MJ_INSTANCE": INSTANCE,
             "MJOLNIR_NO_UPDATE_CHECK": "1",

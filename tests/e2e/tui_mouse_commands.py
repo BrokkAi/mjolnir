@@ -310,7 +310,8 @@ def main() -> int:
         # --hel keeps finding its sibling worker by the daemon's own lookup.
         os.environ["MJ_WORKER_BINARY"] = str(worker)
     elif os.environ.get("MJ_WORKER_BINARY"):
-        worker = pathlib.Path(os.environ["MJ_WORKER_BINARY"])
+        worker = pathlib.Path(os.environ["MJ_WORKER_BINARY"]).resolve()
+        os.environ["MJ_WORKER_BINARY"] = str(worker)
     else:
         # No explicit worker: leave MJ_WORKER_BINARY unset everywhere so
         # mj finds its sibling mj-worker beside the chosen executable.
