@@ -716,3 +716,78 @@ func TestOperatorBackDecisionReconciliation(t *testing.T) {
 		})
 	}
 }
+
+// A response is accepted only if the worker can take it: one that would be
+// refused as too large for the relay leaves the card open and unanswered, and
+// the largest one that fits is accepted.
+func TestDecisionResponseMustFitTheWorkerMailboxBudget(t *testing.T) {
+	for _, kind := range []core.DecisionResponseKind{core.DecisionResponseKindNote, core.DecisionResponseKindOption} {
+		t.Run(string(kind), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "db.sqlite")
+			r := session("lead", "project")
+			if err := SaveSessionTo(path, &r); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
+				t.Fatal(err)
+			}
+			out, err := proposeDecisionWith(conn, ProposeDecisionInput{SessionID: "lead", RequestID: "req", Proposal: core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			optionID := ""
+			if kind == core.DecisionResponseKindOption {
+				optionID = "a"
+			}
+			response := func(noteBytes int) RespondDecisionInput {
+				return RespondDecisionInput{SessionID: "lead", DecisionID: out.Card.DecisionID, Kind: kind, OptionID: optionID, Note: strings.Repeat("a", noteBytes)}
+			}
+			// The longest note whose response still fits the budget.
+			fits := func(noteBytes int) bool {
+				in := response(noteBytes)
+				return core.ValidateDecisionResponseBudget(core.DecisionResponseMailboxEvent(out.Card, in.Kind, in.OptionID, in.Note, 1_700_000_000_000)) == nil
+			}
+			low, high := 1, core.RelayCommandByteBudget
+			for low < high {
+				middle := (low + high + 1) / 2
+				if fits(middle) {
+					low = middle
+				} else {
+					high = middle - 1
+				}
+			}
+			largest := low
+			if !fits(largest) || fits(largest+1) {
+				t.Fatalf("the budget boundary is not at %d bytes", largest)
+			}
+
+			_, err = respondDecisionWith(conn, response(largest+1))
+			var budget *core.RelayBudgetExceeded
+			if !errors.As(err, &budget) {
+				t.Fatalf("an oversized response was accepted or failed otherwise: %v", err)
+			}
+			var status string
+			var resolved *int64
+			var queued int
+			if err := conn.QueryRow("SELECT status,resolved_at_ms FROM decision_cards WHERE decision_id=?1", out.Card.DecisionID).Scan(&status, &resolved); err != nil || status != "open" || resolved != nil {
+				t.Fatalf("the card is %q resolved %v after a refused response: %v", status, resolved, err)
+			}
+			if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key=?1", "decision-response:"+out.Card.DecisionID).Scan(&queued); err != nil || queued != 0 {
+				t.Fatalf("a refused response queued %d mailbox events: %v", queued, err)
+			}
+
+			answered, err := respondDecisionWith(conn, response(largest))
+			if err != nil || answered.Duplicate {
+				t.Fatalf("the largest response that fits was refused: %v", err)
+			}
+			if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key=?1", "decision-response:"+out.Card.DecisionID).Scan(&queued); err != nil || queued != 1 {
+				t.Fatalf("the accepted response queued %d mailbox events: %v", queued, err)
+			}
+		})
+	}
+}

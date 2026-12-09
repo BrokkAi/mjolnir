@@ -147,6 +147,10 @@ func TestWebPushDecisionCardsStableAcrossContext(t *testing.T) {
 	if !ok || before["decision:dec_a"].Text == nil {
 		t.Fatalf("missing card: %#v", before)
 	}
+	entry := before["decision:dec_a"]
+	if notice := entry.Notice(&runtime, "decision:dec_a", entry.Text); notice.URL != "/#notifications" {
+		t.Fatalf("a decision push opens %q, want the notifications inbox that renders its card", notice.URL)
+	}
 	updated, _ := runtime.DecisionCards.Get("dec_a")
 	updated.ContextQA = []core.DecisionQA{{Question: "Why?", Answer: "Because"}}
 	runtime.DecisionCards.Insert("dec_a", updated)

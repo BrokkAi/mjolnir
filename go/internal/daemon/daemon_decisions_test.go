@@ -414,3 +414,74 @@ func TestOpenDecisionCardsAreSharedAcrossRetainedPublications(t *testing.T) {
 		t.Fatal("an unchanged card lost its shared entry, or a retained publication changed")
 	}
 }
+
+func decisionCardChanges(count, bytes int) client.KeyChanges[core.DecisionCard] {
+	var changes client.KeyChanges[core.DecisionCard]
+	for i := range count {
+		card := core.DecisionCard{
+			DecisionID: fmt.Sprintf("dec_%03d", i),
+			SessionID:  "lead",
+			Headline:   "Choose",
+			Options:    []core.DecisionOption{{ID: "a", Label: "A"}},
+			Evidence:   []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", bytes)}},
+		}
+		changes = append(changes, client.KeyChange[core.DecisionCard]{ID: card.DecisionID, Value: &card})
+	}
+	changes = append(changes, client.KeyChange[core.DecisionCard]{ID: "dec_closed"})
+	return changes
+}
+
+// Within its budget the measure is the exact size of the delta member; past
+// it, the measure stops after the entry that crossed it instead of encoding
+// the whole batch.
+func TestDecisionCardDeltaBytesIsExactWithinBudgetAndStopsAtIt(t *testing.T) {
+	changes := decisionCardChanges(10, 1024)
+	whole, err := core.SerdeJSON(changes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exceeded, total, err := decisionCardDeltaBytes(changes, len(whole))
+	if err != nil || exceeded || total != len(whole) {
+		t.Fatalf("within budget: exceeded %v, %d bytes, want %d: %v", exceeded, total, len(whole), err)
+	}
+	if exceeded, total, err := decisionCardDeltaBytes(nil, 0); err != nil || exceeded || total != 0 {
+		t.Fatalf("no changes: %v %d %v", exceeded, total, err)
+	}
+	one, err := core.SerdeJSON(changes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := 2*len(one) + 10
+	exceeded, total, err = decisionCardDeltaBytes(changes, budget)
+	if err != nil || !exceeded || total <= budget || total > budget+len(one) {
+		t.Fatalf("past budget %d: exceeded %v after %d bytes (%d in all): %v", budget, exceeded, total, len(whole), err)
+	}
+	if total >= len(whole)/2 {
+		t.Fatalf("the measure went on to %d of %d bytes", total, len(whole))
+	}
+}
+
+// A burst past half a frame is not a delta: the client is reset to a snapshot.
+func TestDecisionCardBurstFramesAsAReset(t *testing.T) {
+	history := runtimeHistory{incarnation: "burst"}
+	var before, after client.RuntimeProjection
+	for _, change := range decisionCardChanges(150, 60*1024) {
+		if change.Value != nil {
+			after.DecisionCards.Insert(change.ID, *change.Value)
+		}
+	}
+	if err := history.retain(before, browserInputs{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := history.retain(after, browserInputs{}); err != nil {
+		t.Fatal(err)
+	}
+	if history.bytes > historyBytes {
+		t.Fatalf("history holds %d bytes of deltas", history.bytes)
+	}
+	requested := history.cursor()
+	requested.Sequence = 1
+	if frame := history.frameForSubagentParents(&requested, nil); frame.Kind != client.RuntimeFrameResetRequired {
+		t.Fatalf("a burst of cards framed as kind %d, want a reset", frame.Kind)
+	}
+}

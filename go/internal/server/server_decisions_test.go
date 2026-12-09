@@ -129,6 +129,46 @@ func TestDecisionRoutesDurableResponses(t *testing.T) {
 	}
 }
 
+// A response too large for the worker's mailbox is refused before the card
+// is answered, so the card stays open for a response that fits.
+func TestDecisionActionRefusesAResponseTooLargeForTheWorkerMailbox(t *testing.T) {
+	if !inIsolatedStore(t, "TestDecisionActionRefusesAResponseTooLargeForTheWorkerMailbox") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
+	session := store.CheckpointTestSession("lead")
+	session.State = core.SessionStateRunning
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	app, _ := apiApp(t, &FakeBackend{dashboardBackend: decisionStoreBackend{}}, nil)
+	proposal := core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}
+	if _, err := store.ProposeDecision(store.ProposeDecisionInput{SessionID: "lead", RequestID: "big", Proposal: proposal}); err != nil {
+		t.Fatal(err)
+	}
+	note := strings.Repeat("a", core.RelayCommandByteBudget+1)
+	for _, tc := range []struct{ kind, extra string }{{"note", ""}, {"option", `,"option_id":"a"`}} {
+		body := `{"action":"respond-decision","session_id":"lead","decision_id":"dec_big","kind":"` + tc.kind + `"` + tc.extra + `,"note":"` + note + `"}`
+		response := request(app, http.MethodPost, "/api/v1/actions", jsonAPIHeaders, body)
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "maximum 1048576") {
+			t.Fatalf("%s: %d %.200s", tc.kind, response.Code, response.Body.String())
+		}
+		cards, err := store.LoadOpenDecisionCards()
+		if err != nil || len(cards) != 1 || cards[0].Card.DecisionID != "dec_big" {
+			t.Fatalf("%s: the refused response closed the card: %v %v", tc.kind, cards, err)
+		}
+	}
+	ok := request(app, http.MethodPost, "/api/v1/actions", jsonAPIHeaders, `{"action":"respond-decision","session_id":"lead","decision_id":"dec_big","kind":"note","note":"fits"}`)
+	if ok.Code != http.StatusOK {
+		t.Fatalf("a response that fits: %d %s", ok.Code, ok.Body.String())
+	}
+}
+
 func decisionCardsOf(count, bytes int) []core.DecisionCard {
 	cards := make([]core.DecisionCard, count)
 	for i := range cards {

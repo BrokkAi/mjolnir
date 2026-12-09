@@ -477,6 +477,8 @@ type PushEntry struct {
 	Kind             core.NotificationKind
 	Text             *string
 	MessageID        *string
+	// URL is where the push opens, when it is not the holder's conversation.
+	URL string
 }
 
 // CardEntries is every pushable card item by its identity; false when the
@@ -507,7 +509,7 @@ func CardEntries(runtime *client.RuntimeProjection) (map[string]PushEntry, bool)
 			continue
 		}
 		headline := card.Headline
-		entries["decision:"+card.DecisionID] = PushEntry{Session: card.SessionID, Holder: card.SessionID, Kind: core.NotificationKindNeedsInput, Text: &headline, Paused: card.Suspended || unavailable(card.SessionID)}
+		entries["decision:"+card.DecisionID] = PushEntry{Session: card.SessionID, Holder: card.SessionID, Kind: core.NotificationKindNeedsInput, Text: &headline, URL: "/#notifications", Paused: card.Suspended || unavailable(card.SessionID)}
 	}
 	if cards == nil {
 		return entries, true
@@ -595,11 +597,15 @@ func (e *PushEntry) Notice(runtime *client.RuntimeProjection, identity string, m
 		body = *message
 	}
 	session := e.Session
+	url := e.URL
+	if url == "" {
+		url = "/#conversation/" + e.Holder
+	}
 	return Notice{
 		Title:            title,
 		Body:             phoneLine(body, fallback),
 		SessionID:        &session,
-		URL:              "/#conversation/" + e.Holder,
+		URL:              url,
 		Tag:              e.Session,
 		Episode:          &identity,
 		ObservedRevision: runtime.Revision,

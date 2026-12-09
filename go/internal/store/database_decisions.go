@@ -325,12 +325,15 @@ func respondDecisionWith(conn *Connection, in RespondDecisionInput) (RespondDeci
 			return out, fmt.Errorf("invalid response kind")
 		}
 		now := core.EpochMillis()
-		_, err = tx.Exec("UPDATE decision_cards SET status='answered',response_kind=?1,chosen_option_id=?2,response_note=?3,resolved_at_ms=?4 WHERE decision_id=?5", in.Kind, in.OptionID, in.Note, now, in.DecisionID)
+		event := core.DecisionResponseMailboxEvent(c, in.Kind, in.OptionID, in.Note, now)
+		if err := core.ValidateDecisionResponseBudget(event); err != nil {
+			return out, err
+		}
+		encoded, err := core.SerdeJSON(event)
 		if err != nil {
 			return out, err
 		}
-		event := core.DecisionResponseMailboxEvent(c, in.Kind, in.OptionID, in.Note, now)
-		encoded, err := json.Marshal(event)
+		_, err = tx.Exec("UPDATE decision_cards SET status='answered',response_kind=?1,chosen_option_id=?2,response_note=?3,resolved_at_ms=?4 WHERE decision_id=?5", in.Kind, in.OptionID, in.Note, now, in.DecisionID)
 		if err != nil {
 			return out, err
 		}

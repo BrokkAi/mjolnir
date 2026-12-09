@@ -83,6 +83,33 @@ const (
 	historyBytes   = 16 * 1024 * 1024
 )
 
+// decisionCardDeltaBytes is the size of a card delta as JSON, measured one
+// entry at a time. It stops as soon as the total passes budget, so what it
+// has encoded is at most one card past it, however large the batch is.
+func decisionCardDeltaBytes(changes client.KeyChanges[core.DecisionCard], budget int) (exceeded bool, total int, err error) {
+	if len(changes) == 0 {
+		return false, 0, nil
+	}
+	total = 2 // "[]"
+	for i, change := range changes {
+		if i > 0 {
+			total++ // ","
+		}
+		if total > budget {
+			return true, total, nil
+		}
+		encoded, err := core.SerdeJSON(change)
+		if err != nil {
+			return false, 0, err
+		}
+		total += len(encoded)
+		if total > budget {
+			return true, total, nil
+		}
+	}
+	return false, total, nil
+}
+
 func (r *runtimeHistory) cursor() client.RuntimeCursor {
 	return client.RuntimeCursor{
 		AlertSequence: 0,
@@ -106,11 +133,29 @@ func (r *runtimeHistory) retain(next client.RuntimeProjection, browser browserIn
 		if delta.IsEmpty() && previous.browser.sameAs(&browser) {
 			return nil
 		}
-		encoded, err := core.SerdeJSON(delta)
-		if err != nil {
-			return err
+		// The cards are measured entry by entry, so a burst of them is never
+		// held as one buffer, and one past the budget is not measured further.
+		cardBytes := 0
+		if len(delta.DecisionCards) > 0 {
+			exceeded, total, err := decisionCardDeltaBytes(delta.DecisionCards, historyBytes)
+			if err != nil {
+				return err
+			}
+			if exceeded {
+				// Past the budget, the history is discarded down to this
+				// publication, so the rest of the delta is not measured.
+				size = historyBytes + 1
+			}
+			cardBytes = total + len(`,"decision_cards":`)
+			delta.DecisionCards = nil
 		}
-		size = len(encoded)
+		if size == 0 {
+			encoded, err := core.SerdeJSON(delta)
+			if err != nil {
+				return err
+			}
+			size = len(encoded) + cardBytes
+		}
 	}
 	r.sequence++
 	// `u64::try_from(epoch_millis()).unwrap_or_default() / 1_000`
@@ -336,8 +381,8 @@ func (r *runtimeHistory) frameForSubagentParents(requested *client.RuntimeCursor
 		if len(changes.DecisionCards) > 0 {
 			// A burst of card changes is not sent as one frame: the client
 			// resets to a snapshot and streams the cards at that cursor.
-			encoded, err := core.SerdeJSON(changes.DecisionCards)
-			if err != nil || len(encoded) > core.MaxFrameBytes/2 {
+			exceeded, _, err := decisionCardDeltaBytes(changes.DecisionCards, core.MaxFrameBytes/2)
+			if err != nil || exceeded {
 				return client.RuntimeFrame{Kind: client.RuntimeFrameResetRequired}
 			}
 		}

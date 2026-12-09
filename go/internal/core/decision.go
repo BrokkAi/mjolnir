@@ -303,6 +303,20 @@ func DecisionResponseMailboxEvent(c DecisionCard, kind DecisionResponseKind, opt
 	return MailboxEvent{Key: "decision-response:" + c.DecisionID, Source: "decision", Wake: true, CreatedAtMs: uint64(max(resolvedAtMs, 0)), Body: MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: FormatDecisionResponseMailboxText(c, kind, optionID, note)}}
 }
 
+// ValidateDecisionResponseBudget refuses a response the worker could not
+// accept: the command that delivers it, the wake that follows, and the
+// pending mailbox they join must each fit their relay budget. A card must not
+// be answered by a response that is then refused.
+func ValidateDecisionResponseBudget(event MailboxEvent) error {
+	if err := EnsureSerializedBudget(RelayCommandDeliverMailboxEvent{Event: event}, RelayCommandByteBudget, "decision response"); err != nil {
+		return err
+	}
+	if err := EnsureSerializedBudget(RelayCommandMailboxWake{Events: []MailboxEvent{event}}, RelayCommandByteBudget, "decision response"); err != nil {
+		return err
+	}
+	return EnsureSerializedBudget([]MailboxEvent{event}, RelayMailboxByteBudget, "decision response")
+}
+
 func (p *DecisionProposalInput) UnmarshalJSON(data []byte) error {
 	type plain DecisionProposalInput
 	var v struct {

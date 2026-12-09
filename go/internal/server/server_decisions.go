@@ -46,6 +46,10 @@ func decisionResponseError(ctx context.Context, err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return newApiError(http.StatusNotFound, "decision not found")
 	}
+	var budget *core.RelayBudgetExceeded
+	if errors.As(err, &budget) {
+		return newApiError(http.StatusBadRequest, budget.Error())
+	}
 	if refusal, ok := core.RefusalOf(err); ok && refusal.Kind() == core.RefusalKindPrecondition {
 		if code, ok := refusal.Code(); ok && code == DaemonHandoffCode {
 			return apiErrorFromFailure(ApiFailureHandoff())
