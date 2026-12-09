@@ -157,6 +157,8 @@ Stage and commit only the files that you changed. Do not run `git add -A`. Do no
 
 Never bypass push hooks. After an upstream-only merge on reviewed work, rerun tests only if upstream changed overlapping structs or code paths.
 
+Once compilation and fast focused tests pass, commit and call `request_review` in parallel with running large validation suites (full package tests, full builds, Playwright E2E, etc.) rather than waiting for every slow suite before requesting review. Push only after both the review and the validation suites pass; if either finds a defect, fix it and re-review.
+
 Pushing code does not authorize installing a live build (`scripts/install.sh`). Without an install instruction, stop at the pushed commit; ask only if installation is needed for the requested outcome. Once the user authorizes installation for a line of work, install its pushed follow-ups without asking again, but do not carry that authority to a separate bug and honor any later no-install instruction. Never commit, merge, pull, check out, or edit source files in a clone while `scripts/install.sh` is building; wait for it to exit or use a separate worktree. If an older installed daemon rejects a config key written by a newer build, confirm the key exists upstream and offer an install rather than deleting the user's setting.
 
 ## Engineering Guidance

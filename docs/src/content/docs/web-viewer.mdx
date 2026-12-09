@@ -18,10 +18,10 @@ the browser or create a separate session server.
 
 The phone layout keeps the session list in one column, uses touch-sized
 controls, and reserves room for browser safe areas and the on-screen keyboard.
-The bottom bar has five tabs: **Inbox**, **Sessions**, **Targets**, **Quota**,
+The bottom bar has five tabs: **Priority**, **Sessions**, **Targets**, **Quota**,
 and **Settings**. The slide-over menu adds **Usage Dashboard**, theme selection,
 and **Sign out**. Back navigation returns from a conversation or other pushed
-screen to its parent workspace or Inbox.
+screen to its parent workspace or Priority.
 
 <div class="shot-row">
   <figure class="shot shot--phone">
@@ -66,16 +66,11 @@ briefing, and restores that context into a new session. Index search lists only
 its ranked matches and remains unavailable until the first index build
 finishes; see [Session history](/sessions/#session-history).
 
-### Inbox and Web Push
+### Priority and Web Push
 
-The **Inbox** brings together sessions waiting for input, review results, and
-other completed activity. Open a card to return to its conversation; dismiss
-eligible items or mute notifications for a session. Review requests and
-elicitation questions remain attached to their session. See
-[Notifications](/notifications/) for attention, dismissal, and delivery
-details.
+**Priority** (`/#priority`) shows fully expanded Decision Cards, forms, important updates, and failures in its chronological **Activity** stream. The **Decisions** tab groups open cards by session; use the Previous / Next arrows to step between them. Choose an option or send a Quick Reply while agents continue independent work, and open the session for more context. Existing `/#notifications` and `/#notifications/<id>` links remain aliases. See [Priority and Decision Cards](/notifications/) for details.
 
-The Inbox banner and **Settings → Notifications** manage Web Push for the
+The Priority banner and **Settings → Notifications** manage Web Push for the
 current browser and device. Enable notifications, check subscription status,
 disable this device, or send a test notification from Settings. Push requires a
 secure browser context, browser notification and push support, and an active
@@ -86,10 +81,10 @@ installed web app.
 
 <div class="shot-row">
   <figure class="shot shot--phone">
-    <a class="shot__zoom" href={notificationsShot.src} aria-label="Open the full-size mobile Inbox screenshot">
-      <Image src={notificationsShot} alt="Mobile Mjolnir Inbox with a needs-input question, a review-ready attention item, and the per-device Web Push enable banner" />
+    <a class="shot__zoom" href={notificationsShot.src} aria-label="Open the full-size mobile Priority screenshot">
+      <Image src={notificationsShot} alt="Mobile Mjolnir Priority with a Decision Card, notification, filters, and the per-device Web Push enable banner" />
     </a>
-    <figcaption>The Inbox combines requests and completed work, with a separate Push offer for this device.</figcaption>
+    <figcaption>The Priority combines requests and completed work, with a separate Push offer for this device.</figcaption>
   </figure>
   <figure class="shot shot--phone">
     <a class="shot__zoom" href={newSessionShot.src} aria-label="Open the full-size mobile New Session screenshot">

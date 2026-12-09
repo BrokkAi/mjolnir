@@ -44,7 +44,7 @@ export function BottomNav() {
                   <Icon className="size-5" strokeWidth={current ? 2.4 : 1.75} aria-hidden />
                 </span>
                 {item.label}
-                {item.name === 'notifications' && attention > 0 && (
+                {item.name === 'priority' && attention > 0 && (
                   <span className="absolute right-[calc(50%-22px)] top-1.5">
                     <AttentionBadge count={attention} />
                   </span>

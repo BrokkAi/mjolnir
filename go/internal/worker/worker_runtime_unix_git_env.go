@@ -249,12 +249,26 @@ export PATH
 // it on every invocation, so a login that credential sync replaces reaches
 // the running session; otherwise the session's own environment and slopcop
 // configuration apply, as on the localhost target.
-func ConfigureSlopcopCLI(root, login string) error {
+//
+// When restoreConfigHome is set, the harness moved XDG_CONFIG_HOME into its
+// staged home, where slopcop would look for its stored login on Linux. The
+// wrapper then runs slopcop with the person's own XDG_CONFIG_HOME
+// (personConfigHome, or none), so a session that reads the host's login
+// finds it (#1401, #1402).
+func ConfigureSlopcopCLI(root, login string, restoreConfigHome bool, personConfigHome *string) error {
 	wrapper := filepath.Join(newGithubCliPaths(root).bin, "slopcop")
 	if gitEnvIsSymlink(wrapper) {
 		return fmt.Errorf("slopcop wrapper %s is a symbolic link", wrapper)
 	}
-	body := "login_file=" + core.PosixQuote(login) + `
+	configHome := ""
+	switch {
+	case !restoreConfigHome:
+	case personConfigHome != nil:
+		configHome = "XDG_CONFIG_HOME=" + core.PosixQuote(*personConfigHome) + "\nexport XDG_CONFIG_HOME\n"
+	default:
+		configHome = "unset XDG_CONFIG_HOME\n"
+	}
+	body := configHome + "login_file=" + core.PosixQuote(login) + `
 if [ -f "$login_file" ]; then
     SLOPCOP_TOKEN=
     SLOPCOP_SERVICE=

@@ -98,7 +98,7 @@ func typeDecisionText(dashboard *DashboardState, text string) {
 	}
 }
 
-func TestDecisionCardsLeadNotificationsAndSkipRotatesOnlyCards(t *testing.T) {
+func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	before := entryIDs(dashboard)
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), decisionFixtureCard("dec_2", "d2")})
@@ -108,18 +108,22 @@ func TestDecisionCardsLeadNotificationsAndSkipRotatesOnlyCards(t *testing.T) {
 		t.Fatalf("entries %q, want cards ahead of the unchanged notifications %q", got, want)
 	}
 
+	// Activity keeps the order things happened in, so Skip moves nothing there.
 	dashboard.HandleKey(altKey('s'))
-	got = entryIDs(dashboard)
-	// A skipped card goes behind everything not skipped, as a skipped
-	// notification does, so Skip reaches the notifications too.
-	want = append(append([]string{"dec_2"}, before...), "dec_1")
-	if !slices.Equal(got, want) {
-		t.Fatalf("after Skip %q, want %q", got, want)
+	if got = entryIDs(dashboard); !slices.Equal(got, want) {
+		t.Fatalf("after Skip on Activity %q, want %q", got, want)
 	}
+	// The Decisions tab defers the card behind the others.
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.HandleKey(altKey('s'))
+	if got, want := entryIDs(dashboard), []string{"dec_2", "dec_1"}; !slices.Equal(got, want) {
+		t.Fatalf("after Skip on Decisions %q, want %q", got, want)
+	}
+	dashboard.SetPriorityTab(PriorityTabActivity)
 
 	// A muted session shows no card, as it shows no other notification.
 	dashboard.state.Mut().Sessions.GetMut("d2").NotificationsIgnored = true
-	if got := entryIDs(dashboard); !slices.Equal(got, append(append([]string{}, before...), "dec_1")) {
+	if got := entryIDs(dashboard); !slices.Equal(got, append([]string{"dec_1"}, before...)) {
 		t.Fatalf("muted session's card shown: %q", got)
 	}
 }
@@ -127,6 +131,7 @@ func TestDecisionCardsLeadNotificationsAndSkipRotatesOnlyCards(t *testing.T) {
 func TestDecisionCardOptionsNeedExplicitConfirmation(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 
 	// Typing a note first: digits belong to the editor, not the choice.
@@ -202,15 +207,14 @@ func TestDecisionCardOptionsNeedExplicitConfirmation(t *testing.T) {
 func TestDecisionCardQuickReplyAndDismissNeverBecomeAPrompt(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), decisionFixtureCard("dec_2", "d2")})
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 
 	typeDecisionText(dashboard, "first")
-	dashboard.HandleKey(altKey('s'))
+	dashboard.HandleKey(altKey(']'))
 	typeDecisionText(dashboard, "second")
-	// Skipping every entry brings the first card back to the front.
-	for range 3 {
-		dashboard.HandleKey(altKey('s'))
-	}
+	// Stepping back brings the first card to the front.
+	dashboard.HandleKey(altKey('['))
 	if got := dashboard.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != "first" {
 		t.Fatalf("draft after switching cards %q", got)
 	}
@@ -254,6 +258,7 @@ func TestSuspendedDecisionCardCannotBeAnswered(t *testing.T) {
 	card := decisionFixtureCard("dec_1", "d2")
 	card.Suspended = true
 	dashboard.SetDecisionCards([]core.DecisionCard{card})
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 
 	dashboard.HandleKey(altKey('1'))
@@ -265,7 +270,7 @@ func TestSuspendedDecisionCardCannotBeAnswered(t *testing.T) {
 	requireDashboardAction(t, dashboard.HandleKey(altKey('n')), DashboardActionNone{}, "suspended dismiss")
 	requireDashboardAction(t, dashboard.activateSurfaceControl(SurfaceControlDecision{DecisionID: "dec_1", Kind: decisionControlOption, Index: 0}),
 		DashboardActionNone{}, "suspended option click")
-	text := strings.Join(drawn(dashboard, 120, 40), "\n")
+	text := strings.Join(drawn(dashboard, 120, 70), "\n")
 	for _, want := range []string{"Suspended — resume to answer", "Suspended — resume session to answer", "Resume"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q missing:\n%s", want, text)
@@ -279,8 +284,8 @@ func TestSuspendedDecisionCardCannotBeAnswered(t *testing.T) {
 func TestDecisionCardContextOpensInlineWithoutSubmitting(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d2")})
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
-	dashboard.SetPaneSize(SupportPaneNotifications, core.PaneSizeMaximized)
 
 	if text := strings.Join(drawn(dashboard, 120, 50), "\n"); strings.Contains(text, "infra/pricing.md") {
 		t.Fatal("context starts collapsed")
@@ -356,6 +361,8 @@ func TestDecisionDurableAlerts(t *testing.T) {
 			case "visible":
 				id := "d1"
 				d.SetCurrentSession(&id)
+				// The fixture shows Priority, which hides the conversation.
+				d.ShowSession()
 			}
 			got := d.notificationEventsAt(time.Now().Add(10 * time.Second))
 			want := 0
@@ -378,6 +385,7 @@ func TestDecisionLiteralAndShortcuts(t *testing.T) {
 	for _, input := range []string{"2 weeks should be enough", "? why not sqlite"} {
 		d := decisionFixtureDashboard()
 		d.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
+		d.ShowPriority()
 		d.focus = FocusNotifications
 		typeDecisionText(d, input)
 		if got := d.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != input {
@@ -396,6 +404,7 @@ func TestDecisionLiteralAndShortcuts(t *testing.T) {
 	}
 	d := decisionFixtureDashboard()
 	d.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
+	d.ShowPriority()
 	d.focus = FocusNotifications
 	typeDecisionText(d, "note")
 	d.HandleKey(altKey('2'))
@@ -453,8 +462,8 @@ func TestGoldenDecisionCards(t *testing.T) {
 	suspended := decisionFixtureCard("dec_2", "d2")
 	suspended.Suspended = true
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), suspended, failed})
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
-	dashboard.SetPaneSize(SupportPaneNotifications, core.PaneSizeMaximized)
 
 	var output strings.Builder
 	renderAppendDashboardGolden(&output, "decision card above existing notifications", 120, 60, dashboard)
@@ -539,6 +548,7 @@ func TestDecisionEvidenceTableScrollRevealsValues(t *testing.T) {
 	card := decisionFixtureCard("dec_1", "d1")
 	card.Evidence = []core.DecisionEvidenceBlock{core.DecisionEvidenceTable{Title: "Wide evidence", Headers: []string{"First", "Second", "Third", "Fourth", "Fifth"}, Rows: [][]string{{"alphaunique", "bravounique", "charlieunique", "deltaunique", "echounique"}}}}
 	d.SetDecisionCards([]core.DecisionCard{card})
+	d.ShowPriority()
 	d.focus = FocusNotifications
 	initial := strings.Join(drawn(d, 80, 24), "\n")
 	if strings.Contains(initial, "echounique") {
@@ -564,8 +574,9 @@ func TestDecisionEvidenceTableScrollRevealsValues(t *testing.T) {
 func TestDecisionQuickReplySendNeverConfirmsAHighlightedOption(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
-	send := SurfaceControlNotification(CommandIdNotificationSend)
+	send := SurfaceControlNotification{Command: CommandIdNotificationSend, SessionID: "d1", DecisionID: "dec_1"}
 	click := func() DashboardAction {
 		t.Helper()
 		gesture := dashboard.notificationGesture(CommandIdNotificationSend)
@@ -576,7 +587,7 @@ func TestDecisionQuickReplySendNeverConfirmsAHighlightedOption(t *testing.T) {
 	}
 	enabled := func(control SurfaceControl) bool {
 		t.Helper()
-		drawn(dashboard, 120, 40)
+		drawn(dashboard, 120, 70)
 		return dashboard.surfaceForm.IsEnabled(control)
 	}
 

@@ -16,8 +16,6 @@ func (d *DashboardState) paneSizeMut(pane SupportPane) *core.PaneSize {
 		return &d.paneSizes.Targets
 	case SupportPaneQuota:
 		return &d.paneSizes.Quota
-	case SupportPaneNotifications:
-		return &d.notifications.size
 	}
 	panic(fmt.Sprintf("unknown support pane %v", pane))
 }
@@ -26,7 +24,7 @@ func (d *DashboardState) paneSizeMut(pane SupportPane) *core.PaneSize {
 // transition. A restored persisted maximum takes precedence over the
 // process-local preference.
 func (d *DashboardState) reconcilePaneSizes(preferred *SupportPane) {
-	panes := [...]SupportPane{SupportPaneSessions, SupportPaneTargets, SupportPaneQuota, SupportPaneNotifications}
+	panes := [...]SupportPane{SupportPaneSessions, SupportPaneTargets, SupportPaneQuota}
 	var maximum *SupportPane
 	if preferred != nil && d.PaneSize(*preferred) == core.PaneSizeMaximized {
 		maximum = preferred
@@ -54,8 +52,6 @@ func (d *DashboardState) PaneSize(pane SupportPane) core.PaneSize {
 		return d.paneSizes.Targets
 	case SupportPaneQuota:
 		return d.paneSizes.Quota
-	case SupportPaneNotifications:
-		return d.notifications.size
 	}
 	panic(fmt.Sprintf("unknown support pane %v", pane))
 }
@@ -98,13 +94,11 @@ func (d *DashboardState) paneMaximizeEnabled(pane SupportPane) bool {
 		return d.paneMaximizeEnabledField[1]
 	case SupportPaneQuota:
 		return d.paneMaximizeEnabledField[2]
-	case SupportPaneNotifications:
-		return d.notifications.maximizeEnabled
 	}
 	panic(fmt.Sprintf("unknown support pane %v", pane))
 }
 
-func (d *DashboardState) setPaneMaximizeEnabled(enabled [4]supportPaneEnabled) {
+func (d *DashboardState) setPaneMaximizeEnabled(enabled [3]supportPaneEnabled) {
 	for _, setting := range enabled {
 		switch setting.pane {
 		case SupportPaneSessions:
@@ -113,8 +107,6 @@ func (d *DashboardState) setPaneMaximizeEnabled(enabled [4]supportPaneEnabled) {
 			d.paneMaximizeEnabledField[1] = setting.enabled
 		case SupportPaneQuota:
 			d.paneMaximizeEnabledField[2] = setting.enabled
-		case SupportPaneNotifications:
-			d.notifications.maximizeEnabled = setting.enabled
 		}
 	}
 }
@@ -143,7 +135,7 @@ func (d *DashboardState) SetPaneSize(pane SupportPane, size core.PaneSize) {
 func (d *DashboardState) CycleFocusedPaneSize() {
 	pane, ok := d.focus.SupportPane()
 	if !ok {
-		d.SetNotice("Select Sessions, Targets, Profiles, or Notifications before cycling the pane size.")
+		d.SetNotice("Select Sessions, Targets, or Profiles before cycling the pane size.")
 		return
 	}
 	next := d.PaneSize(pane).Cycled()
@@ -157,15 +149,13 @@ func (d *DashboardState) CycleFocusedPaneSize() {
 // any custom layout to all Standard; from all Standard, minimize every
 // support pane for the conversation.
 func (d *DashboardState) TogglePanePreset() {
-	if d.paneSizes.AllStandard() && d.notifications.size == core.PaneSizeStandard {
-		d.notifications.size = core.PaneSizeMinimized
+	if d.paneSizes.AllStandard() {
 		d.paneSizes = core.PaneSizes{
 			Sessions: core.PaneSizeMinimized,
 			Targets:  core.PaneSizeMinimized,
 			Quota:    core.PaneSizeMinimized,
 		}
 	} else {
-		d.notifications.size = core.PaneSizeStandard
 		d.paneSizes = core.NewPaneSizes()
 	}
 	d.clampSelections()

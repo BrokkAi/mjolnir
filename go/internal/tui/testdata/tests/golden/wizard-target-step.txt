@@ -1,17 +1,17 @@
 action: None
 action: MoveSession { subagents: None, oracle: None, oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "podman", additional_mounts: [], resource_allocation: Some(Container { cpus: 4, memory_bytes: 8589934592 }), clear_resource_allocation: false, preparation_request_id: Some(1), queue: Some(Discard) }
 === move_recovery_review_shows_checkpoint_time (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│hel ────────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│hel ─────────────────────                                                                                                                 │
 │› · ACP pretty name                                                                                                                       │
-│  Idle  podman  codex-1                                                                                                                   │
-│  │ No messages yet        ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │ Profile: codex-1                                                                 │                           │
+│  Idle  podman  codex-1    ╭ × Move · 3/3 confirm ────────────────────────────────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │ Profile: codex-1                                                                 │                           │
 │                           │ Project: hel                                                                     │                           │
 │                           │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: 4 CPU / 8.0G                                                            │                           │
@@ -42,14 +42,14 @@ action: MoveSession { subagents: None, oracle: None, oracle_choice: None, consen
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === new_review_allows_mjolnir_guardian_on_raw_hosts (140x32) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰─────────────────────────                                                                                                                 │
 ╭ Sessions ───────────────                                                                                                                 │
 │ Create   Open   Filter:   ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│No sessions yet            │                                                                                  │                           │
-│Create new work or open a  │ Profile: kimi-1                                                                  │                           │
-│                           │ Project directory: /home/me/project                                              │                           │
+│○ Priority                 │                                                                                  │                           │
+│No sessions yet            │ Profile: kimi-1                                                                  │                           │
+│Create new work or open a  │ Project directory: /home/me/project                                              │                           │
 │                           │ Target: localhost (localhost)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
@@ -75,14 +75,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === new_review_allows_mjolnir_guardian_on_raw_hosts (140x32) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰─────────────────────────                                                                                                                 │
 ╭ Sessions ───────────────                                                                                                                 │
 │ Create   Open   Filter:   ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│No sessions yet            │                                                                                  │                           │
-│Create new work or open a  │ Profile: kimi-1                                                                  │                           │
-│                           │ Project directory: /home/me/project                                              │                           │
+│○ Priority                 │                                                                                  │                           │
+│No sessions yet            │ Profile: kimi-1                                                                  │                           │
+│Create new work or open a  │ Project directory: /home/me/project                                              │                           │
 │                           │ Target: localhost (localhost)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
@@ -109,17 +109,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 action: None
 === resume_review_allows_mjolnir_guardian_on_raw_hosts (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│project ────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│project ─────────────────                                                                                                                 │
 │› ■ ACP pretty name                                                                                                                       │
-│  Stopped  localhost/proj                                                                                                                 │
-│  │ No messages yet        ╭ × Resume · 3/3 review ───────────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │ Profile: kimi-1                                                                  │                           │
+│  Stopped  localhost/proj  ╭ × Resume · 3/3 review ───────────────────────────────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │ Profile: kimi-1                                                                  │                           │
 │                           │ Project directory: /work/project (reused)                                        │                           │
 │                           │ Target: localhost (localhost)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
@@ -150,17 +150,17 @@ action: None
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === new_session_wizard_keeps_its_frame_across_steps (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│hel ────────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name                                                                                                                       │
-│  Stopped  podman  codex-                                                                                                                 │
-│  │ No messages yet        ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
+│  Stopped  podman  codex-  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
 │                           │   ▸ ANTHROPIC  claude-1  refreshing                                              │                           │
 │                           │   ▸ OPENAI     codex-1   refreshing                                              │                           │
 │                           │                                                                                  │                           │
@@ -191,17 +191,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === new_session_wizard_keeps_its_frame_across_steps (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│hel ────────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name                                                                                                                       │
-│  Stopped  podman  codex-                                                                                                                 │
-│  │ No messages yet        ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
+│  Stopped  podman  codex-  ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
 │                           │   podman  local Podman  —       —                                                │                           │
 │                           │ ☐ Save as default sizing                                                         │                           │
 │                           │ Host totals unavailable; resource limits cannot be checked.                      │                           │
@@ -232,17 +232,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === new_session_wizard_keeps_its_frame_across_steps (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│hel ────────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name                                                                                                                       │
-│  Stopped  podman  codex-                                                                                                                 │
-│  │ No messages yet        ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │ hel  BrokkAi/hel                                                        Add…     │                           │
+│  Stopped  podman  codex-  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │ hel  BrokkAi/hel                                                        Add…     │                           │
 │                           │                                                                         Remove   │                           │
 │                           │ hel · 1 repository                                                               │                           │
 │                           │                                                                                  │                           │
@@ -273,17 +273,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === new_session_wizard_keeps_its_frame_across_steps (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│hel ────────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name                                                                                                                       │
-│  Stopped  podman  codex-                                                                                                                 │
-│  │ No messages yet        ╭ × Choose a project ──────────────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │   ●Recent     GitHub     URL or Path                                             │                           │
+│  Stopped  podman  codex-  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │   ●Recent     GitHub     URL or Path                                             │                           │
 │                           │                                                                                  │                           │
 │                           │ Pick up a recent project, or find another on GitHub or by URL or path.           │                           │
 │                           │                                                                                  │                           │
@@ -314,17 +314,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === new_session_wizard_keeps_its_frame_across_steps (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│hel ────────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name                                                                                                                       │
-│  Stopped  podman  codex-                                                                                                                 │
-│  │ No messages yet        ╭ × New session · 3/4 remote project ──────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │ Absolute project directory on the remote machine:                                │                           │
+│  Stopped  podman  codex-  ╭ × New session · 3/4 remote project ──────────────────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │ Absolute project directory on the remote machine:                                │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -355,17 +355,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === new_session_wizard_keeps_its_frame_across_steps (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│hel ────────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name                                                                                                                       │
-│  Stopped  podman  codex-                                                                                                                 │
-│  │ No messages yet        ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │ Profile: codex-1                                                                 │                           │
+│  Stopped  podman  codex-  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │ Profile: codex-1                                                                 │                           │
 │                           │ Project: hel                                                                     │                           │
 │                           │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
@@ -396,17 +396,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === new_session_wizard_keeps_its_frame_across_steps (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│hel ────────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name                                                                                                                       │
-│  Stopped  podman  codex-                                                                                                                 │
-│  │ No messages yet        ╭ × Add attached directory ────────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │ Target: podman (local Podman)                                                    │                           │
+│  Stopped  podman  codex-  ╭ × Add attached directory ────────────────────────────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │ Target: podman (local Podman)                                                    │                           │
 │                           │                                                                                  │                           │
 │                           │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │                           │
 │                           │                                                                                  │                           │
@@ -437,17 +437,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === new_session_wizard_keeps_its_frame_across_steps (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│hel ────────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│hel ─────────────────────                                                                                                                 │
 │› ■ ACP pretty name                                                                                                                       │
-│  Stopped  podman  codex-                                                                                                                 │
-│  │ No messages yet        ╭ × Creating session ──────────────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │ Checking prerequisites…                                                          │                           │
+│  Stopped  podman  codex-  ╭ × Creating session ──────────────────────────────────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │ Checking prerequisites…                                                          │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -662,14 +662,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 
 
 === new_session_prefers_interactive_choices_over_newer_unattended_sessions (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
@@ -703,14 +703,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === new_session_prefers_interactive_choices_over_newer_unattended_sessions (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
@@ -744,14 +744,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === new_session_skips_the_target_step_when_only_one_target_is_offered (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 1/3 profile ─────────────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
@@ -785,14 +785,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === new_session_skips_the_target_step_when_only_one_target_is_offered (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │ Absolute project directory on this machine:                                      │                           │
@@ -827,14 +827,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 action: ValidateProjectDirectory { target_template_id: "localhost", directory: "/work/project" }
 === new_session_skips_the_target_step_when_only_one_target_is_offered (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 3/3 review ──────────────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │ Profile: codex-1                                                                 │                           │
@@ -868,14 +868,14 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === a_machine_without_a_runtime_keeps_the_target_step_and_says_why (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │   TARGET     KIND       CPU     MEM (GiB)     STATUS                             │                           │
@@ -909,14 +909,14 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === new_session_shows_the_target_step_when_a_second_target_may_be_chosen (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
@@ -950,14 +950,14 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === new_session_shows_the_target_step_when_a_second_target_may_be_chosen (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                           │
@@ -991,14 +991,14 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === new_session_shows_the_target_step_when_a_second_target_may_be_chosen (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │   PROVIDER     PROFILE   WEEKLY      5H                                          │                           │
@@ -1032,14 +1032,14 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === new_session_shows_the_target_step_when_a_second_target_may_be_chosen (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                           │
@@ -1073,14 +1073,14 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === a_lone_container_target_keeps_its_step_for_sizing (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
@@ -1115,17 +1115,17 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 action: None
 === resume_raw_legacy_offers_daemon_decision (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│project ────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│project ─────────────────                                                                                                                 │
 │› ■ ACP pretty name                                                                                                                       │
-│  Stopped  machine/projec                                                                                                                 │
-│  │ No messages yet        ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
+│  Stopped  machine/projec  ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
 │                           │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                           │
 │                           │   codex-1   Codex        refreshing                                              │                           │
 │                           │   codex-2   Codex        refreshing                                              │                           │
@@ -1156,17 +1156,17 @@ action: None
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === resume_raw_legacy_offers_daemon_decision (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│project ────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│project ─────────────────                                                                                                                 │
 │› ■ ACP pretty name                                                                                                                       │
-│  Stopped  machine/projec                                                                                                                 │
-│  │ No messages yet        ╭ × Resume · 2/3 new target ───────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │   TARGET     KIND               CPU     MEM (GiB)     STATUS                     │                           │
+│  Stopped  machine/projec  ╭ × Resume · 2/3 new target ───────────────────────────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │   TARGET     KIND               CPU     MEM (GiB)     STATUS                     │                           │
 │                           │   docker     local Docker       —       —                                        │                           │
 │                           │   localhost  localhost          —       —             unavailable                │                           │
 │                           │   machine    named SSH machine  —       —                                        │                           │
@@ -1198,17 +1198,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 action: None
 === resume_shows_the_target_step_when_two_targets_suit_the_session (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│project ────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│project ─────────────────                                                                                                                 │
 │› ■ ACP pretty name                                                                                                                       │
-│  Stopped  localhost/proj                                                                                                                 │
-│  │ No messages yet        ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
+│  Stopped  localhost/proj  ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
 │                           │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                           │
 │                           │   codex-1   Codex        refreshing                                              │                           │
 │                           │   codex-2   Codex        refreshing                                              │                           │
@@ -1239,17 +1239,17 @@ action: None
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === resume_shows_the_target_step_when_two_targets_suit_the_session (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│project ────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│project ─────────────────                                                                                                                 │
 │› ■ ACP pretty name                                                                                                                       │
-│  Stopped  localhost/proj                                                                                                                 │
-│  │ No messages yet        ╭ × Resume · 2/3 new target ───────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                           │
+│  Stopped  localhost/proj  ╭ × Resume · 2/3 new target ───────────────────────────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                           │
 │                           │   localhost  localhost     —       —                                             │                           │
 │                           │   podman     local Podman  —       —                                             │                           │
 │                           │                                                                                  │                           │
@@ -1281,17 +1281,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 action: None
 === move_skips_the_target_step_when_only_one_target_suits_the_session (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│project ────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│project ─────────────────                                                                                                                 │
 │› · ACP pretty name                                                                                                                       │
-│  Idle  machine/project                                                                                                                   │
-│  │ No messages yet        ╭ × Move · 1/2 profile (cross-harness supported) ──────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
+│  Idle  machine/project    ╭ × Move · 1/2 profile (cross-harness supported) ──────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
 │                           │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                           │
 │                           │   codex-1   Codex        refreshing                                              │                           │
 │                           │   codex-2   Codex        refreshing                                              │                           │
@@ -1323,17 +1323,17 @@ action: None
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 action: MoveSession { subagents: None, oracle: None, oracle_choice: None, consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false }, skip_keep_paths: [], session_id: "session-1", profile_id: "codex-1", target_template_id: "machine", additional_mounts: [], resource_allocation: None, clear_resource_allocation: true, preparation_request_id: Some(1), queue: Some(Discard) }
 === move_skips_the_target_step_when_only_one_target_suits_the_session (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│project ────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│project ─────────────────                                                                                                                 │
 │› · ACP pretty name                                                                                                                       │
-│  Idle  machine/project                                                                                                                   │
-│  │ No messages yet        ╭ × Move · 2/2 confirm ────────────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │ Profile: codex-1                                                                 │                           │
+│  Idle  machine/project    ╭ × Move · 2/2 confirm ────────────────────────────────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │ Profile: codex-1                                                                 │                           │
 │                           │ Project directory: /srv/project (reused)                                         │                           │
 │                           │ Target: machine (named SSH machine)                                              │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
@@ -1365,17 +1365,17 @@ action: MoveSession { subagents: None, oracle: None, oracle_choice: None, consen
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 action: None
 === move_shows_the_target_step_when_two_targets_suit_the_session (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│project ────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│project ─────────────────                                                                                                                 │
 │› · ACP pretty name                                                                                                                       │
-│  Idle  localhost/project                                                                                                                 │
-│  │ No messages yet        ╭ × Move · 1/3 profile (cross-harness supported) ──────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
+│  Idle  localhost/project  ╭ × Move · 1/3 profile (cross-harness supported) ──────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │   PROFILE   HARNESS      WEEKLY      5H                                          │                           │
 │                           │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                           │
 │                           │   codex-1   Codex        refreshing                                              │                           │
 │                           │   codex-2   Codex        refreshing                                              │                           │
@@ -1406,17 +1406,17 @@ action: None
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === move_shows_the_target_step_when_two_targets_suit_the_session (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│project ────────────────────────────────────││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│project ─────────────────                                                                                                                 │
 │› · ACP pretty name                                                                                                                       │
-│  Idle  localhost/project                                                                                                                 │
-│  │ No messages yet        ╭ × Move · 2/3 new target ─────────────────────────────────────────────────────────╮                           │
-│  │                        │                                                                                  │                           │
-│                           │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                           │
+│  Idle  localhost/project  ╭ × Move · 2/3 new target ─────────────────────────────────────────────────────────╮                           │
+│  │ No messages yet        │                                                                                  │                           │
+│  │                        │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                           │
 │                           │   localhost  localhost     —       —                                             │                           │
 │                           │   podman     local Podman  —       —                                             │                           │
 │                           │                                                                                  │                           │
@@ -1447,14 +1447,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 === selecting_a_row_skips_the_hidden_target (160x40) ===
-╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ───────────────────────────────────────────────────────────────────────────────────────
-│ default                                         ≡ │╭ Browse | Conversation ───────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────────────────────────────────────────────╮
+│ default                                         ≡ ││                                                                                                         │
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│                                                                                                         │
 │ Create   Open   Filter: ________________________  ││                                                                                                         │
-│No sessions yet                                    ││                                                                                                         │
+│○ Priority                                         ││                                                                                                         │
+│No sessions yet                                                                                                                                               │
 │Create new work or open a session.                                                                                                                            │
-│                                                                                                                                                              │
 │                                     ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                                     │
 │                                     │                                                                                  │                                     │
 │                                     │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                                     │
@@ -1489,14 +1489,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 selection: podman (the next visible row; docker is hidden)
 === selecting_a_row_skips_the_hidden_target (160x40) ===
-╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ───────────────────────────────────────────────────────────────────────────────────────
-│ default                                         ≡ │╭ Browse | Conversation ───────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────────────────────────────────────────────╮
+│ default                                         ≡ ││                                                                                                         │
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│                                                                                                         │
 │ Create   Open   Filter: ________________________  ││                                                                                                         │
-│No sessions yet                                    ││                                                                                                         │
+│○ Priority                                         ││                                                                                                         │
+│No sessions yet                                                                                                                                               │
 │Create new work or open a session.                                                                                                                            │
-│                                                                                                                                                              │
 │                                     ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                                     │
 │                                     │                                                                                  │                                     │
 │                                     │   TARGET     KIND          CPU     MEM (GiB)     STATUS                          │                                     │
@@ -1530,14 +1530,14 @@ selection: podman (the next visible row; docker is hidden)
 ╰───────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 === target_step_draws_a_table_and_offers_resize_keys_only_for_sized_targets (140x32) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰─────────────────────────                                                                                                                 │
 ╭ Sessions ───────────────                                                                                                                 │
 │ Create   Open   Filter:   ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│No sessions yet            │                                                                                  │                           │
-│Create new work or open a  │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
-│                           │   bare    localhost     —       —                                                │                           │
+│○ Priority                 │                                                                                  │                           │
+│No sessions yet            │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
+│Create new work or open a  │   bare    localhost     —       —                                                │                           │
 │                           │   podman  local Podman  —       —                                                │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -1563,14 +1563,14 @@ selection: podman (the next visible row; docker is hidden)
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === target_step_draws_a_table_and_offers_resize_keys_only_for_sized_targets (140x32) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰─────────────────────────                                                                                                                 │
 ╭ Sessions ───────────────                                                                                                                 │
 │ Create   Open   Filter:   ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
-│No sessions yet            │                                                                                  │                           │
-│Create new work or open a  │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
-│                           │   bare    localhost     —       —                                                │                           │
+│○ Priority                 │                                                                                  │                           │
+│No sessions yet            │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
+│Create new work or open a  │   bare    localhost     —       —                                                │                           │
 │                           │   podman  local Podman  —       —                                                │                           │
 │                           │ ☐ Save as default sizing                                                         │                           │
 │                           │ Host totals unavailable; resource limits cannot be checked.                      │                           │
@@ -1597,14 +1597,14 @@ selection: podman (the next visible row; docker is hidden)
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 action: None
 === container_fields_are_underlined_before_focus_and_clickable_on_small_terminals (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │
@@ -1639,14 +1639,14 @@ action: None
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 cell style: CPU and MEM (GiB) inputs are underlined before focus
 === container_fields_are_underlined_before_focus_and_clickable_on_small_terminals (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
-│No sessions yet                             ││                                                                                            │
+│○ Priority                                  ││                                                                                            │
+│No sessions yet                                                                                                                           │
 │Create new work or open a                                                                                                                 │
-│                                                                                                                                          │
 │                           ╭ × New session · 2/4 target ──────────────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │   TARGET  KIND          CPU     MEM (GiB)     STATUS                             │                           │

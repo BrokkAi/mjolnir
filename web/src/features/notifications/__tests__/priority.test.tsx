@@ -1,0 +1,615 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DecisionCard, NotificationCard, SessionRow } from '../../../api/types';
+import { RouteOutlet } from '../../../components/shell/RouteOutlet';
+import { AppShell } from '../../../components/shell/AppShell';
+import { NAV_ITEMS } from '../../../components/shell/NavContent';
+import { routeTitle } from '../../../components/shell/routeMeta';
+import { attentionCount } from '../../../stores/selectors';
+import { decisionSessionGroups, flattenDecisionGroups, inboxItems, priorityEntries } from '../notificationsLogic';
+import { useSessionStore } from '../../../stores/useSessionStore';
+import { useUiStore, type Route } from '../../../stores/useUiStore';
+import { liveRow, metadata, mockFetch } from '../../../test-utils';
+import NotificationsView from '../NotificationsView';
+
+const NOW = Date.parse('2026-11-25T12:00:00Z');
+
+const notification = (overrides: Partial<NotificationCard> = {}): NotificationCard => ({
+  badge: 'needs_input',
+  entries: [],
+  dismissal: { question: { turn_id: 't', completed_ordinal: 1 } },
+  holder: null,
+  form: null,
+  since_ms: NOW - 10_000,
+  ...overrides,
+});
+
+const decision = (id: string, sessionId: string, created: number, extra: Partial<DecisionCard> = {}): DecisionCard => ({
+  decision_id: id,
+  session_id: sessionId,
+  status: 'open',
+  created_at_ms: created,
+  updated_at_ms: created,
+  headline: `Decide ${id}`,
+  options: [{ id: 'a', label: 'Alpha' }],
+  ...extra,
+});
+
+function hydrate(rows: SessionRow[], cards: DecisionCard[]) {
+  useSessionStore.getState().handleSignedOut();
+  useSessionStore.setState({
+    auth: 'signed_in',
+    meta: metadata({ server_time_ms: NOW, auto_afk_minutes: 0, workspaces: [] }),
+    sessionsById: Object.fromEntries(rows.map(row => [row.id, row])),
+    decisionCards: cards,
+  });
+}
+
+const order = () =>
+  screen.getAllByRole('listitem').map(item => within(item).queryByRole('heading')?.textContent ?? item.textContent);
+
+/** jsdom has no layout: back `scrollTop` with a map, and optionally stack entries 100px apart. */
+function fakeLayout(options: { stack?: boolean; bar?: number } = {}): () => void {
+  const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
+  const originalRect = Element.prototype.getBoundingClientRect;
+  const tops = new WeakMap<Element, number>();
+  Object.defineProperty(Element.prototype, 'scrollTop', {
+    configurable: true,
+    get() { return tops.get(this) ?? 0; },
+    set(value: number) { tops.set(this, value); },
+  });
+  if (options.stack) {
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const make = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+      const scrolled = document.querySelector('main')?.scrollTop ?? 0;
+      if (this.tagName === 'MAIN') return make(0, 400);
+      if (this.getAttribute('aria-label') === 'Decision navigation') return make(0, options.bar ?? 0);
+      const cards = Array.from(document.querySelectorAll('[data-decision-id]'));
+      if (this.hasAttribute('data-decision-session-group')) {
+        const first = cards.indexOf(this.querySelector('[data-decision-id]')!);
+        return make(first * 100 - 30 - scrolled, 30 + this.querySelectorAll('[data-decision-id]').length * 100);
+      }
+      const index = Array.from(document.querySelectorAll('[data-priority-entry]')).indexOf(this);
+      return index < 0 ? make(0, 0) : make(index * 100 - scrolled, 100);
+    };
+  }
+  return () => {
+    Object.defineProperty(Element.prototype, 'scrollTop', original);
+    Element.prototype.getBoundingClientRect = originalRect;
+  };
+}
+
+beforeEach(() => {
+  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {} });
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('Priority feed', () => {
+  it('interleaves cards and notifications newest first, decisions before notifications on a tie', () => {
+    const rows = [
+      liveRow('s1', { title: 'Old failure', attention: 'failed', last_message_at_ms: NOW - 5_000 }),
+      liveRow('s2', { title: 'Tied failure', attention: 'failed', last_message_at_ms: NOW - 3_000 }),
+      liveRow('s3', { title: 'Newest failure', attention: 'failed', last_message_at_ms: NOW - 1_000 }),
+      liveRow('s4', { title: 'Quiet' }),
+    ];
+    const cards = [
+      decision('b', 's4', NOW - 3_000),
+      decision('a', 's4', NOW - 3_000),
+      decision('c', 's4', NOW - 4_000),
+    ];
+    hydrate(rows, cards);
+    render(<NotificationsView />);
+    expect(order()).toEqual([expect.stringContaining('Newest failure'), 'Decide a', 'Decide b', expect.stringContaining('Tied failure'), 'Decide c', expect.stringContaining('Old failure')]);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Priority');
+  });
+
+  it('times a fallback notification by last activity, not last message, to match the Go TUI', () => {
+    hydrate(
+      [liveRow('s1', { title: 'Ran tools then failed', attention: 'failed', last_message_at_ms: NOW - 9_000, last_activity_at_ms: NOW - 1_000 }), liveRow('s2', { title: 'Quiet' })],
+      [decision('d1', 's2', NOW - 5_000)],
+    );
+    render(<NotificationsView />);
+    expect(order()).toEqual([expect.stringContaining('Ran tools then failed'), 'Decide d1']);
+  });
+
+  it('orders equal-timestamp notifications by id, not by badge, to match the Go TUI', () => {
+    const rows = [
+      liveRow('b', { title: 'B', attention: 'needs_input', notification_card: notification({ since_ms: NOW }) }),
+      liveRow('a', { title: 'A', attention: 'failed', last_message_at_ms: NOW }),
+    ];
+    // `inboxItems` ranks needs-input first; the Priority feed breaks the tie by id.
+    expect(inboxItems(rows).map(item => item.row.id)).toEqual(['b', 'a']);
+    expect(priorityEntries(inboxItems(rows), []).map(entry => entry.id)).toEqual(['a', 'b']);
+  });
+
+  it('switches between Activity and Decisions, persists the tab, and offers a way back when no decisions are open', () => {
+    hydrate([liveRow('s1', { title: 'Failure', attention: 'failed', last_message_at_ms: NOW })], []);
+    render(<NotificationsView />);
+    expect(screen.getByRole('tab', { name: 'Activity (1)' })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (0)' }));
+    expect(useUiStore.getState().priorityTab).toBe('decisions');
+    expect(screen.getByText('No decisions waiting')).toBeInTheDocument();
+    expect(screen.queryByText('Failure')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'View Activity (1)' }));
+    expect(useUiStore.getState().priorityTab).toBe('activity');
+    expect(screen.getByText('Failure')).toBeInTheDocument();
+
+    cleanup();
+    act(() => useUiStore.getState().setPriorityTab('decisions'));
+    hydrate([liveRow('s1', { title: 'Failure', attention: 'failed', last_message_at_ms: NOW }), liveRow('s2', { title: 'Asker' })], [decision('d', 's2', NOW)]);
+    render(<NotificationsView />);
+    expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Activity (2)' })).toBeInTheDocument();
+    expect(screen.getByText('Decide d')).toBeInTheDocument();
+    expect(screen.queryByText('Failure')).not.toBeInTheDocument();
+  });
+
+  it('keeps a session’s prose question beside its open Decision Card and hides it under Decisions', () => {
+    hydrate(
+      [
+        liveRow('s1', { title: 'Proposed', attention: 'needs_input', notification_card: notification({ since_ms: NOW - 5_000 }) }),
+        liveRow('s2', { title: 'Reviewing', attention: 'needs_input', notification_card: notification({ since_ms: NOW - 6_000 }) }),
+      ],
+      [
+        decision('plain', 's1', NOW - 1_000),
+        decision('ck', 's2', NOW - 2_000, { kind: 'review_checkin', review_round: 1 }),
+      ],
+    );
+    render(<NotificationsView />);
+    expect(screen.getByRole('tab', { name: 'Activity (4)' })).toBeInTheDocument();
+    expect(screen.getAllByTestId(/^notification-/).map(el => el.getAttribute('data-testid'))).toEqual(['notification-s1', 'notification-s2']);
+    expect(screen.getByText('Decide plain')).toBeInTheDocument();
+    expect(screen.getByText('Decide ck')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (2)' }));
+    expect(screen.queryAllByTestId(/^notification-/)).toHaveLength(0);
+    expect(screen.getByText('Decide plain')).toBeInTheDocument();
+    expect(screen.getByText('Decide ck')).toBeInTheDocument();
+  });
+
+  it('hides a muted session’s cards and notifications except an open review check-in', () => {
+    const muted = liveRow('s1', {
+      title: 'Muted',
+      attention: 'needs_input',
+      notifications_ignored: true,
+      notification_card: notification(),
+    });
+    const cards = [decision('plain', 's1', NOW - 1_000), decision('ck', 's1', NOW - 2_000, { kind: 'review_checkin' })];
+    expect(attentionCount([muted], undefined, [cards[0]])).toBe(0);
+    expect(attentionCount([muted], undefined, cards)).toBe(1);
+    hydrate([muted], cards);
+    render(<NotificationsView />);
+    expect(screen.getByRole('tab', { name: 'Activity (1)' })).toBeInTheDocument();
+    expect(screen.getByText('Decide ck')).toBeInTheDocument();
+    expect(screen.queryByText('Decide plain')).not.toBeInTheDocument();
+    expect(screen.queryAllByTestId(/^notification-/)).toHaveLength(0);
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
+    expect(screen.getByText('Decide ck')).toBeInTheDocument();
+  });
+
+  it('shows a review check-in badge, round and root, and no Dismiss', () => {
+    hydrate([liveRow('s1', { title: 'Reviewed' })], [
+      decision('ck', 's1', NOW, { kind: 'review_checkin', review_round: 3, review_root: '/work/trees/feature-x' }),
+      decision('plain', 's1', NOW - 1),
+    ]);
+    render(<NotificationsView />);
+    const [checkin, plain] = screen.getAllByRole('article');
+    expect(within(checkin).getByText('Review check-in · Round 3 · feature-x')).toBeInTheDocument();
+    expect(within(checkin).queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+    expect(within(checkin).getByRole('button', { name: 'Open Session ↗' })).toBeInTheDocument();
+    expect(within(plain).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+    expect(within(plain).queryByText(/Review check-in/)).not.toBeInTheDocument();
+  });
+});
+
+describe('Priority navigation', () => {
+  it('keeps the selected option and Quick Reply text across Open Session and Back, and clears them on submit', async () => {
+    const dispatch = vi.fn().mockResolvedValue({ accepted: true });
+    hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW)]);
+    useSessionStore.setState({ dispatchAction: dispatch });
+    mockFetch({});
+    render(<AppShell><RouteOutlet /></AppShell>);
+    fireEvent.click(await screen.findByRole('button', { name: /1\. Alpha/ }));
+    fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'half typed' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Session ↗' }));
+    await waitFor(() => expect(screen.queryByLabelText('Quick Reply')).not.toBeInTheDocument());
+    act(() => useUiStore.getState().navigate({ name: 'priority' }));
+
+    expect(await screen.findByRole('button', { name: /1\. Alpha/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('Quick Reply')).toHaveValue('half typed');
+
+    fireEvent.click(screen.getByText('Confirm selection'));
+    await waitFor(() => expect(useUiStore.getState().decisionDrafts.d1).toBeUndefined());
+    expect(screen.getByLabelText('Quick Reply')).toHaveValue('');
+    expect(screen.getByRole('button', { name: /1\. Alpha/ })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('labels the route and navigation item Priority', () => {
+    expect(routeTitle({ name: 'priority' }, () => undefined)).toBe('Priority');
+    expect(NAV_ITEMS[0]).toMatchObject({ name: 'priority', label: 'Priority' });
+  });
+
+  it('keeps a submission pending across Open Session and Back, then clears it when the response lands', async () => {
+    let resolve!: (value: unknown) => void;
+    const dispatch = vi.fn().mockReturnValue(new Promise(done => { resolve = done; }));
+    hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW)]);
+    useSessionStore.setState({ dispatchAction: dispatch });
+    mockFetch({});
+    render(<AppShell><RouteOutlet /></AppShell>);
+    fireEvent.click(await screen.findByRole('button', { name: /1\. Alpha/ }));
+    fireEvent.click(screen.getByText('Confirm selection'));
+    await waitFor(() => expect(useUiStore.getState().decisionDrafts.d1?.pending).toBe(true));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Session ↗' }));
+    await waitFor(() => expect(screen.queryByLabelText('Quick Reply')).not.toBeInTheDocument());
+    act(() => useUiStore.getState().navigate({ name: 'priority' }));
+
+    // The remounted card is still locked; nothing can edit or resubmit it.
+    expect(await screen.findByLabelText('Quick Reply')).toBeDisabled();
+    expect(screen.getByRole('button', { name: /1\. Alpha/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeDisabled();
+    fireEvent.click(screen.getByText('Confirm selection'));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+
+    await act(async () => { resolve({ accepted: true }); });
+    await waitFor(() => expect(useUiStore.getState().decisionDrafts.d1).toBeUndefined());
+    expect(screen.getByLabelText('Quick Reply')).toBeEnabled();
+  });
+
+  it('returns to the entry the person opened, not the old pixel offset, when entries arrive above it', async () => {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
+    const originalRect = Element.prototype.getBoundingClientRect;
+    const tops = new WeakMap<Element, number>();
+    Object.defineProperty(Element.prototype, 'scrollTop', {
+      configurable: true,
+      get() { return tops.get(this) ?? 0; },
+      set(value: number) { tops.set(this, value); },
+    });
+    // Layout: <main> at 0; entries 100px tall, stacked in document order.
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const make = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+      if (this.tagName === 'MAIN') return make(0, 400);
+      const index = Array.from(document.querySelectorAll('[data-priority-entry]')).indexOf(this);
+      if (index < 0) return make(0, 0);
+      return make(index * 100 - (document.querySelector('main')?.scrollTop ?? 0), 100);
+    };
+    try {
+      const failure = (id: string, age: number) => liveRow(id, { title: `Fail ${id}`, attention: 'failed', last_message_at_ms: NOW - age });
+      hydrate([failure('s1', 3_000), failure('s2', 2_000), failure('s3', 1_000)], []);
+      mockFetch({});
+      const { container } = render(<AppShell><RouteOutlet /></AppShell>);
+      await screen.findByRole('tablist', { name: 'Priority views' });
+      const main = container.querySelector('main') as HTMLElement;
+
+      // Order is s3, s2, s1. Scroll 150px, then open s1 (index 2, 50px below the top).
+      main.scrollTop = 150;
+      fireEvent.scroll(main);
+      fireEvent.click(screen.getByRole('button', { name: 'Fail s1' }));
+      expect(useUiStore.getState().priorityAnchor.activity).toEqual({ key: 'notification:s1', offset: 50 });
+      await waitFor(() => expect(screen.queryByRole('tablist', { name: 'Priority views' })).not.toBeInTheDocument());
+
+      // A newer entry arrives while the person is away: s1 is now index 3.
+      act(() => useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, s4: failure('s4', 0) } })));
+      act(() => useUiStore.getState().navigate({ name: 'priority' }));
+      await screen.findByRole('tablist', { name: 'Priority views' });
+      // Raw pixels (150) would leave s1 at 150px; the anchor puts it back at 50px.
+      expect(main.scrollTop).toBe(250);
+    } finally {
+      Object.defineProperty(Element.prototype, 'scrollTop', original);
+      Element.prototype.getBoundingClientRect = originalRect;
+    }
+  });
+
+  it('lands on the top of an entry that is shorter than when it was left', async () => {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
+    const originalRect = Element.prototype.getBoundingClientRect;
+    const tops = new WeakMap<Element, number>();
+    Object.defineProperty(Element.prototype, 'scrollTop', {
+      configurable: true,
+      get() { return tops.get(this) ?? 0; },
+      set(value: number) { tops.set(this, value); },
+    });
+    // <main> at 0, 400px tall; entries 120px tall (collapsed), stacked in order.
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const make = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+      if (this.tagName === 'MAIN') return make(0, 400);
+      const index = Array.from(document.querySelectorAll('[data-priority-entry]')).indexOf(this);
+      if (index < 0) return make(0, 0);
+      return make(index * 120 - (document.querySelector('main')?.scrollTop ?? 0), 120);
+    };
+    try {
+      const failure = (id: string, age: number) => liveRow(id, { title: `Fail ${id}`, attention: 'failed', last_message_at_ms: NOW - age });
+      hydrate([failure('s1', 3_000), failure('s2', 2_000), failure('s3', 1_000)], []);
+      mockFetch({});
+      // Left while scrolled 500px into an expanded s1; it is collapsed now.
+      useUiStore.setState({ priorityScrollTop: { activity: 900, decisions: 0 }, priorityAnchor: { activity: { key: 'notification:s1', offset: -500 }, decisions: null } });
+      const { container } = render(<AppShell><RouteOutlet /></AppShell>);
+      await screen.findByRole('tablist', { name: 'Priority views' });
+      const main = container.querySelector('main') as HTMLElement;
+      // s1 is the third entry (index 2, 240px down). Its top lands at 0, not 500px past.
+      expect(main.scrollTop).toBe(240);
+    } finally {
+      Object.defineProperty(Element.prototype, 'scrollTop', original);
+      Element.prototype.getBoundingClientRect = originalRect;
+    }
+  });
+
+  it.each([
+    ['#priority', { name: 'priority' } as Route, false],
+    ['the implicit default route', { name: 'workspace' } as Route, true],
+  ])('restores the scroll position from %s after opening a session and coming Back', async (_label, start, implicit) => {
+    hydrate(
+      [liveRow('s1', { title: 'Asks', attention: 'needs_input', notification_card: notification() })],
+      [],
+    );
+    mockFetch({});
+    useUiStore.setState({ route: start, implicitRoute: implicit });
+    const { container } = render(<AppShell><RouteOutlet /></AppShell>);
+    // The view is a lazy chunk; it mounts after the shell.
+    await screen.findByRole('tablist', { name: 'Priority views' });
+    const main = container.querySelector('main') as HTMLElement;
+    let top = 0;
+    Object.defineProperty(main, 'scrollTop', { configurable: true, get: () => top, set: value => { top = value; } });
+
+    top = 240;
+    fireEvent.scroll(main);
+    expect(useUiStore.getState().priorityScrollTop.activity).toBe(240);
+
+    act(() => useUiStore.getState().navigate({ name: 'conversation', sessionId: 's1', from: 'priority' }));
+    await screen.findByTestId('conversation-view').catch(() => undefined);
+    top = 0; // The conversation scrollport starts at the top.
+    fireEvent.scroll(main);
+    expect(useUiStore.getState().priorityScrollTop.activity).toBe(240);
+
+    act(() => useUiStore.getState().navigate({ name: 'priority' }));
+    await screen.findByRole('tablist', { name: 'Priority views' });
+    expect(top).toBe(240);
+  });
+});
+
+describe('Decisions tab', () => {
+  const rowsFor = (...ids: string[]) => new Map(ids.map(id => [id, liveRow(id, { title: `Session ${id}` })]));
+
+  it('groups cards by session: groups newest first, cards newest first, ties by id', () => {
+    const cards = [
+      decision('a2', 'sB', 100), decision('b1', 'sA', 100), decision('a1', 'sB', 100),
+      decision('old', 'sA', 50), decision('new', 'sC', 300), decision('orphan', 'gone', 999),
+    ];
+    const groups = decisionSessionGroups(cards, rowsFor('sA', 'sB', 'sC'));
+    expect(groups.map(group => [group.sessionId, group.newestTimestampMs, group.cards.map(card => card.decision_id)])).toEqual([
+      ['sC', 300, ['new']],
+      ['sA', 100, ['b1', 'old']],
+      ['sB', 100, ['a1', 'a2']],
+    ]);
+    expect(flattenDecisionGroups(groups).map(card => card.decision_id)).toEqual(['new', 'b1', 'old', 'a1', 'a2']);
+  });
+
+  it('shows full cards under session headers, and a muted session’s check-in in both tabs', () => {
+    const muted = liveRow('s2', { title: 'Muted', notifications_ignored: true });
+    hydrate(
+      [liveRow('s1', { title: 'Alpha session' }), muted],
+      [decision('one', 's1', NOW - 1_000), decision('two', 's1', NOW - 2_000), decision('hidden', 's2', NOW), decision('ck', 's2', NOW - 3_000, { kind: 'review_checkin' })],
+    );
+    render(<NotificationsView />);
+    expect(screen.getAllByRole('article')).toHaveLength(3); // Activity: full cards, no grouping
+    expect(screen.queryByText('2 decisions')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (3)' }));
+    const groups = document.querySelectorAll('[data-decision-session-group]');
+    expect([...groups].map(group => group.getAttribute('data-decision-session-group'))).toEqual(['s1', 's2']);
+    expect(within(groups[0] as HTMLElement).getByRole('heading', { name: 'Alpha session' })).toBeInTheDocument();
+    expect(within(groups[0] as HTMLElement).getByText('2 decisions')).toBeInTheDocument();
+    expect(within(groups[1] as HTMLElement).getByText('1 decision')).toBeInTheDocument();
+    expect(within(groups[1] as HTMLElement).getByText('Decide ck')).toBeInTheDocument();
+    expect(screen.queryByText('Decide hidden')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('article')).toHaveLength(3);
+    expect(within(groups[0].querySelector('header') as HTMLElement).getByRole('button', { name: 'Open Session ↗' })).toBeInTheDocument();
+  });
+
+  it('steps Previous and Next across session groups, lands on headers, focuses cards, and recovers when the active card resolves', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate(
+        [liveRow('sA', { title: 'Alpha' }), liveRow('sB', { title: 'Beta' })],
+        [decision('d1', 'sA', NOW - 1_000), decision('d2', 'sA', NOW - 3_000), decision('d3', 'sB', NOW - 2_000)],
+      );
+      useUiStore.setState({ priorityTab: 'decisions' });
+      const { container } = render(<AppShell><NotificationsView /></AppShell>);
+      const main = container.querySelector('main') as HTMLElement;
+      const previous = screen.getByRole('button', { name: '‹ Previous' });
+      const next = screen.getByRole('button', { name: 'Next ›' });
+      const li = (id: string) => document.querySelector(`[data-decision-id="${id}"]`) as HTMLElement;
+
+      // Order is d1, d2 (group Alpha), d3 (group Beta).
+      expect(screen.getByText('1 / 3')).toBeInTheDocument();
+      expect(previous).toBeDisabled();
+
+      fireEvent.click(next);
+      expect(screen.getByText('2 / 3')).toBeInTheDocument();
+      expect(main.scrollTop).toBe(100); // d2 is mid-group: its own top
+      expect(li('d2').querySelector('article')).toHaveFocus();
+      expect(li('d2').querySelector('article')).toHaveClass('ring-1');
+
+      fireEvent.click(next);
+      expect(screen.getByText('3 / 3')).toBeInTheDocument();
+      expect(main.scrollTop).toBe(170); // d3 starts group Beta: its header (30px above the card)
+      expect(next).toBeDisabled();
+
+      fireEvent.click(previous);
+      expect(screen.getByText('2 / 3')).toBeInTheDocument();
+
+      // The Alt+] shortcut steps too, but not while typing in a field.
+      fireEvent.keyDown(screen.getAllByLabelText('Quick Reply')[0], { code: 'BracketRight', altKey: true });
+      expect(screen.getByText('2 / 3')).toBeInTheDocument();
+      fireEvent.keyDown(document.body, { code: 'BracketRight', altKey: true });
+      expect(screen.getByText('3 / 3')).toBeInTheDocument();
+      fireEvent.keyDown(document.body, { code: 'BracketLeft', altKey: true });
+      expect(screen.getByText('2 / 3')).toBeInTheDocument();
+
+      // Resolving the active card moves the highlight to the topmost visible one
+      // (scrolled to 170, d1 is above the top and d3 is still in view).
+      act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_card_removed', decision_id: 'd2' }); });
+      expect(screen.getByText('2 / 2')).toBeInTheDocument();
+      expect(li('d3').querySelector('article')).toHaveClass('ring-1');
+    } finally { restore(); }
+  });
+
+  it('keeps drafts and in-flight state across Activity and Decisions', async () => {
+    let resolve!: (value: unknown) => void;
+    const dispatch = vi.fn().mockReturnValue(new Promise(done => { resolve = done; }));
+    hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW)]);
+    useSessionStore.setState({ dispatchAction: dispatch });
+    render(<NotificationsView />);
+    fireEvent.click(screen.getByRole('button', { name: /1\. Alpha/ }));
+    fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'half typed' } });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
+    expect(screen.getByRole('button', { name: /1\. Alpha/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('Quick Reply')).toHaveValue('half typed');
+    fireEvent.click(screen.getByText('Confirm selection'));
+    await waitFor(() => expect(useUiStore.getState().decisionDrafts.d1?.pending).toBe(true));
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Activity (1)' }));
+    expect(screen.getByLabelText('Quick Reply')).toBeDisabled();
+    fireEvent.click(screen.getByText('Confirm selection'));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    await act(async () => { resolve({ accepted: true }); });
+    await waitFor(() => expect(useUiStore.getState().decisionDrafts.d1).toBeUndefined());
+  });
+
+  it('remembers a separate scroll position for each tab', () => {
+    const restore = fakeLayout();
+    try {
+      hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW)]);
+      const { container } = render(<AppShell><NotificationsView /></AppShell>);
+      const main = container.querySelector('main') as HTMLElement;
+      main.scrollTop = 150;
+      fireEvent.scroll(main);
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
+      expect(main.scrollTop).toBe(0); // Decisions has not been scrolled
+      main.scrollTop = 80;
+      fireEvent.scroll(main);
+      expect(useUiStore.getState().priorityScrollTop).toEqual({ activity: 150, decisions: 80 });
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Activity (1)' }));
+      expect(main.scrollTop).toBe(150);
+      fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
+      expect(main.scrollTop).toBe(80);
+    } finally { restore(); }
+  });
+
+  it('restores the Decisions tab from its own anchor, clamped to the card’s current height', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW - 1_000), decision('d2', 's1', NOW - 2_000)]);
+      // Left deep inside an expanded d2; it is 100px tall now. Activity has its own, different place.
+      useUiStore.setState({
+        priorityTab: 'decisions',
+        priorityScrollTop: { activity: 40, decisions: 900 },
+        priorityAnchor: { activity: { key: 'decision:d1', offset: 7 }, decisions: { key: 'decision:d2', offset: -500 } },
+      });
+      const { container } = render(<AppShell><NotificationsView /></AppShell>);
+      // d2 is the second card (100px down): its top lands at 0, not 500px past it.
+      expect((container.querySelector('main') as HTMLElement).scrollTop).toBe(100);
+      expect(useUiStore.getState().priorityAnchor.activity).toEqual({ key: 'decision:d1', offset: 7 });
+    } finally { restore(); }
+  });
+
+  it('follows manual scrolling: the topmost visible decision becomes active, enabling Previous', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate(
+        [liveRow('s1', { title: 'Decider' })],
+        [1, 2, 3, 4].map(n => decision(`d${n}`, 's1', NOW - n * 1_000)),
+      );
+      useUiStore.setState({ priorityTab: 'decisions' });
+      const { container } = render(<AppShell><NotificationsView /></AppShell>);
+      const main = container.querySelector('main') as HTMLElement;
+      expect(screen.getByText('1 / 4')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '‹ Previous' })).toBeDisabled();
+
+      main.scrollTop = 250; // d1 and d2 are above the top; d3 is the topmost in view
+      fireEvent.scroll(main);
+      expect(screen.getByText('3 / 4')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '‹ Previous' })).toBeEnabled();
+
+      // Next steps from the card now in view, not from the one that scrolled away.
+      fireEvent.click(screen.getByRole('button', { name: 'Next ›' }));
+      expect(screen.getByText('4 / 4')).toBeInTheDocument();
+    } finally { restore(); }
+  });
+
+  it('does not swallow Alt+brackets when there is only one decision', () => {
+    hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW)]);
+    useUiStore.setState({ priorityTab: 'decisions' });
+    render(<NotificationsView />);
+    const alone = new KeyboardEvent('keydown', { code: 'BracketRight', altKey: true, cancelable: true, bubbles: true });
+    document.body.dispatchEvent(alone);
+    expect(alone.defaultPrevented).toBe(false);
+  });
+
+  it('restores below the sticky Previous/Next bar when an entry came back shorter', () => {
+    const restore = fakeLayout({ stack: true, bar: 50 });
+    try {
+      hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW - 1_000), decision('d2', 's1', NOW - 2_000)]);
+      useUiStore.setState({
+        priorityTab: 'decisions',
+        priorityScrollTop: { activity: 0, decisions: 900 },
+        priorityAnchor: { activity: null, decisions: { key: 'decision:d2', offset: -500 } },
+      });
+      const { container } = render(<AppShell><NotificationsView /></AppShell>);
+      // d2 sits 100px down; its top lands at 50, just under the 50px bar, not at 0.
+      expect((container.querySelector('main') as HTMLElement).scrollTop).toBe(50);
+    } finally { restore(); }
+  });
+
+  it('moves the active decision to the topmost visible card when the active one resolves in place', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate(
+        [liveRow('s1', { title: 'Decider' })],
+        [1, 2, 3, 4, 5].map(n => decision(`d${n}`, 's1', NOW - n * 1_000)),
+      );
+      useUiStore.setState({ priorityTab: 'decisions' });
+      const { container } = render(<AppShell><NotificationsView /></AppShell>);
+      const main = container.querySelector('main') as HTMLElement;
+      main.scrollTop = 200; // d3 is topmost in view
+      fireEvent.scroll(main);
+      expect(screen.getByText('3 / 5')).toBeInTheDocument();
+
+      // d3 resolves; the scroll position does not change, so no scroll event fires.
+      act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_card_removed', decision_id: 'd3' }); });
+      expect(screen.getByText('3 / 4')).toBeInTheDocument(); // d4 is the topmost visible, not d1
+      expect(screen.getByRole('button', { name: '‹ Previous' })).toBeEnabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Next ›' }));
+      expect(screen.getByText('4 / 4')).toBeInTheDocument();
+    } finally { restore(); }
+  });
+
+  it('keeps the selected decision active after Open Session and Back', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate(
+        [liveRow('s1', { title: 'Decider' })],
+        [1, 2, 3].map(n => decision(`d${n}`, 's1', NOW - n * 1_000)),
+      );
+      useUiStore.setState({ priorityTab: 'decisions' });
+      const first = render(<AppShell><NotificationsView /></AppShell>);
+      // All three cards are in view; select the second by touching it.
+      fireEvent.click(document.querySelector('[data-decision-id="d2"] article')!);
+      expect(screen.getByText('2 / 3')).toBeInTheDocument();
+
+      first.unmount(); // Open Session replaces the view; Back mounts it again.
+      render(<AppShell><NotificationsView /></AppShell>);
+      expect(screen.getByText('2 / 3')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Next ›' }));
+      expect(screen.getByText('3 / 3')).toBeInTheDocument();
+    } finally { restore(); }
+  });
+});

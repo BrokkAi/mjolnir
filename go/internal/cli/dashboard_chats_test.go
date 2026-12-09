@@ -6,13 +6,13 @@
 package cli
 
 import (
+	tea "charm.land/bubbletea/v2"
 	"context"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
-	"unicode"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -212,12 +212,12 @@ func titledPaneChat() *chat.ActiveChat {
 	)
 }
 
-// Launch findings B-2 and D-1: the pane chrome ("Browse | Conversation")
-// was drawn over the start of the conversation's own title, so the title
-// row read `Conversation e` for Idle. The title must start after the
-// chrome, so the target and the state word stay whole.
+// Launch findings B-2 and D-1: a label drawn over the start of the
+// conversation's own title made the row read `Conversation e` for Idle. The
+// main viewport has no pane chrome now, and the title row must start with the
+// target, profile and title, whole.
 // Hard-won: bf7797a1ca: Launch findings B-2/D-1 recorded pane chrome overwriting the conversation title; the render assertion checks the target, profile, and title stay visible.
-func TestThePaneChromeDoesNotCoverTheConversationTitle(t *testing.T) {
+func TestTheConversationTitleKeepsTheTargetProfileAndTitleWhole(t *testing.T) {
 	dashboard := populatedDashboard()
 	chats := focusedChats(dashboard, titledPaneChat())
 	terminal := newDashboardTerminal(140, 40)
@@ -228,15 +228,15 @@ func TestThePaneChromeDoesNotCoverTheConversationTitle(t *testing.T) {
 	var title string
 	found := false
 	for _, row := range rows {
-		if strings.Contains(row, "| Conversation") {
+		if strings.Contains(row, "podman-target") && strings.Contains(row, "╭") {
 			title, found = row, true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("no pane title row:\n%s", strings.Join(rows, "\n"))
+		t.Fatalf("no conversation title row:\n%s", strings.Join(rows, "\n"))
 	}
-	if !strings.Contains(title, "| Conversation  podman-target  ") {
+	if !strings.Contains(title, "╭ podman-target  ") {
 		t.Fatalf("%s", title)
 	}
 	if !strings.Contains(title, "  fake  S4") {
@@ -244,55 +244,90 @@ func TestThePaneChromeDoesNotCoverTheConversationTitle(t *testing.T) {
 	}
 }
 
-// Launch finding D-11: in a narrow pane the title row read
-// `Browse |t ◇r`: the chrome label was cut without an ellipsis, a letter of
-// the conversation title showed between the label and the pin chip, and
-// another leaked through the chip's unpainted third cell. At every width
-// the row must show whole words or an ellipsis, never stray letters.
-// Hard-won: 1881eaf49c: Launch finding D-11 found title letters leaking past truncated chrome and pin chips; the width sweep rejects stray letters across 40–140 columns.
-func TestANarrowPaneTitleEndsInAnEllipsisNotStrayLetters(t *testing.T) {
-	for width := 40; width <= 140; width += 3 {
-		dashboard := populatedDashboard()
-		chats := focusedChats(dashboard, titledPaneChat())
-		terminal := newDashboardTerminal(width, 30)
-		terminal.draw(func(frame *chat.Frame) {
-			tui.RenderCombined(frame, dashboard, chats, map[tui.PaneId]string{}, false)
-		})
-		var row []string
-		found := false
-		for y := range terminal.height {
-			cells := make([]string, 0, terminal.width)
-			for x := range terminal.width {
-				cells = append(cells, terminal.symbol(x, y))
-			}
-			if strings.Contains(strings.Join(cells, ""), " Browse ") {
-				row, found = cells, true
-				break
-			}
-		}
-		if !found {
-			continue
-		}
-		text := strings.Join(row, "")
-		for i := 0; i+1 < len(row); i++ {
-			left, right := row[i], row[i+1]
-			// Rust's `char::is_alphanumeric` on the first char of the symbol.
-			first, _ := firstRune(right)
-			letter := unicode.IsLetter(first) || unicode.IsNumber(first) || right == "…"
-			switch left {
-			case "|", "◇", "◆", "⋯", "×":
-				if letter {
-					t.Fatalf("width %d: %s", width, text)
-				}
-			}
-		}
+// An attached conversation hidden behind Priority is not being read: it is
+// not on screen, so it neither advances read receipts nor hides its own
+// notification card; showing it again restores both.
+func TestAConversationBehindPriorityIsNotOnScreen(t *testing.T) {
+	dashboard := populatedDashboard()
+	chats := focusedChats(dashboard, titledPaneChat())
+	context := &dashboardContext{dashboard: dashboard, chats: chats}
+	card := wiretypes.NotificationCard{
+		SinceMs: 1,
+		Badge:   core.NotificationKindImportant,
+		Entries: []core.NotificationStackEntry{{
+			CompletedAtMs: 1, CompletedOrdinal: 1, Kind: core.NotificationKindImportant, Message: core.EntryMessageNone{},
+		}},
+		Dismissal: core.NotificationDismissalReadThrough{Value: 1},
+	}
+	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	cards.Insert("session-1", card)
+	dashboard.SetNotificationCards(&cards)
+	waiting := func() bool {
+		dashboard.SetConversationsOnScreen(context.conversationsOnScreen())
+		return dashboard.HasNotificationForSession("session-1")
+	}
+
+	if got := context.conversationsOnScreen(); len(got) != 1 || got[0] != "session-1" || waiting() {
+		t.Fatalf("a shown conversation is read: on screen %v, card waiting %v", got, waiting())
+	}
+	dashboard.ShowPriority()
+	if got := context.conversationsOnScreen(); len(got) != 0 {
+		t.Fatalf("on screen behind Priority: %v", got)
+	}
+	if context.visibleChat() != nil {
+		t.Fatal("the attached chat is visible behind Priority")
+	}
+	if !waiting() {
+		t.Fatal("the hidden conversation still suppresses its card")
+	}
+	dashboard.ShowSession()
+	if got := context.conversationsOnScreen(); len(got) != 1 || waiting() {
+		t.Fatalf("showing the session restores it: on screen %v", got)
+	}
+
+	// Events arriving for the hidden conversation do not move its read
+	// receipt.
+	dashboard.ShowPriority()
+	projection := core.MaterializedSessionEmpty("session-1")
+	projection.AppliedEventOrdinal = 40
+	chats["session-1"].ApplyMaterialized(&projection, nil, nil)
+	if chats["session-1"].LatestEventOrdinal() == 0 {
+		t.Fatal("the fixture received no events")
+	}
+	state := core.NewStateState()
+	record := *dashboard.SessionRecord("session-1")
+	record.ViewedThroughEventOrdinal = 0
+	state.Sessions.Insert("session-1", record)
+	context.controller = controller.Controller{State: state}
+	context.acknowledgeVisibleChats()
+	if through := context.controller.State.Sessions.GetShared("session-1").ViewedThroughEventOrdinal; through != 0 {
+		t.Fatalf("the hidden conversation's receipt advanced to %d", through)
 	}
 }
 
-// firstRune is the first char of symbol, and whether it has one.
-func firstRune(symbol string) (rune, bool) {
-	for _, r := range symbol {
-		return r, true
+// Escape cancels an attach only for the conversation the viewport shows.
+// Behind Priority the remembered session's attach is not that, so the key is
+// not its cancel.
+func TestEscapeDoesNotCancelAnAttachHiddenBehindPriority(t *testing.T) {
+	dashboard := populatedDashboard()
+	focusedChats(dashboard, titledPaneChat())
+	context := &dashboardContext{
+		dashboard:           dashboard,
+		openingChatSessions: map[tui.PaneId]string{dashboard.FocusedPane(): "session-1"},
 	}
-	return 0, false
+	escape := tea.KeyPressMsg{Code: tea.KeyEscape}
+	cancels := func() bool {
+		return openingCancelEvent(escape, context.focusedPaneIsOpening(), false, false)
+	}
+	if !cancels() {
+		t.Fatal("Escape does not cancel the attach of the conversation on screen")
+	}
+	dashboard.ShowPriority()
+	if cancels() {
+		t.Fatal("Escape on Priority cancelled the hidden conversation's attach")
+	}
+	dashboard.ShowSession()
+	if !cancels() {
+		t.Fatal("showing the session does not restore the cancel")
+	}
 }

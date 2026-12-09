@@ -3458,6 +3458,11 @@ func prepareHarnessPrivate(
 	// Credential sync installs the session's slopcop login in its harness
 	// home.
 	slopcopEndpoint, slopcopErr := credentialsEndpoint, credentialsErr
+	restoreConfigHome := config.Harness.HomeEnv() == "XDG_CONFIG_HOME"
+	var personConfigHome *string
+	if value, ok := baseEnvironment["XDG_CONFIG_HOME"]; ok {
+		personConfigHome = &value
+	}
 	initialLaunch := status != nil
 	gitSetupHandoff := newStepHandoff((*gitSetup).remove)
 	// The step owns the environment it edits (Rust moves it into the
@@ -3494,7 +3499,7 @@ func prepareHarnessPrivate(
 		}
 		if slopcopErr != nil {
 			slog.Warn("slopcop wrapper not installed: " + slopcopErr.Error())
-		} else if err := ConfigureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile)); err != nil {
+		} else if err := ConfigureSlopcopCLI(setup.path, filepath.Join(slopcopEndpoint.Home, core.LoginFile), restoreConfigHome, personConfigHome); err != nil {
 			return nil, err
 		}
 		retainChangedEnvironment(gitEnvironment, explicitEnvironment, baseEnvironment)

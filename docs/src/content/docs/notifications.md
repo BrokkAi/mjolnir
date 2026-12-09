@@ -1,25 +1,21 @@
 ---
-title: Notifications
-description: Understand session attention, the Notifications pane and Inbox, terminal alerts, Web Push, and AFK behavior.
+title: Priority and Decision Cards
+description: Triage Decision Cards and notifications in Priority, with Web Push and AFK support.
 ---
 
-Mjolnir keeps session attention in the daemon and makes it available to the terminal dashboard and the [Web UI](/web-viewer/). The Notifications pane and Inbox let you read and answer requests. Terminal alerts and browser push are separate ways to get your attention when you are elsewhere.
+Mjolnir brings decisions and session attention together in **Priority** in the terminal dashboard and [Web UI](/web-viewer/). **Activity** is a chronological, newest-first scrolling stream of fully expanded Decision Cards, notifications, forms, important updates and failures; Decision Cards come before notifications on ties. **Decisions** shows fully expanded open Decision Cards grouped by session, with Previous and Next arrows to step between them. Unrelated prose questions remain visible alongside open cards.
 
-## When a session needs you
+## Decision Cards
 
-A session can be **Failed**, **Unreachable**, **Needs input**, **Important** or **Unread**, **Working**, or **Idle**. A lifecycle or harness failure needs attention; an unreachable worker may have stale state; an open question or permission request needs a response; and an unread completed reply may contain information to review. A working or idle session does not need an immediate response.
+Top-level agents use `propose_decision` to present an immutable headline and one to nine consequence-labeled options, an opinionated recommendation, structured Markdown and comparison tables, and pre-loaded context questions and answers with citations. `append_decision_context` adds evidence or Q&A without changing options; `withdraw_decision` withdraws a card. Managed sub-agents and orchestrators do not receive these tools: they check in with their lead.
 
-Mjolnir uses direct state where it has it: a pending form or permission request, a recorded failure, worker reachability, and unread transcript state. It does not ask Jev to infer those facts. Jev is used when the harness's text leaves a judgment to make. For example, a hosted Jev assessment can identify a running turn that appears to be waiting for you, or mark a finished reply as important. If Jev is disabled, unavailable, or uncertain, Mjolnir keeps the ordinary state rather than guessing.
+Choose an option, send an inline Quick Reply, or dismiss an eligible card. The reply enters the session's durable mailbox as trusted user input: it reaches a running agent at its next tool boundary when hooks are configured, or wakes an idle session immediately. Agents can continue independent work while you decide. Decision Cards work independently of the GLiDE turn classifier.
 
-The `prefix+o` attention walk selects failures first, then unreachable sessions, then sessions waiting for input, then unread answers; recent activity orders sessions within each group. It crosses workspace tabs. **Settings → Advanced → Session order → Priority** is a separate list layout: it removes project headings and sorts live rows by descending attention level: failed, unreachable, waiting for input, important, unread, working, then idle. The badges and counts help you find the session; they do not change its state.
+## Priority in the terminal and Web UI
 
-## Notifications pane and Inbox
+Priority is pinned at the top of the terminal Sessions list with a waiting count. Its full-height view lets you scroll the Activity or Decisions stream, reply inline, or go to the session. In the terminal, `Alt+a` switches tabs and `Alt+[` / `Alt+]` step between decisions. The Web UI navigation opens **Priority** at `/#priority`; `/#notifications` and `/#notifications/<id>` remain transparent aliases for bookmarks and Web Push URLs. Forms remain outstanding until answered; eligible notifications can be dismissed. Client read receipts are separate.
 
-The terminal dashboard includes a **Notifications** pane alongside Sessions, Targets, and Profiles. Focus it to review notification cards and any open form. A card can show the pending request, a review's current activity, the question in the transcript, or the latest agent reply, depending on what is available. Answer a form in the pane; its response goes to that session. Choose the session from a card to jump to its conversation. The pane also offers actions to dismiss eligible notifications (such as text-only questions, important replies, or failures), clear notifications for a workspace, or ignore notifications for one session. An open elicitation form or permission request cannot be dismissed; it remains visible until you answer it.
-
-In the [Web UI](/web-viewer/), open **Inbox** in the navigation or go to `/#notifications`. Select a notification to open its session; forms and replies are handled there. Dismissals are carried through the daemon. Read receipts belong to each client, so reading a completed answer in the terminal does not necessarily mark it read in the Web UI, or vice versa. An open elicitation form remains outstanding until you answer it; eligible text-only questions and alerts can be dismissed, and clearing an alert does not stop the session.
-
-The two surfaces share session attention, but their alert settings are independent. The terminal's `[notify]` settings affect terminal-client alerts. Web Push is controlled by each browser's subscription. Per-session suppression is controlled at session creation or in session actions.
+The `prefix+o` attention walk selects failures first, then unreachable sessions, sessions waiting for input, and unread answers across workspaces. **Settings → Advanced → Session order → Priority** is a separate session list layout.
 
 ## Terminal alerts
 
@@ -35,23 +31,23 @@ title = true
 
 `mode = "terminal"` is the default and uses the terminal bell. It works through SSH and terminal multiplexers that pass the bell through. `mode = "system"` uses the local operating system's notification helper: `osascript` on macOS, `notify-send` on Linux, or a PowerShell toast on Windows. `mode = "off"` disables these terminal-client alerts. `bell` controls the bell independently, including whether it accompanies a system notification. `delay_seconds` is the number of seconds a session must remain in need of attention before an alert is emitted; the default delay filters out requests the agent answers itself. `title` independently controls the terminal window title's waiting and unread counts, including when `mode` is off.
 
-These alerts belong to the attached terminal client. They do not change the [Notifications pane and Inbox](#notifications-pane-and-inbox), daemon attention, or browser push subscriptions.
+These alerts belong to the attached terminal client. They do not change the [Priority](#priority-in-the-terminal-and-web-ui), daemon attention, or browser push subscriptions.
 
 ## Going AFK
 
-Choose **Go AFK** from the command palette (or **Go AFK** in the Web Inbox) to set daemon-owned operator presence to away. Presence is persisted in the daemon database, so closing the terminal window or browser tab does not clear it. While you are away, an agent that asks a question or needs permission is asked to continue useful work if possible. If it repeats the same request, the request waits for you and appears in the AFK screen. Return from the AFK screen, turn AFK off in the Web Inbox, or run `mj daemon afk off` when you are back.
+Choose **Go AFK** from the command palette (or **Go AFK** in the Web UI Priority) to set daemon-owned operator presence to away. Presence is persisted in the daemon database, so closing the terminal window or browser tab does not clear it. While you are away, an agent that asks a question or needs permission is asked to continue useful work if possible. If it repeats the same request, the request waits for you and appears in the AFK screen. Return from the AFK screen, turn AFK off in the Web UI Priority, or run `mj daemon afk off` when you are back.
 
-You can set **Settings → Advanced → Auto-AFK after (minutes)**, or `advanced.auto_afk_minutes` in `config.toml`. Its default is `0`, which disables automatic AFK. A positive value enters AFK after that many minutes without reported operator input. The terminal dashboard reports activity while open; in the Web UI, browser activity is reported while the **Inbox** view is open, so staying on another Web UI view does not reset the timer. To change daemon presence from a script, use `mj daemon afk on`, `mj daemon afk off`, or `mj daemon afk status`.
+You can set **Settings → Advanced → Auto-AFK after (minutes)**, or `advanced.auto_afk_minutes` in `config.toml`. Its default is `0`, which disables automatic AFK. A positive value enters AFK after that many minutes without reported operator input. The terminal dashboard reports activity while open; in the Web UI, browser activity is reported while the **Priority** view is open, so staying on another Web UI view does not reset the timer. To change daemon presence from a script, use `mj daemon afk on`, `mj daemon afk off`, or `mj daemon afk status`.
 
-AFK is not a notification mute. Requests that wait for you still appear in the Inbox and Notifications pane. While you are away, the worker answers the first ACP question or permission request of each kind and asks the agent to continue, even when Jev is disabled. Jev is consulted on later questions to tell whether a new question differs from one already answered; with Jev disabled, later requests wait for you.
+Open Decision Cards remain open in AFK mode. Leads receive trusted `OperatorAway` and `OperatorBack` notices and can use a reversible default where appropriate. AFK is not a notification mute. Requests that wait for you still appear in the terminal and Web Priority views. While you are away, the worker answers the first ACP question or permission request of each kind and asks the agent to continue, even when Jev is disabled. Jev is consulted on later questions to tell whether a new question differs from one already answered; with Jev disabled, later requests wait for you.
 
 ## Web Push
 
-Web Push sends a browser or device notification when a session needs attention, even when the Web UI is not open. Enable it from the push banner in **Inbox** or **Settings → Notifications**. Each browser profile and device has its own subscription. In Settings, you can disable the current device's subscription or send it a test notification. The status reports whether this browser has permission, an active subscription, and a working delivery route. Dismissing the banner only hides the offer; it does not subscribe or disable push.
+Web Push sends a browser or device notification when a session needs attention, even when the Web UI is not open. Enable it from the push banner in **Priority** or **Settings → Notifications**. Each browser profile and device has its own subscription. In Settings, you can disable the current device's subscription or send it a test notification. The status reports whether this browser has permission, an active subscription, and a working delivery route. Dismissing the banner only hides the offer; it does not subscribe or disable push.
 
 Web Push requires a secure browser context, the browser Notifications and Push APIs, and an active service worker. Use HTTPS; plain HTTP on loopback may be considered secure by the browser only on that same device, so it will not make a remote phone connection secure. A Tailscale HTTPS certificate or an explicitly configured TLS certificate provides HTTPS for remote devices. On iOS, open the site in Safari, use **Add to Home Screen**, and enable notifications from the installed Web App.
 
-A push notification opens the matching session in the Web UI. If the Inbox is already open, the click focuses it and navigates within the app so an unsent draft is preserved.
+A push notification opens the matching session in the Web UI. If the Priority is already open, the click focuses it and navigates within the app so an unsent draft is preserved.
 
 ## Suppression, privacy, and troubleshooting
 

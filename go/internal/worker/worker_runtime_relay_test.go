@@ -1017,7 +1017,7 @@ func TestSlopcopWrapperExportsEachLiveLogin(t *testing.T) {
 	environment := map[string]string{"PATH": realBin + ":/usr/bin:/bin"}
 	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
 	loginPath := filepath.Join(home, core.LoginFile)
-	runtimeRelayMust(t, ConfigureSlopcopCLI(worker, loginPath))
+	runtimeRelayMust(t, ConfigureSlopcopCLI(worker, loginPath, false, nil))
 
 	invoke := func() string {
 		command := exec.Command(filepath.Join(worker, "bin/slopcop"), "check", "--format", "json")
@@ -1057,6 +1057,40 @@ func TestSlopcopWrapperExportsEachLiveLogin(t *testing.T) {
 	runtimeRelayMust(t, core.RemoveLogin(loginPath))
 	if got := invoke(); got != "session-token|unset|check --format json\n" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// OpenCode and Muse move XDG_CONFIG_HOME into the staged home, where slopcop
+// looks for its stored login on Linux. The wrapper gives slopcop the
+// person's own, or none, so a localhost session finds the host's login.
+func TestSlopcopWrapperRunsWithThePersonsConfigHome(t *testing.T) {
+	real := t.TempDir()
+	realBin := filepath.Join(real, "bin")
+	runtimeRelayMust(t, os.Mkdir(realBin, 0o755))
+	core.InstallFakeCommand(realBin, "slopcop", "#!/bin/sh\nprintf '%s\\n' \"${XDG_CONFIG_HOME-unset}\"\n")
+	environment := map[string]string{"PATH": realBin + ":/usr/bin:/bin"}
+	person := "/home/person/.config"
+	for _, c := range []struct {
+		restore  bool
+		person   *string
+		expected string
+	}{
+		{false, nil, "/staged/home\n"},
+		{true, &person, "/home/person/.config\n"},
+		{true, nil, "unset\n"},
+	} {
+		worker := t.TempDir()
+		runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, nil, nil, false))
+		runtimeRelayMust(t, ConfigureSlopcopCLI(worker, filepath.Join(t.TempDir(), core.LoginFile), c.restore, c.person))
+		command := exec.Command(filepath.Join(worker, "bin/slopcop"))
+		command.Env = []string{"PATH=" + environment["PATH"], "XDG_CONFIG_HOME=/staged/home"}
+		output := runtimeRelayRun(t, command, nil)
+		if !output.Status.Success() {
+			t.Fatalf("%s", fromUTF8Lossy(output.Stderr))
+		}
+		if got := string(output.Stdout); got != c.expected {
+			t.Fatalf("restore %v: got %q, want %q", c.restore, got, c.expected)
+		}
 	}
 }
 

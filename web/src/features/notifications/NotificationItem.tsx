@@ -163,9 +163,9 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute }
   const open = () => {
     const destination = openRouteFor(row);
     if (destination === 'resume' && row.workspace_id) {
-      navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'notifications' });
+      navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' });
     } else {
-      navigate({ name: 'conversation', sessionId: row.id, from: 'notifications' });
+      navigate({ name: 'conversation', sessionId: row.id, from: 'priority' });
     }
   };
 

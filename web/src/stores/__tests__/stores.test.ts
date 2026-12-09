@@ -626,7 +626,11 @@ describe('conversation fetch gating', () => {
 
 describe('hash routing', () => {
   const cases: [string, Route][] = [
-    ['#notifications', { name: 'notifications' }],
+    ['#priority', { name: 'priority' }],
+    ['#notifications', { name: 'priority' }],
+    ['#priority/s1', { name: 'conversation', sessionId: 's1', from: 'priority' }],
+    ['#priority/w1/s2', { name: 'resume', workspaceId: 'w1', sessionId: 's2', from: 'priority' }],
+    ['#notifications/w1/s2', { name: 'resume', workspaceId: 'w1', sessionId: 's2', from: 'priority' }],
     ['#workspace/w1', { name: 'workspace', workspaceId: 'w1' }],
     ['#conversation/s1', { name: 'conversation', sessionId: 's1' }],
     ['#/conversation/s1', { name: 'conversation', sessionId: 's1' }],
@@ -639,7 +643,7 @@ describe('hash routing', () => {
     ['#quota', { name: 'quota' }],
     ['#settings', { name: 'settings', path: [] }],
     ['#settings/env/MY%20KEY', { name: 'settings', path: ['env', 'MY KEY'] }],
-    ['#notifications/s1', { name: 'conversation', sessionId: 's1', from: 'notifications' }],
+    ['#notifications/s1', { name: 'conversation', sessionId: 's1', from: 'priority' }],
     ['#subagents/p1/s1', { name: 'conversation', sessionId: 's1', subagentParentId: 'p1' }],
     ['#reviewers/p1', { name: 'workspace', subagentParentId: 'p1', childKind: 'reviewer' }],
   ];
@@ -657,6 +661,8 @@ describe('hash routing', () => {
     }
     expect(routeHash({ name: 'conversation', sessionId: 's1' })).toBe('#conversation/s1');
     expect(routeHash({ name: 'workspace' })).toBe('');
+    expect(routeHash({ name: 'priority' })).toBe('#priority');
+    expect(routeHash({ name: 'conversation', sessionId: 's1', from: 'priority' })).toBe('#priority/s1');
   });
 
   it('opens notifications by default only when something needs attention and the hash is implicit', () => {
@@ -664,9 +670,9 @@ describe('hash routing', () => {
     expect(attention.map(row => row.id)).toEqual(['s1']);
     expect(isImplicitRoute('')).toBe(true);
     expect(isImplicitRoute('#workspace/w1')).toBe(false);
-    expect(effectiveRoute({ name: 'workspace' }, true, true)).toEqual({ name: 'notifications' });
+    expect(effectiveRoute({ name: 'workspace' }, true, true)).toEqual({ name: 'priority' });
     expect(effectiveRoute({ name: 'workspace' }, true, false)).toEqual({ name: 'workspace' });
-    expect(effectiveRoute({ name: 'workspace' }, true, true, 'w1')).toEqual({ name: 'notifications' });
+    expect(effectiveRoute({ name: 'workspace' }, true, true, 'w1')).toEqual({ name: 'priority' });
     expect(effectiveRoute({ name: 'workspace' }, true, false, 'w1')).toEqual({ name: 'workspace', workspaceId: 'w1' });
     expect(effectiveRoute({ name: 'workspace', workspaceId: 'w1' }, true, true, 'w2')).toEqual({ name: 'workspace', workspaceId: 'w1' });
     expect(effectiveRoute({ name: 'workspace', workspaceId: 'w1' }, false, true)).toEqual({

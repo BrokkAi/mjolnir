@@ -8,16 +8,18 @@ import { cursor, liveRow, snapshot } from '../../../test-utils';
 import NotificationsView from '../NotificationsView';
 
 const card: DecisionCard = { decision_id: 'd1', session_id: 's1', status: 'open', created_at_ms: 1, updated_at_ms: 1, headline: 'Choose direction', options: [{ id: 'a', label: 'Alpha', recommended: true, consequence: 'Fast' }], evidence: [{ type: 'table', headers: ['Cost'], rows: [['Low']] }, { type: 'markdown', text: '**Evidence**' }], context_qa: [{ id: 'q', question: 'Why?', answer: 'Because', citation: 'Source' }] };
-const row = liveRow('s1', { title: 'Session one', attention: 'needs_input' });
+const row = liveRow('s1', { title: 'Session one' });
 const originalDispatch = useSessionStore.getState().dispatchAction;
-beforeEach(() => { useSessionStore.getState().handleSignedOut(); useUiStore.setState({ route: { name: 'notifications' }, layers: [] }); });
+beforeEach(() => { useSessionStore.getState().handleSignedOut(); useUiStore.setState({ route: { name: 'priority' }, layers: [], decisionDrafts: {} }); });
 afterEach(() => { cleanup(); useSessionStore.setState({ dispatchAction: originalDispatch }); });
 
-it('accepts older snapshots and renders live delta cards before existing inbox entries', () => {
+it('accepts older snapshots and renders live delta cards interleaved with inbox entries by time', () => {
+  const row = liveRow('s1', { title: 'Session one', attention: 'important', last_message_at_ms: 1 });
+  const newer = { ...card, created_at_ms: 5 };
   useSessionStore.getState().applySnapshot(snapshot([row], { sequence: 1 }));
   render(<NotificationsView />);
   expect(screen.queryByText('Choose direction')).not.toBeInTheDocument();
-  act(() => { useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(1), cursor: cursor(2), metadata: { revision: 2, server_time_ms: 2, generated_at: 't', decision_cards: [card] }, sessions: [], detail_changed: [], interned: {} }); });
+  act(() => { useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(1), cursor: cursor(2), metadata: { revision: 2, server_time_ms: 2, generated_at: 't', decision_cards: [newer] }, sessions: [], detail_changed: [], interned: {} }); });
   const items = screen.getAllByRole('listitem');
   expect(within(items[0]).getByText('Choose direction')).toBeInTheDocument();
   expect(within(items[1]).getByText('Session one')).toBeInTheDocument();

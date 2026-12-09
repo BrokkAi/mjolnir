@@ -27,7 +27,6 @@ func (d *DashboardState) SetPaneSession(pane PaneId, sessionID *string) {
 	if !d.navigation.assign(pane, sessionID) {
 		return
 	}
-	d.reconcilePins()
 	d.markLayoutModified()
 	d.clampSelections()
 }
@@ -44,8 +43,20 @@ func (d *DashboardState) SessionActivityAtMs(sessionID string) (at uint64, ok bo
 }
 
 // CurrentSessionID is the session the focused pane shows, if it is not
-// empty.
+// empty. While Priority fills the viewport the pane shows nothing, so this is
+// empty whatever the pane still holds: a key, an alert, a receipt or a menu
+// that asks "what is on screen" gets no session to act on.
 func (d *DashboardState) CurrentSessionID() (string, bool) {
+	if d.ViewingPriority() {
+		return "", false
+	}
+	return d.navigation.selected()
+}
+
+// AttachedSessionID is the session the focused pane holds, shown or not: the
+// conversation that stays attached behind Priority and returns with it. Only
+// bookkeeping that follows the attachment, not the screen, asks here.
+func (d *DashboardState) AttachedSessionID() (string, bool) {
 	return d.navigation.selected()
 }
 

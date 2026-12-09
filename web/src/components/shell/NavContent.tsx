@@ -13,7 +13,7 @@ export interface NavItem {
 }
 
 export const NAV_ITEMS: NavItem[] = [
-  { name: 'notifications', label: 'Inbox', route: { name: 'notifications' }, icon: Bell },
+  { name: 'priority', label: 'Priority', route: { name: 'priority' }, icon: Bell },
   { name: 'workspace', label: 'Sessions', route: { name: 'workspace' }, icon: LayoutGrid },
   { name: 'targets', label: 'Targets', route: { name: 'targets' }, icon: Server },
   { name: 'usage', label: 'Usage Dashboard', route: { name: 'usage' }, icon: BarChart3 },
@@ -99,7 +99,7 @@ export function NavContent() {
             >
               <Icon className="size-[18px]" aria-hidden />
               {item.label}
-              {item.name === 'notifications' && <AttentionBadge count={attention} />}
+              {item.name === 'priority' && <AttentionBadge count={attention} />}
             </button>
           );
         })}

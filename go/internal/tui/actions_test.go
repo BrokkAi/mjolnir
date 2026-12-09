@@ -233,7 +233,7 @@ func TestInterruptTurnCanDispatchForAStandaloneUserShell(t *testing.T) {
 	}
 	wzAction(t, dashboard.DispatchCommand(CommandIdInterruptTurn), DashboardActionNone{})
 	dashboard.commandSessionOverride = nil
-	dashboard.SetPaneSession(dashboard.BrowsePane(), wzPtr("session-1"))
+	dashboard.SetPaneSession(dashboard.ConversationPane(), wzPtr("session-1"))
 	wzAction(t, dashboard.DispatchCommand(CommandIdInterruptTurn), DashboardActionInterruptTurn{SessionID: "session-1"})
 }
 

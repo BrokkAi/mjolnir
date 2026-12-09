@@ -1,9 +1,10 @@
 ---
 title: Mjolnir vs T3 Code
-description: Six concrete reasons to switch from T3 Code to Mjolnir—multi-host sync and EC2, real container isolation, multi-subscription load balancing and sub-agents, BYOK code review, attention classification at scale, and a scriptable REST and ACP API.
+description: Six concrete reasons to switch from T3 Code to Mjolnir—multi-host sync and EC2, real container isolation, multi-subscription load balancing and sub-agents, BYOK code review, Priority and non-blocking Decision Cards, and a scriptable REST and ACP API.
 ---
 
 import { Image } from 'astro:assets';
+import priorityShot from '../../assets/screenshots/web-priority-cards.png';
 import usageDashboardShot from '../../assets/screenshots/web-usage-dashboard.png';
 
 T3 Code is a desktop and mobile GUI for driving coding agents on your
@@ -211,6 +212,7 @@ input requested) and routes remote mobile push through its hosted T3 Connect
 relay. Mjolnir goes further for high-concurrency unattended work
 ([Notifications](/notifications/)):
 
+- **Priority and non-blocking Decision Cards:** Agents present a recommendation, consequence-labeled options, Markdown evidence, comparison tables, and cited context Q&A. Priority shows fully expanded cards in a chronological **Activity** stream and groups open cards by session in **Decisions**, with Previous / Next navigation. Choose an option or send a Quick Reply into the trusted durable mailbox while the agent continues independent work. Web Push reaches your phone directly over browser push.
 - **Semantic attention classification (Jev / GLiDE) + automatic GitHub Watch:**
   Beyond explicit forms and failures, Mjolnir runs a hosted attention
   classifier (Fastino's GLiDE, provided free through a hosted proxy) that
@@ -220,19 +222,20 @@ relay. Mjolnir goes further for high-concurrency unattended work
   issues and PRs they create, comment on, or review and delivers follow-up
   activity straight to the owning session's durable mailbox—without needing any
   relevance classifier.
-- **One Inbox, no relay:** Review and answer open forms in the
-  terminal **Notifications** pane or the **Web UI Inbox** (`/#notifications`),
-  jump straight to the most urgent session across workspaces with `prefix+o` or
-  **Priority** sort, and receive encrypted **Web Push** on your phone using
-  standard browser push delivery (paired with Tailscale HTTPS for the Web UI)
-  rather than routing traffic through a relay.
 - **AFK mode so agents don't stall when you walk away:** Hit **Go AFK** (from
-  the TUI command palette, the Web Inbox, or `mj daemon afk on`)—or configure
+  the TUI command palette, Web UI Priority, or `mj daemon afk on`)—or configure
   `auto_afk_minutes` to kick in automatically. AFK presence persists in the
   daemon even if you close your terminal or browser tab: when an agent hits a
   question or permission prompt while you're away, Mjolnir tells it you're away
   and directs it to keep making useful progress on other work first, only
   queuing repeated blockers for when you return.
+
+<figure class="shot">
+  <a class="shot__zoom" href={priorityShot.src} aria-label="Open the full-size Mjolnir Priority screenshot">
+    <Image src={priorityShot} alt="Priority feed with Decision Cards and notifications" />
+  </a>
+  <figcaption>Priority brings decisions and session updates into one chronological feed.</figcaption>
+</figure>
 
 Read how we benchmarked and chose the classifier in
 [Comparing Jev, Gemini, and OpenAI decision models](https://blog.slopcop.com/comparing-jev-gemini-and-openai-decision-models/).
@@ -269,7 +272,7 @@ without brittle scraping:
 | **Multiple subscriptions** | external proxy (`CLIProxyAPI`); reset waits stay on the same account | Built-in quota-aware load balancing, 429 fault probes, in-place automove, Usage Dashboard, and cross-harness tool/memory parity |
 | **Sub-agents** | `delegate_task` with explicit provider/model choice | Semantic roles with sophisticated load balancing |
 | **Code review** | Human-oriented PR/diff UI + review guide | BYOK parallel cross-provider reviewers (up to 3) enforced by Git pre-push hook (`mj-review`) |
-| **High-concurrency triage** | Provider states only | GLiDE attention classifier, automatic [GitHub Watch](/github-watch/), unified Inbox, persisted AFK auto-continue |
+| **High-concurrency triage** | Provider states only | GLiDE attention classifier, automatic [GitHub Watch](/github-watch/), Priority and non-blocking Decision Cards, persisted AFK auto-continue |
 | **Programmatic API** | OAuth MCP + local `t3 thread` CLI + task webhooks; no documented REST API or outbound ACP server | Documented bearer-token REST `/api/v1` + thin `mj` CLI (`--json`, diffs/exports/files) + outbound `mj acp` server |
 
 ## Ready to switch?
@@ -283,4 +286,4 @@ without brittle scraping:
    so agents stop running bare on your workstation.
 4. Click **Autoconfigure** under **Settings → Code Review**, open the
    [Web UI](/web-viewer/) over Tailscale HTTPS, and turn on Web Push in the
-   [Notifications Inbox](/notifications/).
+   [Priority](/notifications/).

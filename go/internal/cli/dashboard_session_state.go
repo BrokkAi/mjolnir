@@ -439,6 +439,7 @@ func (c *dashboardContext) maybeOpenStartupSession() bool {
 		}
 		c.dashboard.FocusPane(focused)
 		c.syncOpeningSession()
+		c.landOnPriorityIfWaiting()
 		return true
 	}
 	var candidates []*core.SessionRecord
@@ -453,12 +454,24 @@ func (c *dashboardContext) maybeOpenStartupSession() bool {
 	}
 	sessionID := startupSessionChoice(workspaceID, candidates, c.dashboard.SessionActivityAtMs)
 	if sessionID == nil {
+		// With no session to start on, Priority is the main view.
+		c.dashboard.ShowPriority()
 		c.dashboard.FocusSessions()
 		return true
 	}
 	c.dashboard.FocusPrompt()
 	c.openChatSession(*sessionID)
+	c.landOnPriorityIfWaiting()
 	return true
+}
+
+// landOnPriorityIfWaiting makes Priority the main view when startup finds
+// cards waiting, so a blocking decision is the first thing on screen. The
+// conversation the pick opened stays attached behind it.
+func (c *dashboardContext) landOnPriorityIfWaiting() {
+	if c.dashboard.PriorityWaiting() > 0 {
+		c.dashboard.ShowPriority()
+	}
 }
 
 func (c *dashboardContext) resolveProjectSources() {

@@ -94,7 +94,7 @@ export function RouteOutlet() {
 
   let view;
   switch (shown.name) {
-    case 'notifications':
+    case 'priority':
       view = <NotificationsView />;
       break;
     case 'workspace':

@@ -1,5 +1,5 @@
 // Compact status and controls for this device's Web Push subscription.
-// It is embedded in the Notifications inbox header and can be dismissed.
+// It is embedded in the Priority header and can be dismissed.
 
 import { Bell, BellOff, BellRing, X } from 'lucide-react';
 import { useWebPush } from './useWebPush';

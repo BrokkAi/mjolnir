@@ -17,6 +17,17 @@ const (
 	DecisionCardStatusWithdrawn DecisionCardStatus = "withdrawn"
 )
 
+type DecisionCardKind string
+
+const (
+	// DecisionCardKindDecision is the default agent-authored Decision Card
+	// (omitted on the wire for backward compatibility with Slice 1).
+	DecisionCardKindDecision DecisionCardKind = ""
+	// DecisionCardKindReviewCheckin is a reviewhost-owned Round-3 design-
+	// fragility check-in card bound to (session_id, review_root, review_round).
+	DecisionCardKindReviewCheckin DecisionCardKind = "review_checkin"
+)
+
 type DecisionResponseKind string
 
 const (
@@ -98,6 +109,9 @@ func DecodeDecisionEvidence(data []byte) ([]DecisionEvidenceBlock, error) {
 
 type DecisionCard struct {
 	Suspended      bool                    `json:"suspended,omitempty"`
+	Kind           DecisionCardKind        `json:"kind,omitempty"`
+	ReviewRoot     string                  `json:"review_root,omitempty"`
+	ReviewRound    uint32                  `json:"review_round,omitempty"`
 	DecisionID     string                  `json:"decision_id"`
 	SessionID      string                  `json:"session_id"`
 	Status         DecisionCardStatus      `json:"status"`
@@ -113,6 +127,12 @@ type DecisionCard struct {
 	Options        []DecisionOption        `json:"options"`
 	Evidence       []DecisionEvidenceBlock `json:"evidence,omitempty"`
 	ContextQA      []DecisionQA            `json:"context_qa,omitempty"`
+}
+
+// IsReviewCheckin reports whether this card is owned by reviewhost for a
+// Round-3 design-fragility check-in gate.
+func (c DecisionCard) IsReviewCheckin() bool {
+	return c.Kind == DecisionCardKindReviewCheckin
 }
 
 // decisionHiddenSessionStates are the session states whose open cards are
