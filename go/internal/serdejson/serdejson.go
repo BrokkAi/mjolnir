@@ -100,6 +100,7 @@ type Options struct {
 	Extra            []string // tag members of an enum, also allowed under Deny
 	RejectNull       bool     // null for a non-null field (and for each of Required): "invalid type: null for field `x`"
 	Required         []string // members that must be present, instead of the struct's own (required when t is nil)
+	NonNull          []string // further members that refuse null under RejectNull (all of t's non-null fields when t is nil)
 	StringLists      []string // members that are Vec<String>: a null element is refused
 	LenientNonObject bool     // data that is not an object passes Check, left to the decode that follows
 	Noun             string   // what a non-object fails to be in "expected a ...", default "map"
@@ -203,13 +204,14 @@ func CheckMembers(members map[string]json.RawMessage, t reflect.Type, o Options)
 		required = o.Required
 		order = slices.Concat(o.Required, s.Known)
 	}
+	order = slices.Concat(order, o.NonNull)
 	for _, name := range order {
 		value, present := members[name]
 		switch {
 		case !present && slices.Contains(required, name):
 			return MissingField(name)
 		case present && o.RejectNull && isNull(value) &&
-			(slices.Contains(s.NonNull, name) || slices.Contains(o.Required, name)):
+			(slices.Contains(s.NonNull, name) || slices.Contains(o.Required, name) || slices.Contains(o.NonNull, name)):
 			return fmt.Errorf("invalid type: null for field `%s`", name)
 		}
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 const (
@@ -57,7 +58,7 @@ func (t KimiBackgroundTask) MarshalJSON() ([]byte, error) {
 }
 
 func (t *KimiBackgroundTask) UnmarshalJSON(data []byte) error {
-	if err := acpFeaturesRequireFields(data, "task_id", "description", "started_at_ms"); err != nil {
+	if err := serdejson.RequireFields(data, "task_id", "description", "started_at_ms"); err != nil {
 		return err
 	}
 	type plain KimiBackgroundTask

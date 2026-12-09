@@ -22,9 +22,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"slices"
-	"sort"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // InstalledHarnessHome is the harness home an installed launch configuration
@@ -743,10 +743,7 @@ func (p *ParkedMoveLaunch) UnmarshalJSON(data []byte) error {
 	if _, err := serdeObjectMembers(data, known); err != nil {
 		return err
 	}
-	if err := relayRequireKeys(data, structType, "operation_id"); err != nil {
-		return err
-	}
-	if err := workerLaunchRequireExactKeys(data, structType); err != nil {
+	if err := workerLaunchRequireKeys(data, structType, []string{"operation_id"}); err != nil {
 		return err
 	}
 	var decoded wire
@@ -1361,39 +1358,16 @@ func workerLaunchDecodeStrict(data []byte, v any, required ...string) error {
 	return nil
 }
 
-// workerLaunchRequireExactKeys is deny_unknown_fields over exact member
-// names. Go's decoder matches a member to a field ignoring case, so
-// DisallowUnknownFields alone lets `CLEAR_GITHUB_TOKEN` through where serde
+// workerLaunchRequireKeys is relayRequireKeys with deny_unknown_fields over
+// exact member names. Go's decoder matches a member to a field ignoring case,
+// so DisallowUnknownFields alone lets `CLEAR_GITHUB_TOKEN` through where serde
 // refuses it; serde also refuses a null element of a `Vec<String>`, which Go
 // reads as "". stringLists names the members that are string lists.
-func workerLaunchRequireExactKeys(data []byte, structType reflect.Type, stringLists ...string) error {
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil {
-		return err
-	}
-	known, _ := transcriptFields(structType)
-	names := make([]string, 0, len(object))
-	for name := range object {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if !slices.Contains(known, name) {
-			return fmt.Errorf("unknown field `%s`, %s", name, transcriptExpected(known))
-		}
-	}
-	for _, name := range stringLists {
-		var elements []json.RawMessage
-		if err := json.Unmarshal(object[name], &elements); err != nil {
-			continue // not a list: the decoder reports it
-		}
-		for _, element := range elements {
-			if string(bytes.TrimSpace(element)) == "null" {
-				return errors.New("invalid type: null, expected a string")
-			}
-		}
-	}
-	return nil
+func workerLaunchRequireKeys(data []byte, structType reflect.Type, names []string, stringLists ...string) error {
+	_, err := serdejson.Check(data, structType, serdejson.Options{
+		Deny: true, Required: names, RejectNull: true, StringLists: stringLists, Noun: "struct",
+	})
+	return err
 }
 
 // workerLaunchNonNilSlice keeps a nil slice serializing as `[]`, as an empty
@@ -1447,10 +1421,7 @@ func (l *ReloadSharedLogin) UnmarshalJSON(data []byte) error {
 	var wire plain
 	// serde refuses null for every field that is not an Option, and an
 	// unknown field (deny_unknown_fields).
-	if err := relayRequireKeys(data, reflect.TypeFor[ReloadSharedLogin](), "relative_marker", "source_path"); err != nil {
-		return err
-	}
-	if err := workerLaunchRequireExactKeys(data, reflect.TypeFor[ReloadSharedLogin]()); err != nil {
+	if err := workerLaunchRequireKeys(data, reflect.TypeFor[ReloadSharedLogin](), []string{"relative_marker", "source_path"}); err != nil {
 		return err
 	}
 	if err := workerLaunchDecodeStrict(data, &wire); err != nil {
@@ -1488,10 +1459,9 @@ func (m *ReloadCandidateManifest) UnmarshalJSON(data []byte) error {
 	var wire plain
 	// serde refuses null for every field that is not an Option, and an
 	// unknown field (deny_unknown_fields).
-	if err := relayRequireKeys(data, reflect.TypeFor[ReloadCandidateManifest](), "operation_id", "expected_store_id", "candidate_id", "harness", "target_profile_home", "clear_paths", "protected_paths"); err != nil {
-		return err
-	}
-	if err := workerLaunchRequireExactKeys(data, reflect.TypeFor[ReloadCandidateManifest](), "clear_paths", "protected_paths"); err != nil {
+	if err := workerLaunchRequireKeys(data, reflect.TypeFor[ReloadCandidateManifest](),
+		[]string{"operation_id", "expected_store_id", "candidate_id", "harness", "target_profile_home", "clear_paths", "protected_paths"},
+		"clear_paths", "protected_paths"); err != nil {
 		return err
 	}
 	if err := workerLaunchDecodeStrict(data, &wire); err != nil {
@@ -1515,10 +1485,7 @@ func (p *PendingInPlaceReload) UnmarshalJSON(data []byte) error {
 	var wire plain
 	// serde refuses null for every field that is not an Option, and an
 	// unknown field (deny_unknown_fields).
-	if err := relayRequireKeys(data, reflect.TypeFor[PendingInPlaceReload](), "operation_id", "expected_store_id", "candidate_id"); err != nil {
-		return err
-	}
-	if err := workerLaunchRequireExactKeys(data, reflect.TypeFor[PendingInPlaceReload]()); err != nil {
+	if err := workerLaunchRequireKeys(data, reflect.TypeFor[PendingInPlaceReload](), []string{"operation_id", "expected_store_id", "candidate_id"}); err != nil {
 		return err
 	}
 	if err := workerLaunchDecodeStrict(data, &wire); err != nil {
