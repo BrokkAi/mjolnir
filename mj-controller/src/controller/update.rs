@@ -42,7 +42,6 @@ const NPX_MANAGED_ENV: &str = "MJOLNIR_MANAGED_BY_NPX";
 const HOMEBREW_MANAGED_ENV: &str = "MJOLNIR_MANAGED_BY_HOMEBREW";
 const NO_UPDATE_CHECK_ENV: &str = "MJOLNIR_NO_UPDATE_CHECK";
 /// The build this binary is. The Go port's copy of this module says `Go`.
-const RUNNING_IMPLEMENTATION: Implementation = Implementation::Rust;
 const INSTALL_SCRIPT_URL: &str =
     "https://raw.githubusercontent.com/BrokkAi/mjolnir/master/install.sh";
 
@@ -842,7 +841,7 @@ pub async fn check_prompt_and_apply() -> StartupUpdateOutcome {
     let update = match latest_update(
         &UpdateSources::default(),
         &method,
-        RUNNING_IMPLEMENTATION,
+        Implementation::RUNNING,
         wanted,
     )
     .await
@@ -884,7 +883,7 @@ pub async fn check_prompt_and_apply() -> StartupUpdateOutcome {
             }
             println!(
                 "{}",
-                switch_announcement(&update, RUNNING_IMPLEMENTATION, env!("CARGO_PKG_VERSION"))
+                switch_announcement(&update, Implementation::RUNNING, env!("CARGO_PKG_VERSION"))
             );
             match download_apply_and_restart(&update).await {
                 Ok(()) => StartupUpdateOutcome::Skipped,
@@ -925,13 +924,13 @@ pub async fn check_prompt_and_apply() -> StartupUpdateOutcome {
 /// follows reports the mistake, and the check must not keep anyone out of mj.
 fn configured_implementation() -> Implementation {
     match Implementation::load_preference(&config_path()) {
-        Ok(preference) => preference.unwrap_or(RUNNING_IMPLEMENTATION),
+        Ok(preference) => preference.unwrap_or(Implementation::RUNNING),
         Err(error) => {
             tracing::warn!(
                 error = format!("{error:#}"),
                 "could not read which build Settings ask for; keeping this one"
             );
-            RUNNING_IMPLEMENTATION
+            Implementation::RUNNING
         }
     }
 }

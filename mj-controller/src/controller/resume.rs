@@ -5576,20 +5576,34 @@ pub(super) fn resolve_move_keep_dir(
     session_id: &str,
     cwd: &Path,
 ) -> Result<PathBuf> {
-    let command = targets::command_on_locator(
+    // The reply is read for Git's "not a git repository", which Git
+    // translates, so Git must answer in English wherever it runs: a plain
+    // directory on a host with another locale was otherwise an error. A
+    // local command takes the variable directly; a container or an SSH
+    // target runs it through `env`, as the archive checkout check does.
+    let local = matches!(backend, targets::TargetLocator::LocalBare { .. });
+    let mut args = Vec::new();
+    if !local {
+        args.extend(["env".to_owned(), "LC_ALL=C".to_owned()]);
+    }
+    args.extend([
+        "git".to_owned(),
+        "-C".into(),
+        cwd.to_string_lossy().into_owned(),
+        "rev-parse".into(),
+        "--show-prefix".into(),
+        "--show-toplevel".into(),
+    ]);
+    let mut command = targets::command_on_locator(
         SshTrafficClass::Control,
         backend,
         session_id,
-        vec![
-            "git".into(),
-            "-C".into(),
-            cwd.to_string_lossy().into_owned(),
-            "rev-parse".into(),
-            "--show-prefix".into(),
-            "--show-toplevel".into(),
-        ],
+        args,
         "resolve checkout top level for session keep directory",
     )?;
+    if local {
+        command.env.insert("LC_ALL".into(), "C".into());
+    }
     let output = executor.execute(&command)?;
     let (top_level, _) = mj_core::session_keep::interpret_checkout_top_level_as_given(
         cwd,

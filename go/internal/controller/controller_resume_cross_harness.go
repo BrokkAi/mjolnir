@@ -528,15 +528,32 @@ func (c *Controller) moveSourceKeepDir(source *core.SessionRecord, backend *core
 }
 
 func resolveMoveKeepDir(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID string, cwd string) (string, error) {
+	// The reply is read for Git's "not a git repository", which Git
+	// translates, so Git must answer in English wherever it runs: a plain
+	// directory on a host with another locale was otherwise an error. A
+	// local command takes the variable directly; a container or an SSH
+	// target runs it through `env`, as the archive checkout check does.
+	local := backend.Kind == core.TargetsTargetLocatorLocalBare
+	var args []string
+	if !local {
+		args = append(args, "env", "LC_ALL=C")
+	}
+	args = append(args, "git", "-C", cwd, "rev-parse", "--show-prefix", "--show-toplevel")
 	command, err := core.CommandOnLocator(
 		core.SshTrafficClassControl,
 		backend,
 		sessionID,
-		[]string{"git", "-C", cwd, "rev-parse", "--show-prefix", "--show-toplevel"},
+		args,
 		"resolve checkout top level for session keep directory",
 	)
 	if err != nil {
 		return "", err
+	}
+	if local {
+		if command.Env == nil {
+			command.Env = map[string]string{}
+		}
+		command.Env["LC_ALL"] = "C"
 	}
 	output, err := executor.Execute(&command)
 	if err != nil {

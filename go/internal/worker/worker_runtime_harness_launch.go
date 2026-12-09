@@ -399,8 +399,10 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 	}
 	var launchers []launcher
 	if len(providers) > 0 {
+		// Rust's "prepare Node entrypoint launchers" names only a failed
+		// task; the writer's own errors pass through as they are.
 		if err := os.MkdirAll(root, 0o777); err != nil {
-			return fmt.Errorf("prepare Node entrypoint launchers: %w", err)
+			return err
 		}
 	}
 	for _, provider := range providers {
@@ -410,7 +412,7 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 		// multithreaded process, so a concurrent fork cannot make the
 		// published launcher fail with ETXTBSY.
 		if err := writeExecutable(path, script); err != nil {
-			return fmt.Errorf("prepare Node entrypoint launchers: %w", err)
+			return err
 		}
 		launchers = append(launchers, launcher{name: provider.name, path: path})
 	}

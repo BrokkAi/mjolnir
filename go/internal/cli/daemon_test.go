@@ -1040,8 +1040,12 @@ func TestHostDaemonEnvironmentRestoresLoginAndPreservesInstance(t *testing.T) {
 				t.Fatalf("%s = %q (present %t), want %q", name, got, present, expected)
 			}
 		}
-		_, underWorker := core.FindWorkerAncestor(uint32(os.Getpid()))
-		if mode == "session" || underWorker {
+		// The session markers alone decide here. Both children name their
+		// configuration and data directories, and such a client keeps its
+		// caller's environment even beneath a worker (restoreDaemonLogin),
+		// so running these tests from a session's shell must not change
+		// what the ordinary child sees.
+		if mode == "session" {
 			for _, name := range []string{"MJ_SESSION_ID", "MJ_SESSION_BASH_ENV", "MJ_PROFILE_CUSTOM", "BASH_ENV"} {
 				if _, present := seen[name]; present {
 					t.Fatalf("leaked %s", name)

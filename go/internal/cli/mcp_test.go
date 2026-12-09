@@ -64,6 +64,9 @@ func TestConfiguredMcpServersRoundTripThroughTheCli(t *testing.T) {
 // `--instance` and `--no-splash`), including `mj mcp add ctx npx -y pkg` and
 // `mj mcp add ctx npx --env K=V`, which cobra read as options.
 func TestMcpAddReadsItsCommandWordsAsClapDoes(t *testing.T) {
+	// `--instance` and `--no-splash` also read MJ_INSTANCE and MJ_NO_SPLASH,
+	// which a session's shell exports; the expectations are for neither set.
+	unsetHelpEnvironment(t)
 	parse := func(arguments ...string) (cli, error) {
 		return parseCommandLine(append([]string{"mcp", "add"}, arguments...))
 	}

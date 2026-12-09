@@ -1486,7 +1486,7 @@ type DashboardState struct {
 	// The daemon is the only judge of a full disk; this surface shows what
 	// it says.
 	targetStorage []core.TargetStorageView
-	// versionLabel is the build stamped on the workspace pane, as `v2.11.0`.
+	// versionLabel is the build stamped on the workspace pane, as `v2.11.0 go`.
 	// Tests render testVersionLabel instead.
 	versionLabel string
 	// availability is the one answer to which profiles and runtimes are
@@ -1820,7 +1820,9 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 	operatorPresence := state.OperatorPresence
 	launchRecency := wiretypes.LaunchRecencyOf(state.Sessions)
 	sidebarSize := config.SidebarSize
-	versionLabel := "v" + core.PackageVersion
+	// The dashboard is a client: the stamp names its own build, `v3.1.0 go`.
+	// `mj daemon status` names the daemon's.
+	versionLabel := "v" + core.PackageVersion + " " + core.RunningImplementation.ID()
 	if testing.Testing() {
 		versionLabel = testVersionLabel
 	}

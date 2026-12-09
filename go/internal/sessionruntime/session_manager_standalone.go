@@ -535,9 +535,11 @@ func AdoptionNeedsCut(ctx context.Context, relay *RelayClient, sessionID string)
 			return &cursor{ordinal, digest}, nil
 		})
 	}
+	// Rust's `.await.context(..)??` names only a failed task, which
+	// relayBlocking has already done; the store's own error passes through.
 	read, err := frontier("read adoption cursor")
 	if err != nil {
-		return false, fmt.Errorf("read adoption cursor: %w", err)
+		return false, err
 	}
 	current := cursor{0, core.RelayEventGenesisDigest}
 	if read != nil {
@@ -549,7 +551,7 @@ func AdoptionNeedsCut(ctx context.Context, relay *RelayClient, sessionID string)
 		// A competing adopter may have committed and ACKed since our read.
 		reloaded, reloadErr := frontier("reload adoption cursor")
 		if reloadErr != nil {
-			return false, fmt.Errorf("reload adoption cursor: %w", reloadErr)
+			return false, reloadErr
 		}
 		if reloaded != nil && reloaded.ordinal > 0 {
 			if _, err := relay.Attach(ctx, reloaded.ordinal, reloaded.digest); err != nil {
@@ -748,7 +750,7 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 			return store.LoadOperatorPresence()
 		})
 		if err != nil {
-			return syncReadsResult{}, fmt.Errorf("read operator away setting: %w", err)
+			return syncReadsResult{}, err
 		}
 		if s.operatorPresenceRevision == nil || *s.operatorPresenceRevision != presence.Revision {
 			if err := s.Client.SetOperatorAway(ctx, presence); err != nil {
@@ -1107,7 +1109,7 @@ func (s *StandaloneSession) RepairProjection(ctx context.Context) error {
 		return store.LoadSessionRecord(sessionID)
 	})
 	if err != nil {
-		return fmt.Errorf("projection repair record reader failed: %w", err)
+		return err
 	}
 	if record == nil {
 		return errors.New("controller session disappeared while repairing its projection")
@@ -1161,7 +1163,7 @@ func (s *StandaloneSession) installRepairedProjection(ctx context.Context, repla
 		return store.RepairMaterializedSessionIfCurrent(&replacement, generation, ordinal, digest)
 	})
 	if err != nil {
-		return fmt.Errorf("projection repair writer failed: %w", err)
+		return err
 	}
 	// Reload either the repair or the concurrent winner; never replay from a
 	// replacement that lost its atomic writer decision.
@@ -1687,8 +1689,10 @@ func (s *StandaloneSession) FenceProjectMemory(ctx context.Context, memoryRelay 
 	if ctx.Err() != nil {
 		return errors.New("project-memory fence was cancelled")
 	}
+	// Rust's "canonical read task failed" names only a failed task; the
+	// read's own error passes through as it is.
 	if err != nil {
-		return fmt.Errorf("canonical read task failed: %w", err)
+		return err
 	}
 	relay, err := ConnectRelayClient(ctx, memoryRelay, s.Materialized.SessionID)
 	if ctx.Err() != nil {
@@ -1832,7 +1836,7 @@ snapshot:
 				return core.CommitCanonical(target.CanonicalRoot, &expected, sessionID, &tree, &handout)
 			})
 			if err != nil {
-				return false, fmt.Errorf("canonical commit task failed: %w", err)
+				return false, err
 			}
 			var version core.TreeVersion
 			if outcome == core.SwapOutcomeSwapped {
@@ -1896,8 +1900,10 @@ func readCanonicalCancellable(ctx context.Context, root string) (core.CanonicalM
 	case <-ctx.Done():
 		return core.CanonicalMemory{}, false, nil
 	case result := <-reads:
+		// Rust's "canonical read task failed" names only a failed task; the
+		// read's own error passes through as it is.
 		if result.err != nil {
-			return core.CanonicalMemory{}, false, fmt.Errorf("canonical read task failed: %w", result.err)
+			return core.CanonicalMemory{}, false, result.err
 		}
 		return result.state, true, nil
 	}
@@ -2011,7 +2017,7 @@ snapshot:
 				return core.CommitCanonical(target.CanonicalRoot, &expected, sessionID, &tree, &handout)
 			})
 			if err != nil {
-				return false, fmt.Errorf("canonical commit task failed: %w", err)
+				return false, err
 			}
 			if outcome != core.SwapOutcomeSwapped {
 				previousAbsorbed, hadAbsorbed := canonical.Absorbed[sessionID]
