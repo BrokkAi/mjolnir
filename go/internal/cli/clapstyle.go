@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -285,7 +286,12 @@ func (a *clapArg) specVals(useLong bool) string {
 		vals = append(vals, "[env: "+a.env+"="+os.Getenv(a.env)+"]")
 	}
 	if a.takesValue() && a.defaultValue != nil {
-		vals = append(vals, "[default: "+*a.defaultValue+"]")
+		// clap quotes a default that is empty or has white space.
+		shown := *a.defaultValue
+		if shown == "" || strings.ContainsFunc(shown, unicode.IsSpace) {
+			shown = core.RustDebugString(shown)
+		}
+		vals = append(vals, "[default: "+shown+"]")
 	}
 	if len(a.aliases) > 0 {
 		aliases := make([]string, len(a.aliases))
