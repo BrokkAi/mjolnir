@@ -1,4 +1,5 @@
 """Real dialog submissions: verify both domain effects and modal dismissal."""
+import json
 import re
 import time
 import tomllib
@@ -154,21 +155,30 @@ def save_container_settings(lab, tmux, evidence):
     command(tmux, "container settings", "Edit container")
     tmux.send_text("4")
     tmux.send_key("Tab")
-    tmux.send_text("2g")
-    tmux.wait_for("2g")
+    tmux.send_text("4")
+    tmux.wait_for("Memory (GiB): 4")
     click(tmux, "  Save  ")
     absent(tmux, "Edit container")
     # Notices can be replaced by attach progress. Check the durable write
     # itself before reopening, rather than depending on a transient notice.
     def persisted():
         with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-            return db.execute(
-                "SELECT container_cpus, container_memory FROM sessions"
-            ).fetchall() == [("4", "2g")]
+            rows = db.execute("SELECT resource_allocation FROM sessions").fetchall()
+        def allocation(value):
+            if isinstance(value, dict):
+                if value.get("cpus") == 4 and value.get("memory_bytes") == 4 * 1024**3:
+                    return True
+                return any(allocation(item) for item in value.values())
+            if isinstance(value, list):
+                return any(allocation(item) for item in value)
+            return False
+        return len(rows) == 1 and any(
+            allocation(json.loads(row[0])) for row in rows if row[0]
+        )
     tmux.wait_until(persisted, "container settings persisted")
     command(tmux, "container settings", "Edit container")
-    tmux.wait_for("2g")
-    record(tmux, evidence, "container-save-reopen", "Save 4 CPUs / 2g; reopen settings", "Save closes the editor and reopening loads the stored settings")
+    tmux.wait_for("Memory (GiB): 4")
+    record(tmux, evidence, "container-save-reopen", "Save 4 CPUs / 4 GiB; reopen settings", "Save closes the editor and reopening loads the stored settings")
     click(tmux, "  Cancel  ")
     absent(tmux, "Edit container")
 
@@ -186,11 +196,23 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
     tmux.wait_for("Commands")
     tmux.send_text("suspend session")
     tmux.wait_for("Suspend session")
-    # Enter runs the entry; a clone whose publication is unknown asks first.
+    # Enter runs the entry. A session still working at that moment takes
+    # the interrupt confirmation; an idle one takes the plain confirmation.
     tmux.send_key("Enter")
-    tmux.wait_for("Suspend session?")
-    click(tmux, "  Suspend session  ")
-    absent(tmux, "Suspend session?")
+    # The dialog title can draw before its buttons; decide on the buttons.
+    tmux.wait_until(
+        lambda: "Interrupt & suspend" in tmux.capture() or "  Suspend  " in tmux.capture(),
+        "suspend confirmation buttons",
+    )
+    if "Interrupt & suspend" in tmux.capture():
+        click(tmux, "Interrupt & suspend")
+    else:
+        click(tmux, "  Suspend  ")
+    tmux.wait_until(
+        lambda: "Interrupt & suspend" not in tmux.capture()
+        and "Suspend session?" not in tmux.capture(),
+        "suspend confirmation dismissed",
+    )
     lab.wait_snapshot(lambda value: any(row["id"] == session_id and row["state"] == "suspended" for row in value["sessions"]), "session suspended with recovery copy")
     record(tmux, evidence, "stop-command-dismissed", "Close palette; reopen, Enter on Suspend session, confirm", "Closing the palette retains the session; running the command and confirming suspends it")
     from tui_review_discovery import exercise_offline_cancel
@@ -198,11 +220,11 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
         exercise_offline_cancel(lab, tmux, evidence)
     tmux.send_prefix("g")
     # A suspended session is on the Mjolnir tab, the second of the picker.
-    tmux.wait_for("Running sessions")
+    tmux.wait_for("Live sessions")
     tmux.send_key("Right")
-    # "No stopped Mjolnir sessions" shows while the list loads; the title with
+    # "No suspended sessions" shows while the list loads; the title with
     # the sort order replaces it once the rows are there.
-    tmux.wait_for("Mjolnir sessions · newest first")
+    tmux.wait_for("Suspended sessions · newest first")
     # The arrow left the focus on the tab strip, so use the button.
     click(tmux, "  Resume  ")
     tmux.wait_for("Resume · 1/3 profile")
@@ -217,8 +239,22 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
     record(tmux, evidence, "resume-target-before-next", "advance Profile", "target selector and Next visible")
     click(tmux, "  Next  ")
     tmux.wait_for("Resume · 3/3 review")
-    click(tmux, "  Resume  ")
-    absent(tmux, "Resume · 3/3 review")
+    # The wizard stays open while its repository preflight runs; a click
+    # that lands before the submit is enabled starts nothing, so keep
+    # pressing Resume until the wizard dismisses.
+    for _ in range(40):
+        click(tmux, "  Resume  ")
+        try:
+            tmux.wait_until(
+                lambda: "Resume · 3/3 review" not in tmux.capture(),
+                "Resume · 3/3 review dialog dismissed",
+                timeout=1.0,
+            )
+            break
+        except ScenarioFailure:
+            continue
+    else:
+        raise ScenarioFailure("resume wizard did not dismiss after repeated Resume clicks")
     lab.wait_snapshot(lambda value: any(row["id"] == session_id and row["state"] == "running" for row in value["sessions"]), "same session resumed")
     record(tmux, evidence, "resume-submit-dismissed", "Back, Next, Resume", "final Resume closes its wizard and the same session runs again")
 
@@ -279,12 +315,12 @@ def create_through_dialog(lab, tmux, evidence):
     tmux.wait_for(str(lab.project))
     click(tmux, "  Next  ")
     tmux.wait_for("New session · 4/4 review")
-    tmux.wait_for("Delegation")
+    tmux.wait_for("Sub-agents")
     tmux.wait_for("Set up Mjolnir sub-agents")
     click(tmux, "Native")
     tmux.wait_for(" Values ")
     tmux.wait_for("Mjolnir")
-    record(tmux, evidence, "create-delegation-disabled", "open Delegation", "Native and unavailable Mjolnir are shown with setup guidance")
+    record(tmux, evidence, "create-delegation-disabled", "open Sub-agents", "Native and unavailable Mjolnir are shown with setup guidance")
     tmux.send_key("Escape")
     click(tmux, "  Create  ")
     lab.wait_snapshot(lambda value: any(row["id"] not in before for row in value.get("sessions", [])), "Create creates a durable session")
@@ -298,6 +334,13 @@ def create_through_dialog(lab, tmux, evidence):
     if not before:
         tmux.wait_for("Select a session to open its conversation.")
         record(tmux, evidence, "new-create-keeps-selection", "wait for background creation", "Create leaves the conversation empty until explicitly selected")
+        # Opening while the worker is still provisioning can lose the
+        # attach for good (a failed open is not retried), so select only
+        # once the session is running.
+        lab.wait_snapshot(
+            lambda value: any(row["id"] == added[0]["id"] and row.get("state") == "running" for row in value.get("sessions", [])),
+            "created session running before opening",
+        )
         from tui_components_tmux import locate_text
         title = added[0]["title"]
         x, y = locate_text(tmux.wait_for(title), title)

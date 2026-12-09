@@ -282,7 +282,7 @@ def probe_resume_import(lab: Any, tmux: Any, evidence: Any) -> None:
     # Resume moved to the prefix chord: ctrl+b arms, then g opens the picker.
     tmux.send_prefix("g")
     # The picker opens on its Live tab; Mjolnir, Import and Archive follow.
-    resume = _wait(tmux, "Running sessions", "resume dialog")
+    resume = _wait(tmux, "Live sessions", "resume dialog")
     _record(
         evidence,
         tmux,
@@ -293,7 +293,7 @@ def probe_resume_import(lab: Any, tmux: Any, evidence: Any) -> None:
     )
 
     tmux.send_key("Right")
-    _wait(tmux, "Mjolnir sessions · newest first", "Mjolnir tab")
+    _wait(tmux, "Suspended sessions · newest first", "suspended tab")
     tmux.send_key("Right")
     importing = _wait(tmux, "Importable sessions", "import tab")
     _record(

@@ -205,6 +205,13 @@ class TmuxController:
         if self.session is None:
             raise ScenarioFailure("no tmux session for key input")
         self.run("send-keys", "-t", self.session, key)
+        if key == "Escape":
+            # A lone ESC immediately followed by another key or mouse
+            # sequence can be merged into that sequence by the Go build's
+            # input parser (crossterm, which the Rust build uses, keeps
+            # them apart). Give the parser a moment to deliver the Escape
+            # on its own before the next input lands.
+            time.sleep(0.25 * TIMEOUT_SCALE)
 
     def send_prefix(self, key: str) -> None:
         """Press the dashboard's prefix key (Ctrl+B), then `key`."""
@@ -344,7 +351,9 @@ def install_fake_podman(lab: Lab) -> None:
         "#!/bin/sh\n"
         f"printf '%s\\n' \"$*\" >> {shlex_quote(str(log_path))}\n"
         "case \"$1 $2\" in\n"
-        "  'info '*|'version '*) exit 0 ;;\n"
+        "  '--version '*) printf 'podman version 5.0.0\\n'; exit 0 ;;\n"
+        "  'info '*) printf '%s\\n' '{\"host\":{\"security\":{\"rootless\":true},\"serviceIsRemote\":false,\"idMappings\":{\"uidmap\":[{\"container_id\":0,\"host_id\":0,\"size\":65536}]}}}'; exit 0 ;;\n"
+        "  'version '*) printf 'podman version 5.0.0\\n'; exit 0 ;;\n"
         "  'image exists'|'container exists') exit 1 ;;\n"
         "  'image inspect'|'container inspect') printf 'fixture\\n'; exit 0 ;;\n"
         "  *) exit 0 ;;\n"
@@ -519,9 +528,11 @@ def sidebar_relayout(tmux: TmuxController, evidence: Evidence) -> None:
     Sessions with either size.
     """
     tmux.resize(200, 40)
+    # The first line is the Workspaces border plus the Notifications strip;
+    # at full width it spans all 200 columns but ends in the strip's rule,
+    # not a corner glyph.
     tmux.wait_until(
-        lambda: len(tmux.capture().splitlines()[0]) == 200
-        and tmux.capture().splitlines()[0].endswith("╮"),
+        lambda: len(tmux.capture().splitlines()[0]) == 200,
         "dashboard rendered at 200 columns",
     )
 
@@ -613,8 +624,14 @@ def run_workflow(
         sidebar_relayout(tmux, evidence)
     tmux.resize(140, 40)
     tmux.wait_for("Sessions", "dashboard restored to 140x40")
+    tmux.wait_until(
+        lambda: len(tmux.capture().splitlines()[0]) == 140,
+        "dashboard rendered at 140 columns",
+    )
 
     # Select the actual target row, independent of the restored pane focus.
+    # Settle so the click lands on the frame that registered the row.
+    time.sleep(0.3 * TIMEOUT_SCALE)
     x, y = locate_text(tmux.capture(), "localhost", last=True)
     tmux.mouse_click(x, y)
     tmux.send_key("Enter")
@@ -824,6 +841,14 @@ def parse_args() -> argparse.Namespace:
         default=REPO_ROOT / "target" / "debug" / "mj",
         help="actual mj executable (default: target/debug/mj)",
     )
+    parser.add_argument(
+        "--worker-binary",
+        "--worker",
+        dest="worker_binary",
+        type=pathlib.Path,
+        default=None,
+        help="mj-worker executable the daemon runs (default: $MJ_WORKER_BINARY or target/debug/mj-worker)",
+    )
     return parser.parse_args()
 
 
@@ -836,6 +861,17 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
+    if args.worker_binary is not None:
+        worker = args.worker_binary.resolve()
+        if not worker.is_file() or not os.access(worker, os.X_OK):
+            print(
+                f"live tmux setup gap: executable is missing or not executable: {worker}",
+                file=sys.stderr,
+            )
+            return 2
+        # The lab daemon inherits this run's environment, so publishing the
+        # explicit choice here reaches both the daemon and the tmux pane.
+        os.environ["MJ_WORKER_BINARY"] = str(worker)
 
     # Lab uses short temporary runtime paths for Unix socket limits. Build outputs
     # and the final preserved evidence remain under target.
@@ -896,6 +932,14 @@ def main() -> int:
         reviewer_home.mkdir()
         profile = profile.replace(json.dumps(str(lab.profile)), json.dumps(str(reviewer_home)))
         config_path.write_text(config_text + "\n[profiles.reviewer]" + profile + '\n[review]\nenabled = false\nprofile = "reviewer"\n\n[quota]\nruntime = "host"\n')
+        # The daemon's profile gate requires the Codex login file to exist;
+        # the fixture bridge never reads it. Without it the fake and reviewer
+        # profiles are reported unavailable and the create wizard cannot
+        # advance past the profile step.
+        for profile_home in (lab.profile, reviewer_home):
+            (profile_home / "auth.json").write_text(
+                '{"auth_mode":"apikey","OPENAI_API_KEY":"mj-fixture"}\n', encoding="utf-8"
+            )
         (lab.runtime_root / "fake_acp.py").write_text((REPO_ROOT / "tests/e2e/tui_components_acp.py").read_text())
         if args.navigation_only:
             from tui_components_actions import create_through_dialog, record

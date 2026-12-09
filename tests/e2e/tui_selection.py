@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Verify unified selection across real TUI startup, clicks, filters and restart.
 
-Build mj and mj-worker in the dev profile first. Runs only in the named
-selection-consistency instance with the existing lab's disposable directories.
+Build mj and mj-worker in the dev profile first (or pass ``--mj`` and
+``--worker-binary`` for other builds, e.g. ``go/bin/mj``). Runs only in the
+named selection-consistency instance with the existing lab's disposable
+directories.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 
 from reliability_lab import Lab, ScenarioFailure
@@ -17,12 +20,21 @@ INSTANCE = "selection-consistency"
 
 
 class SelectionLab(Lab):
+    def __init__(self, hel, scenario, seed, worker_binary=None):
+        super().__init__(hel, scenario, seed)
+        self.worker_binary = worker_binary
+
     def environment(self):
         env = super().environment()
+        worker = self.worker_binary
+        if worker is None and os.environ.get("MJ_WORKER_BINARY"):
+            worker = pathlib.Path(os.environ["MJ_WORKER_BINARY"])
+        if worker is None:
+            worker = REPO_ROOT / "target/debug/mj-worker"
         env.update({
             "MJ_INSTANCE": INSTANCE,
             "MJOLNIR_NO_UPDATE_CHECK": "1",
-            "MJ_WORKER_BINARY": str(REPO_ROOT / "target/debug/mj-worker"),
+            "MJ_WORKER_BINARY": str(worker),
             "SESSIONWIKI_DATA": str(self.runtime_root / "sessionwiki"),
             "TERM": "xterm-256color",
         })
@@ -135,8 +147,22 @@ def exercise(lab, terminal):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mj", type=pathlib.Path, default=REPO_ROOT / "target/debug/mj")
+    parser.add_argument(
+        "--worker-binary",
+        "--worker",
+        dest="worker_binary",
+        type=pathlib.Path,
+        default=None,
+        help="mj-worker executable the daemon runs (default: $MJ_WORKER_BINARY or target/debug/mj-worker)",
+    )
     args = parser.parse_args()
-    lab = SelectionLab(args.mj, "unified-selection", 1)
+    worker = args.worker_binary.resolve() if args.worker_binary is not None else None
+    if worker is not None and (not worker.is_file() or not os.access(worker, os.X_OK)):
+        parser.error(f"executable is missing or not executable: mj-worker {worker}")
+    mj = args.mj.resolve()
+    if not mj.is_file() or not os.access(mj, os.X_OK):
+        parser.error(f"executable is missing or not executable: mj {mj}")
+    lab = SelectionLab(args.mj, "unified-selection", 1, worker_binary=worker)
     config = lab.root / "tmux.conf"
     config.write_text("set -g status off\nset -g mouse off\nset -g default-terminal xterm-256color\n")
     terminal = SelectionTerminal(lab.runtime_root / "tmux.sock", config, lab.environment(), args.mj.resolve(), project=lab.project)

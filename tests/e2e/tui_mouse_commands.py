@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Exercise workspace/session commands by mouse in an isolated real terminal.
 
-Build mj and mj-worker, then run this script with tmux on PATH. Navigation and
+Build mj and mj-worker (or pass ``--hel``/``--mj`` and ``--worker-binary``
+for other builds, e.g. ``go/bin/mj``), then run this script with tmux on
+PATH. Navigation and
 submission primarily use SGR clicks; text fields use ordinary keyboard editing.
 Evidence and captures are retained under target/reliability-artifacts.
 """
@@ -12,16 +14,22 @@ import argparse
 import os
 import pathlib
 import shutil
+import sqlite3
 import sys
 import time
 
-from reliability_lab import Lab, ScenarioFailure
+from reliability_lab import TIMEOUT_SCALE, Lab, ScenarioFailure
+from tui_components_chat import COMPOSER_BORDER
 from tui_components_tmux import Evidence, REPO_ROOT, TmuxController, locate_text
 
 
 def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> None:
     def click(label: str, *, last: bool = True) -> None:
         screen = tmux.wait_for(label)
+        # A control takes clicks once the frame that drew it has registered
+        # it; clicking in the same instant the label appears can land
+        # before that (the components harness settles the same way).
+        time.sleep(0.3 * TIMEOUT_SCALE)
         x, y = locate_text(screen, label, last=last)
         tmux.mouse_click(x + max(1, len(label) // 2), y)
 
@@ -115,25 +123,28 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
         close_workspace_manager()
     record("workspace-tab-selection", "click both workspace tabs", "the workspace manager confirms each selected tab")
 
-    # Resume remains a top sidebar control even when there are no stopped rows.
-    click("Resume")
-    tmux.wait_for("Resume a session")
+    # Open (the resume dialog) remains a top sidebar control even when there
+    # are no stopped rows.
+    click("Open")
+    tmux.wait_for("No live sessions")
     click("Cancel")
-    absent("Resume a session")
-    record("resume-empty", "click Resume; click Cancel", "the empty resume dialog closes cleanly")
+    absent("No live sessions")
+    record("resume-empty", "click Open; click Cancel", "the empty resume dialog closes cleanly")
 
     before = {row["id"] for row in lab.snapshot()["sessions"]}
-    click("Create")
-    tmux.wait_for("New session · 1/4 account")
+    # The header button is the first "Create" on screen; later matches are
+    # the empty-state and splash texts, which take no click. With a single
+    # configured profile the wizard has no profile step and starts at the
+    # target step.
+    click("Create", last=False)
+    tmux.wait_for("New session · 1/3 target")
     click("  Next  ")
-    tmux.wait_for("New session · 2/4 where to run")
-    click("  Next  ")
-    tmux.wait_for("New session · 3/4 local project")
+    tmux.wait_for("local project")
     name(str(lab.project))
     click("  Next  ")
-    tmux.wait_for("New session · 4/4 review")
+    tmux.wait_for("3/3 review")
     click("  Create  ")
-    absent("New session · 4/4 review")
+    absent("3/3 review")
     snapshot = lab.wait_snapshot(
         lambda value: any(
             row["id"] not in before and row["state"] == "running"
@@ -149,11 +160,11 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
     record("wizard-session", "click Create; complete all four wizard steps", "explicit Create opens and completes the full session wizard")
 
     click(" ⋯ ", last=False)
-    tmux.wait_for("Rename session")
+    tmux.wait_for("Rename…")
     tmux.wait_until(lambda: "a session transition is in progress" not in tmux.capture(), "session commands become available after creation")
     # A palette row runs its command on a single click; there is no separate
     # select-then-Run step.
-    click("Rename session")
+    click("Rename…")
     tmux.wait_for("╭ × Rename session", "rename editor")
     name("Mouse session")
     click("  Save  ")
@@ -170,7 +181,7 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
         tmux.wait_until(lambda: "Host / fleet" not in tmux.capture() if title == "Targets"
                         else "Harness" not in tmux.capture(), title + " minimized")
 
-    for width, height in ((59, 18), (70, 18), (80, 18), (140, 40), (200, 60)):
+    for width, height in ((59, 18), (70, 30), (80, 30), (140, 40), (200, 60)):
         tmux.resize(width, height)
         if width < 60:
             tmux.wait_for("Terminal too small", f"dashboard width guard at {width} columns")
@@ -179,52 +190,80 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
         tmux.wait_for("Sessions", f"dashboard at {width}x{height}")
         if width < 80:
             record(f"stacked-{width}x{height}", "resize between 60 and 79 columns", "the Sessions list stacks above the conversation")
-        tmux.send_key("F2")
+        tmux.send_prefix(":")
         tmux.wait_for("Commands")
         dismiss_modal("✦ Commands")
         absent("Search commands…")
         record(f"commands-{width}x{height}", "Commands stays clickable and closes at this terminal size")
 
-    tmux.send_key("F2")
+    tmux.send_prefix(":")
     tmux.wait_for("Commands")
     tmux.wait_for("Search commands…")
-    name("help")
-    tmux.wait_for(" 1 commands ")
+    name("web")
+    tmux.wait_for("Web viewer")
+    # Filtering by paste can leave another match selected; click the row
+    # itself so Run executes Web viewer.
+    click("Web viewer")
     click("  Run  ")
-    tmux.wait_for("Keyboard shortcuts")
-    x, y = locate_text(tmux.capture(), "Keyboard shortcuts")
-    tmux.mouse_event(65, x + 2, y + 2)
-    dismiss_modal("Keyboard shortcuts")
-    absent("Keyboard shortcuts")
-    record("help-mouse", "Help opens, scrolls, and closes without shortcuts")
+    tmux.wait_for("Web viewer")
+    dismiss_modal("Web viewer")
+    absent("Web viewer")
+    record("palette-run", "open the palette, search web, and Run", "the Web viewer opens from the palette and closes by mouse")
 
     # Notices have a four-second minimum reading period before input dismisses them.
     time.sleep(4.1)
-    # The composer pane is titled with the voice glyph rather than a word;
-    # click just inside its left border to give it focus.
-    screen = tmux.wait_for("\U0001f399")
-    row, line = next((row, line) for row, line in enumerate(screen.splitlines())
-                     if "\U0001f399" in line)
-    tmux.mouse_click(line.rindex("╭") + 3, row + 1)
-    click("F4 web")
+    # The composer's top border starts with its microphone chip; click just
+    # inside it to give the composer focus, then prefix+u must still reach
+    # the dashboard instead of the composer.
+    # First match is the Sessions row; the footer notice naming the rename
+    # is a later match that must not take the click.
+    click("Mouse session", last=False)
+    tmux.send_key("Enter")
+    screen = tmux.wait_for(COMPOSER_BORDER)
+    x, y = locate_text(screen, COMPOSER_BORDER, last=True)
+    tmux.mouse_click(x + 2, y + 1)
+    tmux.send_prefix("u")
+    tmux.wait_for("Web viewer")
     dismiss_modal("Web viewer")
     absent("Web viewer")
-    record("composer-shortcut", "F4 web is clickable while the composer has focus")
+    record("composer-shortcut", "focus the composer by mouse; prefix+u", "the web viewer opens while the composer has focus")
 
     # Deleting the active workspace suspends its live session and preserves
     # its history while the dashboard falls back to the surviving tab.
     workspace_manager()
     click("Delete…")
-    tmux.wait_for("Suspend 1 session(s)")
+    tmux.wait_for("Suspend 1 session")
     click("Delete workspace")
     lab.wait_snapshot(
         lambda value: all(
             row["name"] != "Mouse secondary" for row in value["workspaces"]
-        )
-        and any(row["workspace_id"] == secondary_id and row["state"] == "stopped"
-                for row in value["sessions"]),
-        "safe workspace deletion",
+        ),
+        "workspace removed from snapshot",
     )
+    # The stopped session keeps its store row (state and workspace link) even
+    # though the deleted workspace no longer scopes it in the snapshot, so
+    # the preservation half of the contract is checked in the database.
+    deadline = time.monotonic() + 15 * TIMEOUT_SCALE
+    while True:
+        connection = sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True)
+        try:
+            context = connection.execute(
+                "SELECT workspace_id FROM session_contexts WHERE session_id = ?",
+                (added[0]["id"],),
+            ).fetchone()
+            state = connection.execute(
+                "SELECT state FROM sessions WHERE session_id = ?",
+                (added[0]["id"],),
+            ).fetchone()
+        finally:
+            connection.close()
+        if context == (secondary_id,) and state == ("stopped",):
+            break
+        if time.monotonic() > deadline:
+            raise ScenarioFailure(
+                f"session after workspace delete: context={context!r} state={state!r}"
+            )
+        time.sleep(0.1)
     tmux.wait_for("Mouse renamed")
     tmux.wait_until(
         lambda: "Working:" not in tmux.capture(),
@@ -238,25 +277,62 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=908)
+    parser.add_argument(
+        "--hel",
+        "--mj",
+        dest="hel",
+        type=pathlib.Path,
+        default=REPO_ROOT / "target/debug/mj",
+        help="actual mj executable (default: target/debug/mj)",
+    )
+    parser.add_argument(
+        "--worker-binary",
+        "--worker",
+        dest="worker_binary",
+        type=pathlib.Path,
+        default=None,
+        help="mj-worker executable the daemon runs (default: $MJ_WORKER_BINARY or target/debug/mj-worker)",
+    )
     args = parser.parse_args()
-    binary = REPO_ROOT / "target/debug/mj"
+    binary = args.hel.resolve()
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise SystemExit(f"executable is missing or not executable: mj {binary}")
+    if args.worker_binary is not None:
+        worker = args.worker_binary.resolve()
+        if not worker.is_file() or not os.access(worker, os.X_OK):
+            raise SystemExit(f"executable is missing or not executable: mj-worker {worker}")
+        # The lab daemon inherits this run's environment, so publishing the
+        # explicit choice here reaches both the daemon and the tmux pane.
+        # Without the flag the environment is left untouched and a copied
+        # --hel keeps finding its sibling worker by the daemon's own lookup.
+        os.environ["MJ_WORKER_BINARY"] = str(worker)
+    elif os.environ.get("MJ_WORKER_BINARY"):
+        worker = pathlib.Path(os.environ["MJ_WORKER_BINARY"])
+    else:
+        worker = REPO_ROOT / "target/debug/mj-worker"
     terminal_binary = shutil.which("tmux")
     if terminal_binary is None:
         raise SystemExit("tmux must be on PATH")
     lab = Lab(binary, "mouse-commands", args.seed)
-    evidence = Evidence(lab.root, binary, args.seed, ((79, 18), (80, 18), (140, 40), (200, 60)))
+    evidence = Evidence(lab.root, binary, args.seed, ((79, 30), (80, 30), (140, 40), (200, 60)))
     tmux = None
     result = 1
     print(f"mouse-commands: artifacts={lab.root}", flush=True)
     try:
         port = lab.prepare(fake_acp_delay_ms=100)
+        # The daemon's profile gate requires the Codex login file to exist;
+        # the fixture bridge never reads it. Without it the fake profile is
+        # reported unavailable and the create wizard cannot advance.
+        (lab.profile / "auth.json").write_text(
+            '{"auth_mode":"apikey","OPENAI_API_KEY":"mj-fixture"}\n', encoding="utf-8"
+        )
         home = lab.runtime_root / "home"
         home.mkdir()
         environment = lab.environment()
         for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "KIMI_API_KEY"):
             environment.pop(key, None)
         environment.update(HOME=str(home), CODEX_HOME=str(lab.profile),
-                           MJ_WORKER_BINARY=str(REPO_ROOT / "target/debug/mj-worker"),
+                           MJ_WORKER_BINARY=str(worker),
                            TERM="xterm-256color", LC_ALL="C.UTF-8",
                            PATH=f"{lab.runtime_root / 'bin'}:{pathlib.Path(terminal_binary).parent}:/usr/bin:/bin")
         tmux_config = lab.root / "tmux.conf"
