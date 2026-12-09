@@ -87,7 +87,7 @@ func (d *DashboardState) SetAlertEvents(high uint64, events []wiretypes.AlertEve
 		return
 	}
 	after := *d.alertSequence
-	visible, hasVisible := d.CurrentSessionID()
+	visible, hasVisible := d.VisibleConversationSessionID()
 	for _, event := range events {
 		if event.Sequence <= after ||
 			(hasVisible && visible == event.Destination) ||
@@ -124,7 +124,7 @@ func (d *DashboardState) notificationEventsAt(now time.Time) []Notification {
 		// it rings as is. A delayed event rings only if its item survived the
 		// delay; the card map may lag the event batch, which a delay absorbs.
 		published := delay == 0 || d.alertItemStillPublished(&event)
-		if current, ok := d.CurrentSessionID(); !published || (ok && current == event.Destination) {
+		if current, ok := d.VisibleConversationSessionID(); !published || (ok && current == event.Destination) {
 			continue
 		}
 		level := AttentionLevelImportant

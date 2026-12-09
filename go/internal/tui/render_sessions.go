@@ -1860,6 +1860,16 @@ func sessionUpdatedAtEpochSeconds(session *core.SessionRecord) (uint64, bool) {
 	return uint64(updated.Unix()), true
 }
 
+// sessionUpdatedAtEpochMillis is the session record's update time with its
+// sub-second part, as the web viewer reads it (`Date.parse`).
+func sessionUpdatedAtEpochMillis(session *core.SessionRecord) (uint64, bool) {
+	updated, ok := core.ParseChronoRFC3339(session.UpdatedAt)
+	if !ok || updated.UnixMilli() < 0 {
+		return 0, false
+	}
+	return uint64(updated.UnixMilli()), true
+}
+
 // sessionName is the name a session row shows.
 func sessionName(session *core.SessionRecord) string {
 	return session.ListedTitle()

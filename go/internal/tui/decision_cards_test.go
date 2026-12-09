@@ -359,6 +359,8 @@ func TestDecisionDurableAlerts(t *testing.T) {
 			case "visible":
 				id := "d1"
 				d.SetCurrentSession(&id)
+				// The fixture shows Priority, which hides the conversation.
+				d.ShowSession()
 			}
 			got := d.notificationEventsAt(time.Now().Add(10 * time.Second))
 			want := 0

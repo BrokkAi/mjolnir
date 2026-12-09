@@ -5,6 +5,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -928,5 +929,133 @@ func TestThePriorityWheelScrollsTheCardOrStepsTheDeck(t *testing.T) {
 	}
 	if head := entryIDs(dashboard)[0]; head != "n11" {
 		t.Fatalf("the last card is not reachable: head %q", head)
+	}
+}
+
+// A selection change is not a rendered one: input queued behind Alt+] waits
+// for the frame that draws the newly selected card's form, whose answer the
+// key would otherwise reach unseen.
+func TestInputQueuedBehindACardChangeWaitsForTheFrameThatDrawsIt(t *testing.T) {
+	dashboard := priorityDashboard()
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	chats := map[string]*chat.ActiveChat{}
+	for _, id := range []string{"q1", "q2"} {
+		request := booleanQuestion(id, false)
+		mutableSessionDetail(dashboard, id).pendingElicitations = []core.ElicitationRequest{request}
+		form := wiretypes.CardFormElicitation(&request, 0)
+		cards.Insert(id, wiretypes.NotificationCard{SinceMs: 1, Badge: core.NotificationKindNeedsInput, Form: &form})
+		chats[id], _ = formChat(id, request)
+	}
+	dashboard.SetNotificationCards(&cards)
+	dashboard.focus = FocusNotifications
+	terminal := newRatatuiTestTerminal(120, 44)
+	terminal.drawCombined(dashboard, chats)
+	if dashboard.NotificationInputNeedsFrame() {
+		t.Fatal("the drawn card's form is ready for input")
+	}
+	first := entryIDs(dashboard)[0]
+	dashboard.HandleKey(altKey(']'))
+	if entryIDs(dashboard)[0] == first {
+		t.Fatal("Alt+] did not change the card")
+	}
+	if !dashboard.NotificationInputNeedsFrame() {
+		t.Fatal("the next key would reach a form that was never drawn")
+	}
+	terminal.drawCombined(dashboard, chats)
+	if dashboard.NotificationInputNeedsFrame() {
+		t.Fatal("the frame did not settle the new card")
+	}
+	// The filter and the way back change the card the same way.
+	dashboard.HandleKey(altKey('['))
+	dashboard.SetPriorityFilter(PriorityFilterAll)
+	if !dashboard.NotificationInputNeedsFrame() {
+		t.Fatal("stepping back needs a frame too")
+	}
+}
+
+// Alerts for the session whose conversation is hidden behind Priority are not
+// suppressed, at arrival or when a delayed one is released; with the session
+// shown they are.
+func TestAlertsForAConversationBehindPriorityStillRing(t *testing.T) {
+	cardFor := func(dashboard *DashboardState) {
+		var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+		cards.Insert("asks", wiretypes.NotificationCard{
+			Badge: core.NotificationKindNeedsInput,
+			Form:  &wiretypes.CardForm{Source: wiretypes.CardFormSourceElicitation, RaisedAtMs: 1, RequestID: "elicitation-1", Message: "Question?"},
+		})
+		dashboard.notificationCards = &cards
+	}
+	event := func(sequence uint64) wiretypes.AlertEvent {
+		identity, err := json.Marshal([]any{"form", "asks", "elicitation-1", 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wiretypes.AlertEvent{Sequence: sequence, Identity: string(identity), Destination: "asks", SessionTitle: "Title", Text: "Question?", Kind: core.NotificationKindNeedsInput}
+	}
+	for _, delayed := range []bool{false, true} {
+		dashboard := notifyDashboard()
+		cardFor(dashboard)
+		if delayed {
+			dashboard.config.Mut().Notify.DelaySeconds = 1
+		} else {
+			dashboard.config.Mut().Notify.DelaySeconds = 0
+		}
+		asks := "asks"
+		dashboard.SetAlertEvents(1, nil)
+		dashboard.SetCurrentSession(&asks)
+		dashboard.ShowPriority()
+		dashboard.SetAlertEvents(2, []wiretypes.AlertEvent{event(2)})
+		at := time.Now().Add(2 * time.Second)
+		if got := len(dashboard.notificationEventsAt(at)); got != 1 {
+			t.Fatalf("delayed=%v: %d alerts rang for a hidden conversation", delayed, got)
+		}
+		// Shown, the same alert is suppressed, at arrival and at release.
+		dashboard.SetAlertEvents(3, []wiretypes.AlertEvent{event(3)})
+		dashboard.ShowSession()
+		if got := len(dashboard.notificationEventsAt(at)); got != 0 {
+			t.Fatalf("delayed=%v: an alert rang for the conversation on screen", delayed)
+		}
+	}
+}
+
+// What leaves with the person is the card actually expanded, not a stale pin.
+func TestPriorityRemembersTheFallbackCardItLeft(t *testing.T) {
+	dashboard := priorityDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", 40), decisionAt("dec_b", "d2", 35)})
+	dashboard.focus = FocusNotifications
+	dashboard.selectPriorityCard(0)
+	// A is pinned; Decisions only keeps it, so unpin by resolving A: B takes
+	// A's place by fallback index.
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_b", "d2", 35)})
+	if head := entryIDs(dashboard)[0]; head != "dec_b" {
+		t.Fatalf("head %q", head)
+	}
+	dashboard.ShowSession()
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_b", "d2", 35), decisionAt("dec_c", "d1", 90)})
+	dashboard.ShowPriority()
+	if head := entryIDs(dashboard)[0]; head != "dec_b" {
+		t.Fatalf("returned to %q, not the card that was expanded", head)
+	}
+}
+
+// A card with no stamp of its own is ordered by the session's update time to
+// the millisecond, as the web viewer reads it.
+func TestFallbackTimestampsKeepTheirMilliseconds(t *testing.T) {
+	dashboard := priorityDashboard()
+	session := runningSession()
+	session.ID = "broken"
+	session.Title = "Session broken"
+	session.ACPSessionTitle = nil
+	session.UpdatedAt = "2026-12-09T12:00:00.900Z"
+	dashboard.state.Mut().Sessions.Insert("broken", session)
+	serveAttention(dashboard, []string{"broken"}, core.SessionAttentionFailed)
+	created, err := time.Parse(time.RFC3339Nano, "2026-12-09T12:00:00.500Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_half", "d1", created.UnixMilli())})
+	// Only these two are at a comparable time; the legacy fixtures are far older.
+	if got := entryIDs(dashboard); len(got) < 2 || got[0] != "broken" || got[1] != "dec_half" {
+		t.Fatalf("deck %q: the failure at .900 must sort before the decision at .500", got)
 	}
 }

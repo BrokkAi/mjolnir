@@ -63,6 +63,11 @@ type NotificationsPane struct {
 type notificationPresentation struct {
 	selectionRevision uint64
 	shown             bool
+	// sessionID and decisionID name the card the frame expanded, so input
+	// queued behind a selection change waits for the frame that draws the
+	// new card's form.
+	sessionID  string
+	decisionID string
 }
 
 // notificationFormText is NotificationsPane.formText's `(text, width)`
@@ -661,12 +666,8 @@ func (d *DashboardState) notificationEntry(
 		detail := (*d.sessionDetails.Get())[id]
 		if detail != nil && detail.lastActivityAtMs != nil && *detail.lastActivityAtMs > 0 {
 			recency = *detail.lastActivityAtMs
-		} else if seconds, ok := sessionUpdatedAtEpochSeconds(session); ok {
-			if seconds > math.MaxUint64/1000 {
-				recency = math.MaxUint64
-			} else {
-				recency = seconds * 1000
-			}
+		} else if millis, ok := sessionUpdatedAtEpochMillis(session); ok {
+			recency = millis
 		}
 	}
 	return &NotificationEntry{
@@ -814,10 +815,14 @@ func (d *DashboardState) NotificationFormSession() (string, bool) {
 
 func (d *DashboardState) notificationPresentationChanged() bool {
 	rendered := d.notifications.renderedPresentation
-	return rendered == nil || *rendered != notificationPresentation{
+	current := notificationPresentation{
 		selectionRevision: d.notifications.selectionRevision,
 		shown:             d.ViewingPriority(),
 	}
+	if entries := d.notificationEntries(); len(entries) > 0 {
+		current.sessionID, current.decisionID = entries[0].sessionID, entries[0].decisionID()
+	}
+	return rendered == nil || *rendered != current
 }
 
 // ReportChatAttachmentResult: a notification-only attach reports in its

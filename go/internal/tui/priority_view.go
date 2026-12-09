@@ -56,10 +56,6 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	state := &pane.priority
 	pane.formArea = nil
 	pane.controls = nil
-	pane.renderedPresentation = &notificationPresentation{
-		selectionRevision: pane.selectionRevision,
-		shown:             true,
-	}
 	dashboard.notificationsArea = &area
 	pane.priorityExpandedArea = nil
 	focused := dashboard.focus == FocusNotifications
@@ -71,6 +67,11 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	} else {
 		dashboard.syncNotificationSelection(nil)
 	}
+	presentation := notificationPresentation{selectionRevision: pane.selectionRevision, shown: true}
+	if len(deck) > 0 {
+		presentation.sessionID, presentation.decisionID = deck[selected].sessionID, deck[selected].decisionID()
+	}
+	pane.renderedPresentation = &presentation
 	waiting := dashboard.PriorityWaiting()
 	decisions := dashboard.priorityDecisionCount()
 

@@ -117,6 +117,16 @@ const (
 
 func (SurfaceControlPriority) isSurfaceControl() {}
 
+// VisibleConversationSessionID is the session whose conversation the person
+// is looking at: none while Priority fills the viewport, whatever session the
+// list remembers behind it. Alerts, read receipts and visibility all ask here.
+func (d *DashboardState) VisibleConversationSessionID() (string, bool) {
+	if d.ViewingPriority() {
+		return "", false
+	}
+	return d.CurrentSessionID()
+}
+
 // ViewingPriority is whether the main viewport shows Priority.
 func (d *DashboardState) ViewingPriority() bool {
 	return d.mainView == MainViewPriority
@@ -132,11 +142,14 @@ func (d *DashboardState) ShowPriority() {
 
 // ShowSession makes the selected session the main viewport.
 func (d *DashboardState) ShowSession() {
-	// Leaving the deck remembers the card that was expanded, even when it
-	// was only the head by default: a newer card must not take its place
-	// while the person is away.
-	if d.mainView == MainViewPriority && d.notifications.priority.selected == nil {
-		d.selectPriorityCard(0)
+	// Leaving the deck remembers the card that is expanded right now, even
+	// when it is only the head by default or the neighbour of a pin that
+	// resolved: a newer card must not take its place while the person is
+	// away.
+	if d.mainView == MainViewPriority {
+		if deck := d.priorityDeck(); len(deck) > 0 {
+			d.selectPriorityCard(d.prioritySelectedIndex(deck))
+		}
 	}
 	d.mainView = MainViewSession
 	d.normalizeFocus()

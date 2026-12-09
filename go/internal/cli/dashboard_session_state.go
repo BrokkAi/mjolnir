@@ -228,12 +228,7 @@ func (c *dashboardContext) deferChatOpenIn(pane tui.PaneId) {
 // conversation, so it stays hidden until selected again. Its feeds keep
 // running while an attach is pending, failed, or cancelled.
 func (c *dashboardContext) visibleChat() *chat.ActiveChat {
-	// The conversation is attached, not shown, while Priority fills the
-	// viewport.
-	if c.dashboard.ViewingPriority() {
-		return nil
-	}
-	current, ok := c.dashboard.CurrentSessionID()
+	current, ok := c.dashboard.VisibleConversationSessionID()
 	if !ok {
 		return nil
 	}
