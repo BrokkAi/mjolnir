@@ -140,7 +140,7 @@ func (g *groupChild) killGroup() {
 // tryWait has seen the exit.
 func TestGroupChildKillsTheGroupWhenItsLeaderHasExited(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "descendant.pid")
-	leader := startGroup(t, newCommand("sh", "-c", `sleep 300 & echo $! > "$1"; exit 0`, "sh", pidFile))
+	leader := startGroup(t, newCommand("sh", "-c", `sleep 300 & printf '%d\n' "$!" > "$1.tmp" && mv "$1.tmp" "$1"; exit 0`, "sh", pidFile))
 	var descendant uint32
 	waitUntil(t, time.Now().Add(10*time.Second), 10*time.Millisecond, func() bool {
 		body, err := os.ReadFile(pidFile)
