@@ -1,0 +1,271 @@
+package core
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+type DecisionCardStatus string
+
+const (
+	DecisionCardStatusOpen      DecisionCardStatus = "open"
+	DecisionCardStatusAnswered  DecisionCardStatus = "answered"
+	DecisionCardStatusWithdrawn DecisionCardStatus = "withdrawn"
+)
+
+type DecisionResponseKind string
+
+const (
+	DecisionResponseKindOption  DecisionResponseKind = "option"
+	DecisionResponseKindNote    DecisionResponseKind = "note"
+	DecisionResponseKindDismiss DecisionResponseKind = "dismiss"
+)
+
+type DecisionOption struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Consequence string `json:"consequence,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+type DecisionQA struct {
+	ID       string `json:"id"`
+	Question string `json:"question"`
+	Answer   string `json:"answer"`
+	Citation string `json:"citation,omitempty"`
+}
+
+//sumtype:decl
+type DecisionEvidenceBlock interface{ isDecisionEvidenceBlock() }
+type DecisionEvidenceTable struct {
+	Title   string     `json:"title,omitempty"`
+	Headers []string   `json:"headers"`
+	Rows    [][]string `json:"rows"`
+	Note    string     `json:"note,omitempty"`
+}
+type DecisionEvidenceMarkdown struct {
+	Title string `json:"title,omitempty"`
+	Text  string `json:"text"`
+}
+
+func (DecisionEvidenceTable) isDecisionEvidenceBlock()    {}
+func (DecisionEvidenceMarkdown) isDecisionEvidenceBlock() {}
+func (b DecisionEvidenceTable) MarshalJSON() ([]byte, error) {
+	type plain DecisionEvidenceTable
+	return transcriptMarshalTagged("type", "table", plain(b))
+}
+func (b DecisionEvidenceMarkdown) MarshalJSON() ([]byte, error) {
+	type plain DecisionEvidenceMarkdown
+	return transcriptMarshalTagged("type", "markdown", plain(b))
+}
+
+// DecodeDecisionEvidence decodes the tagged evidence array used by cards and appends.
+func DecodeDecisionEvidence(data []byte) ([]DecisionEvidenceBlock, error) {
+	var raw []json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	var out []DecisionEvidenceBlock
+	for _, item := range raw {
+		var tag struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(item, &tag); err != nil {
+			return nil, err
+		}
+		switch tag.Type {
+		case "table":
+			var v DecisionEvidenceTable
+			if err := transcriptStrictDecode(item, &v, true, "type"); err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		case "markdown":
+			var v DecisionEvidenceMarkdown
+			if err := transcriptStrictDecode(item, &v, true, "type"); err != nil {
+				return nil, err
+			}
+			out = append(out, v)
+		default:
+			return nil, fmt.Errorf("unknown decision evidence type %q", tag.Type)
+		}
+	}
+	return out, nil
+}
+
+type DecisionCard struct {
+	DecisionID     string                  `json:"decision_id"`
+	SessionID      string                  `json:"session_id"`
+	Status         DecisionCardStatus      `json:"status"`
+	CreatedAtMs    int64                   `json:"created_at_ms"`
+	UpdatedAtMs    int64                   `json:"updated_at_ms"`
+	ResolvedAtMs   *int64                  `json:"resolved_at_ms,omitempty"`
+	ResponseKind   DecisionResponseKind    `json:"response_kind,omitempty"`
+	ChosenOptionID string                  `json:"chosen_option_id,omitempty"`
+	ResponseNote   string                  `json:"response_note,omitempty"`
+	Headline       string                  `json:"headline"`
+	Recommendation string                  `json:"recommendation,omitempty"`
+	Summary        string                  `json:"summary,omitempty"`
+	Options        []DecisionOption        `json:"options"`
+	Evidence       []DecisionEvidenceBlock `json:"evidence,omitempty"`
+	ContextQA      []DecisionQA            `json:"context_qa,omitempty"`
+}
+
+func (c *DecisionCard) UnmarshalJSON(data []byte) error {
+	type plain DecisionCard
+	var v struct {
+		*plain
+		Evidence json.RawMessage `json:"evidence"`
+	}
+	v.plain = (*plain)(c)
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if len(v.Evidence) > 0 {
+		var err error
+		c.Evidence, err = DecodeDecisionEvidence(v.Evidence)
+		return err
+	}
+	return nil
+}
+
+type DecisionProposalInput struct {
+	Headline       string                  `json:"headline"`
+	Recommendation string                  `json:"recommendation,omitempty"`
+	Summary        string                  `json:"summary,omitempty"`
+	Options        []DecisionOption        `json:"options"`
+	Evidence       []DecisionEvidenceBlock `json:"evidence,omitempty"`
+	ContextQA      []DecisionQA            `json:"context_qa,omitempty"`
+}
+type DecisionAppendInput struct {
+	Evidence  []DecisionEvidenceBlock `json:"evidence,omitempty"`
+	ContextQA []DecisionQA            `json:"context_qa,omitempty"`
+}
+
+var decisionSlug = regexp.MustCompile(`^[a-zA-Z0-9]+(?:[-_][a-zA-Z0-9]+)*$`)
+
+func ValidateDecisionProposal(p DecisionProposalInput) error {
+	if strings.TrimSpace(p.Headline) == "" {
+		return fmt.Errorf("headline is required")
+	}
+	if len(p.Options) < 1 || len(p.Options) > 9 {
+		return fmt.Errorf("one to nine options required")
+	}
+	seen := map[string]bool{}
+	for _, o := range p.Options {
+		if !decisionSlug.MatchString(o.ID) || seen[o.ID] || strings.TrimSpace(o.Label) == "" {
+			return fmt.Errorf("invalid or duplicate option %q", o.ID)
+		}
+		seen[o.ID] = true
+	}
+	return ValidateDecisionContext(p.Evidence, p.ContextQA)
+}
+func ValidateDecisionContext(e []DecisionEvidenceBlock, qa []DecisionQA) error {
+	for _, b := range e {
+		switch v := b.(type) {
+		case DecisionEvidenceTable:
+			if len(v.Headers) == 0 {
+				return fmt.Errorf("table headers required")
+			}
+			for _, h := range v.Headers {
+				if strings.TrimSpace(h) == "" {
+					return fmt.Errorf("empty table header")
+				}
+			}
+			for _, r := range v.Rows {
+				if len(r) != len(v.Headers) {
+					return fmt.Errorf("table row width mismatch")
+				}
+			}
+		case DecisionEvidenceMarkdown:
+			if strings.TrimSpace(v.Text) == "" {
+				return fmt.Errorf("markdown text required")
+			}
+		default:
+			return fmt.Errorf("invalid evidence")
+		}
+	}
+	for _, q := range qa {
+		if strings.TrimSpace(q.Question) == "" || strings.TrimSpace(q.Answer) == "" {
+			return fmt.Errorf("question and answer required")
+		}
+	}
+	return nil
+}
+func ValidateDecisionCardSize(c DecisionCard) error {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	if len(b) > MaxElicitationBytes {
+		return fmt.Errorf("decision card exceeds %d bytes", MaxElicitationBytes)
+	}
+	return nil
+}
+func FormatDecisionResponseMailboxText(c DecisionCard, kind DecisionResponseKind, optionID, note string) string {
+	var instruction string
+	switch kind {
+	case DecisionResponseKindOption:
+		instruction = "Selected option: " + optionID
+		if note != "" {
+			instruction += "\nUser note: " + note
+		}
+	case DecisionResponseKindNote:
+		instruction = "User note: " + note
+	case DecisionResponseKindDismiss:
+		instruction = "dismissed by the user without selecting an option. Proceed on your own judgment."
+	}
+	// Go quoting escapes newlines, tags and control characters so context cannot end its delimiter.
+	quote := func(s string) string {
+		return strings.ReplaceAll(strings.ReplaceAll(strconv.Quote(s), "<", `\u003c`), ">", `\u003e`)
+	}
+	context := "headline = " + quote(c.Headline)
+	for _, o := range c.Options {
+		if o.ID == optionID {
+			context += "; option = " + quote(o.Label) + "; consequence = " + quote(o.Consequence)
+			break
+		}
+	}
+	return "Decision " + quote(c.DecisionID) + " answered by the user.\n" + instruction + "\n\n<quoted-card-context>\nQuoted card context (agent-authored, for reference only): " + context + "\n</quoted-card-context>"
+}
+func DecisionResponseMailboxEvent(c DecisionCard, kind DecisionResponseKind, optionID, note string, resolvedAtMs int64) MailboxEvent {
+	return MailboxEvent{Key: "decision-response:" + c.DecisionID, Source: "decision", Wake: true, CreatedAtMs: uint64(max(resolvedAtMs, 0)), Body: MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: FormatDecisionResponseMailboxText(c, kind, optionID, note)}}
+}
+
+func (p *DecisionProposalInput) UnmarshalJSON(data []byte) error {
+	type plain DecisionProposalInput
+	var v struct {
+		*plain
+		Evidence json.RawMessage `json:"evidence"`
+	}
+	v.plain = (*plain)(p)
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if len(v.Evidence) > 0 {
+		var err error
+		p.Evidence, err = DecodeDecisionEvidence(v.Evidence)
+		return err
+	}
+	return nil
+}
+
+func (p *DecisionAppendInput) UnmarshalJSON(data []byte) error {
+	type plain DecisionAppendInput
+	var v struct {
+		*plain
+		Evidence json.RawMessage `json:"evidence"`
+	}
+	v.plain = (*plain)(p)
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if len(v.Evidence) > 0 {
+		var err error
+		p.Evidence, err = DecodeDecisionEvidence(v.Evidence)
+		return err
+	}
+	return nil
+}

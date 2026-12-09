@@ -164,9 +164,7 @@ type SenderKind string
 
 const (
 	SenderSession SenderKind = "session"
-	// SenderUser is no longer produced: a message from the user is now
-	// submitted as the user's prompt. Kept because stored mailbox rows,
-	// relay journals and transcripts written before that change still hold it.
+	// SenderUser also carries human Decision Card answers through the mailbox.
 	SenderUser SenderKind = "user"
 )
 
@@ -282,7 +280,18 @@ type MailboxEventBody interface {
 }
 
 type MailboxEventBodyOperatorAway struct {
-	Request string `json:"request"`
+	Request   string   `json:"request"`
+	OpenCards []string `json:"open_cards,omitempty"`
+}
+
+func NewOperatorAwayForm(request string) MailboxEventBodyOperatorAway {
+	return MailboxEventBodyOperatorAway{Request: request}
+}
+func NewOperatorAwayOpenCards(cards []string) MailboxEventBodyOperatorAway {
+	if len(cards) == 0 {
+		panic("open decision cards must not be empty")
+	}
+	return MailboxEventBodyOperatorAway{OpenCards: append([]string(nil), cards...)}
 }
 
 type MailboxEventBodyOperatorBack struct {
@@ -397,7 +406,10 @@ func (MailboxEventBodyParentMessage) isMailboxEventBody()              {}
 func (MailboxEventBodySessionMessage) isMailboxEventBody()             {}
 func (MailboxEventBodyPlainText) isMailboxEventBody()                  {}
 
-func (MailboxEventBodyOperatorAway) MinimumRelayProtocol() uint32 {
+func (b MailboxEventBodyOperatorAway) MinimumRelayProtocol() uint32 {
+	if len(b.OpenCards) > 0 {
+		return RelayOperatorAwayOpenCardsProtocol
+	}
 	return RelayOperatorAwayProtocol
 }
 
@@ -564,6 +576,9 @@ func DecodeMailboxEventBody(data []byte) (MailboxEventBody, error) {
 		type plain MailboxEventBodyOperatorAway
 		var v plain
 		err = transcriptStrictDecode(data, &v, true, "type")
+		if err == nil && v.Request != "" && len(v.OpenCards) > 0 {
+			return nil, fmt.Errorf("operator away cannot contain both request and open cards")
+		}
 		return MailboxEventBodyOperatorAway(v), err
 	case "operator_back":
 		type plain MailboxEventBodyOperatorBack
@@ -813,6 +828,16 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		transcriptLine = "Told the agent you are back"
 	case MailboxEventBodyOperatorAway:
 		header = "Mjolnir: the operator is away"
+		// Go-only Decision Cards are non-blocking, unlike away-refused forms.
+		if len(b.OpenCards) > 0 {
+			var cards []string
+			for _, card := range b.OpenCards {
+				cards = append(cards, strings.Join(quotedBody(card), "\n"))
+			}
+			body = some("The operator is away. These decision cards remain open for their return:\n\n" + strings.Join(cards, "\n") + "\n\nIf you can safely proceed with a reversible default, do so and call withdraw_decision; otherwise continue independent work while waiting.")
+			transcriptLine = "Told the agent you are away (open decision cards)"
+			break
+		}
 		body = some("The operator is away, so Mjolnir answered this request for them. They have not seen it and have not refused it:\n\n" +
 			strings.Join(quotedBody(b.Request), "\n") +
 			"\n\nIf you have other useful work that does not depend on this answer, do that work now. If you cannot continue without an answer, make the same request again. Mjolnir will then show it to the operator and wait for them, which may take a long time.")

@@ -112,7 +112,7 @@ func projectEvent(tx *Transaction, session string, seq uint64, atMs int64, event
 				session, int64(requested), period); err != nil {
 				return err
 			}
-			body = core.MailboxEventBodyOperatorAway{Request: request}
+			body = core.NewOperatorAwayForm(request)
 		} else {
 			body = core.MailboxEventBodyOperatorBack{Requests: []string{request}}
 		}
@@ -154,6 +154,30 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 	if away {
 		if _, err := tx.Exec("UPDATE operator_away SET away=1,revision=?1,changed_at_ms=?2 WHERE singleton=1", nextRevision, now); err != nil {
 			return false, err
+		}
+		recipients, err := valuesQueryMap(tx, `SELECT DISTINCT d.session_id FROM decision_cards d JOIN sessions s ON s.session_id=d.session_id
+            WHERE d.status='open' AND s.archived=0 AND s.state IN ('running','disconnected','provisioning','checkpointing','parked')
+            AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id=s.session_id)`, nil, func(rows *sql.Rows) (string, error) {
+			var id string
+			err := rows.Scan(&id)
+			return id, err
+		})
+		if err != nil {
+			return false, err
+		}
+		for _, session := range recipients {
+			headlines, err := valuesQueryMap(tx, `SELECT headline FROM decision_cards WHERE session_id=?1 AND status='open' ORDER BY created_at_ms DESC,decision_id LIMIT 8`, []any{session}, func(rows *sql.Rows) (string, error) { var h string; err := rows.Scan(&h); return h, err })
+			if err != nil {
+				return false, err
+			}
+			event := core.MailboxEvent{Key: fmt.Sprintf("operator-away-cards-%s-%d", session, nextRevision), Source: "operator-away", Wake: true, CreatedAtMs: uint64(max(now, 0)), Body: core.NewOperatorAwayOpenCards(headlines)}
+			data, err := databaseMarshalJSON(event)
+			if err != nil {
+				return false, err
+			}
+			if _, err = EnqueueMailboxEventWith(tx, event.Key, session, string(data), true, false); err != nil {
+				return false, err
+			}
 		}
 		if _, err := tx.Exec("DELETE FROM operator_away_requests WHERE resolved_seq IS NOT NULL"); err != nil {
 			return false, err

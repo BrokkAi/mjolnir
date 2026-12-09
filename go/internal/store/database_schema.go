@@ -5631,6 +5631,42 @@ PRAGMA user_version=171;`); err != nil {
 		}
 	}
 
+	// Breaking: older strict mailbox decoders cannot read open-card notices.
+	if version < decisionCardsRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`
+CREATE TABLE decision_cards (
+ decision_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+ status TEXT NOT NULL, created_at_ms INTEGER NOT NULL, resolved_at_ms INTEGER,
+ response_kind TEXT NOT NULL DEFAULT '', chosen_option_id TEXT NOT NULL DEFAULT '', response_note TEXT NOT NULL DEFAULT '',
+ headline TEXT NOT NULL, recommendation TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '',
+ options_json TEXT NOT NULL, evidence_json TEXT NOT NULL DEFAULT '[]', context_qa_json TEXT NOT NULL DEFAULT '[]');
+CREATE INDEX idx_decision_cards_open_session ON decision_cards(session_id, created_at_ms DESC) WHERE status = 'open';
+CREATE TABLE decision_card_appends (
+ decision_id TEXT NOT NULL REFERENCES decision_cards(decision_id) ON DELETE CASCADE, request_id TEXT NOT NULL,
+ session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE, created_at_ms INTEGER NOT NULL,
+ evidence_json TEXT NOT NULL DEFAULT '[]', context_qa_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(decision_id, request_id));
+DROP TRIGGER IF EXISTS session_rows_deleted;
+DROP TRIGGER IF EXISTS session_rows_destroyed;
+CREATE TRIGGER session_rows_deleted AFTER DELETE ON sessions BEGIN %[2]s END;
+CREATE TRIGGER session_rows_destroyed AFTER UPDATE OF state ON sessions WHEN NEW.state = 'destroyed-with-data-loss' BEGIN %[3]s END;
+UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, decisionCardsRevision, goneSessionRowsV189SQL("OLD"), goneSessionRowsV189SQL("NEW")))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -5698,6 +5734,12 @@ func goneSessionRowsV188SQL(gone string) string {
 	return goneSessionRowsV167SQL(gone) + ` DELETE FROM github_query_subscriptions WHERE session_id = ` + gone + `.session_id;
          DELETE FROM github_query_cancellations WHERE session_id = ` + gone + `.session_id;
          DELETE FROM github_query_requests WHERE session_id = ` + gone + `.session_id;`
+}
+
+// goneSessionRowsV189SQL removes decision cards when a session disappears.
+func goneSessionRowsV189SQL(gone string) string {
+	return goneSessionRowsV188SQL(gone) + ` DELETE FROM decision_card_appends WHERE session_id = ` + gone + `.session_id;
+ DELETE FROM decision_cards WHERE session_id = ` + gone + `.session_id;`
 }
 
 // migrateGithubWatchFollowers is migration 130: a PR watch may have no
