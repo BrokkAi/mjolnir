@@ -175,29 +175,172 @@ fn macos(arch: &'static str) -> Platform {
     }
 }
 
+fn release(tag: &str, names: &[&str]) -> GitHubRelease {
+    GitHubRelease {
+        tag_name: tag.to_string(),
+        assets: names
+            .iter()
+            .flat_map(|name| [asset(name), asset(&format!("{name}.sha256"))])
+            .collect(),
+    }
+}
+
+fn selected(
+    release: &GitHubRelease,
+    implementation: Implementation,
+    platform: &Platform,
+) -> String {
+    release_archive(release, implementation, platform)
+        .expect("archive lookup")
+        .expect("archive")
+        .0
+        .name
+}
+
 #[test]
 fn macos_update_selects_the_running_architecture_even_with_a_universal_asset() {
     // Releases still carrying a universal archive must not win over the
     // running architecture's own archive; the universal asset is only a
     // legacy worker-name fallback, not an update payload.
-    let assets = [
-        asset("brokk-mjolnir-v2.37.0-universal-apple-darwin.tar.gz"),
-        asset("brokk-mjolnir-v2.37.0-x86_64-apple-darwin.tar.gz"),
-        asset("brokk-mjolnir-v2.37.0-aarch64-apple-darwin.tar.gz"),
-    ];
+    let release = release(
+        "v2.37.0",
+        &[
+            "brokk-mjolnir-v2.37.0-universal-apple-darwin.tar.gz",
+            "brokk-mjolnir-v2.37.0-x86_64-apple-darwin.tar.gz",
+            "brokk-mjolnir-v2.37.0-aarch64-apple-darwin.tar.gz",
+        ],
+    );
 
     assert_eq!(
-        select_mj_asset(&assets, &macos("aarch64"))
-            .expect("Apple silicon asset")
-            .name,
+        selected(&release, Implementation::Rust, &macos("aarch64")),
         "brokk-mjolnir-v2.37.0-aarch64-apple-darwin.tar.gz"
     );
     assert_eq!(
-        select_mj_asset(&assets, &macos("x86_64"))
-            .expect("Intel asset")
-            .name,
+        selected(&release, Implementation::Rust, &macos("x86_64")),
         "brokk-mjolnir-v2.37.0-x86_64-apple-darwin.tar.gz"
     );
+}
+
+/// The rule every Rust updater from 2.0 to 3.0 uses, and `install.sh`'s
+/// pattern: the first `brokk-mjolnir-*` asset ending in `-<triple>.tar.gz`.
+fn deployed_rust_updater_takes(name: &str, platform: &Platform) -> bool {
+    name.starts_with("brokk-mjolnir-")
+        && name.ends_with(&format!("-{}.tar.gz", platform.rust_target))
+}
+
+#[test]
+fn neither_build_selects_the_other_builds_archive() {
+    // A release publishes both builds side by side. Whatever order GitHub
+    // lists them in, each build must find only its own archive, and the Go
+    // archive must stay invisible to Rust installs already in the field,
+    // which match by prefix and target suffix and cannot be changed.
+    let linux_arm64 = Platform {
+        os_family: "linux",
+        arch: "aarch64",
+        rust_target: "aarch64-unknown-linux-gnu".to_string(),
+    };
+    let release = release(
+        "v3.1.0",
+        &[
+            "brokk-mjolnir-go-v3.1.0-linux-amd64.tar.gz",
+            "brokk-mjolnir-go-v3.1.0-linux-arm64.tar.gz",
+            "brokk-mjolnir-v3.1.0-aarch64-unknown-linux-gnu.tar.gz",
+            "brokk-mjolnir-v3.1.0-x86_64-unknown-linux-gnu.tar.gz",
+            "brokk-mjolnir-v3.1.0-aarch64-apple-darwin.tar.gz",
+        ],
+    );
+    for (platform, rust, go) in [
+        (
+            linux_x64(),
+            "brokk-mjolnir-v3.1.0-x86_64-unknown-linux-gnu.tar.gz",
+            "brokk-mjolnir-go-v3.1.0-linux-amd64.tar.gz",
+        ),
+        (
+            linux_arm64,
+            "brokk-mjolnir-v3.1.0-aarch64-unknown-linux-gnu.tar.gz",
+            "brokk-mjolnir-go-v3.1.0-linux-arm64.tar.gz",
+        ),
+    ] {
+        assert_eq!(selected(&release, Implementation::Rust, &platform), rust);
+        assert_eq!(selected(&release, Implementation::Go, &platform), go);
+        let deployed = release
+            .assets
+            .iter()
+            .find(|asset| deployed_rust_updater_takes(&asset.name, &platform))
+            .expect("deployed updater finds an archive");
+        assert_eq!(
+            deployed.name, rust,
+            "a deployed Rust install would take {deployed:?}"
+        );
+    }
+    // The Go build is published for Linux only; elsewhere there is none to
+    // take, which is not an error.
+    assert_eq!(
+        release_archive(&release, Implementation::Go, &macos("aarch64")).expect("lookup"),
+        None
+    );
+}
+
+#[test]
+fn a_switch_never_downgrades_and_waits_for_a_release_with_the_other_build() {
+    let current = Version::parse("3.1.0").expect("version");
+    let other = match RUNNING_IMPLEMENTATION {
+        Implementation::Rust => Implementation::Go,
+        Implementation::Go => Implementation::Rust,
+    };
+    let both = |tag: &str| {
+        release(
+            tag,
+            &[
+                &format!("brokk-mjolnir-{tag}-x86_64-unknown-linux-gnu.tar.gz"),
+                &format!("brokk-mjolnir-go-{tag}-linux-amd64.tar.gz"),
+            ],
+        )
+    };
+    let decide = |release: &GitHubRelease, wanted| {
+        update_from_release(release, &current, &linux_x64(), wanted).expect("decision")
+    };
+
+    // The release this build already is: switching to the other build of it
+    // is allowed, while the running build has nothing newer.
+    match decide(&both("v3.1.0"), other) {
+        Some(AvailableUpdate::Switch(update)) => {
+            assert_eq!(update.implementation, other);
+            assert_eq!(update.version, current);
+            assert_eq!(
+                update.asset.name,
+                release_archive_name(other, "v3.1.0", &linux_x64()).unwrap()
+            );
+        }
+        decision => panic!("expected a switch, got {decision:?}"),
+    }
+    assert_eq!(decide(&both("v3.1.0"), RUNNING_IMPLEMENTATION), None);
+
+    // An older release is never installed, whichever build it is.
+    assert!(matches!(
+        decide(&both("v3.0.0"), other),
+        Some(AvailableUpdate::SwitchUnavailable(_))
+    ));
+
+    // A newer release without the other build upgrades the running one
+    // meanwhile; once nothing newer is left, the notice explains the wait.
+    let running_only = |tag: &str| {
+        release(
+            tag,
+            &[&release_archive_name(RUNNING_IMPLEMENTATION, tag, &linux_x64()).unwrap()],
+        )
+    };
+    match decide(&running_only("v3.2.0"), other) {
+        Some(AvailableUpdate::Direct(update)) => {
+            assert_eq!(update.implementation, RUNNING_IMPLEMENTATION);
+            assert_eq!(update.tag, "v3.2.0");
+        }
+        decision => panic!("expected an upgrade of the running build, got {decision:?}"),
+    }
+    assert!(matches!(
+        decide(&running_only("v3.1.0"), other),
+        Some(AvailableUpdate::SwitchUnavailable(_))
+    ));
 }
 
 #[test]
@@ -292,6 +435,62 @@ fn golden_mj_update_output() {
             "=== {label} update notice (stdout) ===\n{notice}\n\n"
         ));
     }
+    // Settings ask for the Go build of a Rust install.
+    let current = Version::parse("2.5.0").expect("version");
+    let go_release = release(
+        "v2.5.0",
+        &[
+            "brokk-mjolnir-v2.5.0-x86_64-unknown-linux-gnu.tar.gz",
+            "brokk-mjolnir-go-v2.5.0-linux-amd64.tar.gz",
+        ],
+    );
+    let Some(AvailableUpdate::Switch(switch)) =
+        update_from_release(&go_release, &current, &linux_x64(), Implementation::Go)
+            .expect("switch decision")
+    else {
+        panic!("expected a switch");
+    };
+    output.push_str(&format!(
+        "=== Switch announcement (stdout) ===\n{}\n\n",
+        switch_announcement(&switch, "2.5.0")
+    ));
+    let rust_only = release(
+        "v2.5.0",
+        &["brokk-mjolnir-v2.5.0-x86_64-unknown-linux-gnu.tar.gz"],
+    );
+    for (label, release, platform) in [
+        ("release without the Go build", &rust_only, linux_x64()),
+        (
+            "platform without the Go build",
+            &go_release,
+            macos("aarch64"),
+        ),
+        (
+            "release older than this build",
+            &release(
+                "v2.4.0",
+                &[
+                    "brokk-mjolnir-v2.4.0-x86_64-unknown-linux-gnu.tar.gz",
+                    "brokk-mjolnir-go-v2.4.0-linux-amd64.tar.gz",
+                ],
+            ),
+            linux_x64(),
+        ),
+    ] {
+        let Some(AvailableUpdate::SwitchUnavailable(notice)) =
+            update_from_release(release, &current, &platform, Implementation::Go)
+                .expect("switch decision")
+        else {
+            panic!("expected a switch notice for the {label}");
+        };
+        output.push_str(&format!(
+            "=== Switch notice, {label} (dashboard) ===\n{notice}\n\n"
+        ));
+    }
+    output.push_str(&format!(
+        "=== Switch notice, npm install (dashboard) ===\n{}\n\n",
+        managed_switch_notice(Implementation::Go, &InstallMethod::Npm)
+    ));
     output.pop();
     mj_core::golden::assert_golden(env!("CARGO_MANIFEST_DIR"), "mj-update-output", &output);
 }
@@ -756,7 +955,7 @@ async fn serve_update_sources(
 async fn npm_registry_update_is_offered_when_newer() {
     let (sources, _) = serve_update_sources(vec![("/npm", r#"{"version":"9.9.9"}"#)]).await;
 
-    let update = latest_update(&sources, &InstallMethod::Npm)
+    let update = latest_update(&sources, &InstallMethod::Npm, RUNNING_IMPLEMENTATION)
         .await
         .expect("update check");
 
@@ -773,7 +972,7 @@ async fn npm_registry_update_is_offered_when_newer() {
 async fn up_to_date_channel_offers_nothing() {
     let (sources, _) = serve_update_sources(vec![("/npm", r#"{"version":"0.0.1"}"#)]).await;
 
-    let update = latest_update(&sources, &InstallMethod::Npm)
+    let update = latest_update(&sources, &InstallMethod::Npm, RUNNING_IMPLEMENTATION)
         .await
         .expect("update check");
 
@@ -785,7 +984,7 @@ async fn homebrew_formula_update_is_offered_when_newer() {
     let formula = "class Mjolnir < Formula\n  version \"9.9.9\"\nend\n";
     let (sources, _) = serve_update_sources(vec![("/formula", formula)]).await;
 
-    let update = latest_update(&sources, &InstallMethod::Homebrew)
+    let update = latest_update(&sources, &InstallMethod::Homebrew, RUNNING_IMPLEMENTATION)
         .await
         .expect("update check");
 
@@ -821,7 +1020,7 @@ async fn failed_channel_fetch_is_reported_as_an_error() {
     // No route matches /npm, so the stub answers 404.
     let (sources, _) = serve_update_sources(vec![("/formula", "unused")]).await;
 
-    let error = latest_update(&sources, &InstallMethod::Npm)
+    let error = latest_update(&sources, &InstallMethod::Npm, RUNNING_IMPLEMENTATION)
         .await
         .expect_err("404 should fail the check");
 
@@ -843,7 +1042,7 @@ async fn direct_installs_read_the_release_endpoint() {
     );
     let (sources, _) = serve_update_sources(vec![("/release", release)]).await;
 
-    let update = latest_update(&sources, &InstallMethod::Direct)
+    let update = latest_update(&sources, &InstallMethod::Direct, RUNNING_IMPLEMENTATION)
         .await
         .expect("release response")
         .expect("newer release");

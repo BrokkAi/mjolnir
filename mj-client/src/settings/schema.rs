@@ -19,7 +19,7 @@ pub fn defaults(path: &[String], value: &Value) -> Value {
             json!({"detailed_activity_clocks":false,"session_order":"project","symbols":null,
                    "tool_output":"grouped",
                    "tool_output_lines":mj_core::config::DEFAULT_TOOL_OUTPUT_LINES,
-                   "auto_afk_minutes":0})
+                   "auto_afk_minutes":0,"implementation":null})
         }
         "notify" => {
             json!({"mode":"terminal","bell":true,"delay_seconds":2,"title":true})
@@ -302,6 +302,7 @@ pub fn label(key: &str) -> String {
         "tool_output" => "Tool calls",
         "tool_output_lines" => "Tool output lines",
         "auto_afk_minutes" => "Auto-AFK after (minutes)",
+        "implementation" => "Implementation",
         "notify" => "Notifications",
         "mode" => "Notify through",
         "bell" => "Ring the terminal bell",
@@ -466,6 +467,7 @@ pub fn null_label(path: &[String], draft: &Value) -> String {
         // Unset symbols follow the terminal: ASCII on the Linux console or
         // without a UTF-8 locale, Unicode otherwise.
         ["advanced", "symbols"] => "Follows the terminal".to_owned(),
+        ["advanced", "implementation"] => "Keeps the installed build".to_owned(),
         // The backend emits no CPU or memory flag, so the container competes
         // for the whole machine.
         ["targets", _, "cpus" | "memory"] => "No limit".to_owned(),
@@ -553,9 +555,14 @@ pub fn section_summary(
                 .filter(|minutes| *minutes > 0)
                 .map(|minutes| format!(" · auto-AFK after {minutes} min"))
                 .unwrap_or_default();
+            let build = match section["implementation"].as_str() {
+                Some("go") => " · Go build",
+                Some("rust") => " · Rust build",
+                _ => "",
+            };
             match on {
-                0 => format!("All off{order}{tools}{auto_afk}"),
-                count => format!("{count} on{order}{tools}{auto_afk}"),
+                0 => format!("All off{order}{tools}{auto_afk}{build}"),
+                count => format!("{count} on{order}{tools}{auto_afk}{build}"),
             }
         }
         "notify" => match section["mode"].as_str() {
@@ -916,6 +923,10 @@ pub fn choices(path: &[String], draft: &Value) -> Vec<Value> {
     if key == "symbols" && path.first().is_some_and(|key| key == "advanced") {
         return vec![Value::Null, "unicode".into(), "ascii".into()];
     }
+    // Unset keeps whichever build is installed, so it is a choice too.
+    if path == ["advanced", "implementation"] {
+        return vec![Value::Null, "rust".into(), "go".into()];
+    }
     if key == "profile" {
         let mut values = vec![Value::Null];
         if let Some(entries) = draft["profiles"].as_object() {
@@ -1070,7 +1081,7 @@ pub fn specific_help(path: &[String]) -> Option<&'static str> {
             "Web access changes take effect when the background server next starts. Remote access requires a certificate and key."
         }
         "advanced" => {
-            "Display options, activity clocks, session order, symbols, tool calls, and automatic AFK."
+            "Display options, activity clocks, session order, symbols, tool calls, automatic AFK, and which build runs."
         }
         "notify" => {
             "How to be told when a session you are not looking at asks a question, fails, or finishes."
@@ -1100,6 +1111,9 @@ pub fn specific_help(path: &[String]) -> Option<&'static str> {
         }
         "auto_afk_minutes" => {
             "Enter AFK after this many minutes without input in the terminal or web UI. Input resets the timer. 0 disables automatic AFK. Use the AFK return action to come back."
+        }
+        "implementation" => {
+            "Run the Rust or the Go build. mj installs the other build of the newest release the next time it starts in a terminal; sessions keep running. The Go build is published for Linux release installs only."
         }
         "bundles" => {
             "Projects can contain one or more repositories. Choose the main repository where the agent starts."
