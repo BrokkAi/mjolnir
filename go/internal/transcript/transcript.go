@@ -83,7 +83,10 @@ func OneLine(text string, limit int) string {
 const (
 	toolErrorMessageMaxRunes = 2100
 	toolErrorJSONMaxRunes    = 2320
-	toolErrorLineMaxRunes    = 120
+	// ToolErrorLineMaxRunes is the first-line cap for unstructured
+	// output, shared with older builds' rendering of a stored legacy
+	// first error line.
+	ToolErrorLineMaxRunes = 120
 )
 
 // ToolErrorSnippet is the one-line error text a failed tool's output
@@ -101,7 +104,14 @@ func ToolErrorSnippet(output string) (string, bool) {
 		switch value.(type) {
 		case jsonvalue.Object:
 			for _, key := range []string{"message", "error"} {
-				if text, ok := transcriptGetString(value, key); ok && strings.TrimSpace(text) != "" {
+				text, ok := transcriptGetString(value, key)
+				if !ok {
+					continue
+				}
+				// Decoding restores escaped controls (ANSI, NUL) the
+				// raw output path sanitized before encoding them.
+				text = core.SanitizeTerminalText(text)
+				if strings.TrimSpace(text) != "" {
 					return OneLine(text, toolErrorMessageMaxRunes), true
 				}
 			}
@@ -112,7 +122,7 @@ func ToolErrorSnippet(output string) (string, bool) {
 	}
 	for _, line := range rustLines(output) {
 		if strings.TrimSpace(line) != "" {
-			return OneLine(line, toolErrorLineMaxRunes), true
+			return OneLine(line, ToolErrorLineMaxRunes), true
 		}
 	}
 	return "", false

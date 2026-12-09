@@ -913,6 +913,7 @@ func prepareIndex(conn *store.Connection, path string) error {
 		resolveGeminiProjects,
 		dropEmptyArchives,
 		reparseCodexForMCPErrors,
+		reparseEnvelopeErrorSnippets,
 		reparseAfterReaderFixes,
 		reparseLargeWindowedSessions,
 	} {
@@ -1203,6 +1204,39 @@ func reparseCodexForMCPErrors(conn store.Queryer) error {
 	}
 	return applyWithoutWaiting(conn, key, reader, []fixupUpdate{{
 		sql: "UPDATE files SET mtime = -1, size = -1 WHERE tool = 'codex' AND archived_at IS NULL",
+	}})
+}
+
+// reparseEnvelopeErrorSnippets marks live rows whose stored compact
+// error line kept only the first line of a pretty-printed JSON
+// envelope ("— {" or "— ["), so the unwrapped message/error becomes
+// searchable when they re-parse. Scanning stored messages on every
+// open would re-read each old session's rows forever, so this runs
+// once; the key is not a fix-up mark, so a cache rebuild - which
+// re-parses everything anyway - does not repeat it. 1: envelope
+// first lines.
+func reparseEnvelopeErrorSnippets(conn store.Queryer) error {
+	const key = "error_snippet_reparsed"
+	const revision int64 = 1
+	value, found, err := optionalString(conn, "SELECT value FROM meta WHERE key = ?1", key)
+	if err != nil {
+		return err
+	}
+	done := int64(0)
+	if found {
+		if parsed, err := strconv.ParseInt(value, 10, 64); err == nil {
+			done = parsed
+		}
+	}
+	if done >= revision {
+		return nil
+	}
+	return applyWithoutWaiting(conn, key, revision, []fixupUpdate{{
+		sql: `UPDATE files SET mtime = -1, size = -1
+             WHERE archived_at IS NULL AND EXISTS (
+               SELECT 1 FROM messages
+               WHERE session_id = files.session_id
+                 AND (text LIKE '%⇒ error · % — {%' OR text LIKE '%⇒ error · % — [%'))`,
 	}})
 }
 

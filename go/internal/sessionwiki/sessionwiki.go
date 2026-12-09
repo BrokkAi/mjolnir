@@ -654,11 +654,14 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 				snippet := *presentation.ErrorSnippet
 				summary.ErrorSnippet = &snippet
 			} else if presentation.FirstErrorLine != nil {
-				// Legacy trimmed row: a raw first line. Output only,
-				// so RenderSummary recomputes the collapsed, capped
-				// snippet as older builds rendered it.
+				// Legacy trimmed row: a raw first line, rendered by
+				// the legacy rule only (collapse, 120-rune cap).
+				// ErrorSnippet keeps RenderSummary from re-parsing
+				// it as JSON, which would unwrap a one-line fragment.
 				output := *presentation.FirstErrorLine
 				summary.Output = &output
+				snippet := transcript.OneLine(*presentation.FirstErrorLine, transcript.ToolErrorLineMaxRunes)
+				summary.ErrorSnippet = &snippet
 			}
 			lines := int(*presentation.OutputLineCount)
 			isError := *presentation.OutputIsError

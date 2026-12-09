@@ -163,6 +163,7 @@ func TestToolErrorSnippetUnwrapsEnvelopesAndCaps(t *testing.T) {
 		{"error envelope", `{"error": "kaput now", "is_error": true}`, "kaput now", true},
 		{"blank message falls back to error", `{"message": "  ", "error": "real problem"}`, "real problem", true},
 		{"message whitespace collapses", `{"message":"a\n\t b   c"}`, "a b c", true},
+		{"escaped controls in decoded message sanitized", `{"message":"bad \u001b[31mred\u0000 end"}`, "bad red end", true},
 		{"message at cap kept whole", `{"message":"` + exactMessage + `"}`, exactMessage, true},
 		{"message over cap cut with ellipsis", `{"message":"` + overMessage + `"}`, strings.Repeat("é", 2099) + "…", true},
 		{"json object at cap kept whole", jsonExact, jsonExact, true},

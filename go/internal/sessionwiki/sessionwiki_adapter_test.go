@@ -746,6 +746,8 @@ func TestUntrimmedLegacyAndLegacyTrimmedToolRowsRenderTheirErrorText(t *testing.
 	failed := true
 	rawLine := "   alpha\t beta   " + strings.Repeat("y", 130)
 	threeLines := uint64(3)
+	jsonLine := `{"message": "fragment", "code": 7}`
+	twoLines := uint64(2)
 	for _, c := range []struct {
 		name string
 		item *core.TranscriptItem
@@ -776,6 +778,19 @@ func TestUntrimmedLegacyAndLegacyTrimmedToolRowsRenderTheirErrorText(t *testing.
 				},
 			},
 			"→ other(Run mcp_mj-agents_fetch) ⇒ error · 3 lines — alpha beta " + strings.Repeat("y", 108) + "…",
+		},
+		{
+			"legacy trimmed row with a json first line renders it whole",
+			&core.TranscriptItem{
+				StableID: "tool:c3", Position: 1, CreatedAtMs: 1000, LastChangedAtMs: 1000,
+				Body: core.TranscriptBodyTool{
+					Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"c3","title":"Run mcp_mj-agents_fetch","kind":"other","status":"failed"}`)),
+					Presentation: &core.ToolCallPresentation{
+						OutputLineCount: &twoLines, OutputIsError: &failed, FirstErrorLine: &jsonLine, DetailTrimmed: true,
+					},
+				},
+			},
+			`→ other(Run mcp_mj-agents_fetch) ⇒ error · 2 lines — {"message": "fragment", "code": 7}`,
 		},
 	} {
 		projection := core.MaterializedSessionEmpty("legacy-" + c.item.StableID)
