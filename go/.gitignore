@@ -1,1 +1,3 @@
 bin/
+# `go build` in voice-worker/ writes its executable beside the source.
+voice-worker/voice-worker
