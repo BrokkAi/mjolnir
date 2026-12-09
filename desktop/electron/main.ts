@@ -5,6 +5,7 @@
 import { app, BrowserWindow, ipcMain, Menu, net, Notification, protocol, safeStorage, session, shell, type MenuItemConstructorOptions } from 'electron';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
+import { autoUpdater } from 'electron-updater';
 import { Connections, type Persisted, type StoredConnection } from './connections.ts';
 import { findMj, type Fetch } from './daemon.ts';
 import { forward, isDaemonPath } from './proxy.ts';
@@ -293,6 +294,22 @@ function registerIpc(): void {
   });
 }
 
+/**
+ * Installed builds update themselves from the GitHub release: the new version
+ * downloads in the background and is installed when the app next quits. A
+ * build run from a checkout has nothing to update. A failed check (offline, or
+ * a macOS build that is not signed) is logged and never interrupts the person.
+ */
+function checkForUpdates(): void {
+  if (!app.isPackaged) return;
+  autoUpdater.on('error', error => console.warn('Update check failed:', error.message));
+  autoUpdater.on('update-downloaded', info => {
+    if (!Notification.isSupported()) return;
+    new Notification({ title: 'Mjolnir update ready', body: `Version ${info.version} installs when you quit Mjolnir.` }).show();
+  });
+  void autoUpdater.checkForUpdates().catch(() => undefined);
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -333,5 +350,6 @@ if (!app.requestSingleInstanceLock()) {
     // the daemon must not hold up the first paint.
     void connections.start();
     createWindow();
+    checkForUpdates();
   });
 }

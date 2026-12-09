@@ -223,6 +223,17 @@ export function App() {
   }, []);
   useConversationRoute();
   useSplitConversation(splitId);
+  // A launch that names no screen opens the session that most needs the
+  // person, which is the first row of the inbox.
+  const implicit = useUiStore(state => state.implicitRoute);
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!loaded || opened.current) return;
+    opened.current = true;
+    if (!implicit || route.name !== 'workspace') return;
+    const first = visibleSessionIds()[0];
+    if (first) useDesktop.getState().open(first);
+  }, [loaded, implicit, route.name]);
   useShortcuts();
   useSystemAttention();
 

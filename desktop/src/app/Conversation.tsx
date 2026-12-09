@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, Bot, Copy, Eye, FileDiff, FolderInput, GitBranch, LoaderCircle, MoreHorizontal, MoveRight,
-  PauseCircle, Pencil, Play, RefreshCw, RotateCcw, SlidersHorizontal, Trash2, X,
+  PauseCircle, Pencil, Play, RefreshCw, RotateCcw, SlidersHorizontal, Trash2, Upload, X,
 } from 'lucide-react';
+import { apiFetch } from '@/api/client';
 import { isSummaryRow } from '@/api/types';
 import type { ControllerAction, SessionRow, ViewerSession } from '@/api/types';
 import { copySessionId } from '@/components/copySessionId';
@@ -61,8 +62,70 @@ interface MenuItem {
   divider?: boolean;
 }
 
+/**
+ * Push the session's current commit to a branch on the repository's push
+ * remote, through the daemon's export route. The daemon refuses when the
+ * session is mid-turn or has no remote, and says why; that reason is shown.
+ */
+function PushBranchDialog({ session, onClose }: { session: SessionRow; onClose: () => void }) {
+  const current = session.detail === false ? undefined : session.branch;
+  const [branch, setBranch] = useState(current ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const push = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await apiFetch<{ branch: string; remote: string }>(`/api/v1/sessions/${encodeURIComponent(session.id)}/export`, {
+        method: 'POST',
+        json: { kind: 'branch', branch: branch.trim() },
+      });
+      useUiStore.getState().pushToast('success', `Pushed ${result.branch} to ${result.remote}.`);
+      onClose();
+    } catch (failure) {
+      setError(describeError(failure));
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[16vh]" onMouseDown={onClose}>
+      <form
+        role="dialog"
+        aria-label="Push branch"
+        className="h-fit w-[440px] rounded-lg border border-line bg-surface p-4 shadow-2xl"
+        onMouseDown={event => event.stopPropagation()}
+        onSubmit={event => {
+          event.preventDefault();
+          void push();
+        }}
+      >
+        <h2 className="text-[15px] font-semibold">Push branch</h2>
+        <p className="mt-1 text-[12px] text-muted">
+          Pushes the session's committed work to this branch on the repository's push remote. Uncommitted changes stay in the session.
+        </p>
+        <input
+          autoFocus
+          value={branch}
+          onChange={event => setBranch(event.target.value)}
+          placeholder="Branch name, for example fix/login"
+          aria-label="Branch name"
+          className="mt-3 h-8 w-full rounded border border-line bg-bg px-2 font-mono text-[12px] outline-none focus:border-accent"
+        />
+        {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
+        <div className="mt-3 flex justify-end gap-2">
+          <Button onClick={onClose}>Cancel</Button>
+          <button type="submit" disabled={busy || !branch.trim()} className="inline-flex h-7 items-center gap-1.5 rounded bg-accent px-3 text-[12px] font-medium text-accent-fg disabled:opacity-50">
+            {busy && <LoaderCircle size={13} className="animate-spin" aria-hidden />} Push
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function ActionsMenu({ session }: { session: SessionRow }) {
   const [open, setOpen] = useState(false);
+  const [pushing, setPushing] = useState(false);
   const id = session.id;
   const capabilities = session.capabilities;
   const transitioning = Boolean(session.transitioning || session.verdict.transition);
@@ -85,8 +148,9 @@ function ActionsMenu({ session }: { session: SessionRow }) {
         void useTranscriptStore.getState().syncConversation(id, { force: true });
       },
     },
+    session.lifecycle === 'live' && capabilities.open && { id: 'push', label: 'Push branch…', icon: <Upload size={14} />, divider: true, run: () => setPushing(true) },
     capabilities.move_session && session.verdict.move_session === 'ready' && session.workspace_id
-      ? { id: 'move', label: 'Move to another target…', icon: <MoveRight size={14} />, divider: true, run: () => useUiStore.getState().navigate({ name: 'move', workspaceId: session.workspace_id ?? '', sessionId: id }) }
+      ? { id: 'move', label: 'Move to another target…', icon: <MoveRight size={14} />, run: () => useUiStore.getState().navigate({ name: 'move', workspaceId: session.workspace_id ?? '', sessionId: id }) }
       : undefined,
     capabilities.rename && { id: 'rename', label: 'Rename…', icon: <Pencil size={14} />, run: () => modal('rename') },
     capabilities.change_workspace && session.verdict.change_workspace === 'ready' && { id: 'workspace', label: 'Change workspace…', icon: <FolderInput size={14} />, run: () => modal('change-workspace') },
@@ -124,6 +188,7 @@ function ActionsMenu({ session }: { session: SessionRow }) {
           </div>
         </>
       )}
+      {pushing && <PushBranchDialog session={session} onClose={() => setPushing(false)} />}
     </div>
   );
 }

@@ -25,6 +25,20 @@ const WHOLE_DIFF_FILE_LIMIT = 40;
  * Both load again when a turn ends or the person asks.
  */
 function Changes({ session }: { session: SessionRow }) {
+  // The diff is read from the session's target, which only a live session has.
+  if (session.lifecycle !== 'live') {
+    return (
+      <Empty>
+        {session.lifecycle === 'suspended'
+          ? 'This session is suspended, so its working tree is not loaded. Resume it to see its changes.'
+          : 'Changes appear once the session is live.'}
+      </Empty>
+    );
+  }
+  return <LiveChanges session={session} />;
+}
+
+function LiveChanges({ session }: { session: SessionRow }) {
   const id = session.id;
   const [index, setIndex] = useState<SessionDiff | null>(null);
   const [patch, setPatch] = useState<string | null>(null);

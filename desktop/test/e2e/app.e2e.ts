@@ -35,8 +35,12 @@ test('the app signs in to the local daemon and follows it across a restart', { s
   const mj = async (...args: string[]) => (await run(bin!, args, { env })).stdout;
   const daemonPid = async () => /Mjolnir daemon (\d+)/.exec(await mj('daemon', 'status'))?.[1];
 
+  // MJ_DESKTOP_EXECUTABLE runs an installed or unpacked build (the executable
+  // electron-builder produced) in place of the checkout.
+  const packaged = process.env.MJ_DESKTOP_EXECUTABLE;
   const app = await electron.launch({
-    args: ['--no-sandbox', appRoot, `--user-data-dir=${join(root, 'electron')}`],
+    executablePath: packaged,
+    args: ['--no-sandbox', ...(packaged ? [] : [appRoot]), `--user-data-dir=${join(root, 'electron')}`],
     env,
   });
   try {
