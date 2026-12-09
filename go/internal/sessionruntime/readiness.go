@@ -906,6 +906,8 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 	// Why the latest probe of the worker failed, when it did.
 	var probeError error
 	accepting := false
+	// workerAlive is whether the latest successful probe found the
+	// worker's process; a later probe that finds none clears it.
 	workerAlive := false
 	reachedSocket := false
 	// Both groups wake the loop once a result is queued.
@@ -987,7 +989,7 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 					return none, err
 				}
 				reported := judged.Step
-				workerAlive = workerAlive || found.Alive()
+				workerAlive = found.Alive()
 				// A live worker is slow, not stuck: while probes keep
 				// finding its process, only the ceiling ends the wait, on
 				// whatever step it is, serving or not. verdict() is
@@ -1076,11 +1078,14 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 			last = *step
 		}
 		gaveUp = fmt.Sprintf("the worker has been accepting connections since its \"serving\" step (last step %s)", core.RustDebugString(last))
+	case step != nil && probeError != nil:
+		gaveUp = fmt.Sprintf("worker relay did not accept a connection in %ds; its last startup step was %s and the worker could not be probed: %s",
+			waited, core.RustDebugString(*step), probeError.Error())
 	case step != nil && workerAlive:
 		gaveUp = fmt.Sprintf("worker relay did not accept a connection in %ds; its last startup step was %s and the worker was still alive",
 			waited, core.RustDebugString(*step))
 	case step != nil:
-		gaveUp = fmt.Sprintf("worker relay did not accept a connection in %ds; its last startup step was %s",
+		gaveUp = fmt.Sprintf("worker relay did not accept a connection in %ds; its last startup step was %s but the worker was not found",
 			waited, core.RustDebugString(*step))
 	case probeError != nil:
 		gaveUp = fmt.Sprintf("worker relay did not accept a connection in %ds; the worker could not be probed: %s",

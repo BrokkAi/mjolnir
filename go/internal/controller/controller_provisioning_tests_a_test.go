@@ -563,11 +563,30 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 	installIsolatedWriter(t)
 	controller, childID := startupCleanupFixture(t, false)
 	target := controller.State.Sessions.Index(childID).Target
-	workerRoot := filepath.Join(core.CurrentDataLayout().Root(), childID)
-	executor := provRecordingExecutorSucceeding()
-	locator := core.TargetsTargetLocator{}
+	var mu sync.Mutex
+	var purposes []string
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		mu.Lock()
+		purposes = append(purposes, command.Purpose)
+		mu.Unlock()
+		return core.CommandOutput{Status: 0}, nil
+	}}
+	recorded := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(purposes)
+	}
+	resetRecorded := func() {
+		mu.Lock()
+		purposes = nil
+		mu.Unlock()
+	}
 	err := store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
 		owner, err := store.Require(ctx, childID)
+		if err != nil {
+			return err
+		}
+		backend, workerRoot, err := controller.workerPlacement(ctx, childID)
 		if err != nil {
 			return err
 		}
@@ -585,6 +604,17 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 		if intent, err := store.LoadWorkerRestart(childID); err != nil || intent == nil {
 			t.Fatalf("attempt 1 left no restart intent: intent=%v err=%v", intent, err)
 		}
+		// Control: with attempt 1's intent left in place, a same-permit
+		// launch on the child's real placement is refused before any
+		// command runs.
+		resetRecorded()
+		err = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &backend, workerRoot, &core.GithubConfig{}, nil)
+		if err == nil || !strings.Contains(err.Error(), "worker replacement has already launched") {
+			t.Fatalf("launch with attempt 1's intent left = %v, want the duplicate-launch refusal", err)
+		}
+		if len(recorded()) != 0 {
+			t.Fatalf("the refused launch ran commands first: %q", recorded())
+		}
 		if err := controller.finishFailedStartupControlled(ctx, childID, executor, true); err != nil {
 			return err
 		}
@@ -595,11 +625,14 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 		if intent != nil {
 			t.Fatal("retry cleanup left attempt 1's restart intent behind")
 		}
-		// Attempt 2 under the same permit must pass the launch gate. Any
-		// later error is fixture plumbing, not the duplicate-launch refusal.
-		err = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &locator, workerRoot, &core.GithubConfig{}, nil)
-		if err != nil && strings.Contains(err.Error(), "worker replacement has already launched") {
-			t.Fatalf("attempt 2 was refused as a duplicate launch: %v", err)
+		// Attempt 2 under the same permit must reach the launch command.
+		resetRecorded()
+		err = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &backend, workerRoot, &core.GithubConfig{}, nil)
+		if err != nil {
+			t.Fatalf("attempt 2 launch failed: %v (purposes=%q)", err, recorded())
+		}
+		if !slices.Contains(recorded(), "start detached Mjolnir worker") {
+			t.Fatalf("attempt 2 never issued the launch command: %q", recorded())
 		}
 		return nil
 	})

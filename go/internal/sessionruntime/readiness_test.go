@@ -760,6 +760,59 @@ func TestStartupConnectFailsAtTheCeilingNamingTheStepALiveWorkerNeverLeft(t *tes
 	})
 }
 
+// aliveThenUnprobeableWorker is found alive on one step by its first
+// probe and cannot be probed after that.
+type aliveThenUnprobeableWorker struct {
+	inspections atomic.Int64
+}
+
+func (w *aliveThenUnprobeableWorker) connectAttempt(context.Context) (string, error) {
+	return "", errors.New("connect attempt refused")
+}
+
+func (w *aliveThenUnprobeableWorker) inspect(context.Context, *atomic.Bool) (workerstaging.WorkerProbe, error) {
+	if w.inspections.Add(1) == 1 {
+		return workerstaging.WorkerProbe{
+			Pids: []uint32{41},
+			Startup: &workerstaging.WorkerStartupRecord{
+				Step:  "durable-relay",
+				Steps: []workerstaging.WorkerStartupStep{{Step: "durable-relay"}},
+			},
+		}, nil
+	}
+	return workerstaging.WorkerProbe{}, errors.New("the worker could not be reached")
+}
+
+// A worker seen alive on a step, after which every probe fails, fails at
+// the ceiling naming that step and the probe failure — not as still
+// alive, which only an earlier probe saw.
+func TestStartupConnectNamesTheLastStepWhenLaterProbesFail(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		defer settleBubble()
+		worker := &aliveThenUnprobeableWorker{}
+		started := time.Now()
+
+		_, err := connectToStartingWorker[string](context.Background(), worker, idleExecutor(), workerStartupConnectTimeout)
+		if err == nil {
+			t.Fatal("a worker that never accepts was connected")
+		}
+
+		if elapsed := time.Since(started); elapsed != workerStartupConnectCeiling {
+			t.Fatalf("a live sighting must be waited for up to the ceiling, took %v", elapsed)
+		}
+		reported := err.Error()
+		if !strings.Contains(reported, "durable-relay") {
+			t.Fatal(reported)
+		}
+		if !strings.Contains(reported, "the worker could not be reached") {
+			t.Fatal(reported)
+		}
+		if strings.Contains(reported, "still alive") {
+			t.Fatal(reported)
+		}
+	})
+}
+
 // A live worker slow on the durable-relay step under CPU saturation stays
 // on that one step for 80 s while the connect attempt hangs, then binds
 // and serves. The wait must succeed, not fail the worker at 60 s.
