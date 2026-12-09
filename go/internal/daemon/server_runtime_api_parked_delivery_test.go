@@ -192,11 +192,14 @@ func TestSendMessageCatchUpAcceptsAnAcceleratedDeliveryWithoutDuplicatingIt(t *t
 	}
 	recordMailboxReceipt(t, key, commandID, 17)
 	exports := newParkingTestExports(core.SessionStateRunning, nil, true)
-	backend, _ := parkedScriptedBackend(exports, "child-1")
+	backend, script := parkedScriptedBackend(exports, "child-1")
 	request := core.SubagentToolRequest{RequestID: requestID, CreatedAtMs: 7, Action: core.SubagentToolActionSendMessage{ChildSessionID: "child-1", Message: "keep going"}}
 	answer := backend.executeSubagentToolPrepared(t.Context(), "parent-1", request, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 	if answer.IsError {
 		t.Fatal(answer.Message)
+	}
+	if submitted, ok, _ := script.submitted.TryRecv(); ok {
+		t.Fatalf("accelerated catch-up unexpectedly submitted a relay command: %#v", submitted)
 	}
 	var result map[string]any
 	if err := json.Unmarshal([]byte(answer.Message), &result); err != nil {
