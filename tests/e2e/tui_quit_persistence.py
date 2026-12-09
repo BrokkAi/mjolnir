@@ -102,7 +102,10 @@ def visible_drafts(lab: Lab) -> list[dict[str, Any]]:
             if not isinstance(drafts, list):
                 raise ScenarioFailure(f"workspace drafts omitted drafts: {value!r}")
             return drafts
-    raise ScenarioFailure(f"workspace drafts omitted workspace {lab.workspace_id}: {value!r}")
+    # Workspaces with no drafts are omitted from the listing entirely (both
+    # before the first async save lands and after retirement), which simply
+    # means this workspace currently has none.
+    return []
 
 
 def active_rows(lab: Lab, session_id: str, owner_pid: int) -> list[dict[str, Any]]:

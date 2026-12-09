@@ -25,12 +25,14 @@ from tui_components_tmux import Evidence, REPO_ROOT, TmuxController, locate_text
 
 def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> None:
     def click(label: str, *, last: bool = True) -> None:
-        screen = tmux.wait_for(label)
+        tmux.wait_for(label)
         # A control takes clicks once the frame that drew it has registered
         # it; clicking in the same instant the label appears can land
         # before that (the components harness settles the same way).
+        # Re-locate after the settle too: filtering or resizing can move
+        # the control between the wait and the click.
         time.sleep(0.3 * TIMEOUT_SCALE)
-        x, y = locate_text(screen, label, last=last)
+        x, y = locate_text(tmux.capture(), label, last=last)
         tmux.mouse_click(x + max(1, len(label) // 2), y)
 
     def absent(label: str) -> None:
@@ -199,16 +201,17 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
     tmux.send_prefix(":")
     tmux.wait_for("Commands")
     tmux.wait_for("Search commands…")
-    name("web")
+    # Filter to the sole match so it is the selected row: a broader query
+    # ("web") matches several commands and paste filtering can leave
+    # another match selected for Run. Clicking the row itself would run
+    # the command immediately (no Run button left to click).
+    name("web viewer")
     tmux.wait_for("Web viewer")
-    # Filtering by paste can leave another match selected; click the row
-    # itself so Run executes Web viewer.
-    click("Web viewer")
     click("  Run  ")
     tmux.wait_for("Web viewer")
     dismiss_modal("Web viewer")
     absent("Web viewer")
-    record("palette-run", "open the palette, search web, and Run", "the Web viewer opens from the palette and closes by mouse")
+    record("palette-run", "open the palette, search web viewer, and Run", "the Web viewer opens from the palette and closes by mouse")
 
     # Notices have a four-second minimum reading period before input dismisses them.
     time.sleep(4.1)
