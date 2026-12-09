@@ -33,11 +33,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// noSSHConfig keeps the host's ~/.ssh/config out of an ssh the fixture runs:
-// OpenSSH reads the per-user file from the account's home directory, not
-// from $HOME, so a `Host *` rule (User, ProxyJump, ProxyCommand) of whoever
-// runs the tests would otherwise apply.
-var noSSHConfig = []string{"-F", "/dev/null"}
+// noSSHConfig keeps the host's ssh state out of an ssh the fixture runs.
+// OpenSSH reads the per-user file from the account's home directory, not from
+// $HOME, so a `Host *` rule (User, ProxyJump, ProxyCommand) of whoever runs the
+// tests would otherwise apply. An authentication agent inherited through
+// SSH_AUTH_SOCK is not offered either: with many keys it would use up sshd's
+// MaxAuthTries before OpenSSH tries the fixture's own key.
+var noSSHConfig = []string{"-F", "/dev/null", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"}
 
 type sshd struct {
 	*groupChild
@@ -442,7 +444,10 @@ func TestFullMigrationAndDryRunOverRealSshd(t *testing.T) {
 		t.Fatal(err)
 	}
 	knownHosts := "--source-ssh-arg=UserKnownHostsFile=" + filepath.Join(w.a.path(), "config/ec2/fixture/known_hosts")
-	noConfig := []string{"--source-ssh-arg=-F", "--source-ssh-arg=/dev/null"}
+	var noConfig []string
+	for _, arg := range noSSHConfig {
+		noConfig = append(noConfig, "--source-ssh-arg="+arg)
+	}
 	destinationEntries := readDirNames(t, w.b.path())
 	logDir := filepath.Join(w.a.path(), "data/logs")
 	logsBefore := readDirNames(t, logDir)
@@ -804,6 +809,8 @@ func (r *hookedReceiver) kill(t testing.TB) {
 }
 
 // teardown closes the channel for good, then kills and confirms what started.
+// It is safe to call again: the test calls it where the receiver must be gone,
+// and the cleanup calls it for whatever is left.
 func (r *hookedReceiver) teardown(t testing.TB, storage *daemonStorage) {
 	r.mu.Lock()
 	r.closed = true
@@ -907,13 +914,18 @@ func TestEmptyDestinationResumesOnlyMatchingMigrationFence(t *testing.T) {
 	success(t, w.endpoint(false))
 	hooks := w.hooksDir
 	log := filepath.Join(w.a.path(), "fenced-migration.log")
-	migration := startMigration(t, withHook(w.migrationCommand(nil, ""), "migrate_after_fence", hooks), log)
+	// The destination receiver runs in an ssh session of its own, which killing
+	// the migration does not end. Its supervisor is shut down before the retry,
+	// which confirms the receiver gone and its lock released.
+	receiver := w.hookedReceiver("migrate_after_fence")
+	migration := startMigration(t, withHook(w.migrationCommand(nil, "migrate_after_fence"), "migrate_after_fence", hooks), log)
 	marker := filepath.Join(hooks, "migrate_after_fence.reached")
 	waitForHook(t, migration, marker, log, "migration exited before fencing", "migration did not fence source")
 	migration.killGroup()
 	if waitChild(t, migration).Success() {
 		t.Fatal("the killed migration succeeded")
 	}
+	receiver.teardown(t, w.b)
 	stage := filepath.Join(w.b.path(), "data/.mj-migrate-stage")
 	idBytes, err := os.ReadFile(filepath.Join(stage, "stage-id"))
 	if err != nil {
