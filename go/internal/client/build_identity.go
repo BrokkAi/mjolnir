@@ -148,6 +148,26 @@ func (b BuildIdentity) Describe() string {
 	return text
 }
 
+// DaemonStamps is how a dashboard names this build as the daemon it is
+// using, longest first so a narrow pane can take the longest that fits:
+// `daemon go 3.1.0+19485f17`, `daemon go 3.1.0`, `daemon go`. A daemon that
+// does not say which build it is has no last form.
+func (b BuildIdentity) DaemonStamps() []string {
+	build := ""
+	if b.implementation != nil {
+		build = " " + b.implementation.ID()
+	}
+	var stamps []string
+	if b.revision != nil {
+		stamps = append(stamps, "daemon"+build+" "+b.version+"+"+(*b.revision)[:8])
+	}
+	stamps = append(stamps, "daemon"+build+" "+b.version)
+	if build != "" {
+		stamps = append(stamps, "daemon"+build)
+	}
+	return stamps
+}
+
 // buildIdentityTimestamp is chrono's DateTime::from_timestamp: false outside
 // the range chrono represents (years -262143 to 262142).
 func buildIdentityTimestamp(seconds, nanos int64) (time.Time, bool) {

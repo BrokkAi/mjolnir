@@ -2222,6 +2222,9 @@ func (c *DaemonClient) replace(next *DaemonClient) {
 
 func (c *DaemonClient) Pid() uint32 { return c.metadata.Pid }
 
+// BuildVersion is the `build_version` the connected daemon published.
+func (c *DaemonClient) BuildVersion() string { return c.metadata.BuildVersion }
+
 // Connector is the connector-owned SSH origin; never inferred from
 // daemon-host placement.
 func (c *DaemonClient) Connector() *DaemonConnector { return c.connector }

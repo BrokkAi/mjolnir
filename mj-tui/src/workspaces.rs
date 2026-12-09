@@ -1286,6 +1286,23 @@ pub(crate) fn render_workspace_tabs(frame: &mut Frame, area: Rect, dashboard: &m
     if usize::from(area.width) >= title_width + stamp_width + BORDER_CORNER_CELLS {
         block = block.title(stamp);
     }
+    // The top border names this client's build; the bottom one names the
+    // daemon it is using, which can be the other build or another release.
+    // The longest form that fits is drawn, so a narrow sidebar still says
+    // whether the daemon is the Rust or the Go build.
+    if let Some(daemon) = dashboard
+        .daemon_stamps
+        .iter()
+        .map(|stamp| {
+            Line::from(Span::styled(
+                format!(" {stamp} "),
+                theme::muted().remove_modifier(Modifier::BOLD),
+            ))
+        })
+        .find(|stamp| usize::from(area.width) >= stamp.width() + BORDER_CORNER_CELLS)
+    {
+        block = block.title_bottom(daemon.right_aligned());
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
