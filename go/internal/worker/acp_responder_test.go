@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,26 +35,84 @@ func (o responderOutput) Write(data []byte) (int, error) {
 func (responderOutput) Close() error { return nil }
 
 // stalledOutput is a harness that stopped reading its stdin: Write waits
-// until release is closed, then fails as a closed pipe does.
+// until the output is released or closed, then fails as a closed pipe does.
 type stalledOutput struct {
 	writing chan struct{}
-	release chan struct{}
+	freed   chan struct{}
+	once    sync.Once
 }
 
-func (o stalledOutput) Write([]byte) (int, error) {
+func newStalledOutput() *stalledOutput {
+	return &stalledOutput{writing: make(chan struct{}, 1), freed: make(chan struct{})}
+}
+
+func (o *stalledOutput) Write([]byte) (int, error) {
 	select {
 	case o.writing <- struct{}{}:
 	default:
 	}
-	<-o.release
+	<-o.freed
 	return 0, io.ErrClosedPipe
 }
 
-func (stalledOutput) Close() error { return nil }
+// release lets the stalled write fail.
+func (o *stalledOutput) release() { o.once.Do(func() { close(o.freed) }) }
+
+// Close fails a write in flight, as closing a pipe does.
+func (o *stalledOutput) Close() error {
+	o.release()
+	return nil
+}
+
+// recordingOutput is a harness that reads everything and keeps the frames
+// in the order they were written.
+type recordingOutput struct {
+	mu     sync.Mutex
+	frames []string
+}
+
+func (o *recordingOutput) Write(data []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, line := range strings.Split(string(data), "\n") {
+		if line != "" {
+			o.frames = append(o.frames, line)
+		}
+	}
+	return len(data), nil
+}
+
+func (*recordingOutput) Close() error { return nil }
+
+// index is the position of the first frame containing text, or -1.
+func (o *recordingOutput) index(text string) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for position, frame := range o.frames {
+		if strings.Contains(frame, text) {
+			return position
+		}
+	}
+	return -1
+}
+
+// guardianHandler reviews each request with d's guardian and closes returned
+// when the review ends.
+func guardianHandler(d *bridgeDriver, returned chan struct{}) acp.Handler {
+	return func(ctx context.Context, _ string, params json.RawMessage) (any, error) {
+		defer close(returned)
+		var request schema.RequestPermissionRequest
+		if err := json.Unmarshal(params, &request); err != nil {
+			return nil, err
+		}
+		answer, _, _, _, err := d.guardianReview(ctx, &request, map[string]any{"command": "make deploy"})
+		return answer, err
+	}
+}
 
 // serveRequest delivers one request to handler over a real connection whose
 // output is output, and closes the connection when the test ends.
-func serveRequest(t *testing.T, handler acp.Handler, output io.WriteCloser, method string, params any) {
+func serveRequest(t *testing.T, handler acp.Handler, output io.WriteCloser, method string, params any) *acp.Connection {
 	t.Helper()
 	reader, writer := io.Pipe()
 	connection := acp.Connect(reader, output, handler, nil)
@@ -66,6 +125,7 @@ func serveRequest(t *testing.T, handler acp.Handler, output io.WriteCloser, meth
 		t.Fatal(err)
 	}
 	go func() { _, _ = writer.Write(append(encoded, '\n')) }()
+	return connection
 }
 
 // A guardian allow is recorded, and its journal slot used, only when the
@@ -215,20 +275,9 @@ func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testi
 	events := newRuntimeEventQueue(1)
 	d, spec := guardianReservationDriver(t, endpoint, events)
 	returned := make(chan struct{})
-	handler := func(ctx context.Context, _ string, params json.RawMessage) (any, error) {
-		defer close(returned)
-		var request schema.RequestPermissionRequest
-		if err := json.Unmarshal(params, &request); err != nil {
-			return nil, err
-		}
-		answer, _, _, _, err := d.guardianReview(ctx, &request, map[string]any{"command": "make deploy"})
-		return answer, err
-	}
-	output := stalledOutput{writing: make(chan struct{}, 1), release: make(chan struct{})}
-	serveRequest(t, handler, output, "session/request_permission", guardianReservationRequest())
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(output.release) }) }
-	t.Cleanup(release)
+	output := newStalledOutput()
+	t.Cleanup(output.release)
+	serveRequest(t, guardianHandler(d, returned), output, "session/request_permission", guardianReservationRequest())
 	allowGuardianReview(t, endpoint)
 	select {
 	case <-output.writing:
@@ -256,11 +305,148 @@ func TestAGuardianAnswerStalledOnTheHarnessDoesNotHoldTheWithdrawalLock(t *testi
 		t.Fatal("the review returned before its answer was written")
 	default:
 	}
-	release()
+	output.release()
 	select {
 	case <-returned:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the review did not end once the write failed")
+	}
+	if reviews := spec.TurnContext.PriorGuardianReviews(); len(reviews) != 0 {
+		t.Fatalf("a review the peer never received was recorded: %#v", reviews)
+	}
+	if free := events.availableCapacity(); free != 1 {
+		t.Fatalf("the journal slot was not released: %d free", free)
+	}
+}
+
+// turnWithdrawn is whether the bridge's turn has been withdrawn.
+func turnWithdrawn(d *bridgeDriver) bool {
+	state := d.pending.bridge.owner.lockState()
+	defer d.pending.bridge.owner.mu.Unlock()
+	_, withdrawn := state.withdrawnTurns[d.pending.bridge.id]
+	return withdrawn
+}
+
+// A turn's `session/cancel` follows a verdict that settled before the turn
+// was withdrawn: the verdict is stopped between its settlement and its write,
+// the cancel starts, and only once the verdict is written may the cancel be.
+func TestACancelWaitsForAnApprovedGuardianAnswerBeforeSendingSessionCancel(t *testing.T) {
+	endpoint := &GuardianEndpoint{}
+	events := newRuntimeEventQueue(1)
+	d, spec := guardianReservationDriver(t, endpoint, events)
+	settled := make(chan struct{})
+	proceed := make(chan struct{})
+	var proceedOnce sync.Once
+	d.respond = func(ctx context.Context, value any) error {
+		close(settled)
+		<-proceed
+		return respondToRequest(ctx, value)
+	}
+	returned := make(chan struct{})
+	output := &recordingOutput{}
+	connection := serveRequest(t, guardianHandler(d, returned), output, "session/request_permission", guardianReservationRequest())
+	// Cleanups run last in, first out: the verdict is released before the
+	// connection closes, so a failed test does not hang on it.
+	t.Cleanup(func() { proceedOnce.Do(func() { close(proceed) }) })
+	allowGuardianReview(t, endpoint)
+	select {
+	case <-settled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the guardian's verdict never settled")
+	}
+	terminals, err := NewTerminalRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled := make(chan error, 1)
+	go func() {
+		cancelled <- cancelPromptTurn(context.Background(), connection, "session", terminals, d.pending)
+	}()
+	// The turn is withdrawn at once, without waiting for the verdict's write
+	// (beginPromptCancel runs on the relay writer).
+	for deadline := time.Now().Add(10 * time.Second); !turnWithdrawn(d); {
+		if time.Now().After(deadline) {
+			t.Fatal("the withdrawal waits on the guardian's verdict")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-cancelled:
+		t.Fatal("the cancel finished before the settled verdict was written")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if at := output.index("session/cancel"); at >= 0 {
+		t.Fatalf("session/cancel was written before the verdict: frame %d", at)
+	}
+	proceedOnce.Do(func() { close(proceed) })
+	select {
+	case err := <-cancelled:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the cancel did not finish once the verdict was written")
+	}
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the review did not end")
+	}
+	verdict, cancel := output.index(`"result"`), output.index("session/cancel")
+	if verdict < 0 || cancel < 0 || verdict > cancel {
+		t.Fatalf("verdict at frame %d, cancel at frame %d: %q", verdict, cancel, output.frames)
+	}
+	if reviews := spec.TurnContext.PriorGuardianReviews(); len(reviews) != 1 {
+		t.Fatalf("the written verdict was not recorded: %#v", reviews)
+	}
+}
+
+// Closing the connection frees a guardian answer stalled on the harness and
+// the cancel that waits for it, so neither outlives the connection.
+func TestClosingTheConnectionEndsAStalledGuardianAnswerAndTheCancelWaitingOnIt(t *testing.T) {
+	endpoint := &GuardianEndpoint{}
+	events := newRuntimeEventQueue(1)
+	d, spec := guardianReservationDriver(t, endpoint, events)
+	returned := make(chan struct{})
+	output := newStalledOutput()
+	t.Cleanup(output.release)
+	connection := serveRequest(t, guardianHandler(d, returned), output, "session/request_permission", guardianReservationRequest())
+	allowGuardianReview(t, endpoint)
+	select {
+	case <-output.writing:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the guardian's answer was never written")
+	}
+	terminals, err := NewTerminalRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled := make(chan error, 1)
+	go func() {
+		cancelled <- cancelPromptTurn(context.Background(), connection, "session", terminals, d.pending)
+	}()
+	select {
+	case <-cancelled:
+		t.Fatal("the cancel finished while the verdict was still being written")
+	case <-time.After(100 * time.Millisecond):
+	}
+	_ = connection.Close()
+	for _, ended := range []struct {
+		name string
+		done <-chan struct{}
+	}{
+		{"the review", returned},
+		{"the cancel", func() <-chan struct{} {
+			done := make(chan struct{})
+			go func() { <-cancelled; close(done) }()
+			return done
+		}()},
+	} {
+		select {
+		case <-ended.done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s outlived the closed connection", ended.name)
+		}
 	}
 	if reviews := spec.TurnContext.PriorGuardianReviews(); len(reviews) != 0 {
 		t.Fatalf("a review the peer never received was recorded: %#v", reviews)
