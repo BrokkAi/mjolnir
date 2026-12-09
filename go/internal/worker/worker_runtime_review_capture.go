@@ -73,7 +73,7 @@ func (c *reviewCapture) run(ctx context.Context, request core.ReviewerRequest) (
 	git := checkpoint.SystemGit{}
 	switch request := request.(type) {
 	case core.ReviewerRequestCaptureDelta:
-		return c.captureDelta(ctx, request.Repositories, request.DefaultBase)
+		return c.captureDelta(ctx, request.Repositories, request.DefaultBase, request.ChainHeads)
 	case core.ReviewerRequestRecordReviewed:
 		for _, root := range slices.Sorted(maps.Keys(request.Trees)) {
 			tree, commit := request.Trees[root][0], request.Trees[root][1]
@@ -117,7 +117,7 @@ func (c *reviewCapture) roots() []string {
 // Git work is blocking and can take a moment on a large tree, so it runs
 // on the blocking pool rather than on the runtime that also serves the
 // primary session's relay.
-func (c *reviewCapture) captureDelta(ctx context.Context, requested *[]string, defaultBase bool) (core.RelayResponseBody, error) {
+func (c *reviewCapture) captureDelta(ctx context.Context, requested *[]string, defaultBase bool, chainHeads map[string]string) (core.RelayResponseBody, error) {
 	git := checkpoint.SystemGit{}
 	discovered := workerreview.DiscoverRepositories(git, c.roots())
 	repositories, origins := discovered, map[string]string{}
@@ -129,6 +129,7 @@ func (c *reviewCapture) captureDelta(ctx context.Context, requested *[]string, d
 		}
 	}
 	deltas := []core.RepoDelta{}
+	var landedRoots []string
 	for _, root := range repositories {
 		var start *string
 		var err error
@@ -157,8 +158,20 @@ func (c *reviewCapture) captureDelta(ctx context.Context, requested *[]string, d
 		head := capture.HeadCommit
 		delta.HeadCommit = &head
 		deltas = append(deltas, delta)
+		if tracked := chainHeads[root]; tracked != "" {
+			landed, err := workerreview.CommitLandedOnRemoteDefault(git, root, tracked, capture)
+			if err != nil {
+				return nil, err
+			}
+			if landed {
+				landedRoots = append(landedRoots, root)
+			}
+		}
 	}
-	return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadReviewDelta{Repositories: deltas}}, nil
+	if len(landedRoots) > 0 {
+		slices.SortFunc(landedRoots, core.ComparePaths)
+	}
+	return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadReviewDelta{Repositories: deltas, LandedRoots: landedRoots}}, nil
 }
 
 // resolveRepositories names the repository root each path selects and
