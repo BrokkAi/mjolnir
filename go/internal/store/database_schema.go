@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -623,32 +624,31 @@ func (r *reader) Close() {
 		_ = connection.Close()
 		return
 	}
-	var stale []*Connection
+	type sweepCandidate struct {
+		path       string
+		identities []storeIdentity
+	}
+	var candidates []sweepCandidate
 	idleReaders.Lock()
 	if idleReaders.byPath == nil {
 		idleReaders.byPath = map[string][]idleReader{}
 	}
 	readers, existed := idleReaders.byPath[home.path]
 	if !existed {
-		// Sweep idle handles for store paths that have been removed or
-		// replaced (e.g. temporary test stores deleted by t.TempDir()) so
-		// closed-out paths never accumulate SQLite handles or database/sql
-		// opener goroutines across a process's lifetime.
+		// Snapshot other pooled paths so filesystem probes run outside
+		// idleReaders.Lock() and a slow filesystem cannot stall other stores.
 		for otherPath, otherReaders := range idleReaders.byPath {
-			current, ok := storeIdentityOf(otherPath)
-			kept := otherReaders[:0]
+			if len(otherReaders) == 0 {
+				delete(idleReaders.byPath, otherPath)
+				continue
+			}
+			ids := make([]storeIdentity, 0, len(otherReaders))
 			for _, idle := range otherReaders {
-				if ok && idle.identity == current {
-					kept = append(kept, idle)
-				} else {
-					stale = append(stale, idle.connection)
+				if !slices.Contains(ids, idle.identity) {
+					ids = append(ids, idle.identity)
 				}
 			}
-			if len(kept) == 0 {
-				delete(idleReaders.byPath, otherPath)
-			} else {
-				idleReaders.byPath[otherPath] = kept
-			}
+			candidates = append(candidates, sweepCandidate{path: otherPath, identities: ids})
 		}
 	}
 	if len(readers) >= idleReadersPerStore {
@@ -658,6 +658,49 @@ func (r *reader) Close() {
 		idleReaders.byPath[home.path] = append(readers, idleReader{connection: connection, identity: home.identity})
 		idleReaders.Unlock()
 	}
+	if len(candidates) == 0 {
+		return
+	}
+	// Probe outside the lock, then evict only the specific observed stale
+	// identities so a newly recreated file at the same path is never touched.
+	type evictedIdentity struct {
+		path     string
+		identity storeIdentity
+	}
+	var evicted []evictedIdentity
+	for _, candidate := range candidates {
+		current, ok := storeIdentityOf(candidate.path)
+		for _, id := range candidate.identities {
+			if !ok || current != id {
+				evicted = append(evicted, evictedIdentity{path: candidate.path, identity: id})
+			}
+		}
+	}
+	if len(evicted) == 0 {
+		return
+	}
+	var stale []*Connection
+	idleReaders.Lock()
+	for _, target := range evicted {
+		otherReaders, present := idleReaders.byPath[target.path]
+		if !present {
+			continue
+		}
+		kept := otherReaders[:0]
+		for _, idle := range otherReaders {
+			if idle.identity == target.identity {
+				stale = append(stale, idle.connection)
+			} else {
+				kept = append(kept, idle)
+			}
+		}
+		if len(kept) == 0 {
+			delete(idleReaders.byPath, target.path)
+		} else {
+			idleReaders.byPath[target.path] = kept
+		}
+	}
+	idleReaders.Unlock()
 	for _, conn := range stale {
 		_ = conn.Close()
 	}

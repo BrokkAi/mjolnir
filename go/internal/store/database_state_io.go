@@ -3,6 +3,7 @@
 package store
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -880,10 +881,10 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 			}
 			if storedBody == string(body) {
 				matchedSpills[item.StableID] = struct{}{}
-			} else if legacyBody, err := json.Marshal(item.Body); err == nil && storedBody == string(legacyBody) {
+			} else if legacyBody, err := legacyDatabaseMarshalJSON(item.Body); err == nil && storedBody == string(legacyBody) {
 				// Preserve spill rows written by a baseline build whose
-				// encoding/json escaped HTML characters or U+2028/U+2029,
-				// without relaxing byte equality for damaged rows.
+				// SetEscapeHTML(false) encoder preserved HTML characters while
+				// escaping U+2028/U+2029, without relaxing byte equality.
 				matchedSpills[item.StableID] = struct{}{}
 			}
 		}
@@ -908,6 +909,19 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 		return replaceMaterializedQueue(tx, materialized.SessionID, materialized.QueuedPrompts)
 	}
 	return nil
+}
+
+// legacyDatabaseMarshalJSON is the pre-SerdeJSON store encoder: compact
+// encoding/json with SetEscapeHTML(false), which kept <, >, & literal while
+// still escaping U+2028 and U+2029.
+func legacyDatabaseMarshalJSON(v any) ([]byte, error) {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
 }
 
 // transcriptStorageMetadata is the item kind, settled flag and update
