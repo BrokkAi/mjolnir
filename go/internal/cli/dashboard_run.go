@@ -122,12 +122,12 @@ func startFeedArm[T any](arms *loopArms, name string, gate *time.Time, feed *dae
 
 // runDashboardForWorkspace runs the dashboard over loaded until the person
 // quits, detaches, or an upgraded daemon asks the terminal to restart.
-func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, screen *dashboardScreen, openWorkspaceManager bool, goStart *dashboardGo, daemonPresence *async.WatchCell[DaemonPresence], resume *upgradeResume, updateNotice controller.StartupUpdateNotice, hooks DaemonHooks) (exit dashboardExit, runErr error) {
+func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, screen *dashboardScreen, openWorkspaceManager bool, goStart *dashboardGo, daemonPresence *async.WatchCell[DaemonPresence], daemonBuild *async.WatchCell[string], resume *upgradeResume, updateNotice controller.StartupUpdateNotice, hooks DaemonHooks) (exit dashboardExit, runErr error) {
 	// The loop's scheduler statistics are the OS thread's, and Rust's loop
 	// never leaves the main thread; see dashboard_loop_stalls.go.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	c, err := openDashboardContext(loaded, screen.terminal, screen.events, daemonPresence, hooks)
+	c, err := openDashboardContext(loaded, screen.terminal, screen.events, daemonPresence, daemonBuild, hooks)
 	if err != nil {
 		// Rust moves the terminal guard into open, which drops it on failure.
 		screen.terminal.close()
@@ -238,6 +238,13 @@ func runDashboardForWorkspace(ctx context.Context, loaded loadedDashboard, scree
 	// The watches wake on a send after their channel was taken, so the
 	// channels are taken once and renewed only after each wake.
 	presenceChanged := c.daemonPresence.Changed()
+	daemonBuildChanged := c.daemonBuild.Changed()
+	// The keep-alive's first refresh usually lands before this loop exists,
+	// and a wake is only for a send after the channel was taken. Read what
+	// it has already reported, after taking the channel so nothing falls
+	// between the two. (A tokio watch receiver sees that earlier send as a
+	// change by itself.)
+	c.dashboard.SetDaemonBuild(c.daemonBuild.Borrow())
 	criticalChanged := c.criticalOperationsChanged.Changed()
 	// stashed are the feeds whose message a losing wait took and the feed
 	// holds for the next drain.
@@ -415,6 +422,7 @@ loop:
 			wokeSplash
 			wokeClock
 			wokeAnimation
+			wokeDaemonBuild
 			wokePresence
 			wokeAutoAfk
 			wokeCritical
@@ -454,6 +462,8 @@ loop:
 						woke = wokeClock
 					case <-animationC:
 						woke = wokeAnimation
+					case <-daemonBuildChanged:
+						woke = wokeDaemonBuild
 					case <-presenceChanged:
 						woke = wokePresence
 					case autoAfkError, autoAfkOK = <-autoAfkErrors:
@@ -478,6 +488,8 @@ loop:
 							woke = wokeClock
 						case <-animationC:
 							woke = wokeAnimation
+						case <-daemonBuildChanged:
+							woke = wokeDaemonBuild
 						case <-presenceChanged:
 							woke = wokePresence
 						case autoAfkError, autoAfkOK = <-autoAfkErrors:
@@ -597,6 +609,14 @@ loop:
 				}
 			}
 			if changed {
+				pacer.mark()
+			}
+		case wokeDaemonBuild:
+			// Which daemon is in use: the keep-alive reports the build of
+			// the daemon it attached to, and the Workspaces pane shows it.
+			c.loopStalls.woke("daemon_build")
+			daemonBuildChanged = c.daemonBuild.Changed()
+			if c.dashboard.SetDaemonBuild(c.daemonBuild.Borrow()) {
 				pacer.mark()
 			}
 		case wokePresence:
@@ -1069,7 +1089,7 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 
 // openDashboardContext takes the terminal and starts every background feed
 // over the state loaded before it (DashboardContext::open).
-func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, events terminalEvents, daemonPresence *async.WatchCell[DaemonPresence], hooks DaemonHooks) (*dashboardContext, error) {
+func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, events terminalEvents, daemonPresence *async.WatchCell[DaemonPresence], daemonBuild *async.WatchCell[string], hooks DaemonHooks) (*dashboardContext, error) {
 	workspaceNames := make(map[string]string, len(loaded.workspaces))
 	for _, workspace := range loaded.workspaces {
 		workspaceNames[workspace.ID] = workspace.Name
@@ -1195,6 +1215,7 @@ func openDashboardContext(loaded loadedDashboard, terminal *terminalGuard, event
 		criticalOperationsChanged:       criticalOperationsChanged,
 		loopStalls:                      newLoopStallsMeter(),
 		daemonPresence:                  daemonPresence,
+		daemonBuild:                     daemonBuild,
 		autoAfk:                         newAutoAfkReporter(autoAfkEnabled, autoAfkAway),
 		quota:                           daemonfeed.NewFeed[wiretypes.QuotaSnapshot](daemonfeed.NewWatchSource(remoteWorker.Quotas)),
 		worker:                          daemonfeed.NewFeed[sessionruntime.SessionManagerUpdate](daemonfeed.NewSessionManagerSource(remoteWorker.Updates)),

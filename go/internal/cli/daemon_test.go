@@ -501,6 +501,10 @@ func TestAttachmentReportsUpgradeRefusalWithinTheSameRefresh(t *testing.T) {
 	})
 	cancellation, cancel := context.WithCancel(context.Background())
 	attachment := MaintainAttachment(cancellation, "display-client")
+	// No refresh has attached yet, so no daemon is named as the one in use.
+	if build := attachment.DaemonBuild.Borrow(); build != "" {
+		t.Fatalf("daemon build = %q before any refresh attached", build)
+	}
 	changed := attachment.Presence.Changed()
 	select {
 	case <-changed:
@@ -518,6 +522,10 @@ func TestAttachmentReportsUpgradeRefusalWithinTheSameRefresh(t *testing.T) {
 	}
 	if presence := attachment.Presence.Borrow(); presence != (DaemonPresenceMissing{Reason: "daemon upgrade handoff is in progress"}) {
 		t.Fatalf("presence = %#v", presence)
+	}
+	// A daemon that refuses the attachment is not the daemon in use.
+	if build := attachment.DaemonBuild.Borrow(); build != "" {
+		t.Fatalf("daemon build = %q after the refusal", build)
 	}
 	controlErr, err := control.Join(context.Background())
 	check(t, err)

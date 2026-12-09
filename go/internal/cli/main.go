@@ -2392,7 +2392,7 @@ func runWorkspaceDashboard(ctx context.Context, requestedWorkspace *string, open
 			screen, runErr = enterDashboardScreen()
 		}
 		if runErr == nil {
-			result, runErr = runDashboardForWorkspace(ctx, *started.loaded, screen, openWorkspaceManager, startGo, attachment.Presence, resume, updateNotice, hooks)
+			result, runErr = runDashboardForWorkspace(ctx, *started.loaded, screen, openWorkspaceManager, startGo, attachment.Presence, attachment.DaemonBuild, resume, updateNotice, hooks)
 		}
 	} else {
 		printNoninteractiveWelcome()

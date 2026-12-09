@@ -2333,7 +2333,10 @@ async fn run_workspace_dashboard(
                         screen,
                         open_workspace_manager,
                         go,
-                        attachment.presence,
+                        dashboard::DaemonReports {
+                            presence: attachment.presence,
+                            build: attachment.daemon_build,
+                        },
                         resume,
                         update_notice,
                     )

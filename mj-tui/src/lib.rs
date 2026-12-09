@@ -1087,6 +1087,10 @@ pub struct DashboardState {
     /// The build stamped on the workspace pane, as `v2.11.0 rust`. Tests render
     /// [`TEST_VERSION_LABEL`] instead.
     pub(crate) version_label: String,
+    /// How the Workspaces pane names the daemon this dashboard is using,
+    /// longest first; the pane draws the longest that fits. Empty while no
+    /// daemon answers. See [`DashboardState::set_daemon_build`].
+    pub(crate) daemon_stamps: Vec<String>,
     /// The one answer to which profiles and runtimes are there.
     pub(crate) availability: availability::Availability,
     /// Whether the local directories of configured projects exist, so the
@@ -1458,6 +1462,7 @@ impl DashboardState {
                     mj_core::config::Implementation::RUNNING.id()
                 )
             },
+            daemon_stamps: Vec::new(),
             availability: Default::default(),
             project_directory_checks: BTreeMap::new(),
             mount_history_refresh_pending: false,
