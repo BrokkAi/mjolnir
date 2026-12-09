@@ -10,17 +10,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // userShellFinished waits up to timeout for the next shell result on
 // received.
-func userShellFinished(t *testing.T, received <-chan core.RuntimeEvent, timeout time.Duration, failure string) core.UserShellResult {
+func userShellFinished(t *testing.T, received *async.MpscReceiver[core.RuntimeEvent], timeout time.Duration, failure string) core.UserShellResult {
 	t.Helper()
 	deadline := time.After(timeout)
 	for {
 		select {
-		case event := <-received:
+		case <-received.Ready():
+			event, _, _ := received.TryRecv()
 			if finished, ok := event.(core.RuntimeEventUserShellFinished); ok {
 				return finished.Result
 			}
@@ -67,7 +69,7 @@ func TestOutputKeepsHeadAndTailWithoutUnboundedGrowth(t *testing.T) {
 func TestUserShellDrainsMoreThanAPipeBufferFromBothStreams(t *testing.T) {
 	cwd := t.TempDir()
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	shells := NewUserShellRegistry(cwd, map[string]string{}, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
 	if err := shells.Start(

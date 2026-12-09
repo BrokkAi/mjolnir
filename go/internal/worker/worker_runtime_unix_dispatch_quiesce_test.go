@@ -133,7 +133,8 @@ func TestQuiescenceACPExitDrainsEventsDespiteLiveShellSender(t *testing.T) {
 		return coordinatorResult{accepted: accepted, err: err}
 	})
 	select {
-	case command := <-commands.receiver():
+	case <-commands.rx.Ready():
+		command, _, _ := commands.rx.TryRecv()
 		if prompt, ok := command.(CommandRequestPrompt); !ok || prompt.RequestID != "prompt-command" {
 			t.Fatalf("dispatched %#v", command)
 		}

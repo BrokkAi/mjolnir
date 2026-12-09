@@ -78,7 +78,7 @@ for line in sys.stdin:
 	runtime := acpFeaturesStart(spec)
 	sessionConfigConfigured(t, runtime.events)
 
-	runtime.commands <- CommandRequestSetConfig{RequestID: "choose", Key: "model", Value: "chosen"}
+	sendTestCommand(runtime.commands, CommandRequestSetConfig{RequestID: "choose", Key: "model", Value: "chosen"})
 	for {
 		event := sessionConfigNext(t, runtime.events)
 		if applied, ok := event.(core.RuntimeEventConfigApplied); ok && applied.RequestID == "choose" {
@@ -149,13 +149,14 @@ func TestWorkerOwnedModelRecoverySurvivesAdoptionUntilAnswerOrBridgeExit(t *test
 				t.Fatalf("questions %+v", baseline.Questions)
 			}
 		}
-		close(runtime.commands)
+		runtime.commands.rx.Close()
 		drained := make(chan struct{})
 		go func() {
 			defer close(drained)
 			for {
 				select {
-				case <-runtime.events:
+				case <-runtime.events.Ready():
+					runtime.events.TryRecv()
 				case <-time.After(time.Second):
 					return
 				}
@@ -254,7 +255,7 @@ for line in sys.stdin:
 				t.Fatalf("fault %q", *fault)
 			}
 		}
-		close(runtime.commands)
+		runtime.commands.rx.Close()
 		select {
 		case err := <-runtime.done:
 			if (err == nil) != (scenario.offerDefault || scenario.discovery) {

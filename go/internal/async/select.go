@@ -16,15 +16,17 @@ var signalClosed = func() chan struct{} {
 }()
 
 // Ready is closed once Recv would return at once: a value is queued, or the
-// receiver is closed.
+// receiver is closed. A closed, drained channel stays ready for good, so a
+// loop that selects on it must stop (or stop selecting on it) when TryRecv
+// reports closed, or it spins.
 func (r *MpscReceiver[T]) Ready() <-chan struct{} {
 	st := r.state
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if len(st.queue) > 0 || st.closed {
+	if st.count > 0 || st.closed {
 		return signalClosed
 	}
-	return st.readable
+	return st.readableChLocked()
 }
 
 // Ready is closed once the sender sent or was dropped.

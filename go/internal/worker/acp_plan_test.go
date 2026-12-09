@@ -405,7 +405,8 @@ func (p *acpProbe) drainEvents() []core.RuntimeEvent {
 	var events []core.RuntimeEvent
 	for {
 		select {
-		case event := <-p.events:
+		case <-p.events.Ready():
+			event, _, _ := p.events.TryRecv()
 			events = append(events, event)
 		default:
 			return events

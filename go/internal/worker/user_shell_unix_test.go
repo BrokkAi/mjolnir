@@ -33,7 +33,7 @@ func TestUserShellRestoresGithubWrapperAfterLoginProfile(t *testing.T) {
 		githubCLIBinEnv: bin,
 	}
 	eventsQueue := newRuntimeEventQueue(16)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	shells := NewUserShellRegistry(cwd, environment, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
 	if err := shells.Start(
@@ -66,7 +66,7 @@ func TestUserShellRunsCommandTextThroughShWhenPathLacksBash(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventsQueue := newRuntimeEventQueue(16)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	shells := NewUserShellRegistry(cwd, map[string]string{"PATH": bin}, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
 	if err := shells.Start("shell-ls", "ls -a"); err != nil {
@@ -84,7 +84,7 @@ func TestUserShellRunsCommandTextThroughShWhenPathLacksBash(t *testing.T) {
 func TestCancellationStillOwnsPipesAfterTheShellLeaderExits(t *testing.T) {
 	cwd := t.TempDir()
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
+	events := eventsQueue.rx
 	shells := NewUserShellRegistry(cwd, map[string]string{}, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
 	if err := shells.Start(

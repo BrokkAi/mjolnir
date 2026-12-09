@@ -92,7 +92,7 @@ func awaitReservationWait(t *testing.T) {
 	buffer := make([]byte, 1<<20)
 	for {
 		stacks := string(buffer[:runtime.Stack(buffer, true)])
-		if strings.Contains(stacks, ").waitFor(") && strings.Contains(stacks, ").guardianReview(") {
+		if strings.Contains(stacks, "async.MpscSender[...].Reserve(") && strings.Contains(stacks, ").guardianReview(") {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -121,7 +121,7 @@ func TestAGuardianVerdictIsRecordedOnlyWithItsEventSlot(t *testing.T) {
 	t.Run("withdrawn while the queue is full", func(t *testing.T) {
 		endpoint := &GuardianEndpoint{}
 		events := newRuntimeEventQueue(1)
-		if err := events.trySend(core.RuntimeEventNotice{Message: "queued"}); err != nil {
+		if err := events.TrySend(core.RuntimeEventNotice{Message: "queued"}); err != nil {
 			t.Fatal(err)
 		}
 		d, spec := guardianReservationDriver(t, endpoint, events)
@@ -136,10 +136,10 @@ func TestAGuardianVerdictIsRecordedOnlyWithItsEventSlot(t *testing.T) {
 		if reviews := spec.TurnContext.PriorGuardianReviews(); len(reviews) != 0 {
 			t.Fatalf("recorded %#v", reviews)
 		}
-		if available := events.availableCapacity(); available != 0 {
+		if available := events.AvailableCapacity(); available != 0 {
 			t.Fatalf("%d slots free, want 0", available)
 		}
-		if queued := len(events.receiver()); queued != 1 {
+		if queued := events.rx.Len(); queued != 1 {
 			t.Fatalf("%d events queued, want only the one already there", queued)
 		}
 	})
@@ -164,11 +164,11 @@ func TestAGuardianVerdictIsRecordedOnlyWithItsEventSlot(t *testing.T) {
 		if reviews := spec.TurnContext.PriorGuardianReviews(); len(reviews) != 0 {
 			t.Fatalf("recorded %#v", reviews)
 		}
-		if queued := len(events.receiver()); queued != 0 {
+		if queued := events.rx.Len(); queued != 0 {
 			t.Fatalf("%d events queued", queued)
 		}
 		// The reserved slot was given back.
-		if available := events.availableCapacity(); available != 1 {
+		if available := events.AvailableCapacity(); available != 1 {
 			t.Fatalf("%d slots free, want 1", available)
 		}
 	})
@@ -179,7 +179,7 @@ func TestAGuardianVerdictIsRecordedOnlyWithItsEventSlot(t *testing.T) {
 		d, spec := guardianReservationDriver(t, endpoint, events)
 		done := startGuardianReservationReview(d)
 		request := guardianWaitForRequest(t, endpoint)
-		events.closeReceiver()
+		events.rx.Drop()
 		endpoint.Complete(core.GuardianReviewResult{
 			RequestID: request.RequestID,
 			Decision:  core.GuardianReviewOutcomeAllow{Stage: "utility_llm"},
@@ -206,7 +206,7 @@ func TestAGuardianVerdictIsRecordedOnlyWithItsEventSlot(t *testing.T) {
 		if reviews := spec.TurnContext.PriorGuardianReviews(); len(reviews) != 1 {
 			t.Fatalf("recorded %#v", reviews)
 		}
-		if _, ok := (<-events.receiver()).(core.RuntimeEventGuardianReviewed); !ok {
+		if _, ok := recvTest(events.rx).(core.RuntimeEventGuardianReviewed); !ok {
 			t.Fatal("the review's journal entry was not sent")
 		}
 	})
