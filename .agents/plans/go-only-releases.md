@@ -12,7 +12,8 @@ The owner decided on 2026-12-09 that releases are the Go build only from the nex
 - A release publishes the Go build for Linux (x86_64, arm64), macOS (Intel, Apple silicon) and Windows (x64), including the voice dictation helper (`mj-voice-worker`, which needs a C compiler because it links an audio library), through the GitHub release, the installers, npm and the daemon container image.
 - A machine running any earlier Rust release moves to the Go build through its ordinary update check, with nothing for the person to do, and keeps its running sessions.
 - The nightly workflow tests the Go build on macOS and Windows and, when it passes, cuts a Go release.
-- No Rust artifact is built or published by `release.yml` or `nightly.yml`. The Rust source and its check-in CI (`ci.yml`) stay for now; removing them is a later plan.
+- No Rust artifact is built or published by `release.yml` or `nightly.yml`.
+- The Rust source is deleted from the repository (owner decision later on 2026-12-09, Milestone 5): the Rust workspace, its tooling files and its check-in CI are gone, and what the Go build still needed from the Rust directories lives under `go/` or `scripts/`.
 
 To see it working: dispatch `release.yml` as a preflight (it builds and packages everything and publishes nothing), download the archives it produced, and run `tests/e2e/implementation_switch.py` with the previous Rust release's Linux archive and the new archive: the Go build takes over the daemon and the session.
 
@@ -25,6 +26,7 @@ To see it working: dispatch `release.yml` as a preflight (it builds and packages
 - [ ] Milestone 2: `release.yml` builds, gates and publishes only the Go build; the daemon image and the session base image are built from Go; crates.io publishing is removed from the release.
 - [ ] Milestone 3: Go test lanes on macOS and Windows, and `nightly.yml` releases the Go build.
 - [ ] Milestone 4: a preflight run of `release.yml` on master passes and its archives pass the gate against the v3.1.0 Rust archive.
+- [ ] Milestone 5: the Rust source is deleted. Inventory first (what under the Rust crate directories is still read, and what references Rust paths), then one pass: move what is needed, delete the rest, replace `ci.yml` with Rust-free checks, fix every reference. Written out under Plan of Work once the inventory is in.
 
 
 ## Surprises & Discoveries
@@ -53,7 +55,10 @@ To see it working: dispatch `release.yml` as a preflight (it builds and packages
   Date/Author: 2026-12-09 / coordinating agent.
 - Decision: the version bump stays `cargo release` (which also rewrites Go's `PackageVersion` through `scripts/sync-go-version.sh`) until the Rust source is removed.
   Rationale: the workspace version, `Cargo.lock` and the Go constant are checked against the tag in several places; replacing the bump tool is separate work and not needed to stop publishing Rust.
-  Date/Author: 2026-12-09 / coordinating agent.
+  Date/Author: 2026-12-09 / coordinating agent. Superseded the same day by the next entry.
+- Decision: the Rust source is deleted from the repository as part of this cutover. Go's `PackageVersion` (`go/internal/core/worker_build.go`) is the one owner of the version; `scripts/bump-version.sh <minor|patch|X.Y.Z>` rewrites it and replaces `cargo release`; no workflow installs a Rust toolchain; `ci.yml`, `macos.yml`, `windows.yml` and `publish.yml` go, and their non-Rust checks (script tests, web viewer) move to a Rust-free workflow.
+  Rationale: owner decision ("we should just delete rust from the repo"). The Go build is what ships, the store and protocol have already moved past what Rust can read, and keeping a second, unreleased implementation costs CI time and misleads readers.
+  Date/Author: 2026-12-09 / owner decision, recorded by the coordinating agent.
 - Decision: the daemon container image is built from the Go build in the same release.
   Rationale: a Go `mj` in daemon-container mode starts the release's image; a Rust daemon in that image would speak relay protocol 111 to a 112 client and keep the store at 188.
   Date/Author: 2026-12-09 / coordinating agent.
@@ -142,7 +147,7 @@ Publishing a real release is not part of this plan's validation; the owner asks 
 
 ## Idempotence and Recovery
 
-Every step edits files in the repository and can be repeated. A preflight run publishes nothing and can be dispatched again after each fix. The packaging script writes only under its `--out` directory. If a milestone must be backed out, revert its commits; the Rust jobs it removed are in Git history. Do not delete the Rust source, `ci.yml`, or the published releases.
+Every step edits files in the repository and can be repeated. A preflight run publishes nothing and can be dispatched again after each fix. The packaging script writes only under its `--out` directory. If a milestone must be backed out, revert its commits; the Rust jobs it removed are in Git history, and so is the Rust source after Milestone 5 (the last commit that has it is recorded in Progress when it lands). Never delete or edit a published release.
 
 
 ## Artifacts and Notes
