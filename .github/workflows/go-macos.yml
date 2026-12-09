@@ -97,12 +97,14 @@ jobs:
 
     # Every package of the module, natively. A failing package does not stop
     # the others, and a failing step above does not stop this one, so one run
-    # reports every failure.
+    # reports every failure. The limit is per package: the slowest one took
+    # nine minutes on this runner (internal/checkpoint, run 48351101666), and
+    # a test that hangs should not hold a Mac for longer than twice that.
     - name: go test
       if: ${{ !cancelled() && inputs.isolate == '' }}
       env:
         CGO_ENABLED: "0"
-      run: go test -count=1 -timeout 45m ./...
+      run: go test -count=1 -timeout 20m ./...
 
     # Manual dispatch only. A panic or a timeout ends a package's test process
     # and hides every test after it; this names every failing test of the
