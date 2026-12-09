@@ -21,12 +21,10 @@ func leaderExited(pid int) bool {
 		panic(fmt.Sprintf("kqueue: %v", err))
 	}
 	defer func() { _ = unix.Close(kq) }()
-	change := []unix.Kevent_t{{
-		Ident:  uint64(pid),
-		Filter: unix.EVFILT_PROC,
-		Flags:  unix.EV_ADD | unix.EV_ONESHOT,
-		Fflags: unix.NOTE_EXIT,
-	}}
+	// SetKevent sets Ident in the width the platform's Kevent_t has.
+	change := make([]unix.Kevent_t, 1)
+	unix.SetKevent(&change[0], pid, unix.EVFILT_PROC, unix.EV_ADD|unix.EV_ONESHOT)
+	change[0].Fflags = unix.NOTE_EXIT
 	events := make([]unix.Kevent_t, 1)
 	for {
 		n, err := unix.Kevent(kq, change, events, &unix.Timespec{})

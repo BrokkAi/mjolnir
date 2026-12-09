@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 const (
@@ -45,8 +46,9 @@ func init() { receiverSupervisor = runReceiverSupervisor }
 // The test closes the server before it removes the storage the receiver would
 // work in, so a supervisor sshd launches late can never start one then.
 //
-// Once a receiver started, controlDone is written on every way out, after the
-// child has been reaped.
+// Once a receiver started, controlDone is written on every way out, a receiver
+// that exited by itself included, after the group has been killed and the child
+// reaped.
 func runReceiverSupervisor() int {
 	fail := func(err error) int {
 		_, _ = os.Stderr.WriteString("receiver supervisor: " + err.Error() + "\n")
@@ -64,50 +66,59 @@ func runReceiverSupervisor() int {
 	if grant[0] != controlGo {
 		return fail(errors.New("the start was not granted"))
 	}
-	defer func() { _, _ = conn.Write([]byte{controlDone}) }()
-
-	// The child holds the write end of a pipe (fd 3) for as long as it or a
-	// descendant lives. Its end is how the supervisor learns the receiver has
-	// exited without waiting for it, so the child stays an unreaped zombie
-	// until the supervisor decides: its pid, which is its group's id, cannot
-	// be reused, and the group can be signalled without risk. A Wait running
-	// beside the decision would free the pid first.
-	doneR, doneW, err := os.Pipe()
-	if err != nil {
-		return fail(err)
-	}
-	defer func() { _ = doneR.Close() }()
-	command := exec.Command(os.Getenv(receiverMJEnv), os.Args[1:]...)
-	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
-	command.Env = slicesWithout(os.Environ(), receiverSupervisorEnv, receiverMJEnv, receiverControlEnv)
-	command.ExtraFiles = []*os.File{doneW}
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	err = command.Start()
-	_ = doneW.Close()
-	if err != nil {
-		return fail(err)
-	}
-	exited := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(io.Discard, doneR)
-		close(exited)
-	}()
-	// The test sends no more than the kill, so any read result, a byte or the
-	// end of the stream, is the request.
+	// The test sends no more than a kill, so any read result, a byte or the end
+	// of the stream, is the request. The test closes its end once it has read
+	// controlDone, which ends this read too.
+	closed := make(chan struct{})
 	killed := make(chan struct{})
 	go func() {
+		defer close(closed)
 		var request [1]byte
 		_, _ = conn.Read(request[:])
 		close(killed)
 	}()
-	select {
-	case <-exited:
-		return exitCode(command.Wait())
-	case <-killed:
-		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-		_ = command.Wait()
-		return 1
+	// controlDone goes out last and the write side is closed after it, so the
+	// test's own kill, racing a receiver that has just exited, never turns it
+	// into a reset that could discard it: the supervisor leaves only once the
+	// test has closed its end.
+	defer func() {
+		_, _ = conn.Write([]byte{controlDone})
+		if tcp, ok := conn.(*net.TCPConn); ok {
+			_ = tcp.CloseWrite()
+		}
+		<-closed
+	}()
+
+	command := exec.Command(os.Getenv(receiverMJEnv), os.Args[1:]...)
+	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
+	command.Env = slicesWithout(os.Environ(), receiverSupervisorEnv, receiverMJEnv, receiverControlEnv)
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := command.Start(); err != nil {
+		return fail(err)
 	}
+	// Nothing waits for the child beside this loop: it stays, when it has
+	// exited, an unreaped zombie until the group is signalled, so its pid, which
+	// is its group's id, cannot be reused first. leaderExited asks without
+	// reaping. Descendants in the group end with it.
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-killed:
+			endGroup(command)
+			return 1
+		case <-tick.C:
+			if leaderExited(command.Process.Pid) {
+				return exitCode(endGroup(command))
+			}
+		}
+	}
+}
+
+// endGroup kills the child's group, then reaps the child.
+func endGroup(command *exec.Cmd) error {
+	_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+	return command.Wait()
 }
 
 func exitCode(err error) int {

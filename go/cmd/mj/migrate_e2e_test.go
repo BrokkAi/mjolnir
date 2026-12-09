@@ -118,7 +118,7 @@ func startSshd(t *testing.T) *sshd {
 		t.Fatal(err)
 	}
 	config := filepath.Join(directory, "sshd_config")
-	body := fmt.Sprintf("Port %d\nListenAddress 127.0.0.1\nHostKey %s\nPidFile %s\nAuthorizedKeysFile %s\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nAcceptEnv HOME SESSIONWIKI_DATA MJ_DAEMON_OWNER_PID MJ_CHAOS_ISOLATED MJ_TEST_HOOK MJ_TEST_HOOK_DIR MJ_TEST_RECEIVER_CONTROL\n",
+	body := fmt.Sprintf("Port %d\nListenAddress 127.0.0.1\nHostKey %s\nPidFile %s\nAuthorizedKeysFile %s\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nAcceptEnv HOME SESSIONWIKI_DATA MJ_DAEMON_OWNER_PID MJ_CHAOS_ISOLATED MJ_TEST_HOOK MJ_TEST_HOOK_DIR\n",
 		port, openSSHQuote(host), openSSHQuote(filepath.Join(directory, "pid")), openSSHQuote(authorized))
 	if err := os.WriteFile(config, []byte(body), 0o666); err != nil {
 		t.Fatal(err)
@@ -159,9 +159,8 @@ type world struct {
 	// hooksDir holds the markers the hooks write and wait on.
 	hooksDir string
 	sshd     *sshd
-	// receiver is the control channel of the receiver a hook pauses, once the
-	// test has asked for one.
-	receiver *hookedReceiver
+	// receivers supervises every receiver the destination's launcher runs.
+	receivers *receiverControl
 }
 
 func newWorld(t *testing.T) *world {
@@ -185,20 +184,22 @@ func newWorld(t *testing.T) *world {
 	if err := os.Symlink(core.ScriptOnlyFakeDispatcher(), launcher); err != nil {
 		t.Fatal(err)
 	}
-	// A receiver that a hook will pause runs under the supervisor, this test
-	// binary in a mode of its own, which owns the process so the test can
-	// kill it without signalling a pid.
+	a := newDaemonStorage(t, aroot, aconfig, adata)
+	b := newDaemonStorage(t, broot, bconfig, bdata)
+	// Every receiver the launcher runs is under the supervisor, this test binary
+	// in a mode of its own, which owns the process so the test can kill it
+	// without signalling a pid. The control server is created after the
+	// destination's storage, so its cleanup runs before the storage is removed.
+	receivers := newReceiverControl(t, b)
 	testBinary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	mj := quote(mjExecutable(t).executable)
 	mustWrite(t, filepath.Join(broot, "receive-mj.script"),
-		[]byte(fmt.Sprintf("export HOME=%s\nif [ -n \"${%s:-}\" ]; then\n  %s=1 %s=%s exec %s \"$@\"\nfi\nexec %s \"$@\"\n",
-			quote(broot), receiverControlEnv, receiverSupervisorEnv, receiverMJEnv, mj, quote(testBinary), mj)), 0o666)
-	a := newDaemonStorage(t, aroot, aconfig, adata)
-	b := newDaemonStorage(t, broot, bconfig, bdata)
-	return &world{t: t, a: a, b: b, hooksDir: hooksDir, sshd: server}
+		[]byte(fmt.Sprintf("export HOME=%s\nexport %s=%s %s=1 %s=%s\nexec %s \"$@\"\n",
+			quote(broot), receiverControlEnv, quote(receivers.address()), receiverSupervisorEnv, receiverMJEnv, mj, quote(testBinary))), 0o666)
+	return &world{t: t, a: a, b: b, hooksDir: hooksDir, sshd: server, receivers: receivers}
 }
 
 func (w *world) wikiDir(destination bool) string {
@@ -267,11 +268,7 @@ func (w *world) migrationWithPaths(destination string, extra []string, hook stri
 	// SetEnv takes a word per variable, so each is quoted whole.
 	environment := []string{"HOME=" + w.b.path(), "SESSIONWIKI_DATA=" + w.wikiDir(true), fmt.Sprintf("MJ_DAEMON_OWNER_PID=%d", os.Getpid())}
 	if hook != "" {
-		if w.receiver == nil {
-			w.t.Fatalf("hook %s needs the receiver control channel: call hookedReceiver first", hook)
-		}
-		environment = append(environment, "MJ_CHAOS_ISOLATED=1", "MJ_TEST_HOOK="+hook, "MJ_TEST_HOOK_DIR="+w.hooksDir,
-			receiverControlEnv+"="+w.receiver.address())
+		environment = append(environment, "MJ_CHAOS_ISOLATED=1", "MJ_TEST_HOOK="+hook, "MJ_TEST_HOOK_DIR="+w.hooksDir)
 	}
 	var setEnv []string
 	for _, entry := range environment {
@@ -700,15 +697,17 @@ type supervisorConn struct {
 	exited bool
 }
 
-// hookedReceiver is the control channel of the receiver a test hook pauses,
-// in an ssh session no fixture owns. The receiver runs under a supervisor
-// (migrate_receiver_unix_test.go) that starts it only after this server grants
-// it, so the grant is the one decision and it is made here: a supervisor that
-// sshd launches late finds the listener closed, or is refused, and never
-// starts a receiver. The test kills a receiver by asking over the connection
-// and learns it is gone when the supervisor answers, so nothing signals a pid.
-type hookedReceiver struct {
-	hook     string
+// receiverControl is the control channel of every receiver the destination's
+// launcher runs, each in an ssh session no fixture owns. A receiver runs under
+// a supervisor (migrate_receiver_unix_test.go) that starts it only after this
+// server grants it, so the grant is the one decision and it is made here: a
+// supervisor that sshd launches late finds the listener closed, or is refused,
+// and never starts a receiver. The test kills a receiver by asking over the
+// connection and learns it is gone when the supervisor answers, so nothing
+// signals a pid. Every supervisor answers as its last act, a receiver that
+// exited by itself included.
+type receiverControl struct {
+	storage  *daemonStorage
 	listener net.Listener
 	// accepted is closed when the accept loop has returned.
 	accepted chan struct{}
@@ -718,32 +717,31 @@ type hookedReceiver struct {
 	supervisors []*supervisorConn
 }
 
-// hookedReceiver opens the control channel for the receiver a hook will
-// pause. Call it before the migration starts: its cleanup then runs after the
-// migration's (the process group that holds its ssh session) and, registered
-// after the storages', before the destination storage is removed. It closes
-// the listener first, so no receiver starts from then on, and then kills and
-// confirms every receiver that did start. The destination's storage is kept
-// when one cannot be confirmed gone, since it may still be writing there.
-func (w *world) hookedReceiver(hook string) *hookedReceiver {
-	w.t.Helper()
+// newReceiverControl opens the control channel for the receivers that work in
+// storage. It is registered for cleanup here, so create it after the storage:
+// the cleanup then runs after the migrations' (the process groups that hold the
+// ssh sessions) and before the storage is removed. It closes the listener
+// first, so no receiver starts from then on, and then kills and confirms every
+// receiver that did start. The storage is kept when one cannot be confirmed
+// gone, since it may still be writing there.
+func newReceiverControl(t *testing.T, storage *daemonStorage) *receiverControl {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		w.t.Fatal(err)
+		t.Fatal(err)
 	}
-	r := &hookedReceiver{hook: hook, listener: listener, accepted: make(chan struct{})}
-	go r.acceptLoop(w.t)
-	w.t.Cleanup(func() { r.teardown(w.t, w.b) })
-	w.receiver = r
+	r := &receiverControl{storage: storage, listener: listener, accepted: make(chan struct{})}
+	go r.acceptLoop(t)
+	t.Cleanup(func() { r.teardown(t) })
 	return r
 }
 
-func (r *hookedReceiver) address() string { return r.listener.Addr().String() }
+func (r *receiverControl) address() string { return r.listener.Addr().String() }
 
 // acceptLoop grants each supervisor a start while the channel is open. Granting
 // and registering happen under the lock teardown takes to close the channel, so
 // a supervisor is either registered before teardown snapshots them or refused.
-func (r *hookedReceiver) acceptLoop(t testing.TB) {
+func (r *receiverControl) acceptLoop(t testing.TB) {
 	defer close(r.accepted)
 	for {
 		conn, err := r.listener.Accept()
@@ -781,9 +779,10 @@ func (r *hookedReceiver) acceptLoop(t testing.TB) {
 	}
 }
 
-// stop kills the receivers behind the supervisors and waits until each reports
-// its receiver gone and reaped.
-func (r *hookedReceiver) stop(supervisors []*supervisorConn) error {
+// stop kills the receivers behind the supervisors that are still running and
+// waits until every one of them has reported its receiver gone and reaped,
+// those that had finished before included.
+func (r *receiverControl) stop(supervisors []*supervisorConn) error {
 	var failures []error
 	// One context for every supervisor: once it expires each wait below sees it.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -800,47 +799,69 @@ func (r *hookedReceiver) stop(supervisors []*supervisorConn) error {
 		select {
 		case <-supervisor.done:
 			if !supervisor.exited {
-				failures = append(failures, fmt.Errorf("the supervisor for the receiver paused at %s ended without confirming it exited", r.hook))
+				failures = append(failures, errors.New("a receiver supervisor ended without confirming its receiver exited"))
 			}
 		case <-ctx.Done():
-			failures = append(failures, fmt.Errorf("the receiver paused at %s did not exit after it was asked to", r.hook))
+			failures = append(failures, errors.New("a receiver did not exit after it was asked to"))
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (r *hookedReceiver) snapshot() []*supervisorConn {
+// snapshot is every supervisor granted so far, and those among them still
+// running.
+func (r *receiverControl) snapshot() (all, running []*supervisorConn) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.supervisors)
+	for _, supervisor := range r.supervisors {
+		select {
+		case <-supervisor.done:
+		default:
+			running = append(running, supervisor)
+		}
+	}
+	return slices.Clone(r.supervisors), running
 }
 
-// kill crashes the receiver where it is paused, as the test does to a
-// destination dying mid-migration.
-func (r *hookedReceiver) kill(t testing.TB) {
+// kill crashes the receiver where a hook has paused it, as the test does to a
+// destination dying mid-migration. The channel stays open for the retries that
+// follow. A hook that never paused a receiver fails the test.
+func (r *receiverControl) kill(t testing.TB) {
 	t.Helper()
-	supervisors := r.snapshot()
-	if len(supervisors) == 0 {
-		t.Fatalf("no receiver is running at %s", r.hook)
+	_, running := r.snapshot()
+	if len(running) == 0 {
+		t.Fatal("no receiver is running to kill")
 	}
-	if err := r.stop(supervisors); err != nil {
+	if err := r.stop(running); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// teardown closes the channel for good, then kills and confirms what started.
-// It is safe to call again: the test calls it where the receiver must be gone,
-// and the cleanup calls it for whatever is left.
-func (r *hookedReceiver) teardown(t testing.TB, storage *daemonStorage) {
+// stopRunning confirms every receiver started so far is gone, killing any that
+// still runs, for a test that ended its migration from the source side. The
+// channel stays open for the retry.
+func (r *receiverControl) stopRunning(t testing.TB) {
+	t.Helper()
+	all, _ := r.snapshot()
+	if err := r.stop(all); err != nil {
+		t.Errorf("reap the receivers: %v", err)
+		r.storage.retainRoot("a receiver could not be confirmed gone")
+		t.FailNow()
+	}
+}
+
+// teardown is the cleanup: it closes the channel for good, then kills and
+// confirms every receiver that started.
+func (r *receiverControl) teardown(t testing.TB) {
 	r.mu.Lock()
 	r.closed = true
 	_ = r.listener.Close()
-	supervisors := slices.Clone(r.supervisors)
 	r.mu.Unlock()
 	<-r.accepted
-	if err := r.stop(supervisors); err != nil {
-		t.Errorf("reap the receiver: %v", err)
-		storage.retainRoot("a receiver paused at " + r.hook + " could not be confirmed gone")
+	all, _ := r.snapshot()
+	if err := r.stop(all); err != nil {
+		t.Errorf("reap the receivers: %v", err)
+		r.storage.retainRoot("a receiver could not be confirmed gone")
 	}
 }
 
@@ -935,17 +956,16 @@ func TestEmptyDestinationResumesOnlyMatchingMigrationFence(t *testing.T) {
 	hooks := w.hooksDir
 	log := filepath.Join(w.a.path(), "fenced-migration.log")
 	// The destination receiver runs in an ssh session of its own, which killing
-	// the migration does not end. Its supervisor is shut down before the retry,
-	// which confirms the receiver gone and its lock released.
-	receiver := w.hookedReceiver("migrate_after_fence")
-	migration := startMigration(t, withHook(w.migrationCommand(nil, "migrate_after_fence"), "migrate_after_fence", hooks), log)
+	// the migration does not end. The retry starts only once the supervisor
+	// has confirmed the receiver gone and its lock released.
+	migration := startMigration(t, withHook(w.migrationCommand(nil, ""), "migrate_after_fence", hooks), log)
 	marker := filepath.Join(hooks, "migrate_after_fence.reached")
 	waitForHook(t, migration, marker, log, "migration exited before fencing", "migration did not fence source")
 	migration.killGroup()
 	if waitChild(t, migration).Success() {
 		t.Fatal("the killed migration succeeded")
 	}
-	receiver.teardown(t, w.b)
+	w.receivers.stopRunning(t)
 	stage := filepath.Join(w.b.path(), "data/.mj-migrate-stage")
 	idBytes, err := os.ReadFile(filepath.Join(stage, "stage-id"))
 	if err != nil {
@@ -1033,11 +1053,10 @@ func TestActivatedPublicationWithFreshSessionwikiResumesWithoutOverwrite(t *test
 
 	hooks := w.hooksDir
 	log := filepath.Join(w.a.path(), "wiki-migration-test.log")
-	receiver := w.hookedReceiver("migrate_before_unfence")
 	migration := startMigration(t, w.migrationCommand([]string{"--include-history"}, "migrate_before_unfence"), log)
 	marker := filepath.Join(hooks, "migrate_before_unfence.reached")
 	waitForHook(t, migration, marker, log, "migration exited before activation", "receiver did not reach activation")
-	receiver.kill(t)
+	w.receivers.kill(t)
 	if waitChild(t, migration).Success() {
 		t.Fatal("the migration succeeded after its receiver was killed")
 	}
@@ -1080,7 +1099,6 @@ func TestCrashWindowsAndCompetingBAutostarter(t *testing.T) {
 			success(t, w.endpoint(false))
 			hooks := w.hooksDir
 			log := filepath.Join(w.a.path(), "migration-test.log")
-			receiver := w.hookedReceiver(hook)
 			migration := startMigration(t, w.migrationCommand(nil, hook), log)
 			marker := filepath.Join(hooks, hook+".reached")
 			waitForHook(t, migration, marker, log, "migration exited before "+hook, "receiver did not reach "+hook)
@@ -1102,7 +1120,7 @@ func TestCrashWindowsAndCompetingBAutostarter(t *testing.T) {
 			} else if exists(filepath.Join(w.b.path(), "data/mj.sqlite3")) {
 				t.Fatal("the destination database exists before store placement")
 			}
-			receiver.kill(t)
+			w.receivers.kill(t)
 			if waitChild(t, migration).Success() {
 				t.Fatal("the migration succeeded after its receiver was killed")
 			}
