@@ -163,6 +163,20 @@ func (r *runtimeHistory) sessionTail(cursor *client.RuntimeCursor, sessionID str
 	return client.SessionTailReplyOf(tail)
 }
 
+// The open Decision Cards as they were at `cursor`, in display order; false
+// when the daemon no longer holds that cursor. Like a tail, they are read at
+// the client's own version so the deltas after `cursor` apply to them.
+func (r *runtimeHistory) decisionCards(cursor *client.RuntimeCursor) ([]core.DecisionCard, bool) {
+	if cursor.Incarnation != r.incarnation {
+		return nil, false
+	}
+	projection := r.snapshot(cursor.Sequence)
+	if projection == nil {
+		return nil, false
+	}
+	return core.SortedDecisionCards(projection.DecisionCards), true
+}
+
 func (r *runtimeHistory) index(sequence uint64) (int, bool) {
 	if len(r.snapshots) == 0 || sequence < r.snapshots[0].sequence {
 		return 0, false
@@ -313,6 +327,14 @@ func (r *runtimeHistory) frameForSubagentParents(requested *client.RuntimeCursor
 		from := *requested
 		from.SubagentParents = maps.Clone(requested.SubagentParents)
 		changes := client.RuntimeDeltaBetween(&before.Projection, &current.Projection)
+		if len(changes.DecisionCards) > 0 {
+			// A burst of card changes is not sent as one frame: the client
+			// resets to a snapshot and streams the cards at that cursor.
+			encoded, err := core.SerdeJSON(changes.DecisionCards)
+			if err != nil || len(encoded) > core.MaxFrameBytes/2 {
+				return client.RuntimeFrame{Kind: client.RuntimeFrameResetRequired}
+			}
+		}
 		return client.RuntimeFrame{Kind: client.RuntimeFrameDelta, From: from, Cursor: cursor, Changes: &changes}
 	default:
 		return client.RuntimeFrame{Kind: client.RuntimeFrameResetRequired}
@@ -470,11 +492,13 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 	if err != nil {
 		return client.RuntimeCursor{}, err
 	}
+	var openCards core.SnapshotMap[string, core.DecisionCard]
 	for _, visible := range visibleCards {
 		card := visible.Card
 		card.Suspended = visible.Suspended
-		full.Metadata.DecisionCards = append(full.Metadata.DecisionCards, card)
+		openCards.Insert(card.DecisionID, card)
 	}
+	full.DecisionCards = openCards
 
 	var availabilityReport *setup.AvailabilityReport
 	r.availabilityField.With(func(state *availability) { availabilityReport = state.report })
@@ -632,7 +656,7 @@ func (r *RuntimeState) captureRuntime() (client.RuntimeCursor, error) {
 	source.Metadata.UnreadFrontiers = full.Metadata.UnreadFrontiers
 	source.Metadata.NotificationDismissals = full.Metadata.NotificationDismissals
 	source.Metadata.NotificationCards = full.Metadata.NotificationCards
-	source.Metadata.DecisionCards = full.Metadata.DecisionCards
+	source.DecisionCards = full.DecisionCards
 	source.Metadata.FormHolders = full.Metadata.FormHolders
 	source.Metadata.SessionAttention = full.Metadata.SessionAttention
 	source.Verdicts = full.Verdicts
@@ -647,6 +671,12 @@ func (r *RuntimeState) sessionTail(sessionID string, cursor *client.RuntimeCurso
 	history := r.feed.Lock()
 	defer r.feed.Unlock()
 	return history.sessionTail(cursor, sessionID)
+}
+
+func (r *RuntimeState) decisionCardsAt(cursor *client.RuntimeCursor) ([]core.DecisionCard, bool) {
+	history := r.feed.Lock()
+	defer r.feed.Unlock()
+	return history.decisionCards(cursor)
 }
 
 func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cursor *client.RuntimeCursor, wait bool, subagentParents map[string]struct{}) (client.RuntimeFrame, error) {

@@ -981,6 +981,10 @@ export interface ConversationVersion {
  * is additive: older servers omit it.
  */
 export type ViewerFrame =
+  | { kind: 'decision_cards_reset' }
+  | { kind: 'decision_card'; card: DecisionCard }
+  | { kind: 'decision_cards_synced' }
+  | { kind: 'decision_card_removed'; decision_id: string }
   | {
       kind: 'snapshot';
       cursor: RuntimeCursor;

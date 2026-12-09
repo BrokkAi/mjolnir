@@ -28,8 +28,7 @@ var internedFields = [5]string{
 }
 
 // metadataFields are the snapshot members that are not sessions.
-var metadataFields = [22]string{
-	"decision_cards",
+var metadataFields = [21]string{
 	"profile_capabilities",
 	"last_subagent_policies",
 	"last_oracle_choices",
@@ -147,7 +146,6 @@ type snapshotMetadata struct {
 	ReviewConfig            ViewerReviewConfig                `json:"review_config"`
 	Capacity                []ViewerTargetCapacity            `json:"capacity,omitempty"`
 	LaunchFailures          []ViewerLaunchFailure             `json:"launch_failures,omitempty"`
-	DecisionCards           []core.DecisionCard               `json:"decision_cards"`
 	Notices                 []client.RuntimeNotice            `json:"notices,omitempty"`
 }
 
@@ -203,10 +201,6 @@ func wireSnapshot(snapshot *ViewerSnapshot, cursor *client.RuntimeCursor, server
 
 // wireMetadata is the snapshot's metadata members as an ordered object.
 func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64) (jsonvalue.Object, error) {
-	cards := snapshot.DecisionCards
-	if cards == nil {
-		cards = []core.DecisionCard{}
-	}
 	return serdeObject(snapshotMetadata{
 		OperatorAway:            snapshot.OperatorAway,
 		AutoAfkMinutes:          snapshot.AutoAfkMinutes,
@@ -229,7 +223,6 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64) (jsonvalue.Objec
 		Capacity:                snapshot.Capacity,
 		LaunchFailures:          snapshot.LaunchFailures,
 		Notices:                 snapshot.Notices,
-		DecisionCards:           cards,
 	}, "viewer metadata")
 }
 

@@ -40,7 +40,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 	alertSequence := metadata.AlertHighSequence
 	reviews := core.NewWatch(metadata.Reviews)
 	notices := core.NewWatch(metadata.Notices)
-	decisionCards := core.NewWatch(metadata.DecisionCards)
+	decisionCards := core.NewWatch(core.SortedDecisionCards(bootstrap.Projection.DecisionCards))
 	uiRequests := core.NewWatch(metadata.UIRequests)
 	quotas := core.NewWatch(metadata.Quotas.IntoInner())
 	capabilities := core.NewWatch(metadata.ProfileCapabilities.IntoInner())
@@ -211,7 +211,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap client.Runti
 					sendIfChanged(reviews, metadata.Reviews)
 					sendIfChanged(capabilities, metadata.ProfileCapabilities.IntoInner())
 					sendIfChanged(notices, metadata.Notices)
-					sendIfChanged(decisionCards, metadata.DecisionCards)
+					sendIfChanged(decisionCards, core.SortedDecisionCards(snapshot.DecisionCards))
 					sendIfChanged(uiRequests, metadata.UIRequests)
 					sendIfChanged(quotas, metadata.Quotas.IntoInner())
 				case RuntimeFeedUpdateSession:
@@ -481,6 +481,7 @@ func pollDaemonRuntime(ctx context.Context, replica *controller.Mutex[client.Run
 			cursor = *heldCursor
 		}
 		revision := held.Projection.Revision
+		cardsSynced := held.DecisionCardsSynced
 		replica.Unlock()
 		daemon, err := client.ConnectExisting(ctx)
 		if err != nil {
@@ -491,6 +492,19 @@ func pollDaemonRuntime(ctx context.Context, replica *controller.Mutex[client.Run
 		if err != nil {
 			forget()
 			return client.RuntimeProjection{}, err
+		}
+		// The open Decision Cards are not part of a snapshot: they are read
+		// at the cursor the replica holds before its deltas are followed.
+		if heldCursor != nil && !cardsSynced {
+			projection, ready, err := catchUpDecisionCards(ctx, api, replica, cursor)
+			forget()
+			if err != nil {
+				return client.RuntimeProjection{}, err
+			}
+			if ready {
+				return projection, nil
+			}
+			continue
 		}
 		wait := cursor.Incarnation != "" && maps.Equal(map[string]struct{}(cursor.SubagentParents), parents) &&
 			afterRevision != 0 && afterRevision == revision
@@ -544,15 +558,71 @@ func pollDaemonRuntime(ctx context.Context, replica *controller.Mutex[client.Run
 			replica.Unlock()
 			continue
 		}
-		// Cursor acknowledgement remains in the replica; the transient batch
-		// belongs to this publication only, including across unchanged polls.
-		events := held.Projection.Metadata.AlertEvents
-		held.Projection.Metadata.AlertEvents = nil
-		projection := held.Projection
-		projection.Metadata.AlertEvents = events
+		// A snapshot or a reset leaves the cards behind: read them at its
+		// cursor before publishing, so they never flash empty.
+		if !held.DecisionCardsSynced {
+			snapshotCursor := *held.Cursor
+			replica.Unlock()
+			projection, ready, err := catchUpDecisionCards(ctx, api, replica, snapshotCursor)
+			if err != nil {
+				return client.RuntimeProjection{}, err
+			}
+			if ready {
+				return projection, nil
+			}
+			continue
+		}
+		projection := takePublication(held)
 		replica.Unlock()
 		return projection, nil
 	}
+}
+
+// takePublication is the replica's projection for one publication. Cursor
+// acknowledgement remains in the replica; the transient alert batch belongs
+// to this publication only, including across unchanged polls.
+func takePublication(held *client.RuntimeReplica) client.RuntimeProjection {
+	events := held.Projection.Metadata.AlertEvents
+	held.Projection.Metadata.AlertEvents = nil
+	projection := held.Projection
+	projection.Metadata.AlertEvents = events
+	return projection
+}
+
+// catchUpDecisionCards streams the open Decision Cards at cursor into the
+// replica. It publishes the replica's projection when the cards are held at
+// the replica's cursor; false means the cursor moved or the daemon no longer
+// holds it, and the caller starts again. A failed stream leaves the replica
+// unsynced for the next attempt.
+func catchUpDecisionCards(ctx context.Context, api *client.HttpDaemonClient, replica *controller.Mutex[client.RuntimeReplica], cursor client.RuntimeCursor) (client.RuntimeProjection, bool, error) {
+	var caughtUp core.SnapshotMap[string, core.DecisionCard]
+	resetRequired, err := api.StreamDecisionCards(ctx, cursor, func(card core.DecisionCard) error {
+		caughtUp.Insert(card.DecisionID, card)
+		return nil
+	})
+	if err != nil {
+		return client.RuntimeProjection{}, false, err
+	}
+	held, ok := lockUnlessDone(ctx, replica)
+	if !ok {
+		return client.RuntimeProjection{}, false, ctx.Err()
+	}
+	defer replica.Unlock()
+	if held.Cursor == nil || !held.Cursor.Equal(cursor) {
+		return client.RuntimeProjection{}, false, nil
+	}
+	if resetRequired {
+		// Restore the alert frontier for any undelivered alert batch attached
+		// to the discarded snapshot so the replacement snapshot replays them.
+		if len(held.Projection.Metadata.AlertEvents) > 0 {
+			held.Projection.Metadata.AlertHighSequence = held.Projection.Metadata.AlertEvents[0].Sequence - 1
+		}
+		held.Cursor = nil
+		return client.RuntimeProjection{}, false, nil
+	}
+	held.Projection.DecisionCards = caughtUp
+	held.DecisionCardsSynced = true
+	return takePublication(held), true, nil
 }
 
 // A submit the daemon answered with an error was refused, not lost, unless

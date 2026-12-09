@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -70,3 +72,83 @@ func respondDecisionAction(ctx context.Context, state *serverState, action Contr
 		Duplicate bool              `json:"duplicate"`
 	}{out.Card, out.Duplicate}), nil
 }
+
+// decisionCardsStreamRequest is the body of the Decision Card stream.
+type decisionCardsStreamRequest struct {
+	Cursor client.RuntimeCursor `json:"cursor"`
+}
+
+// streamDecisionCards answers with the open Decision Cards at a feed cursor,
+// one card per line and then a done line, so only one card at a time has to
+// fit in a frame however many are open. A cursor the daemon no longer holds
+// is answered with a reset_required line.
+func streamDecisionCards(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	request, err := ExtractJSON[decisionCardsStreamRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireTerminal(state, r.Header); err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	cards, ok, err := backend.DecisionCardsAt(ctx, request.Cursor)
+	if err != nil {
+		return nil, err
+	}
+	// Compression can buffer progress, so a stream cut short would look whole.
+	response := NewResponse(http.StatusOK)
+	response.Header.Set("Content-Type", "application/x-ndjson")
+	response.Header.Set("Content-Encoding", "identity")
+	response.Header.Set("Cache-Control", "no-cache")
+	response.Body = &decisionCardLines{ctx: ctx, cards: cards, reset: !ok}
+	response.Stream = true
+	response.AbortOnReadError = true
+	return response, nil
+}
+
+// decisionCardLines encodes one line of the stream per Read, so a card is
+// marshaled only when the connection can take it.
+type decisionCardLines struct {
+	ctx     context.Context
+	cards   []core.DecisionCard
+	reset   bool
+	next    int
+	done    bool
+	pending []byte
+}
+
+func (b *decisionCardLines) Read(p []byte) (int, error) {
+	for len(b.pending) == 0 {
+		if err := b.ctx.Err(); err != nil {
+			return 0, err
+		}
+		if b.done {
+			return 0, io.EOF
+		}
+		var event client.DecisionCardStreamEvent
+		switch {
+		case b.reset:
+			event.ResetRequired = true
+			b.done = true
+		case b.next < len(b.cards):
+			event.Card = &b.cards[b.next]
+			b.next++
+		default:
+			event.Done = true
+			b.done = true
+		}
+		line, err := core.SerdeJSON(event)
+		if err != nil {
+			return 0, err
+		}
+		b.pending = append(line, '\n')
+	}
+	count := copy(p, b.pending)
+	b.pending = b.pending[count:]
+	return count, nil
+}
+
+func (b *decisionCardLines) Close() error { return nil }

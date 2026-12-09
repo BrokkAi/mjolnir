@@ -55,7 +55,7 @@ it('retains a draft after conflict and disables answers while suspended', async 
   fireEvent.click(screen.getByText('Send'));
   expect(await screen.findByRole('alert')).toHaveTextContent('409 conflict');
   expect(screen.getByLabelText('Quick Reply')).toHaveValue('Keep this');
-  act(() => useSessionStore.setState(state => ({ meta: { ...state.meta!, decision_cards: [{ ...card, suspended: true }] } })));
+  act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_card', card: { ...card, suspended: true } }); });
   expect(screen.getByText('Suspended — resume to answer')).toBeInTheDocument();
   expect(screen.getByText('Resume')).toBeInTheDocument();
   expect(screen.getByLabelText('Quick Reply')).toBeDisabled();
@@ -104,7 +104,7 @@ it('preserves expanded unique Q&A across appends', () => {
   useSessionStore.getState().applySnapshot({ ...snapshot([row], { sequence: 1 }), decision_cards: [first] });
   render(<NotificationsView />);
   fireEvent.click(screen.getByText(/\? 1 First/));
-  act(() => useSessionStore.setState(state => ({ meta: { ...state.meta!, decision_cards: [{ ...first, context_qa: [...first.context_qa, { id: 'new', question: 'Next?', answer: 'Next answer' }] }] } })));
+  act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_card', card: { ...first, context_qa: [...first.context_qa, { id: 'new', question: 'Next?', answer: 'Next answer' }] } }); });
   expect(screen.getByText('First answer')).toBeInTheDocument();
   expect(screen.queryByText('Next answer')).not.toBeInTheDocument();
 });
@@ -120,4 +120,59 @@ it('keeps explicit IDs separate from fallback keys', () => {
   fireEvent.click(screen.getByText(/\? 1 First/));
   expect(screen.getByText('First answer')).toBeInTheDocument();
   expect(screen.queryByText('Second answer')).not.toBeInTheDocument();
+});
+
+it('streams sorted cards, updates context and suspension, and removes cards', () => {
+  useSessionStore.getState().applySnapshot(snapshot([row], { sequence: 1 }));
+  render(<NotificationsView />);
+  const second = { ...card, decision_id: 'b', headline: 'Second', created_at_ms: 2 };
+  const first = { ...card, decision_id: 'a', headline: 'First', created_at_ms: 2 };
+  act(() => { const store = useSessionStore.getState();
+    store.applyFrame({ kind: 'decision_cards_reset' });
+    store.applyFrame({ kind: 'decision_card', card });
+    store.applyFrame({ kind: 'decision_card', card: second });
+    store.applyFrame({ kind: 'decision_card', card: first });
+    store.applyFrame({ kind: 'decision_cards_synced' });
+  });
+  expect(useSessionStore.getState().decisionCards.map(c => c.decision_id)).toEqual(['a', 'b', 'd1']);
+  expect(screen.getAllByRole('listitem').slice(0, 3).map(item => within(item).getByRole('heading').textContent)).toEqual(['First', 'Second', 'Choose direction']);
+  act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_card', card: { ...first, suspended: true, context_qa: [{ id: 'new', question: 'Added?', answer: 'Yes' }] } }); });
+  expect(screen.getByText('Suspended — resume to answer')).toBeInTheDocument();
+  expect(screen.getByText(/Added\?/)).toBeInTheDocument();
+  act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_card_removed', decision_id: 'a' }); });
+  expect(screen.queryByText('First')).not.toBeInTheDocument();
+});
+
+it('retains cards throughout reconnect and prunes only after a completed catch-up', () => {
+  const stale = { ...card, decision_id: 'stale', headline: 'Stale' };
+  useSessionStore.getState().applySnapshot({ ...snapshot([row], { sequence: 1 }), decision_cards: [card, stale] });
+  render(<NotificationsView />);
+  act(() => { useSessionStore.getState().applySnapshot(snapshot([row], { sequence: 2 })); });
+  expect(screen.getByText('Stale')).toBeInTheDocument();
+  act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_cards_reset' }); });
+  expect(screen.getByText('Stale')).toBeInTheDocument();
+  act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_card', card }); });
+  expect(screen.getByText('Stale')).toBeInTheDocument();
+  act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_cards_synced' }); });
+  expect(screen.queryByText('Stale')).not.toBeInTheDocument();
+  expect(screen.getByText('Choose direction')).toBeInTheDocument();
+});
+
+it('does not prune cards after an interrupted catch-up', () => {
+  const stale = { ...card, decision_id: 'stale', headline: 'Stale' };
+  useSessionStore.getState().applySnapshot({ ...snapshot([row], { sequence: 1 }), decision_cards: [card, stale] });
+  render(<NotificationsView />);
+  act(() => { const store = useSessionStore.getState();
+    store.applyFrame({ kind: 'decision_cards_reset' });
+    store.applyFrame({ kind: 'decision_card', card });
+    store.applyFrame({ kind: 'reset_required' });
+    store.applyFrame({ kind: 'decision_cards_synced' });
+  });
+  expect(screen.getByText('Stale')).toBeInTheDocument();
+  act(() => { const store = useSessionStore.getState();
+    store.applyFrame({ kind: 'decision_cards_reset' });
+    store.applyFrame({ kind: 'decision_card', card });
+    store.applyFrame({ kind: 'decision_cards_synced' });
+  });
+  expect(screen.queryByText('Stale')).not.toBeInTheDocument();
 });

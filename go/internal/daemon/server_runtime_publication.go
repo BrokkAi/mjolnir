@@ -110,7 +110,7 @@ func (v *viewerPublication) project(runtimeArg *client.RuntimeProjection, browse
 	v.nativeAgents = nativeAgents
 	v.moveRecoveries = moveRecoveries
 	snapshot.Notices = slices.Clone(*browser.notices.Get())
-	snapshot.DecisionCards = slices.Clone(runtimeArg.Metadata.DecisionCards)
+	snapshot.DecisionCards = runtimeArg.DecisionCards
 	snapshot.RetiredSessionIDs = browser.retiredSessionIDs
 	return snapshot
 }

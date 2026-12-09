@@ -2,6 +2,13 @@ package client
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"runtime"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -20,4 +27,59 @@ func (c *HttpDaemonClient) RespondDecision(ctx context.Context, sessionID, decis
 		return DecisionResponse{}, err
 	}
 	return HttpPostJSON[DecisionResponse](ctx, c, path, map[string]any{"kind": kind, "option_id": optionID, "note": note})
+}
+
+// DecisionCardStreamEvent is one line of the Decision Card stream: a card, or
+// how the stream ended.
+type DecisionCardStreamEvent struct {
+	Card          *core.DecisionCard `json:"card,omitempty"`
+	Done          bool               `json:"done,omitempty"`
+	ResetRequired bool               `json:"reset_required,omitempty"`
+}
+
+func decodeDecisionCardStreamEvent(line []byte) (DecisionCardStreamEvent, error) {
+	var event DecisionCardStreamEvent
+	err := json.Unmarshal(line, &event)
+	return event, err
+}
+
+// StreamDecisionCards reads the daemon's open Decision Cards as they were at
+// cursor, passing each card to onCard as it arrives. It reports whether the
+// daemon no longer holds the cursor. A stream that ends before its done line
+// is a lost transport, and nothing is replayed: the caller starts again.
+func (c *HttpDaemonClient) StreamDecisionCards(ctx context.Context, cursor RuntimeCursor, onCard func(core.DecisionCard) error) (bool, error) {
+	spec, err := jsonBody(http.MethodPost, "/api/v1/decision-cards/stream", struct {
+		Cursor RuntimeCursor `json:"cursor"`
+	}{cursor})
+	if err != nil {
+		return false, err
+	}
+	response, lease, err := c.send(ctx, spec, false)
+	if err != nil {
+		var failure *HttpApiError
+		var sent *url.Error
+		if errors.As(err, &failure) && failure.Status == http.StatusServiceUnavailable || errors.As(err, &sent) {
+			return false, fmt.Errorf("%w: %w", DaemonTransportLost{}, err)
+		}
+		return false, err
+	}
+	defer runtime.KeepAlive(lease)
+	events := newNdjson(response)
+	defer events.body.Close()
+	for {
+		event, err := ndjsonNext(events, decodeDecisionCardStreamEvent)
+		if err != nil {
+			return false, err
+		}
+		switch {
+		case event.ResetRequired:
+			return true, nil
+		case event.Done:
+			return false, nil
+		case event.Card != nil:
+			if err := onCard(*event.Card); err != nil {
+				return false, err
+			}
+		}
+	}
 }

@@ -31,6 +31,7 @@ import {
   type ActionResult,
   type ControllerAction,
   type ConversationVersion,
+  type DecisionCard,
   type InternedTable,
   type RuntimeCursor,
   type SessionRow,
@@ -57,6 +58,7 @@ interface SessionState {
   upgrading: boolean;
   bootError: string | null;
   meta: SnapshotMetadata | null;
+  decisionCards: DecisionCard[];
   sessionsById: Record<string, SessionRow>;
   /** Sessions whose detail row is older than the stream; a fetch replaces it in place. */
   staleDetailIds: Record<string, true>;
@@ -82,6 +84,12 @@ interface SessionState {
   /** Record a conversation version seen outside the stream; never lowers a known `latest_seq`. */
   noteConversationVersion: (id: string, version: ConversationVersion) => void;
   handleSignedOut: () => void;
+}
+
+let decisionCardSyncIds: Set<string> | null = null;
+
+function sortDecisionCards(cards: readonly DecisionCard[]): DecisionCard[] {
+  return [...cards].sort((a, b) => b.created_at_ms - a.created_at_ms || a.decision_id.localeCompare(b.decision_id));
 }
 
 let stream: ViewerEventStream | undefined;
@@ -123,6 +131,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   upgrading: false,
   bootError: null,
   meta: null,
+  decisionCards: [],
   sessionsById: {},
   staleDetailIds: {},
   detailEpochs: {},
@@ -178,6 +187,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     stopStream();
     detailRequests.clear();
     for (const id of [...detailRetries.keys()]) cancelDetailRetry(id);
+    decisionCardSyncIds = null;
     // Nothing from the previous viewer survives a sign-out in this tab.
     useTranscriptStore.getState().clearAll();
     clearAllDraftState();
@@ -188,6 +198,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       upgrading: false,
       bootError: null,
       meta: null,
+      decisionCards: [],
       sessionsById: {},
       staleDetailIds: {},
       detailEpochs: {},
@@ -207,8 +218,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       rows[row.id] = row;
     }
     const { sessions: _sessions, cursor, interned: _interned, ...meta } = snapshot;
+    if (snapshot.decision_cards !== undefined) decisionCardSyncIds = null;
     set(state => ({
       meta: meta as SnapshotMetadata,
+      decisionCards: snapshot.decision_cards !== undefined ? sortDecisionCards(snapshot.decision_cards) : state.decisionCards,
       sessionsById: rows,
       staleDetailIds: {},
       detailEpochs: Object.fromEntries(Object.keys(rows).map(id => [id, (state.detailEpochs[id] ?? 0) + 1])),
@@ -221,9 +234,32 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   applyFrame: frame => {
     if (frame.kind === 'reset_required') {
+      decisionCardSyncIds = null;
       // The snapshot that follows on the same stream replaces everything.
       set({ cursor: null });
       return false;
+    }
+    if (frame.kind === 'decision_cards_reset') {
+      decisionCardSyncIds = new Set();
+      return true;
+    }
+    if (frame.kind === 'decision_card') {
+      decisionCardSyncIds?.add(frame.card.decision_id);
+      set(state => ({ decisionCards: sortDecisionCards([...state.decisionCards.filter(card => card.decision_id !== frame.card.decision_id), frame.card]) }));
+      return true;
+    }
+    if (frame.kind === 'decision_cards_synced') {
+      const ids = decisionCardSyncIds;
+      if (ids !== null) {
+        decisionCardSyncIds = null;
+        set(state => ({ decisionCards: state.decisionCards.filter(card => ids.has(card.decision_id)) }));
+      }
+      return true;
+    }
+    if (frame.kind === 'decision_card_removed') {
+      decisionCardSyncIds?.delete(frame.decision_id);
+      set(state => ({ decisionCards: state.decisionCards.filter(card => card.decision_id !== frame.decision_id) }));
+      return true;
     }
     if (frame.kind === 'snapshot') {
       get().applySnapshot(frame.snapshot, frame.conversation_versions ?? {});
@@ -297,6 +333,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         conversationVersions,
         interned,
         meta: { ...(current.meta as SnapshotMetadata), ...(metadata as Partial<SnapshotMetadata>) },
+        decisionCards: frame.metadata.decision_cards !== undefined ? sortDecisionCards(frame.metadata.decision_cards) : current.decisionCards,
         cursor: frame.cursor,
       };
     });

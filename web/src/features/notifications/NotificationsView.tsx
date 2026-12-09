@@ -84,6 +84,7 @@ function useOperatorActivity(enabled: boolean): void {
 export default function NotificationsView(_props: NotificationsViewProps) {
   const meta = useSessionStore(state => state.meta);
   const sessionsById = useSessionStore(state => state.sessionsById);
+  const decisionCards = useSessionStore(state => state.decisionCards);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
 
@@ -116,7 +117,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
 
   const items = useMemo(() => inboxItems(rows, accepted), [accepted, rows]);
   const rowMap = new Map(rows.map(row => [row.id, row]));
-  const cards = (meta?.decision_cards ?? []).filter(card => {
+  const cards = decisionCards.filter(card => {
     const row = rowMap.get(card.session_id);
     return card.status === 'open' && row && !notificationsIgnored(row);
   });

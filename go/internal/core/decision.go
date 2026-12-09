@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -112,6 +113,30 @@ type DecisionCard struct {
 	Options        []DecisionOption        `json:"options"`
 	Evidence       []DecisionEvidenceBlock `json:"evidence,omitempty"`
 	ContextQA      []DecisionQA            `json:"context_qa,omitempty"`
+}
+
+// SortDecisionCards orders cards for display, in place: newest first, then by
+// decision ID.
+func SortDecisionCards(cards []DecisionCard) {
+	slices.SortFunc(cards, func(a, b DecisionCard) int {
+		if a.CreatedAtMs != b.CreatedAtMs {
+			if a.CreatedAtMs > b.CreatedAtMs {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.DecisionID, b.DecisionID)
+	})
+}
+
+// SortedDecisionCards is the cards of m in display order.
+func SortedDecisionCards(m SnapshotMap[string, DecisionCard]) []DecisionCard {
+	cards := make([]DecisionCard, 0, m.Len())
+	for _, card := range m.All() {
+		cards = append(cards, *card)
+	}
+	SortDecisionCards(cards)
+	return cards
 }
 
 func (c *DecisionCard) UnmarshalJSON(data []byte) error {

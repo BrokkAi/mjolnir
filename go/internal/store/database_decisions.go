@@ -3,8 +3,10 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"os"
 	"strings"
 )
 
@@ -334,7 +336,11 @@ func respondDecisionWith(conn *Connection, in RespondDecisionInput) (RespondDeci
 	})
 }
 func LoadOpenDecisionCards() ([]VisibleDecisionCard, error) {
-	conn, err := openReader(DatabasePath())
+	path := DatabasePath()
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	conn, err := openReader(path)
 	if err != nil {
 		return nil, err
 	}

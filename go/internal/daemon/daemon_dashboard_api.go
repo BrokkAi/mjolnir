@@ -142,6 +142,13 @@ func (r *RuntimeState) SessionTail(ctx context.Context, sessionID string, cursor
 	return r.sessionTail(sessionID, &cursor), nil
 }
 
+// DecisionCardsAt is the open Decision Cards at cursor; false when the daemon
+// no longer holds it.
+func (r *RuntimeState) DecisionCardsAt(ctx context.Context, cursor client.RuntimeCursor) ([]core.DecisionCard, bool, error) {
+	cards, ok := r.decisionCardsAt(&cursor)
+	return cards, ok, nil
+}
+
 // Rust: `DashboardBackend::resume_candidates`.
 func (r *RuntimeState) ResumeCandidates(ctx context.Context) (client.ResumeCandidates, error) {
 	return r.resumeCandidates(ctx)

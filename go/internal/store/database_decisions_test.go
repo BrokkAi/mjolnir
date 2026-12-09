@@ -668,7 +668,7 @@ func TestOperatorBackDecisionReconciliation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := scenario == "accepted" || scenario == "inflight" || scenario == "proposed-away" || scenario == "back-pruned" || scenario == "old-period"
+			want := scenario == "accepted" || scenario == "inflight" || scenario == "proposed-away" || scenario == "back-pruned" || scenario == "old-period" || scenario == "combined"
 			if found != want {
 				t.Fatalf("return notice found %v, want %v", found, want)
 			}
@@ -678,11 +678,22 @@ func TestOperatorBackDecisionReconciliation(t *testing.T) {
 			if scenario == "combined" {
 				var data string
 				var n int
-				if err = conn.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key='operator-back-1-lead'").Scan(&data); err != nil || !strings.Contains(data, "form question") || !strings.Contains(data, "decision headline") {
-					t.Fatalf("combined %s %v", data, err)
+				if err = conn.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key='operator-back-1-lead'").Scan(&data); err != nil || !strings.Contains(data, "form question") || strings.Contains(data, "decision headline") {
+					t.Fatalf("combined form notice %s %v", data, err)
 				}
-				if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key LIKE 'operator-back%'").Scan(&n); err != nil || n != 1 {
+				if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key LIKE 'operator-back%'").Scan(&n); err != nil || n != 2 {
 					t.Fatalf("return count %d %v", n, err)
+				}
+				// Going away again prunes the undelivered card notice by
+				// prefix and leaves the native form notice untouched.
+				if _, err = setWith(conn, true, 0); err != nil {
+					t.Fatal(err)
+				}
+				if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key='operator-back-cards-lead-1'").Scan(&n); err != nil || n != 0 {
+					t.Fatalf("stale card notice %d %v", n, err)
+				}
+				if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key='operator-back-1-lead'").Scan(&n); err != nil || n != 1 {
+					t.Fatalf("form notice lost %d %v", n, err)
 				}
 			}
 			if scenario == "back-pruned" || scenario == "old-period" {

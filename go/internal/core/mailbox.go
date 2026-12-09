@@ -595,6 +595,9 @@ func DecodeMailboxEventBody(data []byte) (MailboxEventBody, error) {
 		type plain MailboxEventBodyOperatorBack
 		var v plain
 		err = transcriptStrictDecode(data, &v, true, "type")
+		if err == nil && len(v.Requests) > 0 && len(v.OpenCards) > 0 {
+			return nil, fmt.Errorf("operator back cannot contain both requests and open cards")
+		}
 		return MailboxEventBodyOperatorBack(v), err
 	case "review_verdict":
 		// Verdict is a sealed interface, so it is read raw and decoded by
@@ -828,26 +831,23 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 	some := func(text string) *string { return &text }
 	switch b := event.Body.(type) {
 	case MailboxEventBodyOperatorBack:
-		requests := make([]string, len(b.Requests))
-		for i, request := range b.Requests {
-			requests[i] = strings.Join(quotedBody(request), "\n")
-		}
 		header = "Mjolnir: the operator is back"
-		body = some("The operator is back. While they were away, Mjolnir answered these requests for them:\n\n" +
-			strings.Join(requests, "\n\n") +
-			"\n\nIf you still need an answer, ask again now. It will be shown to the operator.")
 		if len(b.OpenCards) > 0 {
 			cards := make([]string, len(b.OpenCards))
 			for i, card := range b.OpenCards {
 				cards[i] = strings.Join(quotedBody(card), "\n")
 			}
-			cardText := "These decision cards remain open and visible to the operator:\n\n" + strings.Join(cards, "\n\n") + "\n\nWait for their response unless you choose to withdraw a card."
-			if len(b.Requests) == 0 {
-				body = some("The operator is back. " + cardText)
-			} else {
-				body = some(*body + "\n\n" + cardText)
-			}
+			body = some("The operator is back. These decision cards remain open and visible to the operator:\n\n" + strings.Join(cards, "\n\n") + "\n\nWait for their response unless you choose to withdraw a card.")
+			transcriptLine = "Told the agent you are back"
+			break
 		}
+		requests := make([]string, len(b.Requests))
+		for i, request := range b.Requests {
+			requests[i] = strings.Join(quotedBody(request), "\n")
+		}
+		body = some("The operator is back. While they were away, Mjolnir answered these requests for them:\n\n" +
+			strings.Join(requests, "\n\n") +
+			"\n\nIf you still need an answer, ask again now. It will be shown to the operator.")
 		transcriptLine = "Told the agent you are back"
 	case MailboxEventBodyOperatorAway:
 		header = "Mjolnir: the operator is away"

@@ -70,6 +70,11 @@ func (b *dashboardRecorder) SessionTail(ctx context.Context, sessionID string, c
 	return client.SessionTailReply{Kind: client.SessionTailReplyNoTail}, nil
 }
 
+func (b *dashboardRecorder) DecisionCardsAt(ctx context.Context, cursor client.RuntimeCursor) ([]core.DecisionCard, bool, error) {
+	b.note("decision_cards_at(%s,%d)", cursor.Incarnation, cursor.Sequence)
+	return nil, true, nil
+}
+
 func (b *dashboardRecorder) ResumeCandidates(ctx context.Context) (client.ResumeCandidates, error) {
 	b.note("resume_candidates")
 	return client.ResumeCandidates{}, nil
@@ -180,6 +185,7 @@ func TestDashboardRoutesDecodeTheirArgumentsAndAnswerWhatTheBackendAnswered(t *t
 		{"GET", "/sessions/session-1/stored-agent-message?through=12", "", 404, `{"error":"transcript item not found"}`, "stored_agent_message_through(session-1,12)"},
 		{"GET", "/sessions/session-1/stored-summary", "", 200, "null", "stored_session_summary(session-1)"},
 		{"POST", "/sessions/session-1/tail", cursor, 200, "", "session_tail(session-1,test,3,2)"},
+		{"POST", "/decision-cards/stream", cursor, 200, `{"done":true}`, "decision_cards_at(test,3)"},
 		{"GET", "/sessions/resume-candidates", "", 200, "", "resume_candidates"},
 		{"GET", "/sessions/session-1/record", "", 404, `{"error":"session record not found"}`, "session_record_with_verdict(session-1)"},
 		{"GET", "/workspaces/default/go-startup?last_session_id=session-1", "", 200, "null", "go_startup_session(default,session-1)"},

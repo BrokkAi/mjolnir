@@ -269,6 +269,11 @@ type RuntimeProjection struct {
 	// fetches the tails it needs at its cursor, then follows them through
 	// deltas.
 	Transcripts core.SnapshotMap[string, SessionTail] `json:"-"`
+	// DecisionCards is the daemon's open Decision Cards by decision ID.
+	// Never part of a snapshot frame or bootstrap: the collection has no
+	// size bound, so a client streams it one card per line at its cursor
+	// (StreamDecisionCards), then follows it through deltas.
+	DecisionCards core.SnapshotMap[string, core.DecisionCard] `json:"-"`
 }
 
 func (p RuntimeProjection) MarshalJSON() ([]byte, error) {
@@ -332,7 +337,8 @@ func (p *RuntimeProjection) Equal(other *RuntimeProjection) bool {
 		p.NativeAgents.Equal(other.NativeAgents, feedJSONEqual[core.NativeAgentSummary]) &&
 		p.SessionCPU.Equal(other.SessionCPU, feedJSONEqual[SessionCpuView]) &&
 		p.Metadata.Equal(&other.Metadata) &&
-		p.Transcripts.Equal(other.Transcripts, sessionTailEqual)
+		p.Transcripts.Equal(other.Transcripts, sessionTailEqual) &&
+		p.DecisionCards.Equal(other.DecisionCards, feedJSONEqual[core.DecisionCard])
 }
 
 // feedJSONEqual is a type's PartialEq read as the values' serialized forms,
@@ -433,8 +439,8 @@ func scopeSelectionOf(full *RuntimeProjection, parents map[string]struct{}) scop
 			id = relation.ParentSessionID
 		}
 	}
-	decisionSessions := make(map[string]struct{}, len(full.Metadata.DecisionCards))
-	for _, card := range full.Metadata.DecisionCards {
+	decisionSessions := make(map[string]struct{}, full.DecisionCards.Len())
+	for _, card := range full.DecisionCards.All() {
 		decisionSessions[card.SessionID] = struct{}{}
 	}
 	return scopeSelection{operations: operations, ancestors: ancestors, decisionSessions: decisionSessions}
@@ -536,6 +542,7 @@ func (s *ScopedProjection) Advance(before, after *RuntimeProjection) ScopedProje
 	result := s.Projection
 	result.Revision = after.Revision
 	result.Metadata = after.Metadata
+	result.DecisionCards = after.DecisionCards
 
 	candidates := map[string]struct{}{}
 	for id := range before.Records.Changes(after.Records, feedJSONEqual[core.SessionRecord]) {
@@ -918,7 +925,6 @@ func (e *AlertEvent) UnmarshalJSON(data []byte) error {
 // RuntimeMetadata is configuration and bounded active-operation views,
 // separate from history.
 type RuntimeMetadata struct {
-	DecisionCards []core.DecisionCard `json:"decision_cards,omitempty"`
 	// AlertEvents is the events after the requesting client cursor; empty on
 	// initial attach.
 	AlertEvents       []AlertEvent `json:"alert_events"`
@@ -1805,6 +1811,8 @@ type RuntimeDelta struct {
 	SessionCPU        KeyChanges[SessionCpuView]          `json:"session_cpu"`
 	Metadata          *RuntimeMetadata                    `json:"metadata"`
 	Transcripts       []KeyedTranscriptChange             `json:"transcripts,omitempty"`
+	// DecisionCards is the open cards that appeared, changed or closed.
+	DecisionCards KeyChanges[core.DecisionCard] `json:"decision_cards,omitempty"`
 }
 
 func (d RuntimeDelta) MarshalJSON() ([]byte, error) {
@@ -1948,6 +1956,7 @@ func RuntimeDeltaBetween(before, after *RuntimeProjection) RuntimeDelta {
 		Moves:             changes(before.Moves, after.Moves, feedJSONEqual[core.MoveOperation]),
 		NativeAgents:      changes(before.NativeAgents, after.NativeAgents, feedJSONEqual[core.NativeAgentSummary]),
 		SessionCPU:        changes(before.SessionCPU, after.SessionCPU, feedJSONEqual[SessionCpuView]),
+		DecisionCards:     changes(before.DecisionCards, after.DecisionCards, feedJSONEqual[core.DecisionCard]),
 	}
 	if before.Revision != after.Revision {
 		revision := after.Revision
@@ -1979,7 +1988,7 @@ func (d *RuntimeDelta) IsEmpty() bool {
 	return d.Revision == nil && len(d.Records) == 0 && len(d.EnvironmentOwners) == 0 &&
 		len(d.Subagents) == 0 && len(d.Sessions) == 0 && len(d.Verdicts) == 0 &&
 		len(d.Moves) == 0 && len(d.NativeAgents) == 0 && len(d.SessionCPU) == 0 &&
-		d.Metadata == nil && len(d.Transcripts) == 0
+		d.Metadata == nil && len(d.Transcripts) == 0 && len(d.DecisionCards) == 0
 }
 
 func (d *RuntimeDelta) apply(projection *RuntimeProjection) {
@@ -1994,6 +2003,7 @@ func (d *RuntimeDelta) apply(projection *RuntimeProjection) {
 	applyKeys(&projection.Moves, d.Moves)
 	applyKeys(&projection.NativeAgents, d.NativeAgents)
 	applyKeys(&projection.SessionCPU, d.SessionCPU)
+	applyKeys(&projection.DecisionCards, d.DecisionCards)
 	if d.Metadata != nil {
 		projection.Metadata = *d.Metadata
 	}
@@ -2040,6 +2050,11 @@ func applyKeys[T any](m *core.SnapshotMap[string, T], changes KeyChanges[T]) {
 type RuntimeReplica struct {
 	Cursor     *RuntimeCursor
 	Projection RuntimeProjection
+	// DecisionCardsSynced is whether Projection.DecisionCards holds the
+	// daemon's open cards at Cursor. A snapshot or reset leaves it false:
+	// the cards are streamed at the cursor, not carried by the frame, and
+	// deltas only follow them once they are held.
+	DecisionCardsSynced bool
 }
 
 // Apply validates the entire cursor before applying any part of a
@@ -2057,6 +2072,7 @@ func (r *RuntimeReplica) Apply(frame RuntimeFrame) (bool, error) {
 			acknowledged = r.Cursor.AlertSequence
 		}
 		r.Projection = *frame.Projection
+		r.DecisionCardsSynced = false
 		retainAlerts(acknowledged, frame.Cursor.AlertSequence)
 		cursor := frame.Cursor
 		r.Cursor = &cursor
@@ -2082,6 +2098,7 @@ func (r *RuntimeReplica) Apply(frame RuntimeFrame) (bool, error) {
 	case RuntimeFrameResetRequired:
 		r.Projection.Metadata.AlertEvents = nil
 		r.Cursor = nil
+		r.DecisionCardsSynced = false
 		return false, nil
 	}
 	panic(fmt.Sprintf("unclassified RuntimeFrame kind %d", int(frame.Kind)))

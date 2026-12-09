@@ -206,8 +206,11 @@ type ViewerSnapshot struct {
 	LaunchFailures []ViewerLaunchFailure `json:"launch_failures,omitempty" serde:"default"`
 	// Notices are safe background notices, retained even after a session is
 	// destroyed.
-	Notices       []client.RuntimeNotice `json:"notices,omitempty" serde:"default"`
-	DecisionCards []core.DecisionCard    `json:"decision_cards,omitempty"`
+	Notices []client.RuntimeNotice `json:"notices,omitempty" serde:"default"`
+	// DecisionCards is the open Decision Cards by decision ID. Never part of
+	// the snapshot or delta wire: the viewer feed sends them one frame per
+	// card.
+	DecisionCards core.SnapshotMap[string, core.DecisionCard] `json:"-"`
 }
 
 // ViewerSessions is the public wire shape of the session rows: an array in

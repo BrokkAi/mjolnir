@@ -673,10 +673,10 @@ func TestLaunchPreferencesStayFlattenedInTheFeedMetadata(t *testing.T) {
 
 func TestDecisionRuntimeFeedDeltaRoundTrip(t *testing.T) {
 	var before, after RuntimeProjection
-	after.Metadata.DecisionCards = []core.DecisionCard{{DecisionID: "dec_a", SessionID: "s", Headline: "Choose", Suspended: true, Options: []core.DecisionOption{{ID: "a", Label: "A"}}}}
+	after.DecisionCards.Insert("dec_a", core.DecisionCard{DecisionID: "dec_a", SessionID: "s", Headline: "Choose", Suspended: true, Options: []core.DecisionOption{{ID: "a", Label: "A"}}})
 	delta := RuntimeDeltaBetween(&before, &after)
-	if delta.Metadata == nil {
-		t.Fatal("card change omitted from delta")
+	if delta.IsEmpty() || delta.Metadata != nil {
+		t.Fatalf("card change must be its own delta member: %#v", delta)
 	}
 	data, err := json.Marshal(delta)
 	if err != nil {
@@ -687,12 +687,107 @@ func TestDecisionRuntimeFeedDeltaRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	decoded.apply(&before)
-	if len(before.Metadata.DecisionCards) != 1 || !before.Metadata.DecisionCards[0].Suspended {
-		t.Fatalf("round trip: %#v", before.Metadata.DecisionCards)
+	if card := before.DecisionCards.GetShared("dec_a"); card == nil || !card.Suspended {
+		t.Fatalf("round trip: %#v", core.SortedDecisionCards(before.DecisionCards))
 	}
-	after.Metadata.DecisionCards = nil
+	after.DecisionCards.Remove("dec_a")
 	cleared := RuntimeDeltaBetween(&before, &after)
-	if cleared.Metadata == nil {
-		t.Fatal("card removal omitted from delta")
+	if len(cleared.DecisionCards) != 1 || cleared.DecisionCards[0].Value != nil {
+		t.Fatalf("card removal omitted from delta: %#v", cleared)
+	}
+}
+
+// oversizedDecisionCards is more open cards than fit in one frame, each as
+// large as a card may be.
+func oversizedDecisionCards(t *testing.T) RuntimeProjection {
+	t.Helper()
+	var projection RuntimeProjection
+	total := 0
+	for i := range 160 {
+		card := core.DecisionCard{
+			DecisionID:  fmt.Sprintf("dec_%03d", i),
+			SessionID:   "lead",
+			Status:      core.DecisionCardStatusOpen,
+			CreatedAtMs: int64(i),
+			Headline:    "Choose",
+			Options:     []core.DecisionOption{{ID: "a", Label: "A"}},
+			Evidence:    []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", 60*1024)}},
+		}
+		if err := core.ValidateDecisionCardSize(card); err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := core.SerdeJSON(card)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += len(encoded)
+		projection.DecisionCards.Insert(card.DecisionID, card)
+	}
+	if total <= core.MaxFrameBytes {
+		t.Fatalf("the cards are %d bytes, which fit in one frame", total)
+	}
+	return projection
+}
+
+// The open cards have no size bound, so they never travel inside a snapshot
+// frame or a bootstrap, and a replica that took either has to stream them.
+func TestOpenDecisionCardsNeverRideInASnapshotAndLeaveTheReplicaUnsynced(t *testing.T) {
+	projection := oversizedDecisionCards(t)
+	cursor := RuntimeCursor{Incarnation: "runtime", Sequence: 4}
+	frame := RuntimeFrame{Kind: RuntimeFrameSnapshot, Cursor: cursor, Projection: &projection}
+	encoded, err := json.Marshal(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrap, err := json.Marshal(RuntimeBootstrap{Cursor: cursor, Projection: projection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > core.MaxFrameBytes/100 || len(bootstrap) > core.MaxFrameBytes/100 || strings.Contains(string(encoded)+string(bootstrap), "decision_cards") {
+		t.Fatalf("snapshot %d bytes, bootstrap %d bytes", len(encoded), len(bootstrap))
+	}
+
+	replica := RuntimeBootstrap{Cursor: cursor, Projection: projection}.IntoReplica()
+	if replica.DecisionCardsSynced {
+		t.Fatal("a bootstrap carries no cards, so the replica is not synced")
+	}
+	replica.DecisionCardsSynced = true
+	next := cursor
+	next.Sequence++
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameDelta, From: cursor, Cursor: next, Changes: &RuntimeDelta{}}); err != nil || !replica.DecisionCardsSynced {
+		t.Fatalf("a delta keeps the cards held: synced %v, %v", replica.DecisionCardsSynced, err)
+	}
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameSnapshot, Cursor: next, Projection: &RuntimeProjection{}}); err != nil || replica.DecisionCardsSynced {
+		t.Fatalf("a snapshot leaves the cards behind: synced %v, %v", replica.DecisionCardsSynced, err)
+	}
+	replica.DecisionCardsSynced = true
+	if _, err := replica.Apply(RuntimeFrame{Kind: RuntimeFrameResetRequired}); err != nil || replica.DecisionCardsSynced {
+		t.Fatalf("a reset leaves the cards behind: synced %v, %v", replica.DecisionCardsSynced, err)
+	}
+}
+
+// One card among many, and a card in a stopped session, ride the delta and
+// keep their session in scope.
+func TestDecisionCardDeltaAppliesOneCardAndScopeKeepsItsSession(t *testing.T) {
+	before := oversizedDecisionCards(t)
+	after := before
+	after.DecisionCards.Insert("dec_new", core.DecisionCard{DecisionID: "dec_new", SessionID: "stopped", Headline: "Choose"})
+	after.Records.Insert("stopped", core.SessionRecord{ID: "stopped", State: core.SessionStateStopped})
+	delta := RuntimeDeltaBetween(&before, &after)
+	encoded, err := json.Marshal(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(delta.DecisionCards) != 1 || len(encoded) > 4096 {
+		t.Fatalf("one new card among 160 sent %d changes in %d bytes", len(delta.DecisionCards), len(encoded))
+	}
+	scoped := NewScopedProjection(&after, nil)
+	if !scoped.Projection.Records.ContainsKey("stopped") || scoped.Projection.DecisionCards.Len() != 161 {
+		t.Fatal("a stopped session with an open card left the scope")
+	}
+	base := NewScopedProjection(&before, nil)
+	advanced := base.Advance(&before, &after)
+	if !advanced.Projection.Records.ContainsKey("stopped") || advanced.Projection.DecisionCards.Len() != 161 {
+		t.Fatal("advancing did not follow the card")
 	}
 }

@@ -483,7 +483,7 @@ type PushEntry struct {
 // daemon publishes no notification cards.
 func CardEntries(runtime *client.RuntimeProjection) (map[string]PushEntry, bool) {
 	cards := runtime.Metadata.NotificationCards
-	if cards == nil && len(runtime.Metadata.DecisionCards) == 0 {
+	if cards == nil && runtime.DecisionCards.Len() == 0 {
 		return nil, false
 	}
 	// Attention supplies only worker availability. Card publication owns
@@ -502,7 +502,7 @@ func CardEntries(runtime *client.RuntimeProjection) (map[string]PushEntry, bool)
 		}
 	}
 	entries := map[string]PushEntry{}
-	for _, card := range runtime.Metadata.DecisionCards {
+	for _, card := range runtime.DecisionCards.All() {
 		if record, ok := runtime.Records.Get(card.SessionID); ok && record.NotificationsIgnored {
 			continue
 		}

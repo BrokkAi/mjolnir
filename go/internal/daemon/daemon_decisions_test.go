@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -179,8 +182,8 @@ func TestDecisionProjectionPublishesWithoutWorkerEvents(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(projection.Metadata.DecisionCards) != want {
-			t.Fatalf("runtime cards: %#v", projection.Metadata.DecisionCards)
+		if projection.DecisionCards.Len() != want {
+			t.Fatalf("runtime cards: %#v", core.SortedDecisionCards(projection.DecisionCards))
 		}
 		if attention, ok := projection.Metadata.SessionAttention.Get(lead.ID); ok && attention == core.SessionAttentionNeedsInput {
 			t.Fatal("decision changed attention")
@@ -192,8 +195,8 @@ func TestDecisionProjectionPublishesWithoutWorkerEvents(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(views.Current.DecisionCards) != want {
-			t.Fatalf("viewer cards: %#v", views.Current.DecisionCards)
+		if views.Current.DecisionCards.Len() != want {
+			t.Fatalf("viewer cards: %#v", core.SortedDecisionCards(views.Current.DecisionCards))
 		}
 	}
 	check(1)
@@ -222,8 +225,9 @@ func TestDecisionProjectionPublishesWithoutWorkerEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	projection, err := state.runtimePublication()
-	if err != nil || len(projection.Metadata.DecisionCards[0].ContextQA) != 1 {
-		t.Fatalf("append: %#v, %v", projection.Metadata.DecisionCards, err)
+	appended := projection.DecisionCards.GetShared("dec_projection")
+	if err != nil || appended == nil || len(appended.ContextQA) != 1 {
+		t.Fatalf("append: %#v, %v", core.SortedDecisionCards(projection.DecisionCards), err)
 	}
 	_, err = state.WithdrawDecision(ctx, lead.ID, "dec_projection")
 	if err != nil {
@@ -240,4 +244,101 @@ func TestDecisionProjectionPublishesWithoutWorkerEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(0)
+}
+
+// More open cards than one frame holds reach a client without one oversized
+// frame: the bootstrap and every snapshot leave them out, a burst of them
+// resets the client to a snapshot, they stream one card per line at the
+// client's cursor, and one more card afterwards is a one-card delta.
+func TestDecisionCardsLargerThanOneFrameStreamAtTheClientsCursor(t *testing.T) {
+	const child = "MJ_TEST_DECISION_OVERSIZED"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("mj_daemon::decision::tests", t.Name())).Env(child, "1").Env("MJ_INSTANCE", "decision-oversized").Env("MJ_JEV_DISABLED", "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("oversized")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := runtimeTestSession("decision-oversized", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&lead); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	api := startTestDashboardHTTPAPI(t, state)
+	defer api.Stop(t)
+	terminal := api.HTTP
+	ctx := t.Context()
+	propose := func(id string) {
+		t.Helper()
+		proposal := core.DecisionProposalInput{
+			Headline: "Choose",
+			Options:  []core.DecisionOption{{ID: "a", Label: "A"}},
+			Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", 60*1024)}},
+		}
+		if _, err := state.ProposeDecision(ctx, store.ProposeDecisionInput{SessionID: lead.ID, RequestID: id, Proposal: proposal}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	empty, err := terminal.DashboardStartup(ctx, "terminal", workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const open = 150
+	for i := range open {
+		propose(fmt.Sprintf("card-%03d", i))
+	}
+
+	// Beyond half a frame of card changes, the delta is not sent.
+	frame, err := terminal.RuntimeChanges(ctx, &empty.Runtime.Cursor, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frame.Kind != client.RuntimeFrameSnapshot {
+		t.Fatalf("a burst of card changes answered frame kind %d, want a snapshot", frame.Kind)
+	}
+	encoded, err := json.Marshal(frame)
+	if err != nil || len(encoded) > core.MaxFrameBytes/100 || strings.Contains(string(encoded), "decision_cards") {
+		t.Fatalf("the snapshot is %d bytes: %v", len(encoded), err)
+	}
+	startup, err := terminal.DashboardStartup(ctx, "terminal", workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if encoded, err := json.Marshal(startup.Runtime); err != nil || len(encoded) > core.MaxFrameBytes/100 {
+		t.Fatalf("the bootstrap is %d bytes: %v", len(encoded), err)
+	}
+
+	var streamed []core.DecisionCard
+	total := 0
+	reset, err := terminal.StreamDecisionCards(ctx, frame.Cursor, func(card core.DecisionCard) error {
+		streamed = append(streamed, card)
+		line, err := core.SerdeJSON(card)
+		total += len(line)
+		return err
+	})
+	if err != nil || reset || len(streamed) != open || total <= core.MaxFrameBytes {
+		t.Fatalf("streamed %d of %d cards (%d bytes), reset %v: %v", len(streamed), open, total, reset, err)
+	}
+	if !slices.IsSortedFunc(streamed, func(a, b core.DecisionCard) int {
+		return cmp.Or(cmp.Compare(b.CreatedAtMs, a.CreatedAtMs), strings.Compare(a.DecisionID, b.DecisionID))
+	}) {
+		t.Fatal("the cards did not stream in display order")
+	}
+	gone := frame.Cursor
+	gone.Incarnation = "another-daemon"
+	if reset, err := terminal.StreamDecisionCards(ctx, gone, func(core.DecisionCard) error { return nil }); err != nil || !reset {
+		t.Fatalf("a cursor of another incarnation: reset %v, %v", reset, err)
+	}
+
+	// One more card is a delta of one card.
+	propose("card-extra")
+	next, err := terminal.RuntimeChanges(ctx, &frame.Cursor, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Kind != client.RuntimeFrameDelta || len(next.Changes.DecisionCards) != 1 || next.Changes.DecisionCards[0].ID != "dec_card-extra" || next.Changes.DecisionCards[0].Value == nil {
+		t.Fatalf("one new card among %d answered %+v", open, next)
+	}
 }

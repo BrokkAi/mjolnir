@@ -8,7 +8,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -319,14 +321,17 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 			if requests == nil {
 				requests = []string{}
 			}
-			body := core.MailboxEventBodyOperatorBack{Requests: requests, OpenCards: cardSessions[recipient.session]}
-			delete(cardSessions, recipient.session)
+			body := core.MailboxEventBodyOperatorBack{Requests: requests}
 			if err := enqueue(tx, recipient.session, fmt.Sprintf("operator-back-%d-%s", period, recipient.session),
 				core.EpochMillis(), body); err != nil {
 				return false, err
 			}
 		}
-		for session, headlines := range cardSessions {
+		// Card return notices keep their own key family so the next
+		// away transition prunes every undelivered one by prefix, leaving
+		// form notices untouched.
+		for _, session := range slices.Sorted(maps.Keys(cardSessions)) {
+			headlines := cardSessions[session]
 			event := core.MailboxEvent{Key: fmt.Sprintf("operator-back-cards-%s-%d", session, period), Source: "operator_away", Wake: false, CreatedAtMs: uint64(max(now, 0)), Body: core.NewOperatorBackOpenCards(headlines)}
 			data, e := databaseMarshalJSON(event)
 			if e != nil {

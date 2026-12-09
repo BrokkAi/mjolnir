@@ -103,11 +103,12 @@ func TestOperatorBackDecisionWireAndRender(t *testing.T) {
 	if err != nil || string(data) != `{"type":"operator_back","requests":[],"open_cards":["card"]}` || cards.MinimumRelayProtocol() != 112 {
 		t.Fatalf("cards %s %v", data, err)
 	}
-	combined := MailboxEventBodyOperatorBack{Requests: []string{"form"}, OpenCards: []string{"card"}}
-	event := MailboxEvent{Body: combined}
-	rendered := RenderMailboxEvents([]MailboxEvent{event})
-	if combined.MinimumRelayProtocol() != 112 || !strings.Contains(rendered, "form") || !strings.Contains(rendered, "card") || strings.Contains(rendered, "<untrusted-mailbox-events>") {
-		t.Fatal(rendered)
+	if _, err = DecodeMailboxEventBody([]byte(`{"type":"operator_back","requests":["form"],"open_cards":["card"]}`)); err == nil {
+		t.Fatal("operator back with both requests and open cards decoded")
+	}
+	formText := RenderMailboxEvents([]MailboxEvent{{Body: form}})
+	if !strings.Contains(formText, "form") || strings.Contains(formText, "decision cards") {
+		t.Fatal(formText)
 	}
 	cardText := RenderMailboxEvents([]MailboxEvent{{Body: cards}})
 	if !strings.Contains(cardText, "The operator is back. These decision cards remain open") {

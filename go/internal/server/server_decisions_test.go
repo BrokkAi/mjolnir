@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -127,11 +129,81 @@ func TestDecisionRoutesDurableResponses(t *testing.T) {
 	}
 }
 
+func decisionCardsOf(count, bytes int) []core.DecisionCard {
+	cards := make([]core.DecisionCard, count)
+	for i := range cards {
+		cards[i] = core.DecisionCard{
+			DecisionID:  fmt.Sprintf("dec_%03d", i),
+			SessionID:   "lead",
+			Status:      core.DecisionCardStatusOpen,
+			CreatedAtMs: int64(i),
+			Headline:    "Choose",
+			Options:     []core.DecisionOption{{ID: "a", Label: "A"}},
+			Evidence:    []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", bytes)}},
+		}
+	}
+	return cards
+}
+
+func decisionSnapshotMap(cards ...core.DecisionCard) core.SnapshotMap[string, core.DecisionCard] {
+	var m core.SnapshotMap[string, core.DecisionCard]
+	for _, card := range cards {
+		m.Insert(card.DecisionID, card)
+	}
+	return m
+}
+
+type decisionCardsBackend struct {
+	DashboardBackend
+	cards []core.DecisionCard
+	ok    bool
+}
+
+func (b decisionCardsBackend) DecisionCardsAt(context.Context, client.RuntimeCursor) ([]core.DecisionCard, bool, error) {
+	return b.cards, b.ok, nil
+}
+
+// Every open card is its own line, however many there are: more cards than
+// fit in one frame stream whole, and a cursor the daemon dropped is one line.
+func TestDecisionCardsStreamSendsEachCardAsItsOwnLine(t *testing.T) {
+	cards := decisionCardsOf(150, 60*1024)
+	for _, tc := range []struct {
+		name string
+		ok   bool
+	}{{"held", true}, {"evicted", false}} {
+		backend := &FakeBackend{dashboardBackend: decisionCardsBackend{cards: cards, ok: tc.ok}}
+		server := apiOptionsWithClientState(t, backend, nil, absentPreferencesPath(t), nil)
+		server.options.SetLoopbackToken("terminal-token")
+		app := serve(server.options)
+		headers := map[string]string{"Authorization": "Bearer terminal-token", "Content-Type": "application/json"}
+		response := request(app, http.MethodPost, "/api/v1/decision-cards/stream", headers, `{"cursor":{"incarnation":"test","sequence":3}}`)
+		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/x-ndjson" || response.Header().Get("Content-Encoding") != "identity" {
+			t.Fatalf("%s: %d %v", tc.name, response.Code, response.Header())
+		}
+		lines := strings.Split(strings.TrimSuffix(response.Body.String(), "\n"), "\n")
+		if !tc.ok {
+			if len(lines) != 1 || lines[0] != `{"reset_required":true}` {
+				t.Fatalf("evicted cursor answered %d lines", len(lines))
+			}
+			continue
+		}
+		if response.Body.Len() <= core.MaxFrameBytes || len(lines) != len(cards)+1 || lines[len(cards)] != `{"done":true}` {
+			t.Fatalf("%d bytes in %d lines", response.Body.Len(), len(lines))
+		}
+		for i, line := range lines[:len(cards)] {
+			var event client.DecisionCardStreamEvent
+			if err := json.Unmarshal([]byte(line), &event); err != nil || event.Card == nil || event.Card.DecisionID != cards[i].DecisionID || len(line) > core.MaxFrameBytes {
+				t.Fatalf("line %d is %d bytes: %v", i, len(line), err)
+			}
+		}
+	}
+}
+
 func TestDecisionViewerEventStream(t *testing.T) {
-	initial := ViewerSnapshot{Revision: 1, DecisionCards: []core.DecisionCard{{DecisionID: "dec_a", SessionID: "lead", Headline: "Choose"}}}
+	initial := ViewerSnapshot{Revision: 1, DecisionCards: decisionSnapshotMap(core.DecisionCard{DecisionID: "dec_a", SessionID: "lead", Headline: "Choose"})}
 	next := initial
 	next.Revision = 2
-	next.DecisionCards = nil
+	next.DecisionCards = core.SnapshotMap[string, core.DecisionCard]{}
 	revisions, rx := sessionruntime.NewWatch(uint64(1))
 	var mu sync.Mutex
 	current := &initial
@@ -158,15 +230,21 @@ func TestDecisionViewerEventStream(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("snapshot not sent")
 	}
-	if !strings.Contains(recorder.text(), `"decision_cards":[`) {
-		t.Fatalf("snapshot: %s", recorder.text())
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(recorder.text(), `"kind":"decision_cards_synced"`) {
+		if time.Now().After(deadline) {
+			t.Fatalf("catch-up: %s", recorder.text())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if text := recorder.text(); strings.Contains(text, `"decision_cards":`) || !strings.Contains(text, `"kind":"decision_card"`) {
+		t.Fatalf("snapshot: %s", text)
 	}
 	mu.Lock()
 	current = &next
 	mu.Unlock()
 	revisions.SendReplace(2)
-	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(recorder.text(), `"decision_cards":[]`) {
+	for !strings.Contains(recorder.text(), `"kind":"decision_card_removed","decision_id":"dec_a"`) {
 		if time.Now().After(deadline) {
 			t.Fatalf("delta: %s", recorder.text())
 		}

@@ -137,10 +137,13 @@ func bootstrapPollKeepsTails(t *testing.T) {
 		t.Fatal("expected runtime bootstrap")
 	}
 	identity, shutdown, httpServer := tailAPI(t, metadata, state)
-	replica := controller.NewMutex(client.RuntimeBootstrap{
+	held := client.RuntimeBootstrap{
 		Cursor:     bootstrapFrame.Cursor,
 		Projection: *bootstrapFrame.Projection,
-	}.IntoReplica())
+	}.IntoReplica()
+	// No card is open, so there is nothing to stream before the long poll.
+	held.DecisionCardsSynced = true
+	replica := controller.NewMutex(held)
 	scopes := core.NewWatch(map[string]struct{}{})
 	accepted := make(chan struct{}, 1)
 	scopeRequested := make(chan struct{}, 1)
@@ -251,6 +254,102 @@ func bootstrapPollKeepsTails(t *testing.T) {
 		t.Fatalf("alert events = %v", next.Metadata.AlertEvents)
 	}
 	<-served
+	shutdown()
+	if err := <-httpServer; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A replica that took a snapshot, or whose cursor the daemon dropped, reads
+// the open Decision Cards at its cursor before the poll publishes anything,
+// so the surface never sees them vanish and return.
+func TestPollingReadsTheOpenDecisionCardsAtTheReplicasCursorBeforePublishing(t *testing.T) {
+	const child = "MJ_TEST_POLL_DECISION_CARDS"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(remoteTestModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "poll-decision-cards").
+			Env("MJ_JEV_DISABLED", "1").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := client.DaemonMetadata{
+		ProtocolVersion: client.ProtocolVersion,
+		Pid:             uint32(os.Getpid()),
+		Address:         netip.MustParseAddrPort(listener.Addr().String()),
+		Token:           "poll-cards",
+		StartedAt:       "2026-12-09T00:00:00Z",
+		BuildVersion:    "test",
+		InstanceID:      "poll-cards",
+		Placement:       client.DaemonPlacement{Kind: client.DaemonPlacementKindHost},
+	}
+	writeDaemonMetadata(t, metadata)
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("poll-cards")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := runtimeTestSession("poll-cards", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&lead); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	proposal := core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}
+	for _, id := range []string{"first", "second"} {
+		if _, err := state.ProposeDecision(t.Context(), store.ProposeDecisionInput{SessionID: lead.ID, RequestID: id, Proposal: proposal}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	identity, shutdown, httpServer := tailAPI(t, metadata, state)
+	go func() {
+		for {
+			stream, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if request, err := client.ReadFrame[client.RequestEnvelope](stream); err == nil {
+				_ = client.WriteFrame(stream, answerIdentity(t, identity, request))
+			}
+			stream.Close()
+		}
+	}()
+	defer listener.Close()
+
+	frame, err := state.runtimeChangesForSubagentParents(t.Context(), nil, false, map[string]struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replica := controller.NewMutex(client.RuntimeBootstrap{Cursor: frame.Cursor, Projection: *frame.Projection}.IntoReplica())
+	scopes := core.NewWatch(map[string]struct{}{})
+	check := func(what string) {
+		t.Helper()
+		published, err := pollDaemonRuntime(t.Context(), replica, 0, scopes)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if got := published.DecisionCards.Len(); got != 2 {
+			t.Fatalf("%s: published %d open cards, want 2", what, got)
+		}
+		if held := replica.Lock(); !held.DecisionCardsSynced || held.Projection.DecisionCards.Len() != 2 {
+			t.Fatalf("%s: the replica is not synced to its cards", what)
+		}
+		replica.Unlock()
+	}
+	check("bootstrap")
+
+	// The daemon dropped this cursor: the snapshot that replaces it is
+	// followed by its cards before the poll returns.
+	held := replica.Lock()
+	held.Cursor = &client.RuntimeCursor{Incarnation: "previous-daemon", Sequence: 42}
+	held.DecisionCardsSynced = false
+	held.Projection.DecisionCards = core.SnapshotMap[string, core.DecisionCard]{}
+	replica.Unlock()
+	check("reset")
+
 	shutdown()
 	if err := <-httpServer; err != nil {
 		t.Fatal(err)
