@@ -1,0 +1,5260 @@
+{
+  "version": 1,
+  "verdicts": [
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/activity.rs",
+        "stall_verdict",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/activity.go:1226 StallVerdictOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/archive.rs",
+        "serialize",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/archive.go:620 slashPathSerialize"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/assessment.rs",
+        "choice",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/assessment.go:214 verdictChoice"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/config/document.rs",
+        "place",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/config_document.go:277 placedLast nested place"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/config/machines.rs",
+        "stored_target",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/config_machines.go:671 StoredTargetOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/config/mcp.rs",
+        "validate_name",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/config_mcp.go:182 validateMcpServerName"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/config/secrets.rs",
+        "visit_map",
+        "ValueVisitor",
+        "de :: Visitor < 'de >",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/config_secrets.go:104 UnmarshalEnvironmentValueJSON"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/config.rs",
+        "push",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/config.go:1288 settingPath receives segments directly"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/config.rs",
+        "diff",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/config.go:4036 DiffRoleAssignments nested diff"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/credentials/custody_machine.rs",
+        "restore_plan",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/credentials_custody_machine.go:573 RestorePlanOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/credentials/delivery_machine.rs",
+        "login_step",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/credentials_delivery_machine.go:192 LoginStepOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/credentials/delivery_machine.rs",
+        "retry_intent",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/credentials_delivery_machine.go:345 RetryIntentOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/credentials/refresh_machine.rs",
+        "refresh_decision",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/credentials_refresh_machine.go:365 RefreshDecisionOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/credentials.rs",
+        "claude_environment_auth",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/credentials.go:103 ClaudeEnvironmentAuthFrom"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/daemon_ancestry.rs",
+        "worker_ancestor",
+        "",
+        "",
+        [
+          "cfg (target_os = \"linux\")"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/daemon_ancestry_linux.go:16 FindWorkerAncestor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/guardian.rs",
+        "wolf_stage1_skip_reason",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/guardian.go:1252 WolfStage1SkipReasonFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/harness_runtime.rs",
+        "undeliverable_dsh_instructions",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/harness_runtime.go:361 FindUndeliverableDshInstructions"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/harness_runtime.rs",
+        "npm_bridge",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/harness_runtime.go:731 NpmBridgeFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/history.rs",
+        "validate",
+        "HistoryQuery",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/history.go:341 per-variant Validate methods"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/local_sockets.rs",
+        "read_descriptor",
+        "",
+        "",
+        [
+          "cfg (windows)"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/local_sockets_windows.go:57 readSocketDescriptor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/local_sockets.rs",
+        "decode_secret",
+        "",
+        "",
+        [
+          "cfg (windows)"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/local_sockets_windows.go:80 decodeSocketSecret"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/mailbox.rs",
+        "minimum_relay_protocol",
+        "MailboxEventBody",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/mailbox.go:400 per-variant MinimumRelayProtocol"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/recovery_gate.rs",
+        "session_refusal",
+        "RecoveryGate",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/recovery_gate.go:843 recoveryGateState.sessionRefusal"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/recovery_gate.rs",
+        "foreground_try_refusal",
+        "RecoveryGate",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/recovery_gate.go:914 foregroundTryRefusal"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/relay/protocol.rs",
+        "visit_map",
+        "EnvelopeVisitor",
+        "Visitor < 'de >",
+        [],
+        "",
+        0
+      ],
+      "verdict": "known (plan)",
+      "go_location": "go/internal/core/relay_protocol.go:1640 RelayResponseEnvelope.UnmarshalJSON; known duplicate-field gap below"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/relay/snapshot/budget.rs",
+        "walk",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/relay_snapshot_budget.go:165 longestStringPath nested walk"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/relay/snapshot/digest.rs",
+        "from_observation",
+        "LegacyMailboxObservation < 'a >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/relay_snapshot_digest.go:129 legacyMailboxObservationFrom"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/relay/snapshot.rs",
+        "kind",
+        "RelayCommand",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/relay_snapshot.go:266 RelayCommandKindOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/remove_tree.rs",
+        "collect_entries",
+        "",
+        "",
+        [
+          "cfg (unix)"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/remove_tree_unix.go:44 collectTreeEntries"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/remove_tree.rs",
+        "open_root_dir",
+        "",
+        "",
+        [
+          "cfg (unix)"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/remove_tree_unix.go:213 openTreeRoot"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/remove_tree.rs",
+        "remove_root_path",
+        "",
+        "",
+        [
+          "cfg (unix)"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/remove_tree_unix.go:286 removeTreeRootPath"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/remove_tree.rs",
+        "remove_directory_entry",
+        "",
+        "",
+        [
+          "cfg (unix)"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/remove_tree_unix.go:383 removeTreeDirectoryEntry"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/review/settings.rs",
+        "automatic_review_off",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/review_settings.go:222 AutomaticReviewOffFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/runtime.rs",
+        "block_on_registered",
+        "ShutdownState",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/runtime.go:147 blockOnRegistered"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/runtime.rs",
+        "spawn_off_async_workers_with",
+        "ShutdownState",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/runtime.go:298 spawnOffAsyncWorkersWith"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/skills/mod.rs",
+        "decode",
+        "SkillsArchive",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/skills.go:338 DecodeSkillsArchive"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/skills/mod.rs",
+        "decode_body",
+        "SkillsArchive",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/skills.go:363 decodeSkillsArchiveBody"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/state/borrow_machine.rs",
+        "fence_kind",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/state_borrow_machine.go:371 FenceKindOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/state/child_park_machine.rs",
+        "park_admission",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/state_child_park_machine.go:146 ParkAdmissionOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/state/child_park_machine.rs",
+        "park_decision",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/state_child_park_machine.go:328 ParkDecisionOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/state/handback_machine.rs",
+        "settlement_plan",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/state_handback_machine.go:396 SettlementPlanOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/state/handback_machine.rs",
+        "reminder_submission",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/state_handback_machine.go:581 ReminderSubmissionOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/state/move_machine.rs",
+        "recipient_disposition",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/state_move_machine.go:134 RecipientDispositionOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/state/move_machine.rs",
+        "recovery_continuation",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/state_move_machine.go:896 RecoveryContinuationOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/state/move_machine.rs",
+        "reload_reconciliation",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/state_move_machine.go:1090 ReloadReconciliationOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/state.rs",
+        "same_location",
+        "ManagedWorktreeTarget",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/state.go:2034 and :2039 SameLocation methods"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/state.rs",
+        "validate",
+        "SessionResourceAllocation",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/state.go:2295 per-variant Validate"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/state.rs",
+        "validate_minimum_useful_container",
+        "SessionResourceAllocation",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/state.go:2309 ValidateMinimumUsefulContainer"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/state.rs",
+        "applied_container_settings",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/state.go:3035 AppliedContainerSettingsOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/state.rs",
+        "host_container_capacity",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/state.go:3070 ComputeHostContainerCapacity"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/subagent/status.rs",
+        "subagent_status",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/subagent_status.go:123 SubagentStatusFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/subagent.rs",
+        "mutates_child_state",
+        "SubagentToolAction",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/subagent.go:865 per-variant MutatesChildState"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/subagent.rs",
+        "report_state",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/subagent.go:2206 ReportStateOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/subprocess/orphans.rs",
+        "tracked",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/subprocess_orphans_linux.go:91 orphanTracked"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/subprocess/orphans.rs",
+        "child_pids",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/subprocess_orphans_linux.go:120 orphanChildPIDs"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/subprocess.rs",
+        "spawn_async_child_in_job",
+        "",
+        "",
+        [
+          "cfg (windows)"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/subprocess_windows.go:319 SpawnChildInJob and :335 resumeInJob"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/subprocess.rs",
+        "open_process",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/subprocess_windows.go:418 WaitForProcessExitByBirth"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/subprocess.rs",
+        "birth",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/subprocess_windows.go:396 processCreationTime"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/subprocess.rs",
+        "new",
+        "ProcThreadAttributeList",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/subprocess_windows.go:499 windows.NewProcThreadAttributeList"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/targets/storage.rs",
+        "session_storage_paths",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/targets_storage.go:185 SessionStoragePathsOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/targets.rs",
+        "execute_to_file",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/targets.go:1300 ExecuteCommandToFile"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/targets.rs",
+        "cancellation_message",
+        "CancellableProcessExecutor",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/targets.go:2538 cancellationError"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/targets.rs",
+        "image_refresh",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/targets.go:4189 ImageRefreshFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/test_log.rs",
+        "event",
+        "CapturedLog",
+        "tracing :: Subscriber",
+        [],
+        "",
+        0
+      ],
+      "verdict": "plumbing",
+      "go_location": "go/internal/core/test_log.go:79 CapturedLog.Handle; tracing subscriber plumbing"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-core",
+        "mj-core/src/workspace.rs",
+        "collect_pane_ids",
+        "LayoutNode",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/workspace.go:124 and :134 per-variant collectPaneIDs"
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-core",
+        "mj-core/src/activity.rs",
+        "new",
+        "IdleContext",
+        "",
+        [],
+        "go/internal/core/activity.go",
+        "NewIdleContext",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/core/activity.go:820",
+      "reason": "constructor initializes equivalent fields using Go zero values."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-core",
+        "mj-core/src/config/harness.rs",
+        "synced_skill_dirs",
+        "HarnessKind",
+        "",
+        [],
+        "go/internal/core/config_harness.go",
+        "SyncedSkillDirs",
+        "HarnessKind",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/core/config_harness.go:1193",
+      "reason": "all Rust harness variants return skills."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-core",
+        "mj-core/src/config/harness.rs",
+        "new",
+        "HarnessProfile",
+        "",
+        [],
+        "go/internal/core/config_harness.go",
+        "NewHarnessProfile",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/core/config_harness.go:2260",
+      "reason": "constructor initializes equivalent fields using Go zero values."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-core",
+        "mj-core/src/config/targets.rs",
+        "is_container_target",
+        "",
+        "",
+        [],
+        "go/internal/core/config_targets.go",
+        "IsContainerTarget",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/core/config_targets.go:1664",
+      "reason": "the Go container accessor checks the same variants."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-core",
+        "mj-core/src/config.rs",
+        "setting_path",
+        "",
+        "",
+        [],
+        "go/internal/core/config.go",
+        "settingPath",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/core/config.go:1288",
+      "reason": "Go config traversal already produces segments."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-core",
+        "mj-core/src/logging.rs",
+        "new",
+        "ResilientWriter < W >",
+        "",
+        [],
+        "go/internal/core/logging.go",
+        "NewResilientWriter",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/core/logging.go:56",
+      "reason": "constructor initializes equivalent fields using Go zero values."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-core",
+        "mj-core/src/remove_tree.rs",
+        "is_not_directory",
+        "",
+        "",
+        [
+          "cfg (unix)"
+        ],
+        "go/internal/core/remove_tree_unix.go",
+        "treeIsNotDirectory",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/core/remove_tree_unix.go:455",
+      "reason": "Go checks ENOTDIR/ELOOP."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-core",
+        "mj-core/src/subprocess.rs",
+        "new",
+        "ExitWatch",
+        "",
+        [],
+        "go/internal/core/subprocess_exitwatch.go",
+        "NewExitWatch",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/core/subprocess_exitwatch.go:15",
+      "reason": "selected Go file is !linux; Linux pidfd implementation is subprocess_linux.go:22."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-core",
+        "mj-core/src/subprocess.rs",
+        "mark_range_cloexec",
+        "",
+        "",
+        [
+          "cfg (target_os = \"linux\")"
+        ],
+        "go/internal/core/subprocess_linux.go",
+        "markRangeCloexec",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/core/subprocess_linux.go:70",
+      "reason": "Go invokes the same Linux close-range operation."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-core",
+        "mj-core/src/targets.rs",
+        "new",
+        "CancellableProcessExecutor",
+        "",
+        [],
+        "go/internal/core/targets.go",
+        "NewCancellableProcessExecutor",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/core/targets.go:2437",
+      "reason": "constructor initializes equivalent fields using Go zero values."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-core",
+        "mj-core/src/targets.rs",
+        "with_timeout",
+        "CancellableProcessExecutor",
+        "",
+        [],
+        "go/internal/core/targets.go",
+        "CancellableProcessExecutorWithTimeout",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/core/targets.go:2513",
+      "reason": "constructor fields use Go zero values."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-core",
+        "mj-core/src/targets.rs",
+        "join",
+        "PipeCollector",
+        "",
+        [],
+        "go/internal/core/targets.go",
+        "join",
+        "PipeCollector",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/core/targets.go:2888",
+      "reason": "the goroutine stores the result before closing its done channel; finish reads it."
+    },
+    {
+      "key": [
+        "module_missing",
+        "mj-core",
+        "mj-core/src/lib.rs"
+      ],
+      "verdict": "plumbing",
+      "go_location": "go/internal/core",
+      "reason": "Rust crate root organizes the package."
+    },
+    {
+      "key": [
+        "module_missing",
+        "mj-review",
+        "mj-review/src/lib.rs"
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/review/review.go",
+      "reason": "Rust crate-root items live in review.go."
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-checkpoint",
+        "mj-checkpoint/src/archive/git.rs",
+        "prepare_command",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/checkpoint/archive_git.go:120 prepareGitCommand"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-checkpoint",
+        "mj-checkpoint/src/archive.rs",
+        "read",
+        "ArchiveFile",
+        "Read",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/checkpoint/archive.go:1981 archiveFile.ReadAt with io.SectionReader"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-checkpoint",
+        "mj-checkpoint/src/archive.rs",
+        "seek",
+        "ArchiveFile",
+        "std :: io :: Seek",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/checkpoint/archive.go:2000 archiveFile.reader uses io.SectionReader.Seek"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-checkpoint",
+        "mj-checkpoint/src/snapshot.rs",
+        "read",
+        "LaunchRecord",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/checkpoint/snapshot.go:1102 ReadLaunchRecord"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-checkpoint",
+        "mj-checkpoint/src/snapshot.rs",
+        "origin_exclusions",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/checkpoint/snapshot.go:2625 originExclusionsFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-checkpoint",
+        "mj-checkpoint/src/snapshot.rs",
+        "collect",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/checkpoint/snapshot.go:5064 inventoryCollect"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-transcript",
+        "mj-transcript/src/github_actions.rs",
+        "graphql",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/transcript/github_actions.go:130 githubOutputAuthoritativeURLs nested graphql"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-transcript",
+        "mj-transcript/src/github_actions.rs",
+        "walk",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/transcript/github_actions.go:224 githubShellCommands"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-transcript",
+        "mj-transcript/src/github_actions.rs",
+        "endpoint",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/transcript/github_actions.go:455 githubEndpointOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-transcript",
+        "mj-transcript/src/projection.rs",
+        "historical_references",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/transcript/projection.go:86 HistoricalReferencesOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-transcript",
+        "mj-transcript/src/transcript.rs",
+        "collect_shell_tokens",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/transcript/transcript.go:1067 shellCollector.visit"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-transcript",
+        "mj-transcript/src/transcript.rs",
+        "summarize_command_node",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/transcript/transcript.go:1155 summarizeCall"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-transcript",
+        "mj-transcript/src/transcript.rs",
+        "is_shell_operator",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/transcript/transcript.go:1067 shellCollector.visit"
+    },
+    {
+      "key": [
+        "module_missing",
+        "mj-build-id",
+        "mj-build-id/src/lib.rs"
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/buildid/buildid.go",
+      "reason": "Rust crate-root identity lives in buildid.go."
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-microvm",
+        "mj-microvm/src/mbx_proxy/s3.rs",
+        "new",
+        "S3",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/microvm/mbx_proxy_s3.go:124 microvmNewMbxS3"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-microvm",
+        "mj-microvm/src/mbx_proxy.rs",
+        "remote",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/microvm/mbx_proxy.go:77 microvmMbxRemoteFrom"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-microvm",
+        "mj-microvm/src/mbx_proxy.rs",
+        "handle",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/microvm/mbx_proxy.go:495 microvmMbxProxy.ServeHTTP"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-microvm",
+        "mj-microvm/src/replace_root.rs",
+        "read_record",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/microvm/replace_root.go:97 microvmReadReplaceRootRecord"
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-microvm",
+        "mj-microvm/src/client.rs",
+        "connection_broke",
+        "",
+        "",
+        [],
+        "go/internal/microvm/client.go",
+        "microvmConnectionBroke",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/microvm/client.go:332",
+      "reason": "Go tests the same three connection errors."
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/acp/antigravity_tasks.rs",
+        "write_value",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/acp_antigravity_tasks.go:157 digest nested writeValue"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/acp/permissions.rs",
+        "literal",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/acp_permissions.go:545 ghScript"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/acp/session.rs",
+        "settle_prompt_steer_response",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/acp_session.go:183 servedSession.settlePromptSteerResponse"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/acp/session.rs",
+        "return_preparing_steer",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/acp_session.go:203 servedSession.returnPreparingSteer"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/acp/session.rs",
+        "report_prompt_steer_error",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/acp_session.go:228 servedSession.reportPromptSteerError"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/acp/session.rs",
+        "report_previous_prompt",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/acp_session.go:257 servedSession.reportPreviousPrompt"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/authorized_keys.rs",
+        "acquire",
+        "ExclusiveFileLock",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/authorized_keys.go:369 acquireExclusiveFileLock and authorized_keys_unix.go:30"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/cpu_usage/linux.rs",
+        "mount_path",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/cpu_usage_linux.go:325 cgroupMountPath"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/cpu_usage/macos.rs",
+        "child_pids",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/cpu_usage_darwin.go:65 darwinChildPids"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/mailbox_hook.rs",
+        "run_hook_with_timeout",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/mailbox_hook.go:235 mailboxHookRunWithTimeout"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/relay/checkpoint_hold.rs",
+        "checkpoint_mailbox_text",
+        "DurableRelay",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/relay_checkpoint_hold.go:279 checkpointMailboxReadText"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/relay/db/migrate.rs",
+        "hash_file",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/relay_db_migrate.go:68 nested hashFile"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/relay/db/mod.rs",
+        "decode",
+        "RawRelayOutboxPage",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/relay_db.go:257 relayRawOutboxPage.decode"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/relay/inspect.rs",
+        "inspect_inner",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/relay_inspect.go:76 InspectRoot"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/relay/requests.rs",
+        "quiesced_request",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/relay_requests.go:58 quiescedRequestClass"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/relay/view.rs",
+        "drain_gate_flags",
+        "DurableRelay",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/relay_view.go:33 drainGateSnapshot"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/relay/view.rs",
+        "refresh_drain_gate",
+        "DurableRelay",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/relay_view.go:33 drainGateSnapshot and relay_writer.go:182 compare"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/relay/writer.rs",
+        "await_reply",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/relay_writer.go:201 relayReply.wait"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/relay/writer.rs",
+        "spawn",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/relay_writer.go:132 spawnRelayWriter and :138 run"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/relay.rs",
+        "upgrade_legacy_snapshot",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/relay.go:1211 upgradeRelaySnapshot"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/relay.rs",
+        "snapshot_from_restored_seed",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/relay.go:1012 restoredRelaySnapshot"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/stand_in_relay.rs",
+        "split_blocking_local_stream",
+        "",
+        "",
+        [
+          "cfg (any (unix , windows))"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/stand_in_relay_daemon.go:260 connection uses Go net.Conn and bufio.Reader"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/stand_in_relay.rs",
+        "serve_latch_relay_unix",
+        "",
+        "",
+        [
+          "cfg (any (unix , windows))"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/stand_in_relay_daemon.go:260 serveLatchRelayConnection"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/terminal.rs",
+        "spawn_shell",
+        "",
+        "",
+        [
+          "cfg (unix)"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/terminal_unix.go:20 spawnTerminalShell"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/terminal.rs",
+        "supervise",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/terminal.go:426 superviseTerminal"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/daemon_presence.rs",
+        "open_with_grace",
+        "DaemonPresence",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_daemon_presence.go:207 openDaemonPresenceOn"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/harness_launch.rs",
+        "prepare_platform_launch",
+        "",
+        "",
+        [
+          "cfg (unix)"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_harness_launch.go:140 prepareHarnessLaunchInner"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/harness_launch.rs",
+        "prepare_platform_launch",
+        "",
+        "",
+        [
+          "cfg (windows)"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_harness_launch.go:285 prepareWindowsLaunch"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/harness_launch.rs",
+        "find_command",
+        "",
+        "",
+        [
+          "cfg (windows)"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_harness_launch.go:306 findWindowsCommand"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/project_memory.rs",
+        "load",
+        "Record",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_project_memory.go:65 loadMemoryRecord"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/project_memory.rs",
+        "verified_base",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_project_memory.go:315 verifiedMemoryBase"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/reload_commit.rs",
+        "validate_candidate",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_reload_commit.go:45 validateReloadCandidate"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/reload_commit.rs",
+        "copy_overlay",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_reload_commit.go:277 copyReloadOverlay"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/reload_commit.rs",
+        "sweep_candidate_tree",
+        "",
+        "",
+        [
+          "cfg (windows)"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_reload_commit.go:560 sweepRetiredCandidate and core/remove_tree_windows.go:56"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/antigravity.rs",
+        "complete_in_flight_scan_inner",
+        "AntigravityTaskMonitor",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_unix_antigravity.go:435 finishInFlightScanInner"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/dispatch.rs",
+        "start",
+        "RefMonitor",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_unix_dispatch.go:167 startRefMonitor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/dispatch.rs",
+        "record_runtime_event_with_startup_async",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_unix_dispatch.go:1920 recordRuntimeEventWithStartup"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/dispatch.rs",
+        "dispatch_user_shells_async",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_unix_dispatch.go:2592 dispatchUserShells"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/dispatch.rs",
+        "wake_dispatch_async",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_unix_dispatch.go:2941 wakeDispatch"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/git_env.rs",
+        "current_git_setup",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_unix_git_env.go:127 currentGitSetupPath"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/live_sync.rs",
+        "prepare",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_unix_live_sync.go:70 prepareLiveSync and :93 stage"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/live_sync.rs",
+        "add_artifact",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_unix_live_sync.go:279 preparedSync.addArtifact"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/live_sync.rs",
+        "add_file",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_unix_live_sync.go:325 preparedSync.addFile"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/live_sync.rs",
+        "read",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_unix_live_sync.go:360 readLiveSync"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/requests.rs",
+        "checked",
+        "FrozenTurnMemory",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_unix_requests.go:941 checkFrozenTurn"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/supervisor.rs",
+        "spawn",
+        "SupervisedBridgeTree",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_supervisor_windows.go:31 and worker_runtime_unix_supervisor_unix.go:33 startSupervisedBridge"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/supervisor.rs",
+        "finish_cleanup",
+        "SupervisedBridgeTree",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_supervisor.go:115 nested finishCleanup"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix.rs",
+        "finish_accepted_suspend",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_unix.go:1634 finishAcceptedSuspendOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix.rs",
+        "finish_signal_shutdown",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_unix.go:1665 finishSignalShutdownOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix.rs",
+        "try_acquire",
+        "PreparationWriter",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_runtime_unix.go:2683 tryAcquirePreparationWriter"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_stop/process_table.rs",
+        "table",
+        "",
+        "",
+        [],
+        "b45ab49a4c25d2ec0aeb03e339c440075937f4f3aad290215d36a972f46cac87",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_stop_process_table_linux.go:31 processTableList"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_stop/process_table.rs",
+        "table",
+        "",
+        "",
+        [],
+        "3868630933c4096a58acacf39c96490a0ecd3fa4768925976c28cbe1f9692c74",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_stop_process_table_darwin.go:81 processTableList"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_stop/suspension.rs",
+        "install",
+        "SuspendSignal",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_stop_suspension.go:39 InstallSuspendSignal"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker",
+        "mj-worker/src/worker_stop/suspension.rs",
+        "finish",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/worker/worker_stop_suspension.go:416 finishSuspend"
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-worker",
+        "mj-worker/src/acp/antigravity_tasks.rs",
+        "new",
+        "AntigravityStateFollower",
+        "",
+        [],
+        "go/internal/worker/acp_antigravity_tasks.go",
+        "NewAntigravityStateFollower",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/worker/acp_antigravity_tasks.go:229",
+      "reason": "constructor initializes equivalent fields using Go zero values."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-worker",
+        "mj-worker/src/acp/kimi_tasks.rs",
+        "new",
+        "KimiWireFollower",
+        "",
+        [],
+        "go/internal/worker/acp_kimi_tasks.go",
+        "NewKimiWireFollower",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/worker/acp_kimi_tasks.go:234",
+      "reason": "constructor initializes equivalent fields using Go zero values."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/review_capture_windows.rs",
+        "handle",
+        "ReviewCapture",
+        "",
+        [],
+        "go/internal/worker/worker_runtime_review_capture_windows.go",
+        "Handle",
+        "reviewCapture",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/worker/worker_runtime_review_capture_windows.go:26",
+      "reason": "Rust Windows review capture returns the same error."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/antigravity.rs",
+        "new",
+        "AntigravityTaskMonitor",
+        "",
+        [],
+        "go/internal/worker/worker_runtime_unix_antigravity.go",
+        "newAntigravityTaskMonitor",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/worker/worker_runtime_unix_antigravity.go:193",
+      "reason": "constructor initializes equivalent fields using Go zero values."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/kimi.rs",
+        "new",
+        "KimiTaskMonitor",
+        "",
+        [],
+        "go/internal/worker/worker_runtime_unix_kimi.go",
+        "newKimiTaskMonitor",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/worker/worker_runtime_unix_kimi.go:100",
+      "reason": "constructor initializes equivalent fields using Go zero values."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/unix/requests.rs",
+        "compaction_error",
+        "",
+        "",
+        [],
+        "go/internal/worker/worker_runtime_unix_requests.go",
+        "compactionError",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/worker/worker_runtime_unix_requests.go:373",
+      "reason": "Go fields default to false and nil, matching Rust."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-worker",
+        "mj-worker/src/worker_runtime/util_mcp/mod.rs",
+        "new",
+        "UtilMcpController",
+        "",
+        [],
+        "go/internal/worker/worker_runtime_util_mcp.go",
+        "newUtilMCPController",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/worker/worker_runtime_util_mcp.go:363",
+      "reason": "constructor initializes equivalent fields using Go zero values."
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker-bin",
+        "mj-worker-bin/src/main.rs",
+        "build_worker_runtime",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/workerbin/main.go:743 runWorker with Go runtime"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-client",
+        "mj-client/src/daemon/ssh_http_proxy.rs",
+        "start",
+        "SshHttpProxy",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/client/daemon_ssh_http_proxy.go:84 startSshHTTPProxy"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-client",
+        "mj-client/src/daemon/ssh_http_proxy.rs",
+        "accept_connections",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/client/daemon_ssh_http_proxy.go:146 net/http server Serve"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-client",
+        "mj-client/src/daemon/ssh_http_proxy.rs",
+        "serve_client",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/client/daemon_ssh_http_proxy.go:113 HTTP handler"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-client",
+        "mj-client/src/http.rs",
+        "local_endpoint",
+        "HttpDaemonClient",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/client/http.go:385 connectLocalEndpoint"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-client",
+        "mj-client/src/logging.rs",
+        "start",
+        "ControllerLog",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/client/logging.go:253 StartControllerLog"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-client",
+        "mj-client/src/runtime_feed.rs",
+        "launch_recency",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/client/runtime_feed.go:1153 LaunchRecencyOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-client",
+        "mj-client/src/session.rs",
+        "replacement_session_test_fixture",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/client/session.go:944 NewReplacementSessionTestFixture"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-client",
+        "mj-client/src/settings/page.rs",
+        "row_kind",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/client/settings_page.go:368 RowKindOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-client",
+        "mj-client/src/settings/schema.rs",
+        "whole_number",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/client/settings_schema.go:330 WholeNumberOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-client",
+        "mj-client/src/settings/schema.rs",
+        "path_kind",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/client/settings_schema.go:1297 PathKindOf"
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-client",
+        "mj-client/src/http.rs",
+        "new",
+        "EndpointState",
+        "",
+        [],
+        "go/internal/client/http.go",
+        "newEndpointState",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/client/http.go:153",
+      "reason": "constructor initializes equivalent fields using Go zero values."
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-targets",
+        "mj-targets/src/aws_credentials.rs",
+        "credentials_withheld",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/targets/aws_credentials.go:126 CredentialsWithheldFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-targets",
+        "mj-targets/src/image_pull_gate.rs",
+        "hold",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/targets/image_pull_gate.go:281 holdImagePullLock"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-targets",
+        "mj-targets/src/image_pull_gate.rs",
+        "launch_image_gate",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/targets/image_pull_gate.go:466 LaunchImageGateFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-targets",
+        "mj-targets/src/streamed_child.rs",
+        "poll_read",
+        "StripStart < R >",
+        "AsyncRead",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/targets/streamed_child.go:194 stripStart.Read"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-targets",
+        "mj-targets/src/target_storage.rs",
+        "ensure_room_for_inner",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/targets/target_storage.go:408 EnsureRoomFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-targets",
+        "mj-targets/src/targets/provision.rs",
+        "prepare",
+        "DockerSmokeSource < 'a >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/targets/targets_provision.go:441 prepareDockerSmokeSource"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-targets",
+        "mj-targets/src/targets.rs",
+        "image_refresh_plan",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/targets/targets.go:113 ImageRefreshPlanFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-store",
+        "mj-store/src/database/github_watch.rs",
+        "github_repo_cursor",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/store/database_github_watch.go:196 GithubRepoCursorFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-store",
+        "mj-store/src/database/mailbox.rs",
+        "mirror_mailbox_cut",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/store/database_mailbox.go:653 buildMirrorMailboxCut"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-store",
+        "mj-store/src/database/retired_harnesses.rs",
+        "load_container_allocations",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/store/database_retired_harnesses.go:357 loadRetiredContainerAllocationsWith"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-store",
+        "mj-store/src/database/schema.rs",
+        "enter",
+        "MigrationTuningGuard < 'a >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/store/database_schema.go:910 enterMigrationTuning"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-store",
+        "mj-store/src/database/schema.rs",
+        "deserialize",
+        "RootKeySeed",
+        "DeserializeSeed < 'de >",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/store/database_schema.go:1530 extractV153TranscriptMetadata"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-store",
+        "mj-store/src/database/schema.rs",
+        "deserialize",
+        "CallKeySeed",
+        "DeserializeSeed < 'de >",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/store/database_schema.go:1505 v153Scanner.callStatus"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-store",
+        "mj-store/src/database/schema.rs",
+        "deserialize",
+        "SqliteNonZero",
+        "DeserializeSeed < 'de >",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/store/database_schema.go:1470 v153Scanner.any"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-store",
+        "mj-store/src/database/schema.rs",
+        "deserialize",
+        "OptionalStringSeed",
+        "DeserializeSeed < 'de >",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/store/database_schema.go:1498 v153Scanner.optionalString"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-store",
+        "mj-store/src/database/schema.rs",
+        "deserialize",
+        "CallStatusSeed",
+        "DeserializeSeed < 'de >",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/store/database_schema.go:1505 v153Scanner.callStatus"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-store",
+        "mj-store/src/database/schema.rs",
+        "visit_map",
+        "RootVisitor",
+        "Visitor < 'de >",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/store/database_schema.go:1530 extractV153TranscriptMetadata"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-store",
+        "mj-store/src/database/session_mirrors.rs",
+        "session_mirror_sweep_snapshot",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/store/database_session_mirrors.go:252 ReadSessionMirrorSweepSnapshot"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-store",
+        "mj-store/src/database/web_push.rs",
+        "notification_reconcile",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/store/database_web_push.go:199 ReconcileNotifications"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-store",
+        "mj-store/src/database/worker_restart.rs",
+        "worker_restart_phase",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/store/database_worker_restart.go:148 WorkerRestartPhaseOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-store",
+        "mj-store/src/managed_archive.rs",
+        "managed_checkpoint_archive_name",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/store/managed_archive.go:32 ParseManagedCheckpointArchiveName"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/claude_usage.rs",
+        "locate",
+        "ClaudeLauncher",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/claude_usage.go:223 per-variant locate methods"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/claude_usage.rs",
+        "read_stored",
+        "LoginSource",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/claude_usage.go:1210 and :1239 LoginSource readStored"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/codex_usage.rs",
+        "spawn",
+        "CodexUsageClient",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/codex_usage.go:138 spawnCodexUsageClient"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/codex_usage.rs",
+        "capture",
+        "StderrTail",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/codex_usage.go:347 captureCodexStderrTail"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/codex_usage.rs",
+        "parse_report",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/codex_usage.go:763 parseCodexReport"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/codex_usage.rs",
+        "parse_snapshot",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/codex_usage.go:790 parseCodexSnapshot"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/codex_usage.rs",
+        "parse_paid_credits",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/codex_usage.go:846 parseCodexPaidCredits"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/grok_usage.rs",
+        "spawn",
+        "GrokUsageSession",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/grok_usage.go:155 spawnGrokUsageSession"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/harness_login/acp_login.rs",
+        "pinned_cli",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/harness_login_acp_login.go:160 locatePinnedCLI"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/harness_login/acp_login.rs",
+        "select",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/harness_login_acp_login.go:438 selectAuthMethod"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/kimi_auth.rs",
+        "read_managed_provider",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/kimi_auth.go:95 readKimiManagedProvider"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/login_terminal.rs",
+        "wait_for_exit",
+        "",
+        "",
+        [
+          "cfg (unix)"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/login_terminal_unix.go:102 observeExit delegates to core.WaitForExitWithoutReaping"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/minimax_usage.rs",
+        "parse_windows",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/minimax_usage.go:110 parseMinimaxWindows"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/opencode_logins.rs",
+        "legacy_logins",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/opencode_logins.go:213 opencodeLegacyLoginsIn"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/power_ranking.rs",
+        "new",
+        "Ranked",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/power_ranking.go:354 newPowerRankingRanked"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/power_ranking.rs",
+        "load_state",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/power_ranking.go:393 loadPowerRankingState"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/power_ranking.rs",
+        "fetch_snapshot",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/power_ranking.go:446 fetchPowerRankingSnapshot"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/profile_health.rs",
+        "observe_shared",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/profile_health.go:152 ObserveSharedProfileHealth"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/profile_scheduler.rs",
+        "quota_rank",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/profile_scheduler.go:212 quotaRankOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/quota_telemetry.rs",
+        "quota_usage_profile",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/quota_telemetry.go:779 QuotaUsageProfileFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/quota_telemetry.rs",
+        "draw_and_reserve_inner",
+        "QuotaTelemetryStore",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/quota_telemetry.go:1825 drawAndReserveInner"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-accounts",
+        "mj-accounts/src/zai_usage.rs",
+        "parse_limit",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/accounts/zai_usage.go:139 parseZaiLimit"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-import",
+        "mj-import/src/claude_compaction.rs",
+        "resolve",
+        "ClaudePrintCompactionBackend",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/mjimport/claude_compaction.go:554 ResolveClaudePrintCompactionBackend"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-import",
+        "mj-import/src/import/claude.rs",
+        "claude_native_summary",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/mjimport/import_claude.go:305 claudeNativeSummaryFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-import",
+        "mj-import/src/import/codex.rs",
+        "codex_session_summary",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/mjimport/import_codex.go:593 codexSessionSummaryFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-import",
+        "mj-import/src/import/kimi.rs",
+        "kimi_session_summary",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/mjimport/import_kimi.go:361 kimiSessionSummaryFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-import",
+        "mj-import/src/import/safety.rs",
+        "import_safety_issues",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/mjimport/import_safety.go:20 ImportSafetyIssuesFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-import",
+        "mj-import/src/utility_llm.rs",
+        "utility_family",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/mjimport/utility_llm.go:894 profileUtilityFamily"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-sessionwiki",
+        "mj-sessionwiki/src/sessionwiki.rs",
+        "of",
+        "Sessions",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/sessionwiki/sessionwiki.go:114 indexedSessionsOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-sessionwiki",
+        "mj-sessionwiki/src/sessionwiki.rs",
+        "reload",
+        "MjolnirAdapter",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/sessionwiki/sessionwiki.go:314 MjolnirAdapter.reloadSessions"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-sessionwiki",
+        "mj-sessionwiki/src/sessionwiki.rs",
+        "projected_transcript",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/sessionwiki/sessionwiki.go:510 projectedTranscriptOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-sessionwiki",
+        "mj-sessionwiki/src/sessionwiki.rs",
+        "wiki_continuation",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/sessionwiki/sessionwiki.go:3646 WikiContinuationOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-build-cache",
+        "mj-build-cache/src/mbx/discovery.rs",
+        "gather",
+        "HostFacts < 'a , E >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/buildcache/mbx_discovery.go:82 gatherHostFacts"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-build-cache",
+        "mj-build-cache/src/mbx.rs",
+        "platform_limit",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/buildcache/mbx.go:75 platformLimitOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-build-cache",
+        "mj-build-cache/src/mbx.rs",
+        "doctor_host_mbx",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/buildcache/mbx.go:542 DoctorHostMbxChecks"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker-staging",
+        "mj-worker-staging/src/worker_binary/install.rs",
+        "visit",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/workerstaging/worker_binary_install.go:1791 profileArchiveEntries nested visit"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker-staging",
+        "mj-worker-staging/src/worker_binary/process.rs",
+        "worker_recovery",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/workerstaging/worker_binary_process.go:298 WorkerRecoveryOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-worker-staging",
+        "mj-worker-staging/src/worker_binary/store.rs",
+        "store_gate",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/workerstaging/worker_binary_store.go:120 StoreGateFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-session-runtime",
+        "mj-session-runtime/src/readiness.rs",
+        "native_session_readiness",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/sessionruntime/readiness.go:207 nativeSessionReadinessOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-session-runtime",
+        "mj-session-runtime/src/session_manager/move_ownership.rs",
+        "reserve",
+        "MoveMutationGuard",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/sessionruntime/session_manager_move_ownership.go:83 ReserveMoveMutation"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-session-runtime",
+        "mj-session-runtime/src/session_manager/standalone.rs",
+        "connect_inner",
+        "StandaloneSession",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/sessionruntime/session_manager_standalone.go:205 connectStandaloneInner"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-session-runtime",
+        "mj-session-runtime/src/session_manager/subagent_queue.rs",
+        "spawn",
+        "SubagentQueueObserver",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/sessionruntime/session_manager_subagent_queue.go:82 SpawnSubagentQueueObserver and :120 runSubagentQueueObserver"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-session-runtime",
+        "mj-session-runtime/src/worker_client/connect.rs",
+        "connect_with_timeouts",
+        "RelayClient",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/sessionruntime/worker_client_connect.go:35 ConnectRelayClientWithTimeouts"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-session-runtime",
+        "mj-session-runtime/src/worker_client/credential_sync.rs",
+        "spawn_coordinator",
+        "CredentialSyncCoordinator",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/sessionruntime/worker_client_credential_sync.go:634 spawnCredentialSyncCoordinator"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-session-runtime",
+        "mj-session-runtime/src/worker_client/credential_sync.rs",
+        "collect",
+        "CanonicalSkills",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/sessionruntime/worker_client_credential_sync.go:2274 CollectCanonicalSkills"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-session-runtime",
+        "mj-session-runtime/src/worker_client/credential_sync.rs",
+        "read",
+        "SessionCanonical",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/sessionruntime/worker_client_credential_sync.go:2768 ReadSessionCanonical"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-session-runtime",
+        "mj-session-runtime/src/worker_client/exchange.rs",
+        "call_until",
+        "RelayClient",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/sessionruntime/worker_client_exchange.go:308 CallUntil"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-session-runtime",
+        "mj-session-runtime/src/worker_client/relay.rs",
+        "with_bulk",
+        "RelayClient",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/sessionruntime/worker_client_relay.go:182 withBulk"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-github-relevance",
+        "mj-github-relevance/src/guardian_classifier.rs",
+        "load",
+        "Prompt",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/githubrelevance/guardian_classifier.go:445 loadPrompt"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-github-relevance",
+        "mj-github-relevance/src/guardian_classifier.rs",
+        "load",
+        "Engine",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/githubrelevance/guardian_classifier.go:566 loadGuardianClassifierEngine"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-github-relevance",
+        "mj-github-relevance/src/onnx_runtime/runtime.rs",
+        "select",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/githubrelevance/onnx_runtime_runtime.go:204 selectRuntime"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-github-watch",
+        "mj-github-watch/src/service.rs",
+        "new_with_control",
+        "GithubApi",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/githubwatch/service.go:1887 newGithubAPIWithControl"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-controller",
+        "mj-controller/src/migrate/preflight.rs",
+        "collect_env_refs",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/controller/migrate_preflight.go:509 inspectPreflightCollectEnvRefs"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-controller",
+        "mj-controller/src/migrate/preflight.rs",
+        "collect_go_paths",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/controller/migrate_preflight.go:526 inspectPreflightCollectGoPaths"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-controller",
+        "mj-controller/src/migrate/preflight.rs",
+        "visit",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/controller/migrate_preflight.go:675 inventoryLayoutVisit"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-controller",
+        "mj-controller/src/migrate/rewrite.rs",
+        "ssh_template",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/controller/migrate_rewrite.go:424 rewriteStagedConfigAndFilesSSHTemplate"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-controller",
+        "mj-controller/src/migrate/transfer/receiver.rs",
+        "visit",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/controller/migrate_transfer_receiver.go:1344 stagedEntriesVisit"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-controller",
+        "mj-controller/src/migrate/transfer/sender.rs",
+        "visit",
+        "",
+        "",
+        [],
+        "bf065342183c583be21acd80f2edde558019adb5af50ea3151327a9ab4469d54",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/controller/migrate_transfer_sender.go:1215 scanHomeVisit"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-controller",
+        "mj-controller/src/migrate/transfer/sender.rs",
+        "visit",
+        "",
+        "",
+        [],
+        "7fc8b4490ee4b3e5bd8e68ebaf8107c61386c547272ed12a764414404844e97f",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/controller/migrate_transfer_sender.go:1343 scanLayoutVisit"
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-controller",
+        "mj-controller/src/migrate/transfer/receiver.rs",
+        "of",
+        "FileIdentity",
+        "",
+        [],
+        "go/internal/controller/migrate_transfer_receiver_nonunix.go",
+        "fileIdentityOf",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/controller/migrate_transfer_receiver_nonunix.go:10",
+      "reason": "non-Unix Go matches Rust non-Unix branch."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-controller",
+        "mj-controller/src/migrate/transfer/receiver.rs",
+        "lock_file_is_current",
+        "",
+        "",
+        [],
+        "go/internal/controller/migrate_transfer_receiver_nonunix.go",
+        "lockFileIsCurrent",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/controller/migrate_transfer_receiver_nonunix.go:15",
+      "reason": "non-Unix Go matches Rust non-Unix branch."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-controller",
+        "mj-controller/src/migrate/transfer/sender.rs",
+        "new",
+        "Sender < R , W >",
+        "",
+        [],
+        "go/internal/controller/migrate_transfer_sender.go",
+        "NewSender",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/controller/migrate_transfer_sender.go:376",
+      "reason": "newLink owns buffering setup."
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-server",
+        "mj-server/src/server/actions.rs",
+        "rejection",
+        "ActionOutcome",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/server/server_actions.go:882 per-variant rejection methods"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-server",
+        "mj-server/src/server/api/subagent_backend.rs",
+        "read_context_file",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/server/server_api_subagent_backend.go:629 DefaultReadContextFile"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-server",
+        "mj-server/src/server/api/subagent_backend.rs",
+        "prompt_with_id",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/server/server_api_subagent_backend.go:667 DefaultPromptWithID"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-server",
+        "mj-server/src/server/api/terminal_operations/imports.rs",
+        "prepare",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/server/server_api_terminal_operations_imports.go:36 prepareImport"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-server",
+        "mj-server/src/server/api/turns.rs",
+        "render",
+        "ToolCallDetailResponse",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/server/server_api_turns.go:210 renderToolCallDetail"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-server",
+        "mj-server/src/server/api/types.rs",
+        "visit_map",
+        "TranscriptQueryVisitor",
+        "serde :: de :: Visitor < 'de >",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/server/server_api_types.go:982 TranscriptQuery.UnmarshalQuery"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-server",
+        "mj-server/src/server/session_images.rs",
+        "select",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/server/server_session_images.go:294 selectImage"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-server",
+        "mj-server/src/server/session_images.rs",
+        "builder",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/server/server_session_images.go:408 imageBuilder"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-server",
+        "mj-server/src/server/session_images.rs",
+        "run",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/server/server_session_images.go:500 runImageBuild"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-server",
+        "mj-server/src/server/session_images.rs",
+        "prepare",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/server/server_session_images.go:730 prepareImage"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-server",
+        "mj-server/src/server/settings.rs",
+        "document",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/server/server_settings.go:266 settingsDocumentOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-server",
+        "mj-server/src/server/settings.rs",
+        "render",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/server/server_settings.go:424 renderSettingsDraft"
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-server",
+        "mj-server/src/server/auth.rs",
+        "constant_time_eq",
+        "",
+        "",
+        [],
+        "go/internal/server/server_auth.go",
+        "constantTimeEq",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/server/server_auth.go:331",
+      "reason": "Go standard constant-time comparator."
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-daemon",
+        "mj-daemon/src/pollers/quota.rs",
+        "refresh_prepared_host_image",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/daemonfeed/pollers_quota.go:70 RefreshPreparedHostImage"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-daemon",
+        "mj-daemon/src/pollers/types.rs",
+        "observe",
+        "WorkerDiagnosisTracker",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/daemonfeed/pollers_types.go:35 WorkerDiagnosisTracker.Observe"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-daemon",
+        "mj-daemon/src/pollers/types.rs",
+        "finish",
+        "WorkerDiagnosisTracker",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/daemonfeed/pollers_types.go:69 WorkerDiagnosisTracker.Finish"
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-daemon",
+        "mj-daemon/src/server_runtime/api.rs",
+        "project_catalog",
+        "ApiBackend",
+        "SubagentBackend",
+        [],
+        "go/internal/daemon/server_runtime_api.go",
+        "ProjectCatalog",
+        "ApiBackend",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/daemon/server_runtime_api.go:4580",
+      "reason": "delegates to exports and wraps result."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-daemon",
+        "mj-daemon/src/server_runtime/api.rs",
+        "container_upgrade_preview",
+        "ApiBackend",
+        "SubagentBackend",
+        [],
+        "go/internal/daemon/server_runtime_api.go",
+        "ContainerUpgradePreview",
+        "ApiBackend",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/daemon/server_runtime_api.go:4755",
+      "reason": "delegates to exports and wraps result."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-daemon",
+        "mj-daemon/src/server_runtime/api.rs",
+        "resolve_suspend_blockers",
+        "ApiBackend",
+        "SubagentBackend",
+        [],
+        "go/internal/daemon/server_runtime_api.go",
+        "ResolveSuspendBlockers",
+        "ApiBackend",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/daemon/server_runtime_api.go:4761",
+      "reason": "delegates to exports and wraps result."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-daemon",
+        "mj-daemon/src/server_runtime/api.rs",
+        "suspend_preflight",
+        "ApiBackend",
+        "SubagentBackend",
+        [],
+        "go/internal/daemon/server_runtime_api.go",
+        "SuspendPreflight",
+        "ApiBackend",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/daemon/server_runtime_api.go:4767",
+      "reason": "delegates to exports and wraps result."
+    },
+    {
+      "key": [
+        "module_ratio",
+        "mj-daemon",
+        "mj-daemon/src/pollers/feed.rs"
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/daemonfeed/pollers_feed.go:31",
+      "reason": "Generic feed moved to daemonfeed; credential adapter remains in daemon."
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/chat/remote.rs",
+        "spawn",
+        "ChatRemoteSupervisor",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/chat_remote.go:536 spawnChatRemoteSupervisor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/dialog.rs",
+        "ordered_actions",
+        "Dialog < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_dialog_core.go:148 dialogCore.orderedActions"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "new",
+        "Control < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:458 newScopeControl"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "register_with_cursor_map",
+        "Form < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:955 formCore.registerWithCursorMap"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "register_with_regions",
+        "Form < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:965 formCore.registerWithRegions"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "register_with_rows",
+        "Form < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:972 formCore.registerWithRows"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "register_combobox",
+        "Form < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:989 formCore.registerCombobox"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "register_with_multiline_cursor_map",
+        "Form < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:1009 formCore.registerWithMultilineCursorMap"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "handle_inner",
+        "Form < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:1283 formCore.handleInner"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "hit",
+        "Form < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:1480 formCore.hit"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "handle_key",
+        "Form < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:1521 formCore.handleKey"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "focus_sibling",
+        "Form < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:1696 formCore.focusSibling"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "focus_pending_sibling",
+        "Form < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:1727 formCore.focusPendingSibling"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "list_selection",
+        "Form < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:1779 formCore.listSelection"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "handle_pointer",
+        "Form < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:1876 formCore.handlePointer"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "click_target",
+        "Form < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:2069 formCore.clickTarget"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "pointer_interaction",
+        "Form < K >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scope.go:2105 formCore.pointerInteraction"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/components/scrollbar.rs",
+        "scrollbar_geometry",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/components_scrollbar.go:237 NewScrollbarGeometry"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/speech.rs",
+        "run",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/speech.go:185 runVoiceWorker"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/speech.rs",
+        "drive_worker",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/speech.go:251 driveVoiceWorker"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/speech.rs",
+        "reap",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/speech.go:404 reapVoiceWorker"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-chat",
+        "mj-chat/src/speech.rs",
+        "read_tail",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/chat/speech.go:436 readVoiceWorkerTail"
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-chat",
+        "mj-chat/src/chat/rendering.rs",
+        "new",
+        "MarkdownWriter",
+        "",
+        [],
+        "go/internal/chat/chat_rendering.go",
+        "newMarkdownWriter",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/chat/chat_rendering.go:152",
+      "reason": "constructor initializes equivalent fields using Go zero values."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-chat",
+        "mj-chat/src/components/scope.rs",
+        "new",
+        "Form < K >",
+        "",
+        [],
+        "go/internal/chat/components_form.go",
+        "NewForm",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/chat/components_form.go:34",
+      "reason": "NewForm delegates initialization to newFormCore in components_scope.go:728."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-chat",
+        "mj-chat/src/text_input.rs",
+        "new",
+        "TextInput",
+        "",
+        [],
+        "go/internal/chat/text_input.go",
+        "NewTextInput",
+        "",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/chat/text_input.go:80",
+      "reason": "constructor initializes equivalent fields using Go zero values."
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-tui",
+        "mj-tui/src/retire.rs",
+        "dropper",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "plumbing",
+      "go_location": "go/internal/tui/retire.go:17 retire; Go GC replaces dropper"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-tui",
+        "mj-tui/src/session_usage_report.rs",
+        "for_sessions",
+        "SessionTable",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/tui/session_usage_report.go:762 sessionTableFor"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-tui",
+        "mj-tui/src/session_view.rs",
+        "derive",
+        "SessionFacts",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/tui/session_view.go:98 deriveSessionFacts"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-tui",
+        "mj-tui/src/session_view.rs",
+        "derive",
+        "CpuRollups",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/tui/session_view.go:211 deriveCpuRollups"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-tui",
+        "mj-tui/src/session_view.rs",
+        "derive",
+        "SessionOrder",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/tui/session_view.go:367 deriveSessionOrder"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-tui",
+        "mj-tui/src/setup/render.rs",
+        "walk",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/tui/setup_render.go:24 preferredSize nested walk"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-tui",
+        "mj-tui/src/setup/render.rs",
+        "render_search",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/tui/setup_render.go:759 renderSetupSearch"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-tui",
+        "mj-tui/src/tile_layout.rs",
+        "swap",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/tui/tile_layout.go:120 SwapPanes nested swap"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-tui",
+        "mj-tui/src/tile_layout.rs",
+        "walk",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/tui/tile_layout.go:681 nested walk"
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-tui",
+        "mj-tui/src/ingest.rs",
+        "set_session_activity",
+        "DashboardState",
+        "",
+        [],
+        "go/internal/tui/ingest.go",
+        "SetSessionActivity",
+        "DashboardState",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/tui/ingest.go:1763",
+      "reason": "Go assigns directly; Rust skips equal assignments."
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-tui",
+        "mj-tui/src/ingest.rs",
+        "apply_queued_prompts",
+        "DashboardState",
+        "",
+        [],
+        "go/internal/tui/ingest.go",
+        "ApplyQueuedPrompts",
+        "DashboardState",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/tui/ingest.go:1871",
+      "reason": "both replace the queue."
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/daemon/container.rs",
+        "launch",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/daemon_container.go:130 launchContainerDaemon"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/daemon/container.rs",
+        "resolve_id_by_name",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/daemon_container.go:333 resolveContainerIDByName"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/daemon/container.rs",
+        "ensure_running",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/daemon_container.go:1001 ensureContainerRunning"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/daemon/container.rs",
+        "exec_daemon",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/daemon_container.go:1046 execContainerDaemon"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/daemon.rs",
+        "run_bounded",
+        "",
+        "",
+        [
+          "cfg (target_os = \"linux\")"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/core/subprocess_deadline_linux.go:31 RunWithDeadline"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/daemon.rs",
+        "systemd_oom_support",
+        "",
+        "",
+        [
+          "cfg (target_os = \"linux\")"
+        ],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/daemon.go:1575 probeSystemdOomSupport"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/daemon.rs",
+        "daemon_build",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/daemon.go:2046 daemonBuildOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/daemon.rs",
+        "create",
+        "LaunchAdmission",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/daemon.go:2841 createLaunchAdmission"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/daemon.rs",
+        "host_pid",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/daemon.go:4577 hostPIDOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/dashboard/io.rs",
+        "awaiting_runtime",
+        "DashboardIoUpdate",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/dashboard_io.go:1003 awaitingRuntime"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/dashboard/io.rs",
+        "runtime_wait_expired",
+        "DashboardIoUpdate",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/dashboard_io.go:1055 runtimeWaitExpired"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/dashboard/login_terminal.rs",
+        "start",
+        "ActiveLogin",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/dashboard_login_terminal.go:159 startActiveLogin"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/dashboard/loop_stalls.rs",
+        "new",
+        "Meter",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/dashboard_loop_stalls.go:67 newLoopStallsMeter"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/dashboard/upgrade.rs",
+        "load",
+        "UpgradeResume",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/dashboard_upgrade.go:73 loadUpgradeResume"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/dashboard/workspace_settings.rs",
+        "start_sidebar_size",
+        "WorkspaceSettingPersistence < PaneSize >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/dashboard_workspace_settings.go:80 startSidebarSizePersistence"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/dashboard/workspace_settings.rs",
+        "start_pane_sizes",
+        "WorkspaceSettingPersistence < PaneSizes >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/dashboard_workspace_settings.go:100 startPaneSizesPersistence"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/dashboard/workspace_settings.rs",
+        "start_layouts",
+        "WorkspaceSettingPersistence < ConversationLayout >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/dashboard_workspace_settings.go:120 startLayoutsPersistence"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/dashboard/workspace_settings.rs",
+        "with_save",
+        "WorkspaceSettingPersistence < T >",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/dashboard_workspace_settings.go:152 newWorkspaceSettingPersistence"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/dashboard.rs",
+        "open",
+        "DashboardContext",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/dashboard_run.go:1062 openDashboardContext"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/ec2.rs",
+        "refusal",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/ec2_aws.go:155 ec2RefusalOf"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/go.rs",
+        "resolve_workspace",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/go.go:82 resolveGoWorkspace"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/go.rs",
+        "resolve_recipe",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/go.go:215 resolveGoRecipe"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/image_commands.rs",
+        "collect",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/image_commands.go:128 collectImageRecipe"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/image_commands.rs",
+        "render_status",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/image_commands.go:335 renderImageStatus"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/main.rs",
+        "daemon_command",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/main.go:2753 runDaemonCommand"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/main.rs",
+        "recover",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/main.go:3068 runRecover"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/migrate.rs",
+        "run_pin",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/migrate.go:125 runMigratePin"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/terminal_background.rs",
+        "query",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/terminal_background.go:29 queryTerminalBackground"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/terminal_background.rs",
+        "ask",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/terminal_background_unix.go:37 askTerminalBackground"
+    },
+    {
+      "key": [
+        "unmatched_fn",
+        "mj-cli",
+        "mj-cli/src/terminal_background.rs",
+        "read_replies",
+        "",
+        "",
+        [],
+        "",
+        0
+      ],
+      "verdict": "moved",
+      "go_location": "go/internal/cli/terminal_background_unix.go:80 readTerminalReplies"
+    },
+    {
+      "key": [
+        "hollow",
+        "mj-cli",
+        "mj-cli/src/import.rs",
+        "workspace",
+        "ImportArgs",
+        "",
+        [],
+        "go/internal/cli/import.go",
+        "workspace",
+        "importArgs",
+        0
+      ],
+      "verdict": "not hollow",
+      "go_location": "go/internal/cli/import.go:45",
+      "reason": "Go stores the common workspace on import arguments."
+    }
+  ]
+}
