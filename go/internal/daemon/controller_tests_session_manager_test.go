@@ -1,3 +1,7 @@
+//go:build unix
+
+// Rust gates this module with #[cfg(unix)]: it starts a Unix stand-in relay or shell fixture.
+
 package daemon
 
 import (
@@ -65,16 +69,22 @@ func TestDelegationCompletesWithWebDisabledAndDashboardUnconsumed(t *testing.T) 
 		t.Helper()
 		encoded, err := json.Marshal(request)
 		requireNoError(t, err)
-		requireNoError(t, os.WriteFile(filepath.Join(root, "subagent-request.json"), encoded, 0600))
+		// Publish the request whole: the live stand-in reads it as soon as the
+		// name exists.
+		staged := filepath.Join(root, "subagent-request.json.tmp")
+		requireNoError(t, os.WriteFile(staged, encoded, 0600))
+		requireNoError(t, os.Rename(staged, filepath.Join(root, "subagent-request.json")))
 	}
 	writeRequest()
 	resultPath := filepath.Join(root, "subagent-result.json")
+	// The stand-in writes the result in place, so wait until it decodes whole
+	// rather than until the name exists.
 	waitFor(10*time.Second, "delegation completes without a dashboard consumer", func() bool {
-		_, err := os.Stat(resultPath)
+		data, err := os.ReadFile(resultPath)
 		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		return err == nil
+		return err == nil && json.Valid(data)
 	})
 	readResult := func() core.SubagentToolResult {
 		t.Helper()

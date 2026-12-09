@@ -1,3 +1,7 @@
+//go:build unix
+
+// Rust gates this module with #[cfg(unix)]: it starts a Unix stand-in relay or shell fixture.
+
 package daemon
 
 import (
