@@ -436,14 +436,7 @@ func processExists(pid uint32) bool {
 		}
 		return text[end+2] != 'Z'
 	}
-	if err := syscall.Kill(int(pid), 0); err != nil && !errors.Is(err, syscall.EPERM) {
-		return false
-	}
-	output, err := core.RunWithInput(exec.Command("ps", "-o", "stat=", "-p", strconv.FormatUint(uint64(pid), 10)), nil)
-	if err != nil || !output.Status.Success() {
-		return false
-	}
-	return !strings.HasPrefix(strings.TrimSpace(string(output.Stdout)), "Z")
+	return processExistsOnOtherPlatform(pid)
 }
 
 // readDaemonMetadata reads the daemon metadata file at path.
