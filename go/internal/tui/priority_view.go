@@ -241,7 +241,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	} else {
 		dashboard.syncNotificationSelection(nil)
 	}
-	dashboard.refreshNotificationItems(deck)
+	dashboard.refreshNotificationItems(dashboard.displayableNotificationEntries())
 	presentation := notificationPresentation{selectionRevision: pane.selectionRevision, shown: true}
 	if len(deck) > 0 {
 		presentation.sessionID, presentation.decisionID = deck[active].sessionID, deck[active].decisionID()

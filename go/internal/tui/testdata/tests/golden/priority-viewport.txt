@@ -28,7 +28,7 @@
 │                                      ││┃ ▾ ?2 Can we roll back?                                                      │
 │                                      ││┃ Alt+1-9 choose option, Enter confirms · Alt+q 1-9 context                   │
 │                                      ││┃ Quick reply:                                                          Send  │
-│                                      ││┃  Go to Session   Dismiss   Skip                                             │
+│                                      ││┃  Go to Session   Dismiss                                                    │
 │                                      ││  ─────────────────────────────────────────────────────────────────────────── │
 │                                      │││  DECISION  default · Decider d1 · 5m ago                                    │
 │                                      │││ Which storage backend should the cache use?                                 │
@@ -58,7 +58,7 @@
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+n next · Alt+s skip · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
+Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
 === the third card active: the rail moves, the others stay drawn (120x30) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (5) ────────────────────────────────── Activity (5)   Decisions (2) ╮
 │ default ?4                         ≡ │││      No new service; p99 is 4 ms slower.                                    ▲
@@ -72,13 +72,13 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+s skip · Alt+↑ scroll �
 │  │ No messages yet                   │││ ▾ ?2 Can we roll back?                                                      │
 │  │                                   │││                                                                             │
 │                                      │││ Quick reply:                                                          Send  │
-│  ? Newest question                 ⋯ │││  Go to Session   Dismiss   Skip                                             │
+│  ? Newest question                 ⋯ │││  Go to Session   Dismiss                                                    │
 │  Question  podman [2]  codex-1       ││  ─────────────────────────────────────────────────────────────────────────── │
 │  │ No messages yet                   ││┃ ? Newest question · hel · age unknown                                       │
 │  │                                   ││┃ Which approach should we take?                                              │
 │                                      ││┃ The question stays here until you answer or clear it.                       │
 │  ? Older question                  ⋯ ││┃ Quick reply:                                                          Send  │
-│  Question  podman [3]  codex-1       ││┃  Go to Session   Clear & Next   Skip   Ignore Session                       ▼
+│  Question  podman [3]  codex-1       ││┃  Go to Session   Clear & Next   Ignore Session                              ▼
 │  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │  │                                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                             │
@@ -89,7 +89,7 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+s skip · Alt+↑ scroll �
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+n next · Alt+s skip · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
+Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
 === Decisions: one header per session, cards in full (120x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (5) · ‹ 1/2 › ──────────────────────── Activity (5)   Decisions (2) ╮
 │ default ?4                         ≡ ││  Decider d2 · hel (1)                                                        │
@@ -171,19 +171,19 @@ Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q
 │                                      ││┃      Push a clean subset first while tricky pieces iterate.                 │
 │  ? Newest question                 ⋯ ││┃ Alt+1-9 choose option, Enter confirms                                       │
 │  Question  podman [2]  codex-1       ││┃ Quick reply:                                                          Send  │
-│  │ No messages yet                   ││┃  Go to Session   Skip                                                       │
+│  │ No messages yet                   ││┃  Go to Session                                                              │
 │  │                                   ││  ─────────────────────────────────────────────────────────────────────────── │
 │                                      │││ ? Newest question · hel · age unknown                                       │
 │  ? Older question                  ⋯ │││ Which approach should we take?                                              │
 │  Question  podman [3]  codex-1       │││ The question stays here until you answer or clear it.                       │
 │  │ No messages yet                   │││ Quick reply:                                                          Send  │
-│  │                                   │││  Go to Session   Clear & Next   Skip   Ignore Session                       │
+│  │                                   │││  Go to Session   Clear & Next   Ignore Session                              │
 │                                      ││  ─────────────────────────────────────────────────────────────────────────── │
 │                                      │││ ? Older question · hel · age unknown                                        │
 │                                      │││ Which approach should we take?                                              │
 │                                      │││ The question stays here until you answer or clear it.                       │
 │                                      │││ Quick reply:                                                          Send  │
-│                                      │││  Go to Session   Clear & Next   Skip   Ignore Session                       │
+│                                      │││  Go to Session   Clear & Next   Ignore Session                              │
 │                                      ││  ─────────────────────────────────────────────────────────────────────────── │
 │                                      │││ ! Important update · hel · age unknown                                      ▼
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -196,7 +196,7 @@ Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+s skip · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
+Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === a conversation carries the waiting chip (120x24) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────── 4 waiting ╮
 │ default ?3                         ≡ ││                                                                              │

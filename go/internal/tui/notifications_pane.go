@@ -1194,15 +1194,11 @@ func (d *DashboardState) notificationReadRequest(entry *NotificationEntry) *Noti
 		source = notificationItemSource(&card.Entries[index])
 		sessionID = entry.sessionID
 	} else {
-		if entry.level != AttentionLevelWaiting {
+		legacy := d.legacyQuestionSource(entry)
+		if legacy == nil {
 			return nil
 		}
-		sessionID = d.notificationDestination(entry)
-		detail := (*d.sessionDetails.Get())[sessionID]
-		if detail == nil || len(detail.pendingElicitations) > 0 || detail.questionMessage == nil {
-			return nil
-		}
-		source = NotificationReadSourceItem{Value: *detail.questionMessage}
+		sessionID, source = legacy.sessionID, legacy.source
 	}
 	if item, ok := source.(NotificationReadSourceItem); ok {
 		if _, loaded := d.loadedNotificationText(sessionID, item.Value); loaded {
@@ -1218,6 +1214,27 @@ func (d *DashboardState) notificationReadRequest(entry *NotificationEntry) *Noti
 		Source:            source,
 		SelectionRevision: d.notifications.selectionRevision,
 	}
+}
+
+// legacyMessageSource is where a served question with no published card is
+// read from.
+type legacyMessageSource struct {
+	sessionID string
+	source    NotificationReadSource
+}
+
+// legacyQuestionSource is the message of a prose question that has no
+// published card, or nil when the entry has none to read.
+func (d *DashboardState) legacyQuestionSource(entry *NotificationEntry) *legacyMessageSource {
+	if entry.decision != nil || entry.published != nil || entry.level != AttentionLevelWaiting {
+		return nil
+	}
+	sessionID := d.notificationDestination(entry)
+	detail := (*d.sessionDetails.Get())[sessionID]
+	if detail == nil || len(detail.pendingElicitations) > 0 || detail.questionMessage == nil {
+		return nil
+	}
+	return &legacyMessageSource{sessionID: sessionID, source: NotificationReadSourceItem{Value: *detail.questionMessage}}
 }
 
 // notificationItemSource is where a published item's message is read from:
@@ -1242,8 +1259,11 @@ func (d *DashboardState) WantedNotificationMessage() *NotificationReadRequest {
 		return nil
 	}
 	d.syncNotificationSelection(&entries[0])
-	d.refreshNotificationItems(entries)
-	d.pruneNotificationMessages(entries)
+	// What a card remembers outlives a visit to the other tab, which lists
+	// only some of the cards: it is kept for every card that can be shown.
+	every := d.displayableNotificationEntries()
+	d.refreshNotificationItems(every)
+	d.pruneNotificationMessages(every)
 	for index := range entries {
 		if request := d.notificationReadRequest(&entries[index]); request != nil {
 			return request
@@ -1259,10 +1279,13 @@ func (d *DashboardState) pruneNotificationMessages(deck []NotificationEntry) {
 	}
 	live := map[notificationMessageKey]struct{}{}
 	for index := range deck {
-		if card := deck[index].published; card != nil {
+		entry := &deck[index]
+		if card := entry.published; card != nil {
 			for item := range card.Entries {
-				live[messageKey(deck[index].sessionID, notificationItemSource(&card.Entries[item]))] = struct{}{}
+				live[messageKey(entry.sessionID, notificationItemSource(&card.Entries[item]))] = struct{}{}
 			}
+		} else if request := d.legacyQuestionSource(entry); request != nil {
+			live[messageKey(request.sessionID, request.source)] = struct{}{}
 		}
 	}
 	maps.DeleteFunc(d.notifications.messages, func(key notificationMessageKey, _ notificationMessage) bool {
@@ -1484,26 +1507,22 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 			SessionID: card.SessionID,
 			Target:    target,
 		}
+	case command == CommandIdNotificationSkip && identity.decisionID == "":
+		// Only the Decisions inbox defers cards: Activity keeps the order
+		// things happened in.
+		return DashboardActionNone{}
 	case command == CommandIdNotificationSkip || command == CommandIdNotificationIgnoreSession:
 		d.notifications.decisions.qaArmed = false
-		// Deferrals follow the whole deck, not the tab: skipping a decision
-		// on the Decisions tab must not forget a skipped notification that
-		// tab does not list.
-		entries := d.priorityEntries(PriorityTabActivity)
-		skipped := identity.skipIdentity()
-		d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(previous SkippedCard) bool {
-			return skippedCardEqual(previous, skipped) || !slices.ContainsFunc(entries, func(entry NotificationEntry) bool {
-				return entry.matchesSkip(previous)
+		if command == CommandIdNotificationSkip {
+			// Skipping again sends the card to the back again.
+			skipped := identity.skipIdentity()
+			d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(previous SkippedCard) bool {
+				return skippedCardEqual(previous, skipped)
 			})
-		})
-		_, published := skipped.(SkippedCardPublished)
-		if !published || slices.ContainsFunc(entries, func(entry NotificationEntry) bool {
-			return entry.matchesSkip(skipped)
-		}) {
 			d.notifications.skipped = append(d.notifications.skipped, skipped)
 		}
-		// The card just skipped is behind the rest, so the deck's head is the
-		// next one.
+		// The card just skipped is behind the rest, and an ignored one is
+		// gone, so the stream's head is the next one.
 		d.clearPriorityActive()
 		if next := d.notificationEntries(); len(next) > 0 {
 			d.syncNotificationSelection(&next[0])

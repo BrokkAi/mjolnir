@@ -247,6 +247,11 @@ func (d *DashboardState) notificationMessage(sessionID string, level AttentionLe
 				if text, ok := notifyAgentMessageText(detail.projection.transcript, source.Value); ok {
 					return text
 				}
+				// A message read for a card that is no longer the one being
+				// read is kept by where it was read from.
+				if read, done := d.notifications.messages[messageKey(holder, NotificationReadSourceItem{Value: source.Value})]; done && read.text != nil {
+					return *read.text
+				}
 				if locatedRead != nil {
 					if locatedRead.status == TranscriptHydrationLoading {
 						return "loading…"

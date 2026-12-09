@@ -1057,24 +1057,24 @@ func TestANewCardFromTheSameSessionOpensAtItsBeginning(t *testing.T) {
 // instead of hanging it.
 func notificationsSkipTo(t *testing.T, dashboard *DashboardState, sessionID string) {
 	t.Helper()
-	for range len(dashboard.notificationEntries()) + 1 {
-		if dashboard.notificationEntries()[0].sessionID == sessionID {
+	for _, entry := range dashboard.priorityDeck() {
+		if entry.sessionID == sessionID && entry.decision == nil {
+			dashboard.focusPriorityCard(entry.key())
 			return
 		}
-		dashboard.HandleKey(altKey('s'))
 	}
-	t.Fatalf("%s never reached the front of the notification queue", sessionID)
+	t.Fatalf("%s is not in the stream", sessionID)
 }
 
 func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 	dashboard := notificationsPaneDashboard()
 	front := func(dashboard *DashboardState) string { return dashboard.notificationEntries()[0].sessionID }
-	// Newest first, and skipping sends the card behind the rest.
-	for _, want := range []string{"q1", "q2", "i1", "q1"} {
+	// Newest first, and the keyboard steps down the stream.
+	for _, want := range []string{"q1", "q2", "i1"} {
 		if front(dashboard) != want {
 			t.Fatalf("%s leads, not %s", want, front(dashboard))
 		}
-		dashboard.HandleKey(altKey('s'))
+		dashboard.HandleKey(altKey(']'))
 	}
 	notificationsSkipTo(t, dashboard, "q1")
 	dismissal, ok := dashboard.HandleKey(altKey('n')).(DashboardActionDismissNotification)
@@ -1136,7 +1136,7 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 
 	// An update after the press may replace the card or just its target.
 	// Release always carries the pressed identity, never a recomputed top.
-	for _, label := range []string{"Go to Session", "Clear & Next", "Skip", "Send"} {
+	for _, label := range []string{"Go to Session", "Clear & Next", "Send"} {
 		for _, replaceTarget := range []bool{false, true} {
 			race := notificationsPaneDashboard()
 			race.quickReplyMut("q1").editor.SetDraft("pressed reply")
@@ -1152,12 +1152,12 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 				newQuestion := "new-question"
 				race.SetQuestionMessage("q1", &newQuestion, true)
 			} else {
-				identity := race.notificationEntries()[0].identity()
-				race.notifications.skipped = append(race.notifications.skipped, identity.skipIdentity())
+				// A newer card arrives above q1.
+				race.SetDecisionCards([]core.DecisionCard{decisionAt("dec_new", "q2", 1<<40)})
 			}
 			drawn(race, 140, 50)
 			if !replaceTarget {
-				// A card that was skipped moves down the stream with its
+				// A card that a newer one displaces moves down the stream with its
 				// buttons, so the press no longer lies under the pointer: the
 				// click is cancelled, not delivered to the card that moved
 				// into its place.
@@ -1183,23 +1183,6 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 				race.NotificationDismissalFinished(action.SessionID, action.Target, 0, errors.New("notification is no longer current"))
 				if !strings.Contains(race.notifications.errors["q1"], "no longer current") {
 					t.Fatalf("error %q", race.notifications.errors["q1"])
-				}
-			case DashboardActionNotificationSkip:
-				if action.Card.SessionID != "q1" || !reflect.DeepEqual(action.Card.Target, target) {
-					t.Fatalf("%s skipped %#v", label, action)
-				}
-				var last string
-				switch skipped := race.notifications.skipped[len(race.notifications.skipped)-1].(type) {
-				case SkippedCardPublished:
-					last = skipped.Value
-				case SkippedCardLegacy:
-					last = skipped.Value.SessionID
-				}
-				if last != "q1" {
-					t.Fatalf("last skipped %q", last)
-				}
-				if replaceTarget && race.notificationEntries()[0].sessionID != "q1" {
-					t.Fatal("Skip must not defer the replacement question")
 				}
 			default:
 				t.Fatalf("captured %s: %#v", label, action)
@@ -1232,16 +1215,22 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 	if text := old.notificationCardText("q1", AttentionLevelWaiting); text != "message not available" {
 		t.Fatalf("card text %q", text)
 	}
+	// A read that found nothing is not repeated for the same selection; a
+	// new selection reads again.
+	if old.WantedNotificationMessage() != nil {
+		t.Fatal("an unavailable message is asked for once per selection")
+	}
+	old.resetNotificationItem()
+	wanted = old.WantedNotificationMessage()
+	request = requireReadRequest(t, wanted)
 	old.SyncNotificationMessageRead(wanted, true)
 	buried := "The buried question"
 	old.NotificationMessageReadFinished(&request, &buried)
 	if text := old.notificationMessage("q1", AttentionLevelWaiting); text != "The buried question" {
 		t.Fatalf("message %q", text)
 	}
-	identity := old.notificationEntries()[0].identity()
-	old.notifications.skipped = append(old.notifications.skipped, identity.skipIdentity())
-	if sameReadRequest(old.WantedNotificationMessage(), wanted) {
-		t.Fatal("a deferred card's read is no longer wanted")
+	if old.WantedNotificationMessage() != nil {
+		t.Fatal("a message that was read is not wanted again")
 	}
 	old.SyncNotificationMessageRead(nil, false)
 	if old.notifications.messageRead != nil {
@@ -1549,10 +1538,9 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if got := draft(replies, "q1"); got != "draft /? d" {
 		t.Fatalf("draft %q", got)
 	}
-	replies.HandleKey(altKey('s'))
+	replies.HandleKey(altKey(']'))
 	typeText(replies, "other draft")
-	replies.HandleKey(altKey('s'))
-	replies.HandleKey(altKey('s'))
+	replies.HandleKey(altKey('['))
 	if replies.notificationEntries()[0].sessionID != "q1" {
 		t.Fatal("q1 leads")
 	}
@@ -1610,7 +1598,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if replies.NotificationReplyFinished("q2", prompt.CommandID, nil) {
 		t.Fatal("a receipt belongs to its own session")
 	}
-	replies.HandleKey(altKey('s'))
+	replies.HandleKey(altKey(']'))
 	if replies.notificationEntries()[0].sessionID != "q2" {
 		t.Fatal("q2 leads")
 	}
@@ -1629,8 +1617,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		t.Fatalf("q2 draft %q", got)
 	}
 	// A later successful receipt clears only its original session's line.
-	replies.HandleKey(altKey('s'))
-	replies.HandleKey(altKey('s'))
+	replies.HandleKey(altKey('['))
 	retry, ok := replies.HandleKey(key(tea.KeyEnter)).(DashboardActionNotificationReply)
 	if !ok {
 		t.Fatal("retry sends")
@@ -1765,7 +1752,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	}
 	waitFor("q1's composer updates", func() bool { return replies.quickReplyMut("q1").editor.HasComposerUpdates() })
 	replies.quickReplyMut("q2").editor.ClearDraft()
-	replies.HandleKey(altKey('s'))
+	replies.HandleKey(altKey(']'))
 	if displayed, _ := replies.DisplayedNotificationSessionID(); displayed != "q2" {
 		t.Fatalf("displayed %q", displayed)
 	}
@@ -1959,13 +1946,13 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if text := foreign.notificationCardText("q1", AttentionLevelWaiting); text != "Question from the other workspace" {
 		t.Fatalf("card text %q", text)
 	}
-	foreign.HandleKey(altKey('s'))
+	foreign.HandleKey(altKey(']'))
 	// Newest first: i1's update is more recent than q2's bare record.
 	if _, ok := foreign.WantedSummarySessions()["i1"]; !ok {
 		t.Fatal("the next card's session is wanted")
 	}
 	if _, ok := foreign.WantedSummarySessions()["q1"]; ok {
-		t.Fatal("the deferred card's session is no longer wanted")
+		t.Fatal("the card that left the display is no longer wanted")
 	}
 
 	// A promoted parent card retains its daemon target but displays and

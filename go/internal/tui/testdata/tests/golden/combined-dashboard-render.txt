@@ -151,7 +151,7 @@ layout: sessions=Rect { x: 0, y: 3, width: 53, height: 27 }; transcript=Rect { x
 │                                                   ││┃ Question line 11                                                                                       │
 │                                                   ││┃ Question line 12                                                                                       │
 │                                                   ││┃ Quick reply:                                                                                     Send  │
-│                                                   ││┃  Go to Session   Clear & Next   Skip   Ignore Session                                                  │
+│                                                   ││┃  Go to Session   Clear & Next   Ignore Session                                                         │
 │                                                   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                   │╭ Targets ▾ ─────────────────────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
 │                                                   ││  Host / fleet  Targets     CPU          RAM                                                             ▐
@@ -1537,7 +1537,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ default ?1                         ≡ ││┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 ╰──────────────────────────────────────╯│┃ Loading form…                                                               │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Choose a path                                                               │
-│ Create   Open   Filter: _____________││┃  Go to Session   Clear & Next   Skip   Ignore Session                       │
+│ Create   Open   Filter: _____________││┃  Go to Session   Clear & Next   Ignore Session                              │
 │› ? Priority (1)                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
@@ -1576,14 +1576,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?1) · : / ? palette
+Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?1) · b panes · : / ? palette
 
 === compact form attachment status (120x8) ===
 ╭ Priority (1) ────────────────────────────────────────────────────────────────────────── Activity (1)   Decisions (0) ╮
 │┃ ? ACP pretty name · hel · <age>                                                                              1 of 1 │
 │┃ Loading form…                                                                                                       │
 │┃ Choose a path                                                                                                       │
-│┃  Go to Session   Clear & Next   Skip   Ignore Session                                                               │
+│┃  Go to Session   Clear & Next   Ignore Session                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -1594,7 +1594,7 @@ Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl
 ╰──────────────────────────────────────╯│┃ Could not load form: Worker unavailable. Use Go to Session to answer it     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ there.                                                                      │
 │ Create   Open   Filter: _____________││┃ Choose a path                                                               │
-│› ? Priority (1)                      ││┃  Go to Session   Clear & Next   Skip   Ignore Session                       │
+│› ? Priority (1)                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
 │hel ──────────────────────────────────││                                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
 │  Question  podman  codex-1           ││                                                                              │
@@ -1632,14 +1632,14 @@ Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?1) · : / ? palette
+Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?1) · b panes · : / ? palette
 
 === compact form attachment status (120x8) ===
 ╭ Priority (1) ────────────────────────────────────────────────────────────────────────── Activity (1)   Decisions (0) ╮
 │┃ ? ACP pretty name · hel · <age>                                                                              1 of 1 │
 │┃ Could not load form: Worker unavailable. Use Go to Session to answer it there.                                      │
 │┃ Choose a path                                                                                                       │
-│┃  Go to Session   Clear & Next   Skip   Ignore Session                                                               │
+│┃  Go to Session   Clear & Next   Ignore Session                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -1658,7 +1658,7 @@ Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl
 │  │                                   ││┃ │                                                                         │ │
 │                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│                                      ││┃  Go to Session   Clear & Next   Skip   Ignore Session                       │
+│                                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1688,7 +1688,7 @@ Alt+g session · Alt+s skip · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Alt+s skip · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes · q detach · : / ? palette
+Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes · q detach · u web · : / ? palette
 
 === inline form keeps dismissal failure visible (120x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (0) ╮
@@ -1704,7 +1704,7 @@ Alt+g session · Alt+s skip · Alt+a view │ ctrl+b then g sessions · o next (
 │  │                                   ││┃ │                                                                         │ │
 │                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│                                      ││┃  Go to Session   Clear & Next   Skip   Ignore Session                       │
+│                                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1745,7 +1745,7 @@ Could not dismiss 1 notification: permission denied
 │› ? Priority (1)                      ││┃ │  Answer & Next     Previous     Cancel                                  │ │
 │hel ──────────────────────────────────││┃ │Text 1–1/4 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Al│ │
 │  ? ACP pretty name                 ⋯ ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│  Question  podman  codex-1           ││┃  Go to Session   Clear & Next   Skip   Ignore Session                       │
+│  Question  podman  codex-1           ││┃  Go to Session   Clear & Next   Ignore Session                              │
 │  │ Choose a path                     ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -1757,7 +1757,7 @@ Could not dismiss 1 notification: permission denied
 │                                      ││ + refreshing…                                                                ▐
 │                                      ││OPENAI                                                                        │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Alt+s skip · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes · q detach · : / ? palette
+Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes · q detach · u web · : / ? palette
 
 === short priority form keeps the dashboard usable (120x25) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (0) ╮
@@ -1771,7 +1771,7 @@ Alt+g session · Alt+s skip · Alt+a view │ ctrl+b then g sessions · o next (
 │  Question  podman  codex-1           ││┃ │                                                                         │ │
 │  │ Choose a path                     ││┃ │Text 1–2/4 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Al│ │
 │  │                                   ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│                                      ││┃  Go to Session   Clear & Next   Skip   Ignore Session                       │
+│                                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -1784,7 +1784,7 @@ Alt+g session · Alt+s skip · Alt+a view │ ctrl+b then g sessions · o next (
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Alt+s skip · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes · q detach · : / ? palette
+Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes · q detach · u web · : / ? palette
 
 === standard priority form keeps its question readable (120x31) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (0) ╮
@@ -1800,7 +1800,7 @@ Alt+g session · Alt+s skip · Alt+a view │ ctrl+b then g sessions · o next (
 │  │                                   ││┃ │                                                                         │ │
 │                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│                                      ││┃  Go to Session   Clear & Next   Skip   Ignore Session                       │
+│                                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1817,7 +1817,7 @@ Alt+g session · Alt+s skip · Alt+a view │ ctrl+b then g sessions · o next (
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Alt+s skip · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes · q detach · : / ? palette
+Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes · q detach · u web · : / ? palette
 
 === standard priority form keeps its question readable (120x39) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (0) ╮
@@ -1833,7 +1833,7 @@ Alt+g session · Alt+s skip · Alt+a view │ ctrl+b then g sessions · o next (
 │  │                                   ││┃ │                                                                         │ │
 │                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│                                      ││┃  Go to Session   Clear & Next   Skip   Ignore Session                       │
+│                                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1858,4 +1858,4 @@ Alt+g session · Alt+s skip · Alt+a view │ ctrl+b then g sessions · o next (
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Alt+s skip · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes · q detach · : / ? palette
+Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes · q detach · u web · : / ? palette

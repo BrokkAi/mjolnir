@@ -219,11 +219,12 @@ func (d *DashboardState) priorityDecisionCount() int {
 	return decisions
 }
 
-// priorityEntries is the stream of tab. Activity lists every waiting card with
-// the skipped ones last and the rest newest first; a tie goes to the Decision
-// Card, then to the lower id. Decisions lists the Decision Cards of one
-// session together: the sessions with an unskipped card first, by their newest
-// such card, then those whose cards were all skipped.
+// priorityEntries is the stream of tab. Activity lists every waiting card
+// newest first, in the order things happened: a tie goes to the Decision Card,
+// then to the lower id, and a skip does not move a card. Decisions lists the
+// Decision Cards of one session together, the inbox a skip defers within: the
+// sessions with an unskipped card first, by their newest such card, then those
+// whose cards were all skipped.
 func (d *DashboardState) priorityEntries(tab PriorityTab) []NotificationEntry {
 	entries := d.displayableNotificationEntries()
 	if tab == PriorityTabDecisions {
@@ -234,16 +235,19 @@ func (d *DashboardState) priorityEntries(tab PriorityTab) []NotificationEntry {
 	}
 	byRecency := func(a, b NotificationEntry) int {
 		return cmp.Or(
-			cmp.Compare(rank(&a), rank(&b)),
 			cmp.Compare(b.recency, a.recency),
 			cmp.Compare(combinedFlag(a.decision == nil), combinedFlag(b.decision == nil)),
 			strings.Compare(a.sortID(), b.sortID()),
 		)
 	}
-	slices.SortStableFunc(entries, byRecency)
 	if tab != PriorityTabDecisions {
+		slices.SortStableFunc(entries, byRecency)
 		return entries
 	}
+	// Within a group a skipped card follows the unskipped ones.
+	slices.SortStableFunc(entries, func(a, b NotificationEntry) int {
+		return cmp.Or(cmp.Compare(rank(&a), rank(&b)), byRecency(a, b))
+	})
 	// entries are now in the order inside a group. A group is as recent as
 	// its newest unskipped card, or else its newest card.
 	type group struct {

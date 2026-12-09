@@ -451,10 +451,11 @@ describe('Decisions tab', () => {
       fireEvent.keyDown(document.body, { code: 'BracketLeft', altKey: true });
       expect(screen.getByText('2 / 3')).toBeInTheDocument();
 
-      // Resolving the active card moves the highlight to the first decision.
+      // Resolving the active card moves the highlight to the topmost visible one
+      // (scrolled to 170, d1 is above the top and d3 is still in view).
       act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_card_removed', decision_id: 'd2' }); });
-      expect(screen.getByText('1 / 2')).toBeInTheDocument();
-      expect(li('d1').querySelector('article')).toHaveClass('ring-1');
+      expect(screen.getByText('2 / 2')).toBeInTheDocument();
+      expect(li('d3').querySelector('article')).toHaveClass('ring-1');
     } finally { restore(); }
   });
 
@@ -565,6 +566,29 @@ describe('Decisions tab', () => {
       const { container } = render(<AppShell><NotificationsView /></AppShell>);
       // d2 sits 100px down; its top lands at 50, just under the 50px bar, not at 0.
       expect((container.querySelector('main') as HTMLElement).scrollTop).toBe(50);
+    } finally { restore(); }
+  });
+
+  it('moves the active decision to the topmost visible card when the active one resolves in place', () => {
+    const restore = fakeLayout({ stack: true });
+    try {
+      hydrate(
+        [liveRow('s1', { title: 'Decider' })],
+        [1, 2, 3, 4, 5].map(n => decision(`d${n}`, 's1', NOW - n * 1_000)),
+      );
+      useUiStore.setState({ priorityTab: 'decisions' });
+      const { container } = render(<AppShell><NotificationsView /></AppShell>);
+      const main = container.querySelector('main') as HTMLElement;
+      main.scrollTop = 200; // d3 is topmost in view
+      fireEvent.scroll(main);
+      expect(screen.getByText('3 / 5')).toBeInTheDocument();
+
+      // d3 resolves; the scroll position does not change, so no scroll event fires.
+      act(() => { useSessionStore.getState().applyFrame({ kind: 'decision_card_removed', decision_id: 'd3' }); });
+      expect(screen.getByText('3 / 4')).toBeInTheDocument(); // d4 is the topmost visible, not d1
+      expect(screen.getByRole('button', { name: '‹ Previous' })).toBeEnabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Next ›' }));
+      expect(screen.getByText('4 / 4')).toBeInTheDocument();
     } finally { restore(); }
   });
 });

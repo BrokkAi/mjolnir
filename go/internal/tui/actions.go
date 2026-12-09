@@ -842,13 +842,13 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdNotificationSkip,
 			label:       "Skip",
-			description: "Skip in the Priority view.",
+			description: "Move this decision behind the others on the Priority Decisions tab.",
 			scope:       ScopeNotifications,
 			paneKeys:    []KeyHint{keyHintAlt('s', "Alt+s")},
 			footer:      footerWord("skip"),
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   notificationAvailable,
+			available:   notificationSkipAvailable,
 		},
 		{
 			id:          CommandIdNotificationIgnoreSession,
@@ -1967,6 +1967,15 @@ func notificationAvailable(dashboard *DashboardState) Availability {
 		return AvailabilityHidden{}
 	}
 	return AvailabilityReady{}
+}
+
+// notificationSkipAvailable: Skip defers a card within the Decisions inbox;
+// Activity keeps the order things happened in, so it offers none.
+func notificationSkipAvailable(dashboard *DashboardState) Availability {
+	if dashboard.PriorityTab() != PriorityTabDecisions {
+		return AvailabilityHidden{}
+	}
+	return notificationAvailable(dashboard)
 }
 
 func focusCycleFooter(dashboard *DashboardState) (string, bool) {

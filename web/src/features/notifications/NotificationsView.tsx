@@ -242,6 +242,26 @@ export default function NotificationsView(_props: NotificationsViewProps) {
     [activeIndex, orderedDecisions, setActive],
   );
 
+  // When the active card resolves, or is out of view as the tab opens, take the
+  // topmost visible card instead of the first in the list: no scroll event
+  // follows, and the person is looking somewhere else.
+  useLayoutEffect(() => {
+    if (tab !== 'decisions') return;
+    const main = rootRef.current?.closest('main');
+    if (!main) return;
+    const cards = Array.from(main.querySelectorAll<HTMLElement>('[data-decision-id]'));
+    const mainRect = main.getBoundingClientRect();
+    const top = mainRect.top + (navRef.current?.getBoundingClientRect().height ?? 0);
+    const inView = (el: HTMLElement) => {
+      const rect = el.getBoundingClientRect();
+      return rect.bottom > top && rect.top < mainRect.bottom;
+    };
+    const current = cards.find(el => el.dataset.decisionId === activeIdRef.current);
+    if (current && inView(current)) return;
+    const next = cards.find(inView)?.dataset.decisionId ?? orderedDecisions[0]?.decision_id ?? null;
+    if (next && next !== activeIdRef.current) setActive(next);
+  }, [tab, orderedDecisions, setActive]);
+
   // Scrolling by hand past the active card makes the topmost visible one active.
   useEffect(() => {
     if (tab !== 'decisions') return;

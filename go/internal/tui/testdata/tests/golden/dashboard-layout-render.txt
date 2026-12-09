@@ -42,20 +42,20 @@
 │OPENAI                                                                        │
 │ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Alt+n next · Alt+s skip │ ctrl+b then : / ? palette
+Alt+g session · Alt+n next · Alt+↑ scroll │ ctrl+b then : / ? palette
 === multi-entry question notification card (120x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (2) ────────────────────────────────── Activity (2)   Decisions (0) ╮
-│ default ?1                         ≡ ││┃ ! Important update · hel · age unknown                               1 of 1 │
-╰──────────────────────────────────────╯│┃ Important update                                                            │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Quick reply: I'll investigate.                                        Send  │
-│ Create   Open   Filter: _____________││┃  Go to Session   Clear & Next   Skip   Ignore Session                       │
-│› ? Priority (2)                      ││  ─────────────────────────────────────────────────────────────────────────── │
-│hel ──────────────────────────────────│││ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
-│  ! Important update                ⋯ │││ Which approach should we take?                                              │
-│  Idle  podman [1]  codex-1           │││ The question stays here until you answer or clear it.                       │
-│  │ No messages yet                   │││ Click this card, or move to it with Alt+[ and Alt+], to answer the form     │
-│  │                                   │││ here; or use Go to Session.                                                 │
-│                                      │││  Go to Session   Clear & Next   Skip   Ignore Session                       │
+│ default ?1                         ≡ ││┃ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
+╰──────────────────────────────────────╯│┃ Loading form…                                                               │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Which approach should we take?                                              │
+│ Create   Open   Filter: _____________││┃ The question stays here until you answer or clear it.                       │
+│› ? Priority (2)                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
+│hel ──────────────────────────────────││  ─────────────────────────────────────────────────────────────────────────── │
+│  ! Important update                ⋯ │││ ! Important update · hel · age unknown                               1 of 1 │
+│  Idle  podman [1]  codex-1           │││ Important update                                                            │
+│  │ No messages yet                   │││ Quick reply:                                                          Send  │
+│  │                                   │││  Go to Session   Clear & Next   Ignore Session                              │
+│                                      ││                                                                              │
 │  ? Newest question                 ⋯ ││                                                                              │
 │  Question  podman [2]  codex-1       ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
@@ -87,7 +87,7 @@ Alt+g session · Alt+n next · Alt+s skip │ ctrl+b then : / ? palette
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+n next · Alt+s skip · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
+Alt+g session · Alt+n next · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?1) · : / ? palette
 notification header color: Rgb(158, 194, 238)
 open Rename action: None
 === Rename modal over dashboard (120x30) ===

@@ -137,7 +137,10 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 		if !card.IsReviewCheckin() {
 			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), "Dismiss", !blocked})
 		}
-		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), "Skip", true})
+		// Only the Decisions inbox defers; Activity keeps the order.
+		if dashboard.PriorityTab() == PriorityTabDecisions {
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), "Skip", true})
+		}
 		c.drawButtons(frame, row, entry, buttons)
 	})
 	return replyRow
@@ -269,7 +272,6 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 				c.notificationControl(entry, CommandIdNotificationClear), "Clear & Next",
 				entry.target != nil && !dashboard.notificationDismissalPending(entry.sessionID),
 			},
-			{c.notificationControl(entry, CommandIdNotificationSkip), "Skip", true},
 			{c.notificationControl(entry, CommandIdNotificationIgnoreSession), "Ignore Session", true},
 		})
 	})

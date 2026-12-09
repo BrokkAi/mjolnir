@@ -98,7 +98,7 @@ func typeDecisionText(dashboard *DashboardState, text string) {
 	}
 }
 
-func TestDecisionCardsLeadNotificationsAndSkipRotatesOnlyCards(t *testing.T) {
+func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	before := entryIDs(dashboard)
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), decisionFixtureCard("dec_2", "d2")})
@@ -108,18 +108,22 @@ func TestDecisionCardsLeadNotificationsAndSkipRotatesOnlyCards(t *testing.T) {
 		t.Fatalf("entries %q, want cards ahead of the unchanged notifications %q", got, want)
 	}
 
+	// Activity keeps the order things happened in, so Skip moves nothing there.
 	dashboard.HandleKey(altKey('s'))
-	got = entryIDs(dashboard)
-	// A skipped card goes behind everything not skipped, as a skipped
-	// notification does, so Skip reaches the notifications too.
-	want = append(append([]string{"dec_2"}, before...), "dec_1")
-	if !slices.Equal(got, want) {
-		t.Fatalf("after Skip %q, want %q", got, want)
+	if got = entryIDs(dashboard); !slices.Equal(got, want) {
+		t.Fatalf("after Skip on Activity %q, want %q", got, want)
 	}
+	// The Decisions tab defers the card behind the others.
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.HandleKey(altKey('s'))
+	if got, want := entryIDs(dashboard), []string{"dec_2", "dec_1"}; !slices.Equal(got, want) {
+		t.Fatalf("after Skip on Decisions %q, want %q", got, want)
+	}
+	dashboard.SetPriorityTab(PriorityTabActivity)
 
 	// A muted session shows no card, as it shows no other notification.
 	dashboard.state.Mut().Sessions.GetMut("d2").NotificationsIgnored = true
-	if got := entryIDs(dashboard); !slices.Equal(got, append(append([]string{}, before...), "dec_1")) {
+	if got := entryIDs(dashboard); !slices.Equal(got, append([]string{"dec_1"}, before...)) {
 		t.Fatalf("muted session's card shown: %q", got)
 	}
 }
@@ -207,12 +211,10 @@ func TestDecisionCardQuickReplyAndDismissNeverBecomeAPrompt(t *testing.T) {
 	dashboard.focus = FocusNotifications
 
 	typeDecisionText(dashboard, "first")
-	dashboard.HandleKey(altKey('s'))
+	dashboard.HandleKey(altKey(']'))
 	typeDecisionText(dashboard, "second")
-	// Skipping every entry brings the first card back to the front.
-	for range len(dashboard.notificationEntries()) - 1 {
-		dashboard.HandleKey(altKey('s'))
-	}
+	// Stepping back brings the first card to the front.
+	dashboard.HandleKey(altKey('['))
 	if got := dashboard.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != "first" {
 		t.Fatalf("draft after switching cards %q", got)
 	}
