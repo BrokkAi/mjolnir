@@ -151,3 +151,51 @@ func TestQueuedInputReportsStartupFailureAndNeverDeliversAfterClose(t *testing.T
 		}
 	}
 }
+
+// Hard-won: ba6c3427: a refused first prompt left an idle live child while hiding the startup cause.
+func TestAChildRecordedFailedAfterARefusedStartupReportsItsCause(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	cause := "this agent does not offer high as a effort"
+	exports := newParkingTestExports(core.SessionStateError, nil, false)
+	exports.mu.Lock()
+	child := exports.records["child-1"]
+	child.LastError = &cause
+	exports.records["child-1"] = child
+	exports.mu.Unlock()
+	backend, delivered := parkedScriptedBackend(exports, "child-1")
+	startup := holdChildStartFixture(t)
+	if err := store.FailStartupGroup("child-1", startup, cause); err != nil {
+		t.Fatal(err)
+	}
+	answer := sendInputFixture(t.Context(), backend, "must not run")
+	if !answer.IsError {
+		t.Fatal(answer.Message)
+	}
+	var value map[string]any
+	if err := json.Unmarshal([]byte(answer.Message), &value); err != nil {
+		t.Fatal(err)
+	}
+	if value["error"] != "child startup failed: "+cause {
+		t.Fatalf("value = %v", value)
+	}
+	if _, ok, _ := delivered.submitted.TryRecv(); ok {
+		t.Fatal("input delivered")
+	}
+	if exports.unparks.Load() != 0 {
+		t.Fatal("failed child unparked")
+	}
+	listed := backend.executeSubagentToolPrepared(t.Context(), "parent-1", core.SubagentToolRequest{RequestID: "request", CreatedAtMs: core.EpochMillis(), Action: core.SubagentToolActionListAgents{}}, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	if listed.IsError {
+		t.Fatal(listed.Message)
+	}
+	if err := json.Unmarshal([]byte(listed.Message), &value); err != nil {
+		t.Fatal(err)
+	}
+	agents, ok := value["agents"].([]any)
+	if !ok || len(agents) == 0 || agents[0].(map[string]any)["state"] != "error" {
+		t.Fatalf("listing = %v", value)
+	}
+}
