@@ -26,7 +26,7 @@ func (r *MpscReceiver[T]) Ready() <-chan struct{} {
 	if st.count > 0 || st.closed {
 		return signalClosed
 	}
-	return st.readable
+	return st.readableChLocked()
 }
 
 // Ready is closed once the sender sent or was dropped.

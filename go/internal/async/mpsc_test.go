@@ -234,3 +234,28 @@ func TestMpscRefusesZeroCapacityAndPermitReuse(t *testing.T) {
 		}
 	}
 }
+
+// Sending and receiving while room and items exist must not allocate
+// notification channels on the hot path.
+func TestMpscUncontendedSendRecvAllocatesNothing(t *testing.T) {
+	tx, rx := NewMpsc[int](8)
+	ctx := context.Background()
+	allocs := testing.AllocsPerRun(100, func() {
+		if err := tx.TrySend(1); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Send(ctx, 2); err != nil {
+			t.Fatal(err)
+		}
+		<-rx.Ready()
+		if v, ok, _ := rx.TryRecv(); !ok || v != 1 {
+			t.Fatalf("TryRecv = %d, %v", v, ok)
+		}
+		if v, ok := rx.Recv(ctx); !ok || v != 2 {
+			t.Fatalf("Recv = %d, %v", v, ok)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("uncontended send/recv allocated %.1f times per run, want 0", allocs)
+	}
+}

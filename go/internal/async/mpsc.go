@@ -39,8 +39,9 @@ type mpscState[T any] struct {
 	reserved int
 	// closed is set by the receiver's Close or Drop: no further sends.
 	closed bool
-	// readable is closed and replaced when a value arrives or the channel
-	// closes; writable is closed and replaced when room frees or it closes.
+	// readable and writable are allocated only when a caller has to wait on
+	// an empty or full channel, and closed and cleared on the next wake so the
+	// uncontended send/receive path allocates nothing.
 	readable chan struct{}
 	writable chan struct{}
 	gone     chan struct{}
@@ -65,8 +66,6 @@ func NewMpscWithDrop[T any](capacity int, onDrop func(T)) (MpscSender[T], *MpscR
 		capacity: capacity,
 		buf:      make([]T, capacity),
 		onDrop:   onDrop,
-		readable: make(chan struct{}),
-		writable: make(chan struct{}),
 		gone:     make(chan struct{}),
 	}
 	return MpscSender[T]{state: state}, &MpscReceiver[T]{state: state}
@@ -87,7 +86,7 @@ func (s MpscSender[T]) Send(ctx context.Context, value T) error {
 			st.mu.Unlock()
 			return nil
 		}
-		writable := st.writable
+		writable := st.writableChLocked()
 		st.mu.Unlock()
 		select {
 		case <-writable:
@@ -161,7 +160,7 @@ func (s MpscSender[T]) Reserve(ctx context.Context) (*MpscPermit[T], error) {
 			st.mu.Unlock()
 			return &MpscPermit[T]{state: st}, nil
 		}
-		writable := st.writable
+		writable := st.writableChLocked()
 		st.mu.Unlock()
 		select {
 		case <-writable:
@@ -221,13 +220,30 @@ func (s MpscSender[T]) IsClosed() bool {
 // Closed is closed once the receiver is gone (`Sender::closed`).
 func (s MpscSender[T]) Closed() <-chan struct{} { return s.state.gone }
 
+// readableChLocked returns the channel closed by the next push or close,
+// allocating it only when a waiter needs it.
+func (st *mpscState[T]) readableChLocked() <-chan struct{} {
+	if st.readable == nil {
+		st.readable = make(chan struct{})
+	}
+	return st.readable
+}
+
+// writableChLocked returns the channel closed when room frees or the channel
+// closes, allocating it only when a waiter needs it.
+func (st *mpscState[T]) writableChLocked() <-chan struct{} {
+	if st.writable == nil {
+		st.writable = make(chan struct{})
+	}
+	return st.writable
+}
+
 // pushLocked queues value in a free slot: callers checked count+reserved
 // against the capacity or hold a reservation.
 func (st *mpscState[T]) pushLocked(value T) {
 	st.buf[(st.head+st.count)%st.capacity] = value
 	st.count++
-	close(st.readable)
-	st.readable = make(chan struct{})
+	st.wakeReadersLocked()
 }
 
 // popLocked takes the oldest queued value; the caller checked count > 0.
@@ -241,10 +257,20 @@ func (st *mpscState[T]) popLocked() T {
 	return value
 }
 
+// wakeReadersLocked wakes every receiver waiting on an empty channel.
+func (st *mpscState[T]) wakeReadersLocked() {
+	if st.readable != nil {
+		close(st.readable)
+		st.readable = nil
+	}
+}
+
 // wakeWritersLocked wakes every sender waiting for room.
 func (st *mpscState[T]) wakeWritersLocked() {
-	close(st.writable)
-	st.writable = make(chan struct{})
+	if st.writable != nil {
+		close(st.writable)
+		st.writable = nil
+	}
 }
 
 // closeLocked stops further sends and wakes every waiter; false when it was
@@ -255,8 +281,7 @@ func (st *mpscState[T]) closeLocked() bool {
 	}
 	st.closed = true
 	close(st.gone)
-	close(st.readable)
-	st.readable = make(chan struct{})
+	st.wakeReadersLocked()
 	st.wakeWritersLocked()
 	return true
 }
@@ -277,7 +302,7 @@ func (r *MpscReceiver[T]) Recv(ctx context.Context) (T, bool) {
 			var zero T
 			return zero, false
 		}
-		readable := st.readable
+		readable := st.readableChLocked()
 		st.mu.Unlock()
 		select {
 		case <-readable:
