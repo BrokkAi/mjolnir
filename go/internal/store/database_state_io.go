@@ -3,6 +3,7 @@
 package store
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -853,10 +855,10 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 		return err
 	}
 	if containsSpills {
-		matchesSpill, err := tx.Prepare(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
+		matchesSpill, err := tx.Prepare(`SELECT body_json FROM materialized_transcript_items
              WHERE session_id = ?1 AND stable_id = ?2 AND detail_offset IS NOT NULL
                AND position = ?3 AND latest_content_event_ordinal IS ?4
-               AND created_at_ms = ?5 AND last_changed_at_ms = ?6 AND body_json = ?7)`)
+               AND created_at_ms = ?5 AND last_changed_at_ms = ?6`)
 		if err != nil {
 			return err
 		}
@@ -865,16 +867,20 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 			if !core.TranscriptBodyDetailTrimmed(item.Body) {
 				continue
 			}
+			var storedBody string
+			err := matchesSpill.QueryRow(sessionID, item.StableID, item.Position, item.LatestContentEventOrdinal,
+				item.CreatedAtMs, item.LastChangedAtMs).Scan(&storedBody)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
 			body, err := databaseMarshalJSON(item.Body)
 			if err != nil {
 				return err
 			}
-			var matches bool
-			if err := matchesSpill.QueryRow(sessionID, item.StableID, item.Position, item.LatestContentEventOrdinal,
-				item.CreatedAtMs, item.LastChangedAtMs, string(body)).Scan(&matches); err != nil {
-				return err
-			}
-			if matches {
+			if storedBody == string(body) || compactTranscriptBodyEqual([]byte(storedBody), body) {
 				matchedSpills[item.StableID] = struct{}{}
 			}
 		}
@@ -899,6 +905,25 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 		return replaceMaterializedQueue(tx, materialized.SessionID, materialized.QueuedPrompts)
 	}
 	return nil
+}
+
+// compactTranscriptBodyEqual compares two compact transcript bodies by JSON
+// value rather than raw bytes so a stored row written with legacy Go escaping
+// (such as \u2028, \u2029, or \u003c) still preserves its spill reference when
+// re-encoded by core.SerdeJSON.
+func compactTranscriptBodyEqual(stored, current []byte) bool {
+	var left, right any
+	leftDec := json.NewDecoder(bytes.NewReader(stored))
+	leftDec.UseNumber()
+	if err := leftDec.Decode(&left); err != nil {
+		return false
+	}
+	rightDec := json.NewDecoder(bytes.NewReader(current))
+	rightDec.UseNumber()
+	if err := rightDec.Decode(&right); err != nil {
+		return false
+	}
+	return reflect.DeepEqual(left, right)
 }
 
 // transcriptStorageMetadata is the item kind, settled flag and update

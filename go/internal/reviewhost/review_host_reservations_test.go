@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -343,4 +344,27 @@ func TestARegistrationFailingAfterShutdownReleasesItsOwnReservation(t *testing.T
 	release()
 	waitUntil(t, "the failed registration to release its reservation", func() bool { return first.released.Load() == 1 })
 	requireOnlyReleased(t, "the reviewer whose registration failed", first)
+}
+
+// Closing a review before its brief writer starts clears slot.Open.ActiveGroup
+// before DropSlot runs: the brief writer's reservation lives only on the active
+// group and must still be released on the close path.
+func TestClosingBeforeBriefWriterStartsReleasesBriefWriterReservation(t *testing.T) {
+	brief := &trackedReservation{}
+	briefSettings := core.ResolvedReviewSettings{Reservation: core.NewReviewReservation(brief)}
+	driver, _ := review.TurnReviewDriverStart(core.TurnReviewSeed{}, "review", 1)
+	slot := &ReviewSlot{
+		Driver: driver,
+		Open: core.OpenReview{ActiveGroup: &core.ActiveReviewGroup{
+			BriefWriter: &briefSettings,
+		}},
+	}
+	key := ReviewKey{SessionID: "session", ReviewID: "review"}
+	state := &HostState{
+		Reviews: map[ReviewKey]*ReviewSlot{key: slot},
+		Closing: map[ReviewKey]struct{}{},
+	}
+
+	state.RunOne(key, core.ReviewRequestClose{})
+	requireOnlyReleased(t, "the brief writer whose review closed before it started", brief)
 }

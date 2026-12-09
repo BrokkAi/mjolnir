@@ -1121,6 +1121,63 @@ func TestUnsettledFallbackTerminalDefersSpillingSettledTools(t *testing.T) {
 	dtTrue(t, core.TranscriptBodyDetailTrimmed(spilled[0].Body))
 }
 
+func TestSaveMaterializedSessionPreservesSpillAcrossLegacyJSONEscaping(t *testing.T) {
+	path := dtDatabase(t, "mj.sqlite3")
+	sessionID := "session-legacy-spill-escape"
+	record := session(sessionID, "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	projection := core.MaterializedSessionEmpty(sessionID)
+	projection.AppliedEventOrdinal = 10
+	projection.AppliedEventDigest = EventDigest(10)
+
+	tool := &core.TranscriptItem{
+		StableID:        "tool:escape-1",
+		Position:        2,
+		CreatedAtMs:     1_000,
+		LastChangedAtMs: 1_000,
+		Body: core.TranscriptBodyTool{
+			Call: core.OpaqueToolCallFromValue(dtValue(t, map[string]any{
+				"toolCallId": "escape-1",
+				"title":      "Check a<b\u2028line",
+				"kind":       "execute",
+				"status":     "completed",
+				"rawInput":   map[string]any{"command": "cargo test", "padding": strings.Repeat("x", 8_000)},
+			})),
+			TerminalOutputs: []core.TerminalOutputRecord{},
+			TerminalRefs:    []string{},
+		},
+	}
+	projection.Transcript = []*core.TranscriptItem{tool}
+	dtOK(t, SaveMaterializedSessionTo(path, &projection))
+	spilled := dtMust(SpillAndTrimSettledToolsThroughFrom(path, sessionID, 10))
+	dtEqual(t, len(spilled), 1)
+	dtTrue(t, core.TranscriptBodyDetailTrimmed(spilled[0].Body))
+
+	// Rewrite the stored compact body using legacy encoding/json escaping
+	// (\u003c and \u2028), as a baseline build wrote before SerdeJSON.
+	legacyBody, err := json.Marshal(spilled[0].Body)
+	dtOK(t, err)
+	dtTrue(t, strings.Contains(string(legacyBody), `\u2028`))
+	connection := dtMust(open(path))
+	defer connection.Close()
+	dtExec(t, connection,
+		"UPDATE materialized_transcript_items SET body_json = ?3 WHERE session_id = ?1 AND stable_id = ?2",
+		sessionID, tool.StableID, string(legacyBody))
+
+	// Reinstalling the compact summary via SaveMaterializedSession must keep
+	// the existing spill reference rather than dropping the full detail.
+	reinstalled := dtMust(LoadMaterializedSessionFrom(path, sessionID))
+	dtOK(t, SaveMaterializedSessionTo(path, reinstalled))
+
+	var offset sql.NullInt64
+	dtOK(t, connection.QueryRow(
+		"SELECT detail_offset FROM materialized_transcript_items WHERE session_id = ?1 AND stable_id = ?2",
+		sessionID, tool.StableID).Scan(&offset))
+	dtTrue(t, offset.Valid)
+	detail := dtMust(LoadToolCallDetailFrom(path, sessionID, tool.StableID))
+	dtTrue(t, detail != nil)
+}
+
 func TestLoadToolCallDetailJoinsSpilledReferencedStandaloneTerminal(t *testing.T) {
 	path := dtDatabase(t, "mj.sqlite3")
 	sessionID := "session-referenced-terminal-detail"

@@ -808,6 +808,18 @@ type ReviewSlot struct {
 // dropping the slot gives it back. Registration commits the reservation out
 // of the cell first, so a registered reviewer's Release here finds the cell
 // empty and does nothing, as Rust's drop of the emptied box does.
+func releaseActiveGroupReservations(group *core.ActiveReviewGroup) {
+	if group == nil {
+		return
+	}
+	for index := range group.Reviewers {
+		group.Reviewers[index].Reservation.Release()
+	}
+	if group.BriefWriter != nil {
+		group.BriefWriter.Reservation.Release()
+	}
+}
+
 func (s *ReviewSlot) release() {
 	if s.Background != nil {
 		s.Background.Release()
@@ -816,14 +828,7 @@ func (s *ReviewSlot) release() {
 	for index := range s.Reviewers {
 		s.Reviewers[index].Reservation.Release()
 	}
-	if group := s.Open.ActiveGroup; group != nil {
-		for index := range group.Reviewers {
-			group.Reviewers[index].Reservation.Release()
-		}
-		if group.BriefWriter != nil {
-			group.BriefWriter.Reservation.Release()
-		}
-	}
+	releaseActiveGroupReservations(s.Open.ActiveGroup)
 	if s.StartReply != nil {
 		s.StartReply.Reply.Drop()
 		s.StartReply = nil
