@@ -95,6 +95,16 @@ func requireOnlyReleased(t *testing.T, what string, reservation *trackedReservat
 	}
 }
 
+// requireCommitted fails unless reservation was committed once to a child
+// and never given back.
+func requireCommitted(t *testing.T, what string, reservation *trackedReservation) {
+	t.Helper()
+	waitUntil(t, what+" commits its placement", func() bool { return reservation.committed.Load() == 1 })
+	if got := reservation.released.Load(); got != 0 {
+		t.Errorf("%s was released %d times, want never", what, got)
+	}
+}
+
 // requireHeld fails unless reservation was neither committed nor given back.
 func requireHeld(t *testing.T, what string, reservation *trackedReservation) {
 	t.Helper()
@@ -135,7 +145,7 @@ func TestABriefWriterThatFailsItsCheckReleasesItsPlacementAndTheReviewRuns(t *te
 		t.Fatalf("%d placements were reserved, want the reviewer's and the writer's", len(reserved))
 	}
 	requireOnlyReleased(t, "the brief writer that failed its check", reserved[1])
-	requireHeld(t, "the reviewer that was registered", reserved[0])
+	requireCommitted(t, "the reviewer that was registered", reserved[0])
 	gaShutdown(t, host)
 }
 
@@ -155,7 +165,7 @@ func TestAPreparedReviewThatCannotOpenReleasesItsReviewersPlacements(t *testing.
 	if len(reserved) != 2 {
 		t.Fatalf("%d placements were reserved, want the open review's and the refused one's", len(reserved))
 	}
-	requireHeld(t, "the open review's reviewer", reserved[0])
+	requireCommitted(t, "the open review's reviewer", reserved[0])
 	requireOnlyReleased(t, "the refused review's reviewer", reserved[1])
 	gaShutdown(t, host)
 }
@@ -199,12 +209,11 @@ func TestASlotThatEndsBeforeARegistrationGivesThePlacementsBack(t *testing.T) {
 	requireOnlyReleased(t, "the brief writer that never registered", writer)
 }
 
-// The host's own drop of a still-open slot (its shutdown) gives back the
-// placements of reviewers that never registered. The fake environment
-// registers children without committing their reservations, so both
-// reviewers' placements are still in their cells when the host drops the
-// slot; production registration commits first, which the test above covers.
-func TestAHostDroppedWithAReviewOpenGivesItsReviewersPlacementsBack(t *testing.T) {
+// The host's own drop of a still-open slot (its shutdown) does not give
+// back placements registration already committed to children: both
+// reviewers registered (the fake commits, as production registration
+// does), so the slot's drop finds their cells empty.
+func TestAHostDroppedWithAReviewOpenKeepsCommittedPlacements(t *testing.T) {
 	session := testSessionID("slot-drop-reservation")
 	manager := newFakeManager(t, session)
 	environment := newReservingEnvironment("")
@@ -215,10 +224,100 @@ func TestAHostDroppedWithAReviewOpenGivesItsReviewersPlacementsBack(t *testing.T
 	if len(reserved) != 2 {
 		t.Fatalf("%d placements were reserved, want two reviewers'", len(reserved))
 	}
-	requireHeld(t, "the first reviewer", reserved[0])
-	requireHeld(t, "the second reviewer", reserved[1])
+	requireCommitted(t, "the first reviewer", reserved[0])
+	requireCommitted(t, "the second reviewer", reserved[1])
 
 	gaShutdown(t, host)
-	requireOnlyReleased(t, "the first reviewer", reserved[0])
-	requireOnlyReleased(t, "the second reviewer", reserved[1])
+	requireCommitted(t, "the first reviewer", reserved[0])
+	requireCommitted(t, "the second reviewer", reserved[1])
+}
+
+// blockingRegisterEnvironment blocks every RegisterChild call on release
+// (closed to let them proceed), then either fails with err or delegates to
+// the fake environment, which commits the reservation on success as
+// production registration does.
+type blockingRegisterEnvironment struct {
+	*reservingEnvironment
+	release chan struct{}
+	err     error
+	entered atomic.Int32
+}
+
+func (e *blockingRegisterEnvironment) RegisterChild(session string, reviewer *ReviewerIdentity, role core.ReviewChildRole, prompt string, requestKey string, workingDirectory *string) (string, error) {
+	e.entered.Add(1)
+	<-e.release
+	if e.err != nil {
+		return "", e.err
+	}
+	return e.fakeEnvironment.RegisterChild(session, reviewer, role, prompt, requestKey, workingDirectory)
+}
+
+// registrationSlotState builds a host state holding one slot with two
+// reviewers carrying the tracked reservations, registered under role-a and
+// role-b, against the given environment.
+func registrationSlotState(first, second *trackedReservation, environment ReviewEnvironment) (*HostState, *ReviewSlot, ReviewKey) {
+	firstSettings := core.ResolvedReviewSettings{Reservation: core.NewReviewReservation(first)}
+	secondSettings := core.ResolvedReviewSettings{Reservation: core.NewReviewReservation(second)}
+	slot := &ReviewSlot{
+		Reviewers: []ReviewerIdentity{firstSettings, secondSettings},
+		Open: core.OpenReview{ActiveGroup: &core.ActiveReviewGroup{
+			Reviewers: []core.ResolvedReviewSettings{firstSettings, secondSettings},
+			Registrations: []core.ReviewerRegistration{
+				{Role: "role-a", RequestKey: "key-a"},
+				{Role: "role-b", RequestKey: "key-b"},
+			},
+		}},
+	}
+	key := ReviewKey{SessionID: "session", ReviewID: "review"}
+	state := &HostState{
+		Reviews:     map[ReviewKey]*ReviewSlot{key: slot},
+		Environment: environment,
+		Events:      core.NewUnbounded[HostEvent](),
+	}
+	return state, slot, key
+}
+
+// Registration owns its reviewer's reservation from the moment
+// RegisterReviewerChild starts it: dropping the slot while RegisterChild
+// is still blocked releases the reviewer that never started, leaves the
+// in-flight registration's reservation held, and the registration commits
+// it cleanly once RegisterChild returns.
+func TestARegistrationInFlightAtShutdownStillCommitsAfterTheSlotIsDropped(t *testing.T) {
+	environment := &blockingRegisterEnvironment{
+		reservingEnvironment: newReservingEnvironment(""),
+		release:              make(chan struct{}),
+	}
+	first, second := &trackedReservation{}, &trackedReservation{}
+	state, slot, key := registrationSlotState(first, second, environment)
+	state.RegisterReviewerChild(key, "role-a", "prompt")
+	waitUntil(t, "the registration to block in RegisterChild", func() bool { return environment.entered.Load() == 1 })
+
+	slot.release()
+	requireOnlyReleased(t, "the reviewer that never started registering", second)
+	requireHeld(t, "the reviewer whose registration is in flight", first)
+
+	close(environment.release)
+	requireCommitted(t, "the reviewer whose registration was in flight", first)
+}
+
+// The same ownership transfer the other way: a registration that fails
+// after the slot was dropped releases its own reservation (the task's
+// deferred Release), exactly once.
+func TestARegistrationFailingAfterShutdownReleasesItsOwnReservation(t *testing.T) {
+	environment := &blockingRegisterEnvironment{
+		reservingEnvironment: newReservingEnvironment(""),
+		release:              make(chan struct{}),
+		err:                  errors.New("registration refused"),
+	}
+	first, second := &trackedReservation{}, &trackedReservation{}
+	state, slot, key := registrationSlotState(first, second, environment)
+	state.RegisterReviewerChild(key, "role-a", "prompt")
+	waitUntil(t, "the registration to block in RegisterChild", func() bool { return environment.entered.Load() == 1 })
+
+	slot.release()
+	requireOnlyReleased(t, "the reviewer that never started registering", second)
+	requireHeld(t, "the reviewer whose registration is in flight", first)
+
+	close(environment.release)
+	requireOnlyReleased(t, "the reviewer whose registration failed", first)
 }
