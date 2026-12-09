@@ -528,6 +528,9 @@ func TestSettingsRejectsIncompleteDrafts(t *testing.T) {
 		{"/api/v1/settings/page", `{"draft":{"subagents":null},"path":["subagents"]}`, 400},
 		{"/api/v1/settings/page", `{"draft":{},"path":["profiles"]}`, 404},
 		{"/api/v1/settings/edit", `{"draft":{},"page":[],"edit":{"kind":"toggle","path":["x"]}}`, 400},
+		{"/api/v1/settings/edit", `{"draft":{},"page":["review"],"edit":{"kind":"action","id":"review.autoconfigure"}}`, 400},
+		{"/api/v1/settings/edit", `{"draft":{"review":1},"page":["review"],"edit":{"kind":"action","id":"review.autoconfigure"}}`, 400},
+		{"/api/v1/settings/edit", `{"draft":{},"page":[],"edit":{"kind":"action","id":"unknown"}}`, 400},
 		{"/api/v1/settings/save", `{"original":{},"draft":{},"page":[]}`, 400},
 	} {
 		status, body := settingsRequest(app, cookie, tc.uri, &tc.body)
@@ -538,7 +541,12 @@ func TestSettingsRejectsIncompleteDrafts(t *testing.T) {
 			t.Errorf("expected JSON error: %s", body)
 		}
 	}
-	_, body := settingsRequest(app, cookie, "/api/v1/settings", nil)
+	unknown := `{"draft":{},"page":[],"edit":{"kind":"action","id":"unknown"}}`
+	status, body := settingsRequest(app, cookie, "/api/v1/settings/edit", &unknown)
+	if status != 400 || !strings.Contains(body, "This action is unavailable here.") {
+		t.Fatalf("unknown action: %d %s", status, body)
+	}
+	_, body = settingsRequest(app, cookie, "/api/v1/settings", nil)
 	opened := mustParse(t, body)
 	for _, bad := range []any{float64(1), "bad", []any{}} {
 		draft := cloneValue(valueMember(opened, "draft"))
@@ -569,8 +577,38 @@ func TestSettingsRejectsIncompleteDrafts(t *testing.T) {
 		}
 	}
 	malformed := mustMarshal(t, jsonvalue.Object{{Key: "original", Value: mustParse(t, `{"profiles":123}`)}, {Key: "draft", Value: valueMember(opened, "draft")}, {Key: "page", Value: []any{}}})
-	status, body := settingsRequest(app, cookie, "/api/v1/settings/save", &malformed)
+	status, body = settingsRequest(app, cookie, "/api/v1/settings/save", &malformed)
 	if status != 400 {
 		t.Errorf("malformed original: got %d %s", status, body)
+	}
+}
+
+func TestSettingsSaveAcceptsOmittedDefaultedSection(t *testing.T) {
+	if !inIsolatedStore(t, "TestSettingsSaveAcceptsOmittedDefaultedSection") {
+		return
+	}
+	path := core.ConfigPath()
+	writeConfig(t, path, fmt.Sprintf("version = %d\n", core.ConfigVersion))
+	app := serve(newTestServer(t, anySnapshot()).options)
+	cookie := loginCookie(t, app)
+	_, body := settingsRequest(app, cookie, "/api/v1/settings", nil)
+	opened := mustParse(t, body)
+	draft := cloneValue(valueMember(opened, "draft"))
+	root := draft.(jsonvalue.Object)
+	root.SwapDelete("advanced")
+	phone := valueMember(root, "phone").(jsonvalue.Object)
+	phone.Set("enabled", false)
+	root.Set("phone", phone)
+	request := mustMarshal(t, jsonvalue.Object{{Key: "original", Value: valueMember(opened, "original")}, {Key: "draft", Value: root}, {Key: "page", Value: []any{}}})
+	status, body := settingsRequest(app, cookie, "/api/v1/settings/save", &request)
+	if status != 200 {
+		t.Fatalf("save: %d %s", status, body)
+	}
+	config, err := core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Phone.Enabled {
+		t.Fatal("phone.enabled was not saved")
 	}
 }

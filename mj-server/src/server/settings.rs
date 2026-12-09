@@ -292,7 +292,6 @@ pub(super) async fn edit_settings(
     Json(request): Json<SettingsEditRequest>,
 ) -> Result<Json<SettingsEditResponse>, ApiError> {
     check_draft(&request.draft)?;
-    view::render_page(&request.draft, &request.page).map_err(render_error)?;
     let gpus = guardian_gpus(&state, &request.page).await;
     let capabilities = capabilities(&state);
     let backend = state.subagent.clone();
@@ -354,6 +353,9 @@ async fn autoconfigure_settings(
     state: ServerState,
     request: SettingsEditRequest,
 ) -> Result<SettingsEditResponse, ApiError> {
+    if !request.draft.get("review").is_some_and(Value::is_object) {
+        return Err(ApiError::bad_request("a settings draft is incomplete"));
+    }
     let backend = state
         .subagent
         .clone()
@@ -528,9 +530,6 @@ pub(super) async fn save_settings(
 ) -> Response<Body> {
     if let Err(error) = check_draft(&request.original).and(check_draft(&request.draft)) {
         return error.into_response();
-    }
-    if let Err(error) = view::render_page(&request.draft, &[]) {
-        return render_error(error).into_response();
     }
     // A save is short daemon-owned work. While an upgrade handoff waits it
     // is refused exactly as the closed gate refuses a request, before

@@ -6028,6 +6028,21 @@ async fn settings_rejects_incomplete_drafts() {
             400,
         ),
         (
+            "/api/v1/settings/edit",
+            serde_json::json!({"draft":{},"page":["review"],"edit":{"kind":"action","id":"review.autoconfigure"}}),
+            400,
+        ),
+        (
+            "/api/v1/settings/edit",
+            serde_json::json!({"draft":{"review":1},"page":["review"],"edit":{"kind":"action","id":"review.autoconfigure"}}),
+            400,
+        ),
+        (
+            "/api/v1/settings/edit",
+            serde_json::json!({"draft":{},"page":[],"edit":{"kind":"action","id":"unknown"}}),
+            400,
+        ),
+        (
             "/api/v1/settings/save",
             serde_json::json!({"original":{},"draft":{},"page":[]}),
             400,
@@ -6042,6 +6057,11 @@ async fn settings_rejects_incomplete_drafts() {
                 .is_some()
         );
     }
+    let request = serde_json::json!({"draft":{},"page":[],"edit":{"kind":"action","id":"unknown"}});
+    let (status, body) =
+        settings_request(&app, &cookie, "/api/v1/settings/edit", Some(&request)).await;
+    assert_eq!(status.as_u16(), 400);
+    assert!(body.contains("This action is unavailable here."), "{body}");
     let (_, body) = settings_request(&app, &cookie, "/api/v1/settings", None).await;
     let opened: serde_json::Value = serde_json::from_str(&body).unwrap();
     for bad in [
@@ -6078,4 +6098,30 @@ async fn settings_rejects_incomplete_drafts() {
     let (status, _) =
         settings_request(&app, &cookie, "/api/v1/settings/save", Some(&malformed)).await;
     assert_eq!(status.as_u16(), 400);
+}
+
+#[tokio::test]
+async fn settings_save_accepts_omitted_defaulted_section() {
+    if !in_isolated_store("settings_save_accepts_omitted_defaulted_section") {
+        return;
+    }
+    let path = mj_core::config::config_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        format!("version = {}\n", mj_core::config::CONFIG_VERSION),
+    )
+    .unwrap();
+    let (app, ..) = app();
+    let cookie = login_cookie(&app).await;
+    let (_, body) = settings_request(&app, &cookie, "/api/v1/settings", None).await;
+    let opened: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let mut draft = opened["draft"].clone();
+    draft.as_object_mut().unwrap().remove("advanced");
+    draft["phone"]["enabled"] = serde_json::json!(false);
+    let request = serde_json::json!({"original": opened["original"], "draft": draft, "page": []});
+    let (status, body) =
+        settings_request(&app, &cookie, "/api/v1/settings/save", Some(&request)).await;
+    assert_eq!(status.as_u16(), 200, "{body}");
+    assert!(!Config::load_from(&path).unwrap().phone.enabled);
 }

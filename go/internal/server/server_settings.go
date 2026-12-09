@@ -529,9 +529,6 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if err := checkDraft(incoming); err != nil {
 		return nil, err
 	}
-	if _, err := client.RenderPage(incoming, request.Page); err != nil {
-		return nil, settingsRenderError(err)
-	}
 	gpus := guardianGPUs(ctx, state, request.Page)
 	capabilities := capabilities(state)
 	if action, ok := request.Edit.(client.SettingsEditAction); ok {
@@ -591,6 +588,9 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 }
 
 func autoconfigureSettings(ctx context.Context, state *serverState, incomingDraft any) (settingsEditResponse, error) {
+	if _, ok := valueMember(incomingDraft, "review").(jsonvalue.Object); !ok {
+		return settingsEditResponse{}, apiErrorBadRequest("a settings draft is incomplete")
+	}
 	backend := state.subagent
 	if backend == nil {
 		return settingsEditResponse{}, apiErrorBadRequest("Reviewer discovery is unavailable.")
@@ -776,9 +776,6 @@ func saveSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	if err := checkDraft(draft); err != nil {
 		return nil, err
-	}
-	if _, err := client.RenderPage(draft, []string{}); err != nil {
-		return nil, settingsRenderError(err)
 	}
 	// A save is short daemon-owned work. While an upgrade handoff waits it is
 	// refused exactly as the closed gate refuses a request, before anything is
