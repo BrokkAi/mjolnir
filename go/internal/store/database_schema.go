@@ -483,13 +483,6 @@ func openWritableCheckingFence(path string, refuseFenced bool) (*Connection, err
 		return nil, fmt.Errorf("open Mjolnir database %s: %w", path, err)
 	}
 	if err := func() error {
-		if _, err := connection.Exec(storeBusyTimeout); err != nil {
-			return err
-		}
-		if _, err := connection.Exec(`PRAGMA foreign_keys = ON;
-         PRAGMA synchronous = FULL;`); err != nil {
-			return err
-		}
 		if err := verifySchemaOnce(path, connection, refuseFenced); err != nil {
 			return err
 		}
@@ -888,10 +881,13 @@ func verifySchemaOnce(path string, connection *Connection, refuseFenced bool) er
 	key := schemaCacheKey(path)
 	verifiedSchemas.Lock()
 	defer verifiedSchemas.Unlock()
-	// Check the store fence under verifiedSchemas.Lock() before WAL conversion
-	// or migration: a newer build must refuse a fenced store without advancing
-	// it, and holding the same lock keeps the fence probe from overlapping a
-	// concurrent connection's PRAGMA journal_mode = WAL.
+	// Run every connection pragma, fence probe, and WAL conversion under
+	// verifiedSchemas.Lock() so no connection holds a shared rollback-journal
+	// lock (for instance from PRAGMA synchronous = FULL or readStoreFence)
+	// while another connection executes PRAGMA journal_mode = WAL.
+	if _, err := connection.Exec(storeBusyTimeout); err != nil {
+		return err
+	}
 	if refuseFenced {
 		fence, err := readStoreFence(connection)
 		if err != nil {
@@ -907,6 +903,10 @@ func verifySchemaOnce(path string, connection *Connection, refuseFenced bool) er
 	// is what keeps first opens from overlapping, so the conversion belongs
 	// under it. Once the file is WAL the pragma only reads the mode.
 	if _, err := connection.Exec("PRAGMA journal_mode = WAL;"); err != nil {
+		return err
+	}
+	if _, err := connection.Exec(`PRAGMA foreign_keys = ON;
+         PRAGMA synchronous = FULL;`); err != nil {
 		return err
 	}
 	state, err := readSchemaState(connection)
