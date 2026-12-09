@@ -42,16 +42,25 @@ const (
 var terminalQueries = [2][2]string{{"\x1b[6n", "\x1b[1;1R"}, {"\x1b[c", "\x1b[?1;2c"}}
 
 type conPtyTerminal struct {
-	t        *testing.T
-	output   *ptyOutput
-	chunks   chan []byte
-	writer   io.Writer
-	answered int
+	t      *testing.T
+	output *ptyOutput
+	chunks chan []byte
+	// forwarded closes once the forwarder has exited, which is after it
+	// closed chunks; *forwardErr is then final.
+	forwarded  <-chan struct{}
+	forwardErr *error
+	writer     io.Writer
+	answered   int
 }
 
 // wait reads what the console host wrote until done holds or the deadline
 // passes, answering terminal queries as they appear.
-func (c *conPtyTerminal) wait(deadline time.Time, expected string, done func(output *ptyOutput) bool) {
+//
+// When the console closes, no output can arrive any more. A wait for output
+// (outputEndsFatally) fails at once, saying why the console closed, unless
+// done already holds. A wait for something that does not need output, such as
+// the process exiting, goes on polling done until the deadline.
+func (c *conPtyTerminal) wait(deadline time.Time, expected string, outputEndsFatally bool, done func(output *ptyOutput) bool) {
 	c.t.Helper()
 	for {
 		if done(c.output) {
@@ -65,7 +74,21 @@ func (c *conPtyTerminal) wait(deadline time.Time, expected string, done func(out
 			if ok {
 				c.output.extend(chunk)
 				c.answerQueries()
+				continue
 			}
+			<-c.forwarded
+			if done(c.output) {
+				return
+			}
+			if *c.forwardErr != nil {
+				c.t.Fatalf("read the console before %s: %v; screen:\n%s", expected, *c.forwardErr, c.output.screen.contents())
+			}
+			if outputEndsFatally {
+				c.t.Fatalf("the console closed before %s; screen:\n%s\noutput: %q", expected, c.output.screen.contents(), c.output.raw)
+			}
+			// Nothing more will be read; a nil channel is never ready, so the
+			// loop waits on the timer instead of spinning on a closed one.
+			c.chunks = nil
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
@@ -213,9 +236,9 @@ func TestDashboardStartsItsDaemonRendersAndQuitsUnderConpty(t *testing.T) {
 		_ = closeConsole()
 		<-forwarded
 	})
-	terminal := &conPtyTerminal{t: t, output: newPtyOutput(), chunks: chunks, writer: pty}
+	terminal := &conPtyTerminal{t: t, output: newPtyOutput(), chunks: chunks, forwarded: forwarded, forwardErr: &forwardErr, writer: pty}
 
-	terminal.wait(time.Now().Add(windowsStartupTimeout), "the dashboard", func(output *ptyOutput) bool {
+	terminal.wait(time.Now().Add(windowsStartupTimeout), "the dashboard", true, func(output *ptyOutput) bool {
 		if status := started.tryWait(); status != nil {
 			t.Fatalf("mj exited during startup with %s; screen:\n%s", status, output.screen.contents())
 		}
@@ -229,7 +252,7 @@ func TestDashboardStartsItsDaemonRendersAndQuitsUnderConpty(t *testing.T) {
 		t.Fatalf("send the quit key: %v", err)
 	}
 	var status *os.ProcessState
-	terminal.wait(time.Now().Add(windowsTimeout), "exit after the quit key", func(*ptyOutput) bool {
+	terminal.wait(time.Now().Add(windowsTimeout), "exit after the quit key", false, func(*ptyOutput) bool {
 		status = started.tryWait()
 		return status != nil
 	})
@@ -237,7 +260,7 @@ func TestDashboardStartsItsDaemonRendersAndQuitsUnderConpty(t *testing.T) {
 		t.Fatalf("mj exit: %s", status)
 	}
 	// ConPTY may relay the final message after the exit is observed.
-	terminal.wait(time.Now().Add(windowsTimeout), "the reattachment message", func(output *ptyOutput) bool {
+	terminal.wait(time.Now().Add(windowsTimeout), "the reattachment message", true, func(output *ptyOutput) bool {
 		return shows(output, reattachMessage)
 	})
 	// Close the console so the forwarder sees end of file.
