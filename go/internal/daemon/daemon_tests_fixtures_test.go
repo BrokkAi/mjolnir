@@ -168,6 +168,25 @@ func startTestDashboardHTTPAPIOn(t *testing.T, state *RuntimeState, listener net
 	return testHTTPAPI{HTTP: http, Shutdown: shutdown, stopped: stopped}
 }
 
+// testRuntimeStateLoadingTheStore is `test_runtime_state_loading_the_store`: a
+// runtime whose controller comes from the real store, for the tests that
+// exercise a daemon operation end to end in an isolated data directory.
+func testRuntimeStateLoadingTheStore(t *testing.T) *RuntimeState {
+	t.Helper()
+	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(remote.Shutdown.Close)
+	recovery := remote.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+}
+
 // testRuntimeStateLoadingTheStoreWithLiveRecovery is
 // `test_runtime_state_loading_the_store_with_live_recovery`: the runtime over
 // the real store, with the recovery gate and the worker upgrade coordinator

@@ -2,6 +2,8 @@
 // recovery.rs against the durable worker restart intent, in an isolated
 // store.
 
+//go:build unix
+
 package sessionruntime
 
 import (
