@@ -868,6 +868,19 @@ def host_capacity() -> tuple[int, int]:
                 parts = line.split()
                 if len(parts) >= 2 and parts[1].isdigit():
                     return cpus, int(parts[1]) * 1024
+    if sys.platform == "darwin":
+        try:
+            result = subprocess.run(
+                ["sysctl", "-n", "hw.memsize"],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            value = result.stdout.strip()
+            if result.returncode == 0 and value.isdigit():
+                return cpus, int(value)
+        except OSError:
+            pass
     try:
         pages = os.sysconf("SC_PHYS_PAGES")
         page_size = os.sysconf("SC_PAGE_SIZE")
@@ -883,7 +896,7 @@ def main() -> int:
     if not args.navigation_only and not args.subagents_only:
         cpus, mem_bytes = host_capacity()
         min_mem = 4 * 1024**3
-        if cpus < 2 or mem_bytes < min_mem:
+        if cpus < 2 or (mem_bytes > 0 and mem_bytes < min_mem):
             print(
                 f"live tmux setup gap: container settings probe requires at least 2 CPUs and 4 GiB host RAM "
                 f"(host reports {cpus} CPUs, {mem_bytes / 1024**3:.2f} GiB)",

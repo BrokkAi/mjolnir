@@ -218,6 +218,7 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
     from tui_components_tmux import locate_text
 
     deadline = time.monotonic() + 30 * TIMEOUT_SCALE
+    confirm_labels = ("Interrupt & suspend", "Continue anyway", "  Suspend  ")
     confirmed = False
     while time.monotonic() < deadline:
         if any(
@@ -228,14 +229,12 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
                 raise ScenarioFailure("session suspended before any confirmation button was clicked")
             break
         screen = tmux.capture()
-        interrupt = "Interrupt & suspend" in screen
-        plain = "  Suspend  " in screen
-        # The dialog can dismiss or transition between this capture and
-        # the click landing; press from a fresh capture each time (the
-        # shared click helper's long wait would outlive a transient
-        # dialog) and treat a vanished button as "re-check the pane".
+        # The dialog can show plain Suspend, Continue anyway (preflight warning
+        # on an active turn), or Interrupt & suspend, and can dismiss or
+        # transition between this capture and the click landing; press from a
+        # fresh capture each time and treat a vanished button as "re-check".
         try:
-            label = "Interrupt & suspend" if interrupt else "  Suspend  " if plain else None
+            label = next((candidate for candidate in confirm_labels if candidate in screen), None)
             if label is not None:
                 time.sleep(0.3 * TIMEOUT_SCALE)
                 x, y = locate_text(tmux.capture(), label, last=True)
@@ -247,11 +246,11 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
             continue
     else:
         raise ScenarioFailure("session did not suspend after confirmations")
-    tmux.wait_until(
-        lambda: "Interrupt & suspend" not in tmux.capture()
-        and "Suspend session?" not in tmux.capture(),
-        "suspend confirmation dismissed",
-    )
+    def suspend_dismissed() -> bool:
+        screen = tmux.capture()
+        return all(marker not in screen for marker in (*confirm_labels, "Suspend session?"))
+
+    tmux.wait_until(suspend_dismissed, "suspend confirmation dismissed")
     lab.wait_snapshot(lambda value: any(row["id"] == session_id and row["state"] == "suspended" for row in value["sessions"]), "session suspended with recovery copy")
     record(tmux, evidence, "stop-command-dismissed", "Close palette; reopen, Enter on Suspend session, confirm", "Closing the palette retains the session; running the command and confirming suspends it")
     from tui_review_discovery import exercise_offline_cancel
