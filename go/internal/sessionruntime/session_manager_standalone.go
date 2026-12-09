@@ -62,10 +62,34 @@ type HistoryExecutor func(ctx context.Context, request core.HistoryRequest, call
 // GuardianReadActor is what an actor's read syncs worker-originated work
 // through: the stage 1 classifier and stats recorder for guardian reviews
 // (either may be absent) and the history executor (nil serves no history).
+//
+// Classifier and Recorder are the session manager's install-once slots, not
+// copies of what they held when the read began. A read asks them once the
+// worker's guardian requests are in hand, so a request the worker queued
+// after a classifier or recorder was installed is always reviewed with it.
+// A copy taken before the read was sent could predate both the installation
+// and the request.
 type GuardianReadActor struct {
-	Classifier GuardianStage1
-	Recorder   GuardianStatsRecorder
+	Classifier *async.OnceLock[GuardianStage1]
+	Recorder   *async.OnceLock[GuardianStatsRecorder]
 	History    HistoryExecutor
+}
+
+// guardianReview is the classifier and recorder installed now; either is nil
+// when none is.
+func (a *GuardianReadActor) guardianReview() (GuardianStage1, GuardianStatsRecorder) {
+	var classifier GuardianStage1
+	var recorder GuardianStatsRecorder
+	if a == nil {
+		return classifier, recorder
+	}
+	if a.Classifier != nil {
+		classifier, _ = a.Classifier.Get()
+	}
+	if a.Recorder != nil {
+		recorder, _ = a.Recorder.Get()
+	}
+	return classifier, recorder
 }
 
 // GuardianStage1 classifies a guardian review request before the utility
@@ -791,11 +815,7 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 			if !isGuardian {
 				return syncReadsResult{}, errors.New("unexpected guardian queue response")
 			}
-			var classifier GuardianStage1
-			var recorder GuardianStatsRecorder
-			if actor != nil {
-				classifier, recorder = actor.Classifier, actor.Recorder
-			}
+			classifier, recorder := actor.guardianReview()
 			s.applyGuardian(ctx, guardian.Requests, classifier, recorder)
 		}
 		if reply, ok := replies["cpu_usage"]; ok {

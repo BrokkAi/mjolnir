@@ -1207,14 +1207,11 @@ func (a *sessionActor) syncForTick(ctx context.Context) (tick tickSync) {
 	now := time.Now()
 	cpuDue := !now.Before(a.nextCPURead)
 	var cpuReply *async.Result[*core.SessionCpuUsage]
-	reads := GuardianReadActor{}
-	if classifier, ok := a.updates.GuardianStage1.Get(); ok {
-		reads.Classifier = classifier
+	reads := GuardianReadActor{
+		Classifier: a.updates.GuardianStage1,
+		Recorder:   a.updates.GuardianStats,
+		History:    a.updates.History,
 	}
-	if recorder, ok := a.updates.GuardianStats.Get(); ok {
-		reads.Recorder = recorder
-	}
-	reads.History = a.updates.History
 	snapshot, err := syncActorConnectionReads(ctx, a.updates.SessionGate, &a.target, &a.connection, &reads, cpuDue, &cpuReply, &tick.deferredRepair)
 	if err != nil {
 		tick.err = err
