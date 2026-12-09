@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -104,5 +106,22 @@ func TestQueuedInputKeepsItsCommandWhenWakeAdmissionLosesToHandoff(t *testing.T)
 	}
 	if _, ok, _ := delivered.submitted.TryRecv(); ok {
 		t.Fatal("input delivered twice")
+	}
+}
+
+func TestAFailedRestartLeavesTheChildParkedAndTellsTheParentWhy(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	exports := newParkingTestExports(core.SessionStateParked, errors.New("the parent's container ran out of process slots (pids.current 8192 of pids.max 8192)"), false)
+	backend, delivered := parkedScriptedBackend(exports, "child-1")
+	answer := sendInputFixture(t.Context(), backend, "check the tests too")
+	if !answer.IsError || !strings.Contains(answer.Message, "still parked") || !strings.Contains(answer.Message, "retry") || !strings.Contains(answer.Message, "ran out of process slots (pids.current 8192 of pids.max 8192)") {
+		t.Fatalf("answer = %#v", answer)
+	}
+	child, _ := exports.SessionRecord("child-1")
+	if child.State != core.SessionStateParked || len(deliveredPromptFixture(delivered)) != 0 {
+		t.Fatalf("child = %#v", child)
 	}
 }
