@@ -13,7 +13,8 @@ After this work a person installs "Mjolnir Desktop", opens it, and sees every se
 ## Progress
 
 - [x] (2026-12-09) Surveyed T3 Code's architecture, the existing web viewer, the removed `mj app` shell, the daemon HTTP API in both implementations, and recorded the decisions the user made.
-- [ ] Milestone 0: clickable product mock with fixture data; user approves the layout.
+- [x] (2026-12-09) Milestone 0, built: clickable mock in `desktop/` on fixture data (inbox sidebar, conversation and composer, changes/review/agents panel, split view, terminal drawer, command palette, new-session dialog, status bar). Screenshots of the inbox, the review panel and the split view are in `.agents/docs/desktop-client-mock/`.
+- [ ] Milestone 0, remaining: the user reviews the mock and approves or changes the layout.
 - [ ] Milestone 1: one API contract, generated TypeScript types, contract tests against both daemons.
 - [ ] Milestone 2: shared TypeScript client package used by `web/`; behavior unchanged.
 - [ ] Milestone 3: Electron shell that finds `mj`, connects to the local daemon, and lists sessions.
@@ -24,6 +25,9 @@ After this work a person installs "Mjolnir Desktop", opens it, and sees every se
 - [ ] Milestone 8: packaging, signing, auto-update and release.
 
 ## Surprises & Discoveries
+
+- Observation: Current Chromium returns a promise from `Element.scrollIntoView()`. A React effect written as an arrow with an expression body therefore returns that promise, and React fails with "destroy is not a function" when the component unmounts. Effects in `desktop/` that scroll use a block body.
+  Evidence: closing the mock's terminal drawer blanked the window until `TerminalDrawer` in `desktop/src/components/Chrome.tsx` was changed.
 
 - Observation: Mjolnir already shipped a native desktop shell and removed it. `mj app` (crate `mj-desktop`) opened the phone-oriented viewer in a system webview using the WRY library. It needed a loopback TLS proxy, a cookie bootstrap through a hidden `mj desktop-bootstrap` command, a WRY patch on macOS (issue #736), and a GTK fix on Linux (commit `8f0469ffd`). It was removed in commit `27f342f46` on 2026-11-12.
   Evidence: `git show 27f342f46 --stat`; `.agents/plans/separate-desktop-executable.md`.
@@ -128,12 +132,11 @@ Package with electron-builder for macOS, Windows and Linux, sign and notarize, a
 
 Milestone 0, from the repository root:
 
-    mkdir desktop && cd desktop
-    npm create vite@latest . -- --template react-ts
+    cd desktop
     npm install
     npm run dev
 
-Open the printed local URL. The mock window appears with the fixture fleet.
+Open the printed local URL in a desktop browser at 1400 pixels wide or more. The mock window appears with the fixture fleet. Click a session to open it, Alt-click to open it beside the current one, and press Ctrl-K (Cmd-K on a Mac) for the command palette. `npm run typecheck` and `npm run build` must both succeed.
 
 Later milestones add their commands here as they are reached.
 
