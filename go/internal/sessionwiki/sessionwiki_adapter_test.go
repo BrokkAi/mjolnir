@@ -1192,10 +1192,10 @@ func TestARowFromThePreviousParseFormatIsReparsedOnce(t *testing.T) {
 	adapterTestWriteArchive(t, directory, sessionID, 1)
 	record := adapterTestBundleRecord(sessionID)
 	record.UpdatedAt = "2099-01-01T00:00:00Z"
-	// The token a build with parse format 2 wrote for the same timestamp.
+	// The token a build with parse format 4 wrote for the same timestamp.
 	// Pinning it here makes a revert of sessionParseFormatVersion stop the
 	// reparse this test expects.
-	const previousParseFormatVersion int64 = 3
+	const previousParseFormatVersion int64 = 4
 	updated, ok := parseTime(record.UpdatedAt)
 	if !ok {
 		t.Fatal("the timestamp does not parse")
@@ -1556,4 +1556,169 @@ func TestAdaptersCoverEverySupportedHarnessAndNoUnsupportedTool(t *testing.T) {
 	if museAdapters != 1 {
 		t.Errorf("muse adapters = %d, want 1", museAdapters)
 	}
+}
+
+// ended is the newest message's timestamp. The record's UpdatedAt moves only
+// on lifecycle changes, so taking ended from it froze a running session's
+// header days behind its conversation. Lifecycle changes that re-index the
+// row without a new message (a restart adds a timestamped notice and moves
+// the activity watermark, a rename moves UpdatedAt) must not move ended
+// either; UpdatedAt is only the fallback when no message carries a
+// timestamp.
+func TestEndedFollowsTheNewestMessageAndNotLifecycleChanges(t *testing.T) {
+	TagsTestingLock(t)
+	connection := TagsTestingIsolatedIndex(t)
+	directory := t.TempDir()
+	sessionID := "0123456789abcdef0123456789abcdef"
+	database := filepath.Join(directory, "wiki-test.sqlite3")
+
+	record := adapterTestRecordTemplate()
+	record.ID = sessionID
+	record.State = core.SessionStateRunning
+	if err := store.SaveSessionTo(database, &record); err != nil {
+		t.Fatalf("save the record: %v", err)
+	}
+	var state core.StateState
+	state.Sessions.Insert(sessionID, record)
+	state.EnvironmentOwners.Insert(sessionID, sessionID)
+
+	item := func(position uint64, createdAtMs int64, text string) *core.TranscriptItem {
+		return &core.TranscriptItem{
+			StableID:        "prompt-" + strconv.FormatUint(position, 10),
+			Position:        position,
+			CreatedAtMs:     createdAtMs,
+			LastChangedAtMs: createdAtMs,
+			Body: core.TranscriptBodyUser{
+				Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"` + text + `"}`)},
+			},
+		}
+	}
+	ordinal := uint64(0)
+	saveProjection := func(watermarkMs int64, items ...*core.TranscriptItem) {
+		t.Helper()
+		ordinal++
+		projection := core.MaterializedSessionEmpty(sessionID)
+		projection.LastActivityAtMs = &watermarkMs
+		projection.AppliedEventOrdinal = ordinal
+		projection.AppliedEventDigest = strings.Repeat("a", 64)
+		projection.Transcript = append(projection.Transcript, items...)
+		if err := store.SaveMaterializedSessionTo(database, &projection); err != nil {
+			t.Fatalf("save the projection: %v", err)
+		}
+	}
+	liveOf := func() map[string]int64 {
+		t.Helper()
+		activity, err := store.LoadTranscribedSessionActivityFrom(database)
+		if err != nil {
+			t.Fatalf("load the session activity: %v", err)
+		}
+		live := map[string]int64{}
+		for id, at := range activity {
+			var watermark int64
+			if at != nil {
+				watermark = *at
+			}
+			live[id] = watermark / 1000
+		}
+		return live
+	}
+
+	const (
+		firstMs  = int64(1_900_000_000_000)
+		secondMs = int64(1_900_200_000_000)
+	)
+	saveProjection(firstMs, item(1, firstMs, "first prompt"))
+	adapter := &MjolnirAdapter{
+		sessionsDir: directory,
+		sessions: indexedSessions{
+			records:            state.Sessions,
+			ownership:          topLevelSnapshotFromState(&state, store.NativeConversations{}),
+			projectDirectories: projectDirectoriesOf(&state, nil),
+			live:               liveOf(),
+			activityError:      false,
+		},
+		reload:       false,
+		databasePath: &database,
+	}
+	parse := func(step, value string) time.Time {
+		t.Helper()
+		at, ok := parseTime(value)
+		if !ok {
+			t.Fatalf("%s: %q does not parse as a time", step, value)
+		}
+		return at
+	}
+	var lastIndexedAt time.Time
+	// sync re-indexes the session and checks that the row was rewritten
+	// (indexed_at advanced) and that ended is wantEnded.
+	sync := func(step string, wantEnded time.Time, wantMessages int64) {
+		t.Helper()
+		adapter.mu.Lock()
+		adapter.sessions.records = state.Sessions
+		adapter.sessions.live = liveOf()
+		adapter.mu.Unlock()
+		adapterTestSync(t, connection, adapter)
+		var ended, indexedAt string
+		var msgCount int64
+		if err := connection.QueryRow(
+			"SELECT ended, indexed_at, msg_count FROM files WHERE session_id = ?1", sessionID,
+		).Scan(&ended, &indexedAt, &msgCount); err != nil {
+			t.Fatalf("%s: read the indexed row: %v", step, err)
+		}
+		if msgCount != wantMessages {
+			t.Fatalf("%s: msg_count = %d, want %d", step, msgCount, wantMessages)
+		}
+		indexed := parse(step+" indexed_at", indexedAt)
+		if !indexed.After(lastIndexedAt) {
+			t.Fatalf("%s: indexed_at = %v, want after %v (the row was not rewritten)", step, indexed, lastIndexedAt)
+		}
+		lastIndexedAt = indexed
+		if got := parse(step+" ended", ended); got.Unix() != wantEnded.Unix() {
+			t.Errorf("%s: ended = %v, want %v", step, got, wantEnded)
+		}
+	}
+
+	sync("first sync", time.UnixMilli(firstMs), 1)
+
+	// A restart moves the activity watermark and adds a timestamped
+	// notice, as the projector does, but no conversation message.
+	restartMs := firstMs + 3_600_000
+	restart := &core.TranscriptItem{
+		StableID:        core.SessionRestartItemPrefix + "2",
+		Position:        2,
+		CreatedAtMs:     restartMs,
+		LastChangedAtMs: restartMs,
+		Body:            core.TranscriptBodySystem{Text: core.SessionRestartText},
+	}
+	saveProjection(restartMs, item(1, firstMs, "first prompt"), restart)
+	sync("after a restart", time.UnixMilli(firstMs), 2)
+
+	// A new turn moves ended to its message.
+	saveProjection(secondMs, item(1, firstMs, "first prompt"), restart, item(3, secondMs, "second prompt"))
+	sync("after a new turn", time.UnixMilli(secondMs), 3)
+
+	// A rename moves UpdatedAt (and the change token) and adds no message.
+	renamed := record
+	renamed.UpdatedAt = core.FormatChronoRFC3339(time.UnixMilli(secondMs + 3_600_000))
+	state.Sessions.Insert(sessionID, renamed)
+	sync("after a rename", time.UnixMilli(secondMs), 3)
+
+	// A context reset hides the earlier messages from the index but not
+	// from the conversation: ended keeps the last message before it. The
+	// watermark passes UpdatedAt so the change token moves.
+	clearMs := secondMs + 5_400_000
+	cleared := &core.TranscriptItem{
+		StableID:        core.ContextBoundaryPrefix + "clear-1",
+		Position:        4,
+		CreatedAtMs:     clearMs,
+		LastChangedAtMs: clearMs,
+		Body:            core.TranscriptBodySystem{Text: "context cleared"},
+	}
+	saveProjection(clearMs, item(1, firstMs, "first prompt"), restart, item(3, secondMs, "second prompt"), cleared)
+	sync("after a context reset", time.UnixMilli(secondMs), 0)
+
+	// Messages without a timestamp of their own leave only the fallback.
+	// The watermark passes UpdatedAt so the change token moves.
+	saveProjection(secondMs+7_200_000, item(1, 0, "first prompt"), restart, item(3, 0, "second prompt"))
+	sync("without message timestamps", parse("UpdatedAt", renamed.UpdatedAt), 3)
 }

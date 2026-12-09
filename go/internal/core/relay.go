@@ -338,7 +338,12 @@ const (
 	// instead of whole trees.
 	RelayProjectMemoryDeltaProtocol    uint32 = 111
 	RelayOperatorAwayOpenCardsProtocol uint32 = 112
-	RelayProtocolVersion               uint32 = RelayOperatorAwayOpenCardsProtocol
+	// RelayReviewLandingProtocol: a review capture carries the head commit of
+	// each review chain the controller tracks, and reports the roots whose
+	// reviewed commit has landed on the remote default branch so the next
+	// review resets those chains and their declined findings.
+	RelayReviewLandingProtocol uint32 = 113
+	RelayProtocolVersion       uint32 = RelayReviewLandingProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 
