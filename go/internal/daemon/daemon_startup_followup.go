@@ -185,12 +185,12 @@ func configureStartup(ctx context.Context, handle *client.SessionHandle, command
 	switch {
 	case err == nil:
 		return ordinal, true, nil
-	case errors.As(err, &unconfirmed):
-		// A lost acknowledgement is uncertain; retain the step for retry under its original ID.
-		return 0, false, err
 	case optional:
-		slog.Warn("optional startup configuration was rejected", "key", key, "value", value, "error", err)
+		slog.Warn("optional startup configuration did not settle", "key", key, "value", value, "error", err)
 		return 0, false, nil
+	case errors.As(err, &unconfirmed):
+		// A lost acknowledgement for a required setting is uncertain; retain the step for retry under its original ID.
+		return 0, false, err
 	default:
 		return 0, false, &startupRejected{Value: errorChainText(err)}
 	}

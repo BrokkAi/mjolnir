@@ -124,14 +124,13 @@ func TestStartupConfigurationRetriesUnderTheSameCommandID(t *testing.T) {
 	}
 }
 
-func TestOptionalStartupConfigurationRetainsUnconfirmedDelivery(t *testing.T) {
+func TestOptionalStartupConfigurationDoesNotBlockStartupOnUnconfirmedDelivery(t *testing.T) {
 	view := continuationTestView("session-1", false)
 	view.Snapshot.Operational = core.NewSharedSnapshot(readyViewOperational(t, "gpt-5-codex"))
 	script := &parkingScript{failures: []bool{true}, submitted: core.NewUnbounded[parkingSubmission]()}
 	handle := client.NewSessionHandle(&parkingScriptedSession{parkingViewSession: parkingViewSession{id: "session-1", view: view}, script: script, ordinal: 12})
 	_, accepted, err := configureStartup(t.Context(), &handle, "startup:model", "model", "gpt-5-codex", true)
-	var unconfirmed client.DeliveryUnconfirmed
-	if accepted || !errors.As(err, &unconfirmed) {
+	if accepted || err != nil {
 		t.Fatalf("accepted = %v, error = %v", accepted, err)
 	}
 }
