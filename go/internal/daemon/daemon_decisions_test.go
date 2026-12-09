@@ -794,3 +794,53 @@ func TestADecisionCardIsSuspendedByTheCapturedSessionRecordNotByTheStore(t *test
 		t.Fatal("the card stayed active after its session's record stopped")
 	}
 }
+
+// A session destroyed with data loss has its cards deleted by the store
+// without a card write, and its record stays: nothing of the cards may stay
+// held beside it.
+func TestDestroyedSessionCardsAreNotHeldAfterTheStoreDeletesThem(t *testing.T) {
+	const child = "MJ_TEST_DECISION_DESTROYED"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("mj_daemon::decision::tests", t.Name())).Env(child, "1").Env("MJ_INSTANCE", "decision-destroyed").Env("MJ_JEV_DISABLED", "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("destroyed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := runtimeTestSession("decision-destroyed", workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&lead); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	proposal := core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}
+	if _, err := state.ProposeDecision(t.Context(), store.ProposeDecisionInput{SessionID: lead.ID, RequestID: "c1", Proposal: proposal}); err != nil {
+		t.Fatal(err)
+	}
+	held := func() (shown, raw, indexed int) {
+		t.Helper()
+		if _, err := state.captureRuntime(); err != nil {
+			t.Fatal(err)
+		}
+		history := state.feed.Lock()
+		defer state.feed.Unlock()
+		ids, _ := history.rawOpenDecisionCardsBySession.Get(lead.ID)
+		return history.full.DecisionCards.Len(), history.rawOpenDecisionCards.Len(), ids.Len()
+	}
+	if shown, raw, indexed := held(); shown != 1 || raw != 1 || indexed != 1 {
+		t.Fatalf("before: shown %d, raw %d, indexed %d", shown, raw, indexed)
+	}
+	// The store's trigger deletes the cards; the record stays, destroyed.
+	movesRawExec(t, "UPDATE sessions SET state='destroyed-with-data-loss' WHERE session_id=?1", lead.ID)
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.editSessions(func(m *core.SnapshotMap[string, core.SessionRecord]) any {
+			m.GetMut(lead.ID).State = core.SessionStateDestroyedWithDataLoss
+			return nil
+		})
+		return struct{}{}
+	})
+	if shown, raw, indexed := held(); shown != 0 || raw != 0 || indexed != 0 {
+		t.Fatalf("after: shown %d, raw %d, indexed %d", shown, raw, indexed)
+	}
+}

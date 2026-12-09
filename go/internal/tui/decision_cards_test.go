@@ -556,3 +556,57 @@ func TestDecisionEvidenceTableScrollRevealsValues(t *testing.T) {
 		}
 	}
 }
+
+// The Send button beside Quick Reply sends what was typed, as a note: it never
+// confirms an option that happens to be highlighted. Confirming is Enter or
+// the Confirm button.
+func TestDecisionQuickReplySendNeverConfirmsAHighlightedOption(t *testing.T) {
+	dashboard := decisionFixtureDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
+	dashboard.focus = FocusNotifications
+	send := SurfaceControlNotification(CommandIdNotificationSend)
+	click := func() DashboardAction {
+		t.Helper()
+		gesture := dashboard.notificationGesture(CommandIdNotificationSend)
+		if gesture == nil {
+			t.Fatal("no Send gesture on the card")
+		}
+		return dashboard.activateNotification(*gesture)
+	}
+	enabled := func(control SurfaceControl) bool {
+		t.Helper()
+		drawn(dashboard, 120, 40)
+		return dashboard.surfaceForm.IsEnabled(control)
+	}
+
+	requireDashboardAction(t, dashboard.HandleKey(altKey('2')), DashboardActionNone{}, "choosing is not submitting")
+	confirm := SurfaceControlDecision{DecisionID: "dec_1", Kind: decisionControlConfirm}
+	if enabled(send) || !enabled(confirm) {
+		t.Fatalf("with an option highlighted and no draft, Send is enabled: %v, Confirm: %v", enabled(send), enabled(confirm))
+	}
+	requireDashboardAction(t, click(), DashboardActionNone{}, "Send with no draft")
+	if _, _, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1")); !chosen {
+		t.Fatal("clicking Send dropped the highlight")
+	}
+
+	typeDecisionText(dashboard, "why not both")
+	if !enabled(send) {
+		t.Fatal("Send is disabled with a draft")
+	}
+	note, ok := click().(DashboardActionRespondDecision)
+	if !ok || note.Kind != core.DecisionResponseKindNote || note.OptionID != "" || note.Note != "why not both" {
+		t.Fatalf("Send with a highlighted option and a draft: %#v", note)
+	}
+	dashboard.DecisionResponseFinished("dec_1", note.CommandID, fmt.Errorf("daemon unreachable"))
+
+	// Confirming the highlighted option is unchanged, by button and by Enter.
+	option, ok := dashboard.activateSurfaceControl(confirm).(DashboardActionRespondDecision)
+	if !ok || option.Kind != core.DecisionResponseKindOption || option.OptionID != "redis" {
+		t.Fatalf("Confirm: %#v", option)
+	}
+	dashboard.DecisionResponseFinished("dec_1", option.CommandID, fmt.Errorf("daemon unreachable"))
+	enter, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionRespondDecision)
+	if !ok || enter.Kind != core.DecisionResponseKindOption || enter.OptionID != "redis" {
+		t.Fatalf("Enter: %#v", enter)
+	}
+}

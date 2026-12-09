@@ -868,7 +868,10 @@ func (r *runtimeHistory) readOpenDecisionCards(records core.SnapshotMap[string, 
 				if !found {
 					continue
 				}
-				gone := records.GetShared(session) == nil
+				// A destroyed session's cards are deleted by the store without a
+				// card write, while its record stays.
+				record := records.GetShared(session)
+				gone := record == nil || record.State == core.SessionStateDestroyedWithDataLoss
 				var open []string
 				for id := range ids.Keys() {
 					open = append(open, id)

@@ -337,7 +337,19 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 		return DashboardActionNone{}, true
 	}
 	switch gesture.command {
-	case CommandIdNotificationSend, CommandIdNotificationDefault:
+	case CommandIdNotificationSend:
+		// The Send button beside Quick Reply sends the draft as a note, and
+		// only a draft: confirming a highlighted option is Enter, or its own
+		// button.
+		if blank {
+			return DashboardActionNone{}, true
+		}
+		if card.Suspended {
+			d.SetNotice(decisionSuspendedHint)
+			return DashboardActionNone{}, true
+		}
+		return d.submitDecision(card, core.DecisionResponseKindNote, "", gesture.text), true
+	case CommandIdNotificationDefault:
 		option, _, chosen := d.selectedDecisionOption(card)
 		if blank && !chosen {
 			return nil, false
@@ -826,7 +838,7 @@ func renderDecisionCard(
 	// Quick reply: this card's own draft, answered through RespondDecision.
 	reply := dashboard.decisionReplyMut(card.DecisionID, card.SessionID)
 	text := reply.editor.SingleLinePromptText()
-	canSend := !blocked && (strings.TrimSpace(text) != "" || hasChoice)
+	canSend := !blocked && strings.TrimSpace(text) != ""
 	sendLabel := " Send "
 	switch {
 	case inFlight && flight.done:
