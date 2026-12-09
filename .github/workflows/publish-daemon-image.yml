@@ -100,7 +100,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          inputs="$(python3 mj-core/worker_build_inputs.py --package-root go --fallback-revision "$REVISION")"
+          inputs="$(python3 go/scripts/worker_build_inputs.py --package-root go --fallback-revision "$REVISION")"
           version="$(node scripts/package-version.mjs)"
           {
             echo "commit_time=$(git show -s --format=%ct HEAD)"
