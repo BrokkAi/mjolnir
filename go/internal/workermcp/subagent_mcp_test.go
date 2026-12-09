@@ -293,7 +293,7 @@ func TestObservationsAreReadOnly(t *testing.T) {
 			readOnly = append(readOnly, subagentText(tool, "name"))
 		}
 	}
-	if !slices.Equal(readOnly, []string{"list_agents", "fetch"}) {
+	if !slices.Equal(readOnly, []string{"list_agents", "fetch", "propose_decision", "append_decision_context", "withdraw_decision"}) {
 		t.Fatal(readOnly)
 	}
 }
@@ -631,7 +631,7 @@ func TestInitializeAndToolListDeliverConciseParentAndChildContracts(t *testing.T
 					t.Fatal(names)
 				}
 			case core.SubagentMcpRoleMessageOnly:
-				if !slices.Equal(names, []string{"send_message", "fetch"}) {
+				if !slices.Equal(names, []string{"send_message", "fetch", "propose_decision", "append_decision_context", "withdraw_decision"}) {
 					t.Fatal(names)
 				}
 				sendMessage := tools[0]
@@ -1090,5 +1090,24 @@ func TestSpawnTakesNoCallerChosenKey(t *testing.T) {
 		ProgressSilent(50*time.Millisecond), 50*time.Millisecond)
 	if refused == nil || !strings.Contains(refused.Error(), "unknown field `request_key`") {
 		t.Fatalf("a spawn naming request_key must be refused: %v", refused)
+	}
+}
+
+func TestDecisionToolRoles(t *testing.T) {
+	for _, role := range []core.SubagentMcpRole{"", core.SubagentMcpRoleParent, core.SubagentMcpRoleMessageOnly, core.SubagentMcpRoleOrchestrator, core.SubagentMcpRoleChild, core.SubagentMcpRoleFetchOnly} {
+		offered := role == "" || role == core.SubagentMcpRoleParent || role == core.SubagentMcpRoleMessageOnly
+		for _, name := range []string{"propose_decision", "append_decision_context", "withdraw_decision"} {
+			var definitions []any
+			for _, tool := range roleToolDefinitions(role, DefaultParentTools()) {
+				definitions = append(definitions, tool)
+			}
+			definition := subagentListedTool(definitions, name)
+			if (definition != nil) != offered {
+				t.Fatalf("%s %s: offered=%v", role, name, definition != nil)
+			}
+			if offered && subagentValue(definition, "annotations", "readOnlyHint") != true {
+				t.Fatalf("%s %s lacks readOnlyHint", role, name)
+			}
+		}
 	}
 }
