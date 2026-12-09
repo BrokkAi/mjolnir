@@ -113,6 +113,8 @@
   "overrides": {
     "tar": "^8.1.5",
     "minimatch@^9": "^11.0.12",
-    "minimatch@^10": "^11.0.12"
+    "minimatch@^10": "^11.0.12",
+    "@electron/asar": "^4.3.4",
+    "glob@^7": "^15.0.3"
   }
 }
