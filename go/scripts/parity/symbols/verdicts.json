@@ -5330,7 +5330,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/accounts/kimi_auth.go:95 readKimiManagedProvider",
+      "go_location": "go/internal/accounts/kimi_auth.go:94 readKimiManagedProvider",
+      "reason": "Re-read on 2026-12-09 after the Go body changed (afa0e5316 renders a TOML syntax error in the toml crate's form, as Rust prints it). Rust kimi_auth.rs:71-101 and Go treat a missing file as no configuration, read providers.\"managed:kimi-code\", take base_url before baseUrl and oauth.oauthHost before oauth.oauth_host, and keep only string values. The re-read found the non-UTF-8 error missing Utf8Error's detail; fixed in 3321b8d8b.",
       "evidence": {
         "rust_hash": "3b8b48af42c190acc85770a5d1ebbb952c741f812998ae5ccea4bc092eb880e0",
         "rust_count": 1,
@@ -5338,8 +5339,8 @@
           "file": "go/internal/accounts/kimi_auth.go",
           "name": "readKimiManagedProvider",
           "owner": "",
-          "hash": "fb172847766b4ecd6180dabdc6d9b877234eb5f96e5bcf1842e34d1fbd926f81",
-          "lines": 39
+          "hash": "c64443b2bced490661f7f0cbf3c396e818931ab8a6e8bc3337a3ff01ec0d3d78",
+          "lines": 40
         }
       }
     },

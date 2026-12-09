@@ -27,26 +27,31 @@
   {
    "crate": "mj-core",
    "file": "mj-core/src/worker_build.rs",
+   "go_name": "TestWorkerBuildInputsCoverEveryPackageTheWorkerImports",
    "name": "worker_input_paths_cover_the_normal_and_build_dependency_closure",
-   "verdict": "missing"
+   "reason": "Both bodies read. Rust worker_build.rs:690-759 walks cargo metadata from brokk-mj-worker over normal and build edges and requires every workspace package's directory in worker-build-inputs.txt; Go go/internal/logfmt/import_boundaries_test.go:222-249 walks the import graph from cmd/mj-worker, ignoring build tags, and requires every workspace package in go/worker-build-inputs.txt, plus go.mod and go.sum for the outside dependencies.",
+   "verdict": "rename"
   },
   {
    "crate": "mj-core",
    "file": "mj-core/src/worker_build.rs",
    "name": "worker_inputs_identity_falls_back_without_git_metadata",
-   "verdict": "missing"
+   "reason": "The test runs mj-core/worker_build_inputs.py itself (worker_build.rs:471-487 and :659-675 start the Python helper); since c52171801 go/scripts/build.sh:126 runs that same file unchanged with --package-root go, so Go has no code of its own here and the Rust test stays the helper's test.",
+   "verdict": "intentional"
   },
   {
    "crate": "mj-core",
    "file": "mj-core/src/worker_build.rs",
    "name": "worker_inputs_identity_ignores_docs_and_tracks_worker_inputs",
-   "verdict": "missing"
+   "reason": "The test runs mj-core/worker_build_inputs.py itself (worker_build.rs:471-487 and :659-675 start the Python helper); since c52171801 go/scripts/build.sh:126 runs that same file unchanged with --package-root go, so Go has no code of its own here and the Rust test stays the helper's test.",
+   "verdict": "intentional"
   },
   {
    "crate": "mj-core",
    "file": "mj-core/src/worker_build.rs",
    "name": "worker_inputs_override_wins",
-   "verdict": "missing"
+   "reason": "The test runs mj-core/worker_build_inputs.py itself (worker_build.rs:471-487 and :659-675 start the Python helper); since c52171801 go/scripts/build.sh:126 runs that same file unchanged with --package-root go, so Go has no code of its own here and the Rust test stays the helper's test.",
+   "verdict": "intentional"
   },
   {
    "crate": "mj-daemon",

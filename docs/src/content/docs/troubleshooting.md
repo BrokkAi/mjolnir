@@ -433,12 +433,33 @@ transcription failures, check the reported error and ensure a daemon Codex
 profile is signed in with a ChatGPT account, then retry. See
 [Voice dictation](/terminal-surface/#voice-dictation).
 
+## Which build is running
+
+Mjolnir ships as two builds that share one configuration, store and protocol:
+the Rust build and the Go build. The client you type commands into and the
+daemon it talks to are separate programs and can be different builds, so a
+bug report should name both.
+
+- **The client:** `mj --version` prints the release and the build, for example
+  `mj 3.1.0 (go)` or `mj 3.1.0 (rust)`. The dashboard stamps the same thing on
+  the Workspaces pane border: `v3.1.0 go`.
+- **The daemon:** `mj daemon status` prints the daemon's build on its first
+  line, for example `(version 3.1.0+3c17f6cd, Go build, committed ..., built ...)`.
+  The next line says `This daemon runs this build.` when the client is that
+  same build; otherwise it describes the client's build beside the daemon's.
+  The web viewer and the desktop client are served by the daemon, so the
+  version they show (`Mjolnir v3.1.0 (go)`) is the daemon's.
+
+A daemon from a release before this was added prints no `Rust build` or
+`Go build` part; it does not say which build it is.
+
 ## Collect useful diagnostics
 
 When the built-in remediation is not enough, collect:
 
-- `mj --version`, operating system, architecture, harness profile ID, and
-  target ID;
+- `mj --version` and the first line of `mj daemon status`, operating system,
+  architecture, harness profile ID, and target ID (see
+  [Which build is running](#which-build-is-running));
 - the latest `mj doctor --json` output;
 - the exact launch, checkpoint, resume, or viewer error; and
 - the newest `mj-daemon-*.log` under Mjolnir's platform data directory

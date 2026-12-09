@@ -274,7 +274,9 @@ machine until the user says yes.
    later command, because shell variables do not survive between tool calls.
    Include what
    happened, what you expected, steps to reproduce, the exact error text,
-   `mj --version`, the operating system and architecture, the harness and
+   `mj --version` and the first line of `mj daemon status` (between them
+   they say whether the client and the daemon are the Rust or the Go build),
+   the operating system and architecture, the harness and
    target kind (localhost, container, SSH, EC2), and the relevant entries from
    `mj doctor --json`.
 3. Remove anything private before writing it: replace home directory paths

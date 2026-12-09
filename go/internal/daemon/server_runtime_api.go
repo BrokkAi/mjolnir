@@ -4909,11 +4909,11 @@ func (a *ApiBackend) WaitRevision(sessionID string) (*uint64, error) {
 
 // Rust: `SubagentBackend::validate_github_bundle`.
 func (a *ApiBackend) ValidateGithubBundle(ctx context.Context, bundleID string) error {
-	loaded, err := joinBlocking(ctx, func() (core.Config, error) {
-		return core.ConfigLoad()
-	})
+	// Rust names only a failed task "configuration load task failed"; the
+	// load's own error is the provider failure as it is.
+	loaded, err := blockingTask(ctx, "configuration load task failed", core.ConfigLoad)
 	if err != nil {
-		return &sessionruntime.GithubBundleSelectionError{Kind: sessionruntime.GithubBundleSelectionErrorKindProvider, Err: fmt.Errorf("configuration load task failed: %w", err)}
+		return &sessionruntime.GithubBundleSelectionError{Kind: sessionruntime.GithubBundleSelectionErrorKindProvider, Err: err}
 	}
 	configOnly := controller.ConfigOnlyController(loaded)
 	return configOnly.ValidateGithubBundleInstallations(ctx, bundleID)
@@ -4922,11 +4922,11 @@ func (a *ApiBackend) ValidateGithubBundle(ctx context.Context, bundleID string) 
 // Rust: `SubagentBackend::github_token`.
 // Rust: `SubagentBackend::github_token`.
 func (a *ApiBackend) GithubToken(ctx context.Context, owner *string, repositories [][2]string) (string, error) {
-	config, err := joinBlocking(ctx, func() (core.Config, error) {
-		return core.ConfigLoad()
-	})
+	// Rust's `.await.context(..)??` names only a failed task; the load's own
+	// error passes through as it is.
+	config, err := blockingTask(ctx, "GitHub token configuration task failed", core.ConfigLoad)
 	if err != nil {
-		return "", fmt.Errorf("GitHub token configuration task failed: %w", err)
+		return "", err
 	}
 	if config.Github.App == nil {
 		return "", errors.New("GitHub App credentials are not configured; set [github.app] in config.toml")

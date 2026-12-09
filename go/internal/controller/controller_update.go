@@ -92,10 +92,6 @@ const homebrewManagedEnv = "MJOLNIR_MANAGED_BY_HOMEBREW"
 
 const noUpdateCheckEnv = "MJOLNIR_NO_UPDATE_CHECK"
 
-// runningImplementation is the build this binary is. The Rust original of
-// this module says Rust.
-const runningImplementation = core.ImplementationGo
-
 const installScriptURL = "https://raw.githubusercontent.com/BrokkAi/mjolnir/master/install.sh"
 
 // The endpoints a channel consults, grouped so loopback tests can point
@@ -1059,7 +1055,7 @@ func CheckPromptAndApply(ctx context.Context) StartupUpdateOutcome {
 	method := installMethodCurrent()
 	wanted := configuredImplementation()
 	sources := defaultUpdateSources()
-	update, err := latestUpdate(ctx, &sources, method, runningImplementation, wanted)
+	update, err := latestUpdate(ctx, &sources, method, core.RunningImplementation, wanted)
 	if err != nil {
 		// A broken check must never keep someone out of mj.
 		return startupUpdateOutcomeFailed("Update check", err)
@@ -1102,7 +1098,7 @@ func CheckPromptAndApply(ctx context.Context) StartupUpdateOutcome {
 				return StartupUpdateOutcomeDeclined{}
 			}
 		}
-		fmt.Println(switchAnnouncement(&update.value, runningImplementation, core.PackageVersion))
+		fmt.Println(switchAnnouncement(&update.value, core.RunningImplementation, core.PackageVersion))
 		if err := downloadApplyAndRestart(ctx, &update.value); err != nil {
 			return startupUpdateOutcomeFailed(fmt.Sprintf("Switching to the %s build", update.value.implementation.Label()), err)
 		}
@@ -1150,10 +1146,10 @@ func configuredImplementation() core.Implementation {
 	if err != nil {
 		slog.Warn("could not read which build Settings ask for; keeping this one",
 			"error", strings.Join(core.ErrorChain(err), ": "))
-		return runningImplementation
+		return core.RunningImplementation
 	}
 	if preference == nil {
-		return runningImplementation
+		return core.RunningImplementation
 	}
 	return *preference
 }

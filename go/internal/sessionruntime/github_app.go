@@ -943,17 +943,21 @@ func GithubTokenForSession(ctx context.Context, sessionID string, github core.Gi
 	if github.App == nil {
 		return controllerTokenPointer(ctx), nil
 	}
+	// Rust's `.await.context("load controller for GitHub credential sync")??`
+	// names only a failed task; the load's own error passes through as it is.
 	config, state, err := store.LoadConfigAndState()
 	if err != nil {
-		return nil, fmt.Errorf("load controller for GitHub credential sync: %w", err)
+		return nil, err
 	}
 	return TokenForSession(ctx, &config, &state, sessionID)
 }
 
 func RenewSessionGithubAppToken(ctx context.Context, sessionID string) (*string, error) {
+	// As above: "load controller for GitHub App export token" names only a
+	// failed task in Rust.
 	config, state, err := store.LoadConfigAndState()
 	if err != nil {
-		return nil, fmt.Errorf("load controller for GitHub App export token: %w", err)
+		return nil, err
 	}
 	// Export may renew an App token, but must not replace an explicit PAT.
 	if config.Github.SessionTokenPath != nil {

@@ -312,11 +312,40 @@ pub enum Implementation {
 }
 
 impl Implementation {
+    /// The build this program is. Everything that says which build is
+    /// running reads it: `mj --version`, the build a daemon publishes, the
+    /// dashboard's stamp, the web viewer and the update check. The Go
+    /// build's counterpart is `core.RunningImplementation`.
+    pub const RUNNING: Self = Self::Rust;
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Rust => "Rust",
             Self::Go => "Go",
         }
+    }
+
+    /// The lowercase name: the configuration value, and what `mj --version`
+    /// and a daemon's published build carry.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Go => "go",
+        }
+    }
+
+    /// The build `id` names, if it names one.
+    pub fn from_id(id: &str) -> Option<Self> {
+        [Self::Rust, Self::Go]
+            .into_iter()
+            .find(|build| build.id() == id)
+    }
+
+    /// The release version with the running build, as `mj --version` and
+    /// the web viewer show it: `3.1.0 (rust)`.
+    pub fn running_version() -> &'static str {
+        static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        TEXT.get_or_init(|| format!("{} ({})", env!("CARGO_PKG_VERSION"), Self::RUNNING.id()))
     }
 
     /// Whether releases publish this build for a platform, named as Rust's

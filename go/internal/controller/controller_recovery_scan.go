@@ -397,9 +397,12 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		return errors.New("reconnect plan is empty")
 	}
 	spec := plan.Commands[0]
+	// Rust's `.await.context("read adoption projection generation")??` names
+	// only a failed task. The read runs inline here, so its error passes
+	// through as it is; the configuration and owner reads below do the same.
 	generation, generationPresent, err := store.ReadProjectionGenerationIfPresent(sessionID)
 	if err != nil {
-		return fmt.Errorf("read adoption projection generation: %w", err)
+		return err
 	}
 	var expectedProjectionGeneration *uint64
 	if generationPresent {
@@ -565,7 +568,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		func(ctx context.Context) (lockedConfig, error) {
 			config, owner, err := core.ConfigLoadLocked()
 			if err != nil {
-				return lockedConfig{}, fmt.Errorf("read current adoption configuration: %w", err)
+				return lockedConfig{}, err
 			}
 			return lockedConfig{config: config, owner: owner}, nil
 		})
@@ -575,7 +578,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	configOwner = locked.owner
 	durable, err := store.ReadDurableSessionRecord(sessionID)
 	if err != nil {
-		return fmt.Errorf("read durable adoption owner: %w", err)
+		return err
 	}
 	alreadyInstalled := durable != nil
 	// The lifecycle holder protects row ownership, and the config owner

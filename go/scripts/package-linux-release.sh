@@ -137,7 +137,7 @@ done
 host="$(go env GOARCH)"
 if [[ "$(go env GOOS)" == linux ]]; then
 	reported="$("$work/brokk-mjolnir-go-$tag-linux-$host/mj" --version)"
-	[[ "$reported" == "mj ${tag#v}" ]] || fail "mj --version printed '$reported', not 'mj ${tag#v}'"
+	[[ "$reported" == "mj ${tag#v} (go)" ]] || fail "mj --version printed '$reported', not 'mj ${tag#v} (go)'"
 	worker_build="$("$workers/mj-worker-$([[ $host == amd64 ]] && echo x86_64 || echo aarch64)-unknown-linux-musl" worker build-id)"
 	[[ "$worker_build" == "${tag#v}+"* ]] || fail "the worker reports build $worker_build, not ${tag#v}"
 fi

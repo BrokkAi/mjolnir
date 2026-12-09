@@ -12,8 +12,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Version is the release this build reports; it tracks the Rust workspace.
-const Version = core.PackageVersion
+// Version is what `mj --version` reports after the program's name: the
+// release, which tracks the Rust workspace, and the build (`3.1.0 (go)`),
+// so a bug report says whether the Rust or the Go client was running.
+var Version = core.RunningVersion()
 
 // cli is what `mj` parsed from its command line (Rust's clap Cli).
 type cli struct {

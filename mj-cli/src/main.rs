@@ -73,7 +73,13 @@ use crate::dashboard::{DashboardExit, DetachedSessions, run_dashboard_for_worksp
 use crate::import::{ImportArgs, import};
 
 #[derive(Debug, Parser)]
-#[command(name = "mj", version, about = "ACP session control plane")]
+// `mj --version` names the build too (`mj 3.1.0 (rust)`), so a bug report
+// says whether the Rust or the Go client was running.
+#[command(
+    name = "mj",
+    version = mj_core::config::Implementation::running_version(),
+    about = "ACP session control plane"
+)]
 struct Cli {
     /// Isolate configuration, database, daemon, and logs under
     /// `instances/<name>`. This is a different `mj` world, not a harness
