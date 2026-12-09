@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -185,5 +186,52 @@ func TestNoSubstantiveReportDoesNotReuseTheWakesOutput(t *testing.T) {
 	state, output, finished := subagentStatus(&record, &summary, nil, &unrelated, false, &progress)
 	if state != "completed" || output != nil || !finished {
 		t.Fatalf("status = %s, %v, %v", state, output, finished)
+	}
+}
+
+// Hard-won: 5216fb54: quota after a delivered handback hid the child's report.
+func TestHandbackRemainsAuthoritativeWhenClosingTurnHitsQuota(t *testing.T) {
+	report, _ := projectedWakeFixture(t, true)
+	report.Turn.Outcome = core.TurnOutcomeKindCompleted{StopReason: "QuotaLimit"}
+	turn := core.DeepClone(report.Turn)
+	progress := settledChildProgress(core.ReportStateDelivered{Message: "wake report"})
+	progress.Answer = &turn
+	ordinal := turn.CompletedOrdinal
+	progress.LastCompletedOrdinal = &ordinal
+	progress.reportView = childReportSelectionSelected{value: report}
+	view := continuationTestView("child", false)
+	view.Snapshot.Materialized.LastTurnOutcome = &turn
+	view.Snapshot.Operational.Mut().Continuation.QuotaRecovery = &core.QuotaRecovery{UserCommandID: turn.CommandID, CompletedCommandID: turn.CommandID, ProfileID: "profile", Notice: "quota exhausted"}
+	backend := NewApiBackend(client.NewSessionControl(apiControl{sessionID: "no-actor"}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, apiNoExports{})
+	record := store.CheckpointTestSession("child")
+	record.State = core.SessionStateRunning
+	summary := synthesizedChildSummary("child", core.MaterializedExecutionStateIdle{})
+	summary.AppliedEventOrdinal = turn.CompletedOrdinal
+	children := []struct {
+		V0 string
+		V1 *core.MaterializedSessionSummary
+		V2 childProgress
+	}{{"child", &summary, progress}}
+	if err := backend.resolveChildStates(t.Context(), children, []childObservation{{record: &record, view: &view}}); err != nil {
+		t.Fatal(err)
+	}
+	resolved := children[0].V2
+	if _, ok := resolved.state.(childStateNoFailure); !ok {
+		t.Fatalf("state = %#v", resolved.state)
+	}
+	state, output, finished := subagentStatus(&record, &summary, nil, nil, false, &resolved)
+	if state != "completed" || output == nil || *output != "wake report" || !finished {
+		t.Fatalf("status = %s, %v, %v", state, output, finished)
+	}
+	failed := core.DeepClone(resolved)
+	selected := failed.reportView.(childReportSelectionSelected)
+	selected.value.Turn.Outcome = core.TurnOutcomeKindRejected{Message: "provider failed"}
+	failed.reportView = selected
+	actual, err := backend.childState(t.Context(), "child", &failed, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := actual.(childStateFailed); !ok {
+		t.Fatalf("failed state = %#v", actual)
 	}
 }
