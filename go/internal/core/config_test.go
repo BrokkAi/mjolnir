@@ -605,8 +605,7 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 }
 
 // dsh-acp aborts on a malformed SDK profile patch and only its stderr says
-// why; the profile is refused up front with the file and line (go-yaml names
-// no column, so the message has none).
+// why; the profile is refused up front with the file, line and YAML error.
 // Hard-won: #1801: an unquoted `model: @preset/...` crashed DSH discovery with no actionable error
 func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	home := t.TempDir()
@@ -631,7 +630,7 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 	configTestContains(t, err.Error(), patch)
-	configTestContains(t, err.Error(), "not valid YAML at line 2")
+	configTestContains(t, err.Error(), "not valid YAML at line 2, column")
 	configTestContains(t, err.Error(), "fix the profile configuration")
 
 	// A directory, or a FIFO a read would wait on, is refused without a read.
