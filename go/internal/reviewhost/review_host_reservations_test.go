@@ -254,8 +254,8 @@ func (e *blockingRegisterEnvironment) RegisterChild(session string, reviewer *Re
 
 // registrationSlotState builds a host state holding one slot with two
 // reviewers carrying the tracked reservations, registered under role-a and
-// role-b, against the given environment.
-func registrationSlotState(first, second *trackedReservation, environment ReviewEnvironment) (*HostState, *ReviewSlot, ReviewKey) {
+// role-b, against the given environment, plus its host shutdown cancel func.
+func registrationSlotState(first, second *trackedReservation, environment ReviewEnvironment) (*HostState, *ReviewSlot, ReviewKey, context.CancelFunc) {
 	firstSettings := core.ResolvedReviewSettings{Reservation: core.NewReviewReservation(first)}
 	secondSettings := core.ResolvedReviewSettings{Reservation: core.NewReviewReservation(second)}
 	slot := &ReviewSlot{
@@ -268,56 +268,79 @@ func registrationSlotState(first, second *trackedReservation, environment Review
 			},
 		}},
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	key := ReviewKey{SessionID: "session", ReviewID: "review"}
 	state := &HostState{
+		ctx:         ctx,
 		Reviews:     map[ReviewKey]*ReviewSlot{key: slot},
 		Environment: environment,
 		Events:      core.NewUnbounded[HostEvent](),
 	}
-	return state, slot, key
+	return state, slot, key, cancel
 }
 
 // Registration owns its reviewer's reservation from the moment
-// RegisterReviewerChild starts it: dropping the slot while RegisterChild
-// is still blocked releases the reviewer that never started, leaves the
-// in-flight registration's reservation held, and the registration commits
-// it cleanly once RegisterChild returns.
+// RegisterReviewerChild starts it: cancelling the host task context and
+// dropping the slot while RegisterChild is still blocked releases the
+// reviewer that never started, leaves the in-flight registration's
+// reservation held even after blockingResult returns, and the registration
+// commits it cleanly once RegisterChild returns.
 func TestARegistrationInFlightAtShutdownStillCommitsAfterTheSlotIsDropped(t *testing.T) {
 	environment := &blockingRegisterEnvironment{
 		reservingEnvironment: newReservingEnvironment(""),
 		release:              make(chan struct{}),
 	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(environment.release) }) }
+	t.Cleanup(release)
 	first, second := &trackedReservation{}, &trackedReservation{}
-	state, slot, key := registrationSlotState(first, second, environment)
+	state, slot, key, cancel := registrationSlotState(first, second, environment)
+	defer cancel()
 	state.RegisterReviewerChild(key, "role-a", "prompt")
 	waitUntil(t, "the registration to block in RegisterChild", func() bool { return environment.entered.Load() == 1 })
 
+	cancel()
+	waitUntil(t, "the cancelled registration task to exit", func() bool {
+		_, ok, _ := state.Events.TryRecv()
+		return ok
+	})
 	slot.release()
 	requireOnlyReleased(t, "the reviewer that never started registering", second)
 	requireHeld(t, "the reviewer whose registration is in flight", first)
 
-	close(environment.release)
+	release()
+	waitUntil(t, "the in-flight registration to commit its reservation", func() bool { return first.committed.Load() == 1 })
 	requireCommitted(t, "the reviewer whose registration was in flight", first)
 }
 
 // The same ownership transfer the other way: a registration that fails
-// after the slot was dropped releases its own reservation (the task's
-// deferred Release), exactly once.
+// after the host context was cancelled and the slot dropped releases its own
+// reservation (the blocking call's deferred Release), exactly once.
 func TestARegistrationFailingAfterShutdownReleasesItsOwnReservation(t *testing.T) {
 	environment := &blockingRegisterEnvironment{
 		reservingEnvironment: newReservingEnvironment(""),
 		release:              make(chan struct{}),
 		err:                  errors.New("registration refused"),
 	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(environment.release) }) }
+	t.Cleanup(release)
 	first, second := &trackedReservation{}, &trackedReservation{}
-	state, slot, key := registrationSlotState(first, second, environment)
+	state, slot, key, cancel := registrationSlotState(first, second, environment)
+	defer cancel()
 	state.RegisterReviewerChild(key, "role-a", "prompt")
 	waitUntil(t, "the registration to block in RegisterChild", func() bool { return environment.entered.Load() == 1 })
 
+	cancel()
+	waitUntil(t, "the cancelled registration task to exit", func() bool {
+		_, ok, _ := state.Events.TryRecv()
+		return ok
+	})
 	slot.release()
 	requireOnlyReleased(t, "the reviewer that never started registering", second)
 	requireHeld(t, "the reviewer whose registration is in flight", first)
 
-	close(environment.release)
+	release()
+	waitUntil(t, "the failed registration to release its reservation", func() bool { return first.released.Load() == 1 })
 	requireOnlyReleased(t, "the reviewer whose registration failed", first)
 }

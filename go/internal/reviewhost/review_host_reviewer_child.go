@@ -254,12 +254,13 @@ func (s *HostState) RegisterReviewerChild(key ReviewKey, role string, prompt str
 		startupPrompt = prompt
 	}
 	spawnTask("reviewer registration", func() {
-		// This task owns the reservation (transferred out of the slot
-		// above): a successful RegisterChild has committed it, making
-		// this Release a no-op; a failed one gives its placement back
-		// here, even if the host has since shut down.
-		defer reviewer.Reservation.Release()
 		child, err := blockingResult(ctx, "reviewer registration stopped", func() (string, error) {
+			// The blocking registration call itself owns the reservation
+			// (transferred out of the slot above): if host shutdown cancels
+			// ctx while RegisterChild is still running, blockingResult returns
+			// early, so releasing here (not in the outer task) keeps the
+			// reservation held until RegisterChild either commits it or fails.
+			defer reviewer.Reservation.Release()
 			return environment.RegisterChild(sessionID, reviewer, childRole, startupPrompt, requestKey, workingDirectory)
 		})
 		if sendErr := sendHostEvent(events, HostEventChildRegistered{
