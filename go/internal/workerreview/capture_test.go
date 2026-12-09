@@ -1555,3 +1555,95 @@ func TestStackedOverrideBaselineStaysStackedAndCannotHideFullBaseline(t *testing
 		t.Fatal("a later review base was found")
 	}
 }
+
+func TestCommitLandedOnRemoteDefaultTracksDirectAndMergedPushes(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	landed := pushTestCommit(t, root, "landed")
+	testsGit(root, "push", "-q", "origin", "main")
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, landed); err != nil || !ok {
+		t.Fatalf("a pushed commit landed: %v %v", ok, err)
+	}
+	// HEAD moving past the commit does not undo its landing.
+	pushTestCommit(t, root, "after")
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, landed); err != nil || !ok {
+		t.Fatalf("a landed ancestor stays landed: %v %v", ok, err)
+	}
+	// A merge pushed to the default branch contains the merged commit.
+	testsGit(root, "checkout", "-qb", "feature")
+	feature := pushTestCommit(t, root, "feature")
+	testsGit(root, "push", "-q", "origin", "feature")
+	testsGit(root, "checkout", "-q", "main")
+	testsGit(root, "merge", "-q", "--no-ff", "-m", "merge feature", "feature")
+	testsGit(root, "push", "-q", "origin", "main")
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, feature); err != nil || !ok {
+		t.Fatalf("a merged commit landed with its merge: %v %v", ok, err)
+	}
+	// HEAD on the merged feature branch still sees the default branch.
+	testsGit(root, "checkout", "-q", "feature")
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, feature); err != nil || !ok {
+		t.Fatalf("a merged commit landed from its own branch: %v %v", ok, err)
+	}
+}
+
+func TestCommitLandedOnRemoteDefaultIgnoresFeatureBranchPushes(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	testsGit(root, "checkout", "-qb", "feature")
+	feature := pushTestCommit(t, root, "feature only")
+	testsGit(root, "push", "-q", "origin", "feature")
+	// Someone else advances the default branch with unrelated history.
+	testsGit(root, "checkout", "-q", "main")
+	pushTestCommit(t, root, "unrelated")
+	testsGit(root, "push", "-q", "origin", "main")
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, feature); err != nil || ok {
+		t.Fatalf("a feature-branch push has not landed on the default branch: %v %v", ok, err)
+	}
+}
+
+func TestCommitLandedOnRemoteDefaultRequiresARemoteTrackingRef(t *testing.T) {
+	root := t.TempDir()
+	testsGit(root, "init", "-q", "-b", "main")
+	testsGit(root, "config", "user.name", "Review Test")
+	testsGit(root, "config", "user.email", "review@example.test")
+	commit := pushTestCommit(t, root, "local only")
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, commit); err != nil || ok {
+		t.Fatalf("a local refs/heads/main is not a remote landing: %v %v", ok, err)
+	}
+}
+
+func TestCommitLandedOnRemoteDefaultRejectsInvalidRevisions(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	for _, revision := range []string{"", "--all", strings.Repeat("0", 40)} {
+		ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, revision)
+		if err != nil || ok {
+			t.Fatalf("%q is not a landed commit: %v %v", revision, ok, err)
+		}
+	}
+}
+
+func TestCommitLandedOnRemoteDefaultFollowsANonStandardRemoteHead(t *testing.T) {
+	temp := t.TempDir()
+	origin := filepath.Join(temp, "origin.git")
+	root := filepath.Join(temp, "checkout")
+	if err := os.Mkdir(origin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	testsGit(origin, "init", "--bare", "-q", "-b", "develop")
+	testsGit(temp, "clone", "-q", origin, root)
+	testsGit(root, "config", "user.name", "Review Test")
+	testsGit(root, "config", "user.email", "review@example.test")
+	commit := pushTestCommit(t, root, "base")
+	testsGit(root, "push", "-q", "origin", "develop")
+	testsGit(root, "remote", "set-head", "origin", "develop")
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, commit); err != nil || !ok {
+		t.Fatalf("origin/develop is the default branch: %v %v", ok, err)
+	}
+	testsGit(root, "checkout", "-qb", "main")
+	other := pushTestCommit(t, root, "not the default")
+	testsGit(root, "push", "-q", "origin", "main")
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, other); err != nil || ok {
+		t.Fatalf("origin/main is not this remote's default branch: %v %v", ok, err)
+	}
+}

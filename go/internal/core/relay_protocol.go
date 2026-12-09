@@ -1255,6 +1255,9 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 	case RelayRequestReviewer:
 		switch reviewer := request.Request.(type) {
 		case ReviewerRequestCaptureDelta:
+			if len(reviewer.ChainHeads) > 0 {
+				return RelayReviewLandingProtocol
+			}
 			if reviewer.DefaultBase {
 				return RelayStackedReviewProtocol
 			}
@@ -3636,6 +3639,10 @@ type ReviewerRequestCaptureDelta struct {
 	Scope        CaptureScope      `json:"scope"`
 	Baselines    map[string]string `json:"baselines"`
 	DefaultBase  bool              `json:"default_base,omitempty"`
+	// ChainHeads is the commit each tracked review chain last reported at
+	// HEAD. The worker checks whether it has landed on the remote default
+	// branch. Absent from controllers that predate it.
+	ChainHeads map[string]string `json:"chain_heads,omitempty"`
 }
 
 func (ReviewerRequestCaptureDelta) isReviewerRequest() {}
@@ -4870,6 +4877,10 @@ func (v RelayResponsePayloadGuardianRequestCompleted) MarshalJSON() ([]byte, err
 // What every workspace repository changed since the stored baselines.
 type RelayResponsePayloadReviewDelta struct {
 	Repositories []RepoDelta `json:"repositories"`
+	// LandedRoots are the repositories among the request's chain heads whose
+	// commit is already part of the remote default branch. Absent from
+	// workers that predate it.
+	LandedRoots []string `json:"landed_roots,omitempty"`
 }
 
 func (RelayResponsePayloadReviewDelta) isRelayResponsePayload() {}

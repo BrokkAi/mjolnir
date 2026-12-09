@@ -70,35 +70,46 @@ func (s *HostState) prepared(request uint64, prepared async.Result[Prepared]) {
 	for index, delta := range ready.Captured {
 		roots[index] = delta.Root
 	}
+	// A root whose reviewed commit has landed on the remote default branch
+	// starts a new chain. The reset is provisional until this review's row is
+	// durable: every path that does not hand the review on restores it.
+	var undo *reviewStateUndo
+	if landed := s.landedReviewRoots(sessionID, ready); len(landed) > 0 {
+		undo = s.advanceLandedRoots(sessionID, landed)
+	}
 	if refusal := s.CheckinRefusal(sessionID, roots); refusal != nil {
+		s.restoreReviewState(sessionID, undo)
 		s.Publish(sessionID)
 		preparation.Reply.Send(async.Result[any]{Err: refusal})
 		return
 	}
 	if refusal := s.OpenRefusal(sessionID, ready.Protocol, roots); refusal != nil {
+		s.restoreReviewState(sessionID, undo)
 		s.Publish(sessionID)
 		preparation.Reply.Send(async.Result[any]{Err: refusal})
 		return
 	}
 	handedOn = true
-	s.openReview(sessionID, ready, preparation.Cancel, preparation.Reply)
+	s.openReview(sessionID, ready, preparation.Cancel, preparation.Reply, undo)
 }
 
 // openReview opens a review that may open: allocates it, writes its durable
-// marker, and holds its roots from here on.
-func (s *HostState) openReview(sessionID string, prepared Prepared, cancel *async.CancellationToken, reply *async.OneshotSender[async.Result[any]]) {
+// marker, and holds its roots from here on. undo restores any review chains a
+// landing reset replaced if the marker cannot be written.
+func (s *HostState) openReview(sessionID string, prepared Prepared, cancel *async.CancellationToken, reply *async.OneshotSender[async.Result[any]], undo *reviewStateUndo) {
 	if s.NextEpoch < math.MaxUint64 {
 		s.NextEpoch++
 	}
 	epoch := s.NextEpoch
 	accepted := AcceptedReview(prepared.Captured)
 	fail := func(what string, err error) {
+		s.restoreReviewState(sessionID, undo)
+		s.Publish(sessionID)
 		reply.Send(async.Result[any]{Err: StartRefusal(fmt.Sprintf("%s: %v", what, err))})
 		prepared.release()
 	}
 	reviewID, err := core.NewCommandID("review-group")
 	if err != nil {
-		s.Publish(sessionID)
 		fail("could not allocate review id", err)
 		return
 	}
@@ -124,7 +135,6 @@ func (s *HostState) openReview(sessionID string, prepared Prepared, cancel *asyn
 	for _, role := range driver.Snapshot().Roles {
 		requestKey, err := core.NewCommandID("reviewer-child")
 		if err != nil {
-			s.Publish(sessionID)
 			fail("could not allocate reviewer request", err)
 			return
 		}
@@ -133,7 +143,6 @@ func (s *HostState) openReview(sessionID string, prepared Prepared, cancel *asyn
 	if prepared.BriefWriter != nil {
 		requestKey, err := core.NewCommandID("reviewer-child")
 		if err != nil {
-			s.Publish(sessionID)
 			fail("could not allocate brief writer request", err)
 			return
 		}
@@ -163,10 +172,12 @@ func (s *HostState) openReview(sessionID string, prepared Prepared, cancel *asyn
 		Cancel:   cancel,
 		Driver:   driver,
 		Requests: requests,
+		Undo:     undo,
 	}
 	if err := s.Persist(sessionID, PersistenceCompletionOpen{ReviewID: reviewID}); err != nil {
 		pending := s.PendingOpen[key]
 		delete(s.PendingOpen, key)
+		s.restoreReviewState(sessionID, undo)
 		s.Publish(sessionID)
 		Answer(pending.Reply, StartRefusal(fmt.Sprintf("could not record the active review: %s", err)))
 		pending.release()
@@ -207,6 +218,9 @@ func (s *HostState) StateSaved(sessionID string, completion PersistenceCompletio
 			return
 		}
 		delete(s.PendingOpen, key)
+		if result == nil && pending.Undo != nil {
+			s.MovedBase(sessionID)
+		}
 		if pending.Cancel.IsCancelled() && result == nil {
 			// The marker is durable; a save that leaves this review out clears
 			// it.
@@ -219,6 +233,9 @@ func (s *HostState) StateSaved(sessionID string, completion PersistenceCompletio
 			return
 		}
 		if result != nil {
+			// The review never became durable, so its landing reset must not
+			// either: restore it before the repair save composes the row.
+			s.restoreReviewState(sessionID, pending.Undo)
 			// Another review's save queued meanwhile listed this one. A save
 			// that leaves it out takes its marker back.
 			if repair := s.Persist(sessionID, nil); repair != nil {

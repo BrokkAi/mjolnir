@@ -585,6 +585,34 @@ func defaultBranch(runner checkpoint.GitCommandRunner, root string) (*string, er
 	return nil, nil
 }
 
+// CommitLandedOnRemoteDefault reports whether revision is part of the default
+// branch as this checkout last fetched it. It reads only local refs and does
+// not fetch; a revision Git no longer knows (for example one a rebase left
+// unreachable) has not landed, and an empty or option-like revision is
+// refused without running Git.
+func CommitLandedOnRemoteDefault(runner checkpoint.GitCommandRunner, root, revision string) (bool, error) {
+	if revision == "" || strings.HasPrefix(revision, "-") {
+		return false, nil
+	}
+	ref, err := defaultBranch(runner, root)
+	if err != nil {
+		return false, err
+	}
+	// Only a remote-tracking default branch counts: a local refs/heads/main
+	// in a repository without origin names no remote landing.
+	if ref == nil || !strings.HasPrefix(*ref, "refs/remotes/") {
+		return false, nil
+	}
+	resolved, err := resolveCommit(runner, root, revision)
+	if err != nil {
+		return false, err
+	}
+	if resolved == nil {
+		return false, nil
+	}
+	return isAncestor(runner, root, *resolved, *ref)
+}
+
 func treeOf(runner checkpoint.GitCommandRunner, root, commit string) (string, error) {
 	return checkedGitText(runner, root, []string{"rev-parse", "--verify", commit + "^{tree}"})
 }

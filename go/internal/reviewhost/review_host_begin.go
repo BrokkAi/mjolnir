@@ -182,12 +182,14 @@ func (s *HostState) BeginPush(sessionID string, scope ReviewScope, defaultBase b
 
 // SpawnPreparation prepares the review that request asked for: captures its
 // change and chooses its reviewers, then tells the host, which decides whether
-// it may open.
+// it may open. The chain heads are read here, on the host's task, so a later
+// retry captures the heads as they are when it starts.
 func (s *HostState) SpawnPreparation(request uint64, sessionID string, scope ReviewScope, defaultBase bool, cancel *async.CancellationToken, config core.ReviewConfig) {
 	control := s.Control
 	environment := s.Environment
 	events := s.Events
 	hostCtx := s.taskContext()
+	chainHeads := s.chainHeads(sessionID)
 	spawnTask("review preparation", func() {
 		// No deadline covers preparation as a whole: most of it is waiting on
 		// the session actor, the worker or other work holding the session, and
@@ -199,7 +201,7 @@ func (s *HostState) SpawnPreparation(request uint64, sessionID string, scope Rev
 		defer stop()
 		stopOnHostEnd := context.AfterFunc(hostCtx, stop)
 		defer stopOnHostEnd()
-		prepared, err := Prepare(ctx, control, environment, sessionID, config, stages, scope, defaultBase)
+		prepared, err := Prepare(ctx, control, environment, sessionID, config, stages, scope, defaultBase, chainHeads)
 		result := async.Result[Prepared]{Value: prepared, Err: err}
 		if err != nil && cancel.IsCancelled() {
 			result = async.Result[Prepared]{Err: StartRefusal(stages.Cancelled())}

@@ -168,6 +168,185 @@ func (s *HostState) HasOpenWork(sessionID string) bool {
 
 // ---- the stored row ------------------------------------------------------
 
+// cloneReviewChain is Rust's `ReviewChainState::clone`: the string pointers
+// are copied too, so nothing returned can alias the chain it came from.
+func cloneReviewChain(chain core.ReviewChainState) core.ReviewChainState {
+	if chain.LastCountedReviewID != nil {
+		id := *chain.LastCountedReviewID
+		chain.LastCountedReviewID = &id
+	}
+	if chain.LastHeadCommit != nil {
+		head := *chain.LastHeadCommit
+		chain.LastHeadCommit = &head
+	}
+	return chain
+}
+
+// cloneReviewChains is Rust's `BTreeMap<PathBuf, ReviewChainState>::clone`.
+func cloneReviewChains(chains map[string]core.ReviewChainState) map[string]core.ReviewChainState {
+	if chains == nil {
+		return nil
+	}
+	cloned := make(map[string]core.ReviewChainState, len(chains))
+	for root, chain := range chains {
+		cloned[root] = cloneReviewChain(chain)
+	}
+	return cloned
+}
+
+// chainHeads is the commit each of the session's review chains last reported
+// at HEAD. A chain without one, such as a row saved before workers reported
+// heads, is left out.
+func (s *HostState) chainHeads(sessionID string) map[string]string {
+	owner, held := s.ReviewState[sessionID]
+	if !held {
+		return nil
+	}
+	var heads map[string]string
+	for root, chain := range owner.Part.ReviewChains {
+		if chain.LastHeadCommit == nil || *chain.LastHeadCommit == "" {
+			continue
+		}
+		if heads == nil {
+			heads = map[string]string{}
+		}
+		heads[root] = *chain.LastHeadCommit
+	}
+	return heads
+}
+
+// reviewStateUndo holds only the chains and declined-finding coverages removed
+// for the roots a landing reset advanced. Restoring merges strictly those
+// entries back so concurrent updates to disjoint repositories while an open
+// save is in flight are preserved.
+type reviewStateUndo struct {
+	chains   map[string]core.ReviewChainState
+	declined []core.DeclinedFinding
+}
+
+// advanceLandedRoots clears the review chains and declined-finding coverage of
+// landed (which the caller owns exclusively once PendingOpen is recorded) and
+// returns the delta needed to restore strictly those roots if opening fails.
+func (s *HostState) advanceLandedRoots(sessionID string, landed []string) *reviewStateUndo {
+	owner, held := s.ReviewState[sessionID]
+	if !held || len(landed) == 0 {
+		return nil
+	}
+	undo := &reviewStateUndo{
+		chains: map[string]core.ReviewChainState{},
+	}
+	for _, root := range landed {
+		if _, seen := undo.chains[root]; seen {
+			continue
+		}
+		if chain, tracked := owner.Part.ReviewChains[root]; tracked {
+			undo.chains[root] = cloneReviewChain(chain)
+		}
+	}
+	for _, entry := range owner.Part.DeclinedFindings {
+		if len(entry.Repositories) == 0 {
+			undo.declined = append(undo.declined, core.DeclinedFinding{ReviewOverride: entry.ReviewOverride})
+			continue
+		}
+		var removed []string
+		for _, repo := range entry.Repositories {
+			if slices.Contains(landed, repo) && !slices.Contains(removed, repo) {
+				removed = append(removed, repo)
+			}
+		}
+		if len(removed) > 0 {
+			undo.declined = append(undo.declined, core.DeclinedFinding{
+				ReviewOverride: entry.ReviewOverride,
+				Repositories:   removed,
+			})
+		}
+	}
+	owner.Part.AdvanceReviewBases(landed)
+	return undo
+}
+
+// landedReviewRoots is the captured roots whose tracked head commit the
+// worker found on the remote default branch, and which no other review,
+// pending open or reservation owns. Those roots may have their review chains
+// and declined findings cleared before this review opens.
+func (s *HostState) landedReviewRoots(sessionID string, ready Prepared) []string {
+	owner, held := s.ReviewState[sessionID]
+	if !held {
+		return nil
+	}
+	var landed []string
+	for _, delta := range ready.Captured {
+		root := delta.Root
+		head := ready.Landed[root]
+		if head == "" {
+			continue
+		}
+		chain, tracked := owner.Part.ReviewChains[root]
+		if !tracked || chain.LastHeadCommit == nil || *chain.LastHeadCommit != head {
+			continue
+		}
+		if s.OpenRefusal(sessionID, ready.Protocol, []string{root}) != nil {
+			continue
+		}
+		landed = append(landed, root)
+	}
+	slices.SortFunc(landed, core.ComparePaths)
+	return slices.Compact(landed)
+}
+
+// restoreReviewState puts back only the chains and declined-finding coverages
+// removed by advanceLandedRoots, leaving disjoint repositories' concurrent
+// changes intact.
+func (s *HostState) restoreReviewState(sessionID string, undo *reviewStateUndo) {
+	if undo == nil {
+		return
+	}
+	owner, held := s.ReviewState[sessionID]
+	if !held {
+		return
+	}
+	if len(undo.chains) > 0 {
+		if owner.Part.ReviewChains == nil {
+			owner.Part.ReviewChains = map[string]core.ReviewChainState{}
+		}
+		for root, chain := range undo.chains {
+			owner.Part.ReviewChains[root] = cloneReviewChain(chain)
+		}
+	}
+	for _, entry := range undo.declined {
+		if len(entry.Repositories) == 0 {
+			exists := slices.ContainsFunc(owner.Part.DeclinedFindings, func(existing core.DeclinedFinding) bool {
+				return len(existing.Repositories) == 0 && existing.EqualReviewOverride(&entry.ReviewOverride)
+			})
+			if !exists {
+				owner.Part.DeclinedFindings = append(owner.Part.DeclinedFindings, core.DeclinedFinding{ReviewOverride: entry.ReviewOverride})
+			}
+			continue
+		}
+		merged := false
+		for index := range owner.Part.DeclinedFindings {
+			existing := &owner.Part.DeclinedFindings[index]
+			if len(existing.Repositories) == 0 || !existing.EqualReviewOverride(&entry.ReviewOverride) {
+				continue
+			}
+			for _, repo := range entry.Repositories {
+				if !slices.Contains(existing.Repositories, repo) {
+					existing.Repositories = append(existing.Repositories, repo)
+				}
+			}
+			slices.SortFunc(existing.Repositories, core.ComparePaths)
+			merged = true
+			break
+		}
+		if !merged {
+			owner.Part.DeclinedFindings = append(owner.Part.DeclinedFindings, core.DeclinedFinding{
+				ReviewOverride: entry.ReviewOverride,
+				Repositories:   slices.Clone(entry.Repositories),
+			})
+		}
+	}
+}
+
 // cloneDeclined is Rust's `Vec<DeclinedFinding>::clone`: nothing it returns
 // shares a slice with the original, which is edited in place later.
 func cloneDeclined(entries []core.DeclinedFinding) []core.DeclinedFinding {
@@ -224,7 +403,7 @@ func (s *HostState) Adopt(sessionID string, loaded *core.TurnReviewState) {
 	}
 	s.ReviewState[sessionID] = &SessionReviews{
 		Part: core.TurnReviewState{
-			ReviewChains:     maps.Clone(loaded.ReviewChains),
+			ReviewChains:     cloneReviewChains(loaded.ReviewChains),
 			DeclinedFindings: cloneDeclined(loaded.DeclinedFindings),
 			PushFindings:     clonePushFindings(loaded.PushFindings),
 			OpenReviews:      nil,
@@ -267,7 +446,7 @@ func (s *HostState) Compose(sessionID string) (core.TurnReviewState, error) {
 		return 0
 	})
 	state := core.TurnReviewState{
-		ReviewChains:     maps.Clone(owner.Part.ReviewChains),
+		ReviewChains:     cloneReviewChains(owner.Part.ReviewChains),
 		DeclinedFindings: cloneDeclined(owner.Part.DeclinedFindings),
 		PushFindings:     clonePushFindings(owner.Part.PushFindings),
 	}
