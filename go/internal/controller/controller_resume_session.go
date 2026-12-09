@@ -767,8 +767,15 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	} else {
 		requests = store.SessionResumeOptions{AdditionalMounts: nil, ResourceAllocation: nil, DiscardQueue: discardQueue}
 	}
+	// A session with no size of its own, such as an imported one, takes the
+	// size a Move would give it; a container target refuses a launch without
+	// one. The daemon reserves capacity with the same rule.
+	inheritedSize := previous.ResourceAllocation
+	if inheritedSize == nil {
+		inheritedSize = DefaultContainerAllocation(&c.State, targetTemplate)
+	}
 	destinationResourceAllocation, destinationMounts, destinationNotice := destinationSettings(
-		targetTemplate, previous.ResourceAllocation, previous.AdditionalMounts, resourceAllocation, additionalMounts,
+		targetTemplate, inheritedSize, previous.AdditionalMounts, resourceAllocation, additionalMounts,
 	)
 	if profile.Kind == core.HarnessKindMuse && len(destinationMounts) != 0 {
 		return none, fmt.Errorf("%s ACP supports one workspace root; attached directories are unsupported", profile.Kind.DisplayName())

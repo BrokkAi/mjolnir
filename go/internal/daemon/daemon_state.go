@@ -1204,12 +1204,8 @@ func (r *RuntimeState) observeWorkerStartupStep(ctx context.Context, sessionID s
 				return 0, false, err
 			}
 			if result.done {
-				if result.rejection != nil {
-					if !optional {
-						return 0, false, failure(*result.rejection)
-					}
-					slog.Warn("optional initial worker configuration was rejected",
-						"session_id", sessionID, "key", key, "value", value, "error", *result.rejection)
+				if reason, rejected := settleConfigurationResult(sessionID, result.rejection, optional, key, value); rejected {
+					return 0, false, failure(reason)
 				}
 				return 0, false, nil
 			}
@@ -1292,7 +1288,7 @@ func (r *RuntimeState) startupConfigurationContext(sessionID string, key string,
 	return fmt.Sprintf("startup configuration %s=%s for session %s (%s) failed", key, value, sessionID, described)
 }
 
-func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, handle *sessionruntime.ManagedSessionHandle, step store.StartupStep, commandID string) (uint64, bool, error) {
+func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, handle *sessionruntime.ManagedSessionHandle, step store.StartupStep, commandID string, delivering bool) (uint64, bool, error) {
 	switch typed := step.(type) {
 	case store.StartupStepInstallHandoff:
 		return 0, false, errors.New("archive startup step was not prepared")
@@ -1314,7 +1310,7 @@ func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, han
 		return ordinal, true, nil
 	case store.StartupStepConfigure:
 		sessionClient := handle.Client()
-		ordinal, accepted, err := configureStartup(ctx, &sessionClient, commandID, typed.Key, typed.Value, typed.Optional)
+		ordinal, accepted, err := configureStartup(ctx, &sessionClient, commandID, typed.Key, typed.Value, typed.Optional, delivering)
 		if err != nil {
 			return 0, false, fmt.Errorf("%s: %w", r.startupConfigurationContext(sessionID, typed.Key, typed.Value), err)
 		}
@@ -1643,20 +1639,38 @@ func (r *RuntimeState) abandonStartupStep(ctx context.Context, sessionID string)
 	}
 	r.startupPrompts.Unlock()
 	reason := fmt.Sprintf("startup delivery gave up after %d attempts: %s", startupStepAttempts, lastError)
-	if step.GroupID != nil {
-		if _, err := r.rejectStartup(ctx, sessionID, *step.GroupID, reason); err != nil {
-			slog.Error("could not fail an abandoned startup group", "session_id", sessionID, "error", err)
-		}
-		return
-	}
 	decoded, decodeErr := store.UnmarshalStartupStep([]byte(step.StepJSON))
 	if decodeErr != nil {
 		decoded = nil
 	}
-	if _, isPrompt := decoded.(store.StartupStepPrompt); isPrompt && step.Phase == "delivering" {
-		// A lost acknowledgement may hide an accepted prompt. Keep its
-		// identity and reconcile forever; a retry budget proves no refusal.
-		r.failStartupQueue(ctx, sessionID, "worker acceptance is still unknown; saved prompt will keep reconciling with its original command ID")
+	if step.Phase == "delivering" {
+		// A lost acknowledgement may hide an accepted prompt or an applied
+		// required setting. Keep its identity and reconcile until the
+		// worker's receipt decides; a retry budget proves no refusal.
+		// An optional setting never waits on that: a lost acknowledgement
+		// settles it at once.
+		unsettled := ""
+		switch typed := decoded.(type) {
+		case store.StartupStepPrompt:
+			if step.GroupID == nil {
+				unsettled = "saved prompt"
+			}
+		case store.StartupStepConfigure:
+			if !typed.Optional {
+				unsettled = "startup configuration"
+			}
+		default:
+			// Rust's `_ => None`: no other step waits on a lost acknowledgement.
+		}
+		if unsettled != "" {
+			r.failStartupQueue(ctx, sessionID, fmt.Sprintf("worker acceptance is still unknown; %s will keep reconciling with its original command ID", unsettled))
+			return
+		}
+	}
+	if step.GroupID != nil {
+		if _, err := r.rejectStartup(ctx, sessionID, *step.GroupID, reason); err != nil {
+			slog.Error("could not fail an abandoned startup group", "session_id", sessionID, "error", err)
+		}
 		return
 	}
 	if prompt, isPrompt := decoded.(store.StartupStepPrompt); isPrompt {
@@ -2017,7 +2031,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 		case unsupportedImage:
 			outcomeErr = &errorContext{message: "the destination harness does not support image prompts", cause: client.Refused{}}
 		default:
-			ordinal, accepted, outcomeErr = r.runStartupStep(cancel, sessionID, handle, decoded, commandID)
+			ordinal, accepted, outcomeErr = r.runStartupStep(cancel, sessionID, handle, decoded, commandID, step.Phase == "delivering")
 			if outcomeErr != nil && cancel.Err() != nil {
 				outcomeErr = errors.New("the daemon stopped before startup delivery settled")
 			}

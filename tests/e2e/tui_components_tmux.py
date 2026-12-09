@@ -181,13 +181,17 @@ class TmuxController:
             return False
         return self.run("has-session", "-t", self.session, check=False).returncode == 0
 
-    def capture(self) -> str:
+    def capture(self, *, ansi: bool = False) -> str:
         if self.session is None:
             return ""
         # Keep physical rows intact: the coordinates returned by locate_text
         # are sent back as SGR mouse coordinates, so joining wrapped rows would
         # shift the release point below a narrow dialog.
-        result = self.run("capture-pane", "-p", "-t", self.session, check=False)
+        args = ["capture-pane", "-p"]
+        if ansi:
+            args.append("-e")
+        args.extend(["-t", self.session])
+        result = self.run(*args, check=False)
         return result.stdout if result.returncode == 0 else ""
 
     def pane_pid(self) -> int:
@@ -205,13 +209,6 @@ class TmuxController:
         if self.session is None:
             raise ScenarioFailure("no tmux session for key input")
         self.run("send-keys", "-t", self.session, key)
-        if key == "Escape":
-            # A lone ESC immediately followed by another key or mouse
-            # sequence can be merged into that sequence by the Go build's
-            # input parser (crossterm, which the Rust build uses, keeps
-            # them apart). Give the parser a moment to deliver the Escape
-            # on its own before the next input lands.
-            time.sleep(0.25 * TIMEOUT_SCALE)
 
     def send_prefix(self, key: str) -> None:
         """Press the dashboard's prefix key (Ctrl+B), then `key`."""
@@ -391,6 +388,7 @@ def exercise_subagent_settings(tmux, evidence):
     tmux.wait_for("Subtle")
     record(tmux, evidence, "global-subagent-settings", "ctrl+b s; Sub-agents; Enter", "both global task types are visible")
     tmux.send_key("Escape")
+    absent(tmux, "Straightforward")
     tmux.send_key("Escape")
     absent(tmux, "× Settings")
 
@@ -430,6 +428,10 @@ def create_session(
     tmux.send_key("Enter")
     tmux.wait_for("New workspace", "integrated workspace manager")
     tmux.send_key("Escape")
+    tmux.wait_until(
+        lambda: "New workspace" not in tmux.capture(),
+        "integrated workspace manager closed",
+    )
     tmux.send_key("BTab")
     tmux.send_key("Left")
     tmux.send_key("Right")
@@ -794,6 +796,10 @@ def run_workflow(
         evidence.capture("palette-from-help-key-after-editor", help_screen),
     )
     tmux.send_key("Escape")
+    tmux.wait_until(
+        lambda: " Commands " not in tmux.capture(),
+        "palette dismissed after help",
+    )
     tmux.wait_for("Sessions", "dashboard after help")
     tmux.send_prefix(":")
     palette_screen = tmux.wait_for("Commands", "palette after editor")
@@ -805,6 +811,10 @@ def run_workflow(
         evidence.capture("palette-after-editor", palette_screen),
     )
     tmux.send_key("Escape")
+    tmux.wait_until(
+        lambda: " Commands " not in tmux.capture(),
+        "palette dismissed after editor",
+    )
     tmux.release()
     # Container UI probes use a configuration overlay, not a real container.
     # Restore the real worker's target before exercising runtime destruction.

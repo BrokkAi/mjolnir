@@ -419,6 +419,13 @@ func (h SessionHandle) SetConfig(ctx context.Context, key, value string) error {
 	return err
 }
 
+// ConfigResult is the worker's projected result for configuration command
+// commandID: done is false until one is projected; rejection is then nil when
+// the worker applied it.
+func (h SessionHandle) ConfigResult(ctx context.Context, commandID string) (rejection *string, done bool, err error) {
+	return h.backend.ConfigResult(ctx, commandID)
+}
+
 // SetConfigWithID applies a setting under a caller-chosen command id and
 // returns the ordinal at which the relay accepted it. A caller that retries
 // with the same id after a lost reply gets the original ordinal back.
@@ -431,6 +438,22 @@ func (h SessionHandle) applyConfigurationCommand(ctx context.Context, commandID 
 	if err != nil {
 		return 0, err
 	}
+	ordinal, rejection, err := h.AwaitConfigurationResult(ctx, commandID, ordinal)
+	if err != nil {
+		return 0, err
+	}
+	if rejection != nil {
+		return 0, errors.New(*rejection)
+	}
+	return ordinal, nil
+}
+
+// AwaitConfigurationResult is the worker's answer to configuration command
+// commandID, which it accepted at ordinal: the ordinal once applied, or the
+// worker's reason when it rejected the value. An error means the answer
+// could not be learned (no result in time, or the connection failed), so the
+// worker may still apply it.
+func (h SessionHandle) AwaitConfigurationResult(ctx context.Context, commandID string, ordinal uint64) (uint64, *string, error) {
 	wait, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	timedOut := func(err error) error {
@@ -439,25 +462,25 @@ func (h SessionHandle) applyConfigurationCommand(ctx context.Context, commandID 
 	for {
 		rejection, done, err := h.backend.ConfigResult(wait, commandID)
 		if err != nil {
-			return 0, timedOut(err)
+			return 0, nil, timedOut(err)
 		}
 		if done {
 			if rejection != nil {
-				return 0, errors.New(*rejection)
+				return 0, rejection, nil
 			}
 			if err := h.SyncNow(wait); err != nil {
-				return 0, timedOut(err)
+				return 0, nil, timedOut(err)
 			}
-			return ordinal, nil
+			return ordinal, nil, nil
 		}
 		if h.IsStopped() {
-			return 0, errors.New("session stopped while applying configuration")
+			return 0, nil, errors.New("session stopped while applying configuration")
 		}
 		if viewError := h.View().Error; viewError != nil {
-			return 0, fmt.Errorf("configuration connection failed: %s", viewError.Detail())
+			return 0, nil, fmt.Errorf("configuration connection failed: %s", viewError.Detail())
 		}
 		if err := daemonSleep(wait, 50*time.Millisecond); err != nil {
-			return 0, timedOut(err)
+			return 0, nil, timedOut(err)
 		}
 	}
 }

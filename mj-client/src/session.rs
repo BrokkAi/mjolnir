@@ -358,14 +358,29 @@ impl SessionHandle {
         command: RelayCommand,
     ) -> Result<u64> {
         let ordinal = self.submit(command_id.clone(), command).await?;
+        self.await_configuration_result(command_id, ordinal)
+            .await?
+            .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
+    /// The worker's answer to configuration command `command_id`, which it
+    /// accepted at `ordinal`: `Ok(Ok(ordinal))` once applied, `Ok(Err(reason))`
+    /// when the worker rejected the value. An error means the answer could not
+    /// be learned (no result in time, or the connection failed), so the worker
+    /// may still apply it.
+    pub async fn await_configuration_result(
+        &self,
+        command_id: String,
+        ordinal: u64,
+    ) -> Result<std::result::Result<u64, String>> {
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 if let Some(error) = self.backend.config_result(command_id.clone()).await? {
                     if let Some(error) = error {
-                        anyhow::bail!("{error}");
+                        return Ok(Err(error));
                     }
                     self.sync_now().await?;
-                    return Ok(ordinal);
+                    return Ok(Ok(ordinal));
                 }
                 ensure!(
                     !self.is_stopped(),
@@ -432,6 +447,13 @@ impl SessionHandle {
         command: RelayCommand,
     ) -> Result<PendingRelaySubmit> {
         self.backend.enqueue_submit(command_id, command).await
+    }
+
+    /// The worker's projected result for configuration command `command_id`:
+    /// `None` until one is projected, then `Some(None)` when applied or
+    /// `Some(Some(error))` when rejected.
+    pub async fn config_result(&self, command_id: String) -> Result<Option<Option<String>>> {
+        self.backend.config_result(command_id).await
     }
 
     pub async fn sync_now(&self) -> Result<()> {

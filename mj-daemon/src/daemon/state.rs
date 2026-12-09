@@ -1553,7 +1553,7 @@ impl RuntimeState {
                 } else {
                     tokio::select! {
                         () = cancel.cancelled() => Err(anyhow!("the daemon stopped before startup delivery settled")),
-                        result = self.run_startup_step(session_id, handle.as_ref().expect("live startup step"), &decoded, &command_id) => result,
+                        result = self.run_startup_step(session_id, handle.as_ref().expect("live startup step"), &decoded, &command_id, step.phase == "delivering") => result,
                     }
                 };
                 let ordinal = match outcome {
@@ -1705,18 +1705,10 @@ impl RuntimeState {
                         blocking(move || mj_controller::database::load_config_result(&id, &command))
                             .await?
                     {
-                        if let Some(error) = result {
-                            if !optional {
-                                return Err(failure(error));
-                            }
-                            tracing::warn!(
-                                session_id,
-                                key,
-                                value,
-                                error,
-                                "optional initial worker configuration was rejected"
-                            );
-                        }
+                        super::startup_followup::settle_configuration_result(
+                            session_id, result, *optional, key, value,
+                        )
+                        .map_err(failure)?;
                         return Ok(None);
                     }
                 }
@@ -1782,6 +1774,7 @@ impl RuntimeState {
         handle: &mj_controller::session_manager::ManagedSessionHandle,
         step: &StartupStep,
         command_id: &str,
+        delivering: bool,
     ) -> Result<Option<u64>> {
         match step {
             StartupStep::InstallHandoff(_) => bail!("archive startup step was not prepared"),
@@ -1824,6 +1817,7 @@ impl RuntimeState {
                 key,
                 value,
                 *optional,
+                delivering,
             )
             .await
             .with_context(|| self.startup_configuration_context(session_id, key, value)),
@@ -2228,20 +2222,33 @@ impl RuntimeState {
                 .and_then(|queue| queue.last_error.clone())
                 .unwrap_or_else(|| "delivery kept failing".to_owned())
         );
+        let decoded: Option<StartupStep> = serde_json::from_str(&step.step_json).ok();
+        if step.phase == "delivering" {
+            // A lost acknowledgement may hide an accepted prompt or an applied
+            // required setting. Keep its identity and reconcile until the
+            // worker's receipt decides; a retry budget proves no refusal.
+            // An optional setting never waits on that: a lost acknowledgement
+            // settles it at once.
+            let unsettled = match &decoded {
+                Some(StartupStep::Prompt { .. }) if step.group_id.is_none() => Some("saved prompt"),
+                Some(StartupStep::Configure {
+                    optional: false, ..
+                }) => Some("startup configuration"),
+                _ => None,
+            };
+            if let Some(what) = unsettled {
+                self.fail_startup_queue(
+                    session_id,
+                    &format!("worker acceptance is still unknown; {what} will keep reconciling with its original command ID"),
+                )
+                .await;
+                return;
+            }
+        }
         if let Some(group_id) = step.group_id {
             if let Err(error) = self.reject_startup(session_id, &group_id, &reason).await {
                 tracing::error!(session_id, %error, "could not fail an abandoned startup group");
             }
-            return;
-        }
-        let decoded: Option<StartupStep> = serde_json::from_str(&step.step_json).ok();
-        if step.group_id.is_none()
-            && step.phase == "delivering"
-            && matches!(&decoded, Some(StartupStep::Prompt { .. }))
-        {
-            // A lost acknowledgement may hide an accepted prompt. Keep its
-            // identity and reconcile forever; a retry budget proves no refusal.
-            self.fail_startup_queue(session_id, "worker acceptance is still unknown; saved prompt will keep reconciling with its original command ID").await;
             return;
         }
         if let Some(StartupStep::Prompt {

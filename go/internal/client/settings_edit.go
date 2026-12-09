@@ -421,7 +421,7 @@ func EditAddEntry(draft *any, collection []string, name *string) ([]string, erro
 	}
 	path = append(path, entryName)
 	var entry any
-	if len(collection) > 0 && collection[len(collection)-1] == "environment" {
+	if IsEnvironment(collection) {
 		entry = ""
 	} else {
 		entry = Defaults(path, jsonvalue.Object{})

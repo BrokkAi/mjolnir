@@ -1,0 +1,170 @@
+# Build a desktop-first Mjolnir client that works with either daemon
+
+This ExecPlan is a living document. The sections `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` must be kept up to date as work proceeds.
+
+This plan is maintained in accordance with `.agents/PLANS.md` at the repository root.
+
+## Purpose / Big Picture
+
+Mjolnir runs long-lived coding-agent sessions across hosts, containers and subscriptions. Today a person drives it from a terminal dashboard (`mj`) or from a web viewer that was designed for phones. Neither is a competitive desktop experience. T3 Code, a very popular desktop client for coding agents, has made one layout familiar: a sidebar of projects and threads, a conversation in the centre, a diff panel on the right, a terminal drawer, and git actions in the top bar. Mjolnir's own documentation (`docs/src/content/docs/vs-t3code.mdx`) names the desktop app as the thing T3 Code does better.
+
+After this work a person installs "Mjolnir Desktop", opens it, and sees every session on every connected daemon in one window laid out for a wide screen. They can read and steer a session, answer its questions, review its diff and its review findings side by side, watch its sub-agents as a tree, open a terminal in the session's workspace, and commit, push and open a pull request, all without a browser or a terminal. The app works unchanged whether the `mj` on the machine is the Rust build or the Go build.
+
+## Progress
+
+- [x] (2026-12-09) Surveyed T3 Code's architecture, the existing web viewer, the removed `mj app` shell, the daemon HTTP API in both implementations, and recorded the decisions the user made.
+- [ ] Milestone 0: clickable product mock with fixture data; user approves the layout.
+- [ ] Milestone 1: one API contract, generated TypeScript types, contract tests against both daemons.
+- [ ] Milestone 2: shared TypeScript client package used by `web/`; behavior unchanged.
+- [ ] Milestone 3: Electron shell that finds `mj`, connects to the local daemon, and lists sessions.
+- [ ] Milestone 4: core desktop UI (inbox sidebar, conversation, composer, questions).
+- [ ] Milestone 5: diff and review pane, sub-agent tree, split views.
+- [ ] Milestone 6: several daemons in one window.
+- [ ] Milestone 7: terminal and git actions, added to both daemons.
+- [ ] Milestone 8: packaging, signing, auto-update and release.
+
+## Surprises & Discoveries
+
+- Observation: Mjolnir already shipped a native desktop shell and removed it. `mj app` (crate `mj-desktop`) opened the phone-oriented viewer in a system webview using the WRY library. It needed a loopback TLS proxy, a cookie bootstrap through a hidden `mj desktop-bootstrap` command, a WRY patch on macOS (issue #736), and a GTK fix on Linux (commit `8f0469ffd`). It was removed in commit `27f342f46` on 2026-11-12.
+  Evidence: `git show 27f342f46 --stat`; `.agents/plans/separate-desktop-executable.md`.
+
+- Observation: The lesson from that shell is that a window around the phone layout is not a desktop product. Issue #976 ("Use desktop space better in the web viewer") was closed as wontfix and the viewer is still a single column.
+
+- Observation: T3 Code does not stretch one interface across form factors. Its repository has a desktop and browser application, a separate mobile application, and shared packages for wire contracts and client state. The desktop application is Electron, packaged with electron-builder and updated with electron-updater.
+  Evidence: the `pingdotgg/t3code` repository layout (`apps/web`, `apps/desktop`, `apps/mobile`, `packages/contracts`, `packages/client-runtime`), read 2026-12-09.
+
+- Observation: Both daemons already serve the same HTTP API. The Go server in `go/internal/server` is a port of `mj-server/src/server`, and embeds the same pre-built web application.
+  Evidence: `go/internal/server/server_assets.go` comments; matching route files such as `server_api_sessions.go` and `mj-server/src/server/api/sessions.rs`.
+
+- Observation: The wire types are hand-copied three times. `web/src/api/types.ts` says it "was read from the Rust serde definitions"; `go/internal/server/server_api_types.go` mirrors them again.
+
+## Decision Log
+
+- Decision: Build a new desktop-first frontend in `desktop/`. Do not adapt the views in `web/`.
+  Rationale: The phone layout is good for phones and is not a competitive desktop experience. A responsive retrofit optimizes for implementation speed, not for the product.
+  Date/Author: 2026-12-09 / user.
+
+- Decision: Use the layout T3 Code made familiar as the base, and organize it around what Mjolnir has that T3 Code lacks: attention across a fleet, sub-agents, code review, several hosts, and quotas.
+  Rationale: People already know the layout; Mjolnir's reasons to exist only show at fleet scale.
+  Date/Author: 2026-12-09 / user and Claude.
+
+- Decision: The shell is Electron. Tauri is rejected.
+  Rationale: The Rust implementation is being replaced by the Go port, so the client must not add a Rust component. Electron also gives one rendering engine on every platform and avoids the system-webview defects the removed shell had. The cost is a download of roughly 100 MB and a Node release pipeline.
+  Date/Author: 2026-12-09 / user and Claude.
+
+- Decision: The client depends only on the daemon's documented HTTP API and event streams. It links no Mjolnir code and bundles no daemon.
+  Rationale: It must work with the Rust daemon or the Go daemon, and nobody knows how long both will exist.
+  Date/Author: 2026-12-09 / user.
+
+- Decision: New daemon endpoints that the desktop client needs are implemented in both the Rust and the Go daemon.
+  Rationale: The user said "both for now is fine". Revisit if the Rust daemon is retired before Milestone 7.
+  Date/Author: 2026-12-09 / user.
+
+- Decision: The renderer never holds a daemon credential. Electron's main process owns connections and forwards requests.
+  Rationale: The daemon's content security policy and cookie rules assume a same-origin page. A bundled interface talking to several daemons would otherwise need cross-origin rules added to both daemons. Forwarding in the main process needs no daemon change and keeps tokens out of page scripts.
+  Date/Author: 2026-12-09 / Claude.
+
+## Outcomes & Retrospective
+
+Nothing is built yet. This section is filled in at each milestone.
+
+## Context and Orientation
+
+A "daemon" is the long-running `mj daemon-run` process that owns the database and session records. A "worker" is the per-session process that runs the agent. A "target" is where a session runs: the local machine, a container, or a remote host. The daemon serves an HTTP API under `/api/v1`, documented in `docs/src/content/docs/api-reference.md`. `mj api-info --json` prints the base URL and contract version; `mj api-token` prints a bearer token. Every response carries the header `Mj-Api-Version: 1`. Live updates arrive as server-sent events (a long-lived HTTP response that delivers one event per message) on `/api/v1/events` and `/api/v1/viewer/events`. By default the listener is loopback only; the `[phone]` section of `config.toml` can expose it over Tailscale or a chosen address with TLS.
+
+The Rust server lives in `mj-server/src/server/` with routes in `mj-server/src/server/api/`. The Go server lives in `go/internal/server/`. Work under `go/` is allowed only when explicitly instructed; this plan's Milestones 1 and 7 are that instruction for the files they name.
+
+The existing web application lives in `web/`. It uses React 19, Vite, Zustand (a small state library) and Tailwind. Its data layer is `web/src/api/client.ts` (HTTP), `web/src/api/events.ts` (event stream with resume cursor), `web/src/api/types.ts` (wire types) and `web/src/stores/`. Its views are under `web/src/features/` and are phone-first. Its built output is checked in at `mj-server/src/web/dist` and embedded by both daemons. Browser tests live in `tests/e2e/web/`.
+
+Session attention is a value the daemon computes for each session: `needs_input`, `important`, `unread`, `failed`, `unreachable`, `working` or `idle` (`SessionAttention` in `web/src/api/types.ts`). The rules behind it are in `.agents/docs/jev.md`. The client must display this value and never recompute it.
+
+## Plan of Work
+
+### Milestone 0: product mock
+
+The goal is to settle the product before the architecture. Create `desktop/` as a Vite and React application that runs in a browser with no daemon, fed by fixture data that describes a realistic fleet: about twenty sessions on three hosts, some waiting on the person, one with a failed review, one parent with four sub-agents. Build the main window only as far as it can be clicked through.
+
+The window has a left sidebar that is an inbox, ordered by attention and grouped by project with the host shown on each row, with sub-agents nested under their parent. The centre is the conversation with a composer that carries model, effort and mode. A right panel toggles between the diff and the review findings and can show both. A bottom drawer holds a terminal placeholder. The top bar holds the session title, target, git state and the commit, push and pull-request actions. A status bar shows the connected daemons and quota state. The centre can split to show two sessions. A command palette reaches every action from the keyboard.
+
+Acceptance is the user's approval of the layout, recorded in the Decision Log with any changes. Nothing later starts before that.
+
+### Milestone 1: one API contract
+
+Write the `/api/v1` contract once as an OpenAPI document at `api/openapi.yaml`, starting with the routes the web viewer and the mock need. Generate `types.ts` from it. Add a contract test that starts each daemon in an isolated instance, calls each documented route, and validates the responses against the schema. Run it against the Rust build in `ci.yml` and the Go build in `go.yml`. This is an integration test in the sense of `AGENTS.md`: two sides that change independently must agree.
+
+Acceptance: the contract test passes against both daemons, and deliberately renaming one field in either server makes it fail.
+
+### Milestone 2: shared client package
+
+Move `web/src/api/` and the stores that hold server state into `packages/client/`, consumed by `web/` and `desktop/` through a Vite alias and a TypeScript path. Give the HTTP and event functions an injected transport so a browser uses `fetch` with the viewer cookie and the desktop renderer uses the bridge from Milestone 3. This is a refactor of `web/`: its behavior must not change, its tests in `web/` and `tests/e2e/web/` must pass unmodified, and the rebuilt `mj-server/src/web/dist` is committed.
+
+### Milestone 3: Electron shell
+
+Add `desktop/electron/` with a main process and a preload script. The main process finds `mj` on the machine, runs `mj api-info --json` and `mj api-token` through one subprocess helper that drains output concurrently, and so learns the base URL and token without knowing which implementation it is talking to. If the daemon is not running, running `mj` commands starts it, as they do for any client. The main process exposes a narrow bridge to the renderer: send a request to a named connection, and subscribe to an event stream on a named connection. Requests and streams run in the main process and never block the window. Connection loss is reported in the status bar and recovered when the daemon answers again; a `503` with `x-mj-upgrade: pending` is retried with the same body, as `web/src/api/client.ts` does today. A response whose `Mj-Api-Version` names another major version is refused with a message that says which side to update.
+
+Acceptance: with a Rust daemon in an isolated instance, the window lists that instance's sessions and updates live; stopping it and starting a Go daemon on the same store shows the same sessions without restarting the app.
+
+### Milestone 4: core desktop interface
+
+Replace the mock's fixtures with the shared client. Implement the inbox sidebar, the conversation with virtualized transcript rendering, the composer with drafts and queued prompts, question and permission cards, session creation, and the lifecycle actions (suspend, resume, move, restart, destroy). Reuse rendering logic from `web/src/features/conversation/` where it is layout-independent, by moving it into `packages/client/` or a sibling `packages/transcript-ui/`, never by importing from `web/`.
+
+### Milestone 5: diff, review, sub-agents, splits
+
+Add the right panel using `/sessions/{id}/diff`, `/sessions/{id}/git-status` and `/sessions/{id}/reviews`, the sub-agent tree using the sub-agent routes and `/sessions/{id}/usage/tree`, and split views. Persist window layout locally in the app's own settings; it is not daemon state.
+
+### Milestone 6: several daemons
+
+Add a connections screen. A connection is a base URL and a token, either discovered from the local `mj` or entered for a remote daemon that is reachable over Tailscale or a configured address. The inbox merges sessions from every connection, each row showing its host. Each connection has its own event stream and its own failure state; one unreachable daemon never blocks the others.
+
+### Milestone 7: terminal and git actions in both daemons
+
+Before designing, read what the worker already offers for running a process in a session's target; this survey did not establish it. Then add, in both `mj-server` and `go/internal/server`, a route that opens an interactive terminal in the session's workspace and routes for commit, push and pull-request creation, add them to `api/openapi.yaml`, and extend the contract test. The terminal stream must be driven in tests with more than 64 KB of data. These are daemon-owned operations and must follow the handoff admission rules in `AGENTS.md`.
+
+### Milestone 8: packaging and release
+
+Package with electron-builder for macOS, Windows and Linux, sign and notarize, and update with electron-updater from GitHub release assets. The desktop version follows the workspace release version. macOS builds must fit the organization's limit of five concurrent Mac runners, so build both Mac architectures in one job. A desktop packaging failure must not block the `mj` release.
+
+## Concrete Steps
+
+Milestone 0, from the repository root:
+
+    mkdir desktop && cd desktop
+    npm create vite@latest . -- --template react-ts
+    npm install
+    npm run dev
+
+Open the printed local URL. The mock window appears with the fixture fleet.
+
+Later milestones add their commands here as they are reached.
+
+## Validation and Acceptance
+
+Each milestone states its own acceptance above. The plan as a whole is accepted when a person on a machine with only the Go `mj` installed, and separately with only the Rust `mj` installed, installs the packaged app, opens it, starts a session, answers a question it asks, reads its diff beside its review findings, and pushes the result, without opening a browser or a terminal. All daemon tests use an isolated `--instance` with `MJ_CONFIG_DIR`, `MJ_DATA_DIR` and `MJ_SESSION_ID` unset on the command.
+
+## Idempotence and Recovery
+
+Milestones 0 through 6 add files and one behavior-preserving move in `web/`; each can be reverted by reverting its commits. Milestone 7 adds routes and no schema migration is expected; if one becomes necessary it is classified as compatible or breaking as `AGENTS.md` requires. The app stores only window layout and its connection list; deleting its settings directory returns it to first launch.
+
+## Artifacts and Notes
+
+The stable API a client starts from:
+
+    $ mj api-info
+    base url   http://127.0.0.1:3765/api/v1
+    version    Mjolnir API 1
+
+    $ curl -sS -H "Authorization: Bearer $(mj api-token)" http://127.0.0.1:3765/api/v1/sessions
+
+## Interfaces and Dependencies
+
+Electron for the shell, electron-builder and electron-updater for packaging and updates, React 19, Vite, Zustand and Tailwind to match `web/`. The diff viewer, the virtualized list and the terminal renderer are chosen in the milestones that need them, by a small spike each, and recorded in the Decision Log.
+
+The bridge the preload script exposes to the renderer, in `desktop/electron/bridge.ts`:
+
+    interface Bridge {
+      connections(): Promise<ConnectionInfo[]>;
+      request(connection: string, init: { method: string; path: string; body?: string }): Promise<{ status: number; headers: Record<string, string>; body: string }>;
+      subscribe(connection: string, path: string, onEvent: (event: { id: string; data: string }) => void): () => void;
+    }
+
+The transport the shared client accepts, in `packages/client/transport.ts`, has the same `request` and `subscribe` shape without the connection name, so `web/` supplies a `fetch` and `EventSource` implementation and `desktop/` supplies one bound to a connection.

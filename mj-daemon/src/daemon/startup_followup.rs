@@ -144,12 +144,16 @@ impl RuntimeState {
     }
 }
 
+/// Apply one startup configuration step. `delivering` says an earlier round
+/// already handed this command id to the worker, whose reply may have been
+/// lost after it applied the setting.
 pub(crate) async fn configure_startup(
     handle: &mj_client::session::SessionHandle,
     command_id: &str,
     key: &str,
     value: &str,
     optional: bool,
+    delivering: bool,
 ) -> Result<Option<u64>> {
     let mut view_handle = handle.clone();
     let deadline =
@@ -168,6 +172,30 @@ pub(crate) async fn configure_startup(
             .await
             .context("session did not become ready for startup configuration")??;
     }
+    if delivering {
+        // The worker's result for this command id decides an earlier round:
+        // resubmitting after the worker pruned that receipt would apply this
+        // value again over a newer selection.
+        match recorded_configuration_result(handle, command_id).await {
+            Ok(Some(result)) => {
+                return settle_configuration_result(
+                    handle.session_id(),
+                    result,
+                    optional,
+                    key,
+                    value,
+                )
+                .map(|()| None)
+                .map_err(|reason| StartupRejected(reason).into());
+            }
+            Ok(None) => {}
+            Err(error) if optional => {
+                tracing::warn!(key, value, %error, "optional startup configuration could not be reconciled");
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        }
+    }
     let snapshot = handle
         .view()
         .snapshot
@@ -175,7 +203,10 @@ pub(crate) async fn configure_startup(
     let offered = mj_core::acp::session_config_choices(&snapshot.operational.config_options, key)
         .iter()
         .any(|choice| choice.value == value);
-    if !offered {
+    // Only a first delivery is refused here; a delivering retry the worker
+    // has not settled goes back to the worker, which may have queued it
+    // before the offered values changed.
+    if !offered && !delivering {
         if optional {
             return Ok(None);
         }
@@ -185,17 +216,86 @@ pub(crate) async fn configure_startup(
     }
     // The step's stable command id makes a retry after a daemon restart a
     // duplicate the worker answers with the original acceptance.
-    match handle
-        .set_config_with_id(command_id.to_owned(), key.to_owned(), value.to_owned())
-        .await
-    {
-        Ok(ordinal) => Ok(Some(ordinal)),
+    let submitted = handle
+        .submit(
+            command_id.to_owned(),
+            RelayCommand::SetConfig {
+                key: key.to_owned(),
+                value: value.to_owned(),
+            },
+        )
+        .await;
+    let ordinal = match submitted {
+        Ok(ordinal) => ordinal,
         Err(error) if optional => {
             tracing::warn!(key, value, %error, "optional startup configuration was rejected");
+            return Ok(None);
+        }
+        // A lost acknowledgement leaves the outcome unknown: the step stays
+        // delivering and the next round settles it from the worker's result.
+        Err(error) if error.is::<mj_client::session::DeliveryUnconfirmed>() => return Err(error),
+        // Any other submit failure is definite: the worker refused the
+        // command or never received it.
+        Err(error) => return Err(StartupRejected(format!("{error:#}")).into()),
+    };
+    match handle
+        .await_configuration_result(command_id.to_owned(), ordinal)
+        .await
+    {
+        Ok(Ok(ordinal)) => Ok(Some(ordinal)),
+        Ok(Err(reason)) => {
+            settle_configuration_result(handle.session_id(), Some(reason), optional, key, value)
+                .map(|()| None)
+                .map_err(|reason| StartupRejected(reason).into())
+        }
+        Err(error) if optional => {
+            tracing::warn!(key, value, %error, "optional startup configuration could not be confirmed");
             Ok(None)
         }
-        Err(error) => Err(StartupRejected(format!("{error:#}")).into()),
+        // Accepted, but its result could not be learned (none arrived in
+        // time, or the connection dropped): the worker may still apply it, so
+        // the next round settles it from the worker's result.
+        Err(error) => Err(error),
     }
+}
+
+/// What the worker's result for a startup setting decides. Applied, or an
+/// optional setting the worker rejected, settles the step; a required setting
+/// it rejected fails the startup with the worker's reason.
+pub(super) fn settle_configuration_result(
+    session_id: &str,
+    result: Option<String>,
+    optional: bool,
+    key: &str,
+    value: &str,
+) -> std::result::Result<(), String> {
+    match result {
+        None => Ok(()),
+        Some(error) if optional => {
+            tracing::warn!(
+                session_id,
+                key,
+                value,
+                error,
+                "optional startup configuration was rejected"
+            );
+            Ok(())
+        }
+        Some(error) => Err(error),
+    }
+}
+
+/// The worker's projected result for `command_id`, synchronizing once when
+/// none has been projected yet.
+async fn recorded_configuration_result(
+    handle: &mj_client::session::SessionHandle,
+    command_id: &str,
+) -> Result<Option<Option<String>>> {
+    if let Some(result) = handle.config_result(command_id.to_owned()).await? {
+        return Ok(Some(result));
+    }
+    handle.sync_now().await?;
+    handle.config_result(command_id.to_owned()).await
 }
 
 #[cfg(test)]

@@ -45,6 +45,20 @@ curl -fsSL https://raw.githubusercontent.com/BrokkAi/mjolnir/master/install.sh |
 
 Re-run the installer to update or repair an installation. Its checksum cache avoids downloading an unchanged archive again.
 
+## The Go build (Linux)
+
+Mjolnir also has a Go build: the same `mj`, daemon and workers, written in Go, reading the same configuration and store and speaking the same protocols, so either build can take over from the other. Releases publish it for Linux on x86_64 and ARM64 as `brokk-mjolnir-go-<tag>-linux-amd64.tar.gz` and `brokk-mjolnir-go-<tag>-linux-arm64.tar.gz`, beside the Rust archives. Install it with the release installer:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/BrokkAi/mjolnir/master/install.sh | MJOLNIR_IMPLEMENTATION=go bash
+```
+
+Without `MJOLNIR_VERSION`, the installer takes the newest release that carries the Go build. The bundle has the same files as the Rust one: `mj`, `mj-voice-worker`, and the static Linux and macOS session workers. A Go install's update check follows the Go build: it offers the next release's Go archive, never a Rust one. A release ships the Go build only when it passed its release checks; until a release carries it again, a Go install keeps its version.
+
+To switch an existing release install, set **Settings → Advanced → Implementation** to `go` or `rust` (`advanced.implementation` in `config.toml`). Settings offers it only on Linux x86_64 and ARM64, where both builds are published; on other platforms it appears only if the file already sets it, so you can clear it. The next time `mj` starts in a terminal, it installs that build of the newest release in place of the running one, without asking, and restarts into it. Both builds of a release share a version and commit, so the build installed last is the newer one: it replaces the running daemon, sessions keep running, and each session's worker moves to the new build once the session is idle. An `mj` of the other build still open in another terminal uses the new daemon and does not take it back. Leaving the setting unset keeps whichever build is installed, including one you installed with `MJOLNIR_IMPLEMENTATION`; a setting that names a build switches to it at the next start.
+
+A switch never installs an older release, and it needs a release that carries the build you asked for. When it cannot happen, the dashboard says why and keeps the running build, for example when `config.toml` asks for the Go build on macOS, or for an npm or Homebrew install, whose package managers own their files: install the Go build with the release installer instead. In daemon-container mode (`daemon.runtime = "podman"` or `"docker"`) the daemon still runs the release's container image, which is the Rust build.
+
 ## Native Windows (preview)
 
 Every release also publishes `brokk-mjolnir-<tag>-x86_64-pc-windows-msvc.zip`,
@@ -85,7 +99,9 @@ On every interactive startup, before starting the daemon, `mj` asks the channel 
 - Homebrew installs: mj runs `brew update` (so the local formula index learns about the release) and then `brew upgrade --formula brokkai/tap/mjolnir` (the bare name `mjolnir` is an unrelated Homebrew cask).
 - Cargo installs: mj prints `cargo install --locked brokk-mjolnir` and leaves the rebuild to you.
 
-When `mj` finds the daemon running a different build, it replaces the daemon only if its own build is newer: a later release or, within one release, a build from a later commit. An older `mj`, such as a stale copy earlier on `PATH`, uses the newer daemon and says so. When `mj` cannot tell which build is newer, it also keeps the running daemon and says so; `mj daemon restart` then replaces it.
+The check follows the build that is installed: a Rust install upgrades to the next Rust build and a Go install to the next Go build, unless Settings ask to switch (see [The Go build](#the-go-build-linux)).
+
+When `mj` finds the daemon running a different build, it replaces the daemon only if its own build is newer: a later release or, within one release, a build from a later commit, or of the same commit, the one whose executable was installed last. An older `mj`, such as a stale copy earlier on `PATH`, uses the newer daemon and says so. When `mj` cannot tell which build is newer, it also keeps the running daemon and says so; `mj daemon restart` then replaces it.
 
 The check contacts the channel's own endpoint — GitHub Releases, the npm registry, or the Homebrew tap on GitHub — and it is skipped entirely for non-interactive commands, debug builds, or when `MJOLNIR_NO_UPDATE_CHECK` is set. Set that variable to disable automatic update checks altogether.
 

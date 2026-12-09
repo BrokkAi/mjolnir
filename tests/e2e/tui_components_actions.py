@@ -13,6 +13,63 @@ def record(tmux, evidence, label, inputs, expected):
     evidence.event(label, inputs, expected, expected, evidence.capture(label, screen))
 
 
+def _locate_session_row(screen: str, title: str) -> tuple[int, int] | None:
+    if not title:
+        return None
+    lines = screen.splitlines()
+    top = None
+    left = -1
+    for row, line in enumerate(lines):
+        for marker in ("╭ Sessions", "╭ S · "):
+            col = line.find(marker)
+            if col >= 0:
+                top = row
+                left = col
+                break
+        if top is not None:
+            break
+    if top is None:
+        return None
+    right = lines[top].find("╮", left)
+    if right <= left + 1:
+        return None
+    bottom = next(
+        (
+            row
+            for row in range(top + 1, len(lines))
+            if len(lines[row]) > left and lines[row][left] == "╰"
+        ),
+        None,
+    )
+    if bottom is None:
+        return None
+    for row in range(top + 1, bottom):
+        segment = lines[row][left + 1 : right]
+        col = segment.find(title)
+        if col >= 0:
+            return min(left + 1 + col + 2, right - 1), row
+    min_prefix = min(len(title), 4)
+    for row in range(top + 1, bottom):
+        segment = lines[row][left + 1 : right]
+        for end in range(len(title) - 1, min_prefix - 1, -1):
+            col = segment.find(title[:end] + "…")
+            if col >= 0:
+                return min(left + 1 + col + 2, right - 1), row
+    return None
+
+
+def _wait_session_row(tmux, title: str) -> tuple[int, int]:
+    deadline = time.monotonic() + 30 * TIMEOUT_SCALE
+    last_screen = ""
+    while time.monotonic() < deadline:
+        last_screen = tmux.capture()
+        pos = _locate_session_row(last_screen, title)
+        if pos is not None:
+            return pos
+        time.sleep(0.1)
+    raise ScenarioFailure(f"could not locate session row {title!r} in Sessions pane:\n{last_screen}")
+
+
 def click(tmux, label):
     from tui_components_tmux import locate_text
     tmux.wait_for(label)
@@ -302,6 +359,10 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
     record(tmux, evidence, "resume-target-before-next", "advance Profile", "target selector and Next visible")
     click(tmux, "  Next  ")
     tmux.wait_for("Resume · 3/3 review")
+    # Next and Resume share the same button origin; dashboard_input suppresses a
+    # second click at the same cell within DOUBLE_CLICK_INTERVAL (500 ms) of a
+    # modal layer transition so a double-click on Next cannot accidentally submit.
+    time.sleep(0.55)
     click(tmux, "  Resume  ")
     absent(tmux, "Resume · 3/3 review")
     lab.wait_snapshot(lambda value: any(row["id"] == session_id and row["state"] == "running" for row in value["sessions"]), "same session resumed")
@@ -371,6 +432,7 @@ def create_through_dialog(lab, tmux, evidence):
     tmux.wait_for("Mjolnir")
     record(tmux, evidence, "create-delegation-disabled", "open Sub-agents", "Native and unavailable Mjolnir are shown with setup guidance")
     tmux.send_key("Escape")
+    absent(tmux, " Values ")
     click(tmux, "  Create  ")
     lab.wait_snapshot(lambda value: any(row["id"] not in before for row in value.get("sessions", [])), "Create creates a durable session")
     record(tmux, evidence, "new-create-effect", "click Create on final review", "a new durable session exists")
@@ -383,9 +445,12 @@ def create_through_dialog(lab, tmux, evidence):
     if not before:
         tmux.wait_for("Select a session to open its conversation.")
         record(tmux, evidence, "new-create-keeps-selection", "wait for background creation", "Create leaves the conversation empty until explicitly selected")
-        from tui_components_tmux import locate_text
         title = added[0]["title"]
-        x, y = locate_text(tmux.wait_for(title), title)
-        tmux.mouse_click(x + 2, y)
+        # Match inside the Sessions pane (supporting truncated titles while
+        # Starting) so the footer launch notice cannot hijack the click (#1897).
+        _wait_session_row(tmux, title)
+        time.sleep(0.3 * TIMEOUT_SCALE)
+        x, y = _wait_session_row(tmux, title)
+        tmux.mouse_click(x, y)
         tmux.send_key("Enter")
     return added[0]["id"]

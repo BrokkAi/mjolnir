@@ -1089,6 +1089,13 @@ mj mcp list
 mj mcp remove context7
 ```
 
+The same list is in Settings under **Sessions › MCP Servers**, in the terminal
+dashboard and the web viewer, where a server can be added, edited, or removed
+and saved like any other setting. A value typed into a server's environment
+variables there is stored as literal text, and the web viewer never shows a
+literal value it already holds; use `mj mcp add --env-from-secret` or
+`--env-from-env` to store a reference instead.
+
 The configuration lives under `[mcp.servers.<name>]` in `config.toml`, with
 `command`, optional `args`, and optional `env`. Environment entries take the
 same literal, `{ from_env = "NAME" }`, and `{ from_secret = "NAME" }` forms as

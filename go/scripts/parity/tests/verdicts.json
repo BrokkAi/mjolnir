@@ -50,12 +50,6 @@
   },
   {
    "crate": "mj-daemon",
-   "file": "mj-daemon/src/daemon/continuation/tests.rs",
-   "name": "slow_quota_scheduling_finishes_and_yields_to_a_persons_move",
-   "verdict": "missing, #1852"
-  },
-  {
-   "crate": "mj-daemon",
    "file": "mj-daemon/src/daemon/tests.rs",
    "go_name": "TestCloseChildKeepsPermanentFenceAfterAcceptance",
    "name": "close_child_keeps_permanent_fence_after_suspension_acceptance",

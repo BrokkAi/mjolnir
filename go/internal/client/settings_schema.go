@@ -62,6 +62,7 @@ func Defaults(path []string, value any) any {
 			{Key: "machines", Value: jsonvalue.Object{}},
 			{Key: "targets", Value: jsonvalue.Object{}},
 			{Key: "bundles", Value: jsonvalue.Object{}},
+			{Key: "mcp", Value: jsonvalue.Object{{Key: "servers", Value: jsonvalue.Object{}}}},
 		}
 	case first == "guardian" && len(path) == 1:
 		g := core.DefaultGuardianConfig()
@@ -81,7 +82,7 @@ func Defaults(path []string, value any) any {
 			{Key: "tls_key", Value: nil},
 		}
 	case first == "advanced":
-		return jsonvalue.Object{
+		fields := jsonvalue.Object{
 			{Key: "detailed_activity_clocks", Value: false},
 			{Key: "session_order", Value: "project"},
 			{Key: "symbols", Value: nil},
@@ -89,6 +90,12 @@ func Defaults(path []string, value any) any {
 			{Key: "tool_output_lines", Value: uint64(core.DefaultToolOutputLines)},
 			{Key: "auto_afk_minutes", Value: uint64(0)},
 		}
+		// Only where both builds are published is there a build to pick.
+		// A value the file already has still shows, so it can be cleared.
+		if core.ImplementationChoiceAvailableHere() {
+			fields = append(fields, jsonvalue.Member{Key: "implementation", Value: nil})
+		}
+		return fields
 	case first == "notify":
 		return jsonvalue.Object{
 			{Key: "mode", Value: "terminal"},
@@ -144,6 +151,10 @@ func Defaults(path []string, value any) any {
 			return jsonvalue.Object{{Key: "kind", Value: "host-helper"}, {Key: "root", Value: ""}, {Key: "helper", Value: []any{}}}
 		}
 		return jsonvalue.Object{{Key: "kind", Value: "podman-volume"}}
+	case first == "mcp" && len(path) == 1:
+		return jsonvalue.Object{{Key: "servers", Value: jsonvalue.Object{}}}
+	case first == "mcp" && len(path) == 3:
+		return jsonvalue.Object{{Key: "command", Value: ""}, {Key: "args", Value: []any{}}, {Key: "env", Value: jsonvalue.Object{}}}
 	case first == "bundles" && len(path) == 2:
 		return jsonvalue.Object{{Key: "primary_repo", Value: "main"}, {Key: "repositories", Value: []any{}}}
 	case first == "bundles" && len(path) == 4:
@@ -403,6 +414,7 @@ var settingsLabels = map[string]string{
 	"tool_output":                        "Tool calls",
 	"tool_output_lines":                  "Tool output lines",
 	"auto_afk_minutes":                   "Auto-AFK after (minutes)",
+	"implementation":                     "Implementation",
 	"notify":                             "Notifications",
 	"mode":                               "Notify through",
 	"bell":                               "Ring the terminal bell",
@@ -510,6 +522,16 @@ func FieldLabel(path []string) string {
 		return "Concurrent compile permits"
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "memory"):
 		return "Compile admission budget"
+	case settingsPathIs(path, "mcp"):
+		return "MCP Servers"
+	case settingsPathIs(path, "mcp", "servers"):
+		return "Servers"
+	case settingsPathIs(path, "mcp", "servers", "*", "command"):
+		return "Command"
+	case settingsPathIs(path, "mcp", "servers", "*", "args"):
+		return "Arguments"
+	case settingsPathIs(path, "mcp", "servers", "*", "env"):
+		return "Environment variables"
 	}
 	last := ""
 	if len(path) > 0 {
@@ -566,6 +588,8 @@ func NullLabel(path []string, draft any) string {
 	// without a UTF-8 locale, Unicode otherwise.
 	case settingsPathIs(path, "advanced", "symbols"):
 		return "Follows the terminal"
+	case settingsPathIs(path, "advanced", "implementation"):
+		return "Keeps the installed build"
 	// The backend emits no CPU or memory flag, so the container competes
 	// for the whole machine.
 	case settingsPathIs(path, "targets", "*", "cpus"), settingsPathIs(path, "targets", "*", "memory"):
@@ -670,10 +694,17 @@ func SectionSummary(key string, draft any, theme func(value, draft any) string) 
 		if minutes, ok := settingsU64(settingsGet(section, "auto_afk_minutes")); ok && minutes > 0 {
 			autoAfk = fmt.Sprintf(" · auto-AFK after %d min", minutes)
 		}
-		if on == 0 {
-			return "All off" + order + tools + autoAfk, true
+		build := ""
+		switch implementation, _ := settingsString(settingsGet(section, "implementation")); implementation {
+		case "go":
+			build = " · Go build"
+		case "rust":
+			build = " · Rust build"
 		}
-		return fmt.Sprintf("%d on%s%s%s", on, order, tools, autoAfk), true
+		if on == 0 {
+			return "All off" + order + tools + autoAfk + build, true
+		}
+		return fmt.Sprintf("%d on%s%s%s%s", on, order, tools, autoAfk, build), true
 	case "notify":
 		mode, _ := settingsString(settingsGet(section, "mode"))
 		switch mode {
@@ -685,6 +716,8 @@ func SectionSummary(key string, draft any, theme func(value, draft any) string) 
 		return "Terminal", true
 	case "profiles", "machines", "targets", "bundles":
 		return namedEntries(section), true
+	case "mcp":
+		return namedEntries(settingsGet(section, "servers")), true
 	case "phone":
 		if wiretypes.SettingsEqual(settingsGet(section, "enabled"), false) {
 			return "Off", true
@@ -1074,6 +1107,10 @@ func Choices(path []string, draft any) []any {
 	if key == "symbols" && len(path) > 0 && path[0] == "advanced" {
 		return []any{nil, "unicode", "ascii"}
 	}
+	// Unset keeps whichever build is installed, so it is a choice too.
+	if settingsPathIs(path, "advanced", "implementation") {
+		return []any{nil, "rust", "go"}
+	}
 	if key == "profile" {
 		choices := []any{nil}
 		if entries, ok := settingsObject(settingsGet(draft, "profiles")); ok {
@@ -1137,6 +1174,14 @@ func Help(path []string) string {
 // own.
 func SpecificHelp(path []string) (string, bool) {
 	switch {
+	case settingsPathIs(path, "mcp"), settingsPathIs(path, "mcp", "servers"):
+		return "Stdio MCP servers every new session receives, in every harness. Running sessions keep the servers they started with.", true
+	case settingsPathIs(path, "mcp", "servers", "*", "command"):
+		return "Executable the session runs to start the server: a name on the session's PATH or an absolute path where the session runs.", true
+	case settingsPathIs(path, "mcp", "servers", "*", "args"):
+		return "Arguments passed to the command, one per entry.", true
+	case settingsPathIs(path, "mcp", "servers", "*", "env"):
+		return "Variables set for the server. Values typed here are stored as literal text; `mj mcp add --env-from-env` or `--env-from-secret` stores a reference instead.", true
 	case settingsPathIs(path, "targets", "*", "gpus"):
 		return "Expose NVIDIA GPUs to the container: \"all\" or comma-separated device IDs (for example \"0,1\"). Leave blank to disable.", true
 	case settingsPathIs(path, "targets", "*", "shm_size"):
@@ -1209,6 +1254,8 @@ func SpecificHelp(path []string) (string, bool) {
 		return "Output rows under each inline tool call: the first and last lines, with a count of the rest. 0 hides output.", true
 	case last == "auto_afk_minutes":
 		return "Enter AFK after this many minutes without input in the terminal or web UI. Input resets the timer. 0 disables automatic AFK. Use the AFK return action to come back.", true
+	case last == "implementation":
+		return "Run the Rust or the Go build. mj installs the other build of the newest release the next time it starts in a terminal; sessions keep running. The Go build is published for Linux release installs only.", true
 	case last == "bundles":
 		return "Projects can contain one or more repositories. Choose the main repository where the agent starts.", true
 	case last == "repositories":

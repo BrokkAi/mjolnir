@@ -102,8 +102,9 @@ func (s *ShutdownState) signalledChan() <-chan struct{} { return s.notify }
 // or refused.
 var errRuntimeShuttingDown = errors.New("runtime is shutting down")
 
-// IsRuntimeShuttingDown reports whether err is the error of a BlockOn or a
-// spawned off-worker task that shutdown cancelled or refused.
+// IsRuntimeShuttingDown reports whether err is the error of a BlockOn, a
+// spawned off-worker task or blocking work that shutdown cancelled or
+// refused.
 func IsRuntimeShuttingDown(err error) bool {
 	return errors.Is(err, errRuntimeShuttingDown)
 }
@@ -197,6 +198,9 @@ func (s *ShutdownState) ShutdownWith(runtime *Runtime, work BlockingWork, grace 
 	if report.AwaitsLeft > 0 {
 		slog.Warn("shutting the runtime down with blocking awaits still running", "in_flight", report.AwaitsLeft)
 	}
+	// The runtime shuts down here, as Rust's runtime drop does: from now on
+	// no blocking work starts, so the count waited on below can only fall.
+	runtime.blocking.closeAdmission()
 	switch work := work.(type) {
 	case BlockingWorkAwait:
 		finished, _ := runtime.blocking.whenIdle()
@@ -245,6 +249,9 @@ func (g inFlightGuard) release() { g.state.inFlight.done() }
 type workCount struct {
 	mu    sync.Mutex
 	count int
+	// closed refuses tryAdd from closeAdmission on, so the count can only
+	// fall.
+	closed bool
 	// idle holds the channels of waiters, each made by its waiter and closed
 	// when the count next returns to zero.
 	idle map[chan struct{}]struct{}
@@ -253,6 +260,25 @@ type workCount struct {
 func (c *workCount) add() {
 	c.mu.Lock()
 	c.count++
+	c.mu.Unlock()
+}
+
+// tryAdd counts one more piece of work, or refuses it once closeAdmission
+// has run.
+func (c *workCount) tryAdd() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	c.count++
+	return true
+}
+
+// closeAdmission makes every later tryAdd refuse.
+func (c *workCount) closeAdmission() {
+	c.mu.Lock()
+	c.closed = true
 	c.mu.Unlock()
 }
 
@@ -309,6 +335,17 @@ func BlockOn[T any](future func(ctx context.Context) T) (T, error) {
 // Runtime stands in for the tokio runtime Rust shuts down: it owns the
 // blocking work started through SpawnBlocking, so shutdown can wait for it,
 // leave it, or wait a bounded time.
+//
+// The runtime alone decides whether blocking work may start, under the lock
+// that counts it, as tokio's blocking pool does under its lock: once
+// shutdown has closed admission, new work is refused, as tokio cancels a
+// spawn_blocking task scheduled after its shutdown began. Unlike a tokio
+// task, a goroutine is not cancelled when the runtime shuts down, so one that
+// outlived its owner can hand over blocking work at any moment. Admitted,
+// that work would start while the process exits and could keep the count
+// shutdown waits on from falling. A daemon capacity probe handed work over
+// this way on exit and, while the count was a sync.WaitGroup, panicked the
+// daemon (#1902).
 type Runtime struct {
 	blocking workCount
 }
@@ -360,7 +397,7 @@ func Spawn[T any](future func() T) *JoinHandle[T] {
 }
 
 // SpawnBlocking runs blocking work on the current runtime, as
-// `tokio::task::spawn_blocking` does.
+// `tokio::task::spawn_blocking` does, refusing it as SpawnBlockingOn does.
 func SpawnBlocking[T any](work func() T) *JoinHandle[T] {
 	return SpawnBlockingOn(currentRuntime, work)
 }
@@ -394,21 +431,34 @@ func TrackBlockingWork[T any](ctx context.Context, tracker BlockingWorkTracker, 
 // TrackBlockingWork the work is counted by that tracker until it returns.
 func SpawnBlockingIn[T any](ctx context.Context, work func() T) *JoinHandle[T] {
 	owner, _ := ctx.Value(blockingOwnerKey{}).(BlockingWorkTracker)
-	if owner == nil {
-		return SpawnBlocking(work)
-	}
-	owner.Add(1)
-	return SpawnBlocking(func() T {
-		defer owner.Done()
-		return work()
-	})
+	return spawnBlockingOn(currentRuntime, owner, work)
 }
 
 // SpawnBlockingOn runs blocking work owned by runtime (Rust's
-// `runtime.spawn_blocking`).
+// `runtime.spawn_blocking`). Once runtime has begun shutting down the work
+// does not start, and the handle reports "runtime is shutting down".
 func SpawnBlockingOn[T any](runtime *Runtime, work func() T) *JoinHandle[T] {
+	return spawnBlockingOn(runtime, nil, work)
+}
+
+// spawnBlockingOn is SpawnBlockingOn with the work also counted by owner,
+// when there is one, from before it starts until it returns. Work the
+// runtime refuses never runs, so owner never counts it.
+func spawnBlockingOn[T any](runtime *Runtime, owner BlockingWorkTracker, work func() T) *JoinHandle[T] {
 	handle := newJoinHandle[T]()
-	runtime.blocking.add()
+	if !runtime.blocking.tryAdd() {
+		handle.err = errRuntimeShuttingDown
+		close(handle.done)
+		return handle
+	}
+	if owner != nil {
+		owner.Add(1)
+		counted := work
+		work = func() T {
+			defer owner.Done()
+			return counted()
+		}
+	}
 	go func() {
 		defer runtime.blocking.done()
 		handle.run(work)

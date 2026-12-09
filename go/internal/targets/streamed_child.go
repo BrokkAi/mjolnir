@@ -66,7 +66,9 @@ func (e ProxyExit) String() string {
 // the child has exited, when the child is killed, and when this is closed
 // (Rust's Drop), so nothing the proxy started outlives it.
 type ProxyChild struct {
-	child *exec.Cmd
+	// kill ends the child: the program's SIGKILL, or an in-process proxy's
+	// own kill (in_process_proxy.go).
+	kill  func() error
 	group *core.ProcessGroupGuard
 	// detaches: the child outlives this handle (Rust: kill_on_drop off).
 	detaches bool
@@ -119,7 +121,7 @@ func (c *ProxyChild) StartKill() error {
 		return errExitedProcess
 	default:
 	}
-	if err := c.child.Process.Kill(); err != nil {
+	if err := c.kill(); err != nil {
 		if errors.Is(err, os.ErrProcessDone) {
 			// The operating system has reaped the child, but done is the one
 			// record of the exit that TryWait and Wait read, and the waiting
@@ -146,7 +148,7 @@ func (c *ProxyChild) Close() {
 	select {
 	case <-c.done:
 	default:
-		_ = c.child.Process.Kill()
+		_ = c.kill()
 	}
 	c.killGroup()
 }
@@ -238,6 +240,9 @@ func (s *stripStart) Close() error {
 // start marker has it removed from the proxy's stdout, and the lease's gate
 // learns when the session starts.
 func SpawnSessionProxy(spec *core.CommandSpec, lease *core.SshSessionLease) (*ProxyStdio, error) {
+	if registration := registeredInProcessProxy(spec.Program); registration != nil {
+		return spawnInProcessProxy(spec, registration)
+	}
 	command := exec.Command(spec.Program, spec.Args...)
 	if spec.ClearEnv || len(spec.Env) > 0 || len(spec.EnvRemove) > 0 {
 		command.Env = proxyEnvironment(spec)
@@ -292,7 +297,11 @@ func SpawnSessionProxy(spec *core.CommandSpec, lease *core.SshSessionLease) (*Pr
 		closeAll(stdinWrite, stdoutRead, stderrRead)
 		return nil, fmt.Errorf("start session relay proxy for %s: %w", spec.Purpose, err)
 	}
-	child := &ProxyChild{child: command, detaches: spec.Detaches, done: make(chan struct{})}
+	child := &ProxyChild{
+		kill:     func() error { return command.Process.Kill() },
+		detaches: spec.Detaches,
+		done:     make(chan struct{}),
+	}
 	if !spec.Detaches {
 		child.group = core.NewProcessGroupGuard(command.Process.Pid)
 	}

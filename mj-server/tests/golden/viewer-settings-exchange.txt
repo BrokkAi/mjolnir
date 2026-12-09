@@ -17,6 +17,14 @@
           "LAB_TOKEN": {
             "mj_hidden_value": true
           }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
+          }
         }
       },
       "draft_environments": {
@@ -31,6 +39,14 @@
         "targets.lab": {
           "LAB_TOKEN": {
             "mj_hidden_value": true
+          }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
           }
         }
       },
@@ -120,6 +136,15 @@
                 "help": "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.",
                 "control": "page",
                 "summary": "Up to 8 at once"
+              },
+              {
+                "path": [
+                  "mcp"
+                ],
+                "label": "MCP Servers",
+                "help": "Stdio MCP servers every new session receives, in every harness. Running sessions keep the servers they started with.",
+                "control": "page",
+                "summary": "docs"
               },
               {
                 "path": [
@@ -489,6 +514,15 @@
               },
               {
                 "path": [
+                  "mcp"
+                ],
+                "label": "MCP Servers",
+                "help": "Stdio MCP servers every new session receives, in every harness. Running sessions keep the servers they started with.",
+                "control": "page",
+                "summary": "docs"
+              },
+              {
+                "path": [
                   "sessionwiki"
                 ],
                 "label": "Session History",
@@ -691,6 +725,14 @@
           "LAB_TOKEN": {
             "mj_hidden_value": true
           }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
+          }
         }
       },
       "page": {
@@ -856,6 +898,15 @@
                 "help": "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.",
                 "control": "page",
                 "summary": "Up to 8 at once"
+              },
+              {
+                "path": [
+                  "mcp"
+                ],
+                "label": "MCP Servers",
+                "help": "Stdio MCP servers every new session receives, in every harness. Running sessions keep the servers they started with.",
+                "control": "page",
+                "summary": "docs"
               },
               {
                 "path": [
@@ -1062,6 +1113,14 @@
           "LAB_TOKEN": {
             "mj_hidden_value": true
           }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
+          }
         }
       },
       "page": {
@@ -1201,6 +1260,14 @@
           "LAB_TOKEN": {
             "mj_hidden_value": true
           }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
+          }
         }
       },
       "page": {
@@ -1301,6 +1368,14 @@
         "targets.lab": {
           "LAB_TOKEN": {
             "mj_hidden_value": true
+          }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
           }
         }
       },
@@ -1594,6 +1669,14 @@
           "LAB_TOKEN": {
             "mj_hidden_value": true
           }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
+          }
         }
       },
       "page": {
@@ -1694,6 +1777,14 @@
         "targets.lab": {
           "LAB_TOKEN": {
             "mj_hidden_value": true
+          }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
           }
         }
       },
@@ -1799,6 +1890,14 @@
         "targets.lab": {
           "LAB_TOKEN": {
             "mj_hidden_value": true
+          }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
           }
         }
       },
@@ -2008,6 +2107,14 @@
           "LAB_TOKEN": {
             "mj_hidden_value": true
           }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
+          }
         }
       },
       "page": {
@@ -2108,6 +2215,14 @@
         "targets.lab": {
           "LAB_TOKEN": {
             "mj_hidden_value": true
+          }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
           }
         }
       },
@@ -2221,6 +2336,14 @@
           "LAB_TOKEN": {
             "mj_hidden_value": true
           }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
+          }
         }
       },
       "page": {
@@ -2281,6 +2404,14 @@
           "LAB_TOKEN": {
             "mj_hidden_value": true
           }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
+          }
         }
       },
       "draft_environments": {
@@ -2295,6 +2426,14 @@
         "targets.lab": {
           "LAB_TOKEN": {
             "mj_hidden_value": true
+          }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
           }
         }
       },
