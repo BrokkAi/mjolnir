@@ -1,6 +1,5 @@
 """Real dialog submissions: verify both domain effects and modal dismissal."""
 import json
-import os
 import re
 import time
 import tomllib
@@ -153,7 +152,33 @@ def save_target_id(lab, tmux, evidence):
 
 
 def save_container_settings(lab, tmux, evidence):
-    cpus = min(4, max(2, os.cpu_count() or 2))
+    # Read the daemon's own host capacity limits for this session's target
+    # rather than probing OS APIs separately in Python.
+    def target_limits(snapshot):
+        sessions = snapshot.get("sessions") or []
+        if not sessions:
+            return None
+        target_id = sessions[0].get("target_id")
+        for target in snapshot.get("targets") or []:
+            if target.get("id") == target_id:
+                limits = target.get("container_host_limits")
+                if isinstance(limits, dict):
+                    return target_id, limits
+        return None
+
+    snapshot = lab.wait_snapshot(
+        lambda value: target_limits(value) is not None,
+        "daemon reported container host limits for target",
+    )
+    target_id, limits = target_limits(snapshot)
+    limit_cpus = int(limits.get("cpus") or 0)
+    limit_mem = int(limits.get("memory_bytes") or 0)
+    if limit_cpus < 2 or limit_mem < 4 * 1024**3:
+        raise ScenarioFailure(
+            f"container settings probe requires target capacity >= 2 CPUs and 4 GiB RAM "
+            f"(daemon reported {limit_cpus} CPUs, {limit_mem / 1024**3:.2f} GiB for {target_id!r})"
+        )
+    cpus = min(4, limit_cpus)
     memory_gib = 4
 
     def editor_shows() -> bool:
