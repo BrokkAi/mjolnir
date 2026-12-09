@@ -770,6 +770,10 @@ type SubagentToolActionLegacyInterruptAgent struct {
 
 type SubagentToolActionCloseAgent struct {
 	ChildSessionID string `json:"child_session_id"`
+	// DryRun reports what a close would do and changes nothing. Omitted
+	// on the wire when false, so requests queued by older workers decode
+	// unchanged.
+	DryRun bool `json:"dry_run,omitempty"`
 }
 
 // SubagentToolActionHandback is a child's report for the session that
@@ -904,7 +908,7 @@ func (SubagentToolActionSendMessage) MutatesChildState() bool             { retu
 func (SubagentToolActionLegacyWaitAgents) MutatesChildState() bool        { return false }
 func (SubagentToolActionLegacyAwaitChildren) MutatesChildState() bool     { return false }
 func (SubagentToolActionLegacyInterruptAgent) MutatesChildState() bool    { return false }
-func (SubagentToolActionCloseAgent) MutatesChildState() bool              { return true }
+func (a SubagentToolActionCloseAgent) MutatesChildState() bool            { return !a.DryRun }
 func (SubagentToolActionHandback) MutatesChildState() bool                { return false }
 
 func (a SubagentToolActionFetch) MarshalJSON() ([]byte, error) {

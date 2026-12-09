@@ -690,6 +690,26 @@ func TestAnUnconfirmedCloseSaysItIsStillClosingRatherThanAccepted(t *testing.T) 
 	}
 }
 
+// A dry-run close parses and reaches the worker like any other close; a
+// non-boolean dry_run is refused before anything is sent.
+func TestCloseDryRunArgumentsAreAcceptedAndValidated(t *testing.T) {
+	socket := subagentSocket(t)
+	// Fake worker: take the close and never confirm it.
+	subagentSilentWorker(t, socket)
+	value, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+		`{"name":"close","arguments":{"child_session_id":"c1","dry_run":true}}`, ProgressSilent(50*time.Millisecond), 200*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if isError || subagentText(value, "status") != "still_closing" {
+		t.Fatalf("a dry-run close was not taken like a close: %v (isError=%v)", value, isError)
+	}
+	if _, _, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+		`{"name":"close","arguments":{"child_session_id":"c1","dry_run":"yes"}}`, ProgressSilent(50*time.Millisecond), 200*time.Millisecond); err == nil {
+		t.Fatal("a non-boolean dry_run was accepted")
+	}
+}
+
 // A close only answers once Mjolnir has confirmed it, so the confirmed
 // answer is the one a parent may act on. Nothing may manufacture an
 // "accepted" answer while the close is still outstanding.

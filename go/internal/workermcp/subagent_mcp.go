@@ -159,7 +159,9 @@ const ReplyTimeout = 120 * time.Second
 // then spawned the replacement child stacked both process trees inside one
 // container until it ran out of process slots (#1087). So say what is true
 // - the close may still be running - and name the one tool that can observe
-// the child being gone.
+// the child being gone. The reply carries no lifecycle reference: that is
+// minted daemon-side when the close is admitted, and by definition no
+// daemon answer has come back on this path to carry it.
 func stillClosingReply(requestID, childSessionID, reason string) jsonvalue.Object {
 	return subagentObject(
 		"request_id", requestID,
@@ -485,6 +487,7 @@ func (a *listTargetsArgs) UnmarshalJSON(data []byte) error {
 
 type childArgs struct {
 	ChildSessionID string `json:"child_session_id"`
+	DryRun         bool   `json:"dry_run" serde:"default"`
 }
 
 func (a *childArgs) UnmarshalJSON(data []byte) error {
@@ -671,7 +674,7 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 		if err := json.Unmarshal(arguments, &args); err != nil {
 			return nil, false, err
 		}
-		action = core.SubagentToolActionCloseAgent{ChildSessionID: args.ChildSessionID}
+		action = core.SubagentToolActionCloseAgent{ChildSessionID: args.ChildSessionID, DryRun: args.DryRun}
 	case "handback":
 		if reportBudget != nil {
 			if err := reportBudget.check(); err != nil {
@@ -905,10 +908,13 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 		case "close":
 			definition = tool(
 				name,
-				"Stop a child by its full ID or unique hexadecimal prefix of at least 8 characters, retaining its conversation. Closing a standalone orchestrator checkpoints tracked commits, discards untracked files, and tears down the container and report directory. A borrowed worker's report directory is kept. Closed children cannot receive messages. If cleanup is pending, use list_agents to confirm the child is stopped before replacing it.",
+				"Stop a child by its full ID or unique hexadecimal prefix of at least 8 characters, retaining its conversation. Closing a standalone orchestrator checkpoints tracked commits, discards untracked files, and tears down the container and report directory. A borrowed worker's report directory is kept. Closed children cannot receive messages. If cleanup is pending, use list_agents to confirm the child is stopped before replacing it. Set dry_run to true to report what a close would do (for an owning child, the suspend preflight: untracked files, checkpoint size estimate and blockers) without changing anything.",
 				subagentObject(
 					"type", "object",
-					"properties", subagentObject("child_session_id", subagentObject("type", "string")),
+					"properties", subagentObject(
+						"child_session_id", subagentObject("type", "string"),
+						"dry_run", subagentObject("type", "boolean", "description", "Report what closing this child would do and change nothing."),
+					),
 					"required", []any{"child_session_id"},
 					"additionalProperties", false,
 				),

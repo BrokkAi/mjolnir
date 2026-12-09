@@ -1493,6 +1493,34 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 		if err != nil {
 			return nil, err
 		}
+		if action.DryRun {
+			// A dry-run close changes nothing and admits no lifecycle:
+			// an owning child answers with the same suspend preflight
+			// `mj suspend --dry-run` prints, a borrowed child with the
+			// route a close would take. The preflight inventories the
+			// shared workspace for a borrowed child, which says nothing
+			// about what its close does, so it is not included there.
+			if !ownsEnvironment {
+				return jsonvalue.Object{
+					{Key: "child_session_id", Value: childSessionID},
+					{Key: "closed", Value: false},
+					{Key: "dry_run", Value: true},
+					{Key: "route", Value: "borrowed"},
+					{Key: "note", Value: "Closing this child stops it and keeps the shared workspace; no checkpoint is taken and no environment is torn down."},
+				}, nil
+			}
+			preflight, err := a.exports.SuspendPreflight(ctx, childSessionID, true, false, false)
+			if err != nil {
+				return nil, err
+			}
+			return jsonvalue.Object{
+				{Key: "child_session_id", Value: childSessionID},
+				{Key: "closed", Value: false},
+				{Key: "dry_run", Value: true},
+				{Key: "route", Value: "standalone_orchestrator"},
+				{Key: "preflight", Value: *apiValueObject(preflight)},
+			}, nil
+		}
 		if ownsEnvironment {
 			result, err := a.exports.CloseOrchestrator(ctx, childSessionID)
 			if err != nil {

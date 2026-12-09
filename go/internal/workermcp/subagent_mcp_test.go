@@ -298,6 +298,22 @@ func TestObservationsAreReadOnly(t *testing.T) {
 	}
 }
 
+func TestCloseToolOffersAnOptionalDryRun(t *testing.T) {
+	tool := subagentToolNamed(subagentToolDefinitions(), "close")
+	if tool == nil {
+		t.Fatal("no close tool")
+	}
+	if got := subagentValue(tool, "inputSchema", "properties", "dry_run", "type"); got != "boolean" {
+		t.Fatalf("close dry_run type = %v, want boolean", got)
+	}
+	if !subagentEqualJSON(subagentValue(tool, "inputSchema", "required"), `["child_session_id"]`) {
+		t.Fatalf("close required = %v, want only child_session_id", subagentValue(tool, "inputSchema", "required"))
+	}
+	if description := subagentDescription(t, "close"); !strings.Contains(description, "dry_run") {
+		t.Fatalf("the close description does not mention dry_run: %s", description)
+	}
+}
+
 func TestHandbackIsReadOnlySoPlanModeReviewersCanReport(t *testing.T) {
 	tools := childToolDefinitions()
 	if subagentText(tools[0], "name") != "handback" || subagentValue(tools[0], "annotations", "readOnlyHint") != true {
