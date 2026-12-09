@@ -552,7 +552,7 @@ func (d *SetupDialog) emptyFieldHint(path []string) (string, bool) {
 		return "", false
 	}
 	defaults := client.Defaults(parent, parentValue)
-	if len(parent) > 0 && parent[len(parent)-1] == "environment" {
+	if client.IsEnvironment(parent) {
 		return "", false
 	}
 	if slices.Equal(path, []string{"interface", "prefix"}) {
