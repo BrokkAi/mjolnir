@@ -136,17 +136,28 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
     before = {row["id"] for row in lab.snapshot()["sessions"]}
     # The header button is the first "Create" on screen; later matches are
     # the empty-state and splash texts, which take no click. With a single
-    # configured profile the wizard has no profile step and starts at the
-    # target step.
+    # configured profile the wizard starts at target (when Podman/Docker is
+    # available) or jumps straight to 1/1 local project (single bare target,
+    # skipping both target and review).
     click("Create", last=False)
-    tmux.wait_for("New session · 1/3 target")
-    click("  Next  ")
-    tmux.wait_for("local project")
+    tmux.wait_until(
+        lambda: "New session · 1/3 target" in tmux.capture()
+        or "local project" in tmux.capture(),
+        "new session wizard opened",
+    )
+    if "New session · 1/3 target" in tmux.capture():
+        click("  Next  ")
+        tmux.wait_for("local project")
     name(str(lab.project))
-    click("  Next  ")
-    tmux.wait_for("3/3 review")
+    tmux.wait_until(
+        lambda: "  Next  " in tmux.capture() or "  Create  " in tmux.capture(),
+        "local project submit control",
+    )
+    if "  Next  " in tmux.capture():
+        click("  Next  ")
+        tmux.wait_for("review")
     click("  Create  ")
-    absent("3/3 review")
+    absent("New session · ")
     snapshot = lab.wait_snapshot(
         lambda value: any(
             row["id"] not in before and row["state"] == "running"
@@ -222,9 +233,14 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
     # is a later match that must not take the click.
     click("Mouse session", last=False)
     tmux.send_key("Enter")
-    screen = tmux.wait_for(COMPOSER_BORDER)
-    x, y = locate_text(screen, COMPOSER_BORDER, last=True)
+    tmux.wait_for(COMPOSER_BORDER)
+    time.sleep(0.3 * TIMEOUT_SCALE)
+    x, y = locate_text(tmux.capture(), COMPOSER_BORDER, last=True)
     tmux.mouse_click(x + 2, y + 1)
+    # Prove the mouse click transferred keyboard focus to the composer before
+    # testing prefix+u (which would also open the viewer from the dashboard).
+    tmux.send_text("composer-focus-check")
+    tmux.wait_for("composer-focus-check", "composer received focus from mouse click")
     tmux.send_prefix("u")
     tmux.wait_for("Web viewer")
     dismiss_modal("Web viewer")
