@@ -5,34 +5,14 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { packageVersion } from './package-version.mjs';
+import { TARGETS, archiveFiles, releaseAssets } from './plan-release.mjs';
 
 const REPO = 'BrokkAi/mjolnir';
 const HOST = 'github.com';
-const TARGETS = [
-  'x86_64-unknown-linux-gnu',
-  'aarch64-unknown-linux-gnu',
-  'x86_64-apple-darwin',
-  'aarch64-apple-darwin',
-  'x86_64-pc-windows-msvc',
-];
 const releaseWorkflow = readFileSync('.github/workflows/release.yml', 'utf8');
 const publishImageWorkflow = readFileSync('.github/workflows/publish-daemon-image.yml', 'utf8');
-const cratesWorkflow = readFileSync('.github/workflows/publish.yml', 'utf8');
 const npmWorkflow = readFileSync('.github/workflows/publish-npm.yml', 'utf8');
-const CRATES = [
-  'brokk-mj-voice-worker', 'brokk-mj-core', 'brokk-mj-harness-install',
-  'brokk-mj-build-id', 'brokk-mj-review', 'brokk-mj-transcript',
-  'brokk-mj-checkpoint', 'brokk-mj-client', 'brokk-mj-microvm',
-  'brokk-mj-worker-mcp', 'brokk-mj-worker-review', 'brokk-mj-worker-runtime',
-  'brokk-mj-worker', 'brokk-mj-targets', 'brokk-mj-session-types',
-  'brokk-mj-store', 'brokk-mj-accounts', 'brokk-mj-import',
-  'brokk-mj-sessionwiki', 'brokk-mj-build-cache', 'brokk-mj-worker-staging',
-  'brokk-mj-worker-launch', 'brokk-mj-session-runtime', 'brokk-mj-review-host',
-  'brokk-mj-profile-catalog', 'brokk-mj-github-relevance',
-  'brokk-mj-github-watch', 'brokk-mj-controller', 'brokk-mj-setup',
-  'brokk-mj-server', 'brokk-mj-daemon', 'brokk-mj-chat', 'brokk-mj-tui',
-  'brokk-mjolnir',
-];
 const NPM = [
   '@brokkai/mjolnir',
   '@brokkai/mjolnir-darwin-x64',
@@ -80,43 +60,9 @@ const ghSucceeds = (endpoint) => {
 }
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-const cargoMetadata = () => {
-  return JSON.parse(run('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1']));
-}
-const metadataPackages = () => {
-  return cargoMetadata().packages.filter(pkg => pkg.publish == null || pkg.publish.length > 0);
-}
-const assertPublishOrder = () => {
-  const packages = metadataPackages();
-  assert.deepEqual(packages.map(pkg => pkg.name).sort(), [...CRATES].sort(), 'publishable workspace packages differ from the release destination list');
-  const positions = new Map(CRATES.map((crate, index) => [crate, index]));
-  for (const pkg of packages) {
-    for (const dependency of pkg.dependencies) {
-      if (dependency.kind === 'dev' || !positions.has(dependency.name)) continue;
-      assert.ok(positions.get(dependency.name) < positions.get(pkg.name), `${pkg.name} is published before its dependency ${dependency.name}`);
-    }
-  }
-  const publishWorkflow = readFileSync('.github/workflows/publish.yml', 'utf8');
-  const loop = /for crate in ([\s\S]*?); do\n/.exec(publishWorkflow);
-  assert.ok(loop, 'publish.yml has no crate publication loop');
-  assert.deepEqual(loop[1].trim().split(/\s+/), CRATES, 'publish.yml crate order differs from release preflight');
-}
-const cratePath = (crate) => {
-  if (crate.length === 1) return `1/${crate}`;
-  if (crate.length === 2) return `2/${crate}`;
-  if (crate.length === 3) return `3/${crate[0]}/${crate}`;
-  return `${crate.slice(0, 2)}/${crate.slice(2, 4)}/${crate}`;
-}
 const registryJson = async (response) => {
   const text = await response.text();
   return text ? JSON.parse(text) : null;
-}
-const cratesIndex = async (crate) => {
-  const response = await fetch(`https://index.crates.io/${cratePath(crate)}`, {
-    headers: { 'user-agent': 'mjolnir-release-preflight' },
-  });
-  assert.equal(response.status, 200, `crates.io index lookup failed for ${crate}`);
-  return (await response.text()).split('\n').filter(Boolean).map(line => JSON.parse(line));
 }
 const npmVersion = async (pkg, wanted = version) => {
   return fetch(`https://registry.npmjs.org/${encodeURIComponent(pkg)}/${wanted}`, {
@@ -171,14 +117,6 @@ const destinationItem = () => {
   return item;
 }
 const destinationKind = () => destinationItem().kind;
-const destinationCrate = () => {
-  assert.equal(destinationKind(), 'crates.io');
-  const prefix = 'crates.io/';
-  assert.ok(destination.startsWith(prefix), `invalid crate destination: ${destination}`);
-  const crate = destination.slice(prefix.length);
-  assert.ok(CRATES.includes(crate), `unknown crate destination: ${destination}`);
-  return crate;
-}
 const destinationNpm = () => {
   assert.equal(destinationKind(), 'npm');
   const prefix = 'npm/';
@@ -212,16 +150,17 @@ const preflightRun = async () => {
   const bad = jobs.filter(job => !['success', 'skipped'].includes(job.conclusion));
   assert.deepEqual(bad.map(job => `${job.name}:${job.conclusion}`), [], 'preflight has failed, cancelled, or incomplete jobs');
   const required = [
-    'Verify release version', 'CI / Rust formatting', 'CI / Dependency licenses',
-    'CI / Tests (libraries)', 'CI / macOS / macOS (aarch64-apple-darwin)',
-    'CI / Windows / Windows (x86_64-pc-windows-msvc)',
-    'Generate release notices', 'Build worker x86_64-unknown-linux-musl',
-    'Build worker aarch64-unknown-linux-musl', 'Build x86_64-unknown-linux-gnu',
-    'Build aarch64-unknown-linux-gnu', 'Build macOS (x86_64-apple-darwin)',
-    'Build macOS (aarch64-apple-darwin)', 'Build x86_64-pc-windows-msvc',
+    'Verify release version',
+    'Go CI / Go build, vet and format', 'Go CI / Go tests (rest)',
+    'Go macOS / Go on macOS (aarch64-apple-darwin)',
+    'Go Windows / Go on Windows (x86_64-pc-windows-msvc)',
+    'Checks / Release, image and installer scripts',
+    'Checks / Web viewer unit and deterministic browser tests',
+    'Generate release notices', 'Build and package Linux',
+    'Build and package macOS', 'Build and package Windows',
+    'Move a Rust install to this release',
     'Publish daemon image / Build amd64', 'Publish daemon image / Build arm64',
-    'Package crates preflight', 'Package npm preflight', 'Create GitHub Release',
-    ...TARGETS.map(target => `Package ${target}`),
+    'Package npm preflight', 'Create GitHub Release',
   ];
   for (const name of required) {
     const job = jobs.find(item => item.name === name);
@@ -292,16 +231,20 @@ const verifyArchive = (archive, target) => {
       assert.ok(file.path && !file.path.startsWith('/') && !file.path.split('/').includes('..'), `${name} manifest has an unsafe path: ${file.path}`);
       const absolute = join(directory, ...file.path.split('/'));
       assert.equal(sha256(readFileSync(absolute)), file.sha256, `${name} hash mismatch for ${file.path}`);
+      // The Windows archive is packaged on Windows, where a file has no Unix
+      // mode: its manifest records what that host reports, not what unzip
+      // gives the file here.
+      if (extension === 'zip') continue;
       const mode = (statSync(absolute).mode & 0o777).toString(8).padStart(4, '0');
       assert.equal(mode, file.mode, `${name} mode mismatch for ${file.path}`);
     }
 
     const required = [
       'README.md', 'LICENSE', 'licenses/SOURCE.md', 'licenses/OFL-1.1.md',
-      'licenses/THIRD_PARTY_LICENSES.html', 'licenses/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt',
+      'licenses/THIRD_PARTY_GO_NOTICES.txt', 'licenses/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt',
     ];
     const executable = [];
-    if (target.endsWith('windows-msvc')) required.push('mj.exe');
+    if (target.endsWith('windows-msvc')) required.push('mj.exe', 'mj-voice-worker.exe');
     else {
       required.push('mj', 'mj-voice-worker');
       executable.push('mj', 'mj-voice-worker');
@@ -336,28 +279,31 @@ const verifyArchives = async (root, names = null) => {
     assert.match(expected, /^[a-f0-9]{64}$/);
     assert.equal(sha256(readFileSync(archive)), expected, `checksum mismatch for ${name}`);
     verifyArchive(archive, target);
+    // A Linux archive is also published under the name Go installs of 3.1.0
+    // look for: the same bytes, with a sidecar that names the copy.
+    for (const file of archiveFiles(target, tag).filter(file => file.startsWith('brokk-mjolnir-go-'))) {
+      if (file.endsWith('.sha256')) {
+        assert.equal(readFileSync(join(root, file), 'utf8'), `${expected}  ${file.slice(0, -'.sha256'.length)}\n`, `${file} does not name the copy of ${name}`);
+      } else {
+        assert.ok(readFileSync(join(root, file)).equals(readFileSync(archive)), `${file} is not a copy of ${name}`);
+      }
+    }
   }
 }
 const verifyBuild = async () => {
   await preflightRun();
   assert.equal(run('git', ['rev-parse', 'HEAD']).trim(), commit, 'checkout is not RELEASE_COMMIT');
-  assertPublishOrder();
-  const packages = metadataPackages();
-  assert.deepEqual(packages.map(pkg => pkg.name).sort(), [...CRATES].sort());
-  assert.ok(packages.every(pkg => pkg.version === version), 'a workspace package has the wrong version');
+  assert.equal(packageVersion(process.cwd()), version, 'the checkout does not build the proposed version');
   const names = artifactNames(plan.preflight_run_id);
   for (const required of [
     ...TARGETS.map(target => `archive-${target}`),
-    `crate-packages-${tag}`, `npm-tarballs-${tag}`, `release-preflight-${tag}`,
+    `npm-tarballs-${tag}`, `release-preflight-${tag}`,
   ]) assert.ok(names.has(required), `preflight artifact is missing: ${required}`);
   const temp = mkdtempSync(join(tmpdir(), 'mj-preflight-build-'));
   try {
     downloadArtifact(plan.preflight_run_id, `release-preflight-${tag}`, join(temp, 'metadata'));
     const metadata = JSON.parse(readFileSync(join(temp, 'metadata', 'release-preflight.json'), 'utf8'));
     assert.deepEqual(metadata, { commit, tag, publication: false });
-    downloadArtifact(plan.preflight_run_id, `crate-packages-${tag}`, join(temp, 'crates'));
-    const crateFiles = new Set(readdirSync(join(temp, 'crates')));
-    for (const crate of CRATES) assert.ok(crateFiles.has(`${crate}-${version}.crate`), `missing crate package ${crate}`);
     downloadArtifact(plan.preflight_run_id, `npm-tarballs-${tag}`, join(temp, 'npm'));
     const npmFiles = new Set(readdirSync(join(temp, 'npm')));
     for (const file of [
@@ -372,11 +318,10 @@ const verifyBuild = async () => {
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
-  console.log(`build: exact preflight ${plan.preflight_run_id} at ${commit} (${tag}) contains CI/build/package evidence and validated archives, crates, npm tarballs, and a non-publication marker`);
+  console.log(`build: exact preflight ${plan.preflight_run_id} at ${commit} (${tag}) contains CI/build/package evidence and validated archives, npm tarballs, and a non-publication marker`);
 }
 
 const verifyVersion = async () => {
-  assertPublishOrder();
   const kind = destinationKind();
   if (kind === 'github-release') {
     assert.equal(run('git', ['ls-remote', '--tags', 'origin', `refs/tags/${tag}`]).trim(), '', `remote tag ${tag} already exists`);
@@ -384,11 +329,6 @@ const verifyVersion = async () => {
     const latest = JSON.parse(gh(['api', `repos/${REPO}/releases/latest`]));
     assert.equal(latest.tag_name, plan.previous_release_tag, 'GitHub latest-release feed is not the configured previous release');
     console.log(`version: GitHub release/tag ${tag} is unused and the latest-release feed still names ${plan.previous_release_tag}`);
-  } else if (kind === 'crates.io') {
-    const crate = destinationCrate();
-    const records = await cratesIndex(crate);
-    assert.equal(records.some(record => record.vers === version), false, `${crate} ${version} already exists on crates.io`);
-    console.log(`version: ${crate} ${version} is unused on crates.io`);
   } else if (kind === 'npm') {
     const pkg = destinationNpm();
     const response = await npmVersion(pkg);
@@ -442,19 +382,6 @@ const verifyAuthorization = async () => {
     }
     assert.match(publishImageWorkflow, /permissions:\n  contents: read\n  packages: write/);
     console.log('authorization: the configured GitHub token built and published both GHCR v2.81.1 architectures from the previous release commit, and the current image workflow has packages:write');
-  } else if (kind === 'crates.io') {
-    const runId = authorizationRuns.crates_run_id;
-    assert.ok(runId, 'plan is missing authorization_runs.crates_run_id');
-    assertRunContext(runId, {
-      name: 'Publish to crates.io', event: 'workflow_dispatch',
-      head_sha: commit, conclusion: 'success',
-    });
-    assertGitHubJob(runId, 'Verify crates.io trusted publishing');
-    const deployments = ghJson(`repos/${REPO}/deployments?per_page=100`);
-    assert.ok(deployments.some(item => item.environment === 'crates-io' && item.sha === commit), 'no current crates-io environment deployment is recorded for the release commit');
-    verifyTrustedPublisherArtifact({ runId, name: `crates-trusted-publishing-preflight-${tag}`, provider: 'crates.io', environment: 'crates-io', packages: CRATES });
-    assert.match(cratesWorkflow, /environment: crates-io\n[\s\S]*id-token: write/);
-    console.log(`authorization: the current ${runId} run exchanged GitHub OIDC for a crates.io token and verified all ${CRATES.length} crate trust configurations`);
   } else if (kind === 'npm') {
     const runId = authorizationRuns.npm_run_id;
     assert.ok(runId, 'plan is missing authorization_runs.npm_run_id');
@@ -485,22 +412,8 @@ const githubReleasePublished = async () => {
   assert.equal(release.tagName, tag);
   assert.equal(release.isDraft, false);
   assert.ok(release.publishedAt, 'GitHub release has no publication timestamp');
-  const expected = new Set(['daemon-image.txt']);
-  for (const target of TARGETS) {
-    const suffix = target.endsWith('windows-msvc') ? 'zip' : 'tar.gz';
-    expected.add(`brokk-mjolnir-${tag}-${target}.${suffix}`);
-    expected.add(`brokk-mjolnir-${tag}-${target}.${suffix}.sha256`);
-  }
+  const expected = new Set(releaseAssets(tag));
   const assets = new Map(release.assets.map(asset => [asset.name, asset]));
-  // The Go build is published for Linux only when it passed check-go-linux:
-  // both archives with their sidecars, or none of them.
-  const go = ['amd64', 'arm64'].flatMap(arch => {
-    const name = `brokk-mjolnir-go-${tag}-linux-${arch}.tar.gz`;
-    return [name, `${name}.sha256`];
-  });
-  const goPublished = go.filter(name => assets.has(name));
-  assert.ok(goPublished.length === 0 || goPublished.length === go.length, `GitHub release has part of the Go build: ${goPublished.join(', ')}`);
-  for (const name of goPublished) expected.add(name);
   for (const name of expected) {
     assert.ok(assets.has(name), `GitHub release is missing ${name}`);
     assert.ok(assets.get(name).size > 0, `GitHub release asset is empty: ${name}`);
@@ -526,25 +439,8 @@ const githubReleasePublished = async () => {
 
   const latest = JSON.parse(gh(['api', `repos/${REPO}/releases/latest`]));
   assert.equal(latest.tag_name, tag, 'GitHub latest update feed does not point at this release');
-  console.log(`github/BrokkAi/mjolnir-release: ${release.url} is published with all ${expected.size} verified assets${goPublished.length ? ' (with the Go build)' : ''}, tag ${tag} resolves to ${commit}, and it is the latest update feed`);
+  console.log(`github/BrokkAi/mjolnir-release: ${release.url} is published with all ${expected.size} verified assets, tag ${tag} resolves to ${commit}, and it is the latest update feed`);
 }
-const cratesPublished = async () => {
-  for (const crate of CRATES) {
-    const records = await cratesIndex(crate);
-    const record = records.find(item => item.vers === version);
-    assert.ok(record, `${crate} ${version} is missing from crates.io`);
-    assert.equal(record.yanked, false, `${crate} ${version} is unexpectedly yanked`);
-    const response = await fetch(`https://static.crates.io/crates/${crate}/${crate}-${version}.crate`, {
-      headers: { 'user-agent': 'mjolnir-release-preflight' },
-    });
-    assert.equal(response.status, 200, `download failed for ${crate} ${version}`);
-    const bytes = Buffer.from(await response.arrayBuffer());
-    assert.equal(sha256(bytes), record.cksum, `downloaded checksum mismatch for ${crate} ${version}`);
-    assert.ok(bytes.length > 0);
-  }
-  console.log(`crates.io: all ${CRATES.length} packages at ${version} are published, unyanked, downloadable, and match registry checksums`);
-}
-
 const npmPublished = async () => {
   for (const pkg of NPM) {
     const response = await npmVersion(pkg);
@@ -607,7 +503,6 @@ else if (mode === 'authorization') await verifyAuthorization();
 else {
   const kind = destinationKind();
   if (kind === 'github-release') await githubReleasePublished();
-  else if (kind === 'crates.io') await cratesPublished();
   else if (kind === 'npm') await npmPublished();
   else if (kind === 'container-image') await imagePublished();
   else if (kind === 'homebrew') await homebrewPublished();

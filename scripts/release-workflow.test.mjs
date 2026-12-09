@@ -1,116 +1,471 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
-import { BUILDS, TARGETS, planRelease } from './plan-release.mjs';
+import { runStep } from './lib/workflow-step.mjs';
+import { BUILDS, TARGETS, archiveFiles, planRelease, releaseAssets } from './plan-release.mjs';
 
 const root = resolve(import.meta.dirname, '..');
-// Exercise the shell shipped in the workflow, so fixtures verify its observable
-// behavior rather than maintaining a second copy of the publication algorithm.
-function runStep(workflow, name) {
-  const rest = workflow.split(`      - name: ${name}\n`)[1];
-  assert.ok(rest, `missing step ${name}`);
-  const body = rest.split('        run: |\n')[1];
-  assert.ok(body, `missing shell for ${name}`);
-  const lines = [];
-  for (const line of body.split('\n')) {
-    if (line && !line.startsWith('          ')) break;
-    lines.push(line.slice(10));
-  }
-  return lines.join('\n');
-}
+const TAG = 'v1.2.3';
+const COMMIT = 'a'.repeat(40);
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'mj-release-workflow-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  mkdirSync(join(dir, 'scripts'));
-  copyFileSync(join(root, 'scripts/write-release-manifest.mjs'), join(dir, 'scripts/write-release-manifest.mjs'));
   return dir;
 }
+function bash(script, options) {
+  return spawnSync('bash', ['-euo', 'pipefail', '-c', script], { encoding: 'utf8', ...options });
+}
+function executable(path, text) {
+  writeFileSync(path, `#!/bin/bash\nset -euo pipefail\n${text}\n`, { mode: 0o755 });
+}
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const workflowFile = name => readFileSync(join(root, '.github/workflows', name), 'utf8');
 
-const release = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
-for (const target of ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', 'x86_64-apple-darwin', 'aarch64-apple-darwin', 'x86_64-pc-windows-msvc']) {
-  test(`archive assembly preserves binaries, modes, notices and checksum for ${target}`, t => {
+const release = workflowFile('release.yml');
+function jobBlocks(workflow) {
+  const blocks = {};
+  for (const part of workflow.split(/\n  (?=[\w-]+:\n)/).slice(1)) {
+    blocks[part.slice(0, part.indexOf(':'))] = part;
+  }
+  return blocks;
+}
+const jobs = jobBlocks(release.slice(release.indexOf('\njobs:\n')));
+// Each upload-artifact step of a job: the artifact's name and the paths it names.
+function uploads(block) {
+  return [...block.matchAll(/uses: actions\/upload-artifact@v\d+\n(?: {8}if: .+\n)? {8}with:\n {10}name: (.+)\n {10}path: (\|\n(?: {12}.+\n)+|.+\n)/g)]
+    .map(match => ({
+      name: match[1].trim(),
+      paths: match[2].startsWith('|') ? match[2].split('\n').slice(1).map(line => line.trim()).filter(Boolean) : [match[2].trim()],
+    }));
+}
+const atTag = text => text.replaceAll('${{ env.RELEASE_TAG }}', TAG);
+
+// release.yml runs a build job only when the plan names it, and the plan
+// reuses artifacts by name, so both sides must name the same jobs, artifacts
+// and files. Each job hands go/scripts/package-release.sh the tag, the commit
+// and the notices it downloaded, and uploads what that script's interface
+// says it writes for the runner's operating system.
+const RUNNERS = { linux: 'ubuntu-latest', macos: 'macos-latest', windows: 'windows-latest' };
+for (const [build, artifacts] of Object.entries(BUILDS)) {
+  test(`build-${build} packages on ${RUNNERS[build]} and uploads exactly the files the release plan names`, t => {
+    const block = jobs[`build-${build}`];
+    assert.ok(block, `release.yml has no build-${build} job`);
+    assert.match(block, new RegExp(`^    runs-on: ${RUNNERS[build]}$`, 'm'));
+    // One runner each: the organisation's macOS runners are capped.
+    assert.doesNotMatch(block, /^    strategy:/m);
+    assert.ok(block.includes(`contains(fromJSON(needs.verify-version.outputs.build), '${build}')`));
+
     const dir = fixture(t);
-    const mac = target.endsWith('-apple-darwin');
-    const windows = target === 'x86_64-pc-windows-msvc';
-    const binaries = windows ? ['mj.exe'] : ['mj', 'mj-voice-worker'];
-    if (mac) binaries.push('mj-worker');
-    const native = join(dir, 'native');
-    mkdirSync(native, { recursive: true });
-    for (const binary of binaries) writeFileSync(join(native, binary), binary);
-    // A Windows controller drives Linux containers and SSH hosts only.
-    const workerTriples = ['x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl'];
-    if (!windows) workerTriples.push('x86_64-apple-darwin', 'aarch64-apple-darwin');
-    for (const triple of workerTriples) {
-      const worker = `mj-worker-${triple}`;
-      mkdirSync(join(dir, 'workers', worker), { recursive: true });
-      writeFileSync(join(dir, 'workers', worker, 'mj-worker'), worker);
-      binaries.push(worker);
-    }
-    mkdirSync(join(dir, 'licenses/native'), { recursive: true });
-    for (const file of ['README.md', 'LICENSE', 'licenses/SOURCE.md', 'licenses/OFL-1.1.md', 'licenses/native/notice']) {
-      writeFileSync(join(dir, file), file);
-    }
-    mkdirSync(join(dir, 'release-notices'));
-    for (const file of ['THIRD_PARTY_LICENSES.html', 'SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt']) {
-      writeFileSync(join(dir, 'release-notices', file), `generated for this tag: ${file}`);
-    }
-    const job = `package-${target}`;
-    const block = release.split(`  ${job}:\n`)[1].split(/\n  [\w-]+:\n/)[0];
-    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', runStep(block, 'Package archive')], {
-      cwd: dir, encoding: 'utf8', env: { ...process.env, RELEASE_TAG: 'v1.2.3', RELEASE_COMMIT: 'a'.repeat(40) },
+    const files = artifacts.flatMap(artifact => archiveFiles(artifact.slice('archive-'.length), TAG));
+    mkdirSync(join(dir, 'go/scripts'), { recursive: true });
+    executable(join(dir, 'go/scripts/package-release.sh'), `
+printf '%s\\n' "$@" > "$FIXTURE/arguments"
+out=""
+while (($#)); do
+  if [ "$1" = --out ]; then out="$2"; fi
+  shift
+done
+mkdir -p "$out"
+for file in $PACKAGED; do printf '%s' "$file" > "$out/$file"; done`);
+    const notices = block.match(/uses: actions\/download-artifact@v\d+\n {8}with:\n {10}name: release-notices\n {10}path: (.+)\n/);
+    assert.ok(notices, 'the job does not download the release notices');
+    const result = bash(runStep(block, 'Package archives'), {
+      cwd: dir, env: { ...process.env, FIXTURE: dir, PACKAGED: files.join(' '), RELEASE_TAG: TAG, RELEASE_COMMIT: COMMIT },
     });
     assert.equal(result.status, 0, result.stderr);
-    const name = `brokk-mjolnir-v1.2.3-${target}`;
-    for (const binary of binaries) {
-      assert.equal(readFileSync(join(dir, name, binary), 'utf8'), binary);
-      if (!windows) assert.equal(statSync(join(dir, name, binary)).mode & 0o777, 0o755);
-    }
-    if (windows) {
-      // The updater and installer expect one top-level directory holding the binaries.
-      const listing = spawnSync('unzip', ['-Z1', `${name}.zip`], { cwd: dir, encoding: 'utf8' });
-      assert.equal(listing.status, 0, listing.stderr);
-      const entries = listing.stdout.split('\n').filter(Boolean);
-      assert.ok(entries.every(entry => entry.startsWith(`${name}/`)), listing.stdout);
-      for (const binary of binaries) assert.ok(entries.includes(`${name}/${binary}`), binary);
-    }
-    assert.ok(readdirSync(join(dir, name, 'licenses/native')).includes('notice'));
-    const releaseManifest = JSON.parse(readFileSync(join(dir, name, 'release-manifest.json'), 'utf8'));
+    const args = readFileSync(join(dir, 'arguments'), 'utf8').trim().split('\n');
+    assert.equal(args.length, 8, args.join(' '));
+    const options = Object.fromEntries([0, 2, 4, 6].map(index => [args[index], args[index + 1]]));
     assert.deepEqual(
-      { schema: releaseManifest.schema, tag: releaseManifest.tag, version: releaseManifest.version, commit: releaseManifest.commit, target: releaseManifest.target },
-      { schema: 1, tag: 'v1.2.3', version: '1.2.3', commit: 'a'.repeat(40), target },
+      { tag: options['--tag'], commit: options['--commit'], notices: options['--notices'] },
+      { tag: TAG, commit: COMMIT, notices: notices[1].trim() },
     );
-    const manifestFiles = new Map(releaseManifest.files.map(file => [file.path, file]));
-    for (const binary of binaries) {
-      assert.equal(manifestFiles.get(binary)?.mode, windows ? '0644' : '0755');
+
+    const uploaded = uploads(block);
+    assert.deepEqual(uploaded.map(upload => upload.name), artifacts);
+    for (const upload of uploaded) {
+      const expected = archiveFiles(upload.name.slice('archive-'.length), TAG);
+      assert.deepEqual(upload.paths.map(atTag), expected.map(file => `${options['--out']}/${file}`));
+      for (const path of upload.paths.map(atTag)) assert.ok(existsSync(join(dir, path)), `${path} was not packaged`);
     }
-    for (const file of ['THIRD_PARTY_LICENSES.html', 'SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt']) {
-      assert.equal(readFileSync(join(dir, name, 'licenses', file), 'utf8'), `generated for this tag: ${file}`);
-    }
-    const checksum = spawnSync('shasum', ['-a', '256', '-c', `${name}.${windows ? 'zip' : 'tar.gz'}.sha256`], { cwd: dir, encoding: 'utf8' });
-    assert.equal(checksum.status, 0, checksum.stderr);
+    assert.deepEqual(readdirSync(join(dir, options['--out'])).sort(), files.toSorted());
   });
 }
 
-const npmWorkflow = readFileSync(join(root, '.github/workflows/publish-npm.yml'), 'utf8');
+test('release.yml has one build job for each build of the release plan and no other', () => {
+  const builds = Object.keys(jobs).filter(job => job.startsWith('build-')).map(job => job.slice('build-'.length));
+  assert.deepEqual(builds.sort(), Object.keys(BUILDS).sort());
+  assert.deepEqual(Object.values(BUILDS).flat().sort(), TARGETS.map(target => `archive-${target}`).sort());
+  assert.deepEqual(uploads(jobs['release-notices']).map(upload => upload.name), ['release-notices']);
+  // No other job may add to what the release job downloads as archive-*.
+  for (const [job, block] of Object.entries(jobs)) {
+    if (job.startsWith('build-') || job === 'import') continue;
+    for (const upload of uploads(block)) assert.doesNotMatch(upload.name, /^archive-/, job);
+  }
+});
 
-const publishImage = readFileSync(join(root, '.github/workflows/publish-daemon-image.yml'), 'utf8');
+// The archives a build job staged, as the release job downloads them.
+function stagedArchives(dir) {
+  const staged = join(dir, 'artifacts');
+  mkdirSync(staged);
+  for (const target of TARGETS) {
+    const [archive, , copy] = archiveFiles(target, TAG);
+    const bytes = Buffer.alloc(70 * 1024, target);
+    for (const name of copy ? [archive, copy] : [archive]) {
+      writeFileSync(join(staged, name), bytes);
+      writeFileSync(join(staged, `${name}.sha256`), `${sha256(bytes)}  ${name}\n`);
+    }
+  }
+  return staged;
+}
+const linux = archiveFiles('x86_64-unknown-linux-gnu', TAG);
+const differentCopy = Buffer.alloc(70 * 1024, 'another build');
+for (const { label, damage, passes = false } of [
+  { label: 'accepts the fourteen files a release publishes', damage: () => {}, passes: true },
+  { label: 'refuses a missing checksum sidecar', damage: staged => rmSync(join(staged, archiveFiles('x86_64-pc-windows-msvc', TAG)[1])) },
+  { label: 'refuses a missing transitional Linux name', damage: staged => { rmSync(join(staged, linux[2])); rmSync(join(staged, linux[3])); } },
+  { label: 'refuses a file a release does not publish', damage: staged => writeFileSync(join(staged, `brokk-mjolnir-${TAG}-riscv64-unknown-linux-gnu.tar.gz`), 'extra') },
+  { label: 'refuses an archive that does not match its checksum', damage: staged => writeFileSync(join(staged, archiveFiles('aarch64-apple-darwin', TAG)[0]), 'damaged') },
+  {
+    label: 'refuses a transitional Linux name that is not a copy of its archive',
+    damage: staged => {
+      writeFileSync(join(staged, linux[2]), differentCopy);
+      writeFileSync(join(staged, linux[3]), `${sha256(differentCopy)}  ${linux[2]}\n`);
+    },
+  },
+]) {
+  test(`the release job ${label}`, t => {
+    const dir = fixture(t);
+    const staged = stagedArchives(dir);
+    assert.deepEqual(readdirSync(staged).sort(), releaseAssets(TAG).filter(name => name !== 'daemon-image.txt').sort());
+    damage(staged);
+    const result = bash(runStep(jobs.release, 'Check the staged archives'), {
+      cwd: staged, env: { ...process.env, RELEASE_TAG: TAG },
+    });
+    if (passes) assert.equal(result.status, 0, result.stderr);
+    else assert.notEqual(result.status, 0, result.stdout);
+  });
+}
+
+// The draft must hold exactly what was staged before it can be published.
+for (const { label, publish, passes = false } of [
+  { label: 'accepts a draft holding the fifteen staged files', publish: () => {}, passes: true },
+  { label: 'refuses a draft that lost an asset', publish: published => rmSync(join(published, linux[3])) },
+  { label: 'refuses a draft with an asset nobody staged', publish: published => writeFileSync(join(published, 'latest.yml'), 'desktop') },
+  { label: 'refuses a draft whose asset differs from the staged file', publish: published => writeFileSync(join(published, 'daemon-image.txt'), 'another image\n') },
+]) {
+  test(`the release job ${label}`, t => {
+    const dir = fixture(t);
+    stagedArchives(dir);
+    writeFileSync(join(dir, 'daemon-image.txt'), 'ghcr.io/test/mjolnir/daemon:1.2.3@sha256:abc\n');
+    const published = join(dir, 'published');
+    cpSync(join(dir, 'artifacts'), published, { recursive: true });
+    copyFileSync(join(dir, 'daemon-image.txt'), join(published, 'daemon-image.txt'));
+    assert.deepEqual(readdirSync(published).sort(), releaseAssets(TAG).toSorted());
+    publish(published);
+    mkdirSync(join(dir, 'bin'));
+    executable(join(dir, 'bin/gh'), `
+[ "$1 $2 $3" = "release download ${TAG}" ]
+while (($#)); do
+  if [ "$1" = --dir ]; then cp "$FIXTURE/published/"* "$2/"; fi
+  shift
+done`);
+    const result = bash(runStep(jobs.release, 'Verify uploaded draft assets'), {
+      cwd: dir,
+      env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, FIXTURE: dir, RELEASE_TAG: TAG, GITHUB_REPOSITORY: 'test/mjolnir' },
+    });
+    if (passes) assert.equal(result.status, 0, result.stderr);
+    else assert.notEqual(result.status, 0, result.stdout);
+  });
+}
+
+// The gate: a release is published only if an install of the last Rust
+// release moves to the new Linux archive. The Rust side is a published
+// release, pinned, and is unpacked apart from the new archive because a
+// preflight may carry the same tag as that release.
+const gate = jobs['switch-from-rust'];
+const lastRustRelease = gate.match(/^      LAST_RUST_RELEASE: (v\d+\.\d+\.\d+)$/m)?.[1];
+function archive(dir, name, marker) {
+  mkdirSync(join(dir, 'build', name), { recursive: true });
+  writeFileSync(join(dir, 'build', name, 'mj'), marker);
+  const packed = spawnSync('tar', ['czf', join(dir, `${name}.tar.gz`), '-C', join(dir, 'build'), name]);
+  assert.equal(packed.status, 0, String(packed.stderr));
+  rmSync(join(dir, 'build'), { recursive: true });
+  writeFileSync(join(dir, `${name}.tar.gz.sha256`), `${sha256(readFileSync(join(dir, `${name}.tar.gz`)))}  ${name}.tar.gz\n`);
+}
+for (const { label, tag, corrupt = false } of [
+  { label: 'a new version', tag: 'v9.9.9' },
+  { label: "a preflight of the last Rust release's own tag", tag: lastRustRelease },
+  { label: 'a Rust archive that does not match its checksum', tag: 'v9.9.9', corrupt: true },
+]) {
+  test(`the gate hands the store from the last Rust release to ${label}`, t => {
+    assert.equal(lastRustRelease, 'v3.1.0');
+    const dir = fixture(t);
+    const work = join(dir, 'switch');
+    mkdirSync(join(dir, 'bin'));
+    mkdirSync(join(dir, 'tests/e2e'), { recursive: true });
+    executable(join(dir, 'bin/gh'), `
+printf '%s\\n' "$*" > "$FIXTURE/gh-arguments"
+while (($#)); do
+  if [ "$1" = --dir ]; then cp "$FIXTURE/rust-release/"* "$2/"; fi
+  shift
+done`);
+    executable(join(dir, 'bin/python3'), `
+printf '%s\\n' "$@" > "$FIXTURE/python-arguments"
+while (($#)); do
+  case "$1" in --rust|--go) cat "$2/mj" >> "$FIXTURE/builds"; echo >> "$FIXTURE/builds" ;; esac
+  shift
+done`);
+    const rust = `brokk-mjolnir-${lastRustRelease}-x86_64-unknown-linux-gnu`;
+    const next = `brokk-mjolnir-${tag}-x86_64-unknown-linux-gnu`;
+    mkdirSync(join(dir, 'rust-release'));
+    archive(join(dir, 'rust-release'), rust, 'the Rust build');
+    if (corrupt) writeFileSync(join(dir, 'rust-release', `${rust}.tar.gz.sha256`), `${'0'.repeat(64)}  ${rust}.tar.gz\n`);
+    // The artifact download step puts the new archive where its `path` says.
+    const download = gate.match(/name: archive-x86_64-unknown-linux-gnu\n {10}path: (.+)\n/);
+    assert.equal(join(dir, download[1].trim()), work);
+    mkdirSync(work);
+    archive(work, next, 'the new build');
+    const env = {
+      ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, FIXTURE: dir,
+      RELEASE_TAG: tag, LAST_RUST_RELEASE: lastRustRelease, MJ_RELIABILITY_ARTIFACTS: join(dir, 'evidence'),
+    };
+    const fetched = bash(runStep(gate, "Download the last Rust release's x86_64 Linux archive"), { cwd: dir, env });
+    assert.equal(fetched.status, 0, fetched.stderr);
+    assert.equal(
+      readFileSync(join(dir, 'gh-arguments'), 'utf8').trim(),
+      `release download ${lastRustRelease} --repo BrokkAi/mjolnir --dir switch/rust --pattern ${rust}.tar.gz --pattern ${rust}.tar.gz.sha256`,
+    );
+    const step = gate.split('      - name: Hand one store from the Rust release to this release, one way\n')[1].split('\n      - ')[0];
+    assert.match(step, /^        working-directory: switch$/m);
+    const result = bash(runStep(gate, 'Hand one store from the Rust release to this release, one way'), { cwd: work, env });
+    if (corrupt) {
+      assert.notEqual(result.status, 0);
+      assert.ok(!existsSync(join(dir, 'python-arguments')), 'the switch ran on an archive that failed its checksum');
+      return;
+    }
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(
+      readFileSync(join(dir, 'python-arguments'), 'utf8').trim().split('\n'),
+      ['../tests/e2e/implementation_switch.py', '--rust', `rust/${rust}`, '--go', next],
+    );
+    assert.equal(readFileSync(join(dir, 'builds'), 'utf8'), 'the Rust build\nthe new build\n');
+  });
+}
+
+// Nothing may make the gate, or any other job, pass when it failed: the only
+// step allowed to fail without failing the release is the announcement.
+test('the gate decides the release', () => {
+  const tolerant = [...release.matchAll(/^ *continue-on-error:.*$/gm)];
+  assert.equal(tolerant.length, 1);
+  const announcement = jobs.release.split('      - name: Announce release on Discord\n')[1];
+  assert.match(announcement, /^        continue-on-error: true$/m);
+  const needs = jobs.release.match(/^    needs: \[(.+)\]$/m)[1].split(', ');
+  assert.ok(needs.includes('switch-from-rust'));
+  assert.ok(jobs.release.includes("(needs.switch-from-rust.result == 'success' || needs.verify-version.outputs.gate != 'true') &&"));
+  assert.ok(gate.includes("needs.verify-version.outputs.gate == 'true'"));
+  assert.match(gate, /^    needs: \[verify-version, import, build-linux\]$/m);
+});
+
+// A job that reads needs.<job> without listing the job gets an empty string
+// and no error, which is how the release once ran CI on the wrong commit.
+test('every job of release.yml lists the jobs whose results and outputs it reads', () => {
+  for (const [job, block] of Object.entries(jobs)) {
+    const declared = block.match(/^    needs: (?:\[(.+)\]|(.+))$/m);
+    const needs = new Set((declared?.[1] ?? declared?.[2] ?? '').split(', ').filter(Boolean));
+    for (const reference of block.matchAll(/needs\.([\w-]+)\./g)) {
+      assert.ok(needs.has(reference[1]), `${job} reads needs.${reference[1]} without needing it`);
+    }
+    for (const needed of needs) assert.ok(jobs[needed], `${job} needs ${needed}, which is not a job`);
+  }
+});
+
+// The workflows a release runs. Each one release.yml calls must accept the
+// inputs it is given, and each test workflow must check out the commit it is
+// handed in every job, or the release would test another commit.
+function workflowCallInputs(workflow) {
+  const section = workflow.split('\n  workflow_call:\n')[1]?.split(/\n  \w/)[0];
+  if (section === undefined) return null;
+  return [...section.matchAll(/^      (\w+):$/gm)].map(match => match[1]);
+}
+test('release.yml calls only Go and script checks, each on the released commit', () => {
+  const called = {};
+  for (const [job, block] of Object.entries(jobs)) {
+    const uses = block.match(/^    uses: \.\/\.github\/workflows\/(.+)$/m);
+    if (!uses) continue;
+    const inputs = block.split('\n    with:\n')[1]?.split(/\n    \w/)[0] ?? '';
+    called[job] = { workflow: uses[1], inputs: [...inputs.matchAll(/^      (\w+):/gm)].map(match => match[1]), block };
+  }
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(called).map(([job, { workflow }]) => [job, workflow])),
+    {
+      'publish-daemon-image': 'publish-daemon-image.yml',
+      ci: 'go.yml',
+      'ci-macos': 'go-macos.yml',
+      'ci-windows': 'go-windows.yml',
+      checks: 'checks.yml',
+      desktop: 'desktop.yml',
+    },
+  );
+  for (const [job, { workflow, inputs, block }] of Object.entries(called)) {
+    const accepted = workflowCallInputs(workflowFile(workflow));
+    assert.ok(accepted, `${workflow} cannot be called`);
+    for (const input of inputs) assert.ok(accepted.includes(input), `${job} passes ${input}, which ${workflow} does not accept`);
+    assert.ok(block.includes('commit: ${{ needs.verify-version.outputs.commit }}'), `${job} is not given the released commit`);
+  }
+  for (const job of ['ci', 'ci-macos', 'ci-windows', 'checks']) {
+    const workflow = workflowFile(called[job].workflow);
+    assert.match(workflow, /^  CI_COMMIT: \$\{\{ inputs\.commit \|\| github\.sha \}\}$/m);
+    const checkouts = workflow.match(/uses: actions\/checkout@v\d+/g).length;
+    assert.equal((workflow.match(/ref: \$\{\{ env\.CI_COMMIT \}\}/g) || []).length, checkouts, `${called[job].workflow} has a job that checks out another commit`);
+    // The release publishes only when each of them passed.
+    assert.ok(jobs.release.includes(`needs.${job}.result == 'success'`), `the release does not wait for ${job}`);
+  }
+  // The only workflow a release starts by dispatch is npm's, for a backfill.
+  assert.deepEqual([...release.matchAll(/gh workflow run (\S+)/g)].map(match => match[1]), ['publish-npm.yml']);
+  // The Rust toolchain builds nothing a release ships or checks.
+  for (const workflow of [release, workflowFile('publish-npm.yml'), workflowFile('checks.yml')]) {
+    assert.doesNotMatch(workflow, /\bcargo\b|rust-toolchain|Cargo\.(toml|lock)/);
+  }
+});
+
+// The tag must name the version the commit builds, whose one owner is the Go
+// constant PackageVersion.
+for (const { label, tag, passes } of [
+  { label: 'accepts the tag of the committed PackageVersion', tag: 'v4.5.6', passes: true },
+  { label: 'refuses a tag that names another version', tag: 'v4.5.7', passes: false },
+]) {
+  test(`verify-version ${label}`, t => {
+    const dir = fixture(t);
+    mkdirSync(join(dir, '.release-tooling/scripts'), { recursive: true });
+    copyFileSync(join(root, 'scripts/package-version.mjs'), join(dir, '.release-tooling/scripts/package-version.mjs'));
+    mkdirSync(join(dir, 'go/internal/core'), { recursive: true });
+    writeFileSync(join(dir, 'go/internal/core/worker_build.go'), 'package core\n\nconst PackageVersion = "4.5.6"\n');
+    const git = (...args) => {
+      const result = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git('init', '--quiet');
+    git('add', 'go');
+    git('commit', '--quiet', '--message', 'Release 4.5.6');
+    const output = join(dir, 'github-output');
+    writeFileSync(output, '');
+    const result = bash(runStep(jobs['verify-version'], 'Check the tag against the Go PackageVersion'), {
+      cwd: dir, env: { ...process.env, RELEASE_TAG: tag, GITHUB_OUTPUT: output },
+    });
+    if (!passes) {
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /v4\.5\.7 does not name this commit's version, 4\.5\.6/);
+      assert.equal(readFileSync(output, 'utf8'), '');
+      return;
+    }
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(output, 'utf8'), `version=4.5.6\ncommit=${git('rev-parse', 'HEAD')}\n`);
+  });
+}
+
+// The plan step hands the planner its inputs in the order it reads them, and
+// every job reads the plan through verify-version's outputs.
+test('verify-version publishes every output of the release plan', t => {
+  const dir = fixture(t);
+  mkdirSync(join(dir, '.release-tooling/scripts'), { recursive: true });
+  copyFileSync(join(root, 'scripts/plan-release.mjs'), join(dir, '.release-tooling/scripts/plan-release.mjs'));
+  const output = join(dir, 'github-output');
+  writeFileSync(output, '');
+  const sources = { 'archive-x86_64-pc-windows-msvc': 7, 'release-notices': 9 };
+  const result = bash(runStep(jobs['verify-version'], 'Plan the release'), {
+    cwd: dir, env: { ...process.env, SOURCES: JSON.stringify(sources), RELEASE_PUBLISHED: 'false', PREFLIGHT: 'true', GITHUB_OUTPUT: output },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const planned = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+  assert.deepEqual(planned, {
+    import: JSON.stringify([{ artifact: 'archive-x86_64-pc-windows-msvc', run: 7 }, { artifact: 'release-notices', run: 9 }]),
+    build: JSON.stringify(['linux', 'macos']),
+    notices: 'false',
+    gate: 'true',
+    publish_release: 'false',
+  });
+  const outputs = jobs['verify-version'].split('\n    outputs:\n')[1].split('\n    steps:\n')[0];
+  const fromPlan = [...outputs.matchAll(/^      (\w+): \$\{\{ steps\.plan\.outputs\.(\w+) \}\}$/gm)];
+  assert.deepEqual(fromPlan.map(match => match[2]).sort(), Object.keys(planned).sort());
+  for (const [, name, source] of fromPlan) assert.equal(name, source);
+  for (const reference of release.matchAll(/needs\.verify-version\.outputs\.(\w+)/g)) {
+    assert.match(outputs, new RegExp(`^      ${reference[1]}: `, 'm'), `verify-version has no output ${reference[1]}`);
+  }
+});
+
+// The artifact listing of a release run that packaged everything, with the
+// artifacts of the checks beside the archives.
+const packagedRun = [...TARGETS.map(target => `archive-${target}`), 'release-notices', 'web-viewer-deterministic', 'npm-tarballs-v1.2.3'];
+const without = (...names) => packagedRun.filter(name => !names.includes(name));
+const archivesOf = (...builds) => builds.flatMap(build => BUILDS[build]);
+for (const { label, available, releasePublished, preflight = false, expected } of [
+  {
+    label: 'a tag with no earlier run builds everything',
+    available: [],
+    releasePublished: false,
+    expected: { import: [], build: ['linux', 'macos', 'windows'], notices: true, gate: true, publishRelease: true },
+  },
+  {
+    label: 'a run that packaged every archive is only gated and published',
+    available: packagedRun,
+    releasePublished: false,
+    expected: { import: TARGETS.map(target => `archive-${target}`), build: [], notices: false, gate: true, publishRelease: true },
+  },
+  {
+    // A build uploads both of its archives, so the job runs again rather than
+    // importing the one archive that survived.
+    label: 'a missing archive rebuilds only its own operating system, with the notices it had',
+    available: without('archive-aarch64-apple-darwin'),
+    releasePublished: false,
+    expected: { import: [...archivesOf('linux', 'windows'), 'release-notices'], build: ['macos'], notices: false, gate: true, publishRelease: true },
+  },
+  {
+    label: 'a build without earlier notices generates them',
+    available: without('archive-x86_64-pc-windows-msvc', 'release-notices'),
+    releasePublished: false,
+    expected: { import: archivesOf('linux', 'macos'), build: ['windows'], notices: true, gate: true, publishRelease: true },
+  },
+  {
+    label: 'a published release produces nothing and has nothing to gate',
+    available: packagedRun,
+    releasePublished: true,
+    expected: { import: [], build: [], notices: false, gate: false, publishRelease: false },
+  },
+  {
+    label: 'a preflight builds and gates everything but never publishes',
+    available: [],
+    releasePublished: false,
+    preflight: true,
+    expected: { import: [], build: ['linux', 'macos', 'windows'], notices: true, gate: true, publishRelease: false },
+  },
+]) {
+  test(`release plan: ${label}`, () => {
+    const plan = planRelease({ available, releasePublished, preflight });
+    assert.deepEqual({ ...plan, import: plan.import.toSorted() }, { ...expected, import: expected.import.toSorted() });
+  });
+}
+
+const npmWorkflow = workflowFile('publish-npm.yml');
+const publishImage = workflowFile('publish-daemon-image.yml');
 
 // The release's containerized daemon defaults to daemon:<version>, so the
 // tagged workflow must publish that image and must not move the floating
 // :latest tag that development builds use.
 test('a release publishes its version image and leaves :latest to master', () => {
-  const job = release.split('  publish-daemon-image:\n')[1].split(/\n  [\w-]+:\n/)[0];
+  const job = jobs['publish-daemon-image'];
   assert.match(job, /uses: \.\/\.github\/workflows\/publish-daemon-image\.yml/);
   assert.match(job, /extra_tags: \$\{\{ needs\.verify-version\.outputs\.version \}\}/);
   assert.match(job, /publish_latest: \$\{\{ 'false' \}\}/);
-  const releaseJob = release.split('  release:\n')[1];
-  assert.match(releaseJob, /needs: \[[^\]]*publish-daemon-image\]/);
-  assert.match(releaseJob, /IMAGE_DIGEST: \$\{\{ needs\.verify-version\.outputs\.image_digest \|\| needs\.publish-daemon-image\.outputs\.digest \}\}/);
-  assert.match(releaseJob, /ghcr\.io\/brokkai\/mjolnir\/daemon:%s@%s/);
-  assert.match(releaseJob, /^            daemon-image\.txt$/m);
+  assert.match(jobs.release, /needs: \[[^\]]*publish-daemon-image\]/);
+  assert.match(jobs.release, /IMAGE_DIGEST: \$\{\{ needs\.verify-version\.outputs\.image_digest \|\| needs\.publish-daemon-image\.outputs\.digest \}\}/);
+  assert.match(jobs.release, /ghcr\.io\/brokkai\/mjolnir\/daemon:%s@%s/);
+  assert.match(jobs.release, /^            daemon-image\.txt$/m);
 });
 
 // A preflight must prove every public deliverable can be assembled while the
@@ -118,15 +473,20 @@ test('a release publishes its version image and leaves :latest to master', () =>
 test('preflight packages every deliverable without dispatching publication', () => {
   assert.match(release, /preflight_tag:/);
   // Publishing is gated on the planner output, which is false for a preflight.
-  assert.match(release, /- name: Publish release\n        if: needs\.verify-version\.outputs\.publish_release == 'true'/);
+  for (const step of ['Stage the release image reference', 'Create release', 'Verify uploaded draft assets', 'Publish release']) {
+    assert.ok(jobs.release.includes(`      - name: ${step}\n        if: needs.verify-version.outputs.publish_release == 'true'\n`), step);
+  }
+  // The archives are checked whenever the run has them, so a preflight too.
+  for (const step of ['Download all artifacts', 'Check the staged archives']) {
+    assert.ok(jobs.release.includes(`      - name: ${step}\n        if: needs.verify-version.outputs.gate == 'true'\n`), step);
+  }
   assert.match(release, /publish: \$\{\{ inputs\.preflight_tag && 'false' \|\| 'true' \}\}/);
-  assert.match(release, /name: Package crates preflight/);
   assert.match(release, /name: Package npm preflight/);
-  const cratesDispatch = release.split('      - name: Dispatch crates.io publishing\n')[1].split('\n      - name:')[0];
-  assert.match(cratesDispatch, /if: \$\{\{ !inputs\.preflight_tag \}\}/);
+  assert.ok(jobs.release.includes("(inputs.preflight_tag == '' || needs.package-npm.result == 'success')"));
   const npmDispatch = release.split('      - name: Dispatch npm publishing\n')[1].split('\n      - name:')[0];
   assert.match(npmDispatch, /if: \$\{\{ !inputs\.preflight_tag && inputs\.backfill_tag \}\}/);
   assert.match(release, /name: release-preflight-\$\{\{ env\.RELEASE_TAG \}\}/);
+  assert.match(release, /inputs\.preflight_commit \|\| github\.sha/);
 });
 
 // A phase-boundary preparation merge can suppress the master-only image push,
@@ -134,7 +494,7 @@ test('preflight packages every deliverable without dispatching publication', () 
 // pushing when release.yml calls it for preflight.
 test('image preflight builds both architectures without publishing', () => {
   const buildOnly = publishImage.split('      - name: Build without publishing\n')[1].split('      - name: Build and push by digest\n')[0];
-  assert.match(buildOnly, /if: inputs\.publish == 'false'/);
+  assert.match(buildOnly, /if: inputs.publish == 'false'/);
   assert.match(buildOnly, /outputs: type=cacheonly/);
   assert.doesNotMatch(buildOnly, /push=true/);
   assert.match(publishImage, /\[release-preflight\]/);
@@ -142,44 +502,10 @@ test('image preflight builds both architectures without publishing', () => {
   assert.match(merge, /if: inputs\.publish != 'false'/);
 });
 
-const nightly = readFileSync(join(root, '.github/workflows/nightly.yml'), 'utf8');
+const nightly = workflowFile('nightly.yml');
 test('nightly leaves a preflight-only preparation merge unreleased', () => {
   assert.match(nightly, /git log -1 --format=%B HEAD \| grep -Fq '\[release-preflight\]'/);
   assert.match(nightly, /Not releasing: HEAD is a preflight-only preparation merge/);
-});
-
-const manifest = readFileSync(join(root, 'Cargo.toml'), 'utf8');
-const workspaceMembers = [...manifest.match(/^members = \[([^\]]*)\]/m)[1].matchAll(/"([^"]+)"/g)].map(match => match[1]);
-
-// Edits to either baked binary's build inputs must rebuild :latest.
-test('worker and workspace inputs republish the daemon image', () => {
-  const paths = publishImage.split('    paths:\n')[1].split(/\n  \w/)[0];
-  const filters = [...paths.matchAll(/^      - '([^']+)'$/gm)].map(match => match[1]);
-  const inputs = readFileSync(join(root, 'mj-core/worker-build-inputs.txt'), 'utf8')
-    .split('\n')
-    .map(line => line.trim())
-    .filter(line => line && !line.startsWith('#'));
-  assert.ok(inputs.length > 0);
-  for (const input of new Set([...inputs, ...workspaceMembers])) {
-    const directory = statSync(join(root, input)).isDirectory();
-    assert.ok(filters.includes(directory ? `${input}/**` : input), `${input} is not in the publish path filter`);
-  }
-});
-
-// Cargo resolves the whole workspace even to build one package, so the image's
-// worker stage needs every member: admitted by .dockerignore and copied in.
-test("the image's worker stage receives every workspace member", () => {
-  const dockerignore = readFileSync(join(root, '.dockerignore'), 'utf8').split('\n');
-  const containerfile = readFileSync(join(root, 'containers/Containerfile.daemon'), 'utf8');
-  const stage = containerfile.split(/^FROM .* AS worker$/m)[1].split(/^FROM /m)[0];
-  for (const file of ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml']) {
-    assert.ok(dockerignore.includes(`!${file}`), `.dockerignore excludes ${file}`);
-    assert.match(stage, new RegExp(`^COPY .*\\b${file.replace('.', '\\.')}\\b`, 'm'), `the worker stage does not copy ${file}`);
-  }
-  for (const member of workspaceMembers) {
-    assert.ok(dockerignore.includes(`!${member}/`), `.dockerignore excludes ${member}`);
-    assert.ok(stage.includes(`COPY ${member}/ ${member}/`), `the worker stage does not copy ${member}`);
-  }
 });
 
 for (const { label, publishLatest, extraTags, expectedTags, absentTags } of [
@@ -252,8 +578,7 @@ for (const { label, backfillTag, expected } of [
     const dir = fixture(t);
     mkdirSync(join(dir, 'bin'));
     writeFileSync(join(dir, 'bin/gh'), '#!/bin/bash\nprintf \'%s\\n\' "$*" >> "$FIXTURE/args"\n', { mode: 0o755 });
-    const job = release.split('  release:\n')[1];
-    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', runStep(job, 'Publish release')], {
+    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', runStep(jobs.release, 'Publish release')], {
       cwd: dir,
       encoding: 'utf8',
       env: {
@@ -269,128 +594,22 @@ for (const { label, backfillTag, expected } of [
   });
 }
 
-// release.yml runs a build or packaging job only when the plan names it, and
-// the plan reuses artifacts by name, so both sides must name the same jobs and
-// artifacts.
-function jobBlocks(workflow) {
-  const blocks = {};
-  for (const part of workflow.split(/\n  (?=[\w-]+:\n)/).slice(1)) {
-    blocks[part.slice(0, part.indexOf(':'))] = part;
-  }
-  return blocks;
-}
-function uploads(block) {
-  return [...block.matchAll(/uses: actions\/upload-artifact@v\d+\n\s+with:\n\s+name: (.+)/g)].map(match => match[1].trim());
-}
-test('release.yml builds and packages exactly what the release plan names', () => {
-  const planned = {};
-  for (const block of Object.values(jobBlocks(release))) {
-    const build = block.match(/if: contains\(fromJSON\(needs\.verify-version\.outputs\.build\), '([^']+)'\)/);
-    if (build) planned[build[1]] = uploads(block);
-    const pack = block.match(/contains\(fromJSON\(needs\.verify-version\.outputs\.package\), '([^']+)'\)/);
-    if (pack && !block.startsWith('release:')) assert.deepEqual(uploads(block), [`archive-${pack[1]}`]);
-  }
-  const macos = jobBlocks(release)['build-macos'];
-  assert.match(macos, /target: \$\{\{ fromJSON\(needs\.verify-version\.outputs\.macos\) \}\}/);
-  for (const target of ['x86_64-apple-darwin', 'aarch64-apple-darwin']) {
-    planned[`macos-${target}`] = uploads(macos).map(name => name.replace('${{ matrix.target }}', target));
-  }
-  assert.deepEqual(planned, BUILDS);
-  const packaged = Object.keys(jobBlocks(release))
-    .filter(job => job.startsWith('package-') && !['package-crates', 'package-npm'].includes(job))
-    .map(job => job.slice('package-'.length));
-  assert.deepEqual(packaged.sort(), [...TARGETS].sort());
-  assert.deepEqual(uploads(jobBlocks(release)['release-notices']), ['release-notices']);
-});
-
-// Artifact listings of the failed v2.77.0 and v2.78.0 release runs.
-const packagedRun = ['archive-aarch64-apple-darwin', 'archive-aarch64-unknown-linux-gnu', 'archive-x86_64-apple-darwin', 'archive-x86_64-pc-windows-msvc', 'archive-x86_64-unknown-linux-gnu', 'mj-worker-aarch64-apple-darwin', 'mj-worker-aarch64-unknown-linux-musl', 'mj-worker-x86_64-apple-darwin', 'mj-worker-x86_64-unknown-linux-musl', 'native-aarch64-apple-darwin', 'native-aarch64-unknown-linux-gnu', 'native-x86_64-apple-darwin', 'native-x86_64-pc-windows-msvc', 'native-x86_64-unknown-linux-gnu', 'pull-request-reliability-smoke', 'release-notices', 'web-viewer-deterministic'];
-const builtRun = packagedRun.filter(name => !name.startsWith('archive-') && name !== 'release-notices' && name !== 'web-viewer-deterministic');
-const binaries = builtRun.filter(name => name !== 'pull-request-reliability-smoke');
-for (const { label, available, releasePublished, freshNotices = false, preflight = false, expected } of [
-  {
-    label: 'a tag with no earlier run builds and packages everything',
-    available: [],
-    releasePublished: false,
-    expected: { import: [], build: Object.keys(BUILDS), macos: ['x86_64-apple-darwin', 'aarch64-apple-darwin'], notices: true, package: TARGETS, publishRelease: true },
-  },
-  {
-    label: 'a run that built but never packaged is packaged from its builds',
-    available: builtRun,
-    releasePublished: false,
-    expected: { import: binaries.toSorted(), build: [], macos: [], notices: true, package: TARGETS, publishRelease: true },
-  },
-  {
-    // A build uploads both of its outputs, so the leg builds again rather than
-    // importing the one output that survived.
-    label: 'a missing output rebuilds only its own macOS leg',
-    available: builtRun.filter(name => name !== 'mj-worker-aarch64-apple-darwin'),
-    releasePublished: false,
-    expected: { import: binaries.filter(name => !name.endsWith('aarch64-apple-darwin')).toSorted(), build: ['macos-aarch64-apple-darwin'], macos: ['aarch64-apple-darwin'], notices: true, package: TARGETS, publishRelease: true },
-  },
-  {
-    label: 'notices from another script are generated rather than reused',
-    available: [...builtRun, 'release-notices'],
-    releasePublished: false,
-    freshNotices: true,
-    expected: { import: binaries.toSorted(), build: [], macos: [], notices: true, package: TARGETS, publishRelease: true },
-  },
-  {
-    label: 'a run that packaged every archive is only published',
-    available: packagedRun,
-    releasePublished: false,
-    expected: { import: TARGETS.map(target => `archive-${target}`), build: [], macos: [], notices: false, package: [], publishRelease: true },
-  },
-  {
-    label: 'a published release produces nothing',
-    available: builtRun,
-    releasePublished: true,
-    expected: { import: [], build: [], macos: [], notices: false, package: [], publishRelease: false },
-  },
-  {
-    label: 'a preflight builds everything but never publishes',
-    available: [],
-    releasePublished: false,
-    preflight: true,
-    expected: { import: [], build: Object.keys(BUILDS), macos: ['x86_64-apple-darwin', 'aarch64-apple-darwin'], notices: true, package: TARGETS, publishRelease: false },
-  },
-]) {
-  test(`release plan: ${label}`, () => {
-    const plan = planRelease({ available, releasePublished, freshNotices, preflight });
-    assert.deepEqual({ ...plan, import: plan.import.toSorted() }, { ...expected, import: expected.import.toSorted() });
-  });
-}
-
 // Hard-won: #1903: npm refused v3.1.0, the first release that also carried the Go build's archives.
 test('npm downloads assets when the release lookup omits its embedded asset list', t => {
   const dir = fixture(t);
   const work = join(dir, 'work');
   mkdirSync(work);
   mkdirSync(join(dir, 'bin'));
-  const assets = [];
-  for (const target of ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', 'x86_64-apple-darwin', 'aarch64-apple-darwin', 'x86_64-pc-windows-msvc']) {
-    const archive = target.endsWith('-windows-msvc') ? 'zip' : 'tar.gz';
-    for (const suffix of [archive, `${archive}.sha256`]) {
-      const name = `brokk-mjolnir-v1.2.3-${target}.${suffix}`;
-      const id = assets.length + 1;
-      const data = suffix === archive ? Buffer.alloc(70 * 1024, id) : Buffer.from(`${id}  ${name}\n`);
-      writeFileSync(join(dir, String(id)), data);
-      assets.push({ id, name, size: data.length });
-    }
-  }
-  // The release also carries the daemon image pointer and the Go build's
-  // Linux archives alongside the archives npm ships.
-  const pointerData = Buffer.from('ghcr.io/test/mjolnir/daemon:v1.2.3\n');
-  const pointerId = assets.length + 1;
-  writeFileSync(join(dir, String(pointerId)), pointerData);
-  assets.push({ id: pointerId, name: 'daemon-image.txt', size: pointerData.length });
-  for (const arch of ['amd64', 'arm64']) {
-    for (const name of [`brokk-mjolnir-go-v1.2.3-linux-${arch}.tar.gz`, `brokk-mjolnir-go-v1.2.3-linux-${arch}.tar.gz.sha256`]) {
-      const id = assets.length + 1;
-      writeFileSync(join(dir, String(id)), Buffer.from(name));
-      assets.push({ id, name, size: name.length });
-    }
-  }
+  // Everything a release publishes: the archives npm ships, and beside them
+  // the Windows zip, the daemon image pointer and the Linux archives under
+  // their transitional names.
+  const assets = releaseAssets(TAG).map((name, index) => {
+    const id = index + 1;
+    const data = name.endsWith('.sha256') || name === 'daemon-image.txt' ? Buffer.from(`${id}  ${name}\n`) : Buffer.alloc(70 * 1024, id);
+    writeFileSync(join(dir, String(id)), data);
+    return { id, name, size: data.length };
+  });
+  assert.equal(assets.length, 15);
   writeFileSync(join(dir, 'assets.json'), JSON.stringify(assets));
   writeFileSync(join(dir, 'bin/gh'), `#!/bin/bash
 set -euo pipefail
@@ -403,11 +622,11 @@ esac
 `, { mode: 0o755 });
   const run = () => spawnSync('bash', ['-euo', 'pipefail', '-c', runStep(npmWorkflow, 'Download GitHub release assets and checksums')], {
     cwd: work, encoding: 'utf8',
-    env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, FIXTURE: dir, RELEASE_TAG: 'v1.2.3' },
+    env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, FIXTURE: dir, RELEASE_TAG: TAG },
   });
   const result = run();
   assert.equal(result.status, 0, result.stderr);
-  // npm ships no Windows package or Go build and needs no image pointer, so it leaves them behind.
+  // npm ships no Windows package and needs neither the image pointer nor a second copy of the Linux archives.
   const npmAssets = assets.filter(asset => !asset.name.includes('-windows-msvc.') && asset.name !== 'daemon-image.txt'
     && !asset.name.startsWith('brokk-mjolnir-go-'));
   assert.deepEqual(readdirSync(join(work, 'release-assets')).sort(), npmAssets.map(asset => asset.name).sort());
@@ -415,7 +634,7 @@ esac
     assert.deepEqual(readFileSync(join(work, 'release-assets', asset.name)), readFileSync(join(dir, String(asset.id))));
   }
   rmSync(join(work, 'release-assets'), { recursive: true });
-  writeFileSync(join(dir, 'assets.json'), JSON.stringify(assets.slice(1)));
+  writeFileSync(join(dir, 'assets.json'), JSON.stringify(assets.filter(asset => asset.name !== `brokk-mjolnir-${TAG}-x86_64-unknown-linux-gnu.tar.gz`)));
   const missing = run();
   assert.notEqual(missing.status, 0);
 });
@@ -429,7 +648,6 @@ for (const { fail = '', neverReadable = false } of [{}, { fail: 'linux-x64-gnu' 
   test(`npm uploads run concurrently and ${outcome}`, t => {
     const dir = fixture(t);
     mkdirSync(join(dir, 'bin'));
-    writeFileSync(join(dir, 'Cargo.toml'), '[workspace.package]\nversion = "1.2.3"\n');
     writeFileSync(join(dir, 'bin/npm'), `#!/bin/bash
 set -eu
 name="$(basename "$2" .tgz)"
@@ -461,9 +679,10 @@ test -f "$FIXTURE/brokkai-$package-1.2.3.ready"
 `;
     writeFileSync(join(dir, 'bin/curl'), `#!/bin/bash
 ${curlBody}`, { mode: 0o755 });
+    // The version comes from the tag the package job confirmed.
     const result = spawnSync('bash', ['-euo', 'pipefail', '-c', runStep(npmWorkflow, 'Publish missing platform packages before the root wrapper')], {
       cwd: dir, encoding: 'utf8', timeout: 10000,
-      env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, FIXTURE: dir, FAIL_PLATFORM: fail },
+      env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, FIXTURE: dir, FAIL_PLATFORM: fail, RELEASE_TAG: TAG },
     });
     assert.equal(result.error, undefined, result.error?.message);
     if (fail) assert.notEqual(result.status, 0, result.stdout + result.stderr);
@@ -476,34 +695,17 @@ ${curlBody}`, { mode: 0o755 });
   });
 }
 
-const docsWorkflow = readFileSync(join(root, '.github/workflows/docs.yml'), 'utf8');
-const sessionBaseWorkflow = readFileSync(join(root, '.github/workflows/publish-session-base-image.yml'), 'utf8');
+const docsWorkflow = workflowFile('docs.yml');
+const sessionBaseWorkflow = workflowFile('publish-session-base-image.yml');
 test('a preparation merge cannot deploy docs or publish the session-base image', () => {
   for (const workflow of [docsWorkflow, sessionBaseWorkflow]) {
     assert.match(workflow, /!contains\(github\.event\.head_commit\.message \|\| '', '\[release-preflight\]'\)/);
   }
 });
 
-test('release preflight pins every CI consumer to the exact merged commit', () => {
-  assert.match(release, /preflight_commit:/);
-  assert.match(release, /inputs\.preflight_commit \|\| github\.sha/);
-  assert.match(release, /commit: \$\{\{ needs\.verify-version\.outputs\.commit \}\}/);
-  const ci = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8');
-  assert.match(ci, /commit:\n[\s\S]*type: string/);
-  assert.equal((ci.match(/ref: \$\{\{ env\.CI_COMMIT \}\}/g) || []).length, 10);
-});
-
-test('trusted-publisher preflight uses the production identities without publishing', () => {
-  const crates = readFileSync(join(root, '.github/workflows/publish.yml'), 'utf8');
-  const npm = readFileSync(join(root, '.github/workflows/publish-npm.yml'), 'utf8');
-  const cratesAuthorize = crates.split('  authorize:\n')[1].split(/\n  [\w-]+:\n/)[0];
-  const npmAuthorize = npm.split('  authorize:\n')[1].split(/\n  [\w-]+:\n/)[0];
-  assert.match(crates, /if: \$\{\{ !inputs\.authorization_only \}\}/);
-  assert.match(cratesAuthorize, /environment: crates-io/);
-  assert.match(cratesAuthorize, /id-token: write/);
-  assert.match(cratesAuthorize, /verify-trusted-publishing\.mjs crates/);
-  assert.doesNotMatch(cratesAuthorize, /cargo publish/);
-  assert.match(npm, /!inputs\.authorization_only &&/);
+test('trusted-publisher preflight uses the production identity without publishing', () => {
+  const npmAuthorize = npmWorkflow.split('  authorize:\n')[1].split(/\n  [\w-]+:\n/)[0];
+  assert.match(npmWorkflow, /!inputs\.authorization_only &&/);
   assert.match(npmAuthorize, /environment: npm-publish/);
   assert.match(npmAuthorize, /id-token: write/);
   assert.match(npmAuthorize, /verify-trusted-publishing\.mjs npm/);

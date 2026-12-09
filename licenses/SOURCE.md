@@ -13,11 +13,12 @@ available at:
 https://github.com/BrokkAi/mjolnir
 
 Mjolnir and its voice worker are licensed under `GPL-3.0-only`; `LICENSE`
-contains the GNU GPL version 3 text. `THIRD_PARTY_GO_NOTICES.txt` covers the Go
-standard library and the Go modules linked into the programs.
-`SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt` and the other files in this directory
-cover native libraries, the embedded web UI's font and npm packages, and
-standalone notices.
+contains the GNU GPL version 3 text. `THIRD_PARTY_GO_NOTICES.txt` carries the
+license files of the Go standard library and of every Go module linked into the
+binaries. `SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt` and the other files in this
+directory cover the embedded web UI's font and npm packages, what Mjolnir
+downloads at run time, and standalone notices that Go module metadata does not
+represent.
 
 Both reports are generated during GitHub release packaging and included
 alongside this file in release archives, not stored in the source checkout. The
