@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"path/filepath"
+	"runtime"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -77,10 +78,42 @@ func ensureGitAdminDir(dirFD int, commonDir, name string, mode uint32) {
 		return
 	}
 	if err := unix.Renameat2(dirFD, tmpName, dirFD, name, unix.RENAME_NOREPLACE); err != nil {
-		if !errors.Is(err, syscall.EEXIST) {
+		switch {
+		case errors.Is(err, syscall.EEXIST):
+		case errors.Is(err, syscall.EINVAL), errors.Is(err, syscall.ENOSYS), errors.Is(err, syscall.EOPNOTSUPP):
+			// Filesystems such as Linux NFS reject RENAME_NOREPLACE with EINVAL.
+			mkdiratWithExactPerm(dirFD, fullPath, name, mode)
+		default:
 			slog.Warn("cannot publish Git directory for sandbox", "path", fullPath, "error", err.Error())
 		}
 		return
 	}
 	published = true
+}
+
+// mkdiratWithExactPerm creates name directly in dirFD when RENAME_NOREPLACE is
+// unsupported. Unsharing CLONE_FS on a dedicated OS thread that exits still
+// locked (so the Go runtime discards it) lets mkdirat apply perm without
+// altering the process umask or racing a post-create fchmod on name.
+func mkdiratWithExactPerm(dirFD int, fullPath, name string, mode uint32) {
+	perm := mode & uint32(fs.ModePerm)
+	errCh := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		if unshareErr := unix.Unshare(unix.CLONE_FS); unshareErr != nil {
+			runtime.UnlockOSThread()
+			err := unix.Mkdirat(dirFD, name, perm)
+			if err == nil {
+				slog.Warn("created Git directory for sandbox under process umask",
+					"path", fullPath, "unshare_error", unshareErr.Error())
+			}
+			errCh <- err
+			return
+		}
+		unix.Umask(0)
+		errCh <- unix.Mkdirat(dirFD, name, perm)
+	}()
+	if err := <-errCh; err != nil && !errors.Is(err, syscall.EEXIST) {
+		slog.Warn("cannot create Git directory for sandbox", "path", fullPath, "error", err.Error())
+	}
 }
