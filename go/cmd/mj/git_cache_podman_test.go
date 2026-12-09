@@ -36,6 +36,14 @@ func commandOutput(command *exec.Cmd) (string, error) {
 
 func fixtureGit(directory string, args ...string) (string, error) {
 	command := newCommand("git", append([]string{"-c", "user.name=Cache Test", "-c", "user.email=cache@example.invalid"}, args...)...)
+	// A repository-local override inherited from a Git hook or worktree
+	// session would point these commands at the caller's repository.
+	for _, name := range []string{
+		"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+		"GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_SUPER_PREFIX",
+	} {
+		unsetEnv(command, name)
+	}
 	setEnv(command, "GIT_CONFIG_GLOBAL", "/dev/null")
 	setEnv(command, "GIT_CONFIG_NOSYSTEM", "1")
 	command.Dir = directory

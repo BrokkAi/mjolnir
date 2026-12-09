@@ -56,6 +56,9 @@ func underInstance(path, instance string) bool {
 	return withinOrSame(rest, expected) || withinOrSame(expected, rest)
 }
 
+// allPaths is every path under root, relative to it and with `/` separators,
+// so an ancestor of root that happens to be named `mjolnir` is not mistaken for
+// product state.
 func allPaths(root string) []string {
 	found := []string{}
 	stack := []string{root}
@@ -68,7 +71,11 @@ func allPaths(root string) []string {
 		}
 		for _, entry := range entries {
 			path := filepath.Join(directory, entry.Name())
-			found = append(found, strings.ReplaceAll(path, `\`, "/"))
+			relative, err := filepath.Rel(root, path)
+			if err != nil {
+				continue
+			}
+			found = append(found, filepath.ToSlash(relative))
 			if info, err := os.Stat(path); err == nil && info.IsDir() {
 				stack = append(stack, path)
 			}

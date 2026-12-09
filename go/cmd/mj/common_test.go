@@ -33,8 +33,12 @@ const daemonOwnerEnv = "MJ_DAEMON_OWNER_PID"
 // default instance, and the ones that select a store or a session. A fixture
 // names its own store with MJ_DATA_DIR and MJ_CONFIG_DIR, so none of them may
 // reach a child from the session that happens to run the tests.
+//
+// SESSIONWIKI_DATA moves the session history index out of the store, so one
+// the caller exports would have a fixture's daemon write to the caller's.
 var ambientVariables = []string{
 	"MJ_CONFIG_DIR", "MJ_DATA_DIR", "MJ_INSTANCE", "MJ_SESSION_ID", "MJ_SESSION_BASH_ENV", "MJ_NO_SPLASH",
+	"SESSIONWIKI_DATA",
 }
 
 // newCommand is exec.Command with this process's environment minus the
