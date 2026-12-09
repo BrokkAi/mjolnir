@@ -7,6 +7,7 @@ package worker
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -257,6 +258,9 @@ func (r *DurableRelay) preparePendingAssessment() error {
 	if err := r.settleLocalQuota(); err != nil {
 		return err
 	}
+	if err := r.noticeArmedRetry(); err != nil {
+		return err
+	}
 	if !r.classifiesTurns() {
 		return r.suppressChildAssessment()
 	}
@@ -460,6 +464,24 @@ func (r *DurableRelay) reclassifyAssessmentWithGeneratedAuthorization() error {
 	return r.storeAssessment(a)
 }
 
+// noticeArmedRetry records the armed provider retry in the conversation, so
+// the schedule outlives the status line's countdown. Arming the retry and
+// writing this notice are separate journal events, so it runs again after a
+// restart; keyed on the retry's command, a repeated notice still projects
+// one line.
+func (r *DurableRelay) noticeArmedRetry() error {
+	retry := r.snapshot.CapacityRetry
+	if retry == nil || retry.Submitted || r.announcedRetry == retry.CommandID {
+		return nil
+	}
+	commandID := retry.CommandID
+	if _, err := r.appendRelayEvent(&commandID, core.RelayObservationNotice{Message: retry.Notice(core.EpochMillis())}); err != nil {
+		return err
+	}
+	r.announcedRetry = commandID
+	return nil
+}
+
 func (r *DurableRelay) storeAssessment(assessment core.TurnAssessment) error {
 	_, err := r.appendRelayEvent(nil, core.RelayObservationTurnAssessmentUpdated{Assessment: assessment})
 	return err
@@ -606,6 +628,14 @@ func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabili
 	a.Reason = reason
 	if err := r.storeAssessment(a); err != nil {
 		return "", err
+	}
+	if a.Status == core.StatusScheduled {
+		if r.snapshot.CapacityRetry == nil || r.snapshot.CapacityRetry.Submitted {
+			return "", errors.New("scheduling a provider retry armed no retry")
+		}
+		if err := r.noticeArmedRetry(); err != nil {
+			return "", err
+		}
 	}
 	if !suppressed {
 		decision := core.DecisionKeepCurrent

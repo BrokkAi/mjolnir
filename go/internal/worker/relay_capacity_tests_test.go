@@ -209,6 +209,86 @@ func TestServerRetryRequiresAJevVerdictAndRetriesWithBackoff(t *testing.T) {
 	}
 }
 
+// The countdown on the status line disappears once the retry is sent or
+// replaced, so the conversation must keep its own record of the schedule.
+func TestAScheduledProviderRetryLeavesARecordInTheConversation(t *testing.T) {
+	relay := capacityOpen(t, t.TempDir())
+	relay.setAcpReady(true)
+	setVerdictHarness(t, relay, core.HarnessKindAntigravity)
+	capacityStart(t, relay, "user-turn")
+	// Antigravity reports an exhausted model as an ordinary reply that ends
+	// the turn, with no failure record.
+	capacityFinish(t, relay, "user-turn", "\u26a0 Our servers are experiencing high traffic right now, please try again in a minute. "+
+		"(UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-xhigh on the server)", "EndTurn")
+	verdictPrepare(t, relay)
+	before := core.EpochMillis()
+	if reason := verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glideAnswer("retry_provider", nil)); reason != "server_retry_armed" {
+		t.Fatalf("reason %q", reason)
+	}
+	if _, armed := relay.CapacityRetryDeadline(); !armed {
+		t.Fatal("no retry armed")
+	}
+	capacityRequireOneRetryNotice(t, relay, before)
+	// The notice is a second journal event; a worker that stopped between
+	// the two writes leaves the retry armed with no notice. The restarted
+	// worker writes it, and a retry already announced keeps one line.
+	for _, announced := range []bool{true, false} {
+		root := t.TempDir()
+		relay := capacityOpen(t, root)
+		capacityStart(t, relay, "user-turn")
+		capacityFinish(t, relay, "user-turn", "Provider temporarily unavailable", "EndTurn")
+		verdictPrepare(t, relay)
+		before := core.EpochMillis()
+		if announced {
+			verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glideAnswer("retry_provider", nil))
+		} else {
+			capacityAssess(t, relay, true)
+		}
+		relay.Shutdown()
+		relay = capacityOpen(t, root)
+		if !announced {
+			// Most of the wait passed while the worker was down; the
+			// notice states the time left, not the full backoff.
+			before = core.EpochMillis()
+			relay.snapshot.CapacityRetry.RetryAtMs = before + 10_000
+		}
+		verdictPrepare(t, relay)
+		verdictPrepare(t, relay)
+		capacityRequireOneRetryNotice(t, relay, before)
+	}
+}
+
+// capacityRequireOneRetryNotice requires exactly one retry notice, stating
+// the time left until the armed deadline as read at some moment between
+// beforeMs and the notice's own recording.
+func capacityRequireOneRetryNotice(t *testing.T, relay *DurableRelay, beforeMs int64) {
+	t.Helper()
+	retry := relay.snapshot.CapacityRetry
+	if retry == nil {
+		t.Fatal("no retry armed")
+	}
+	materialized := reportingProjected(t, retainedEvents(relay))
+	var notices []*core.TranscriptItem
+	for _, item := range materialized.Transcript {
+		if body, ok := item.Body.(core.TranscriptBodySystem); ok && strings.HasPrefix(body.Text, "The provider is unavailable.") {
+			notices = append(notices, item)
+		}
+	}
+	if len(notices) != 1 {
+		t.Fatalf("retry notices %+v, want one", notices)
+	}
+	text := notices[0].Body.(core.TranscriptBodySystem).Text
+	ceilSeconds := func(ms int64) int64 { return (max(ms, 0) + 999) / 1000 }
+	for seconds := ceilSeconds(retry.RetryAtMs - notices[0].CreatedAtMs); seconds <= ceilSeconds(retry.RetryAtMs-beforeMs); seconds++ {
+		want := fmt.Sprintf(`The provider is unavailable. Mjolnir will send "Continue" in %dm%02ds at the earliest, `+
+			`once no needed background work is running (retry %d). A message from you replaces this retry.`, seconds/60, seconds%60, retry.Attempt)
+		if text == want {
+			return
+		}
+	}
+	t.Fatalf("retry notice %q does not state the time left until %d between %d and %d", text, retry.RetryAtMs, beforeMs, notices[0].CreatedAtMs)
+}
+
 func TestRetryDispatchesForEachHarnessAfterJevApproval(t *testing.T) {
 	configurations := []struct {
 		harness core.HarnessKind
