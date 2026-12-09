@@ -422,6 +422,10 @@ func (d *DashboardState) submitDecision(
 func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision) DashboardAction {
 	// The control names its card, which need not be the active one: a click
 	// on any card in the stream acts on that card, and gives it the keyboard.
+	if control.Kind == decisionControlConfirm && d.priorityScrollUnseen() {
+		d.notifications.priority.current().reveal = true
+		return DashboardActionNone{}
+	}
 	card := d.decisionCard(control.DecisionID)
 	if card == nil || !d.focusPriorityCard(priorityCardKey{sessionID: card.SessionID, decisionID: card.DecisionID}) {
 		return DashboardActionNone{}

@@ -1433,6 +1433,17 @@ func (d *DashboardState) activateCardGesture(gesture NotificationGesture) Dashbo
 
 func (d *DashboardState) activateNotification(gesture NotificationGesture) DashboardAction {
 	command := gesture.command
+	switch command {
+	case CommandIdNotificationDefault, CommandIdNotificationSend, CommandIdNotificationClear,
+		CommandIdNotificationSkip, CommandIdNotificationIgnoreSession:
+		// Never submit a card the person scrolled away from and has not seen
+		// since: bring it back into view first.
+		if d.priorityScrollUnseen() {
+			d.notifications.priority.current().reveal = true
+			return DashboardActionNone{}
+		}
+	default:
+	}
 	identity := gesture.identity
 	sessionID := gesture.sessionID
 	text := gesture.text
@@ -1620,4 +1631,15 @@ func (d *DashboardState) scrollNotification(delta int16) {
 	state := d.notifications.priority.current()
 	state.scroll = max(state.scroll+int(delta), 0)
 	state.reveal, state.revealInput = false, false
+	// An explicit scroll moves freely, and until a frame draws it the card the
+	// keyboard is on may be out of sight.
+	state.anchor, state.scrollPending = nil, true
+}
+
+// priorityScrollUnseen is whether the stream was scrolled since the last frame
+// drew it, so that the active card may no longer be the one the person sees.
+// Nothing has been drawn to compare with before the first frame.
+func (d *DashboardState) priorityScrollUnseen() bool {
+	rendered := d.notifications.renderedPresentation
+	return d.ViewingPriority() && rendered != nil && rendered.shown && d.notifications.priority.current().scrollPending
 }

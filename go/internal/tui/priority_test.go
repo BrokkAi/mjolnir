@@ -1405,6 +1405,135 @@ func TestVisitingDecisionsKeepsActivityMessagesAndSelections(t *testing.T) {
 	}
 }
 
+// waitersDashboard has n waiting questions, waiter 00 the oldest, each with a
+// one-line message.
+func waitersDashboard(n int) *DashboardState {
+	dashboard := dashboardWithSession(runningSession())
+	dashboard.state.Mut().Sessions.Clear()
+	for index := range n {
+		session := runningSession()
+		session.ID = fmt.Sprintf("n%02d", index)
+		session.Title = fmt.Sprintf("Waiter %02d", index)
+		session.ACPSessionTitle = nil
+		session.UpdatedAt = ""
+		dashboard.state.Mut().Sessions.Insert(session.ID, session)
+		serveAttention(dashboard, []string{session.ID}, core.SessionAttentionNeedsInput)
+		recency := uint64(1000 + index)
+		message := fmt.Sprintf("Question body for waiter %02d?", index)
+		details := dashboard.sessionDetails.Mut()
+		if *details == nil {
+			*details = map[string]*SessionDetail{}
+		}
+		(*details)[session.ID] = &SessionDetail{lastActivityAtMs: &recency, lastAgentMessage: &message}
+	}
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	return dashboard
+}
+
+// The keyboard acts on a card the person can see. When the window has left the
+// active card, the topmost card in view takes over, and Enter does not confirm
+// the option chosen on the card that scrolled away.
+func TestScrollingTheActiveCardOffScreenMovesTheKeyboardToACardInView(t *testing.T) {
+	dashboard := priorityDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{
+		decisionAt("dec_1", "d1", 40), decisionAt("dec_2", "d2", 35),
+		decisionAt("dec_3", "q1", 30), decisionAt("dec_4", "q2", 25),
+	})
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	terminal := newRatatuiTestTerminal(100, 40)
+	chats := map[string]*chat.ActiveChat{}
+	terminal.drawPriority(dashboard, chats)
+	requireDashboardAction(t, dashboard.HandleKey(altKey('2')), DashboardActionNone{}, "choosing is not submitting")
+	if _, _, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1")); !chosen {
+		t.Fatal("option 2 was not chosen on dec_1")
+	}
+
+	// Scroll until the first card is wholly above the window.
+	for range 20 {
+		dashboard.wheelPriority(1)
+	}
+	lines := terminal.drawPriority(dashboard, chats)
+	head := entryIDs(dashboard)[0]
+	if head == "dec_1" {
+		t.Fatalf("the keyboard stayed on a card that is not in view:\n%s", strings.Join(lines, "\n"))
+	}
+	deck := dashboard.priorityDeck()
+	index := slices.IndexFunc(deck, func(entry NotificationEntry) bool { return entry.decisionID() == head })
+	if want := fmt.Sprintf("‹ %d/4 ›", index+1); !strings.Contains(lines[0], want) {
+		t.Fatalf("the title says %q, want %s", lines[0], want)
+	}
+	action := dashboard.HandleKey(key(tea.KeyEnter))
+	if _, confirmed := action.(DashboardActionRespondDecision); confirmed {
+		t.Fatalf("Enter answered a decision that was scrolled away: %#v", action)
+	}
+	if _, _, chosen := dashboard.selectedDecisionOption(dashboard.decisionCard("dec_1")); !chosen {
+		t.Fatal("the choice on dec_1 was dropped")
+	}
+
+	// Within one batch of input, before any frame shows the scroll, the same
+	// key does nothing but ask for the card to be brought back.
+	// (Enter on a card with nothing chosen opened its session; come back.)
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	dashboard.focusPriorityCard(priorityCardKey{sessionID: "d1", decisionID: "dec_1"})
+	dashboard.notifications.priority.current().reveal = true
+	terminal.drawPriority(dashboard, chats)
+	for range 20 {
+		dashboard.wheelPriority(1)
+	}
+	action = dashboard.HandleKey(key(tea.KeyEnter))
+	if _, confirmed := action.(DashboardActionRespondDecision); confirmed || action != (DashboardActionNone{}) {
+		t.Fatalf("Enter in the same batch as the scroll did %#v", action)
+	}
+	if !dashboard.notifications.priority.current().reveal {
+		t.Fatal("the card the keyboard is on was not asked for")
+	}
+}
+
+// What the person is reading stays where it is when the stream above it grows
+// or shrinks: while they read, while a card above resolves, and while they are
+// away in a session.
+func TestTheWindowHoldsItsCardWhenTheStreamAboveChangesHeight(t *testing.T) {
+	const reading = "Question body for waiter 22?"
+	rowOf := func(lines []string) int {
+		return slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, reading) })
+	}
+	dashboard := waitersDashboard(25)
+	terminal := newRatatuiTestTerminal(100, 14)
+	chats := map[string]*chat.ActiveChat{}
+	terminal.drawPriority(dashboard, chats)
+	dashboard.scrollNotification(10)
+	lines := terminal.drawPriority(dashboard, chats)
+	row := rowOf(lines)
+	if row < 0 {
+		t.Fatalf("the third card is not at the top after scrolling:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// A card above hydrates into several more lines.
+	long := strings.Repeat("a longer message line\n", 5) + "end"
+	mutableSessionDetail(dashboard, "n24").lastAgentMessage = &long
+	if got := rowOf(terminal.drawPriority(dashboard, chats)); got != row {
+		t.Fatalf("the reading card moved from row %d to %d when a card above grew", row, got)
+	}
+	// A card above resolves.
+	dashboard.state.Mut().Sessions.GetMut("n23").NotificationsIgnored = true
+	if got := rowOf(terminal.drawPriority(dashboard, chats)); got != row {
+		t.Fatalf("the reading card moved from row %d to %d when a card above resolved", row, got)
+	}
+
+	// The same across a trip to a session.
+	dashboard.ShowSession()
+	dashboard.state.Mut().Sessions.GetMut("n24").NotificationsIgnored = true
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	if got := rowOf(terminal.drawPriority(dashboard, chats)); got != row {
+		t.Fatalf("the reading card moved from row %d to %d while away", row, got)
+	}
+}
+
 // The counts are made from the same candidates as the deck, so they equal its
 // length for every tab across every kind of card and every way one is
 // hidden.

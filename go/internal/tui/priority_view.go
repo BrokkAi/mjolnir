@@ -10,6 +10,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -224,11 +225,110 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 	return stream
 }
 
+// settlePriorityView lays the stream out, decides what the window shows, and
+// returns the card the keyboard is on, which is always one the window shows.
+// It runs before anything is drawn, so the header, the rail and the input all
+// agree on the card.
+func (d *DashboardState) settlePriorityView(
+	chats map[string]*chat.ActiveChat,
+	deck []NotificationEntry,
+	active int,
+	inner uv.Rectangle,
+	focused bool,
+) (int, *streamContext, *priorityStream, int, int) {
+	state := d.notifications.priority.current()
+	height := inner.Dy()
+	layout := func(active int) (*streamContext, *priorityStream) {
+		context := &streamContext{
+			dashboard: d,
+			width:     max(inner.Dx()-priorityRailWidth-priorityRightMargin, 1),
+			height:    height,
+			focused:   focused,
+			now:       time.Now(),
+		}
+		if session, ok := d.NotificationFormSession(); ok {
+			context.activeChat = chats[session]
+		}
+		return context, layoutPriorityStream(context, deck, active)
+	}
+	context, stream := layout(active)
+
+	// Bring the active card into view when asked to, with the least scrolling;
+	// else keep what the person was reading under the window, whatever above
+	// it grew or went away; then keep the window inside the stream.
+	revealed := state.reveal
+	switch {
+	case revealed:
+		span := stream.spans[active]
+		scroll := state.scroll
+		inWindow := func(row int) bool { return row >= scroll && row < scroll+height }
+		switch {
+		case state.revealInput && span.reply >= 0 && inWindow(span.reply):
+			// The person is typing in a Quick reply that is in view.
+		case span.end-span.reveal <= height:
+			scroll = min(max(scroll, span.end-height), span.reveal)
+		default:
+			// A card taller than the viewport opens at its top, unless its
+			// top is already in view; typing keeps its Quick reply in view.
+			if !inWindow(span.reveal) {
+				scroll = span.reveal
+			}
+			if state.revealInput && span.reply >= scroll+height {
+				scroll = max(span.reply+1-height, span.reveal)
+			}
+		}
+		state.scroll = scroll
+	case !state.scrollPending && state.anchor != nil:
+		if index := slices.IndexFunc(deck, func(entry NotificationEntry) bool { return entry.key() == state.anchor.key }); index >= 0 {
+			span := stream.spans[index]
+			earliest := -span.start
+			if index > 0 {
+				earliest = stream.spans[index-1].end - span.start
+			}
+			state.scroll = span.start + min(max(state.anchor.offset, earliest), max(span.end-span.start-1, 0))
+		}
+	}
+	state.reveal, state.revealInput, state.scrollPending = false, false, false
+	maxScroll := max(len(stream.rows)-height, 0)
+	state.scroll = min(max(state.scroll, 0), maxScroll)
+
+	// The keyboard acts on the active card, so it must be one the person can
+	// see: when the window has left it, the topmost card in view takes over.
+	if span := stream.spans[active]; !revealed && (span.end <= state.scroll || span.start >= state.scroll+height) {
+		next := slices.IndexFunc(stream.spans, func(span streamSpan) bool { return span.end > state.scroll })
+		if next < 0 {
+			next = len(deck) - 1
+		}
+		// Keep the newly active card at its same viewport row if the previous
+		// active card above it changes height (for example, collapsing a live form).
+		oldOffset := state.scroll - stream.spans[next].start
+		key := deck[next].key()
+		state.active = &key
+		active = next
+		d.notifications.decisions.qaArmed = false
+		d.syncNotificationSelection(&deck[active])
+		// Nothing asked for this card to be revealed: it is already in view.
+		state.reveal, state.revealInput = false, false
+		context, stream = layout(active)
+		maxScroll = max(len(stream.rows)-height, 0)
+		state.scroll = min(max(stream.spans[next].start+oldOffset, 0), maxScroll)
+	}
+
+	// Remember the card at the top of the window. An unmoved stream with no
+	// chosen card stays unanchored, so a new card arriving at its head shows.
+	state.anchor = nil
+	if state.scroll > 0 || state.active != nil {
+		if index := slices.IndexFunc(stream.spans, func(span streamSpan) bool { return span.end > state.scroll }); index >= 0 {
+			state.anchor = &priorityScrollAnchor{key: deck[index].key(), offset: state.scroll - stream.spans[index].start}
+		}
+	}
+	return active, context, stream, state.scroll, maxScroll
+}
+
 // renderPriority draws the Priority stream into area. chats are the warm
 // conversations, which hold the forms an inline card answers.
 func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, chats map[string]*chat.ActiveChat) {
 	pane := &dashboard.notifications
-	state := pane.priority.current()
 	pane.formArea = nil
 	pane.controls = nil
 	dashboard.notificationsArea = &area
@@ -242,6 +342,16 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		dashboard.syncNotificationSelection(nil)
 	}
 	dashboard.refreshNotificationItems(dashboard.displayableNotificationEntries())
+	inner := chat.Panel(focused).Inner(area)
+	var (
+		context   *streamContext
+		stream    *priorityStream
+		top       int
+		maxScroll int
+	)
+	if len(deck) > 0 && inner.Dy() > 0 && inner.Dx() > 0 {
+		active, context, stream, top, maxScroll = dashboard.settlePriorityView(chats, deck, active, inner, focused)
+	}
 	presentation := notificationPresentation{selectionRevision: pane.selectionRevision, shown: true}
 	if len(deck) > 0 {
 		presentation.sessionID, presentation.decisionID = deck[active].sessionID, deck[active].decisionID()
@@ -291,13 +401,9 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		}
 		return chat.LineFrom(spans...).RightAligned()
 	}
-	var activeChat *chat.ActiveChat
 	block := chat.Panel(focused).WithTitle(chat.RawLine(title))
-	if len(deck) > 0 {
-		if session, ok := dashboard.NotificationFormSession(); ok {
-			activeChat = chats[session]
-		}
-		if errorText, ok := pane.errors[deck[active].sessionID]; ok && activeChat != nil && activeChat.HasElicitation() {
+	if context != nil {
+		if errorText, ok := pane.errors[deck[active].sessionID]; ok && context.activeChat != nil && context.activeChat.HasElicitation() {
 			block = block.WithTitleBottom(chat.StyledLine(
 				fmt.Sprintf(" Could not clear: %s ", errorText),
 				chat.Style{}.Foreground(chat.ThemePalette().Error),
@@ -350,54 +456,14 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			frame.RenderWidget(chat.NewParagraph(chat.RawText(step.glyph)).WithStyle(style), rect)
 		}
 	}
-	inner := block.Inner(area)
-	if inner.Dy() == 0 || inner.Dx() == 0 {
-		return
-	}
-	if len(deck) == 0 {
-		renderPriorityEmpty(frame, inner, dashboard, waiting)
-		return
-	}
-
-	context := &streamContext{
-		dashboard:  dashboard,
-		width:      max(inner.Dx()-priorityRailWidth-priorityRightMargin, 1),
-		height:     inner.Dy(),
-		focused:    focused,
-		activeChat: activeChat,
-		now:        time.Now(),
-	}
-	stream := layoutPriorityStream(context, deck, active)
-	total := len(stream.rows)
-	height := inner.Dy()
-
-	// Bring the active card into view when asked to, with the least scrolling;
-	// then keep the window inside the stream.
-	if state.reveal {
-		span := stream.spans[active]
-		scroll := state.scroll
-		inWindow := func(row int) bool { return row >= scroll && row < scroll+height }
-		switch {
-		case state.revealInput && span.reply >= 0 && inWindow(span.reply):
-			// The person is typing in a Quick reply that is in view.
-		case span.end-span.reveal <= height:
-			scroll = min(max(scroll, span.end-height), span.reveal)
-		default:
-			// A card taller than the viewport opens at its top, unless its
-			// top is already in view; typing keeps its Quick reply in view.
-			if !inWindow(span.reveal) {
-				scroll = span.reveal
-			}
-			if state.revealInput && span.reply >= scroll+height {
-				scroll = max(span.reply+1-height, span.reveal)
-			}
+	if stream == nil {
+		if len(deck) == 0 && inner.Dy() > 0 && inner.Dx() > 0 {
+			renderPriorityEmpty(frame, inner, dashboard, waiting)
 		}
-		state.scroll = scroll
-		state.reveal, state.revealInput = false, false
+		return
 	}
-	maxScroll := max(total-height, 0)
-	state.scroll = min(max(state.scroll, 0), maxScroll)
-	top := state.scroll
+	height := inner.Dy()
+	total := len(stream.rows)
 
 	textX := inner.Min.X + priorityRailWidth
 	live := stream.block != nil && stream.block.start >= top && stream.block.start+stream.block.height <= top+height

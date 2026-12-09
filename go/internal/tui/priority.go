@@ -68,6 +68,21 @@ type priorityTabState struct {
 	// revealInput asks the same frame to keep the card's Quick Reply row in
 	// view when the card is taller than the viewport.
 	revealInput bool
+	// anchor is the card at the top of the viewport and how far into it the
+	// viewport starts, so that a card above that grows, shrinks or resolves
+	// moves the window with it instead of leaving it over other content. Nil
+	// at the head of a stream nobody has moved in.
+	anchor *priorityScrollAnchor
+	// scrollPending is a scroll that no frame has drawn yet: what the person
+	// saw is not what the keyboard would act on.
+	scrollPending bool
+}
+
+// priorityScrollAnchor is a position in the stream that survives the stream
+// changing height: a card, and a row offset from its first row.
+type priorityScrollAnchor struct {
+	key    priorityCardKey
+	offset int
 }
 
 // priorityState is the Priority view's own state. It survives a trip to a
@@ -160,6 +175,11 @@ func (d *DashboardState) ShowSession() {
 			state := d.notifications.priority.current()
 			key := deck[d.priorityActiveIndex(deck)].key()
 			state.active = &key
+			// Newer cards that arrive while the person is away must not move
+			// what they come back to.
+			if state.anchor == nil {
+				state.anchor = &priorityScrollAnchor{key: key}
+			}
 		}
 	}
 	d.mainView = MainViewSession
