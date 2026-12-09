@@ -691,7 +691,8 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 			}
 		}
 	}
-	if !utf8.Valid(content) {
+	// A NUL past the head probe is valid UTF-8, so check the slice too.
+	if bytes.IndexByte(content, 0) >= 0 || !utf8.Valid(content) {
 		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("%s is a binary file; use fetch to copy it", display))
 	}
 	result := ReadLinesResult{

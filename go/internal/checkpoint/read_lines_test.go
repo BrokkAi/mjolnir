@@ -198,6 +198,11 @@ func TestReadSessionLinesRefusalsAndCounts(t *testing.T) {
 	_, err = ReadSessionLines(binary, roots, false, nil, nil, 0)
 	readLinesRefusal(t, err, "is a binary file; use fetch to copy it")
 
+	lateBinary := filepath.Join(directory, "late.bin")
+	archiveWriteFile(t, lateBinary, append([]byte(strings.Repeat("text line\n", 1000)), "bad\x00line\n"...))
+	_, err = ReadSessionLines(lateBinary, roots, false, uint64Ptr(1001), nil, 0)
+	readLinesRefusal(t, err, "is a binary file; use fetch to copy it")
+
 	invalid := filepath.Join(directory, "invalid.txt")
 	archiveWriteFile(t, invalid, []byte("ok line\nbad \xff line\n"))
 	_, err = ReadSessionLines(invalid, roots, false, uint64Ptr(2), uint64Ptr(2), 0)
