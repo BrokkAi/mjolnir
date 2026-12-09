@@ -7,11 +7,8 @@ mj 2.5.0 is available through crates.io; current version is 2.4.0. Run: cargo in
 === Switch announcement (stdout) ===
 mj: Settings ask for the Go build; replacing mj 2.5.0 (Rust) with mj 2.5.0 (Go).
 
-=== Switch notice, release without the Go build (dashboard) ===
-Settings ask for the Go build, but release v2.5.0 has none for linux/x86_64; mj 2.5.0 stays on the Rust build until a release does.
-
 === Switch notice, platform without the Go build (dashboard) ===
-Settings ask for the Go build, which is not published for macos/aarch64; mj 2.5.0 stays on the Rust build.
+Settings ask for the Go build, which is not published for windows/aarch64; mj 2.5.0 stays on the Rust build.
 
 === Switch notice, release older than this build (dashboard) ===
 Settings ask for the Go build, but the newest release (v2.4.0) is older than this mj; mj 2.5.0 stays on the Rust build.

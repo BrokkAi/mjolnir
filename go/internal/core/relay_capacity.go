@@ -67,7 +67,8 @@ func NewCapacityRetry(attempt uint32, ordinal uint64, nowMs int64) CapacityRetry
 	}
 }
 
-func (r CapacityRetry) Status(nowMs int64) string {
+// remainingSeconds is the wait until the deadline, rounded up.
+func (r CapacityRetry) remainingSeconds(nowMs int64) uint64 {
 	remaining := int64(0)
 	if r.RetryAtMs > nowMs {
 		// Saturating: a difference past int64 still means "far away".
@@ -76,8 +77,23 @@ func (r CapacityRetry) Status(nowMs int64) string {
 			remaining = math.MaxInt64
 		}
 	}
-	seconds := (uint64(remaining) + 999) / 1000
+	return (uint64(remaining) + 999) / 1000
+}
+
+func (r CapacityRetry) Status(nowMs int64) string {
+	seconds := r.remainingSeconds(nowMs)
 	return fmt.Sprintf("Provider unavailable · retrying in %dm%02ds", seconds/60, seconds%60)
+}
+
+// Notice is the conversation's lasting record of a scheduled retry, timed
+// from when it is written. The deadline is the earliest send: dispatch also
+// waits for the session to be quiet (`.agents/docs/jev.md`). Status is only
+// the live countdown, and it disappears once the retry is sent or replaced.
+func (r CapacityRetry) Notice(nowMs int64) string {
+	seconds := r.remainingSeconds(nowMs)
+	return fmt.Sprintf("The provider is unavailable. Mjolnir will send \"Continue\" in %dm%02ds at the earliest, "+
+		"once no needed background work is running (retry %d). A message from you replaces this retry.",
+		seconds/60, seconds%60, r.Attempt)
 }
 
 // IsCapacityStopReason recognizes historical stop reasons written by an

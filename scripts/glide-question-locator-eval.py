@@ -12,7 +12,7 @@ Commands
                baselines, and a session-clustered bootstrap of paired differences
 
 Variants
-  V0    direct port of mj-core/src/activity/question_locator.json (criteria rK as plain strings)
+  V0    direct port of go/internal/core/data/activity/question_locator.json (criteria rK as plain strings)
   V1    GLiDE categorical rewording (short instructions, descriptive criteria)
   V2    one noul question per reply in one request; newest reply above a threshold
   V2b   one request per reply (newest first, first yes wins); the cache holds the newest
@@ -50,7 +50,7 @@ TIMEOUT_S = 180
 
 # --- wording ---------------------------------------------------------------
 
-LOCATOR_WORDING = os.path.join(REPO, "mj-core/src/activity/question_locator.json")
+LOCATOR_WORDING = os.path.join(REPO, "go/internal/core/data/activity/question_locator.json")
 
 V1_INSTRUCTIONS = (
     "`replies` are the assistant's messages, oldest first, sent after `latest_user_message`; "

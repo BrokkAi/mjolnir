@@ -41,7 +41,7 @@ type mailboxFixture struct {
 
 func newMailboxFixture(t *testing.T) mailboxFixture {
 	t.Helper()
-	root := t.TempDir()
+	root := core.ShortTempDir(t)
 	fixture := mailboxFixture{
 		relayRoot: filepath.Join(root, "relay"),
 		dataDir:   filepath.Join(root, "data"),

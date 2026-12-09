@@ -3,50 +3,14 @@ name: Publish daemon image
 on:
   push:
     branches: [ 'master' ]
-    # Rebuild when inputs to either baked binary change. The workflow test
-    # checks the complete worker input list and the workspace build context.
+    # Rebuild when what the image is built from changes: its Containerfile and
+    # build context, and the Go module both baked binaries are compiled from.
+    # scripts/daemon-image.test.mjs checks the worker's inputs against this.
     paths:
       - 'containers/**'
-      - '.cargo/config.toml'
       - '.dockerignore'
       - '.github/workflows/publish-daemon-image.yml'
-      - 'Cargo.lock'
-      - 'Cargo.toml'
-      - 'rust-toolchain.toml'
-      - 'mj-accounts/**'
-      - 'mj-build-cache/**'
-      - 'mj-build-id/**'
-      - 'mj-chat/**'
-      - 'mj-checkpoint/**'
-      - 'mj-cli/**'
-      - 'mj-client/**'
-      - 'mj-controller/**'
-      - 'mj-core/**'
-      - 'mj-daemon/**'
-      - 'mj-github-relevance/**'
-      - 'mj-github-watch/**'
-      - 'mj-harness-install/**'
-      - 'mj-import/**'
-      - 'mj-microvm/**'
-      - 'mj-profile-catalog/**'
-      - 'mj-review/**'
-      - 'mj-review-host/**'
-      - 'mj-server/**'
-      - 'mj-session-runtime/**'
-      - 'mj-session-types/**'
-      - 'mj-sessionwiki/**'
-      - 'mj-setup/**'
-      - 'mj-store/**'
-      - 'mj-targets/**'
-      - 'mj-transcript/**'
-      - 'mj-tui/**'
-      - 'mj-worker/**'
-      - 'mj-worker-bin/**'
-      - 'mj-worker-launch/**'
-      - 'mj-worker-mcp/**'
-      - 'mj-worker-review/**'
-      - 'mj-worker-staging/**'
-      - 'voice-worker/**'
+      - 'go/**'
   workflow_dispatch: {}
   # Called by release.yml so a tagged release publishes daemon:<version>
   # from the same workflow that publishes :latest from master. The push,
@@ -127,19 +91,22 @@ jobs:
           owner="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
           echo "name=ghcr.io/$owner/mjolnir/daemon" >> "$GITHUB_OUTPUT"
 
-      # The worker stage cannot see Git, so compute here the identities
-      # mj-core/build.rs reads from it, the same way scripts/build-linux-worker.sh
-      # and scripts/build-daemon-image.sh do. The release's own worker jobs
-      # compute the same identity from the same commit.
-      - name: Resolve worker build identity
-        id: worker
+      # The build stage cannot see Git, so compute here the identity
+      # go/scripts/build.sh reads from it, the same way
+      # scripts/build-daemon-image.sh does. A release's archives are built from
+      # the same commit, so their worker carries the same identity.
+      - name: Resolve build identity
+        id: identity
         shell: bash
         run: |
           set -euo pipefail
-          inputs="$(python3 mj-core/worker_build_inputs.py --package-root mj-core --fallback-revision "$REVISION")"
-          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
-          echo "inputs=$inputs" >> "$GITHUB_OUTPUT"
-          echo "build=$version+$inputs" >> "$GITHUB_OUTPUT"
+          inputs="$(python3 go/scripts/worker_build_inputs.py --package-root go --fallback-revision "$REVISION")"
+          version="$(node scripts/package-version.mjs)"
+          {
+            echo "commit_time=$(git show -s --format=%ct HEAD)"
+            echo "inputs=$inputs"
+            echo "build=$version+$inputs"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v4
@@ -174,8 +141,9 @@ jobs:
             org.brokk.mjolnir.revision=${{ env.REVISION }}
           build-args: |
             MJ_BUILD_REVISION=${{ env.REVISION }}
-            MJ_WORKER_INPUTS_ID=${{ steps.worker.outputs.inputs }}
-            MJ_WORKER_BUILD_ID=${{ steps.worker.outputs.build }}
+            MJ_BUILD_COMMIT_TIME=${{ steps.identity.outputs.commit_time }}
+            MJ_WORKER_INPUTS_ID=${{ steps.identity.outputs.inputs }}
+            MJ_WORKER_BUILD_ID=${{ steps.identity.outputs.build }}
           outputs: type=cacheonly
 
       - name: Build and push by digest
@@ -206,8 +174,9 @@ jobs:
             org.brokk.mjolnir.revision=${{ env.REVISION }}
           build-args: |
             MJ_BUILD_REVISION=${{ env.REVISION }}
-            MJ_WORKER_INPUTS_ID=${{ steps.worker.outputs.inputs }}
-            MJ_WORKER_BUILD_ID=${{ steps.worker.outputs.build }}
+            MJ_BUILD_COMMIT_TIME=${{ steps.identity.outputs.commit_time }}
+            MJ_WORKER_INPUTS_ID=${{ steps.identity.outputs.inputs }}
+            MJ_WORKER_BUILD_ID=${{ steps.identity.outputs.build }}
           outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest

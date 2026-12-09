@@ -67,7 +67,7 @@ func buildWorkerExecutable() (string, error) {
 	if runtime.GOOS == "windows" {
 		python = "python"
 	}
-	helper := exec.Command(python, filepath.Join(module, "..", "mj-core", "worker_build_inputs.py"),
+	helper := exec.Command(python, filepath.Join(module, "scripts", "worker_build_inputs.py"),
 		"--package-root", module, "--fallback-revision", revision)
 	helper.Stderr = os.Stderr
 	digest, err := helper.Output()
@@ -99,6 +99,9 @@ func buildWorkerExecutable() (string, error) {
 	}
 	const buildid = "github.com/BrokkAi/mjolnir/go/internal/buildid"
 	executable := filepath.Join(directory, "mj-worker")
+	if runtime.GOOS == "windows" {
+		executable += ".exe"
+	}
 	ldflags := fmt.Sprintf("-X '%s.buildRevision=%s' -X '%s.workerInputsID=%s'", buildid, revision, buildid, inputs)
 	args := []string{"build", "-buildvcs=false", "-overlay", overlay}
 	if os.Getenv("MJ_GO_DEV") == "1" {

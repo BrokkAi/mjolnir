@@ -590,7 +590,8 @@ func readMountHistory(connection Queryer) (map[string][]string, error) {
 	}
 	for _, location := range catalog.Locations {
 		key := "project:" + location.Host
-		if !slices.Contains(history[key], location.CheckoutRoot) {
+		// PathBuf equality, as in Rust: `/p/` and `/p` are the same directory.
+		if !slices.ContainsFunc(history[key], func(existing string) bool { return core.HostPathEqual(existing, location.CheckoutRoot) }) {
 			history[key] = append(history[key], location.CheckoutRoot)
 		}
 	}

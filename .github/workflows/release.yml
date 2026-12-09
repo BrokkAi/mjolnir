@@ -1,27 +1,33 @@
 name: GitHub Release
 
+# Releases Mjolnir, which is the Go build under go/. A run checks the tagged
+# commit, packages it on a Linux, a macOS and a Windows runner, moves an
+# install of the last Rust release to the new Linux archive, and only then
+# publishes. RELEASING.md describes each mode.
+
 on:
   push:
     tags:
       - 'v*.*.*'
   # nightly.yml starts its release this way, because a tag it pushes with
   # GITHUB_TOKEN does not trigger the push event. Dispatch on the tag, or on
-  # master with backfill_tag.
+  # master with backfill_tag or preflight_tag.
   workflow_dispatch:
     inputs:
       backfill_tag:
         description: >-
           Backfill: publish this existing tag without running CI, and never
-          mark it latest. Reuses what the tag's last release run produced and
-          builds only what is missing. Dispatch on master. Leave empty for a
-          normal release or preflight run.
+          mark it latest. Reuses what the tag's earlier release runs produced
+          and builds only what is missing. Dispatch on master. Leave empty for
+          a normal release or preflight run.
         type: string
         default: ''
       preflight_tag:
         description: >-
-          Non-publishing preflight for this proposed tag on the dispatched
-          commit. Builds CI, every archive, crates, npm tarballs, and both image
-          architectures, then uploads only short-lived Actions artifacts.
+          Non-publishing preflight for this proposed tag on preflight_commit.
+          Runs CI, builds every archive, the npm tarballs and both image
+          architectures, moves a Rust install to the result, then uploads only
+          short-lived Actions artifacts.
         type: string
         default: ''
       preflight_commit:
@@ -30,21 +36,15 @@ on:
           so a workflow dispatch cannot silently validate the wrong branch head.
         type: string
         default: ''
-      notices_script_ref:
-        description: >-
-          Backfill only: generate the supplemental notices with the script
-          from this ref when the tag's own script is broken.
-        type: string
-        default: ''
 
 # Only the release job publishes; it raises its own permissions. Every build
-# job compiles third-party build scripts, so none may hold a write token.
+# job compiles third-party code, so none may hold a write token.
 permissions:
   contents: read
 
 # Every binary built for this tag belongs to the release channel: its default
 # container image is the immutable daemon:<version> tag built below, not the
-# floating :latest a development build uses. See mj-core/build.rs.
+# floating :latest a development build uses. See go/scripts/build.sh.
 env:
   MJ_BUILD_CHANNEL: release
   RELEASE_TAG: ${{ inputs.backfill_tag || inputs.preflight_tag || github.ref_name }}
@@ -67,20 +67,22 @@ jobs:
       previous_tag: ${{ steps.existing.outputs.previous_tag }}
       import: ${{ steps.plan.outputs.import }}
       build: ${{ steps.plan.outputs.build }}
-      macos: ${{ steps.plan.outputs.macos }}
       notices: ${{ steps.plan.outputs.notices }}
-      package: ${{ steps.plan.outputs.package }}
+      gate: ${{ steps.plan.outputs.gate }}
       publish_release: ${{ steps.plan.outputs.publish_release }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.backfill_tag && format('refs/tags/{0}', inputs.backfill_tag) || inputs.preflight_commit || github.sha }}
           persist-credentials: false
-      # The planner belongs to this workflow; a backfilled tag predates it.
+      # The planner and the version reader belong to this workflow; a
+      # backfilled tag may predate them.
       - uses: actions/checkout@v6
         with:
           path: .release-tooling
-          sparse-checkout: scripts/plan-release.mjs
+          sparse-checkout: |
+            scripts/plan-release.mjs
+            scripts/package-version.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -171,38 +173,32 @@ jobs:
           test -n "$previous"
           echo "previous_tag=$previous" >> "$GITHUB_OUTPUT"
 
-      # notices_script_ref asks for notices from another script, so the
-      # earlier run's notices are not reused.
       - name: Plan the release
         id: plan
         env:
           SOURCES: ${{ steps.existing.outputs.sources || '{}' }}
           RELEASE_PUBLISHED: ${{ steps.existing.outputs.release_published || 'false' }}
-          FRESH_NOTICES: ${{ inputs.notices_script_ref && 'true' || 'false' }}
           PREFLIGHT: ${{ inputs.preflight_tag && 'true' || 'false' }}
         run: |
-          node .release-tooling/scripts/plan-release.mjs "$SOURCES" "$RELEASE_PUBLISHED" "$FRESH_NOTICES" "$PREFLIGHT" |
+          node .release-tooling/scripts/plan-release.mjs "$SOURCES" "$RELEASE_PUBLISHED" "$PREFLIGHT" |
             tee -a "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@1.99.1
-      - name: Check tag against Cargo package versions
+      # The version has one owner, the Go constant PackageVersion, which
+      # scripts/bump-version.sh rewrites in the release commit.
+      - name: Check the tag against the Go PackageVersion
         id: version
-        env:
-          BACKFILL_TAG: ${{ inputs.backfill_tag }}
-          NOTICES_SCRIPT_REF: ${{ inputs.notices_script_ref }}
         run: |
-          if [ -n "$NOTICES_SCRIPT_REF" ] && [ -z "$BACKFILL_TAG" ]; then
-            echo "notices_script_ref applies only to a backfill" >&2
+          set -euo pipefail
+          version="$(node .release-tooling/scripts/package-version.mjs .)"
+          if [ "v$version" != "$RELEASE_TAG" ]; then
+            echo "$RELEASE_TAG does not name this commit's version, $version; prepare a release with scripts/bump-version.sh" >&2
             exit 1
           fi
-          version="${RELEASE_TAG#v}"
-          cargo metadata --locked --no-deps --format-version 1 |
-            jq -e --arg version "$version" 'all(.packages[]; .version == $version)'
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   # Copies each artifact the plan reuses from the tag's earlier run into this
-  # run, so the packaging and release jobs read every input from one place.
+  # run, so the build and release jobs read every input from one place.
   import:
     name: Reuse ${{ matrix.artifact }}
     needs: verify-version
@@ -244,19 +240,56 @@ jobs:
       publish: ${{ inputs.preflight_tag && 'false' || 'true' }}
       commit: ${{ needs.verify-version.outputs.commit }}
 
-  # The full CI suite on the tagged commit. Builds run beside it; only
-  # publication waits for it, so a release never depends on a branch CI run
-  # that a later push cancelled. A backfill publishes its tag without it.
+  # The whole test suite on the released commit: the Go CI under the race
+  # detector on Linux, the Go build's macOS and Windows lanes, and the script
+  # and web viewer checks. The builds run beside them; only publication waits,
+  # so a release never depends on a branch CI run. A backfill publishes its
+  # tag without them.
   ci:
-    name: CI
+    name: Go CI
+    needs: verify-version
     if: ${{ !inputs.backfill_tag }}
-    uses: ./.github/workflows/ci.yml
+    uses: ./.github/workflows/go.yml
     permissions:
       contents: read
     with:
-      force_platforms: ${{ inputs.preflight_tag != '' }}
       commit: ${{ needs.verify-version.outputs.commit }}
 
+  # One macOS job; build-macos is the release's only other one. The
+  # organisation has five macOS runners in all.
+  ci-macos:
+    name: Go macOS
+    needs: verify-version
+    if: ${{ !inputs.backfill_tag }}
+    uses: ./.github/workflows/go-macos.yml
+    permissions:
+      contents: read
+    with:
+      commit: ${{ needs.verify-version.outputs.commit }}
+
+  ci-windows:
+    name: Go Windows
+    needs: verify-version
+    if: ${{ !inputs.backfill_tag }}
+    uses: ./.github/workflows/go-windows.yml
+    permissions:
+      contents: read
+    with:
+      commit: ${{ needs.verify-version.outputs.commit }}
+
+  checks:
+    name: Checks
+    needs: verify-version
+    if: ${{ !inputs.backfill_tag }}
+    uses: ./.github/workflows/checks.yml
+    permissions:
+      contents: read
+    with:
+      commit: ${{ needs.verify-version.outputs.commit }}
+
+  # The notices Go's module metadata cannot produce: the embedded web UI's font
+  # and npm packages and what Mjolnir downloads at run time. Each build job
+  # adds the Go modules' own notices for the binaries it links.
   release-notices:
     name: Generate release notices
     needs: verify-version
@@ -267,820 +300,255 @@ jobs:
         with:
           ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - name: Install license report tool
-        run: cargo install --locked cargo-about --version 0.9.1 --features cli
-      - name: Take the notices script from another ref
-        if: inputs.notices_script_ref
-        env:
-          NOTICES_SCRIPT_REF: ${{ inputs.notices_script_ref }}
-        run: |
-          git fetch --no-tags --depth=1 origin "$NOTICES_SCRIPT_REF"
-          git checkout FETCH_HEAD -- scripts/generate-supplemental-third-party-notices.mjs
-      # The supplemental notices read each bundled web package's license file
-      # from the locked install. Nothing is built, so no install scripts run.
-      # Tags before v2.78.0 have no web/ package.
+      # The notices read each bundled web package's license file from the
+      # locked install. Nothing is built, so no install scripts run.
       - name: Install the web UI's locked packages
-        if: hashFiles('web/package-lock.json') != ''
         working-directory: web
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Generate notices for the tagged dependency graph
+      - name: Generate notices for the tagged commit
         run: |
-          cargo fetch --locked
-          mkdir -p target/release-notices
-          cargo about generate --workspace --offline --config licenses/about.toml --locked --fail licenses/about.hbs -o target/release-notices/THIRD_PARTY_LICENSES.html
-          node scripts/generate-supplemental-third-party-notices.mjs target/release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt
+          mkdir release-notices
+          node scripts/generate-supplemental-third-party-notices.mjs release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt
       - uses: actions/upload-artifact@v7
         with:
           name: release-notices
-          path: target/release-notices/
+          path: release-notices/
           if-no-files-found: error
 
-  # Session workers run inside disposable Linux targets (containers and
-  # instances), so they are static musl builds of the dedicated worker binary
-  # the controller's platform. Release bundles ship both architectures beside
-  # the controller as mj-worker-<triple>, which is where the controller's
-  # worker lookup expects them.
-  build-worker-x64:
-    name: Build worker x86_64-unknown-linux-musl
-    needs: verify-version
-    if: contains(fromJSON(needs.verify-version.outputs.build), 'worker-x86_64-unknown-linux-musl')
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.verify-version.outputs.commit }}
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.99.1
-        with:
-          targets: x86_64-unknown-linux-musl
-
-      - name: Install musl linker
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends --assume-yes musl-tools
-
-      - uses: ./.github/actions/cache-rust-dependencies
-        with:
-          lane: release-worker-x64
-
-      - name: Build static worker
-        env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
-          CC_x86_64_unknown_linux_musl: musl-gcc
-        run: cargo build --release --locked -p brokk-mj-worker --bin mj-worker --target x86_64-unknown-linux-musl
-
-      - name: Verify static binary
-        run: |
-          binary=target/x86_64-unknown-linux-musl/release/mj-worker
-          if readelf -lW "$binary" | grep 'Requesting program interpreter' >/dev/null; then
-            echo 'Worker unexpectedly has a dynamic program interpreter' >&2
-            exit 1
-          fi
-          if readelf -dW "$binary" | grep '(NEEDED)' >/dev/null; then
-            echo 'Worker unexpectedly needs a dynamic library' >&2
-            exit 1
-          fi
-          "$binary" --version
-
-      - name: Upload worker
-        uses: actions/upload-artifact@v7
-        with:
-          name: mj-worker-x86_64-unknown-linux-musl
-          path: target/x86_64-unknown-linux-musl/release/mj-worker
-          if-no-files-found: error
-
-  build-worker-arm64:
-    name: Build worker aarch64-unknown-linux-musl
-    needs: verify-version
-    if: contains(fromJSON(needs.verify-version.outputs.build), 'worker-aarch64-unknown-linux-musl')
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.verify-version.outputs.commit }}
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.99.1
-        with:
-          targets: aarch64-unknown-linux-musl
-
-      - name: Install musl linker
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends --assume-yes musl-tools
-
-      - uses: ./.github/actions/cache-rust-dependencies
-        with:
-          lane: release-worker-arm64
-
-      - name: Build static worker
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
-          CC_aarch64_unknown_linux_musl: musl-gcc
-        run: cargo build --release --locked -p brokk-mj-worker --bin mj-worker --target aarch64-unknown-linux-musl
-
-      - name: Verify static binary
-        run: |
-          binary=target/aarch64-unknown-linux-musl/release/mj-worker
-          if readelf -lW "$binary" | grep 'Requesting program interpreter' >/dev/null; then
-            echo 'Worker unexpectedly has a dynamic program interpreter' >&2
-            exit 1
-          fi
-          if readelf -dW "$binary" | grep '(NEEDED)' >/dev/null; then
-            echo 'Worker unexpectedly needs a dynamic library' >&2
-            exit 1
-          fi
-          "$binary" --version
-
-      - name: Upload worker
-        uses: actions/upload-artifact@v7
-        with:
-          name: mj-worker-aarch64-unknown-linux-musl
-          path: target/aarch64-unknown-linux-musl/release/mj-worker
-          if-no-files-found: error
-
+  # One job for each operating system. go/scripts/package-release.sh builds
+  # and packages every target of the runner it is on: mj and the session
+  # workers are pure Go and cross-compile, and only the dictation helper
+  # (mj-voice-worker) needs that system's C compiler. Each target's files are
+  # uploaded as archive-<target triple>, exactly as the release publishes
+  # them; scripts/plan-release.mjs names them, and the release job refuses a
+  # set that differs.
+  #
+  # The Linux archives are also published under the names Go installs of 3.1.0
+  # look for, brokk-mjolnir-go-<tag>-linux-<goarch>.tar.gz, as byte-identical
+  # copies beside each archive.
   build-linux:
-    name: Build x86_64-unknown-linux-gnu
-    needs: verify-version
-    if: contains(fromJSON(needs.verify-version.outputs.build), 'linux-x86_64-unknown-linux-gnu')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.verify-version.outputs.commit }}
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.99.1
-        with:
-          targets: x86_64-unknown-linux-gnu
-
-      - name: Install Linux audio dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends --assume-yes libasound2-dev
-
-      - uses: ./.github/actions/cache-rust-dependencies
-        with:
-          lane: release-linux-x64-${{ hashFiles('scripts/setup-linux-cli-toolchain.sh') }}
-          workspaces: |
-            . -> target/release-cli
-            .
-
-      - name: Install pinned Linux CLI toolchain
-        run: bash scripts/setup-linux-cli-toolchain.sh
-
-      - name: Build and verify glibc 2.28 CLI
-        run: bash scripts/build-linux-cli.sh x86_64-unknown-linux-gnu
-
-      - name: Build voice worker
-        run: cargo build --release --locked -p brokk-mj-voice-worker --target x86_64-unknown-linux-gnu
-
-      - name: Stage native binaries
-        run: |
-          mkdir native
-          cp target/release-cli/x86_64-unknown-linux-gnu/release/mj native/
-          cp target/x86_64-unknown-linux-gnu/release/mj-voice-worker native/
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: native-x86_64-unknown-linux-gnu
-          path: native/
-          if-no-files-found: error
-
-  package-x86_64-unknown-linux-gnu:
-    name: Package x86_64-unknown-linux-gnu
-    needs: [verify-version, import, build-linux, build-macos, build-worker-x64, build-worker-arm64, release-notices]
-    # Runs when the plan packages this target; a reused input counts as built.
+    name: Build and package Linux
+    needs: [verify-version, import, release-notices]
+    # Runs when the plan builds this system; reused notices count as generated.
     if: >-
       !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
-      contains(fromJSON(needs.verify-version.outputs.package), 'x86_64-unknown-linux-gnu')
+      contains(fromJSON(needs.verify-version.outputs.build), 'linux')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.verify-version.outputs.commit }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: native-x86_64-unknown-linux-gnu
-          path: native
-
-      - name: Download session workers
-        uses: actions/download-artifact@v8
-        with:
-          pattern: mj-worker-*
-          path: workers
-
-      - name: Download generated notices
-        uses: actions/download-artifact@v8
-        with:
-          name: release-notices
-          path: release-notices
-
-      - name: Package archive
-        env:
-          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
-        shell: bash
-        run: |
-          name="brokk-mjolnir-${RELEASE_TAG}-x86_64-unknown-linux-gnu"
-          mkdir "$name"
-          cp "native/mj" "$name/"
-          cp "native/mj-voice-worker" "$name/"
-          cp workers/mj-worker-x86_64-unknown-linux-musl/mj-worker "$name/mj-worker-x86_64-unknown-linux-musl"
-          cp workers/mj-worker-aarch64-unknown-linux-musl/mj-worker "$name/mj-worker-aarch64-unknown-linux-musl"
-          cp workers/mj-worker-x86_64-apple-darwin/mj-worker "$name/mj-worker-x86_64-apple-darwin"
-          cp workers/mj-worker-aarch64-apple-darwin/mj-worker "$name/mj-worker-aarch64-apple-darwin"
-          chmod 0755 "$name/mj" "$name/mj-voice-worker" "$name"/mj-worker-*
-          cp README.md LICENSE "$name/"
-          mkdir "$name/licenses"
-          cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
-          cp -R licenses/native "$name/licenses/"
-          node scripts/write-release-manifest.mjs \
-            --directory "$name" \
-            --tag "$RELEASE_TAG" \
-            --commit "$RELEASE_COMMIT" \
-            --target x86_64-unknown-linux-gnu
-          tar czf "$name.tar.gz" "$name"
-          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: archive-x86_64-unknown-linux-gnu
-          path: |
-            brokk-mjolnir-*.tar.gz
-            brokk-mjolnir-*.tar.gz.sha256
-          if-no-files-found: error
-
-  build-linux-arm64:
-    name: Build aarch64-unknown-linux-gnu
-    needs: verify-version
-    if: contains(fromJSON(needs.verify-version.outputs.build), 'linux-aarch64-unknown-linux-gnu')
-    # Build natively so audio system dependencies match the target.
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.verify-version.outputs.commit }}
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.99.1
-        with:
-          targets: aarch64-unknown-linux-gnu
-
-      - name: Install Linux audio dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends --assume-yes libasound2-dev
-
-      - uses: ./.github/actions/cache-rust-dependencies
-        with:
-          lane: release-linux-arm64-${{ hashFiles('scripts/setup-linux-cli-toolchain.sh') }}
-          workspaces: |
-            . -> target/release-cli
-            .
-
-      - name: Install pinned Linux CLI toolchain
-        run: bash scripts/setup-linux-cli-toolchain.sh
-
-      - name: Build and verify glibc 2.28 CLI
-        run: bash scripts/build-linux-cli.sh aarch64-unknown-linux-gnu
-
-      - name: Build voice worker
-        run: cargo build --release --locked -p brokk-mj-voice-worker --target aarch64-unknown-linux-gnu
-
-      - name: Stage native binaries
-        run: |
-          mkdir native
-          cp target/release-cli/aarch64-unknown-linux-gnu/release/mj native/
-          cp target/aarch64-unknown-linux-gnu/release/mj-voice-worker native/
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: native-aarch64-unknown-linux-gnu
-          path: native/
-          if-no-files-found: error
-
-  package-aarch64-unknown-linux-gnu:
-    name: Package aarch64-unknown-linux-gnu
-    needs: [verify-version, import, build-linux-arm64, build-macos, build-worker-x64, build-worker-arm64, release-notices]
-    # Runs when the plan packages this target; a reused input counts as built.
-    if: >-
-      !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
-      contains(fromJSON(needs.verify-version.outputs.package), 'aarch64-unknown-linux-gnu')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.verify-version.outputs.commit }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: native-aarch64-unknown-linux-gnu
-          path: native
-
-      - name: Download session workers
-        uses: actions/download-artifact@v8
-        with:
-          pattern: mj-worker-*
-          path: workers
-
-      - name: Download generated notices
-        uses: actions/download-artifact@v8
-        with:
-          name: release-notices
-          path: release-notices
-
-      - name: Package archive
-        env:
-          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
-        shell: bash
-        run: |
-          name="brokk-mjolnir-${RELEASE_TAG}-aarch64-unknown-linux-gnu"
-          mkdir "$name"
-          cp "native/mj" "$name/"
-          cp "native/mj-voice-worker" "$name/"
-          cp workers/mj-worker-x86_64-unknown-linux-musl/mj-worker "$name/mj-worker-x86_64-unknown-linux-musl"
-          cp workers/mj-worker-aarch64-unknown-linux-musl/mj-worker "$name/mj-worker-aarch64-unknown-linux-musl"
-          cp workers/mj-worker-x86_64-apple-darwin/mj-worker "$name/mj-worker-x86_64-apple-darwin"
-          cp workers/mj-worker-aarch64-apple-darwin/mj-worker "$name/mj-worker-aarch64-apple-darwin"
-          chmod 0755 "$name/mj" "$name/mj-voice-worker" "$name"/mj-worker-*
-          cp README.md LICENSE "$name/"
-          mkdir "$name/licenses"
-          cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
-          cp -R licenses/native "$name/licenses/"
-          node scripts/write-release-manifest.mjs \
-            --directory "$name" \
-            --tag "$RELEASE_TAG" \
-            --commit "$RELEASE_COMMIT" \
-            --target aarch64-unknown-linux-gnu
-          tar czf "$name.tar.gz" "$name"
-          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: archive-aarch64-unknown-linux-gnu
-          path: |
-            brokk-mjolnir-*.tar.gz
-            brokk-mjolnir-*.tar.gz.sha256
-          if-no-files-found: error
-
-  # One job for each architecture, run one after the other. The organisation
-  # has five macOS runners in all, and a release already holds one for the
-  # macOS test lane, so `max-parallel: 1` keeps a release to two at a time.
-  # Building both in turn is the longest part of a release (69 minutes for
-  # v2.72.0); shorten it by making each build cheaper, not by removing this.
-  build-macos:
-    name: Build macOS (${{ matrix.target }})
-    needs: verify-version
-    if: needs.verify-version.outputs.macos != '[]'
-    runs-on: macos-latest
-    strategy:
-      max-parallel: 1
-      matrix:
-        target: ${{ fromJSON(needs.verify-version.outputs.macos) }}
-    env:
-      TARGET: ${{ matrix.target }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.verify-version.outputs.commit }}
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@1.99.1
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: ./.github/actions/cache-rust-dependencies
-        with:
-          lane: release-macos-${{ matrix.target }}
-
-      - name: Build native binaries
-        run: cargo build --release --locked -p brokk-mjolnir -p brokk-mj-worker -p brokk-mj-voice-worker --target "$TARGET"
-
-      - name: Stage native binaries
-        run: |
-          mkdir -p "native/$TARGET"
-          cp "target/$TARGET/release/mj" "target/$TARGET/release/mj-worker" \
-            "target/$TARGET/release/mj-voice-worker" "native/$TARGET/"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: native-${{ matrix.target }}
-          path: native/${{ matrix.target }}/
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: mj-worker-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/mj-worker
-          if-no-files-found: error
-
-  # The macOS archives keep both Darwin workers: a controller on either Mac
-  # architecture can drive a Mac of the other one. Only the npm packages are
-  # per-architecture, because the registry rejects the larger tarball.
-  package-x86_64-apple-darwin:
-    name: Package x86_64-apple-darwin
-    needs: [verify-version, import, build-macos, build-worker-x64, build-worker-arm64, release-notices]
-    # Runs when the plan packages this target; a reused input counts as built.
-    if: >-
-      !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
-      contains(fromJSON(needs.verify-version.outputs.package), 'x86_64-apple-darwin')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.verify-version.outputs.commit }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: native-x86_64-apple-darwin
-          path: native
-
-      - name: Download session workers
-        uses: actions/download-artifact@v8
-        with:
-          pattern: mj-worker-*
-          path: workers
-
-      - name: Download generated notices
-        uses: actions/download-artifact@v8
-        with:
-          name: release-notices
-          path: release-notices
-
-      - name: Package archive
-        env:
-          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
-        run: |
-          name="brokk-mjolnir-${RELEASE_TAG}-x86_64-apple-darwin"
-          mkdir "$name"
-          cp "native/mj" "$name/"
-          cp "native/mj-worker" "$name/"
-          cp "native/mj-voice-worker" "$name/"
-          cp workers/mj-worker-x86_64-unknown-linux-musl/mj-worker "$name/mj-worker-x86_64-unknown-linux-musl"
-          cp workers/mj-worker-aarch64-unknown-linux-musl/mj-worker "$name/mj-worker-aarch64-unknown-linux-musl"
-          cp workers/mj-worker-x86_64-apple-darwin/mj-worker "$name/mj-worker-x86_64-apple-darwin"
-          cp workers/mj-worker-aarch64-apple-darwin/mj-worker "$name/mj-worker-aarch64-apple-darwin"
-          chmod 0755 "$name/mj" "$name/mj-worker" "$name/mj-voice-worker" "$name"/mj-worker-*
-          cp README.md LICENSE "$name/"
-          mkdir "$name/licenses"
-          cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
-          cp -R licenses/native "$name/licenses/"
-          node scripts/write-release-manifest.mjs \
-            --directory "$name" \
-            --tag "$RELEASE_TAG" \
-            --commit "$RELEASE_COMMIT" \
-            --target x86_64-apple-darwin
-          tar czf "$name.tar.gz" "$name"
-          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: archive-x86_64-apple-darwin
-          path: |
-            brokk-mjolnir-*.tar.gz
-            brokk-mjolnir-*.tar.gz.sha256
-          if-no-files-found: error
-
-  package-aarch64-apple-darwin:
-    name: Package aarch64-apple-darwin
-    needs: [verify-version, import, build-macos, build-worker-x64, build-worker-arm64, release-notices]
-    # Runs when the plan packages this target; a reused input counts as built.
-    if: >-
-      !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
-      contains(fromJSON(needs.verify-version.outputs.package), 'aarch64-apple-darwin')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.verify-version.outputs.commit }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: native-aarch64-apple-darwin
-          path: native
-
-      - name: Download session workers
-        uses: actions/download-artifact@v8
-        with:
-          pattern: mj-worker-*
-          path: workers
-
-      - name: Download generated notices
-        uses: actions/download-artifact@v8
-        with:
-          name: release-notices
-          path: release-notices
-
-      - name: Package archive
-        env:
-          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
-        run: |
-          name="brokk-mjolnir-${RELEASE_TAG}-aarch64-apple-darwin"
-          mkdir "$name"
-          cp "native/mj" "$name/"
-          cp "native/mj-worker" "$name/"
-          cp "native/mj-voice-worker" "$name/"
-          cp workers/mj-worker-x86_64-unknown-linux-musl/mj-worker "$name/mj-worker-x86_64-unknown-linux-musl"
-          cp workers/mj-worker-aarch64-unknown-linux-musl/mj-worker "$name/mj-worker-aarch64-unknown-linux-musl"
-          cp workers/mj-worker-x86_64-apple-darwin/mj-worker "$name/mj-worker-x86_64-apple-darwin"
-          cp workers/mj-worker-aarch64-apple-darwin/mj-worker "$name/mj-worker-aarch64-apple-darwin"
-          chmod 0755 "$name/mj" "$name/mj-worker" "$name/mj-voice-worker" "$name"/mj-worker-*
-          cp README.md LICENSE "$name/"
-          mkdir "$name/licenses"
-          cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
-          cp -R licenses/native "$name/licenses/"
-          node scripts/write-release-manifest.mjs \
-            --directory "$name" \
-            --tag "$RELEASE_TAG" \
-            --commit "$RELEASE_COMMIT" \
-            --target aarch64-apple-darwin
-          tar czf "$name.tar.gz" "$name"
-          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: archive-aarch64-apple-darwin
-          path: |
-            brokk-mjolnir-*.tar.gz
-            brokk-mjolnir-*.tar.gz.sha256
-          if-no-files-found: error
-
-  # One x64 Windows controller serves x64 machines natively and Windows on ARM
-  # through its x64 emulation. A Windows controller runs container and SSH
-  # targets only, so the Linux workers are its only worker payload.
-  build-windows:
-    name: Build x86_64-pc-windows-msvc
-    needs: verify-version
-    if: contains(fromJSON(needs.verify-version.outputs.build), 'windows-x86_64-pc-windows-msvc')
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.verify-version.outputs.commit }}
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.99.1
-        with:
-          targets: x86_64-pc-windows-msvc
-
-      - uses: ./.github/actions/cache-rust-dependencies
-        with:
-          lane: release-windows-x64
-
-      - name: Build controller
-        run: cargo build --release --locked -p brokk-mjolnir --target x86_64-pc-windows-msvc
-
-      - name: Stage native binaries
-        shell: bash
-        run: |
-          mkdir native
-          cp target/x86_64-pc-windows-msvc/release/mj.exe native/
-          native/mj.exe --version
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: native-x86_64-pc-windows-msvc
-          path: native/
-          if-no-files-found: error
-
-  package-x86_64-pc-windows-msvc:
-    name: Package x86_64-pc-windows-msvc
-    needs: [verify-version, import, build-windows, build-worker-x64, build-worker-arm64, release-notices]
-    # Runs when the plan packages this target; a reused input counts as built.
-    if: >-
-      !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
-      contains(fromJSON(needs.verify-version.outputs.package), 'x86_64-pc-windows-msvc')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.verify-version.outputs.commit }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: native-x86_64-pc-windows-msvc
-          path: native
-
-      - name: Download session workers
-        uses: actions/download-artifact@v8
-        with:
-          pattern: mj-worker-*-unknown-linux-musl
-          path: workers
-
-      - name: Download generated notices
-        uses: actions/download-artifact@v8
-        with:
-          name: release-notices
-          path: release-notices
-
-      # Windows has no execute bit; the controller marks a worker executable
-      # when it stages it on the Linux target.
-      - name: Package archive
-        env:
-          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
-        shell: bash
-        run: |
-          name="brokk-mjolnir-${RELEASE_TAG}-x86_64-pc-windows-msvc"
-          mkdir "$name"
-          cp "native/mj.exe" "$name/"
-          cp workers/mj-worker-x86_64-unknown-linux-musl/mj-worker "$name/mj-worker-x86_64-unknown-linux-musl"
-          cp workers/mj-worker-aarch64-unknown-linux-musl/mj-worker "$name/mj-worker-aarch64-unknown-linux-musl"
-          cp README.md LICENSE "$name/"
-          mkdir "$name/licenses"
-          cp licenses/SOURCE.md licenses/OFL-1.1.md release-notices/THIRD_PARTY_LICENSES.html release-notices/SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt "$name/licenses/"
-          cp -R licenses/native "$name/licenses/"
-          node scripts/write-release-manifest.mjs \
-            --directory "$name" \
-            --tag "$RELEASE_TAG" \
-            --commit "$RELEASE_COMMIT" \
-            --target x86_64-pc-windows-msvc
-          zip -q -r -X "$name.zip" "$name"
-          shasum -a 256 "$name.zip" > "$name.zip.sha256"
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: archive-x86_64-pc-windows-msvc
-          path: |
-            brokk-mjolnir-*.zip
-            brokk-mjolnir-*.zip.sha256
-          if-no-files-found: error
-
-  # The Go build of Mjolnir is published for Linux beside the Rust archives,
-  # as brokk-mjolnir-go-<tag>-linux-<goarch>.tar.gz: names without a Rust
-  # target triple, so no Rust updater or install.sh ever takes one. It never
-  # decides the release. publish-npm.yml publishes only after a successful
-  # run, so every step of these two jobs continues on error, the jobs succeed
-  # whatever happens to the Go build, and check-go-linux reports a failure as
-  # an error annotation that names it; the release then leaves the Go
-  # archives out, and Go installs keep their version until a release carries
-  # the Go build again. Step timeouts keep a hung Go step from holding the
-  # release, which waits for check-go-linux. A backfill publishes what its
-  # tag has and builds no Go archives.
-  build-go-linux:
-    name: Build the Go build for Linux
-    needs: [verify-version, release-notices]
-    if: >-
-      !cancelled() && !inputs.backfill_tag && needs.release-notices.result == 'success'
-    runs-on: ubuntu-latest
-    outputs:
-      built: ${{ steps.package.outcome == 'success' && steps.upload.outcome == 'success' }}
-    steps:
-      - uses: actions/checkout@v6
-        continue-on-error: true
         with:
           ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
       - uses: actions/setup-go@v7
-        continue-on-error: true
         with:
           go-version-file: go/go.mod
           cache-dependency-path: |
             go/go.sum
             go/voice-worker/go.sum
       - uses: actions/setup-node@v6
-        continue-on-error: true
         with:
           node-version: 24
       - name: Download generated notices
-        continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: release-notices
           path: release-notices
-      # The arm64 dictation helper is the one cgo build; everything else is
-      # pure Go and cross-compiles without a C toolchain. The timeout is twice
-      # what go.yml gives its build, vet and four cross-compiles (30 minutes),
-      # for about twice the builds.
-      - name: Package the Go archives
-        id: package
-        continue-on-error: true
-        timeout-minutes: 60
-        env:
-          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
+      # The arm64 dictation helper is linked by a cross compiler.
+      - name: Install the arm64 C compiler
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends --assume-yes gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-          go/scripts/package-linux-release.sh --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT" \
-            --notices release-notices --out go-release
-      # Not archive-*: the release and npm jobs download every archive-*
-      # artifact, and only check-go-linux decides whether these are published.
-      - name: Upload archives
-        id: upload
-        if: steps.package.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@v7
+      - name: Package archives
+        env:
+          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
+        run: |
+          go/scripts/package-release.sh --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT" \
+            --notices release-notices --out release-archives
+      - uses: actions/upload-artifact@v7
         with:
-          name: go-linux-archives
+          name: archive-x86_64-unknown-linux-gnu
           path: |
-            go-release/brokk-mjolnir-go-*.tar.gz
-            go-release/brokk-mjolnir-go-*.tar.gz.sha256
+            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-x86_64-unknown-linux-gnu.tar.gz
+            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-x86_64-unknown-linux-gnu.tar.gz.sha256
+            release-archives/brokk-mjolnir-go-${{ env.RELEASE_TAG }}-linux-amd64.tar.gz
+            release-archives/brokk-mjolnir-go-${{ env.RELEASE_TAG }}-linux-amd64.tar.gz.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archive-aarch64-unknown-linux-gnu
+          path: |
+            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-aarch64-unknown-linux-gnu.tar.gz
+            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-aarch64-unknown-linux-gnu.tar.gz.sha256
+            release-archives/brokk-mjolnir-go-${{ env.RELEASE_TAG }}-linux-arm64.tar.gz
+            release-archives/brokk-mjolnir-go-${{ env.RELEASE_TAG }}-linux-arm64.tar.gz.sha256
           if-no-files-found: error
 
-  # A person switches builds in Settings, and the other build of the same
-  # release takes over the daemon and the running sessions. The Go build is
-  # published only when the tag's two x86_64 archives do that on one store,
-  # from Rust to Go and back.
-  check-go-linux:
-    name: Check the switch between the Rust and Go builds
-    needs: [verify-version, build-go-linux, package-x86_64-unknown-linux-gnu]
+  # Both Mac architectures from one runner, one after the other. The
+  # organisation has five macOS runners in all, and a release already holds
+  # one for the macOS test lane, so this stays one job.
+  build-macos:
+    name: Build and package macOS
+    needs: [verify-version, import, release-notices]
+    # Runs when the plan builds this system; reused notices count as generated.
     if: >-
-      !cancelled() && !inputs.backfill_tag
-    runs-on: ubuntu-latest
-    outputs:
-      publish: ${{ steps.verdict.outputs.publish }}
+      !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+      contains(fromJSON(needs.verify-version.outputs.build), 'macos')
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
-        continue-on-error: true
         with:
           ref: ${{ needs.verify-version.outputs.commit }}
           persist-credentials: false
-      - name: Download the Go archives
-        id: go
-        if: needs.build-go-linux.outputs.built == 'true'
-        continue-on-error: true
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: |
+            go/go.sum
+            go/voice-worker/go.sum
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Download generated notices
         uses: actions/download-artifact@v8
         with:
-          name: go-linux-archives
-          path: switch
-      - name: Download the Rust archive
-        id: rust
-        if: steps.go.outcome == 'success' && needs.package-x86_64-unknown-linux-gnu.result == 'success'
-        continue-on-error: true
+          name: release-notices
+          path: release-notices
+      - name: Package archives
+        env:
+          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
+        run: |
+          go/scripts/package-release.sh --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT" \
+            --notices release-notices --out release-archives
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archive-x86_64-apple-darwin
+          path: |
+            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-x86_64-apple-darwin.tar.gz
+            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-x86_64-apple-darwin.tar.gz.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archive-aarch64-apple-darwin
+          path: |
+            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-aarch64-apple-darwin.tar.gz
+            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-aarch64-apple-darwin.tar.gz.sha256
+          if-no-files-found: error
+
+  # One x64 Windows controller serves x64 machines natively and Windows on ARM
+  # through its x64 emulation. A Windows controller runs container and SSH
+  # targets only, so the Linux workers are its only worker payload. The
+  # packaging script runs under Git Bash and links the dictation helper with
+  # the runner's MinGW gcc.
+  build-windows:
+    name: Build and package Windows
+    needs: [verify-version, import, release-notices]
+    # Runs when the plan builds this system; reused notices count as generated.
+    if: >-
+      !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+      contains(fromJSON(needs.verify-version.outputs.build), 'windows')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.verify-version.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: |
+            go/go.sum
+            go/voice-worker/go.sum
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Download generated notices
+        uses: actions/download-artifact@v8
+        with:
+          name: release-notices
+          path: release-notices
+      - name: Package archives
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ needs.verify-version.outputs.commit }}
+        run: |
+          go/scripts/package-release.sh --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT" \
+            --notices release-notices --out release-archives
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archive-x86_64-pc-windows-msvc
+          path: |
+            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-x86_64-pc-windows-msvc.zip
+            release-archives/brokk-mjolnir-${{ env.RELEASE_TAG }}-x86_64-pc-windows-msvc.zip.sha256
+          if-no-files-found: error
+
+  # The gate. Every install of a Rust release finds this release through its
+  # ordinary update check and installs the archive that carries its platform's
+  # name, so the release is published only if that move works: on one store,
+  # the new build takes over the Rust daemon and its running session, and the
+  # Rust build, still open or installed again on top, then refuses the
+  # upgraded store and leaves the new daemon alone (the move is one way).
+  #
+  # The Rust side is pinned: v3.1.0 is the last release that carries a Rust
+  # build, every later release is this workflow's Go build, and the installs
+  # this gate speaks for run that release or an older one.
+  switch-from-rust:
+    name: Move a Rust install to this release
+    needs: [verify-version, import, build-linux]
+    # Runs whenever this run has the archives; a reused archive counts as built.
+    if: >-
+      !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+      needs.verify-version.outputs.gate == 'true'
+    runs-on: ubuntu-latest
+    env:
+      LAST_RUST_RELEASE: v3.1.0
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.verify-version.outputs.commit }}
+          persist-credentials: false
+      - name: Download this release's x86_64 Linux archive
         uses: actions/download-artifact@v8
         with:
           name: archive-x86_64-unknown-linux-gnu
           path: switch
-      # Two worker swaps, each of which the daemon bounds by its own
-      # WORKER_UPGRADE_TIMEOUT of 15 minutes (mj-daemon/src/worker_upgrade.rs),
-      # and the rest of the check, which takes under a minute locally.
-      - name: Hand one store from Rust to Go and back
+      - name: Download the last Rust release's x86_64 Linux archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p switch/rust
+          gh release download "$LAST_RUST_RELEASE" --repo BrokkAi/mjolnir --dir switch/rust \
+            --pattern "brokk-mjolnir-$LAST_RUST_RELEASE-x86_64-unknown-linux-gnu.tar.gz" \
+            --pattern "brokk-mjolnir-$LAST_RUST_RELEASE-x86_64-unknown-linux-gnu.tar.gz.sha256"
+      # Two worker swaps, each of which the daemon bounds at 15 minutes
+      # (WORKER_SWAP_TIMEOUT in tests/e2e/implementation_switch.py), and the
+      # rest of the check, which takes under a minute locally. The Rust
+      # archive is unpacked in its own directory: a preflight of the tag
+      # v3.1.0 would otherwise unpack both builds into one.
+      - name: Hand one store from the Rust release to this release, one way
         id: switch
-        if: steps.rust.outcome == 'success'
-        continue-on-error: true
         timeout-minutes: 35
         working-directory: switch
         env:
           MJ_RELIABILITY_ARTIFACTS: ${{ runner.temp }}/switch-artifacts
         run: |
-          sha256sum -c brokk-mjolnir-*.sha256
-          tar xzf "brokk-mjolnir-$RELEASE_TAG-x86_64-unknown-linux-gnu.tar.gz"
-          tar xzf "brokk-mjolnir-go-$RELEASE_TAG-linux-amd64.tar.gz"
-          python3 ../tests/e2e/implementation_switch.py \
-            --rust "brokk-mjolnir-$RELEASE_TAG-x86_64-unknown-linux-gnu" \
-            --go "brokk-mjolnir-go-$RELEASE_TAG-linux-amd64"
+          set -euo pipefail
+          rust="brokk-mjolnir-$LAST_RUST_RELEASE-x86_64-unknown-linux-gnu"
+          new="brokk-mjolnir-$RELEASE_TAG-x86_64-unknown-linux-gnu"
+          (cd rust && shasum -a 256 -c "$rust.tar.gz.sha256" && tar xzf "$rust.tar.gz")
+          shasum -a 256 -c "$new.tar.gz.sha256"
+          tar xzf "$new.tar.gz"
+          python3 ../tests/e2e/implementation_switch.py --rust "rust/$rust" --go "$new"
       - name: Keep the switch check's artifacts
-        if: steps.switch.outcome == 'failure'
-        continue-on-error: true
+        if: failure() && steps.switch.outcome == 'failure'
         uses: actions/upload-artifact@v7
         with:
-          name: go-switch-check
+          name: switch-from-rust
           path: ${{ runner.temp }}/switch-artifacts
           if-no-files-found: ignore
-      - name: Decide whether the Go build is published
-        id: verdict
-        continue-on-error: true
-        env:
-          BUILD: ${{ needs.build-go-linux.result }}
-          BUILT: ${{ needs.build-go-linux.outputs.built }}
-          DOWNLOAD: ${{ steps.go.outcome }}/${{ steps.rust.outcome }}
-          SWITCH: ${{ steps.switch.outcome }}
-        run: |
-          if [ "$SWITCH" = success ]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "The Go build of $RELEASE_TAG passed its checks and is published for Linux." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if [ "$BUILT" != true ]; then
-            reason="the Go build did not build or package (build-go-linux: $BUILD; see its log)"
-          elif [ "$DOWNLOAD" != success/success ]; then
-            reason="the archives for the switch check could not be downloaded ($DOWNLOAD)"
-          else
-            reason="the switch between the Rust and Go builds failed (see this job's log and the go-switch-check artifact)"
-          fi
-          echo "publish=false" >> "$GITHUB_OUTPUT"
-          echo "::error title=Go build not published::$RELEASE_TAG leaves the Go build out: $reason. Go installs keep their version."
-          echo "$RELEASE_TAG leaves the Go build out: $reason." >> "$GITHUB_STEP_SUMMARY"
 
-
-  # Preflight packages the exact crate and npm deliverables against the
-  # proposed tag. Public release jobs continue to use publish.yml and
-  # publish-npm.yml after the GitHub Release has been published.
   # Desktop installers are built once the release exists and are attached to
   # it. No job needs this one: a desktop packaging failure never blocks or
   # unpublishes a release, and `desktop.yml` can be dispatched for the tag to
@@ -1101,42 +569,12 @@ jobs:
       version: ${{ needs.verify-version.outputs.version }}
     secrets: inherit
 
-  package-crates:
-    name: Package crates preflight
-    needs: verify-version
-    if: ${{ inputs.preflight_tag != '' }}
-    runs-on: ubuntu-latest
-    env:
-      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.verify-version.outputs.commit }}
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@1.99.1
-      - name: Assemble and verify crates
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo metadata --locked --no-deps --format-version 1 |
-            jq -e --arg version "${RELEASE_TAG#v}" 'all(.packages[]; .version == $version)'
-          cargo package --locked --workspace --no-verify
-          packages="$(cargo metadata --locked --no-deps --format-version 1 |
-            jq -r '.packages[] | select(.publish != []) | [.name, .version] | @tsv')"
-          test -n "$packages"
-          while IFS=$'\t' read -r crate version; do
-            artifact="target/package/$crate-$version.crate"
-            test -f "$artifact" || { echo "missing packaged crate artifact: $artifact" >&2; exit 1; }
-          done <<< "$packages"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: crate-packages-${{ env.RELEASE_TAG }}
-          path: target/package/*.crate
-          if-no-files-found: error
-
+  # Preflight packages the exact npm deliverables against the proposed tag. A
+  # public release uses publish-npm.yml after the GitHub Release has been
+  # published.
   package-npm:
     name: Package npm preflight
-    needs: [verify-version, package-x86_64-unknown-linux-gnu, package-aarch64-unknown-linux-gnu, package-x86_64-apple-darwin, package-aarch64-apple-darwin, package-x86_64-pc-windows-msvc]
+    needs: [verify-version, build-linux, build-macos, build-windows]
     if: >-
       !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
       inputs.preflight_tag != ''
@@ -1170,6 +608,7 @@ jobs:
           done
       - name: Smoke-test the Linux npm installation
         run: |
+          set -euo pipefail
           version="${RELEASE_TAG#v}"
           mkdir npm-smoke
           npm install --prefix npm-smoke --ignore-scripts \
@@ -1177,7 +616,11 @@ jobs:
             "npm/dist/brokkai-mjolnir-linux-x64-gnu-$version.tgz"
           test -x npm-smoke/node_modules/@brokkai/mjolnir-linux-x64-gnu/bin/mj
           test -x npm-smoke/node_modules/@brokkai/mjolnir-linux-x64-gnu/bin/mj-voice-worker
-          npm-smoke/node_modules/.bin/mj --version
+          reported="$(npm-smoke/node_modules/.bin/mj --version)"
+          if [ "$reported" != "mj $version (go)" ]; then
+            echo "the npm package's mj reports '$reported', not 'mj $version (go)'" >&2
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: npm-tarballs-${{ env.RELEASE_TAG }}
@@ -1186,19 +629,19 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: [ci, verify-version, import, package-x86_64-unknown-linux-gnu, package-aarch64-unknown-linux-gnu, package-x86_64-apple-darwin, package-aarch64-apple-darwin, package-x86_64-pc-windows-msvc, package-crates, package-npm, check-go-linux, publish-daemon-image]
-    # A normal release needs CI, its image and every archive. A backfill skips
-    # CI and every part that already exists, but each archive it planned must
-    # have been packaged.
+    needs: [ci, ci-macos, ci-windows, checks, verify-version, import, build-linux, build-macos, build-windows, switch-from-rust, package-npm, publish-daemon-image]
+    # A normal release needs CI, its image, every archive and the gate. A
+    # backfill skips CI and every part that already exists, but each archive
+    # it planned must have been built, and the gate must have passed whenever
+    # there are archives to publish.
     if: >-
       !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
-      (inputs.backfill_tag || (needs.ci.result == 'success' && needs.publish-daemon-image.result == 'success')) &&
-      (needs.package-x86_64-unknown-linux-gnu.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.package), 'x86_64-unknown-linux-gnu')) &&
-      (needs.package-aarch64-unknown-linux-gnu.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.package), 'aarch64-unknown-linux-gnu')) &&
-      (needs.package-x86_64-apple-darwin.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.package), 'x86_64-apple-darwin')) &&
-      (needs.package-aarch64-apple-darwin.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.package), 'aarch64-apple-darwin')) &&
-      (needs.package-x86_64-pc-windows-msvc.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.package), 'x86_64-pc-windows-msvc')) &&
-      (inputs.preflight_tag == '' || (needs.package-crates.result == 'success' && needs.package-npm.result == 'success'))
+      (inputs.backfill_tag || (needs.ci.result == 'success' && needs.ci-macos.result == 'success' && needs.ci-windows.result == 'success' && needs.checks.result == 'success' && needs.publish-daemon-image.result == 'success')) &&
+      (needs.build-linux.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.build), 'linux')) &&
+      (needs.build-macos.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.build), 'macos')) &&
+      (needs.build-windows.result == 'success' || !contains(fromJSON(needs.verify-version.outputs.build), 'windows')) &&
+      (needs.switch-from-rust.result == 'success' || needs.verify-version.outputs.gate != 'true') &&
+      (inputs.preflight_tag == '' || needs.package-npm.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -1227,20 +670,42 @@ jobs:
           if-no-files-found: error
 
       - name: Download all artifacts
-        if: needs.verify-version.outputs.publish_release == 'true'
+        if: needs.verify-version.outputs.gate == 'true'
         uses: actions/download-artifact@v8
         with:
           pattern: archive-*
           path: artifacts
           merge-multiple: true
 
-      # Only a Go build that passed check-go-linux is published.
-      - name: Download the Go archives
-        if: needs.verify-version.outputs.publish_release == 'true' && needs.check-go-linux.outputs.publish == 'true'
-        uses: actions/download-artifact@v8
-        with:
-          name: go-linux-archives
-          path: artifacts
+      # The build jobs upload each file by name, and a name that matches
+      # nothing is not an error there. This is the one place that decides
+      # what a release carries: exactly these fourteen files, each archive
+      # matching its checksum, and each transitional Linux name a
+      # byte-identical copy. A preflight runs it too.
+      - name: Check the staged archives
+        if: needs.verify-version.outputs.gate == 'true'
+        working-directory: artifacts
+        run: |
+          set -euo pipefail
+          archives=(
+            "brokk-mjolnir-$RELEASE_TAG-x86_64-unknown-linux-gnu.tar.gz"
+            "brokk-mjolnir-$RELEASE_TAG-aarch64-unknown-linux-gnu.tar.gz"
+            "brokk-mjolnir-$RELEASE_TAG-x86_64-apple-darwin.tar.gz"
+            "brokk-mjolnir-$RELEASE_TAG-aarch64-apple-darwin.tar.gz"
+            "brokk-mjolnir-$RELEASE_TAG-x86_64-pc-windows-msvc.zip"
+            "brokk-mjolnir-go-$RELEASE_TAG-linux-amd64.tar.gz"
+            "brokk-mjolnir-go-$RELEASE_TAG-linux-arm64.tar.gz"
+          )
+          expected="$(for archive in "${archives[@]}"; do printf '%s\n%s.sha256\n' "$archive" "$archive"; done | LC_ALL=C sort)"
+          staged="$(find . -mindepth 1 | sed 's#^\./##' | LC_ALL=C sort)"
+          if [ "$staged" != "$expected" ]; then
+            echo "the build jobs staged a different set of files than a release publishes:" >&2
+            diff <(echo "$expected") <(echo "$staged") >&2 || true
+            exit 1
+          fi
+          shasum -a 256 -c ./*.sha256
+          cmp "brokk-mjolnir-$RELEASE_TAG-x86_64-unknown-linux-gnu.tar.gz" "brokk-mjolnir-go-$RELEASE_TAG-linux-amd64.tar.gz"
+          cmp "brokk-mjolnir-$RELEASE_TAG-aarch64-unknown-linux-gnu.tar.gz" "brokk-mjolnir-go-$RELEASE_TAG-linux-arm64.tar.gz"
 
       # The release binaries name daemon:<version>; publish the digest of the
       # multi-arch manifest list beside them so a host can pin the exact image.
@@ -1279,7 +744,6 @@ jobs:
         if: needs.verify-version.outputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          GO_PUBLISHED: ${{ needs.check-go-linux.outputs.publish }}
         run: |
           set -euo pipefail
           mkdir uploaded-assets
@@ -1287,13 +751,9 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --dir uploaded-assets \
             --pattern '*'
-          # Five Rust archives and their sidecars, the image pointer, and the
-          # two Go archives and their sidecars when the Go build is published.
-          expected=11
-          if [ "$GO_PUBLISHED" = true ]; then
-            expected=15
-          fi
-          test "$(find uploaded-assets -maxdepth 1 -type f | wc -l)" -eq "$expected"
+          # The image pointer and the fourteen staged files: five archives,
+          # the two transitional Linux names, and a sidecar for each.
+          test "$(find uploaded-assets -maxdepth 1 -type f | wc -l)" -eq 15
           for expected in daemon-image.txt artifacts/*; do
             name="$(basename "$expected")"
             test -f "uploaded-assets/$name"
@@ -1314,20 +774,6 @@ jobs:
           else
             gh release edit "$RELEASE_TAG" --draft=false
           fi
-
-      # Events created with GITHUB_TOKEN do not start workflows, while crates.io
-      # rejects trusted-publishing requests from the workflow_run event. An
-      # explicit dispatch is both supported by GitHub and trusted by crates.io.
-      # publish.yml skips crates already on the registry.
-      - name: Dispatch crates.io publishing
-        if: ${{ !inputs.preflight_tag }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh workflow run publish.yml \
-            --ref "$RELEASE_TAG" \
-            --raw-field release_tag="$RELEASE_TAG" \
-            --raw-field publish=true
 
       # A normal release reaches npm through publish-npm.yml's workflow_run
       # trigger, which ignores a backfill's run on master. publish-npm.yml

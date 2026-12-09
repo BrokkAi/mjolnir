@@ -119,7 +119,7 @@ func buildMJ(into *mjBuild) error {
 	if runtime.GOOS == "windows" {
 		python = "python"
 	}
-	helper := exec.Command(python, filepath.Join(module, "..", "mj-core", "worker_build_inputs.py"),
+	helper := exec.Command(python, filepath.Join(module, "scripts", "worker_build_inputs.py"),
 		"--package-root", module, "--fallback-revision", revision)
 	helper.Stderr = os.Stderr
 	digest, err := helper.Output()

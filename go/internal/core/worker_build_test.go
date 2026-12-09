@@ -1,8 +1,8 @@
 // Port of the tests in mj-core/src/worker_build.rs.
 //
-// The Rust module also tests mj-core/worker_build_inputs.py and the Cargo
-// dependency closure in worker-build-inputs.txt; those belong to the Rust
-// build's worker identity and have no Go counterpart.
+// The Rust module's tests of the worker identity helper
+// (go/scripts/worker_build_inputs.py) and of the dependency closure in
+// worker-build-inputs.txt are in internal/logfmt/import_boundaries_test.go.
 
 package core
 

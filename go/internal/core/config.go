@@ -3073,17 +3073,13 @@ func configLockOpen(configPath string) (*os.File, error) {
 	return file, nil
 }
 
-// Close releases the lock (Rust's Drop), then closes the lock file.
+// Close releases the lock (Rust's Drop), which closes the lock file.
 func (l *ConfigLock) Close() error {
 	if l == nil || l.file == nil {
 		return nil
 	}
-	file := l.file.File()
 	err := l.file.Release()
 	l.file = nil
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
 	return err
 }
 

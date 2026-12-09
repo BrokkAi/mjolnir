@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Hand one store's daemon and session from the Rust build to the Go build and back.
+"""Hand one store's daemon and session from the Rust build to the Go build, one way.
 
-A person switches builds in Settings (`advanced.implementation`); the next
-start of `mj` installs the other build of the same release in place and
-restarts into it. Both builds of a release share version, revision and commit
-time, so the build whose executable file was written last is the newer one:
-it replaces the running daemon, and the other build, still running in some
-terminal, uses that daemon instead of taking it back. The new daemon keeps the
-running session, and replaces its worker with its own build's worker once the
-session is quiet.
+A Rust install moves to the Go build when its update check installs the Go
+build in place and restarts into it. Both builds of a release share version,
+revision and commit time, so the build whose executable file was written last
+is the newer one: the Go build replaces the running daemon, keeps the running
+session, and replaces its worker with its own once the session is quiet.
+
+The move is one way. The Go daemon upgrades the store to a revision the Rust
+build does not support, so a Rust `mj` that meets the store afterwards, still
+open in some terminal or installed again on top, must refuse it, say why, and
+leave the Go daemon and its session alone.
 
 This drives exactly that with two installed bundles (the release archives
 unpacked: `mj` beside `mj-worker-<target triple>`) in an isolated fixture
@@ -38,7 +40,7 @@ from reliability_lab import TIMEOUT, TIMEOUT_SCALE, Lab, ScenarioFailure, proces
 
 # The daemon's upgrade coordinator looks at quiet sessions every second and
 # gives one worker swap at most WORKER_UPGRADE_TIMEOUT, 15 minutes
-# (mj-daemon/src/worker_upgrade.rs); past that the daemon itself reports the
+# (go/internal/daemon/worker_upgrade.go); past that the daemon itself reports the
 # swap failed. A swap takes seconds when it works.
 WORKER_SWAP_TIMEOUT = 15 * 60 + TIMEOUT
 WORKER_TRIPLES = {"x86_64": "x86_64-unknown-linux-musl", "aarch64": "aarch64-unknown-linux-musl"}
@@ -184,21 +186,39 @@ class SwitchLab(Lab):
             raise ScenarioFailure(f"the {name} build does not list session {session}: {sessions}")
 
 
+def refused(lab: SwitchLab, old: str, new: str, pid: int, when: str) -> None:
+    """The `old` build must refuse the store `new` upgraded and leave its daemon running."""
+    lab.hel = lab.bundles[old] / "mj"
+    result = lab.command("sessions", "--json", check=False)
+    if result.returncode == 0:
+        raise ScenarioFailure(f"the {old} build {when} read the store the {new} build upgraded")
+    # The refusal names the store's revision and what this build supports, so
+    # a person can tell which build to run.
+    if not re.search(r"database schema \d+ requires at least build schema \d+", result.stderr):
+        raise ScenarioFailure(f"the {old} build {when} failed without saying why: {result.stderr.strip()}")
+    lab.expect_daemon(new, keeping=pid)
+    print(f"the {old} build {when} refused the store and left the {new} daemon {pid} running", flush=True)
+
+
 def switch(lab: SwitchLab, port: int, session: str, old: str, new: str) -> None:
-    """Install `new` over `old`, as a switch in Settings does, and check the handoff."""
+    """Install `new` over `old`, as the update check does, and check the one-way handoff."""
     previous = lab.daemon_pid
     lab.install(new)
     lab.listed(new, session)
     pid = lab.expect_daemon(new, replacing=previous)
     print(f"the {new} build replaced the {old} daemon {previous} with {pid}", flush=True)
-    # The old build, still running in another terminal, is now the older one:
-    # it must use the new daemon and never take it back.
-    lab.listed(old, session)
-    lab.expect_daemon(new, keeping=pid)
-    print(f"the {old} build, now older, used the {new} daemon", flush=True)
+    # The old build, still open in another terminal, is now the older one.
+    refused(lab, old, new, pid, "still open in another terminal")
     lab.connect(port)
     lab.expect_worker(new)
     lab.finish_turn(session, f"after switching to {new}")
+    # Installed again on top, the old build is the one written last. It must
+    # still not take the store back: its daemon could not open it.
+    lab.install(old)
+    refused(lab, old, new, pid, "installed again")
+    lab.listed(new, session)
+    lab.expect_daemon(new, keeping=pid)
+    lab.finish_turn(session, f"after the {old} build was installed again")
 
 
 def main() -> int:
@@ -234,7 +254,6 @@ def main() -> int:
         print(f"the rust daemon {lab.daemon_pid} runs session {session}", flush=True)
 
         switch(lab, port, session, "rust", "go")
-        switch(lab, port, session, "go", "rust")
 
         lab.stop_daemon()
         lab.integrity()
@@ -249,7 +268,7 @@ def main() -> int:
         if leaked:
             print(leaked, file=sys.stderr)
             passed = False
-    print("PASS: the daemon and session moved from Rust to Go and back" if passed else "FAIL", flush=True)
+    print("PASS: the daemon and session moved from Rust to Go, and Rust could not take them back" if passed else "FAIL", flush=True)
     return 0 if passed else 1
 
 

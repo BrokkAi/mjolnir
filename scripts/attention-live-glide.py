@@ -4,7 +4,7 @@
 Run with python3 -I. All evidence and provider results stay under --study.
 The recorded activity.request is glide_turn::project's already-redacted output;
 match it to an assessment by session and its entire logged probability vector.
-No store, daemon, or Rust build is used.
+No store, daemon, or Mjolnir build is used.
 """
 import argparse
 import concurrent.futures
@@ -66,7 +66,7 @@ def project(state, history):
 
 
 def shrink(history):
-    """Port of mj-worker/src/acp/verdict_client/glide_turn.rs::shrink."""
+    """Port of `shrink` in go/internal/worker/acp_verdict_client_glide_turn.go."""
     messages = history['messages']
     latest = next((i for i in range(len(messages) - 1, -1, -1)
                    if messages[i]['role'] == 'user'), None)
@@ -75,7 +75,7 @@ def shrink(history):
     else:
         if not messages:
             return False
-        # Rust Iterator::max_by_key chooses the last tied maximum; len is UTF-8 bytes.
+        # The worker chooses the last tied maximum; len is UTF-8 bytes.
         index = max(range(len(messages)), key=lambda i: (len(messages[i]['text'].encode()), i))
         removed = messages[index]
         text = removed['text'].encode()
@@ -343,7 +343,7 @@ def batch(study, items, current, wordings, branch, all_turns=False, amendment=7)
 def run(study, phase):
     items = load_items(study)
     out = study / 'familyB'
-    current = json.loads((REPO / 'mj-core/src/activity/eot_glide_questions.json').read_text())
+    current = json.loads((REPO / 'go/internal/core/data/activity/eot_glide_questions.json').read_text())
     wordings = {w: json.loads((out / f'questions-{w}.json').read_text()) for w in ('A', 'B')}
     print(f'Prepared {len(items)} non-seed items with exact wire-state reprojection.', flush=True)
     if phase == 'prepare':

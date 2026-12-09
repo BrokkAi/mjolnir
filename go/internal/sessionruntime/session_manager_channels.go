@@ -788,23 +788,23 @@ func CoalescedUpdateChannel() (CoalescedUpdateSender, *SessionManagerUpdates) {
 	modelPolicies, _ := async.NewWatch(map[string]SessionModelPolicy{})
 	cpu, _ := async.NewWatch(SessionCpuTable{})
 	return CoalescedUpdateSender{
-			SessionGate:         core.NewRecoveryGate(),
-			CredentialWakes:     NewCredentialWakes(),
-			HarnessFailure:      &async.OnceLock[HarnessFailureHandler]{},
-			GuardianStage1:      &async.OnceLock[GuardianStage1]{},
-			GuardianStats:       &async.OnceLock[GuardianStatsRecorder]{},
-			SyncRepositories:    &async.OnceLock[SyncRepositoryProvider]{},
-			PendingObservations: &pendingObservations{items: map[string]core.SharedSnapshot[core.RelayOperationalState]{}},
-			LastRawOptions:      &lastRawOptions{},
-			ModelPolicies:       modelPolicies,
-			CPU:                 cpu,
-			producers:           &producerRegistry{tokens: map[string]*producerIdentity{}},
-			Mailbox:             mailbox,
-			Wake:                wake,
-		}, &SessionManagerUpdates{
-			Mailbox: mailbox,
-			Wake:    wakes,
-		}
+		SessionGate:         core.NewRecoveryGate(),
+		CredentialWakes:     NewCredentialWakes(),
+		HarnessFailure:      &async.OnceLock[HarnessFailureHandler]{},
+		GuardianStage1:      &async.OnceLock[GuardianStage1]{},
+		GuardianStats:       &async.OnceLock[GuardianStatsRecorder]{},
+		SyncRepositories:    &async.OnceLock[SyncRepositoryProvider]{},
+		PendingObservations: &pendingObservations{items: map[string]core.SharedSnapshot[core.RelayOperationalState]{}},
+		LastRawOptions:      &lastRawOptions{},
+		ModelPolicies:       modelPolicies,
+		CPU:                 cpu,
+		producers:           &producerRegistry{tokens: map[string]*producerIdentity{}},
+		Mailbox:             mailbox,
+		Wake:                wake,
+	}, &SessionManagerUpdates{
+		Mailbox: mailbox,
+		Wake:    wakes,
+	}
 }
 
 // updateWakeCapacity is the capacity of the update wake channel (Rust: 1; the

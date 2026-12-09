@@ -362,13 +362,10 @@ const (
 	PlacementDecisionUnsafeSubscriptionFallback
 )
 
-// PlacementDecisionReason is Rust's PlacementDecisionReason; the counts are
+// PlacementDecisionReason is Rust's PlacementDecisionReason; the count is
 // set only for PlacementDecisionPaidSpill.
 type PlacementDecisionReason struct {
 	Kind                 PlacementDecisionReasonKind
-	Sub5hUnsafe          int
-	SubWeeklyUnsafe      int
-	SubCrossRoleReserved int
 	SubExhaustedOrAbsent int
 }
 
@@ -380,8 +377,7 @@ func (r PlacementDecisionReason) String() string {
 	case PlacementDecisionUnknownQuota:
 		return "UnknownQuota"
 	case PlacementDecisionPaidSpill:
-		return fmt.Sprintf("PaidSpill { sub_5h_unsafe: %d, sub_weekly_unsafe: %d, sub_cross_role_reserved: %d, sub_exhausted_or_absent: %d }",
-			r.Sub5hUnsafe, r.SubWeeklyUnsafe, r.SubCrossRoleReserved, r.SubExhaustedOrAbsent)
+		return fmt.Sprintf("PaidSpill { sub_exhausted_or_absent: %d }", r.SubExhaustedOrAbsent)
 	case PlacementDecisionUnsafeSubscriptionFallback:
 		return "UnsafeSubscriptionFallback"
 	}
@@ -445,19 +441,10 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 	// Draw units are assigned by position, so fix the order first.
 	scored := prepareScoredPools(*candidates, ctx)
 	sortScoredPools(scored)
-	sub5h, subWeekly, availableSubs := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	subCrossRoleReserved := map[string]bool{}
+	availableSubs := map[string]bool{}
 	for _, pool := range scored {
 		candidate := pool.item.AsScheduledCandidate()
-		switch {
-		case pool.tier == 3:
-			sub5h[candidate.ProfileID] = true
-		case pool.tier == 4 && !pool.crossRoleReserved:
-			subWeekly[candidate.ProfileID] = true
-		case pool.tier == 4:
-			subCrossRoleReserved[candidate.ProfileID] = true
-		}
-		if pool.tier != 2 && candidate.Quota.Kind == CandidateQuotaSubscription {
+		if pool.tier != tierPaid && candidate.Quota.Kind == CandidateQuotaSubscription {
 			availableSubs[candidate.ProfileID] = true
 		}
 	}
@@ -465,26 +452,6 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 	for profile := range subscriptionProfiles {
 		if !availableSubs[profile] {
 			exhausted++
-		}
-	}
-	// The failing window with the least margin among the unsafe
-	// subscriptions; the first minimum wins, as Iterator::min_by keeps it.
-	type profileFailure struct {
-		profile string
-		failure bindingWindowFailure
-	}
-	var spillBinding *profileFailure
-	for _, pool := range scored {
-		if (pool.tier != 3 && pool.tier != 4) || pool.bindingFailure == nil {
-			continue
-		}
-		candidate := profileFailure{pool.item.AsScheduledCandidate().ProfileID, *pool.bindingFailure}
-		if spillBinding == nil || cmp.Or(
-			schedulerTotalCmp(candidate.failure.marginPct, spillBinding.failure.marginPct),
-			schedulerTotalCmp(candidate.failure.remainingPct, spillBinding.failure.remainingPct),
-			strings.Compare(candidate.profile, spillBinding.profile),
-		) < 0 {
-			spillBinding = &candidate
 		}
 	}
 	type keyedPool struct {
@@ -499,7 +466,7 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 		}
 		unit = schedulerClamp(unit, schedulerMinPositive, 1.0)
 		key := math.Inf(-1)
-		if pool.tier <= 4 && pool.weight > 0 {
+		if pool.tier <= tierPaid && pool.weight > 0 {
 			key = math.Log(unit) / pool.weight
 		}
 		keyed = append(keyed, keyedPool{key: key, pool: pool})
@@ -524,14 +491,8 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 			reason = PlacementDecisionReason{Kind: PlacementDecisionSafeSubscription}
 		case 1:
 			reason = PlacementDecisionReason{Kind: PlacementDecisionUnknownQuota}
-		case 2:
-			reason = PlacementDecisionReason{
-				Kind:                 PlacementDecisionPaidSpill,
-				Sub5hUnsafe:          len(sub5h),
-				SubWeeklyUnsafe:      len(subWeekly),
-				SubCrossRoleReserved: len(subCrossRoleReserved),
-				SubExhaustedOrAbsent: exhausted,
-			}
+		case tierPaid:
+			reason = PlacementDecisionReason{Kind: PlacementDecisionPaidSpill, SubExhaustedOrAbsent: exhausted}
 		}
 		decision = &PlacementDecision{
 			ChosenProfile:    first.item.AsScheduledCandidate().ProfileID,
@@ -539,17 +500,8 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 			Reason:           reason,
 			EstimatedCostUsd: first.estimatedCostUsd,
 		}
-		var binding *profileFailure
-		switch first.tier {
-		case 2:
-			binding = spillBinding
-		case 3, 4:
-			if first.bindingFailure != nil {
-				binding = &profileFailure{decision.ChosenProfile, *first.bindingFailure}
-			}
-		}
-		if binding != nil {
-			profile, kind, remaining := binding.profile, binding.failure.kind, binding.failure.remainingPct
+		if failure := first.bindingFailure; failure != nil {
+			profile, kind, remaining := decision.ChosenProfile, failure.kind, failure.remainingPct
 			decision.BindingProfile, decision.BindingWindow, decision.BindingRemainingPct = &profile, &kind, &remaining
 		}
 	}
@@ -664,6 +616,15 @@ func recordBindingFailure(slot **bindingWindowFailure, candidate bindingWindowFa
 	}
 }
 
+// tierPaid is the tier of usage-priced profiles and paid credits. A
+// subscription with quota left on every applying window ranks ahead of it
+// whatever its runway or reserve says: Tier 0 when it passes every check,
+// 3 when it is short of 5-hour runway and 4 when it is short of weekly
+// runway, at the 1% floor or held by a cross-role reserve. Unknown quota
+// is Tier 1. Paid use starts only when no subscription has quota left
+// (#1912).
+const tierPaid uint8 = 5
+
 type scoredPool[T ScheduledCandidateRef] struct {
 	item             T
 	tier             uint8
@@ -673,10 +634,6 @@ type scoredPool[T ScheduledCandidateRef] struct {
 	paidCostUsd      *float64
 	estimatedCostUsd *float64
 	bindingFailure   *bindingWindowFailure
-	// crossRoleReserved: Tier 4 because a cross-role reserve (not the
-	// role's own weekly runway) pushed this pool below Paid. Counted
-	// separately from weekly-unsafe.
-	crossRoleReserved bool
 	// orchestratorOnFiveHour: an orchestrator draw on a subscription pool
 	// with a 5-hour window. Orchestrators run long, and a 5-hour limit can
 	// stop one mid-run while its children wait, so within a tier these
@@ -1165,7 +1122,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 		peerGeomMeanCapacity = math.Exp(logSum / float64(pricedCount))
 	}
 
-	// 3. Score each pool, filtering out Exhausted (tier 6) and disallowed
+	// 3. Score each pool, filtering out Exhausted and disallowed
 	//    Paid.
 	scored := make([]scoredPool[T], 0, len(poolItems))
 	for _, pool := range poolItems {
@@ -1181,11 +1138,10 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 		}
 
 		var (
-			tier              uint8
-			weight            float64
-			bindingFailure    *bindingWindowFailure
-			crossRoleReserved bool
-			hasFiveHour       bool
+			tier           uint8
+			weight         float64
+			bindingFailure *bindingWindowFailure
+			hasFiveHour    bool
 		)
 		quota := &candidate.Quota
 		switch quota.Kind {
@@ -1196,7 +1152,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 			if !ok {
 				rate = 1.0
 			}
-			tier, weight = 2, rate
+			tier, weight = tierPaid, rate
 		default:
 			evals := evaluateApplyingWindows(quota.Windows, candidate.Model, ctx.NowSeconds)
 			exhausted := false
@@ -1211,7 +1167,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 					if !candidate.MayConsumeCredits {
 						continue
 					}
-					tier, weight = 2, float64(subscriptionRate()*creditWeight)
+					tier, weight = tierPaid, float64(subscriptionRate()*creditWeight)
 				} else if len(quota.Windows) == 0 && quota.PaidCredits != nil {
 					// Exhausted paid-only subscription with 0 credits.
 					continue
@@ -1220,12 +1176,12 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 				}
 			case exhausted:
 				// Exhausted subscription: fall back to Paid credits if
-				// allowed, else drop (tier 6).
+				// allowed, else drop.
 				creditWeight, ok := paidWeight(quota.PaidCredits)
 				if !ok || !candidate.MayConsumeCredits {
 					continue
 				}
-				tier, weight = 2, float64(subscriptionRate()*creditWeight)
+				tier, weight = tierPaid, float64(subscriptionRate()*creditWeight)
 			default:
 				scoring := subscriptionScoring{
 					ctx:                  ctx,
@@ -1240,7 +1196,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 					callerMembership:     callerMembership,
 					isPreferred:          isPreferred,
 				}
-				tier, weight, bindingFailure, crossRoleReserved = scoring.score(evals)
+				tier, weight, bindingFailure = scoring.score(evals)
 				for _, eval := range evals {
 					if eval.kind == WindowKindShort5h {
 						hasFiveHour = true
@@ -1250,7 +1206,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 		}
 
 		var paidCostUsd, estimatedCostUsd *float64
-		if tier == 2 {
+		if tier == tierPaid {
 			paid := pool.paidEstimate
 			paidCostUsd = &paid
 			if !math.IsInf(paid, 0) && !math.IsNaN(paid) {
@@ -1260,15 +1216,14 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 			estimatedCostUsd = &estimate
 		}
 		scored = append(scored, scoredPool[T]{
-			item:              item,
-			tier:              tier,
-			weight:            weight,
-			isAnchor:          isAnchor,
-			isPreferred:       isPreferred,
-			paidCostUsd:       paidCostUsd,
-			estimatedCostUsd:  estimatedCostUsd,
-			bindingFailure:    bindingFailure,
-			crossRoleReserved: crossRoleReserved,
+			item:             item,
+			tier:             tier,
+			weight:           weight,
+			isAnchor:         isAnchor,
+			isPreferred:      isPreferred,
+			paidCostUsd:      paidCostUsd,
+			estimatedCostUsd: estimatedCostUsd,
+			bindingFailure:   bindingFailure,
 
 			orchestratorOnFiveHour: ctx.Placement == PlacementOrchestrator && hasFiveHour,
 		})
@@ -1340,8 +1295,8 @@ func (s *subscriptionScoring) placementCost(placement *RecentPlacement) float64 
 }
 
 // score is the tier and weight of a subscription pool with quota left on
-// every applying window, and whether only a cross-role reserve demoted it.
-func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindingWindowFailure, bool) {
+// every applying window.
+func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindingWindowFailure) {
 	ctx, candidate, pricing, catStats := s.ctx, s.candidate, s.pricing, s.catStats
 	var baseCapacity float64
 	switch {
@@ -1354,10 +1309,7 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 	}
 
 	var uLong, u5h *float64
-	allAboveReserve, fiveHourSafe := true, true
-	// Kept apart so a pool demoted earlier for its own runway or floor
-	// never counts as a cross-role spill.
-	unreservedWeeklySafe, crossRoleReserveFailed := true, false
+	allAboveReserve, fiveHourSafe, weeklySafe := true, true, true
 	var failingTier3, failingTier4 *bindingWindowFailure
 	for _, eval := range evals {
 		isLong := eval.kind == WindowKindLong
@@ -1435,7 +1387,7 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 					fiveHourSafe = false
 					recordBindingFailure(&failingTier3, failure)
 				case WindowKindLong:
-					unreservedWeeklySafe = false
+					weeklySafe = false
 					recordBindingFailure(&failingTier4, failure)
 				}
 			}
@@ -1444,7 +1396,7 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 			effAboveReserve := eval.remainingPct-ReserveFloorPct-crossRoleReserve > 0.0
 			margin := remEff - crossRoleReserve - required
 			if crossRoleReserve > 0.0 && (!effAboveReserve || margin < 0.0) {
-				crossRoleReserveFailed = true
+				weeklySafe = false
 				recordBindingFailure(&failingTier4, bindingWindowFailure{kind: eval.kind, remainingPct: eval.remainingPct, marginPct: margin})
 			}
 		}
@@ -1471,23 +1423,17 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindin
 	}
 	weight = schedulerMax(weight, schedulerMinPositive)
 
-	// A pool is a cross-role spill only when the reserve is what demoted
-	// it: it must sit above the floor and pass its own weekly runway
-	// unaided.
-	weeklySafe := unreservedWeeklySafe && !crossRoleReserveFailed
-	crossRoleReserved := !s.isPreferred && allAboveReserve && unreservedWeeklySafe && crossRoleReserveFailed
-	// Tier 2 (unified paid) intentionally precedes tier 3/4 single-task
-	// runway-unsafe and 1%-floor subscriptions so bursts spill before
-	// stranding turns. An unpinned pool whose only failure is the
-	// cross-role reserve is demoted below Paid (Tier 4) so flexible roles
-	// route to unreserved subscriptions and paid API first.
+	// A pool short of weekly runway, at the 1% floor or held by a
+	// cross-role reserve ranks last among subscriptions (Tier 4), so
+	// flexible roles route to unreserved subscriptions first. Every
+	// subscription with quota left still ranks before paid use (tierPaid).
 	switch {
 	case !allAboveReserve || (!weeklySafe && !s.isPreferred):
-		return 4, weight, failingTier4, crossRoleReserved
+		return 4, weight, failingTier4
 	case fiveHourSafe:
-		return 0, weight, nil, crossRoleReserved
+		return 0, weight, nil
 	}
-	return 3, weight, failingTier3, crossRoleReserved
+	return 3, weight, failingTier3
 }
 
 // schedulerCompareOptional orders optional strings as Rust's Option does:

@@ -364,7 +364,7 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 	}
 	const id = atomicSuspendSessionID
 	installIsolatedWriter(t)
-	directory := t.TempDir()
+	directory := core.ShortTempDir(t)
 	root := filepath.Join(directory, id)
 	if err := os.MkdirAll(root, 0o777); err != nil {
 		t.Fatal(err)

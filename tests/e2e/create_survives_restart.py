@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """A session being created when the daemon restarts is finished by the next daemon.
 
-Build mj and mj-worker with --features test-hooks. The run uses a private named
+Build mj and mj-worker with the test hooks
+(`GOFLAGS=-tags=mjtesthooks,testhooks go/scripts/build.sh`). The run uses a private named
 instance; no host instance is touched. The daemon holds the create at the
 `create_after_target_provisioned` hook, after the session's target exists and
 before its worker starts, which makes the restart land in the middle of the
 create every time. The test then checks that the restart does not wait for the
 create, that the next daemon retires the partial attempt and provisions again,
 and that the session runs and settles without error on the replacement daemon.
-The dashboard's create wait is covered by `create_wait_tests` in mj-cli.
+The dashboard's create wait is covered by go/internal/cli/dashboard_io_spawn_test.go.
 With --failed-launch-retry the same hook fails the first launch and
 holds its accepted retry across the restart. With --after-worker, crash
 after the worker serves and seed the projection an older daemon could leave.

@@ -90,8 +90,9 @@ func Defaults(path []string, value any) any {
 			{Key: "tool_output_lines", Value: uint64(core.DefaultToolOutputLines)},
 			{Key: "auto_afk_minutes", Value: uint64(0)},
 		}
-		// Only where both builds are published is there a build to pick.
-		// A value the file already has still shows, so it can be cleared.
+		// Only where both builds are published, and this build may move to
+		// the other one, is there a build to pick. A value the file already
+		// has still shows, so it can be cleared.
 		if core.ImplementationChoiceAvailableHere() {
 			fields = append(fields, jsonvalue.Member{Key: "implementation", Value: nil})
 		}
@@ -1107,9 +1108,19 @@ func Choices(path []string, draft any) []any {
 	if key == "symbols" && len(path) > 0 && path[0] == "advanced" {
 		return []any{nil, "unicode", "ascii"}
 	}
-	// Unset keeps whichever build is installed, so it is a choice too.
+	// Unset keeps whichever build is installed, so it is a choice too. Only
+	// builds this one may move to are offered: the move to Go is one way.
 	if settingsPathIs(path, "advanced", "implementation") {
-		return []any{nil, "rust", "go"}
+		values := []any{nil}
+		// What the file already names still shows, so a person sees it and
+		// can clear it.
+		named, _ := settingsString(settingsPath(draft, "advanced", "implementation"))
+		for _, build := range []core.Implementation{core.ImplementationRust, core.ImplementationGo} {
+			if core.RunningImplementation.CanSwitchTo(build) || build.ID() == named {
+				values = append(values, build.ID())
+			}
+		}
+		return values
 	}
 	if key == "profile" {
 		choices := []any{nil}
@@ -1255,7 +1266,7 @@ func SpecificHelp(path []string) (string, bool) {
 	case last == "auto_afk_minutes":
 		return "Enter AFK after this many minutes without input in the terminal or web UI. Input resets the timer. 0 disables automatic AFK. Use the AFK return action to come back.", true
 	case last == "implementation":
-		return "Run the Rust or the Go build. mj installs the other build of the newest release the next time it starts in a terminal; sessions keep running. The Go build is published for Linux release installs only.", true
+		return "Mjolnir is released as the Go build, and this is it. The move from the Rust build is one way: the Go build upgrades the store, and the Rust build cannot open it afterwards. Clear this setting if it still names a build.", true
 	case last == "bundles":
 		return "Projects can contain one or more repositories. Choose the main repository where the agent starts.", true
 	case last == "repositories":

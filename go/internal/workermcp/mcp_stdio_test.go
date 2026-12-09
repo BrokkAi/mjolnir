@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"io"
 	"net"
 	"path/filepath"
@@ -158,7 +159,7 @@ func mcpFakeWorker(t *testing.T, socket string, answer func(net.Conn)) {
 
 // Hard-won: ff3d662a: a lost worker reply after daemon restart left MCP calls blocked forever.
 func TestSocketRequestReportsAMissingReplyWithinTheTimeout(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "worker.sock")
+	socket := filepath.Join(core.ShortTempDir(t), "worker.sock")
 	// The worker never replies. It reports the event that proves the timeout
 	// fired instead of racing a wall clock: the client hung up, having been
 	// sent nothing.
@@ -188,7 +189,7 @@ func TestSocketRequestReportsAMissingReplyWithinTheTimeout(t *testing.T) {
 }
 
 func TestSocketRequestReportsAClosedSocketAsAnError(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "worker.sock")
+	socket := filepath.Join(core.ShortTempDir(t), "worker.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_VERSION="1.0.7"
+SCRIPT_VERSION="1.0.8"
 
 OWNER="${MJOLNIR_GITHUB_OWNER:-BrokkAi}"
 INSTALL_DIR="${MJOLNIR_INSTALL_DIR:-${INSTALL_DIR:-$HOME/.local/bin}}"
@@ -10,6 +10,9 @@ TMP_DIR=""
 OS_FAMILY=""
 ARCH=""
 RUST_TARGET=""
+# The build MJOLNIR_IMPLEMENTATION asks for, as archive names and
+# `mj --version` spell it; empty when it asks for nothing.
+REQUIRED_BUILD=""
 
 log() {
   printf 'mjolnir-installer: %s\n' "$*"
@@ -36,9 +39,10 @@ Environment:
   MJOLNIR_INSTALL_DIR      Same as INSTALL_DIR, with higher precedence.
   MJOLNIR_GITHUB_OWNER     GitHub owner to download from. Defaults to BrokkAi.
   MJOLNIR_VERSION          Optional mjolnir tag to install, for example v0.3.4.
-  MJOLNIR_IMPLEMENTATION   rust (default) or go. The Go build is published for
-                           Linux on x86_64 and arm64; without MJOLNIR_VERSION,
-                           go installs the newest release that carries it.
+  MJOLNIR_IMPLEMENTATION   Optional. Mjolnir is released as the Go build, so this
+                           is not needed; go makes the installer refuse a
+                           release that is not the Go build, which matters only
+                           with MJOLNIR_VERSION set to v3.1.0 or older.
   GITHUB_TOKEN             Optional token for GitHub API rate limits.
   PROFILE                  Optional shell profile to update when INSTALL_DIR is not on PATH.
 EOF
@@ -161,30 +165,9 @@ available_assets() {
     tr '\n' ' '
 }
 
-# newest_release_with <repo> <pattern>: the tag of the newest stable release
-# with an asset whose name matches the pattern. The list names the newest
-# release first and its asset URLs end in /download/<tag>/<name>; a tag with a
-# hyphen is a prerelease, which the latest-release endpoint skips too. One
-# page of 100, the API's largest, reaches back months of nightly releases.
-newest_release_with() {
-  local repo="$1"
-  local pattern="$2"
-  local list="${TMP_DIR}/${repo}-releases.json"
-  local url
-  local tag
-
-  download_file "https://api.github.com/repos/${OWNER}/${repo}/releases?per_page=100" "$list"
-  while IFS= read -r url; do
-    tag="${url%/*}"
-    tag="${tag##*/}"
-    if [[ "${url##*/}" =~ $pattern && "$tag" != *-* ]]; then
-      printf '%s\n' "$tag"
-      return 0
-    fi
-  done < <(release_asset_urls "$list")
-  return 1
-}
-
+# select_asset <release file> <label> <tag> <pattern>...: the first asset that
+# matches the first pattern any asset matches, so an earlier pattern is
+# preferred whatever order the release lists its assets in.
 select_asset() {
   local release_file="$1"
   local label="$2"
@@ -194,15 +177,15 @@ select_asset() {
   local name
   local pattern
 
-  while IFS= read -r url; do
-    name="${url##*/}"
-    for pattern in "$@"; do
+  for pattern in "$@"; do
+    while IFS= read -r url; do
+      name="${url##*/}"
       if [[ "$name" =~ $pattern ]]; then
         printf '%s\n' "$url"
         return 0
       fi
-    done
-  done < <(release_asset_urls "$release_file")
+    done < <(release_asset_urls "$release_file")
+  done
 
   die "no ${label} asset found for ${OS_FAMILY}/${ARCH} in ${OWNER} release ${tag}. Available assets: $(available_assets "$release_file")"
 }
@@ -439,6 +422,14 @@ install_binary() {
   log "installed ${name} to ${dest}"
 }
 
+# is_required_build <archive name> <its mj --version output>: whether that
+# archive holds the build MJOLNIR_IMPLEMENTATION asks for. v3.1.0 says so in
+# the archive's name (brokk-mjolnir-go-...) and its mj prints only "mj 3.1.0";
+# later releases' mj prints "mj 3.2.0 (go)".
+is_required_build() {
+  [[ -z "$REQUIRED_BUILD" || "$1" == "brokk-mjolnir-${REQUIRED_BUILD}-"* || "$2" == *"(${REQUIRED_BUILD})" ]]
+}
+
 find_extracted_binary() {
   local dir="$1"
   local name="$2"
@@ -489,7 +480,9 @@ install_from_asset() {
     if [[ -f "$stored_checksum_file" ]]; then
       local stored
       stored="$(cat "$stored_checksum_file")"
-      if [[ "$expected" == "$stored" ]] && "$dest" --version >/dev/null 2>&1; then
+      local installed_output
+      if [[ "$expected" == "$stored" ]] && installed_output="$("$dest" --version 2>/dev/null)" &&
+        is_required_build "$asset_name" "$installed_output"; then
         log "${bin_name} ${tag} is already installed; skipping download"
         return 0
       fi
@@ -536,6 +529,9 @@ install_from_asset() {
     fi
     die "${bin_name} cannot start on this host. Existing installation was not changed."
   fi
+  if ! is_required_build "$asset_name" "$startup_output"; then
+    die "release ${tag} is not the Go build for ${OS_FAMILY}/${ARCH} (its ${bin_name} reports: ${startup_output}). Every release after v3.1.0 is the Go build; install one of those. Existing installation was not changed."
+  fi
 
   local index=0
   for companion in $companion_name; do
@@ -552,49 +548,48 @@ install_from_asset() {
 
 install_mjolnir() {
   local -a patterns=()
-  local label="mjolnir"
-  local version="${MJOLNIR_VERSION:-}"
 
   # Helpers install beside mj so the controller finds them without PATH
   # probing. Every bundle carries static Linux workers for disposable targets;
   # macOS additionally carries a native worker for local bare sessions.
   local companion="mj-voice-worker mj-worker-x86_64-unknown-linux-musl mj-worker-aarch64-unknown-linux-musl"
 
-  case "${MJOLNIR_IMPLEMENTATION:-rust}" in
-    rust)
-      # macOS publishes one archive per CPU architecture, so RUST_TARGET's
-      # <arch>-apple-darwin form already names the asset the host needs.
-      patterns+=("^brokk-mjolnir-v.*-${RUST_TARGET}[.]tar[.]gz$")
-      if [[ "$OS_FAMILY" == "macos" ]]; then
-        companion="$companion mj-worker"
-      fi
-      if [[ "$OS_FAMILY" == "android" ]]; then
-        companion=""
+  if [[ "$OS_FAMILY" == "macos" ]]; then
+    companion="$companion mj-worker"
+  fi
+  if [[ "$OS_FAMILY" == "android" ]]; then
+    companion=""
+  fi
+
+  # MJOLNIR_IMPLEMENTATION dates from v3.1.0, which was the Rust build with
+  # the Go build for Linux beside it under a name of its own. Every later
+  # release is the Go build, so the variable is no longer needed. go still
+  # means "the Go build or nothing": it prefers v3.1.0's name where a release
+  # has it, and the downloaded mj must say it is the Go build.
+  case "${MJOLNIR_IMPLEMENTATION:-}" in
+    "") ;;
+    go)
+      REQUIRED_BUILD="go"
+      if [[ "$OS_FAMILY" == "linux" ]]; then
+        local goarch="amd64"
+        if [[ "$ARCH" == "aarch64" ]]; then
+          goarch="arm64"
+        fi
+        patterns+=("^brokk-mjolnir-go-v.*-linux-${goarch}[.]tar[.]gz$")
       fi
       ;;
-    go)
-      # Go archives are named by Go platform, not by Rust target triple, so
-      # the Rust pattern above and Rust installs' updaters never match them.
-      [[ "$OS_FAMILY" == "linux" ]] ||
-        die "the Go build is published for Linux only; unset MJOLNIR_IMPLEMENTATION to install the Rust build"
-      local goarch="amd64"
-      if [[ "$ARCH" == "aarch64" ]]; then
-        goarch="arm64"
-      fi
-      patterns+=("^brokk-mjolnir-go-v.*-linux-${goarch}[.]tar[.]gz$")
-      label="mjolnir (Go build)"
-      # A release leaves the Go build out when it failed its release checks,
-      # so take the newest release that has it rather than only the latest.
-      if [[ -z "$version" ]]; then
-        version="$(newest_release_with mjolnir "${patterns[0]}")" ||
-          die "no recent ${OWNER} release has the Go build for linux/${goarch}"
-      fi
+    rust)
+      die "Mjolnir is released as the Go build and the Rust build is no longer published; unset MJOLNIR_IMPLEMENTATION to install Mjolnir"
       ;;
     *)
-      die "MJOLNIR_IMPLEMENTATION must be rust or go, not ${MJOLNIR_IMPLEMENTATION}"
+      die "MJOLNIR_IMPLEMENTATION must be go or unset, not ${MJOLNIR_IMPLEMENTATION}"
       ;;
   esac
-  install_from_asset "$label" "mjolnir" "mj" "$version" "$companion" "${patterns[@]}"
+  # One archive per platform, named by target triple. macOS has one per CPU
+  # architecture, so RUST_TARGET's <arch>-apple-darwin form already names the
+  # asset the host needs.
+  patterns+=("^brokk-mjolnir-v.*-${RUST_TARGET}[.]tar[.]gz$")
+  install_from_asset "mjolnir" "mjolnir" "mj" "${MJOLNIR_VERSION:-}" "$companion" "${patterns[@]}"
 }
 
 main() {

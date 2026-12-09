@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -328,7 +329,12 @@ func TestAHandoffDoesNotWaitForASessionwikiSyncInFlight(t *testing.T) {
 	}
 	// The same build an hour older on disk: same release and commit, so only
 	// the executable time orders the two, and this test's client is newer.
+	// Go's os/exec runs a Windows program only under an executable
+	// extension, where Rust's Command ran the bare name.
 	oldBinary := filepath.Join(storage.path(), "mj-old")
+	if runtime.GOOS == "windows" {
+		oldBinary += ".exe"
+	}
 	body, err := os.ReadFile(mjExecutable(t).executable)
 	if err != nil {
 		t.Fatal(err)
@@ -781,6 +787,12 @@ func TestDaemonFenceStopsTheDaemonRefusesClientsAndFollowsACopy(t *testing.T) {
 // reads the fence after it gets the lock and refuses, instead of spawning a
 // daemon on the store the fence just closed.
 func TestAClientWaitingOnTheStartLockSeesTheFenceInsteadOfSpawning(t *testing.T) {
+	// The Rust original was `#[cfg(unix)]`: it writes the fence row's data
+	// directory as the path's bytes, which is the stored form on Unix only
+	// (Windows stores UTF-16).
+	if runtime.GOOS == "windows" {
+		t.Skip("Rust compiled this test for Unix only")
+	}
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	config := filepath.Join(storage.path(), "config")

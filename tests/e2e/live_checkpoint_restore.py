@@ -26,7 +26,7 @@ import urllib.error
 from mailbox_harnesses import Relay
 
 ROOT = Path(__file__).resolve().parents[2]
-MJ = ROOT / 'target/debug/mj'
+MJ = ROOT / 'go/bin/mj'
 ENV = os.environ.copy()
 for key in ('MJ_CONFIG_DIR', 'MJ_DATA_DIR', 'MJ_SESSION_ID', 'MJ_INSTANCE'):
     ENV.pop(key, None)

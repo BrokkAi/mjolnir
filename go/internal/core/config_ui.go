@@ -412,21 +412,44 @@ func (i Implementation) Label() string {
 }
 
 // PublishedFor reports whether releases publish this build for a platform,
-// named as Rust's `std::env::consts::OS` and `ARCH` name it. The Go build is
-// published for Linux on x86_64 and arm64 only; the Rust build everywhere.
+// named as Rust's `std::env::consts::OS` and `ARCH` name it. Mjolnir is
+// released as the Go build only: for Linux and macOS on x86_64 and arm64, and
+// for Windows on x86_64. No release carries the Rust build.
 func (i Implementation) PublishedFor(os, arch string) bool {
 	switch i {
 	case ImplementationRust:
-		return true
+		return false
 	case ImplementationGo:
-		return os == "linux" && (arch == "x86_64" || arch == "aarch64")
+		switch os {
+		case "linux", "macos":
+			return arch == "x86_64" || arch == "aarch64"
+		case "windows":
+			return arch == "x86_64"
+		}
 	}
 	return false
 }
 
+// CanSwitchTo reports whether an install running this build may move to
+// wanted. The move is one way. Mjolnir is released as the Go build, and the
+// Go build upgrades the store to a revision the Rust build refuses to open
+// (Decision Cards, revision 189), so an install that has run the Go build
+// never returns to the Rust one.
+func (i Implementation) CanSwitchTo(wanted Implementation) bool {
+	return i == wanted || wanted == ImplementationGo
+}
+
 // ImplementationChoiceAvailableHere reports whether this computer can run
-// either build: only then is there a choice of build for Settings to offer.
+// either build and the running build may move to the other one: only then
+// is there a choice of build for Settings to offer.
 func ImplementationChoiceAvailableHere() bool {
+	other := ImplementationGo
+	if RunningImplementation == ImplementationGo {
+		other = ImplementationRust
+	}
+	if !RunningImplementation.CanSwitchTo(other) {
+		return false
+	}
 	os, arch := runtime.GOOS, runtime.GOARCH
 	if os == "darwin" {
 		os = "macos"

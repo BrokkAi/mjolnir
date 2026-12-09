@@ -4,7 +4,7 @@
 In its guardian (Auto) mode agy asks before every MCP tool call, and its
 request names the tool `mcp_<server>_<tool>` without the server. The worker
 therefore stages `mcp(<server>/*)` grants in agy's project file
-(`stage_antigravity_grants` in mj-worker/src/acp/launch.rs). This script
+(`stageAntigravityGrants` in go/internal/worker/acp_launch.go). This script
 checks against the real agy, in its Default mode, that
 
   1. with the staged grants, an ACP-registered `mj-agents` server runs its tool
@@ -29,8 +29,8 @@ them, so each grant shows as a question that does not come. What only Auto
 adds, running read-only commands in its sandbox without asking, is agy's own
 policy and is not covered here.
 
-The project file is the golden file the Rust test compares the worker's output
-with: mj-worker/src/acp/testdata/antigravity_project_grants.json.
+The project file is the golden file the worker's test compares its output
+with: go/internal/worker/testdata/acp/antigravity_project_grants.json.
 
 No login, quota, or network: agy signs in with its `gemini-api-key` method and
 a dummy key, and `GOOGLE_GEMINI_BASE_URL` sends its model calls to a local fake
@@ -57,7 +57,7 @@ import threading
 import time
 
 REPO = Path(__file__).resolve().parents[2]
-GOLDEN = REPO / "mj-worker/src/acp/testdata/antigravity_project_grants.json"
+GOLDEN = REPO / "go/internal/worker/testdata/acp/antigravity_project_grants.json"
 PROJECT_FILE = Path("config/projects/default-cli-project.json")
 
 

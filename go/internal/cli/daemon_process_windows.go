@@ -10,10 +10,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// processCommandLine is a process's arguments, from the command line the
+// ProcessCommandLine is a process's arguments, from the command line the
 // process was started with (ProcessCommandLineInformation), split as the
 // C runtime splits it. False when the process cannot be read.
-func processCommandLine(pid uint32) ([]string, bool) {
+func ProcessCommandLine(pid uint32) ([]string, bool) {
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
 		return nil, false

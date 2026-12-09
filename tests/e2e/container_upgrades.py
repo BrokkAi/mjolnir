@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Real old/new daemons, workers, Podman, Git and a deterministic ACP fixture.
 
-Build mj with --features test-hooks and provide its matching portable worker.
+Build mj with the test hooks (`GOFLAGS=-tags=mjtesthooks,testhooks go/scripts/build.sh`,
+which also builds its matching worker, go/bin/mj-worker).
 The old mj must be the official 2.51.0 release, with its bundled worker beside it.
 Every invocation uses the named instance and this driver's private directories.
 Pass --settings-only for the size and mounts case on the current build. The

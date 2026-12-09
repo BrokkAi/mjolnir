@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run a genuine Kimi Code import/resume cycle on a host with Podman.
-# MJ_IMPORT_E2E_IMPLEMENTATION=go runs the Go build instead (scripts/import-e2e-run.sh).
+# It runs the Go test of go/cmd/mj/import_e2e_test.go (scripts/import-e2e-run.sh).
 # The test keeps its own store, configuration and daemon in a temporary directory.
 set -euo pipefail
 
@@ -19,4 +19,4 @@ export MJ_IMPORT_E2E_IMAGE="${MJ_IMPORT_E2E_IMAGE:-ghcr.io/brokkai/mjolnir/sessi
 
 # shellcheck source=scripts/import-e2e-run.sh
 source "$repo_root/scripts/import-e2e-run.sh"
-run_import_e2e imported_kimi_session_resumes_natively TestImportedKimiSessionResumesNatively
+run_import_e2e TestImportedKimiSessionResumesNatively

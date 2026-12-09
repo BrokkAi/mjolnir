@@ -192,11 +192,11 @@ class SteerLab:
         return hook
 
     def codex_pin_install(self) -> tuple[Path, Path, str]:
-        pins = (self.repo_root / "mj-core/src/harness_runtime.rs").read_text(encoding="utf-8")
-        install_match = re.search(r'install_id: "(brokkai-codex-acp-[^"]+)"', pins)
-        version_match = re.search(r'pub const CODEX_CLI_VERSION: &str = "([^"]+)";', pins)
+        pins = (self.repo_root / "go/internal/core/harness_runtime.go").read_text(encoding="utf-8")
+        install_match = re.search(r'InstallID: "(brokkai-codex-acp-[^"]+)"', pins)
+        version_match = re.search(r'^\s*CodexCLIVersion\s*=\s*"([^"]+)"$', pins, re.M)
         if not install_match or not version_match:
-            raise ScenarioFailure("could not read Codex pin metadata from harness_runtime.rs")
+            raise ScenarioFailure("could not read Codex pin metadata from harness_runtime.go")
         install_id = install_match.group(1)
         cli_version = version_match.group(1)
         cache_bases = [self.cache, Path.home() / ".cache"]

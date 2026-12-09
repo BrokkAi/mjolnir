@@ -29,6 +29,23 @@ func WorkerStopStop(root string, termGrace time.Duration) error {
 	return stopWithin(root, termGrace, workerStopKillWait, workerStopRecordWait)
 }
 
+// stopSignalTree sends signal to every member of tree and to every group a
+// member leads or belongs to.
+func stopSignalTree(tree *stopTree, signal syscall.Signal, ownGroup uint32, signalErrors *[]string) {
+	groups := map[uint32]bool{}
+	for _, member := range tree.members {
+		stopSignalProcess(member.pid, signal, signalErrors)
+		// Group 0 and 1 are not groups of ours to signal, and our own group
+		// holds this stop.
+		if member.pgid > 1 && member.pgid != ownGroup {
+			groups[member.pgid] = true
+		}
+	}
+	for _, group := range slices.Sorted(maps.Keys(groups)) {
+		stopSignalGroup(group, signal, signalErrors)
+	}
+}
+
 func stopWithin(root string, termGrace, killWait, recordWait time.Duration) error {
 	leader, held, err := holderWithin(root, recordWait)
 	if err != nil || !held {
@@ -88,25 +105,28 @@ func stopWithin(root string, termGrace, killWait, recordWait time.Duration) erro
 		if err != nil || finished {
 			return err
 		}
-		// Whatever ignored TERM, and whatever it started since, goes next.
+		// The worker signals only its bridge's group. A helper that leads a
+		// group of its own, such as Codex's sandbox wrapper, has had no TERM
+		// yet, and KILL would skip the cleanup it does on TERM (#1914). So
+		// whatever is left, and whatever it started since, gets TERM first.
 		table, err := processTableList()
 		if err != nil {
 			return fmt.Errorf("list processes: %w", err)
 		}
 		tree = tree.refreshed(table)
-	}
-	groups := map[uint32]bool{}
-	for _, member := range tree.members {
-		stopSignalProcess(member.pid, syscall.SIGKILL, &signalErrors)
-		// Group 0 and 1 are not groups of ours to signal, and our own group
-		// holds this stop.
-		if member.pgid > 1 && member.pgid != ownGroup {
-			groups[member.pgid] = true
+		stopSignalTree(&tree, syscall.SIGTERM, ownGroup, &signalErrors)
+		finished, err = wait(&tree, stopDescendantTermGrace)
+		if err != nil || finished {
+			return err
 		}
+		// Whatever ignored TERM, and whatever it started since, goes next.
+		table, err = processTableList()
+		if err != nil {
+			return fmt.Errorf("list processes: %w", err)
+		}
+		tree = tree.refreshed(table)
 	}
-	for _, group := range slices.Sorted(maps.Keys(groups)) {
-		stopSignalGroup(group, syscall.SIGKILL, &signalErrors)
-	}
+	stopSignalTree(&tree, syscall.SIGKILL, ownGroup, &signalErrors)
 	finished, err := wait(&tree, killWait)
 	if err != nil || finished {
 		return err

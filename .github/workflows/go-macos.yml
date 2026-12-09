@@ -1,0 +1,123 @@
+name: Go macOS
+
+# The Go build's one macOS job: the only place its code runs on a Mac before a
+# release (go.yml, the check-in lane, is Linux only and cross-compiles and
+# vets for macOS). nightly.yml calls it every night and on manual dispatch,
+# release.yml calls it for the commit it releases, and it can be dispatched
+# alone (`gh workflow run go-macos.yml --ref master`).
+#
+# Keep it one job. The organisation allows five concurrent macOS runners in
+# total, so a matrix or a second job here would take them from other
+# repositories. The tests run without the race detector: go.yml runs every
+# package under it on Linux, and under it this suite would need several
+# runners at once.
+#
+# Do not add workflow-level concurrency here: in a called workflow,
+# github.workflow is the caller's name, so the group would collide with the
+# caller's own.
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: Exact commit to validate; empty uses the caller's commit
+        required: false
+        type: string
+        default: ''
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Exact commit to validate; empty uses the dispatched ref
+        required: false
+        type: string
+        default: ''
+      isolate:
+        description: Packages (space-separated, such as ./internal/worker) to run one process per test instead of the lane's tests
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  CI_COMMIT: ${{ inputs.commit || github.sha }}
+
+defaults:
+  run:
+    working-directory: go
+
+jobs:
+  macos:
+    name: Go on macOS (aarch64-apple-darwin)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      # TZ: the chat and tui goldens render local times. LC_ALL and LANGUAGE:
+      # tests compare English tool output.
+      TZ: UTC
+      LC_ALL: en_US.UTF-8
+      LANGUAGE: en
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        ref: ${{ env.CI_COMMIT }}
+        persist-credentials: false
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: go/go.mod
+        cache-dependency-path: |
+          go/go.sum
+          go/voice-worker/go.sum
+
+    # The main module is pure Go and ships built with CGO_ENABLED=0
+    # (go/scripts/build.sh), so it is built, vetted and tested that way here.
+    - name: go build
+      env:
+        CGO_ENABLED: "0"
+      run: go build ./...
+    - name: go vet
+      env:
+        CGO_ENABLED: "0"
+      run: go vet ./...
+
+    # The dictation helper is its own module and needs cgo: malgo links
+    # CoreAudio here. A release ships it for both Mac architectures from one
+    # runner, so the Intel build is checked too; only the native one can run
+    # its tests.
+    - name: voice-worker build, vet and test
+      if: ${{ !cancelled() }}
+      env:
+        CGO_ENABLED: "1"
+      run: |
+        go -C voice-worker build -o "$RUNNER_TEMP/mj-voice-worker" .
+        GOARCH=amd64 CC="clang -arch x86_64" go -C voice-worker build -o "$RUNNER_TEMP/mj-voice-worker-x86_64" .
+        go -C voice-worker vet ./...
+        go -C voice-worker test -count=1 ./...
+
+    # Every package of the module, natively. A failing package does not stop
+    # the others, and a failing step above does not stop this one, so one run
+    # reports every failure. The limit is per package: the slowest one took
+    # nine minutes on this runner (internal/checkpoint, run 48351101666), and
+    # a test that hangs should not hold a Mac for longer than twice that.
+    - name: go test
+      if: ${{ !cancelled() && inputs.isolate == '' }}
+      env:
+        CGO_ENABLED: "0"
+      run: go test -count=1 -timeout 20m ./...
+
+    # Manual dispatch only. A panic or a timeout ends a package's test process
+    # and hides every test after it; this names every failing test of the
+    # given packages in one run (go/scripts/test-isolated.sh).
+    - name: go test, one process per test
+      if: ${{ !cancelled() && inputs.isolate != '' }}
+      shell: bash
+      env:
+        CGO_ENABLED: "0"
+        ISOLATE: ${{ inputs.isolate }}
+      run: |
+        status=0
+        for package in $ISOLATE; do
+          scripts/test-isolated.sh "$package" || status=1
+        done
+        exit "$status"

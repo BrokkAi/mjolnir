@@ -178,7 +178,7 @@ func TestWaiterDoesNotSpawnAfterItsOpenLockIsUnlinkedOrReplaced(t *testing.T) {
 	defer file.Close()
 	unlock := func() {
 		t.Helper()
-		check(t, core.NewFileLock(file).Release())
+		check(t, core.UnlockFile(file))
 	}
 	matches, err := lockFileMatchesPath(file, path)
 	check(t, err)
