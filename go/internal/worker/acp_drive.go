@@ -115,6 +115,12 @@ type bridgeDriver struct {
 	ownedMcp            OwnedMcpApprovals
 	planSlot            *PlanImplementationSlot
 	nativeAgents        *Shared[NativeAgentRouter]
+	// respond writes a guardian verdict; nil is respondToRequest. Only tests
+	// set it, to stop a verdict between its settlement and its write.
+	respond func(ctx context.Context, value any) error
+	// afterVerdictWritten runs once a guardian verdict's write has returned,
+	// before the review is recorded. Only tests set it.
+	afterVerdictWritten func()
 }
 
 // isChild says whether id is one of the native child sessions this bridge
@@ -698,6 +704,10 @@ func trimmedTitle(title *string) string {
 // escalated is set when that form asks about a request the guardian flagged.
 func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.RequestPermissionRequest, input any) (answer any, preface string, escalated *guardianEscalation, answered bool, err error) {
 	nativeChild := d.isChild(string(request.SessionID))
+	// The request this verdict counts on. Read before anything is written to
+	// the harness: one that reads the allow can finish the turn and start the
+	// next before this handler records the verdict.
+	breakerEpoch := d.spec.TurnContext.GuardianBreakerEpoch()
 	// Registered like an open form, so withdrawing the turn reaches the
 	// review too; a turn already withdrawn answers `cancelled` without one.
 	ticket := d.pending.beginReview()
@@ -809,21 +819,51 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 		return nil, deniedEscalationPreface(riskLevel, rationale),
 			&guardianEscalation{reviewID: reviewID, toolCallID: string(request.ToolCall.ToolCallID)}, false, nil
 	}
-	// acp-go writes the answer after this handler returns, so unlike Rust a
-	// failed write is not seen here: the review is recorded once its answer
-	// is decided.
-	var result schema.RequestPermissionResponse
-	ticket.settle(func(withdrawn bool) {
-		withdrawn = withdrawn || ctx.Err() != nil
-		if withdrawn {
-			journal.Release()
-			result = cancelledPermissionResponse()
-			return
-		}
-		result = response
-		d.guardian.recordSettledReview(review, journal)
-	})
+	// The verdict is settled under the withdrawal lock, but the answer is
+	// written after it is released: acp-go's Respond waits for the harness to
+	// drain its stdin, and a harness that stopped reading would otherwise
+	// hold the lock and stall every cancel and permission operation of the
+	// session. A verdict that won settlement stays registered until it is
+	// written and recorded, and the turn's `session/cancel` waits for that
+	// (finishPromptCancel): the cancel never overtakes the verdict on the
+	// wire, and a cancel that has returned finds the verdict in the history.
+	// The review is recorded only if the write succeeded: a peer that never
+	// received the allow must not have it remembered. A failed write leaves
+	// the slot unused.
+	withdrawnBeforeSettle, finishWrite := ticket.settleAllow(ctx)
+	defer finishWrite()
+	result := response
+	if withdrawnBeforeSettle {
+		result = cancelledPermissionResponse()
+	}
+	respond := d.respond
+	if respond == nil {
+		respond = respondToRequest
+	}
+	writeErr := respond(ctx, result)
+	if d.afterVerdictWritten != nil {
+		d.afterVerdictWritten()
+	}
+	if withdrawnBeforeSettle || writeErr != nil {
+		journal.Release()
+		return result, "", nil, true, nil
+	}
+	d.guardian.recordSettledReviewForEpoch(breakerEpoch, review, journal)
 	return result, "", nil, true, nil
+}
+
+// respondToRequest writes value as the answer to the request ctx belongs to
+// and returns why the peer's transport did not take it (Rust:
+// responder.respond(value)). acp-go then ignores the handler's own return, so
+// a caller that acts only on a delivered answer uses this, not the return. A
+// context that belongs to no request (a direct call) has no write to fail:
+// the handler's return is the answer, and only the context's end counts.
+func respondToRequest(ctx context.Context, value any) error {
+	responder := acp.ResponderFrom(ctx)
+	if responder == nil {
+		return ctx.Err()
+	}
+	return responder.Respond(value, nil)
 }
 
 // planReview shows a plan permission request as a plan review and answers
@@ -912,11 +952,15 @@ func (d *bridgeDriver) planReview(ctx context.Context, request *schema.RequestPe
 		}
 		answer = cancelledPermissionResponse()
 	}
+	// Written before the handoff is told, so completion reports whether the
+	// peer's transport took the answer (Rust: responder.respond(..).is_ok()).
+	delivered := respondToRequest(ctx, answer)
 	if handoffCompletion != nil {
-		// The answer is written as this handler returns; a connection that
-		// already ended cannot deliver it.
-		handoffCompletion <- ctx.Err() == nil
+		handoffCompletion <- delivered == nil
 		close(handoffCompletion)
+	}
+	if delivered != nil {
+		slog.Debug("plan permission response was not delivered", "id", id, "error", delivered)
 	}
 	return answer, nil
 }
@@ -1616,12 +1660,17 @@ func beginPromptCancel(terminals *TerminalRegistry, pending *PendingElicitations
 }
 
 // finishPromptCancel is the rest of cancelPromptTurn: it sends
-// `session/cancel` and then withdraws the tool permission requests. Notify
+// `session/cancel` and then withdraws the tool permission requests. It first
+// waits for any approved guardian verdict that settled before the turn's
+// withdrawal to finish its write, so the agent sees that verdict before the
+// cancel (beginPromptCancel, which never waits, has already stopped new ones
+// from settling). Notify
 // returns once the frame is written to the harness's stdin, which does not
 // happen while the harness leaves a full pipe unread, so this must never run
 // on the relay writer. Rust's send_notification only queues the frame, which
 // is why its whole cancel can; acp-go has no public queue-only send.
 func finishPromptCancel(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, pending *PendingElicitations) error {
+	pending.waitSettlingAnswers()
 	sent := connection.Notify(context.WithoutCancel(ctx), "session/cancel", schema.CancelNotification{SessionID: sessionID})
 	// Some agents (Kimi, I2-15) never withdraw the request themselves, which
 	// left the form open on an idle session.

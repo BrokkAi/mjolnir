@@ -485,6 +485,7 @@ type CoalescedUpdateSender struct {
 	producers           *producerRegistry
 	producer            *updateProducer
 	Delegation          *DelegationSender
+	History             HistoryExecutor
 	Observer            *DelegationPublisher
 	Mailbox             *UpdateMailbox
 	Wake                MpscSender[struct{}]

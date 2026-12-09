@@ -363,3 +363,32 @@ func TestRecoveryInitializesMissingRequestAndPreservesRestoredCorrections(t *tes
 		}
 	}
 }
+
+// A verdict that settled in one request must not count on the next
+// request's denial breaker, whatever the order the harness's turn ended in.
+func TestAGuardianVerdictFromAnEarlierRequestCountsOnNoNewBreaker(t *testing.T) {
+	context := &TurnContext{}
+	context.Reset(nil, "first")
+	epoch := context.GuardianBreakerEpoch()
+	context.Reset(nil, "second")
+	if context.RecordGuardianReview(true) || context.RecordGuardianReview(true) {
+		t.Fatal("two denials must not trip the breaker")
+	}
+	if context.RecordGuardianReviewForEpoch(epoch, false) {
+		t.Fatal("a stale allow cannot trip the breaker")
+	}
+	// The stale allow did not reset the streak or enter the window.
+	if !context.RecordGuardianReview(true) {
+		t.Fatal("the third consecutive denial of the new request must trip the breaker")
+	}
+	if context.RecordGuardianReviewForEpoch(context.GuardianBreakerEpoch(), true) {
+		t.Fatal("the breaker trips once per request")
+	}
+	// A recovery continues the same request and its breaker.
+	recovery := core.RestartContinuationID("recover")
+	before := context.GuardianBreakerEpoch()
+	context.Reset(&recovery, "continue")
+	if context.GuardianBreakerEpoch() != before {
+		t.Fatal("a recovery continues the request, so its breaker keeps its epoch")
+	}
+}

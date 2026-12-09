@@ -64,6 +64,7 @@ func (s *HostState) RunOne(key ReviewKey, request core.ReviewRequest) {
 		Answer(slot.StartReply, outcome)
 		slot.StartReply = nil
 		slot.Open.Active = nil
+		releaseActiveGroupReservations(slot.Open.ActiveGroup)
 		slot.Open.ActiveGroup = nil
 		s.Closing[key] = struct{}{}
 		if err := s.Persist(key.SessionID, PersistenceCompletionClose{ReviewID: key.ReviewID, Resolution: resolution}); err != nil {

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"modernc.org/sqlite"
@@ -4532,6 +4533,9 @@ func schemaTestReader(t testing.TB, path string) *reader {
 func TestStrictReadersAreReusedAndSeeLaterCommits(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
+	// openReaderStrict pools on every OS; discard the idle handles so the
+	// temp directory can be removed (Windows holds pooled files open).
+	t.Cleanup(func() { discardIdleReaders(path) })
 	schemaTestMust(t, schemaTestWriter(t, path).Close())
 	before := openedReaders.Load()
 	reader := schemaTestReader(t, path)
@@ -4588,6 +4592,7 @@ func TestIdleReadersFollowStoreReplacementAndSchemaChanges(t *testing.T) {
 	}
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(path) })
 	schemaTestMust(t, schemaTestWriter(t, path).Close())
 	addWorkspace(t, path, "old store")
 	schemaTestReader(t, path).Close()
@@ -5047,5 +5052,82 @@ func TestRevision188AddsGithubQueryStateBesideExistingWatchRows(t *testing.T) {
 		if rows := schemaTestInt(t, connection, "SELECT count(*) FROM "+table); rows != 0 {
 			t.Fatalf("%s: %d", table, rows)
 		}
+	}
+}
+
+// The bubble probe openReaderStrict uses to keep pooled connections'
+// database/sql opener goroutines out of synctest bubbles: false in the
+// ordinary test goroutine, true inside a bubble.
+func TestInSynctestBubbleDetectsOnlyBubbles(t *testing.T) {
+	if inSynctestBubble() {
+		t.Fatal("reported a bubble outside one")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		if !inSynctestBubble() {
+			t.Fatal("did not report the bubble it runs in")
+		}
+	})
+}
+
+func TestDiscardIdleReadersClosesPooledHandles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pooled.sqlite3")
+	writer, err := openWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+
+	reader, err := openReaderStrict(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+	discardIdleReaders(path)
+
+	idleReaders.Lock()
+	remaining := len(idleReaders.byPath[path])
+	idleReaders.Unlock()
+	if remaining != 0 {
+		t.Fatalf("discardIdleReaders left %d pooled readers, want 0", remaining)
+	}
+}
+
+func TestIdleReaderPoolSweepsDeletedTempStores(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows holds open SQLite files until closed")
+	}
+	deletedPath := filepath.Join(t.TempDir(), "deleted.sqlite3")
+	writer, err := openWriter(deletedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	reader, err := openReaderStrict(deletedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(deletedPath + suffix)
+	}
+
+	freshPath := filepath.Join(t.TempDir(), "fresh.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(freshPath) })
+	writer, err = openWriter(freshPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	reader, err = openReaderStrict(freshPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+
+	idleReaders.Lock()
+	_, stillPresent := idleReaders.byPath[deletedPath]
+	idleReaders.Unlock()
+	if stillPresent {
+		t.Fatalf("idleReaders still retained deleted store %s after a newer store closed", deletedPath)
 	}
 }

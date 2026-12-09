@@ -39,8 +39,12 @@ type turnContextState struct {
 	// guardianReviews are Mjolnir guardian reviews in this request. A new
 	// request starts with none; a recovery continues the same request and
 	// keeps them.
-	guardianReviews   guardianReviews
-	trustedUserInputs guardianUserInputs
+	guardianReviews guardianReviews
+	// guardianBreakerEpoch counts the requests that cleared guardianReviews,
+	// so a verdict that settled in an earlier request can tell it is stale.
+	// It is not generation, which moves on every streamed chunk.
+	guardianBreakerEpoch uint64
+	trustedUserInputs    guardianUserInputs
 	// delegatedParentInstructions and its omitted flag are the relay
 	// snapshot's projection (Rust's (Vec, bool) pair).
 	delegatedParentInstructions        []core.DelegatedParentInstruction
@@ -188,6 +192,7 @@ func (c *TurnContext) resetRequest(commandID *string, prompt *string) bool {
 	}
 	*state = turnContextState{
 		generation:                         generation,
+		guardianBreakerEpoch:               state.guardianBreakerEpoch + 1,
 		parentActivity:                     &now,
 		decisionLog:                        state.decisionLog,
 		authorization:                      state.authorization,
@@ -618,12 +623,36 @@ func (c *TurnContext) GuardianTripped() bool {
 	return c.state.guardianReviews.tripped
 }
 
+// GuardianBreakerEpoch identifies the request whose breaker a verdict counts
+// on; it changes whenever a new request clears the breaker.
+func (c *TurnContext) GuardianBreakerEpoch() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.state.guardianBreakerEpoch
+}
+
 // RecordGuardianReview records one completed guardian review in this
 // request. Returns whether this denial tripped the breaker.
 func (c *TurnContext) RecordGuardianReview(denied bool) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	reviews := &c.state.guardianReviews
+	return c.state.recordGuardianReview(denied)
+}
+
+// RecordGuardianReviewForEpoch records a review that settled in the request
+// identified by epoch (GuardianBreakerEpoch). A verdict that outlived its
+// request counts on no breaker: it reports false and changes nothing.
+func (c *TurnContext) RecordGuardianReviewForEpoch(epoch uint64, denied bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state.guardianBreakerEpoch != epoch {
+		return false
+	}
+	return c.state.recordGuardianReview(denied)
+}
+
+func (state *turnContextState) recordGuardianReview(denied bool) bool {
+	reviews := &state.guardianReviews
 	if denied {
 		if reviews.consecutiveDenials < math.MaxUint32 {
 			reviews.consecutiveDenials++

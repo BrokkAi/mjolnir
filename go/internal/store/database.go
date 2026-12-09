@@ -8,7 +8,6 @@
 package store
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,16 +102,11 @@ func IsBusyError(err error) bool {
 	return false
 }
 
-// databaseMarshalJSON is serde_json::to_vec: compact, and without
-// encoding/json's HTML escaping, so stored JSON matches what Rust writes.
+// databaseMarshalJSON is serde_json::to_vec: core.SerdeJSON, so stored JSON
+// also gets serde's nil-collection normalization and minimal string escaping
+// (no HTML escapes, no \u2028/\u2029), matching what Rust writes byte for byte.
 func databaseMarshalJSON(v any) ([]byte, error) {
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
+	return core.SerdeJSON(v)
 }
 
 // databaseCheckFields is the part of serde's derived decoding that

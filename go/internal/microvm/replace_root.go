@@ -40,6 +40,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // microvmReplaceRootRecordFormat is the format of `replace-root.json` this
@@ -81,7 +82,7 @@ func (r microvmReplaceRootRecord) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON requires every member, as serde does.
 func (r *microvmReplaceRootRecord) UnmarshalJSON(data []byte) error {
-	if err := microvmRequireFields(data, "format", "operation", "image_id", "image_reference", "labels", "new_id"); err != nil {
+	if err := serdejson.RequireFields(data, "format", "operation", "image_id", "image_reference", "labels", "new_id"); err != nil {
 		return err
 	}
 	type plain microvmReplaceRootRecord

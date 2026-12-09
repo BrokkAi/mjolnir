@@ -14,6 +14,8 @@ package sessionruntime
 import (
 	"fmt"
 	"os"
+	"sync/atomic"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -68,4 +70,24 @@ func RegisterLeasedRelaySession() {
 	if err != nil {
 		panic(fmt.Sprintf("register the test session: %v", err))
 	}
+}
+
+// actorClockSkew is how far a test has moved the clock the actor judges a
+// legacy worker's harness startup by.
+var actorClockSkew atomic.Int64
+
+// actorNow is the actor's clock reading for the legacy harness startup
+// deadline.
+func actorNow() time.Time {
+	return time.Now().Add(time.Duration(actorClockSkew.Load()))
+}
+
+// AdvanceActorClockForTest moves the actor's startup-deadline clock forward,
+// as `tokio::time::advance` does under a paused clock in the Rust tests. A
+// synctest bubble cannot do this here: the relay's pipes and child process
+// are not durably blocking, so a bubble holding a connected stand-in relay
+// never lets its clock run. The returned function undoes the advance.
+func AdvanceActorClockForTest(by time.Duration) (restore func()) {
+	actorClockSkew.Add(int64(by))
+	return func() { actorClockSkew.Add(-int64(by)) }
 }

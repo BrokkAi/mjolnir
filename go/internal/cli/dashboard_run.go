@@ -639,21 +639,16 @@ loop:
 			return nil, err
 		}
 		c.loopStalls.phase(loopStallsPhaseDrainFeeds)
-		if input {
-			// The frame that shows this input is drawn before any queued
-			// feed message is applied; the next wakeup drains them. Only the
-			// bookkeeping that input itself can invalidate runs now.
-			c.cancelStalePathInput()
-		} else {
+		if dispatchDashboardFeeds(input, c.cancelStalePathInput, func() bool {
 			drained := c.drainFeeds()
 			clear(stashed)
-			if drained {
-				// A background message can be queued behind a timer that
-				// won the select, and the drain applies it here. Its result
-				// has to reach the screen even when the timer itself had
-				// nothing to show.
-				pacer.mark()
-			}
+			return drained
+		}) {
+			// A background message can be queued behind a timer that won
+			// the select, and the drain applies it here. Its result has to
+			// reach the screen even when the timer itself had nothing to
+			// show.
+			pacer.mark()
 		}
 		c.loopStalls.phase(loopStallsPhasePersistence)
 		if workspaceID, ok := c.dashboard.ActiveWorkspaceID(); ok {
@@ -697,6 +692,19 @@ loop:
 		}
 	}
 	return c.finishDashboard(restartExecutable, closeTerminal)
+}
+
+// dispatchDashboardFeeds leaves queued feeds for the pass after an input
+// frame: the frame that shows the input is drawn before any queued feed
+// message is applied, and the next wakeup drains them. Only the bookkeeping
+// the input itself can invalidate runs now. It reports whether a drain
+// applied anything.
+func dispatchDashboardFeeds(input bool, cancelStalePathInput func(), drain func() bool) bool {
+	if input {
+		cancelStalePathInput()
+		return false
+	}
+	return drain()
 }
 
 // applyLoopArms runs what the waits that lost the select had received.

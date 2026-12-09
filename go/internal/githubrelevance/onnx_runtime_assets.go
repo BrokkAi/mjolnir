@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // manifest is a pinned model publication: a Hugging Face repository at an
@@ -33,7 +34,7 @@ type manifest struct {
 }
 
 func (m *manifest) UnmarshalJSON(data []byte) error {
-	if err := requireFields(data, "repository", "revision", "files"); err != nil {
+	if err := serdejson.RequireFields(data, "repository", "revision", "files"); err != nil {
 		return err
 	}
 	type wire manifest
@@ -47,7 +48,7 @@ type artifact struct {
 }
 
 func (a *artifact) UnmarshalJSON(data []byte) error {
-	if err := requireFields(data, "name", "sha256", "bytes"); err != nil {
+	if err := serdejson.RequireFields(data, "name", "sha256", "bytes"); err != nil {
 		return err
 	}
 	type wire artifact

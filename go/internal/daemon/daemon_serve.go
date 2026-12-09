@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -208,16 +207,11 @@ func writeResponse(ctx context.Context, stream net.Conn, response client.Respons
 	return client.WriteFrame(stream, response)
 }
 
-// marshalFrameBody is serde_json::to_vec: no HTML escaping, which encoding/json
-// applies to the output of a MarshalJSON method unless told not to.
+// marshalFrameBody is serde_json::to_vec: core.SerdeJSON, so the frame body
+// also gets serde's nil-collection normalization and minimal string escaping
+// (no HTML escapes from a MarshalJSON method, no \u2028/\u2029).
 func marshalFrameBody(value any) ([]byte, error) {
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
+	return core.SerdeJSON(value)
 }
 
 // Nested in `write_response` in Rust.

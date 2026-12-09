@@ -13,6 +13,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -516,16 +518,37 @@ func open(path string) (*Connection, error) {
 	return openWriter(path)
 }
 
+// testsAllowUnpooledReaders is Rust's `cfg!(test)` inside mj-store: true
+// only in this package's own test binary (set in lib_test.go), never merely
+// because a downstream package enabled core's shared test fixtures. The
+// global flag leaked across packages: every downstream test binary that
+// called core.EnableTestFixtures forced every store read onto a fresh
+// writable connection re-parsing the whole schema (~200 ms per read under
+// -race) instead of the pooled strict readers Rust's downstream tests use.
+var testsAllowUnpooledReaders bool
+
 // openReader opens an existing database without permitting schema or data
 // mutation. Client processes use this path so an accidental write fails
 // locally instead of competing with the daemon's writer. Callers Close the
 // reader when done, as Rust drops it.
 func openReader(path string) (*reader, error) {
-	// Rust's `cfg!(test)`: the store's own tests enable the fixtures.
-	if core.TestFixturesEnabled() {
+	if testsAllowUnpooledReaders {
 		// Migration fixtures intentionally read older or uninitialized
 		// schemas. The unpooled connection keeps SQLite's DEFERRED default.
 		connection, err := openWritable(path)
+		if err != nil {
+			return nil, err
+		}
+		return &reader{Connection: connection}, nil
+	}
+	if inSynctestBubble() || (runtime.GOOS == "windows" && core.TestFixturesEnabled()) {
+		// Test-only unpooled reads: inside a synctest bubble a pooled
+		// connection's database/sql opener goroutine would be stranded at
+		// bubble exit, and on Windows an idle pooled handle blocks
+		// t.TempDir() cleanup. Production (fixtures disabled) always
+		// pools, on every OS. Home is nil, so Close closes the connection
+		// instead of parking it in idleReaders.
+		connection, err := openReadOnlyConnection(path)
 		if err != nil {
 			return nil, err
 		}
@@ -601,17 +624,86 @@ func (r *reader) Close() {
 		_ = connection.Close()
 		return
 	}
-	idleReaders.Lock()
-	defer idleReaders.Unlock()
-	readers := idleReaders.byPath[home.path]
-	if len(readers) >= idleReadersPerStore {
-		_ = connection.Close()
-		return
+	type sweepCandidate struct {
+		path       string
+		identities []storeIdentity
 	}
+	var candidates []sweepCandidate
+	idleReaders.Lock()
 	if idleReaders.byPath == nil {
 		idleReaders.byPath = map[string][]idleReader{}
 	}
-	idleReaders.byPath[home.path] = append(readers, idleReader{connection: connection, identity: home.identity})
+	readers, existed := idleReaders.byPath[home.path]
+	if !existed {
+		// Snapshot other pooled paths so filesystem probes run outside
+		// idleReaders.Lock() and a slow filesystem cannot stall other stores.
+		for otherPath, otherReaders := range idleReaders.byPath {
+			if len(otherReaders) == 0 {
+				delete(idleReaders.byPath, otherPath)
+				continue
+			}
+			ids := make([]storeIdentity, 0, len(otherReaders))
+			for _, idle := range otherReaders {
+				if !slices.Contains(ids, idle.identity) {
+					ids = append(ids, idle.identity)
+				}
+			}
+			candidates = append(candidates, sweepCandidate{path: otherPath, identities: ids})
+		}
+	}
+	if len(readers) >= idleReadersPerStore {
+		idleReaders.Unlock()
+		_ = connection.Close()
+	} else {
+		idleReaders.byPath[home.path] = append(readers, idleReader{connection: connection, identity: home.identity})
+		idleReaders.Unlock()
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	// Probe outside the lock, then evict only the specific observed stale
+	// identities so a newly recreated file at the same path is never touched.
+	type evictedIdentity struct {
+		path     string
+		identity storeIdentity
+	}
+	var evicted []evictedIdentity
+	for _, candidate := range candidates {
+		current, ok := storeIdentityOf(candidate.path)
+		for _, id := range candidate.identities {
+			if !ok || current != id {
+				evicted = append(evicted, evictedIdentity{path: candidate.path, identity: id})
+			}
+		}
+	}
+	if len(evicted) == 0 {
+		return
+	}
+	var stale []*Connection
+	idleReaders.Lock()
+	for _, target := range evicted {
+		otherReaders, present := idleReaders.byPath[target.path]
+		if !present {
+			continue
+		}
+		kept := otherReaders[:0]
+		for _, idle := range otherReaders {
+			if idle.identity == target.identity {
+				stale = append(stale, idle.connection)
+			} else {
+				kept = append(kept, idle)
+			}
+		}
+		if len(kept) == 0 {
+			delete(idleReaders.byPath, target.path)
+		} else {
+			idleReaders.byPath[target.path] = kept
+		}
+	}
+	idleReaders.Unlock()
+	for _, conn := range stale {
+		_ = conn.Close()
+	}
 }
 
 // reuseIdleReader takes an idle connection to the file path names now, and
@@ -641,11 +733,71 @@ func reuseIdleReader(path string, identity storeIdentity) *Connection {
 	return reused
 }
 
+// discardIdleReaders closes and drops every idle pooled reader for path.
+// DatabaseWriterOwner.Shutdown calls this so stopping a store releases all
+// open read-only handles to its file.
+func discardIdleReaders(path string) {
+	idleReaders.Lock()
+	readers := idleReaders.byPath[path]
+	delete(idleReaders.byPath, path)
+	idleReaders.Unlock()
+	for _, idle := range readers {
+		_ = idle.connection.Close()
+	}
+}
+
+// inSynctestBubble reports whether the caller runs inside a
+// testing/synctest bubble. Go's synctest initializes every bubble's fake
+// clock at 2000-01-01T00:00:00Z, so gating on core.TestFixturesEnabled()
+// keeps production at zero cost while deterministically isolating bubbles
+// from the global reader pool (no stranded database/sql opener goroutine).
+func inSynctestBubble() bool {
+	return core.TestFixturesEnabled() && time.Now().Year() < 2020
+}
+
+// checkSchemaSupported is readSchemaState + ensureSupported: a checkout
+// refuses a store another build migrated, new connection or reused alike.
+func checkSchemaSupported(connection *Connection) error {
+	state, err := readSchemaState(connection)
+	if err == nil {
+		err = state.ensureSupported()
+	}
+	return err
+}
+
+// openReadOnlyConnection opens a new read-only connection to path with the
+// strict readers' pragmas and verifies its schema. The one setup for both
+// openReaderStrict's misses and openReader's unpooled test reads; callers
+// own the connection (pooled or closed on return, by home).
+func openReadOnlyConnection(path string) (*Connection, error) {
+	connection, err := openConnectionWith(path, "mode=ro")
+	if err != nil {
+		return nil, fmt.Errorf("open Mjolnir database read-only %s: %w", path, err)
+	}
+	if _, err := connection.Exec(storeBusyTimeout); err != nil {
+		_ = connection.Close()
+		return nil, err
+	}
+	if _, err := connection.Exec(`PRAGMA foreign_keys = ON;
+                 PRAGMA query_only = ON;`); err != nil {
+		_ = connection.Close()
+		return nil, err
+	}
+	if err := checkSchemaSupported(connection); err != nil {
+		_ = connection.Close()
+		return nil, err
+	}
+	return connection, nil
+}
+
 // openReaderStrict is a read-only connection to path, reused when one is
-// idle. Every checkout checks the store's schema compatibility again, as a
-// new connection did, so a store that another build migrated is refused just
-// the same. On a connection that has already parsed the schema that check is
-// a few small queries; SQLite parses the schema again itself if it changed.
+// idle — unconditionally, on every OS and whether or not test fixtures are
+// enabled, as Rust's open_reader_strict pools. Every checkout checks the
+// store's schema compatibility again, as a new connection did, so a store
+// that another build migrated is refused just the same. On a connection
+// that has already parsed the schema that check is a few small queries;
+// SQLite parses the schema again itself if it changed. The test-mode
+// unpooled policy lives in openReader alone and never reaches here.
 func openReaderStrict(path string) (*reader, error) {
 	identity, known := storeIdentityOf(path)
 	var connection *Connection
@@ -653,27 +805,13 @@ func openReaderStrict(path string) (*reader, error) {
 		connection = reuseIdleReader(path, identity)
 	}
 	if connection == nil {
-		opened, err := openConnectionWith(path, "mode=ro")
+		opened, err := openReadOnlyConnection(path)
 		if err != nil {
-			return nil, fmt.Errorf("open Mjolnir database read-only %s: %w", path, err)
+			return nil, err
 		}
 		openedReaders.Add(1)
-		if _, err := opened.Exec(storeBusyTimeout); err != nil {
-			_ = opened.Close()
-			return nil, err
-		}
-		if _, err := opened.Exec(`PRAGMA foreign_keys = ON;
-                 PRAGMA query_only = ON;`); err != nil {
-			_ = opened.Close()
-			return nil, err
-		}
 		connection = opened
-	}
-	state, err := readSchemaState(connection)
-	if err == nil {
-		err = state.ensureSupported()
-	}
-	if err != nil {
+	} else if err := checkSchemaSupported(connection); err != nil {
 		_ = connection.Close()
 		return nil, err
 	}

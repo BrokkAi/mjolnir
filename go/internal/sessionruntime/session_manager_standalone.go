@@ -21,7 +21,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
@@ -54,11 +53,18 @@ type GuardianStage1Verdict struct {
 // GuardianStatsRecorder records one guardian review in the daemon's stats.
 type GuardianStatsRecorder func(record core.GuardianReviewRecord)
 
-// GuardianReadActor is the stage 1 classifier and stats recorder that a read
-// syncs guardian work through (either may be absent).
+// HistoryExecutor runs one worker-originated history request. The daemon
+// supplies it (sessionwiki.HistoryExecute), so this package does not import the
+// session index and edits there do not rebuild it.
+type HistoryExecutor func(ctx context.Context, request core.HistoryRequest, callerSessionID *string) core.HistoryResult
+
+// GuardianReadActor is what an actor's read syncs worker-originated work
+// through: the stage 1 classifier and stats recorder for guardian reviews
+// (either may be absent) and the history executor (nil serves no history).
 type GuardianReadActor struct {
 	Classifier GuardianStage1
 	Recorder   GuardianStatsRecorder
+	History    HistoryExecutor
 }
 
 // GuardianStage1 classifies a guardian review request before the utility
@@ -128,6 +134,7 @@ type StandaloneSession struct {
 	subagentQueue            *SubagentQueueObserver
 	subagentQueueError       *string
 	historyJobs              *JoinSet[core.HistoryResult]
+	historyExecute           HistoryExecutor
 	operatorPresenceRevision *uint64
 	historyActive            map[string]AbortHandle
 	guardianJobs             *JoinSet[core.GuardianReviewResult]
@@ -192,6 +199,12 @@ func (s *StandaloneSession) Close() {
 
 func (s *StandaloneSession) CPUUsage(ctx context.Context) (*core.SessionCpuUsage, error) {
 	return s.Client.CPUUsage(ctx)
+}
+
+// SetHistoryExecutor makes this connection serve the worker's history
+// requests. Without one it leaves them unclaimed for a connection that has one.
+func (s *StandaloneSession) SetHistoryExecutor(execute HistoryExecutor) {
+	s.historyExecute = execute
 }
 
 func (s *StandaloneSession) SetProjectMemoryTarget(target *sessiontypes.ProjectMemorySyncTarget) {
@@ -943,14 +956,15 @@ func (s *StandaloneSession) applyHistory(ctx context.Context, pending []core.His
 		}
 	}
 	for _, request := range pending {
-		if len(s.historyActive) >= core.MaxPending {
+		if s.historyExecute == nil || len(s.historyActive) >= core.MaxPending {
 			break
 		}
 		if _, active := s.historyActive[request.RequestID]; !active {
 			request := request
 			sessionID := s.Materialized.SessionID
+			execute := s.historyExecute
 			s.historyActive[request.RequestID] = s.historyJobs.Spawn(s.lifetime, func(ctx context.Context) core.HistoryResult {
-				return sessionwiki.HistoryExecute(ctx, request, &sessionID)
+				return execute(ctx, request, &sessionID)
 			})
 		}
 	}

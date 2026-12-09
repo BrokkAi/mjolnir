@@ -76,6 +76,8 @@ The 2026-11-24 audit of the ported tests (below) found the same weakening habits
   - The scenario suite and the comparison against Rust (see "Resume here").
   - Audit leftovers: a `ReviewSlot` that ends before every reviewer registers keeps their placements (needs registration to take the reservation out of the shared cell first); `core.moveSelectionEqual` should be exported (`ctl-m` used a local helper); `delegationLoop.stop` waits for jobs to exit where Rust aborts them; the policy's copy of the quota reports is replaced on every publish because `profilecatalog.QuotaReports` has its own lock; Go's `err.Error()` includes the whole chain where Rust's `to_string()` is the outermost message, so a few ported assertions are looser than Rust's; `admit_phone_action` marks a session active before upgrade admission and may not release it (unconfirmed in Rust); log fields Rust writes with `{:?}` are lowercase Go strings; the Rust test `history_cutoff_origin_delta_archive_passes_resume_preflight_without_origin` never runs its body (#1850) and the Rust test `failed_archive_removal_retains_session_metadata_for_retry` fails before reaching the archive removal, so its Go port is as weak as the original.
   - Not verified here: Windows and macOS builds (the main module is now pure Go and CI cross-compiles `mj` and `mj-worker` for them; no run on a real macOS or Windows host), a live `mj acp` session, `mj image build` and `mj image status` against a daemon, `tests/e2e/tui_*.py` (tmux-based, hard-wired to the Rust worker binary), `migrate_e2e` (needs `/usr/sbin/sshd`).
+- [x] (2026-12-08) Static parity audit of the Go build against Rust 3f3033e24 (#1885), with five rerunnable checks under `go/scripts/parity/`: tests, string literals, modules and items, serde shapes, and byte-identical artifacts and constants. Each records its hand verdicts as data and fails `--check` on anything new. No forgotten module, function body, wire field, SQL statement, embedded file or shared constant was found. It did find: 48 Rust tests with no Go port beyond the 180 in #1852, five of them Hard-won; the delegation loop not noticing its observation feed closing; three output differences (the DSH YAML error drops the column, `HostCapacityRow` key order, `StandInPeerConfig.max_protocol` writing `0` where Rust writes `null`); and 38 reworded log and context lines. The Go worker's Windows runtime is ported now (`worker_stop_windows.go`, the supervisor on job objects, the stand-in relay), so the "stubbed" note in the 2026-12-08 entry above is out of date.
+- [ ] After the #1852 sprint: black-box diffs of Rust and Go binaries built at one commit (CLI help and usage errors, HTTP API responses, mixed CLI/daemon pairs), then the live scenario suite (#1885).
 - [ ] Later releases: replay commit by commit after milestone 4.
 
 
@@ -195,6 +197,9 @@ Milestone 4, all Go and parity. Every credential-free script in `tests/e2e/` pas
 
 
 ## Decision Log
+
+- Decision (2026-12-08, owner): the switch from Rust to Go is a flag day for the SQLite store. The Go build need not match Rust's migration SQL or read a store a Rust daemon wrote, so parity work skips migration SQL and store cross-opening. For types stored only in SQLite, it reports a field only when Go fails to save or read it. The relay protocol, checkpoint and handoff files, the HTTP API and the config file still have to interoperate.
+  Rationale: the owner's call ("transition to go can be sql flag day"); store compatibility between the builds buys nothing at a one-step cutover.
 
 - Decision: Amend the 2026-11-20 one-package-per-crate rule for
   `go/internal/logfmt` and `go/internal/daemonfeed`. The CLI must not
