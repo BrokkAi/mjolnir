@@ -803,11 +803,26 @@ type ReviewSlot struct {
 }
 
 // release is Rust dropping a ReviewSlot: the background hold is released and
-// every waiting handback reply is dropped.
+// every waiting handback reply is dropped. A reviewer (or the brief writer)
+// whose child never registered still holds its placement in the shared cell;
+// dropping the slot gives it back. Registration commits the reservation out
+// of the cell first, so a registered reviewer's Release here finds the cell
+// empty and does nothing, as Rust's drop of the emptied box does.
 func (s *ReviewSlot) release() {
 	if s.Background != nil {
 		s.Background.Release()
 		s.Background = nil
+	}
+	for index := range s.Reviewers {
+		s.Reviewers[index].Reservation.Release()
+	}
+	if group := s.Open.ActiveGroup; group != nil {
+		for index := range group.Reviewers {
+			group.Reviewers[index].Reservation.Release()
+		}
+		if group.BriefWriter != nil {
+			group.BriefWriter.Reservation.Release()
+		}
 	}
 	if s.StartReply != nil {
 		s.StartReply.Reply.Drop()

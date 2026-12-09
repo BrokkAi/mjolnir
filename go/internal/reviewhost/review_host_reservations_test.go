@@ -159,3 +159,66 @@ func TestAPreparedReviewThatCannotOpenReleasesItsReviewersPlacements(t *testing.
 	requireOnlyReleased(t, "the refused review's reviewer", reserved[1])
 	gaShutdown(t, host)
 }
+
+// A slot that ends before a reviewer registers gives that reviewer's
+// placement back, and so does the brief writer's when it never registered.
+// Registration commits the reservation out of the shared cell (the slot's
+// copy and the stored group's copy share it), so the registered reviewer's
+// placement stays committed and is not released by the slot's end.
+func TestASlotThatEndsBeforeARegistrationGivesThePlacementsBack(t *testing.T) {
+	registered := &trackedReservation{}
+	pending := &trackedReservation{}
+	writer := &trackedReservation{}
+	registeredSettings := core.ResolvedReviewSettings{Reservation: core.NewReviewReservation(registered)}
+	pendingSettings := core.ResolvedReviewSettings{Reservation: core.NewReviewReservation(pending)}
+	writerSettings := core.ResolvedReviewSettings{Reservation: core.NewReviewReservation(writer)}
+	slot := &ReviewSlot{
+		Reviewers: []ReviewerIdentity{registeredSettings, pendingSettings},
+		Open: core.OpenReview{ActiveGroup: &core.ActiveReviewGroup{
+			Reviewers:   []core.ResolvedReviewSettings{registeredSettings, pendingSettings},
+			BriefWriter: &writerSettings,
+		}},
+	}
+	// Registration commits the first reviewer's placement to its child,
+	// taking it out of the shared cell every copy holds.
+	registeredSettings.Reservation.Commit("child")
+
+	slot.release()
+	if got := registered.committed.Load(); got != 1 {
+		t.Errorf("the registered reviewer was committed %d times, want once", got)
+	}
+	if got := registered.released.Load(); got != 0 {
+		t.Errorf("the registered reviewer was released %d times, want never", got)
+	}
+	requireOnlyReleased(t, "the reviewer that never registered", pending)
+	requireOnlyReleased(t, "the brief writer that never registered", writer)
+
+	// Releasing the slot again gives nothing back twice.
+	slot.release()
+	requireOnlyReleased(t, "the reviewer that never registered", pending)
+	requireOnlyReleased(t, "the brief writer that never registered", writer)
+}
+
+// The host's own drop of a still-open slot (its shutdown) gives back the
+// placements of reviewers that never registered. The fake environment
+// registers children without committing their reservations, so both
+// reviewers' placements are still in their cells when the host drops the
+// slot; production registration commits first, which the test above covers.
+func TestAHostDroppedWithAReviewOpenGivesItsReviewersPlacementsBack(t *testing.T) {
+	session := testSessionID("slot-drop-reservation")
+	manager := newFakeManager(t, session)
+	environment := newReservingEnvironment("")
+	host := SpawnIn(manager.control, armedCount(2), environment)
+	openAReviewToItsFirstPoll(t, manager, host, environment.fakeEnvironment)
+
+	reserved := environment.reservations()
+	if len(reserved) != 2 {
+		t.Fatalf("%d placements were reserved, want two reviewers'", len(reserved))
+	}
+	requireHeld(t, "the first reviewer", reserved[0])
+	requireHeld(t, "the second reviewer", reserved[1])
+
+	gaShutdown(t, host)
+	requireOnlyReleased(t, "the first reviewer", reserved[0])
+	requireOnlyReleased(t, "the second reviewer", reserved[1])
+}

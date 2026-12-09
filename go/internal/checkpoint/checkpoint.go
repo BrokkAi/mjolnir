@@ -10,7 +10,6 @@
 package checkpoint
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -797,28 +796,17 @@ func CheckpointSha256(path string) (string, error) {
 // module. They are kept local to the checkpoint module (prefixed) until a
 // shared copy is chosen in the final cleanup.
 
-// checkpointMarshal encodes v as serde_json::to_vec does: compact, without
-// HTML escaping.
+// checkpointMarshal encodes v as serde_json::to_vec does: core.SerdeJSON,
+// so stored checkpoint JSON also gets serde's nil-collection normalization
+// and minimal string escaping.
 func checkpointMarshal(v any) ([]byte, error) {
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
+	return core.SerdeJSON(v)
 }
 
-// checkpointMarshalPretty encodes v as serde_json::to_vec_pretty does.
+// checkpointMarshalPretty encodes v as serde_json::to_vec_pretty does:
+// core.SerdeJSONPretty.
 func checkpointMarshalPretty(v any) ([]byte, error) {
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
+	return core.SerdeJSONPretty(v)
 }
 
 // checkpointNonNilPaths writes a present empty path list as [] rather than

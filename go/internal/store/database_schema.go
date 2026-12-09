@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -516,13 +517,21 @@ func open(path string) (*Connection, error) {
 	return openWriter(path)
 }
 
+// testsAllowUnpooledReaders is Rust's `cfg!(test)` inside mj-store: true
+// only in this package's own test binary (set in lib_test.go), never merely
+// because a downstream package enabled core's shared test fixtures. The
+// global flag leaked across packages: every downstream test binary that
+// called core.EnableTestFixtures forced every store read onto a fresh
+// writable connection re-parsing the whole schema (~200 ms per read under
+// -race) instead of the pooled strict readers Rust's downstream tests use.
+var testsAllowUnpooledReaders bool
+
 // openReader opens an existing database without permitting schema or data
 // mutation. Client processes use this path so an accidental write fails
 // locally instead of competing with the daemon's writer. Callers Close the
 // reader when done, as Rust drops it.
 func openReader(path string) (*reader, error) {
-	// Rust's `cfg!(test)`: the store's own tests enable the fixtures.
-	if core.TestFixturesEnabled() {
+	if testsAllowUnpooledReaders {
 		// Migration fixtures intentionally read older or uninitialized
 		// schemas. The unpooled connection keeps SQLite's DEFERRED default.
 		connection, err := openWritable(path)
@@ -646,11 +655,36 @@ func reuseIdleReader(path string, identity storeIdentity) *Connection {
 // new connection did, so a store that another build migrated is refused just
 // the same. On a connection that has already parsed the schema that check is
 // a few small queries; SQLite parses the schema again itself if it changed.
+// inSynctestBubble reports whether the caller runs inside a
+// testing/synctest bubble. There is no exported query for it, but a
+// bubble's clock is frozen while any of its goroutines runs, so repeated
+// reads across yields return the same instant; outside a bubble the wall
+// clock advances. Only consulted when opening a new pooled connection:
+// database/sql starts its connection-opener goroutine in the opening
+// goroutine's bubble, and one opened inside a bubble would be stranded
+// (durably blocked) when the bubble's main goroutine exits. Connections
+// opened in a bubble are therefore not pooled; Close closes them, as the
+// unpooled test path always did.
+func inSynctestBubble() bool {
+	start := time.Now().UnixNano()
+	for range 64 {
+		runtime.Gosched()
+	}
+	return time.Now().UnixNano() == start
+}
+
 func openReaderStrict(path string) (*reader, error) {
 	identity, known := storeIdentityOf(path)
 	var connection *Connection
 	if known {
 		connection = reuseIdleReader(path, identity)
+	}
+	// A miss opens a new connection below; inside a synctest bubble that
+	// connection stays unpooled (home nil) so Close closes it instead of
+	// stranding its opener goroutine in the bubble.
+	unpooled := false
+	if connection == nil && known {
+		unpooled = inSynctestBubble()
 	}
 	if connection == nil {
 		opened, err := openConnectionWith(path, "mode=ro")
@@ -678,7 +712,7 @@ func openReaderStrict(path string) (*reader, error) {
 		return nil, err
 	}
 	reader := &reader{Connection: connection}
-	if known {
+	if known && !unpooled {
 		reader.home = &readerHome{path: path, identity: identity}
 	}
 	return reader, nil

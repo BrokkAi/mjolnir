@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"modernc.org/sqlite"
@@ -5048,4 +5049,18 @@ func TestRevision188AddsGithubQueryStateBesideExistingWatchRows(t *testing.T) {
 			t.Fatalf("%s: %d", table, rows)
 		}
 	}
+}
+
+// The bubble probe openReaderStrict uses to keep pooled connections'
+// database/sql opener goroutines out of synctest bubbles: false in the
+// ordinary test goroutine, true inside a bubble.
+func TestInSynctestBubbleDetectsOnlyBubbles(t *testing.T) {
+	if inSynctestBubble() {
+		t.Fatal("reported a bubble outside one")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		if !inSynctestBubble() {
+			t.Fatal("did not report the bubble it runs in")
+		}
+	})
 }

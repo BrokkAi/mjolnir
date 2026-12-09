@@ -209,7 +209,7 @@ func recordAPIActivitiesWith(connection *Connection, activities []APIActivityUpd
 		if !exists {
 			continue
 		}
-		body, err := eventsSerdeText(json.Marshal(update.Activity))
+		body, err := eventsSerdeText(core.SerdeJSON(update.Activity))
 		if err != nil {
 			return err
 		}
@@ -385,7 +385,7 @@ func eventsObjectJSON(members []eventsMember) ([]byte, error) {
 		if i > 0 {
 			output.WriteByte(',')
 		}
-		key, err := eventsSerdeText(json.Marshal(member.key))
+		key, err := eventsSerdeText(core.SerdeJSON(member.key))
 		if err != nil {
 			return nil, err
 		}
@@ -451,7 +451,7 @@ func migrateEventOutcomes(tx *Transaction) error {
 			if err := json.Unmarshal(eventsGet(data, "turn"), &turn); err != nil {
 				return err
 			}
-			outcome, err := eventsSerdeText(json.Marshal(core.ApiTurnOutcomeFrom(&turn)))
+			outcome, err := eventsSerdeText(core.SerdeJSON(core.ApiTurnOutcomeFrom(&turn)))
 			if err != nil {
 				return err
 			}

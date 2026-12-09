@@ -595,7 +595,7 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 		}
 		select {
 		case <-cancellation.Done():
-			return loop.stop()
+			return loop.stop(cancellation)
 		case <-updates.Ready():
 			if id, observation, ok := updates.TryRecv(); ok {
 				loop.observed(id, observation)
@@ -618,7 +618,7 @@ func delegationRun(ctx context.Context, state *RuntimeState, updates sessionrunt
 			}
 		case <-revisions.ChangedReady():
 			if err := revisions.Changed(ctx); err != nil {
-				_ = loop.stop()
+				_ = loop.stop(cancellation)
 				return fmt.Errorf("daemon revision feed stopped: %w", err)
 			}
 			pol.Sync(false)
@@ -978,13 +978,20 @@ func (l *delegationLoop) takeRetry(id string) *completionRetry {
 	return &held
 }
 
-// stop aborts the running jobs and completions and waits for each, as `run`
-// does when its cancellation fires.
-func (l *delegationLoop) stop() error {
+// stop aborts the running jobs and completions and collects each result
+// that has arrived, as `run` does when its cancellation fires: Rust's
+// abort_all drops every task at its next await and its join_next reports
+// the cancellation at once. The tasks here run under contexts derived from
+// the loop's, so AbortAll cancels the work they wait on and they unwind
+// themselves; joining under ctx (already cancelled on the cancellation
+// path) collects what has landed and does not hang the shutdown on a task
+// that never reaches a cancellation point, where joining under
+// context.Background() waited for it forever.
+func (l *delegationLoop) stop(ctx context.Context) error {
 	l.jobs.AbortAll()
 	l.completions.AbortAll()
 	for !l.jobs.IsEmpty() {
-		joined, ok := l.jobs.JoinNext(context.Background())
+		joined, ok := l.jobs.JoinNext(ctx)
 		if !ok {
 			break
 		}
@@ -993,7 +1000,7 @@ func (l *delegationLoop) stop() error {
 		}
 	}
 	for !l.completions.IsEmpty() {
-		joined, ok := l.completions.JoinNext(context.Background())
+		joined, ok := l.completions.JoinNext(ctx)
 		if !ok {
 			break
 		}
