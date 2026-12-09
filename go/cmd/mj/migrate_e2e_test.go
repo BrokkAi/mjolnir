@@ -26,7 +26,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -911,7 +910,7 @@ func TestEmptyDestinationResumesOnlyMatchingMigrationFence(t *testing.T) {
 	migration := startMigration(t, withHook(w.migrationCommand(nil, ""), "migrate_after_fence", hooks), log)
 	marker := filepath.Join(hooks, "migrate_after_fence.reached")
 	waitForHook(t, migration, marker, log, "migration exited before fencing", "migration did not fence source")
-	core.TerminateProcessGroup(int(migration.id()), syscall.SIGKILL)
+	migration.killGroup()
 	if waitChild(t, migration).Success() {
 		t.Fatal("the killed migration succeeded")
 	}
