@@ -877,10 +877,36 @@ func (a *MjolnirAdapter) ParseKey(key string) (*brokksessionwiki.Session, error)
 		if started, ok := parseTime(record.CreatedAt); ok {
 			session.Started = &started
 		}
-		if ended, ok := parseTime(record.UpdatedAt); ok {
-			session.Ended = &ended
+	}
+	// ended is last activity, not the record's last lifecycle change: a
+	// rename moves UpdatedAt, a turn does not, so UpdatedAt alone froze
+	// the header days behind the conversation. The transcript activity
+	// watermark (a.sessions.live, epoch seconds) covers items that carry
+	// no per-message timestamp; a timestamp at the epoch is no timestamp.
+	var ended *time.Time
+	consider := func(at time.Time) {
+		if at.Unix() <= 0 {
+			return
+		}
+		if ended == nil || at.After(*ended) {
+			copied := at
+			ended = &copied
 		}
 	}
+	if record != nil {
+		if updated, ok := parseTime(record.UpdatedAt); ok {
+			consider(updated)
+		}
+	}
+	for _, message := range transcribed.messages {
+		if message.Ts != nil {
+			consider(*message.Ts)
+		}
+	}
+	if token, live := a.sessions.live[sessionID]; live {
+		consider(time.Unix(token, 0).UTC())
+	}
+	session.Ended = ended
 	return session, nil
 }
 

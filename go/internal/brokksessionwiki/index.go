@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -638,7 +639,10 @@ func createCacheSchemaWithTokenizer(conn store.Queryer, tokenizer string) error 
             -- the indexed copy (archive mode). NULL for live sessions.
             archived_at TEXT,
             -- The ` + "`READER`" + ` that parsed the row; 0 from a binary without it.
-            reader     INTEGER NOT NULL DEFAULT 0
+            reader     INTEGER NOT NULL DEFAULT 0,
+            -- When the indexer last wrote this row; NULL from a binary
+            -- without it (or before its first write).
+            indexed_at TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_files_session ON files(session_id);
         -- Plain transcript rows + external-content FTS. Deleting a session is
@@ -706,6 +710,15 @@ func createCacheSchemaWithTokenizer(conn store.Queryer, tokenizer string) error 
 			return err
 		}
 	}
+	hasIndexedAt, err := filesHasIndexedAt(conn)
+	if err != nil {
+		return err
+	}
+	if !hasIndexedAt {
+		if _, err := conn.Exec("ALTER TABLE files ADD COLUMN indexed_at TEXT"); err != nil {
+			return err
+		}
+	}
 	if err := createMsgsTable(conn, tokenizer); err != nil {
 		return err
 	}
@@ -738,11 +751,32 @@ func cacheSchemaNeedsWork(conn store.Queryer) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return !hasReader, nil
+	if !hasReader {
+		return true, nil
+	}
+	// A missing indexed_at column is repaired in place by
+	// createCacheSchemaWithTokenizer's ALTER, never by a rebuild: the
+	// index stays at SchemaVersion and no row is dropped.
+	hasIndexedAt, err := filesHasIndexedAt(conn)
+	if err != nil {
+		return false, err
+	}
+	return !hasIndexedAt, nil
 }
 
 func filesHasReader(conn store.Queryer) (bool, error) {
 	return queryBool(conn, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('files') WHERE name = 'reader')")
+}
+
+func filesHasIndexedAt(conn store.Queryer) (bool, error) {
+	return queryBool(conn, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('files') WHERE name = 'indexed_at')")
+}
+
+// FilesHasIndexedAt reports whether the files table carries the indexed_at
+// column: false for an index no writer of this build has opened yet, where
+// read paths must treat the value as unknown instead of selecting it.
+func FilesHasIndexedAt(conn store.Queryer) (bool, error) {
+	return filesHasIndexedAt(conn)
 }
 
 // busyTimeout is rusqlite's busy_timeout(Duration::from_millis(5000)).
@@ -1384,10 +1418,10 @@ func rehydrateArchive(conn store.Queryer) error {
 		// content.
 		if _, err := conn.Exec(`INSERT INTO files
              (path, mtime, size, session_id, tool, project, title, started, ended,
-              msg_count, kind, archived_at)
-             VALUES (?1,0,0,?2,?3,?4,?5,?6,?7,?8,?9,?10)`,
+              msg_count, kind, archived_at, indexed_at)
+             VALUES (?1,0,0,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)`,
 			a.Path, a.SessionID, a.Tool, ProjectKey(a.Project), a.Title, a.Started, a.Ended,
-			int64(len(messages)), a.Kind, a.ArchivedAt); err != nil {
+			int64(len(messages)), a.Kind, a.ArchivedAt, indexRFC3339(time.Now())); err != nil {
 			return err
 		}
 		insertRow, err := conn.Prepare(`INSERT INTO messages(session_id, role, text, full_text)
