@@ -110,6 +110,39 @@ jobs:
         go -C scripts/sumcheck build -o "$RUNNER_TEMP/sumcheck" .
         go vet -vettool="$RUNNER_TEMP/sumcheck" ./...
         CGO_ENABLED=1 go -C voice-worker vet -vettool="$RUNNER_TEMP/sumcheck" ./...
+    # golangci-lint runs the linters in .golangci.yml: its standard set
+    # (errcheck, govet, ineffassign, staticcheck, unused) and the checks above
+    # (exhaustive, gochecksumtype, gofmt). The code predates it and has about
+    # 4,100 findings, so a push or pull request fails only on issues in the
+    # lines it changes (--new-from-rev); the steps above still check the
+    # whole tree for what they cover. A call from release.yml or a manual run
+    # lints nothing new: its commit was linted when it was pushed. The build
+    # is the one mise.lock pins, checked against its checksum.
+    - name: golangci-lint (changed lines)
+      if: github.event_name == 'push' || github.event_name == 'pull_request'
+      env:
+        CGO_ENABLED: "0"
+        BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+      run: |
+        if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
+          echo "No earlier commit to compare with (a new branch); nothing to lint."
+          exit 0
+        fi
+        read -r url checksum < <(python3 - <<'PY'
+        import tomllib
+        with open("../mise.lock", "rb") as lock:
+            pin = tomllib.load(lock)["tools"]["aqua:golangci/golangci-lint"][-1]["platforms.linux-x64"]
+        print(pin["url"], pin["checksum"].removeprefix("sha256:"))
+        PY
+        )
+        archive="$RUNNER_TEMP/golangci-lint.tar.gz"
+        curl -fsSL --retry 3 -o "$archive" "$url"
+        echo "$checksum  $archive" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/golangci-lint"
+        tar -xzf "$archive" -C "$RUNNER_TEMP/golangci-lint" --strip-components=1
+        git fetch --depth=1 --no-tags origin "$BASE"
+        "$RUNNER_TEMP/golangci-lint/golangci-lint" run --new-from-rev="$BASE" \
+          --max-issues-per-linter=0 --max-same-issues=0 ./...
     - name: cross-compile mj and mj-worker
       env:
         CGO_ENABLED: "0"

@@ -7,6 +7,9 @@
 # It is not in the aqua registry, so it comes from its GitHub releases.
 "github:BrokkAi/slopcop" = "0.0.31"
 "aqua:mstange/samply" = "0.13.1"
+# golangci-lint runs the Go linters configured in go/.golangci.yml. go.yml
+# installs the build this lock pins for linux-x64.
+"aqua:golangci/golangci-lint" = "2.16.0"
 go = "1.27.4"
 java = "25"
 node = "24"
