@@ -278,8 +278,19 @@ func TestFinishReportDropsAlreadyToldFailedDeliveries(t *testing.T) {
 	}
 	failedA := `{"request_id":"req-a","status":"failed","error":"You've hit your weekly limit"}`
 	failedB := `{"request_id":"req-b","status":"failed","error":"worker unavailable"}`
+	failedC := `{"request_id":"req-c","status":"failed","error":"child was not ready"}`
 	acked1 := `{"request_id":"req-ok-1","status":"acknowledged"}`
 	acked2 := `{"request_id":"req-ok-2","status":"acknowledged"}`
+	accept := func(key string, ordinal uint64) {
+		t.Helper()
+		command := core.MailboxCommandID(key)
+		begun, err := BeginMailboxAttempt(key, command, "test-attempt")
+		delegationMust(t, err)
+		if !begun {
+			t.Fatalf("the attempt to deliver %s was not begun", key)
+		}
+		delegationMust(t, MarkMailboxEventAcceptedForAttempt(key, command, ordinal, "test-attempt"))
+	}
 	first := identity(9, "first report")
 	delegationMust(t, EnqueueSubagentReports("parent",
 		[]SubagentFinishReport{{Identity: first, Report: report("first report", failedA, acked1)}}, nil))
@@ -311,48 +322,71 @@ func TestFinishReportDropsAlreadyToldFailedDeliveries(t *testing.T) {
 		}
 		return deliveries
 	}
+	firstKey := SubagentReportKey("parent", "child", &first)
 	if got := deliveriesOf(first); !slices.Equal(got, [][2]string{{"req-a", "failed"}, {"req-ok-1", "acknowledged"}}) {
 		t.Fatalf("first report deliveries = %v", got)
 	}
-	if got := deliveriesOf(second); !slices.Equal(got, [][2]string{{"req-b", "failed"}, {"req-ok-1", "acknowledged"}, {"req-ok-2", "acknowledged"}}) {
-		t.Fatalf("second report deliveries = %v, want told failure req-a dropped and new failure and acknowledged kept", got)
+	// Pending rows tell nothing: the first report is not accepted yet,
+	// so the second finish still lists req-a beside its new req-b.
+	if got := deliveriesOf(second); !slices.Equal(got, [][2]string{{"req-a", "failed"}, {"req-b", "failed"}, {"req-ok-1", "acknowledged"}, {"req-ok-2", "acknowledged"}}) {
+		t.Fatalf("second report deliveries = %v, want pending first report to leave req-a listed", got)
 	}
-	// A telling row the parent could not read tells nothing: fail the
-	// first report row (the only row listing req-a) and seed a failed
-	// notice row for req-c, then both failures stay listed.
-	failedC := `{"request_id":"req-c","status":"failed","error":"child was not ready"}`
+	// A pending notice row likewise leaves its failure listed.
 	noticeKey, noticeErr := failedDeliveryKey("parent", "child", "req-c")
 	delegationMust(t, noticeErr)
-	firstKey := SubagentReportKey("parent", "child", &first)
-	_, err := submitDatabaseWrite("seed unread tellings", func(connection *Connection) (struct{}, error) {
-		if _, err := connection.Exec("UPDATE mailbox_outbox SET failure=?1 WHERE event_key=?2", MailboxClearedReason, firstKey); err != nil {
-			return struct{}{}, err
-		}
+	_, err := submitDatabaseWrite("seed pending notice", func(connection *Connection) (struct{}, error) {
 		_, err := connection.Exec(`INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at,accepted_at,accepted_ordinal,failure)
-                     VALUES (?1,'parent','{}',1,0,'2026-08-12T00:00:00Z',NULL,NULL,?2)`, noticeKey, MailboxClearedReason)
+                     VALUES (?1,'parent','{}',1,0,'2026-08-12T00:00:00Z',NULL,NULL,NULL)`, noticeKey)
 		return struct{}{}, err
 	})
 	delegationMust(t, err)
 	third := identity(11, "third report")
 	delegationMust(t, EnqueueSubagentReports("parent",
-		[]SubagentFinishReport{{Identity: third, Report: report("third report", failedA, failedC, acked1)}}, nil))
-	if got := deliveriesOf(third); !slices.Equal(got, [][2]string{{"req-a", "failed"}, {"req-c", "failed"}, {"req-ok-1", "acknowledged"}}) {
-		t.Fatalf("third report deliveries = %v, want failures told only by unread rows kept", got)
+		[]SubagentFinishReport{{Identity: third, Report: report("third report", failedC, acked1)}}, nil))
+	if got := deliveriesOf(third); !slices.Equal(got, [][2]string{{"req-c", "failed"}, {"req-ok-1", "acknowledged"}}) {
+		t.Fatalf("third report deliveries = %v, want pending notice to leave req-c listed", got)
 	}
-	// Discarding the second report row (the only eligible row listing
-	// req-b) likewise leaves req-b listed in the next finish.
-	secondKey := SubagentReportKey("parent", "child", &second)
-	_, err = submitDatabaseWrite("discard second report", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,discarded_reason)
-                     VALUES ('parent',?1,1,1,?2)`, secondKey, MailboxClearedReason)
+	// Once the telling row is accepted, it suppresses: accept the first
+	// report row and the fourth finish drops req-a.
+	accept(firstKey, 1)
+	fourth := identity(12, "fourth report")
+	delegationMust(t, EnqueueSubagentReports("parent",
+		[]SubagentFinishReport{{Identity: fourth, Report: report("fourth report", failedA, acked2)}}, nil))
+	if got := deliveriesOf(fourth); !slices.Equal(got, [][2]string{{"req-ok-2", "acknowledged"}}) {
+		t.Fatalf("fourth report deliveries = %v, want accepted first report to drop req-a", got)
+	}
+	// An accepted notice row suppresses its failure too.
+	accept(noticeKey, 2)
+	fifth := identity(13, "fifth report")
+	delegationMust(t, EnqueueSubagentReports("parent",
+		[]SubagentFinishReport{{Identity: fifth, Report: report("fifth report", failedC, acked1)}}, nil))
+	if got := deliveriesOf(fifth); !slices.Equal(got, [][2]string{{"req-ok-1", "acknowledged"}}) {
+		t.Fatalf("fifth report deliveries = %v, want accepted notice to drop req-c", got)
+	}
+	// A failed telling row stops suppressing: fail the first report row.
+	_, err = submitDatabaseWrite("fail first report", func(connection *Connection) (struct{}, error) {
+		_, err := connection.Exec("UPDATE mailbox_outbox SET failure=?1 WHERE event_key=?2", MailboxClearedReason, firstKey)
 		return struct{}{}, err
 	})
 	delegationMust(t, err)
-	fourth := identity(12, "fourth report")
+	sixth := identity(14, "sixth report")
 	delegationMust(t, EnqueueSubagentReports("parent",
-		[]SubagentFinishReport{{Identity: fourth, Report: report("fourth report", failedB, acked2)}}, nil))
-	if got := deliveriesOf(fourth); !slices.Equal(got, [][2]string{{"req-b", "failed"}, {"req-ok-2", "acknowledged"}}) {
-		t.Fatalf("fourth report deliveries = %v, want failure told only by a discarded row kept", got)
+		[]SubagentFinishReport{{Identity: sixth, Report: report("sixth report", failedA, acked1)}}, nil))
+	if got := deliveriesOf(sixth); !slices.Equal(got, [][2]string{{"req-a", "failed"}, {"req-ok-1", "acknowledged"}}) {
+		t.Fatalf("sixth report deliveries = %v, want failed first report to leave req-a listed", got)
+	}
+	// A discarded telling row likewise: discard the accepted notice row.
+	_, err = submitDatabaseWrite("discard notice row", func(connection *Connection) (struct{}, error) {
+		_, err := connection.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,discarded_reason)
+                     VALUES ('parent',?1,2,1,?2)`, noticeKey, MailboxClearedReason)
+		return struct{}{}, err
+	})
+	delegationMust(t, err)
+	seventh := identity(15, "seventh report")
+	delegationMust(t, EnqueueSubagentReports("parent",
+		[]SubagentFinishReport{{Identity: seventh, Report: report("seventh report", failedC, acked2)}}, nil))
+	if got := deliveriesOf(seventh); !slices.Equal(got, [][2]string{{"req-c", "failed"}, {"req-ok-2", "acknowledged"}}) {
+		t.Fatalf("seventh report deliveries = %v, want discarded notice to leave req-c listed", got)
 	}
 }
 

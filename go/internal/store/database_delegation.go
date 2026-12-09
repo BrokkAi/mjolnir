@@ -343,7 +343,9 @@ func UntoldFailedDeliveries(parent string, notices []FailedDeliveryNotice) ([]Fa
 // can shrink and grow back (a parent queue that could not be read, a bounded
 // window that pruning lets older messages back into), so the latest report
 // need not list a failure that an earlier one did. The oracle's report path
-// never showed delivery lines, so an oracle report told no failure.
+// never showed delivery lines, so an oracle report told no failure. This
+// existence rule is the notice path's; the finish-report filter requires
+// acceptance (see failedDeliveryTeller).
 func untoldFailedDeliveriesWith(connection Queryer, parent string, notices []FailedDeliveryNotice) ([]FailedDeliveryNotice, error) {
 	teller := newFailedDeliveryTeller(connection, parent, false)
 	untold := make([]FailedDeliveryNotice, 0, len(notices))
@@ -375,23 +377,42 @@ type failedDeliveryListing struct {
 // the parent's whole finish history for the child, loads only when that
 // lookup misses, and once per child.
 //
-// readableOnly splits the two callers. False is the notice path: a row in
-// any state counts, because EnqueueMailboxEventWith under the same key is
-// a no-op on a failed or discarded row (and refuses a rebuilt body that
+// acceptedOnly splits the two callers. False is the notice path: a row
+// in any state counts, because EnqueueMailboxEventWith under the same key
+// is a no-op on a failed or discarded row (and refuses a rebuilt body that
 // differs), so a failed or discarded notice is never resent that way.
-// True is the finish-report filter: only a row the parent could have read
-// counts — eligible the same way unansweredKeysListedInReports decides
-// (failure IS NULL and not discarded) — for both the notice row and the
-// listing, so a report never strips a failure the parent never saw.
+// True is the finish-report filter: a row counts only when the parent
+// accepted it and it was not discarded, classified by the delivery-state
+// owner (mailboxDeliveryStateAndUncertaintyWith: pending, failed,
+// discarded and uncertain never count; an accepted row carrying
+// uncertainty is pending there, so it never counts either), for both the
+// notice row and the listing. Worst case is one extra repeat in a report,
+// never a loss: a pending row may still fail, and its notice key and the
+// finish marker would then block any rebuild.
 type failedDeliveryTeller struct {
 	connection   Queryer
 	parent       string
-	readableOnly bool
+	acceptedOnly bool
 	listings     map[string]failedDeliveryListing
 }
 
-func newFailedDeliveryTeller(connection Queryer, parent string, readableOnly bool) *failedDeliveryTeller {
-	return &failedDeliveryTeller{connection: connection, parent: parent, readableOnly: readableOnly, listings: map[string]failedDeliveryListing{}}
+func newFailedDeliveryTeller(connection Queryer, parent string, acceptedOnly bool) *failedDeliveryTeller {
+	return &failedDeliveryTeller{connection: connection, parent: parent, acceptedOnly: acceptedOnly, listings: map[string]failedDeliveryListing{}}
+}
+
+// mailboxAcceptedByParent reports whether the delivery-state owner
+// classifies parent's row key as accepted with no uncertainty. A row the
+// owner cannot find for this parent was not accepted by it.
+func mailboxAcceptedByParent(connection Queryer, parent, key string) (bool, error) {
+	state, uncertainty, err := mailboxDeliveryStateAndUncertaintyWith(connection, parent, key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, accepted := state.(MailboxDeliveryStateAccepted)
+	return accepted && uncertainty == nil, nil
 }
 
 func (t *failedDeliveryTeller) told(child, requestID string) (bool, error) {
@@ -399,26 +420,28 @@ func (t *failedDeliveryTeller) told(child, requestID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	query := "SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)"
-	if t.readableOnly {
-		query = `SELECT EXISTS(SELECT 1 FROM mailbox_outbox AS existing
-         LEFT JOIN mailbox_delivery_state AS state
-           ON state.session_id = existing.target_session_id
-          AND state.event_key = existing.event_key
-         WHERE existing.event_key=?1
-           AND existing.failure IS NULL
-           AND state.discarded_reason IS NULL)`
-	}
+	// The notice row is an indexed lookup first; finish history is read
+	// only on a miss, or in acceptedOnly mode when the notice row exists
+	// but the parent has not accepted it.
 	var exists bool
-	if err := t.connection.QueryRow(query, key).Scan(&exists); err != nil {
+	if err := t.connection.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", key).Scan(&exists); err != nil {
 		return false, err
 	}
 	if exists {
-		return true, nil
+		if !t.acceptedOnly {
+			return true, nil
+		}
+		accepted, err := mailboxAcceptedByParent(t.connection, t.parent, key)
+		if err != nil {
+			return false, err
+		}
+		if accepted {
+			return true, nil
+		}
 	}
 	listing, loaded := t.listings[child]
 	if !loaded {
-		requests, applies, err := failuresListedInReports(t.connection, t.parent, child, t.readableOnly)
+		requests, applies, err := failuresListedInReports(t.connection, t.parent, child, t.acceptedOnly)
 		if err != nil {
 			return false, err
 		}
@@ -434,9 +457,9 @@ func (t *failedDeliveryTeller) told(child, requestID string) (bool, error) {
 
 // failuresListedInReports is the failed requests that child's reports to
 // parent listed as failed; false when the parent has nothing to be told of
-// its messages to child. readableOnly counts only reports the parent could
-// have read (see failedDeliveryTeller).
-func failuresListedInReports(connection Queryer, parent, child string, readableOnly bool) (map[string]struct{}, bool, error) {
+// its messages to child. acceptedOnly counts only requests an accepted
+// report row listed (see failedDeliveryTeller).
+func failuresListedInReports(connection Queryer, parent, child string, acceptedOnly bool) (map[string]struct{}, bool, error) {
 	stored, err := environmentOptionalString(connection,
 		"SELECT record_json FROM subagent_sessions WHERE child_session_id=?1 AND parent_session_id=?2", child, parent)
 	if err != nil {
@@ -452,25 +475,17 @@ func failuresListedInReports(connection Queryer, parent, child string, readableO
 	if relation.Kind == core.SubagentKindReviewer {
 		return nil, false, nil
 	}
-	from := `mailbox_outbox AS report,
-              json_each(report.event_json, '$.body.report.message_deliveries') AS delivery`
-	eligible := ""
-	if readableOnly {
-		from = `mailbox_outbox AS report
-         LEFT JOIN mailbox_delivery_state AS state
-           ON state.session_id = report.target_session_id
-          AND state.event_key = report.event_key,
-              json_each(report.event_json, '$.body.report.message_deliveries') AS delivery`
-		eligible = `
-           AND report.failure IS NULL
-           AND state.discarded_reason IS NULL`
+	if acceptedOnly {
+		listed, err := acceptedFailuresListedInReports(connection, parent, child)
+		return listed, err == nil, err
 	}
 	rows, err := connection.Query(`SELECT DISTINCT json_extract(delivery.value, '$.request_id')
-         FROM `+from+`
+         FROM mailbox_outbox AS report,
+              json_each(report.event_json, '$.body.report.message_deliveries') AS delivery
          WHERE report.target_session_id = ?1
            AND report.event_key LIKE 'subagent-finished-%'
            AND json_extract(report.event_json, '$.body.report.child_session_id') = ?2
-           AND IFNULL(json_extract(report.event_json, '$.body.report.oracle'), 0) = 0`+eligible+`
+           AND IFNULL(json_extract(report.event_json, '$.body.report.oracle'), 0) = 0
            AND json_extract(delivery.value, '$.status') = 'failed'`, parent, child)
 	if err != nil {
 		return nil, false, err
@@ -487,6 +502,67 @@ func failuresListedInReports(connection Queryer, parent, child string, readableO
 		}
 	}
 	return listed, true, rows.Err()
+}
+
+// acceptedFailuresListedInReports is the failed requests an accepted
+// report row of child's listed as failed. Rows are selected with their
+// event keys and each key is classified once through the delivery-state
+// owner (mailboxAcceptedByParent), never by column logic here.
+func acceptedFailuresListedInReports(connection Queryer, parent, child string) (map[string]struct{}, error) {
+	rows, err := connection.Query(`SELECT DISTINCT report.event_key, json_extract(delivery.value, '$.request_id')
+         FROM mailbox_outbox AS report,
+              json_each(report.event_json, '$.body.report.message_deliveries') AS delivery
+         WHERE report.target_session_id = ?1
+           AND report.event_key LIKE 'subagent-finished-%'
+           AND json_extract(report.event_json, '$.body.report.child_session_id') = ?2
+           AND IFNULL(json_extract(report.event_json, '$.body.report.oracle'), 0) = 0
+           AND json_extract(delivery.value, '$.status') = 'failed'`, parent, child)
+	if err != nil {
+		return nil, err
+	}
+	type listedPair struct {
+		key     string
+		request *string
+	}
+	var pairs []listedPair
+	var scanErr error
+	for rows.Next() {
+		var pair listedPair
+		if err := rows.Scan(&pair.key, &pair.request); err != nil {
+			scanErr = err
+			break
+		}
+		pairs = append(pairs, pair)
+	}
+	if scanErr == nil {
+		scanErr = rows.Err()
+	}
+	if err := rows.Close(); err != nil && scanErr == nil {
+		scanErr = err
+	}
+	if scanErr != nil {
+		return nil, scanErr
+	}
+	acceptedByKey := map[string]bool{}
+	listed := map[string]struct{}{}
+	for _, pair := range pairs {
+		if pair.request == nil {
+			continue
+		}
+		accepted, known := acceptedByKey[pair.key]
+		if !known {
+			var err error
+			accepted, err = mailboxAcceptedByParent(connection, parent, pair.key)
+			if err != nil {
+				return nil, err
+			}
+			acceptedByKey[pair.key] = accepted
+		}
+		if accepted {
+			listed[*pair.request] = struct{}{}
+		}
+	}
+	return listed, nil
 }
 
 // FoldedMarkerCandidate is one candidate of FinishesToldByFoldedMarkers: a
@@ -648,9 +724,12 @@ type LocalFinishReconcile struct {
 // EnqueueSubagentReports: the outbox rows and the report marker have one
 // serialized database owner. A failed delivery is told once by its own
 // notice, keyed by its request, so a later delivery cannot hide it and a
-// stale or concurrent reconcile cannot tell it twice. Notices go first, so
-// a failure told by its notice in this transaction is not listed again in
-// the finish report either; the notice's key, not that listing, records it.
+// stale or concurrent reconcile cannot tell it twice. Notices go first,
+// but a notice inserted in this transaction is still pending, so the same
+// failure stays listed in the finish report too — one repeat, by design:
+// only an accepted notice or accepted earlier report suppresses the
+// report entry, because a pending row may still fail and then nothing
+// could tell the parent.
 func EnqueueSubagentReports(parent string, reports []SubagentFinishReport, failures []FailedDeliveryNotice) error {
 	return EnqueueSubagentReportsWithLocallyReported(parent, reports, failures, LocalFinishReconcile{})
 }
@@ -740,15 +819,15 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 			report.MessageDeliveries = nil
 			// Drop failures the parent was already told of, so a child's
 			// cumulative delivery list cannot replay an old failure in
-			// every later finish. Only a row the parent could have read
-			// counts (readableOnly, as for unanswered keys above): a
-			// failed or discarded telling row leaves the failure listed
-			// here. A teller per report reads the store as it stands, so
-			// a failure an earlier report in this transaction listed is
-			// told here too, as is one whose notice row the notices
-			// above enqueued in this transaction: that notice event
-			// still reaches the parent, so listing the failure in this
-			// report as well would only repeat it.
+			// every later finish. Only an accepted, not discarded telling
+			// row counts (acceptedOnly): a pending, failed, discarded or
+			// uncertain row leaves the failure listed here, because it
+			// may still fail and then the notice key and the finish
+			// marker would block any later telling. That includes rows
+			// inserted earlier in this transaction — a just-enqueued
+			// notice or an earlier pending report never suppresses the
+			// entry (one repeat, by design). A teller per report reads
+			// the store as it stands.
 			teller := newFailedDeliveryTeller(transaction, parent, true)
 			for _, delivery := range finished.Report.MessageDeliveries {
 				var object map[string]any
