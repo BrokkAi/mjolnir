@@ -109,23 +109,66 @@ func Decode(data []byte, v any, o Options) error {
 	return json.Unmarshal(data, v)
 }
 
-// Check reports the first thing serde's derived Deserialize would refuse
-// in data, a JSON object, for the struct type t (nil: no struct, only
-// o.Required). It reads data once, in input order, and returns the object's
-// members; a member repeated in data keeps its last value. An unknown member
-// is refused as it is met; then each field in declaration order is checked
-// for absence and null.
-func Check(data []byte, t reflect.Type, o Options) (map[string]json.RawMessage, error) {
-	var s Struct
-	if t != nil {
-		s = *Of(t)
-	}
+// ReadObject reads data once, in input order, and returns the members of the
+// JSON object it holds; a member repeated in data keeps its last value.
+// onMember, if not nil, sees each member's name before its value is read, and
+// stops the read with its error. A value that is not an object is isObject
+// false with no error: the caller words it.
+func ReadObject(data []byte, onMember func(name string) error) (members map[string]json.RawMessage, isObject bool, err error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	open, err := decoder.Token()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if open != json.Delim('{') {
+		return nil, false, nil
+	}
+	members = map[string]json.RawMessage{}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return nil, true, err
+		}
+		name, _ := key.(string)
+		if onMember != nil {
+			if err := onMember(name); err != nil {
+				return nil, true, err
+			}
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, true, err
+		}
+		members[name] = value
+	}
+	if _, err := decoder.Token(); err != nil { // the closing brace
+		return nil, true, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, true, errors.New("trailing characters")
+	}
+	return members, true, nil
+}
+
+// Check reports the first thing serde's derived Deserialize would refuse
+// in data, a JSON object, for the struct type t (nil: no struct, only
+// o.Required). It reads data once and returns the object's members. An
+// unknown member is refused as it is met; then CheckMembers runs.
+func Check(data []byte, t reflect.Type, o Options) (map[string]json.RawMessage, error) {
+	var known []string
+	if t != nil {
+		known = Of(t).Known
+	}
+	members, isObject, err := ReadObject(data, func(name string) error {
+		if o.Deny && !slices.Contains(known, name) && !slices.Contains(o.Extra, name) {
+			return Unknown(name, known)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !isObject {
 		if o.LenientNonObject {
 			return nil, nil
 		}
@@ -135,27 +178,17 @@ func Check(data []byte, t reflect.Type, o Options) (map[string]json.RawMessage, 
 		}
 		return nil, o.notObject(data)
 	}
-	members := map[string]json.RawMessage{}
-	for decoder.More() {
-		key, err := decoder.Token()
-		if err != nil {
-			return nil, err
-		}
-		name, _ := key.(string)
-		if o.Deny && !slices.Contains(s.Known, name) && !slices.Contains(o.Extra, name) {
-			return nil, Unknown(name, s.Known)
-		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, err
-		}
-		members[name] = value
-	}
-	if _, err := decoder.Token(); err != nil { // the closing brace
-		return nil, err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return nil, errors.New("trailing characters")
+	return members, CheckMembers(members, t, o)
+}
+
+// CheckMembers refuses what is wrong with the members of an object for the
+// struct type t (nil: no struct, only o.Required): each field in
+// declaration order is checked for absence and, with RejectNull, null; then
+// the StringLists.
+func CheckMembers(members map[string]json.RawMessage, t reflect.Type, o Options) error {
+	var s Struct
+	if t != nil {
+		s = *Of(t)
 	}
 	required := s.Required
 	order := s.Known
@@ -169,10 +202,10 @@ func Check(data []byte, t reflect.Type, o Options) (map[string]json.RawMessage, 
 		value, present := members[name]
 		switch {
 		case !present && slices.Contains(required, name):
-			return nil, MissingField(name)
+			return MissingField(name)
 		case present && o.RejectNull && isNull(value) &&
 			(slices.Contains(s.NonNull, name) || slices.Contains(o.Required, name)):
-			return nil, fmt.Errorf("invalid type: null for field `%s`", name)
+			return fmt.Errorf("invalid type: null for field `%s`", name)
 		}
 	}
 	for _, name := range o.StringLists {
@@ -182,11 +215,11 @@ func Check(data []byte, t reflect.Type, o Options) (map[string]json.RawMessage, 
 		}
 		for _, element := range elements {
 			if isNull(element) {
-				return nil, errors.New("invalid type: null, expected a string")
+				return errors.New("invalid type: null, expected a string")
 			}
 		}
 	}
-	return members, nil
+	return nil
 }
 
 func (o Options) notObject(data []byte) error {
