@@ -751,3 +751,89 @@ func TestPriorityNavigationKeysPassAroundAnInlineForm(t *testing.T) {
 		t.Fatal("the form no longer takes its own keys")
 	}
 }
+
+// A failure has nothing to reply to. Neither Enter nor Ctrl+Enter submits a
+// draft left on its session by an earlier card, a paste does not fill the
+// reply behind it, and Enter opens the session instead.
+func TestAFailureCardNeverSubmitsOrFillsAReply(t *testing.T) {
+	dashboard := priorityDashboard()
+	session := runningSession()
+	session.ID = "broken"
+	session.Title = "Session broken"
+	session.ACPSessionTitle = nil
+	session.UpdatedAt = "2099-01-01T00:00:00Z"
+	dashboard.state.Mut().Sessions.Insert("broken", session)
+	serveAttention(dashboard, []string{"broken"}, core.SessionAttentionFailed)
+	dashboard.quickReplyMut("broken").editor.SetDraft("stale draft from an earlier question")
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	if head := entryIDs(dashboard)[0]; head != "broken" {
+		t.Fatalf("head %q", head)
+	}
+	stale := func() string { return dashboard.quickReplyMut("broken").editor.SingleLinePromptText() }
+	before := stale()
+	dashboard.HandlePaste("pasted into nothing")
+	if stale() != before {
+		t.Fatalf("a paste reached the hidden reply: %q", stale())
+	}
+	for _, press := range []tea.KeyPressMsg{{Code: tea.KeyEnter, Mod: tea.ModCtrl}, {Code: tea.KeyEnter, Mod: tea.ModAlt}} {
+		if action := dashboard.HandleKey(press); action != (DashboardActionNone{}) {
+			t.Fatalf("%v produced %#v", press, action)
+		}
+	}
+	if spec(CommandIdNotificationSend).available(dashboard) != (AvailabilityHidden{}) ||
+		spec(CommandIdNotificationRestore).available(dashboard) != (AvailabilityHidden{}) {
+		t.Fatal("Send or Restore is offered on a failure")
+	}
+	// The same through a click on a drawn control.
+	if gesture := dashboard.gestureForNotification(&dashboard.notificationEntries()[0], CommandIdNotificationSend); gesture.text != "" {
+		t.Fatalf("the gesture carries %q", gesture.text)
+	}
+	if action := dashboard.HandleKey(key(tea.KeyEnter)); action == nil {
+		t.Fatal("Enter does nothing")
+	} else if _, sent := action.(DashboardActionNotificationReply); sent {
+		t.Fatal("Enter sent the stale draft")
+	}
+}
+
+// With no room for a preview row the title steps through the deck, so a
+// pointer can still reach every card.
+func TestAShortPriorityViewportStepsThroughTheDeckFromItsTitle(t *testing.T) {
+	dashboard := priorityDashboard()
+	dashboard.focus = FocusSessions
+	terminal := newRatatuiTestTerminal(100, 12)
+	lines := terminal.drawPriority(dashboard, map[string]*chat.ActiveChat{})
+	if len(lines) == 0 || !strings.Contains(lines[0], "‹ 1/3 ›") {
+		t.Fatalf("no step buttons in the title:\n%s", strings.Join(lines, "\n"))
+	}
+	click := func(delta int) {
+		t.Helper()
+		area, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlStep, Index: delta})
+		if !ok {
+			t.Fatalf("no step control for %d", delta)
+		}
+		paneControlsClick(dashboard, uv.Pos(area.Min.X, area.Min.Y))
+		terminal.drawPriority(dashboard, map[string]*chat.ActiveChat{})
+	}
+	head := func() string { return entryIDs(dashboard)[0] }
+	if head() != "q1" {
+		t.Fatalf("head %q", head())
+	}
+	click(1)
+	if head() != "q2" {
+		t.Fatalf("› selected %q", head())
+	}
+	click(1)
+	if head() != "i1" {
+		t.Fatalf("› selected %q", head())
+	}
+	click(-1)
+	if head() != "q2" {
+		t.Fatalf("‹ selected %q", head())
+	}
+	// A tall viewport shows previews and no buttons.
+	lines = newRatatuiTestTerminal(100, 44).drawPriority(dashboard, map[string]*chat.ActiveChat{})
+	if strings.Contains(lines[0], "‹") {
+		t.Fatalf("step buttons beside previews: %s", lines[0])
+	}
+}

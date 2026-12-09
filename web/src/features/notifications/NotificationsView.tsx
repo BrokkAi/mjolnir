@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { SessionRow } from '../../api/types';
 import { PushBanner } from '../push/PushBanner';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { useUiStore, type PriorityFilter } from '../../stores/useUiStore';
+import { useUiStore, type PriorityAnchor, type PriorityFilter } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
 import { NotificationItem } from './NotificationItem';
 import {
@@ -83,20 +83,55 @@ function useOperatorActivity(enabled: boolean): void {
   }, [enabled]);
 }
 
+const ENTRY = '[data-priority-entry]';
+
+/** Where `entry` sits below the top of `main`'s visible area. */
+function offsetIn(entry: Element, main: Element): number {
+  return entry.getBoundingClientRect().top - main.getBoundingClientRect().top;
+}
+
+function anchorOf(entry: Element, main: Element): PriorityAnchor | null {
+  const key = entry.getAttribute('data-priority-entry');
+  return key ? { key, offset: offsetIn(entry, main) } : null;
+}
+
 /**
- * Keep the shell's scrollport offset across leaving Priority and coming Back.
- * The view owns this, not the route, so it covers `#priority`, the
- * `#notifications` alias and the implicit default route alike. The listener is
- * removed on unmount, before the next screen resets the scrollport.
+ * Keep the person's place across leaving Priority and coming Back. The view
+ * owns this, not the route, so it covers `#priority`, the `#notifications`
+ * alias and the implicit default route alike. The place is the entry they last
+ * touched (or else the topmost one in view) and its offset, not a pixel count:
+ * entries that arrived or resolved meanwhile would otherwise move it away.
+ * Listeners go on unmount, before the next screen resets the scrollport.
  */
 function useRememberedScroll(ref: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const main = ref.current?.closest('main');
     if (!main) return;
-    main.scrollTop = useUiStore.getState().priorityScrollTop;
-    const onScroll = () => useUiStore.getState().setPriorityScrollTop(main.scrollTop);
+    const ui = useUiStore.getState();
+    main.scrollTop = ui.priorityScrollTop;
+    const target = ui.priorityAnchor;
+    const entry = target
+      ? Array.from(main.querySelectorAll(ENTRY)).find(el => el.getAttribute('data-priority-entry') === target.key)
+      : undefined;
+    if (target && entry) main.scrollTop = Math.max(0, main.scrollTop + offsetIn(entry, main) - target.offset);
+
+    const onScroll = () => {
+      const state = useUiStore.getState();
+      state.setPriorityScrollTop(main.scrollTop);
+      const mainTop = main.getBoundingClientRect().top;
+      const top = Array.from(main.querySelectorAll(ENTRY)).find(el => el.getBoundingClientRect().bottom > mainTop);
+      state.setPriorityAnchor(top ? anchorOf(top, main) : null);
+    };
+    const onClick = (event: Event) => {
+      const touched = (event.target as Element | null)?.closest(ENTRY);
+      if (touched) useUiStore.getState().setPriorityAnchor(anchorOf(touched, main));
+    };
     main.addEventListener('scroll', onScroll, { passive: true });
-    return () => main.removeEventListener('scroll', onScroll);
+    main.addEventListener('click', onClick, true);
+    return () => {
+      main.removeEventListener('scroll', onScroll);
+      main.removeEventListener('click', onClick, true);
+    };
   }, [ref]);
 }
 
@@ -303,14 +338,14 @@ export default function NotificationsView(_props: NotificationsViewProps) {
             if (entry.kind === 'decision') {
               const row = rowMap.get(entry.card.session_id)!;
               return (
-                <li key={`decision:${entry.id}`} role="listitem">
+                <li key={`decision:${entry.id}`} role="listitem" data-priority-entry={`decision:${entry.id}`}>
                   <DecisionCardItem card={entry.card} row={row} workspaceName={row.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} />
                 </li>
               );
             }
             const { item } = entry;
             return (
-              <li key={`notification:${entry.id}`} role="listitem" className="min-w-0">
+              <li key={`notification:${entry.id}`} role="listitem" className="min-w-0" data-priority-entry={`notification:${entry.id}`}>
                 <NotificationItem
                   item={item}
                   workspaceName={item.row.workspace_id ? workspaceNames[item.row.workspace_id] : undefined}

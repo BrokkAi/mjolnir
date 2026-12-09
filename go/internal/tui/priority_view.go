@@ -39,6 +39,16 @@ func priorityFilterChips(width, waiting, decisions int) [2]string {
 	return [2]string{" All ", " Decisions "}
 }
 
+// priorityWindow is how many deck cards fit a viewport innerHeight rows
+// tall: the expanded one and the previews around it.
+func priorityWindow(innerHeight, cards int) int {
+	previewRows := min(priorityMaxPreviewRows, max(innerHeight-priorityExpandedMinimum, 0))
+	if innerHeight > priorityExpandedMinimum {
+		previewRows = min(previewRows, max(innerHeight/3, 1))
+	}
+	return min(cards, previewRows+1)
+}
+
 // renderPriority draws the Priority deck into area. chats are the warm
 // conversations, which hold the forms an inline card answers.
 func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, chats map[string]*chat.ActiveChat) {
@@ -74,7 +84,16 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		clearingLabel = " clearing…"
 	}
 	title := fmt.Sprintf(" Priority (%d)%s ", waiting, clearingLabel)
-	if len(deck) > 1 {
+	// stepStart is where the title's step buttons begin, counted from the
+	// title's first cell; -1 while previews are the way to another card.
+	stepStart := -1
+	switch {
+	case len(deck) > 1 && priorityWindow(max(area.Dy()-2, 0), len(deck)) == 1:
+		// No preview row fits, so the title steps through the deck.
+		lead := fmt.Sprintf(" Priority (%d)%s · ", waiting, clearingLabel)
+		stepStart = chat.RawLine(lead).Width()
+		title = fmt.Sprintf("%s‹ %d/%d › ", lead, selected+1, len(deck))
+	case len(deck) > 1:
 		title = fmt.Sprintf(" Priority (%d)%s · %d of %d ", waiting, clearingLabel, selected+1, len(deck))
 	}
 
@@ -130,6 +149,22 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			x += width + 1
 		}
 	}
+	if stepStart >= 0 {
+		// The title starts one cell in, after the border's corner.
+		x := area.Min.X + 1 + stepStart
+		label := fmt.Sprintf("%d/%d", selected+1, len(deck))
+		for _, step := range []struct {
+			delta int
+			at    int
+		}{{-1, x}, {1, x + 2 + chat.RawLine(label).Width() + 1}} {
+			dashboard.surfaceForm.Register(
+				SurfaceControlPriority{Kind: priorityControlStep, Index: step.delta},
+				chat.ControlKindButton{},
+				uv.Rect(step.at, area.Min.Y, 1, 1),
+				true,
+			)
+		}
+	}
 	inner := block.Inner(area)
 	if inner.Dy() == 0 || inner.Dx() == 0 {
 		return
@@ -141,11 +176,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 
 	// The window of the deck on screen: the selected card, expanded, and as
 	// many of its neighbours as leave it room, one row each.
-	previewRows := min(priorityMaxPreviewRows, max(inner.Dy()-priorityExpandedMinimum, 0))
-	if inner.Dy() > priorityExpandedMinimum {
-		previewRows = min(previewRows, max(inner.Dy()/3, 1))
-	}
-	window := min(len(deck), previewRows+1)
+	window := priorityWindow(inner.Dy(), len(deck))
 	top := min(max(state.top, 0), len(deck)-window)
 	if selected < top {
 		top = selected

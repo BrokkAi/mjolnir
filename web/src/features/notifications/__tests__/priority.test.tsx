@@ -49,7 +49,7 @@ const order = () =>
   screen.getAllByRole('listitem').map(item => within(item).queryByRole('heading')?.textContent ?? item.textContent);
 
 beforeEach(() => {
-  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityFilter: 'all', priorityScrollTop: 0 });
+  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityFilter: 'all', priorityScrollTop: 0, priorityAnchor: null, decisionDrafts: {} });
 });
 afterEach(() => {
   cleanup();
@@ -168,7 +168,6 @@ describe('Priority navigation', () => {
     const dispatch = vi.fn().mockResolvedValue({ accepted: true });
     hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW)]);
     useSessionStore.setState({ dispatchAction: dispatch });
-    useUiStore.setState({ decisionDrafts: {} });
     mockFetch({});
     render(<AppShell><RouteOutlet /></AppShell>);
     fireEvent.click(await screen.findByRole('button', { name: /1\. Alpha/ }));
@@ -190,6 +189,78 @@ describe('Priority navigation', () => {
   it('labels the route and navigation item Priority', () => {
     expect(routeTitle({ name: 'priority' }, () => undefined)).toBe('Priority');
     expect(NAV_ITEMS[0]).toMatchObject({ name: 'priority', label: 'Priority' });
+  });
+
+  it('keeps a submission pending across Open Session and Back, then clears it when the response lands', async () => {
+    let resolve!: (value: unknown) => void;
+    const dispatch = vi.fn().mockReturnValue(new Promise(done => { resolve = done; }));
+    hydrate([liveRow('s1', { title: 'Decider' })], [decision('d1', 's1', NOW)]);
+    useSessionStore.setState({ dispatchAction: dispatch });
+    mockFetch({});
+    render(<AppShell><RouteOutlet /></AppShell>);
+    fireEvent.click(await screen.findByRole('button', { name: /1\. Alpha/ }));
+    fireEvent.click(screen.getByText('Confirm selection'));
+    await waitFor(() => expect(useUiStore.getState().decisionDrafts.d1?.pending).toBe(true));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Session ↗' }));
+    await waitFor(() => expect(screen.queryByLabelText('Quick Reply')).not.toBeInTheDocument());
+    act(() => useUiStore.getState().navigate({ name: 'priority' }));
+
+    // The remounted card is still locked; nothing can edit or resubmit it.
+    expect(await screen.findByLabelText('Quick Reply')).toBeDisabled();
+    expect(screen.getByRole('button', { name: /1\. Alpha/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeDisabled();
+    fireEvent.click(screen.getByText('Confirm selection'));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+
+    await act(async () => { resolve({ accepted: true }); });
+    await waitFor(() => expect(useUiStore.getState().decisionDrafts.d1).toBeUndefined());
+    expect(screen.getByLabelText('Quick Reply')).toBeEnabled();
+  });
+
+  it('returns to the entry the person opened, not the old pixel offset, when entries arrive above it', async () => {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
+    const originalRect = Element.prototype.getBoundingClientRect;
+    const tops = new WeakMap<Element, number>();
+    Object.defineProperty(Element.prototype, 'scrollTop', {
+      configurable: true,
+      get() { return tops.get(this) ?? 0; },
+      set(value: number) { tops.set(this, value); },
+    });
+    // Layout: <main> at 0; entries 100px tall, stacked in document order.
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const make = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+      if (this.tagName === 'MAIN') return make(0, 400);
+      const index = Array.from(document.querySelectorAll('[data-priority-entry]')).indexOf(this);
+      if (index < 0) return make(0, 0);
+      return make(index * 100 - (document.querySelector('main')?.scrollTop ?? 0), 100);
+    };
+    try {
+      const failure = (id: string, age: number) => liveRow(id, { title: `Fail ${id}`, attention: 'failed', last_message_at_ms: NOW - age });
+      hydrate([failure('s1', 3_000), failure('s2', 2_000), failure('s3', 1_000)], []);
+      mockFetch({});
+      const { container } = render(<AppShell><RouteOutlet /></AppShell>);
+      await screen.findByRole('group', { name: 'Priority filter' });
+      const main = container.querySelector('main') as HTMLElement;
+
+      // Order is s3, s2, s1. Scroll 150px, then open s1 (index 2, 50px below the top).
+      main.scrollTop = 150;
+      fireEvent.scroll(main);
+      fireEvent.click(screen.getByRole('button', { name: 'Fail s1' }));
+      expect(useUiStore.getState().priorityAnchor).toEqual({ key: 'notification:s1', offset: 50 });
+      await waitFor(() => expect(screen.queryByRole('group', { name: 'Priority filter' })).not.toBeInTheDocument());
+
+      // A newer entry arrives while the person is away: s1 is now index 3.
+      act(() => useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, s4: failure('s4', 0) } })));
+      act(() => useUiStore.getState().navigate({ name: 'priority' }));
+      await screen.findByRole('group', { name: 'Priority filter' });
+      // Raw pixels (150) would leave s1 at 150px; the anchor puts it back at 50px.
+      expect(main.scrollTop).toBe(250);
+    } finally {
+      Object.defineProperty(Element.prototype, 'scrollTop', original);
+      Element.prototype.getBoundingClientRect = originalRect;
+    }
   });
 
   it.each([

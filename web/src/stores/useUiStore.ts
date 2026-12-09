@@ -39,13 +39,25 @@ export type Route =
   | { name: 'usage' }
   | { name: 'settings'; path: string[] };
 
-/** A Decision Card's unsent answer: the highlighted option and the Quick Reply text. */
+/**
+ * A Decision Card's interaction state: the highlighted option, the Quick Reply
+ * text, and whether a response is in flight. One owner for all of it, so a
+ * card that remounts (Open Session and Back, or a filter change) neither loses
+ * the draft nor offers a second submission while the first is pending.
+ */
 export interface DecisionDraft {
   selected: string | null;
   draft: string;
+  pending: boolean;
+  error: string | null;
 }
 
-const EMPTY_DRAFT: DecisionDraft = { selected: null, draft: '' };
+const EMPTY_DRAFT: DecisionDraft = { selected: null, draft: '', pending: false, error: null };
+
+export interface PriorityAnchor {
+  key: string;
+  offset: number;
+}
 
 export type PriorityFilter = 'all' | 'decisions';
 
@@ -211,10 +223,13 @@ interface UiState {
   /** Priority view state that survives opening a session and coming Back. */
   priorityFilter: PriorityFilter;
   setPriorityFilter: (filter: PriorityFilter) => void;
-  /** Unsent Decision Card answers by decision id; they survive Open Session and Back. */
+  /** Decision Card interaction state by decision id; it survives Open Session and Back. */
   decisionDrafts: Record<string, DecisionDraft>;
   setDecisionDraft: (decisionId: string, patch: Partial<DecisionDraft>) => void;
   clearDecisionDraft: (decisionId: string) => void;
+  /** The Priority entry in view, and its distance below the top of the scrollport. */
+  priorityAnchor: PriorityAnchor | null;
+  setPriorityAnchor: (anchor: PriorityAnchor | null) => void;
   priorityScrollTop: number;
   setPriorityScrollTop: (scrollTop: number) => void;
   drawerOpen: boolean;
@@ -278,6 +293,8 @@ export const useUiStore = create<UiState>((set, get) => ({
       const { [decisionId]: _removed, ...rest } = state.decisionDrafts;
       return { decisionDrafts: rest };
     }),
+  priorityAnchor: null,
+  setPriorityAnchor: priorityAnchor => set({ priorityAnchor }),
   priorityScrollTop: 0,
   setPriorityScrollTop: priorityScrollTop => set({ priorityScrollTop }),
   drawerOpen: false,

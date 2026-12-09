@@ -804,7 +804,7 @@ func commandTable() []CommandSpec {
 			footer:      footerWord("send"),
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   notificationReplyAvailable,
+			available:   notificationSendAvailable,
 		},
 		{
 			id:          CommandIdNotificationRestore,
@@ -1983,7 +1983,19 @@ func notificationReplyAvailable(dashboard *DashboardState) Availability {
 	return notificationAvailable(dashboard)
 }
 
+// notificationSendAvailable is notificationReplyAvailable for the commands
+// that submit text. A failure card has nothing to submit it to.
+func notificationSendAvailable(dashboard *DashboardState) Availability {
+	if entries := dashboard.notificationEntries(); len(entries) > 0 && !entries[0].allowsQuickReply() {
+		return AvailabilityHidden{}
+	}
+	return notificationReplyAvailable(dashboard)
+}
+
 func notificationRestoreAvailable(dashboard *DashboardState) Availability {
+	if entries := dashboard.notificationEntries(); len(entries) > 0 && !entries[0].allowsQuickReply() {
+		return AvailabilityHidden{}
+	}
 	if _, ok := dashboard.NotificationFormSession(); !ok && dashboard.NotificationHasRecoverableReply() {
 		return AvailabilityReady{}
 	}

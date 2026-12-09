@@ -108,6 +108,9 @@ const (
 	priorityControlCard priorityControlKind = iota
 	// priorityControlFilter sets the filter to PriorityFilter(Index).
 	priorityControlFilter
+	// priorityControlStep moves the selection by Index (-1 or 1), for a
+	// viewport too short to draw previews.
+	priorityControlStep
 	// priorityControlWaiting shows Priority from a conversation.
 	priorityControlWaiting
 )
@@ -321,6 +324,9 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 			d.selectPriorityCard(index)
 			d.focus = FocusNotifications
 		}
+	case priorityControlStep:
+		d.movePriorityCard(control.Index)
+		d.focus = FocusNotifications
 	case priorityControlFilter:
 		d.SetPriorityFilter(PriorityFilter(control.Index))
 	case priorityControlWaiting:

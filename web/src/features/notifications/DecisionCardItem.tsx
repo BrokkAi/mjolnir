@@ -19,17 +19,17 @@ export function DecisionCardItem({ card, row, workspaceName, now }: {
   const setSelected = (optionId: string) => setDecisionDraft(card.decision_id, { selected: optionId });
   const setDraft = (text: string) => setDecisionDraft(card.decision_id, { draft: text });
   const [expanded, setExpanded] = useState<string[]>([]);
-  const [error, setError] = useState('');
-  const [pending, setPending] = useState(false);
+  const pending = stored?.pending ?? false;
+  const error = stored?.error ?? '';
   const respond = async (kind: DecisionResponseKind, optionId?: string) => {
-    if (pending || card.suspended) return;
-    setPending(true); setError('');
+    // The store, not this component, owns `pending`: a remounted card must not resubmit.
+    if (useUiStore.getState().decisionDrafts[card.decision_id]?.pending || card.suspended) return;
+    setDecisionDraft(card.decision_id, { pending: true, error: null });
     try {
       await dispatch({ action: 'respond-decision', session_id: card.session_id, decision_id: card.decision_id,
         kind, ...(optionId ? { option_id: optionId } : {}), ...(kind === 'note' ? { note: draft } : {}) });
       clearDecisionDraft(card.decision_id);
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-    finally { setPending(false); }
+    } catch (e) { setDecisionDraft(card.decision_id, { pending: false, error: e instanceof Error ? e.message : String(e) }); }
   };
   const qaCounts = new Map<string, number>();
   for (const qa of card.context_qa ?? []) {
@@ -40,7 +40,7 @@ export function DecisionCardItem({ card, row, workspaceName, now }: {
   return <article tabIndex={0} className="rounded-2xl border border-line bg-surface p-4" onKeyDown={event => {
     if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key < '1' || event.key > '9') return;
     const option = card.options[Number(event.key) - 1];
-    if (option && !card.suspended) { event.preventDefault(); setSelected(option.id); }
+    if (option && !card.suspended && !pending) { event.preventDefault(); setSelected(option.id); }
   }}>
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
       <span className="rounded-full border border-accent/50 px-2 py-1 font-semibold text-accent">Decision</span>

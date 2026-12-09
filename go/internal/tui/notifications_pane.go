@@ -428,7 +428,7 @@ func (d *DashboardState) pasteNotificationReply(text string) {
 	if _, form := d.NotificationFormSession(); form {
 		return
 	}
-	if entries := d.notificationEntries(); len(entries) > 0 {
+	if entries := d.notificationEntries(); len(entries) > 0 && entries[0].allowsQuickReply() {
 		sessionID := d.notificationDestination(&entries[0])
 		d.replyMut(entries[0].identity(), sessionID).editor.PasteSingleLinePrompt(text)
 	}
@@ -610,6 +610,13 @@ func (d *DashboardState) failureEntries(entries []NotificationEntry) []Notificat
 // reached, which has no conversation to reply to.
 func (e *NotificationEntry) isFailure() bool {
 	return e.level == AttentionLevelFailed || e.level == AttentionLevelUnreachable
+}
+
+// allowsQuickReply is whether the card has a reply to send: a failure has no
+// conversation to answer, so it never reads, restores or submits a draft,
+// including one left by an earlier card of the same session.
+func (e *NotificationEntry) allowsQuickReply() bool {
+	return !e.isFailure()
 }
 
 // marker is the glyph that opens the entry's header: `?` for a question, `!`
@@ -1189,7 +1196,7 @@ func (d *DashboardState) gestureForNotification(entry *NotificationEntry, comman
 	sessionID := d.notificationDestination(entry)
 	var text string
 	var restoreText *string
-	if reply, ok := d.existingReply(entry, sessionID); ok {
+	if reply, ok := d.existingReply(entry, sessionID); ok && entry.allowsQuickReply() {
 		text = reply.editor.SingleLinePromptText()
 		if command == CommandIdNotificationRestore {
 			if candidate, ok := reply.restoreCandidate(); ok {
