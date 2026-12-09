@@ -217,6 +217,7 @@ func importAndResume(t *testing.T, fixture *importFixture, importCommand *exec.C
 		t.Fatal("the archived canonical transcript is empty")
 	}
 
+	runChecked(t, fixture.mj("resume", "--session", sessionID, "--profile", profileID, "--target", "podman", "--json"))
 	// The resumed session holds a worker: an assertion that fails inside the
 	// exercise must not leave it running.
 	suspended := false
@@ -230,7 +231,6 @@ func importAndResume(t *testing.T, fixture *importFixture, importCommand *exec.C
 			t.Errorf("suspend the resumed session after a failure: %s", output.Stderr)
 		}
 	})
-	runChecked(t, fixture.mj("resume", "--session", sessionID, "--profile", profileID, "--target", "podman", "--json"))
 	spec := exercise(archive.Manifest.Session.NativeSessionID, canonical.EventFrontier)
 	exerciseResumedSession(t, fixture, sessionID, spec)
 	suspended = true
