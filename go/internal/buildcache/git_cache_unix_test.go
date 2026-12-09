@@ -7,11 +7,13 @@ package buildcache
 import (
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -632,8 +634,9 @@ exec "$CACHE_TEST_SLEEP" "$@"
 		"CACHE_TEST_MKDIR": realMkdir,
 		"CACHE_TEST_SLEEP": realSleep,
 	}
-	first := gitExecutor(environmentWith(environment, map[string]string{"CACHE_TEST_PAUSE_FETCH": "1"}))
-	second := gitExecutor(environmentWith(environment, map[string]string{"CACHE_TEST_WAITER": "1"}))
+	cancelled := new(atomic.Bool)
+	first := cancellableGitExecutor(environmentWith(environment, map[string]string{"CACHE_TEST_PAUSE_FETCH": "1"}), cancelled)
+	second := cancellableGitExecutor(environmentWith(environment, map[string]string{"CACHE_TEST_WAITER": "1"}), cancelled)
 	snapshotA := filepath.Join(cache, "sessions/first/repository.git")
 	snapshotB := filepath.Join(cache, "sessions/second/repository.git")
 	prepare := func(snapshot string, executor core.CommandExecutor) error {
@@ -651,11 +654,26 @@ exec "$CACHE_TEST_SLEEP" "$@"
 		}
 	}
 
+	var preparations sync.WaitGroup
+	defer func() {
+		// Cancel and unblock both writers even when an assertion fails or a
+		// preparation stalls on lock acquisition, before TempDir removes the
+		// repositories they own.
+		cancelled.Store(true)
+		for _, name := range []string{"release-refresh", "release-snapshot"} {
+			if err := os.WriteFile(filepath.Join(root, name), nil, 0o666); err != nil {
+				t.Errorf("release %s: %v", name, err)
+			}
+		}
+		preparations.Wait()
+	}()
 	aDone := make(chan error, 1)
-	go func() { aDone <- prepare(snapshotA, first) }()
+	preparations.Add(1)
+	go func() { defer preparations.Done(); aDone <- prepare(snapshotA, first) }()
 	waitFor("refresh-started")
 	bDone := make(chan error, 1)
-	go func() { bDone <- prepare(snapshotB, second) }()
+	preparations.Add(1)
+	go func() { defer preparations.Done(); bDone <- prepare(snapshotB, second) }()
 	waitFor("waiter-started")
 	// The old implementation abandons this accepted wait after five seconds.
 	select {
@@ -689,7 +707,12 @@ exec "$CACHE_TEST_SLEEP" "$@"
 	case <-time.After(20 * time.Second):
 		t.Fatal("the waiter did not finish")
 	}
-	firstResult := <-aDone
+	var firstResult error
+	select {
+	case firstResult = <-aDone:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the first preparation did not finish")
+	}
 	if completed != nil {
 		t.Fatal(completed)
 	}
@@ -870,5 +893,27 @@ fi
 	}
 	if err := os.Remove(lock); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// cancellableGitExecutor runs commands as local processes with extra
+// environment and reports no Podman containers, stopping any in-flight command
+// once cancelled is set.
+func cancellableGitExecutor(environment map[string]string, cancelled *atomic.Bool) *funcExecutor {
+	process := core.NewCancellableProcessExecutor(cancelled)
+	return &funcExecutor{
+		execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Program == "podman" {
+				return output(0, "[]", ""), nil
+			}
+			copied := *command
+			copied.Env = maps.Clone(command.Env)
+			if copied.Env == nil {
+				copied.Env = map[string]string{}
+			}
+			maps.Copy(copied.Env, environment)
+			return process.Execute(&copied)
+		},
+		cancelled: cancelled.Load,
 	}
 }

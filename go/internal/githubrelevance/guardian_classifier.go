@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 const modelFile = "onnx/onnx_fp32/model.onnx"
@@ -395,7 +396,7 @@ type modelConfig struct {
 }
 
 func (c *modelConfig) UnmarshalJSON(data []byte) error {
-	if err := requireFields(data, "max_case_tokens", "max_question_tokens", "max_option_tokens"); err != nil {
+	if err := serdejson.RequireFields(data, "max_case_tokens", "max_question_tokens", "max_option_tokens"); err != nil {
 		return err
 	}
 	type wire modelConfig

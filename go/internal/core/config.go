@@ -47,6 +47,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // MbxVersion is the mbx release Mjolnir installs for host setup and Nitro
@@ -3172,41 +3174,14 @@ func (o *serdeObject) finish() ([]byte, error) {
 // decodeObject reads a JSON object's members without interpreting them, with
 // serde's message for any other JSON value.
 func decodeObject(data []byte) (map[string]json.RawMessage, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
-		return nil, fmt.Errorf("invalid type: %s, expected a map", serdeUnexpected(data))
-	}
-	return fields, nil
+	return serdejson.Check(data, nil, serdejson.Options{})
 }
 
 // serdeUnexpected names a JSON value as serde's "invalid type" errors do.
-func serdeUnexpected(data []byte) string {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 {
-		return "unit value"
-	}
-	switch trimmed[0] {
-	case '"':
-		var text string
-		_ = json.Unmarshal(trimmed, &text)
-		return fmt.Sprintf("string %q", text)
-	case '[':
-		return "sequence"
-	case '{':
-		return "map"
-	case 't', 'f':
-		return "boolean `" + string(trimmed) + "`"
-	case 'n':
-		return "unit value"
-	}
-	if bytes.ContainsAny(trimmed, ".eE") {
-		return "floating point `" + string(trimmed) + "`"
-	}
-	return "integer `" + string(trimmed) + "`"
-}
+func serdeUnexpected(data []byte) string { return serdejson.Unexpected(data) }
 
 // missingField is serde's error for an absent required field.
-func missingField(name string) error { return fmt.Errorf("missing field `%s`", name) }
+func missingField(name string) error { return serdejson.MissingField(name) }
 
 // serdeUnknownVariant is serde's error for an enum value it does not know.
 func serdeUnknownVariant(variant string, expected ...string) error {

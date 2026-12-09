@@ -323,14 +323,17 @@ func guardianPriorReview(
 	return review
 }
 
-// recordSettledReview records a verdict the harness was given: in the
+// recordSettledReviewForEpoch records a verdict the harness was given: in the
 // session's live review history, in the journal through the event slot the
-// caller reserved before settling, and on the turn's denial breaker.
-// Returns whether this denial tripped the breaker.
-func (g *Guardian) recordSettledReview(review core.PriorGuardianReview, journal *RuntimeEventPermit) bool {
+// caller reserved before settling, and on the denial breaker of the request
+// it was settled in (epoch, from TurnContext.GuardianBreakerEpoch). A verdict
+// that outlived its request still belongs in the history and the journal,
+// since the harness got it, but counts on no breaker. Returns whether this
+// denial tripped the breaker.
+func (g *Guardian) recordSettledReviewForEpoch(epoch uint64, review core.PriorGuardianReview, journal *RuntimeEventPermit) bool {
 	denied := review.Outcome == core.OutcomeDeny
 	g.recordEscalatedReview(review, journal)
-	return g.recordBreakerOutcome(denied)
+	return g.spec.TurnContext.RecordGuardianReviewForEpoch(epoch, denied)
 }
 
 // recordEscalatedReview records a verdict in the live history and the
