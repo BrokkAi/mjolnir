@@ -434,6 +434,13 @@ impl SessionHandle {
         self.backend.enqueue_submit(command_id, command).await
     }
 
+    /// The worker's projected result for configuration command `command_id`:
+    /// `None` until one is projected, then `Some(None)` when applied or
+    /// `Some(Some(error))` when rejected.
+    pub async fn config_result(&self, command_id: String) -> Result<Option<Option<String>>> {
+        self.backend.config_result(command_id).await
+    }
+
     pub async fn sync_now(&self) -> Result<()> {
         self.enqueue_sync().await?.wait().await
     }
