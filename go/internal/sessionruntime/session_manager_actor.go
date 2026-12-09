@@ -2700,8 +2700,9 @@ func syncActorConnectionReads(ctx context.Context, gate *core.RecoveryGate, targ
 		if err != nil {
 			return nil, fmt.Errorf("admit worker readiness observation: %w", err)
 		}
+		// Rust's `.await.context(..)??` names only the failed task above.
 		if joined.Err != nil {
-			return nil, fmt.Errorf("admit worker readiness observation: %w", joined.Err)
+			return nil, joined.Err
 		}
 		observation, startupOwned = joined.Value.permit, joined.Value.startupOwned
 	}
