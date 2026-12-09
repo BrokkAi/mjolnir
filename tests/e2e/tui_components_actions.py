@@ -267,37 +267,8 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
     record(tmux, evidence, "resume-target-before-next", "advance Profile", "target selector and Next visible")
     click(tmux, "  Next  ")
     tmux.wait_for("Resume · 3/3 review")
-    # The wizard stays open while its repository preflight runs; a click
-    # that lands before the submit is enabled starts nothing, so keep
-    # pressing Resume until the wizard dismisses.
-    for _ in range(40):
-        # A previous click may already have dismissed the wizard (its
-        # preflight finished between iterations); capture fresh and treat
-        # a vanished button as a dismissal to re-check rather than waiting
-        # out the full click timeout on a closed wizard.
-        screen = tmux.capture()
-        if "Resume · 3/3 review" not in screen:
-            break
-        try:
-            time.sleep(0.3 * TIMEOUT_SCALE)
-            fresh = tmux.capture()
-            if "Resume · 3/3 review" not in fresh:
-                break
-            x, y = locate_text(fresh, "  Resume  ", last=True)
-            tmux.mouse_click(x + 2, y)
-        except ScenarioFailure:
-            continue
-        try:
-            tmux.wait_until(
-                lambda: "Resume · 3/3 review" not in tmux.capture(),
-                "Resume · 3/3 review dialog dismissed",
-                timeout=1.0,
-            )
-            break
-        except ScenarioFailure:
-            continue
-    else:
-        raise ScenarioFailure("resume wizard did not dismiss after repeated Resume clicks")
+    click(tmux, "  Resume  ")
+    absent(tmux, "Resume · 3/3 review")
     lab.wait_snapshot(lambda value: any(row["id"] == session_id and row["state"] == "running" for row in value["sessions"]), "same session resumed")
     record(tmux, evidence, "resume-submit-dismissed", "Back, Next, Resume", "final Resume closes its wizard and the same session runs again")
 

@@ -624,9 +624,15 @@ def run_workflow(
         sidebar_relayout(tmux, evidence)
     tmux.resize(140, 40)
     tmux.wait_for("Sessions", "dashboard restored to 140x40")
+    # When shrinking from 200 to 140 columns, tmux clips the stale 200-column
+    # frame to 140 characters immediately (cutting off the right border). Wait
+    # for the Targets pane to repaint its right corner at column 139.
     tmux.wait_until(
-        lambda: len(tmux.capture().splitlines()[0]) == 140,
-        "dashboard rendered at 140 columns",
+        lambda: any(
+            "╭ Targets " in line and len(line) == 140 and line.endswith("╮")
+            for line in tmux.capture().splitlines()
+        ),
+        "dashboard repainted at 140 columns",
     )
 
     # Select the actual target row, independent of the restored pane focus.
