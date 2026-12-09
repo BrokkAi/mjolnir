@@ -844,7 +844,7 @@ func waitForStartLockNotice(t testing.TB, client *groupChild, log string) {
 }
 
 // waitChild waits up to 30 seconds for the child to finish.
-func waitChild(t testing.TB, c *groupChild) *os.ProcessState {
+func waitChild(t testing.TB, c *groupChild) *groupStatus {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for {

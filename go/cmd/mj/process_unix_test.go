@@ -4,7 +4,7 @@ package main
 
 import (
 	"errors"
-	"io"
+	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -29,79 +29,89 @@ func processExistsOnOtherPlatform(pid uint32) bool {
 	return !strings.HasPrefix(strings.TrimSpace(string(output.Stdout)), "Z")
 }
 
+// groupStatus is how a groupChild ended.
+type groupStatus struct{ status syscall.WaitStatus }
+
+func (s *groupStatus) Success() bool { return s.status.Exited() && s.status.ExitStatus() == 0 }
+
+func (s *groupStatus) String() string {
+	switch {
+	case s.status.Exited():
+		return fmt.Sprintf("exit status %d", s.status.ExitStatus())
+	case s.status.Signaled():
+		return "signal: " + s.status.Signal().String()
+	default:
+		return fmt.Sprintf("wait status %#x", uint32(s.status))
+	}
+}
+
 // groupChild is a process in a group of its own, killed with its group when
 // the test ends (Rust's ReapChild and process group guards).
 //
-// Nothing waits for it beside the decisions made here. It holds the write end
-// of a pipe (the last of its ExtraFiles) for as long as it or a descendant
-// lives, and the end of that pipe is how its exit is seen, so a process that
-// has exited stays an unreaped zombie until a decision reaps it: its pid,
-// which is its group's id, cannot be reused, and signalling the group is safe.
-// A Wait running beside those decisions would free the pid first. All of them
-// run under mu, so one owner decides whether the process is reaped.
+// It is reaped by Wait4 under mu and nowhere else: no goroutine waits for it,
+// so a process that has exited stays an unreaped zombie until tryWait or
+// killGroup reaps it, and its pid, which is its group's id, cannot be reused
+// before killGroup signals the group. Once reaped it is never signalled.
+// os.Process is not used to wait or signal after the spawn, so the command's
+// standard streams must be files (or nil): any other writer or reader makes
+// exec start a copying goroutine that only Cmd.Wait stops.
 type groupChild struct {
 	command *exec.Cmd
-	// exited is closed when the process and its descendants have closed the
-	// pipe, which for a process that closed nothing by hand is when they are
-	// all gone.
-	exited chan struct{}
+	// pid is recorded at the spawn: os.Process.Release resets its own Pid.
+	pid int
 
 	mu     sync.Mutex
 	reaped bool
-	state  *os.ProcessState
+	status *groupStatus
 }
 
 // startGroup starts command in its own process group.
 func startGroup(t testing.TB, command *exec.Cmd) *groupChild {
 	t.Helper()
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	doneR, doneW, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("pipe for %s: %v", command.Path, err)
+	for name, stream := range map[string]any{"Stdin": command.Stdin, "Stdout": command.Stdout, "Stderr": command.Stderr} {
+		if _, isFile := stream.(*os.File); stream != nil && !isFile {
+			t.Fatalf("%s of %s is a %T: a group child's streams must be files", name, command.Path, stream)
+		}
 	}
-	command.ExtraFiles = append(command.ExtraFiles, doneW)
-	err = core.SpawnChild(command)
-	_ = doneW.Close()
-	if err != nil {
-		_ = doneR.Close()
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := core.SpawnChild(command); err != nil {
 		t.Fatalf("spawn %s: %v", command.Path, err)
 	}
-	group := &groupChild{command: command, exited: make(chan struct{})}
-	go func() {
-		_, _ = io.Copy(io.Discard, doneR)
-		_ = doneR.Close()
-		close(group.exited)
-	}()
+	group := &groupChild{command: command, pid: command.Process.Pid}
 	t.Cleanup(group.killGroup)
 	return group
 }
 
-func (g *groupChild) id() uint32 { return uint32(g.command.Process.Pid) }
+func (g *groupChild) id() uint32 { return uint32(g.pid) }
 
-// reapLocked reaps the process once. The caller holds mu, and has either seen
-// exited close or signalled the group, so Wait returns promptly.
-func (g *groupChild) reapLocked() {
-	if g.reaped {
-		return
-	}
-	_ = g.command.Wait()
-	g.state = g.command.ProcessState
+// finishReapLocked records the end of the process the caller just reaped.
+func (g *groupChild) finishReapLocked(status syscall.WaitStatus) {
 	g.reaped = true
+	g.status = &groupStatus{status: status}
+	_ = g.command.Process.Release()
 }
 
 // tryWait is the exit status when the process has exited, nil while it runs.
-func (g *groupChild) tryWait() *os.ProcessState {
+func (g *groupChild) tryWait() *groupStatus {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.reaped {
-		return g.state
+		return g.status
 	}
-	select {
-	case <-g.exited:
-		g.reapLocked()
-		return g.state
-	default:
-		return nil
+	for {
+		var status syscall.WaitStatus
+		reaped, err := syscall.Wait4(g.pid, &status, syscall.WNOHANG, nil)
+		switch {
+		case errors.Is(err, syscall.EINTR):
+			continue
+		case err != nil:
+			// mu makes this the only reaper, so the child cannot be gone.
+			panic(fmt.Sprintf("wait4 %d: %v", g.pid, err))
+		case reaped == 0:
+			return nil
+		}
+		g.finishReapLocked(status)
+		return g.status
 	}
 }
 
@@ -109,14 +119,24 @@ func (g *groupChild) tryWait() *os.ProcessState {
 // is signalled even when the leader has already exited, as long as nobody has
 // reaped it: a child it started (git-upload-pack under git daemon, a hook's
 // process) stays in the group and must not outlive the test. The leader is
-// still a zombie then, so its group id is still its own. Once reaped, the
-// group is not signalled: its id may belong to another process.
+// still a zombie then, so its group id is still its own.
 func (g *groupChild) killGroup() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.reaped {
 		return
 	}
-	core.TerminateProcessGroup(int(g.id()), syscall.SIGKILL)
-	g.reapLocked()
+	core.TerminateProcessGroup(g.pid, syscall.SIGKILL)
+	for {
+		var status syscall.WaitStatus
+		_, err := syscall.Wait4(g.pid, &status, 0, nil)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if err != nil {
+			panic(fmt.Sprintf("wait4 %d: %v", g.pid, err))
+		}
+		g.finishReapLocked(status)
+		return
+	}
 }
