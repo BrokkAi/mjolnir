@@ -234,6 +234,32 @@ func importAndResume(t *testing.T, fixture *importFixture, importCommand *exec.C
 		t.Fatal("the archived canonical transcript is empty")
 	}
 
+	// A completed suspend removes the session's container, but a test that
+	// fails before then leaves it running once the fixture's daemon stops.
+	// So the test destroys the session as it ends, whatever happened.
+	// Registered first, it runs after the failure suspend below.
+	t.Cleanup(func() {
+		if output, err := core.RunWithInput(fixture.mj("destroy", "--session", sessionID, "--json"), nil); err != nil {
+			t.Errorf("destroy the imported session: %v", err)
+			return
+		} else if !output.Status.Success() {
+			t.Errorf("destroy the imported session: %s", output.Stderr)
+			return
+		}
+		// `mj destroy` answers once the daemon accepted it; the fixture's
+		// daemon must not stop before the container is gone.
+		deadline := time.Now().Add(5 * time.Minute)
+		for {
+			if _, exists := fixture.loadState().Sessions.Get(sessionID); !exists {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("the imported session was not destroyed")
+				return
+			}
+			time.Sleep(time.Second)
+		}
+	})
 	runChecked(t, fixture.mj("resume", "--session", sessionID, "--profile", profileID, "--target", "podman", "--json"))
 	// The resumed session holds a worker: an assertion that fails inside the
 	// exercise must not leave it running.
@@ -256,11 +282,10 @@ func importAndResume(t *testing.T, fixture *importFixture, importCommand *exec.C
 	// The cleanup stays armed until the suspend has succeeded: a suspend that
 	// fails leaves the worker running.
 	runChecked(t, fixture.mj("suspend", "--session", sessionID, "--json"))
+	// `mj suspend` answers once the daemon accepted the suspend; Rust's test
+	// suspends in-process and returns once it is done.
+	final := waitForSuspendedSession(t, fixture, sessionID)
 	suspended = true
-	final, ok := fixture.loadState().Sessions.Get(sessionID)
-	if !ok || final.Checkpoint == nil {
-		t.Fatal("the suspended session has no checkpoint")
-	}
 	if _, err := checkpoint.ReadArchiveVerified(final.Checkpoint.ArchivePath); err != nil {
 		t.Fatal(err)
 	}
@@ -292,6 +317,36 @@ func waitForResumedSession(t *testing.T, fixture *importFixture, sessionID strin
 			t.Fatalf("the resume ended %s: %s", session.State, reason)
 		case time.Now().After(deadline):
 			t.Fatalf("the session is still %s after waiting for its resume", session.State)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// waitForSuspendedSession waits until the suspend has stopped the running
+// session, and returns it. The suspend's recovery copy is a sealed session
+// mirror; the checkpoint archive stays the import's.
+func waitForSuspendedSession(t *testing.T, fixture *importFixture, sessionID string) core.SessionRecord {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Minute)
+	for {
+		session, ok := fixture.loadState().Sessions.Get(sessionID)
+		if !ok {
+			t.Fatal("the suspended session is missing from the store")
+		}
+		switch {
+		case session.State == core.SessionStateStopped:
+			if session.Checkpoint == nil {
+				t.Fatal("the suspended session has no checkpoint")
+			}
+			return session
+		case session.State == core.SessionStateError || session.State == core.SessionStateLost:
+			reason := "no error recorded"
+			if session.LastError != nil {
+				reason = *session.LastError
+			}
+			t.Fatalf("the suspend ended %s: %s", session.State, reason)
+		case time.Now().After(deadline):
+			t.Fatalf("the session is still %s after waiting for its suspend", session.State)
 		}
 		time.Sleep(time.Second)
 	}
