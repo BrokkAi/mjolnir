@@ -213,10 +213,15 @@ def exercise(lab: Lab, tmux: TmuxController, evidence: Evidence, port: int) -> N
             continue
         def layout_matches() -> bool:
             screen = tmux.capture()
-            if "╭ Sessions" not in screen or "╭ Browse | Conversation" not in screen:
+            lines = screen.splitlines()
+            if len(lines) != height or "╭ Sessions" not in screen or "╭ Browse | Conversation" not in screen:
                 return False
             sx, sy = locate_text(screen, "╭ Sessions")
             cx, cy = locate_text(screen, "╭ Browse | Conversation")
+            # Confirm the TUI actually repainted to the requested width
+            # (a stale 80-column frame leaves the right corner short of width-1).
+            if len(lines[cy]) != width or not lines[cy].endswith("╮"):
+                return False
             if width < 80:
                 return sy < cy and cx == sx
             return cx > sx and cy < sy
