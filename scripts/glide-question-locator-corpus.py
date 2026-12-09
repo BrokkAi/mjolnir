@@ -5,7 +5,7 @@ Inputs, read-only:
   * every worker decision log `<data dir>/workers/*/jev-decisions/decisions.*.jsonl`
     (records whose `checked` is "Which reply contains the open question?",
     deduplicated by `id`, last line wins, single-reply records dropped);
-  * the fixtures in `mj-core/tests/jev-scenarios/*.json` that carry
+  * the fixtures in `tests/jev-scenarios/*.json` that carry
     `outcome.request_message_ids` and have at least two assistant replies after the
     last user message (the worker sends no locator request for fewer).
 
@@ -30,8 +30,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / "mj-core/tests/jev-scenarios"
-WORDING = ROOT / "mj-core/src/activity/question_locator.json"
+FIXTURES = ROOT / "tests/jev-scenarios"
+WORDING = ROOT / "go/internal/core/data/activity/question_locator.json"
 LOGS = Path.home() / ".local/share/mjolnir/workers"
 CHECKED = "Which reply contains the open question?"
 
@@ -81,7 +81,7 @@ def build_state(messages):
             "latest_user_message": latest_user,
             "replies": [{"reply": j, "text": clip(m["text"], budget)} for j, m in enumerate(replies)],
         }
-        # Rust serializes compactly; the old eval script used the default (spaced) form.
+        # The worker serializes compactly; the old eval script used the default (spaced) form.
         size = len(json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode())
         if size <= STATE_BYTES or budget < 64:
             clipped = any(len(m["text"].encode()) > budget for m in replies)

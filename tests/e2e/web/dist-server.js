@@ -1,7 +1,7 @@
 // Deterministic mock for the Mjolnir viewer server.
 //
-// Serves the real compiled SPA from mj-server/src/web/dist with the exact
-// Content-Security-Policy and Cache-Control headers mj-server sends, so every
+// Serves the real compiled SPA from go/internal/server/data/web/dist with the
+// exact Content-Security-Policy and Cache-Control headers the daemon sends, so every
 // deterministic Playwright spec exercises the shipped bundle under the
 // shipped security policy. Auth, REST and the SSE runtime stream are
 // controllable in-process, and every request is logged so specs can assert
@@ -16,9 +16,9 @@ const path = require('node:path');
 
 const { viewerWireSnapshot } = require('./lab-env');
 
-const DIST_ROOT = path.resolve(__dirname, '../../../mj-server/src/web/dist');
+const DIST_ROOT = path.resolve(__dirname, '../../../go/internal/server/data/web/dist');
 
-// Exactly `CONTENT_SECURITY_POLICY` in mj-server/src/server/assets.rs.
+// Exactly `contentSecurityPolicy` in go/internal/server/server_assets.go.
 const CONTENT_SECURITY_POLICY =
   "default-src 'none'; script-src 'self'; style-src 'self'; " +
   "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; " +

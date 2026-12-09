@@ -144,7 +144,7 @@ func textPrompt(text string) core.RelayCommand {
 // Hard-won: #1451: the worker dropped the managed-child marker before building the ACP launch, and the parent could not grant a child's permission.
 // Hard-won: a3a103608: guessing the old permission ID left the real worker waiting forever.
 func TestAManagedChildSendsQuestionsToItsParentAndKeepsApprovalsForAPerson(t *testing.T) {
-	temp := t.TempDir()
+	temp := core.ShortTempDir(t)
 	root := filepath.Join(temp, "worker")
 	answers := filepath.Join(temp, "answers.jsonl")
 	script := filepath.Join(temp, "bridge.py")

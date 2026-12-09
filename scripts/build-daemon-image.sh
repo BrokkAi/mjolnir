@@ -9,7 +9,7 @@ set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # The one program that decides a worker's identity, for every build of it.
-worker_inputs_helper="$repo_root/mj-core/worker_build_inputs.py"
+worker_inputs_helper="$repo_root/go/scripts/worker_build_inputs.py"
 engine=${1:?usage: build-daemon-image.sh docker-or-podman [tag] [build arguments...]}
 shift
 tag=${1:-localhost/mjolnir/daemon:dev}

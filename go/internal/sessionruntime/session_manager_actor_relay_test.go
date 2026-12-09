@@ -512,7 +512,10 @@ func TestMailboxDeliverySerializesClearCompletionAndRechecksStaleBatches(t *test
 		t.Fatal(err)
 	}
 	uncertain := enqueue("actor-uncertain")
-	database, err := sql.Open("sqlite", store.DatabasePath())
+	// rusqlite waits up to five seconds for a writer by default. A plain
+	// database/sql connection does not wait at all, and the actor's own write
+	// can be in flight when this one starts.
+	database, err := sql.Open("sqlite", store.DatabasePath()+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}

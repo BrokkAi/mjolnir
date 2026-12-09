@@ -15,7 +15,8 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
-PROBE = ROOT / 'target/debug/examples/jev_evidence_probe'
+# go/cmd/jev_evidence_probe, which go/scripts/build.sh builds with mj.
+PROBE = ROOT / 'go/bin/jev_evidence_probe'
 VARIANTS = ('baseline', '0', '0+1', '0+2')
 MODES = {'baseline': 'baseline', '0': 'scoped', '0+1': 'no_tools', '0+2': 'selected'}
 MAX_REQUEST = 64 * 1024
@@ -34,7 +35,7 @@ def tail(text, limit):
     raw = text.encode()
     if len(raw) <= limit:
         return text
-    # Match mj-core's truncate_string_start UTF-8 boundary.
+    # Match the UTF-8 boundary of `TruncateStringStart` (go/internal/core/transcript.go).
     text = raw[-limit:].decode('utf-8', errors='ignore')
     return text
 

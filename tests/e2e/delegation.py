@@ -55,8 +55,8 @@ KIMI_SELF_TURN_MARKER = "kimi-self-turn-token="
 # compiler's pin, so derive it from that source instead of repeating a version
 # that silently stops matching when the pin moves.
 KIMI_INSTALL_ID = re.search(
-    r'HarnessKind::Kimi => HarnessPin \{\s*install_id: "([^"]+)"',
-    (Path(__file__).resolve().parents[2] / "mj-core/src/harness_runtime.rs").read_text(),
+    r'case HarnessKindKimi:\s*return HarnessPin\{InstallID: "([^"]+)"',
+    (Path(__file__).resolve().parents[2] / "go/internal/core/harness_runtime.go").read_text(),
 ).group(1)
 
 

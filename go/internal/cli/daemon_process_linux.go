@@ -9,9 +9,9 @@ import (
 	"strings"
 )
 
-// processCommandLine is a process's arguments, as sysinfo's `cmd()` reads
+// ProcessCommandLine is a process's arguments, as sysinfo's `cmd()` reads
 // them from /proc/<pid>/cmdline; false when the process cannot be read.
-func processCommandLine(pid uint32) ([]string, bool) {
+func ProcessCommandLine(pid uint32) ([]string, bool) {
 	body, err := os.ReadFile("/proc/" + strconv.FormatUint(uint64(pid), 10) + "/cmdline")
 	if err != nil {
 		return nil, false

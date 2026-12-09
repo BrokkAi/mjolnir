@@ -37,7 +37,7 @@ const (
 
 // NodeVersion is the exact Node.js release Mjolnir installs when the target
 // has no compatible runtime. Keep this in lockstep with
-// `mj-harness-install/assets/node/runtime.json`.
+// `go/internal/harnessinstall/assets/node/runtime.json`.
 const NodeVersion = "24.22.1"
 
 // NodeMinimumVersion is the oldest Node.js a Node-using harness runs on.
@@ -48,7 +48,7 @@ const NodeMinimumVersion = "22.0.0"
 const DshACPMinimumNodeVersion = "24.9.0"
 
 // MiseVersion: keep in lockstep with
-// `mj-harness-install/assets/mise/runtime.json`. Static musl binary hashes:
+// `go/internal/harnessinstall/assets/mise/runtime.json`. Static musl binary hashes:
 // https://github.com/jdx/mise/releases/download/v2026.11.9/SHASUMS256.txt
 const MiseVersion = "2026.11.9"
 

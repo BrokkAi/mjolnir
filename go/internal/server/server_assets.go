@@ -1,12 +1,12 @@
 // Port of mj-server/src/server/assets.rs and mj-server/build.rs.
 //
-// The pre-built web application is checked in under mj-server/src/web/dist;
-// go/scripts/sync-assets.sh copies it to data/web/dist, which //go:embed
-// reaches. Rust's build script generates `AssetCache`, `EmbeddedAsset`,
-// `EMBEDDED_ASSETS` and `lookup_asset` from that directory (walked in sorted
-// order, keyed by absolute URL path, content type from the extension, cache
-// policy from the path); Go builds the same table at start from the embedded
-// files. Rust fails the build when `index.html` is missing; Go does at start.
+// The pre-built web application is checked in under data/web/dist, where the
+// build in web/ writes it and //go:embed reaches it. Rust's build script
+// generated `AssetCache`, `EmbeddedAsset`, `EMBEDDED_ASSETS` and
+// `lookup_asset` from that directory (walked in sorted order, keyed by
+// absolute URL path, content type from the extension, cache policy from the
+// path); Go builds the same table at start from the embedded files. Rust
+// failed the build when `index.html` was missing; Go does at start.
 
 package server
 

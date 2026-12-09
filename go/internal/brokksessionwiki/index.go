@@ -129,6 +129,12 @@ func ExistingDBPath() (string, bool) {
 	return "", false
 }
 
+// PortedVersion is the release of the brokk-sessionwiki crate this package is
+// a port of. The `sessionwiki` command someone installs beside Mjolnir must
+// be the same release, because the two share one index; the documentation
+// names it, and a test fails when the two differ.
+const PortedVersion = "0.34.30"
+
 // SchemaVersion versions the disposable cache (`user_version`): older
 // versions rebuild except v9 to v10, which removes provenance tables in
 // place. Rebuilds affect the derived tables (files/messages/msgs). The

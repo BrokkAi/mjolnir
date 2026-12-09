@@ -1,6 +1,5 @@
-# The inputs of the Go session worker, for its build identity: the Go form
-# of mj-core/worker-build-inputs.txt, read by the same helper
-# (mj-core/worker_build_inputs.py --package-root go). Paths are relative to
+# The inputs of the session worker, for its build identity, read by
+# go/scripts/worker_build_inputs.py --package-root go. Paths are relative to
 # the repository root. Keep the directories in sync with the packages
 # ./cmd/mj-worker imports on any platform; a test in
 # internal/logfmt/import_boundaries_test.go fails when one is missing. A

@@ -15,7 +15,7 @@ Two sources, one fixture shape (see `.agents/plans/jev-quiet-and-scenario-suite.
                                 idle and the fixture says so
 
 Reads worker decision logs and the controller SQLite database read-only. Writes
-`mj-core/tests/jev-scenarios/<id>-<slug>.json` with `expected` and `outcome`
+`tests/jev-scenarios/<id>-<slug>.json` with `expected` and `outcome`
 left null for the author to fill in. Refuses to write anything that looks like a
 credential. Standard library only.
 """
@@ -30,7 +30,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / "mj-core/tests/jev-scenarios"
+FIXTURES = ROOT / "tests/jev-scenarios"
 WORKERS = Path.home() / ".local/share/mjolnir/workers"
 DATABASE = Path.home() / ".local/share/mjolnir/mj.sqlite3"
 LOCAL_TZ = ZoneInfo("America/Chicago")
@@ -248,10 +248,11 @@ def trim_middle(text):
     return f"{head}\n[... {omitted} bytes omitted from the middle of this message ...]\n{tail}"
 
 
-# Ports of mj_core::continuation::is_generated_prompt / is_generated_prompt_text
-# and mj_core::archive::CONTEXT_BOUNDARY_PREFIX. Keep them in step with the Rust:
-# a test in mj-core reads these two lists and compares them with
-# `GeneratedPrompt::ALL`, in the same order.
+# Ports of `IsGeneratedPrompt` and `IsGeneratedPromptText`
+# (go/internal/core/continuation.go) and `ContextBoundaryPrefix`
+# (go/internal/core/archive.go). Keep them in step with the Go: the test
+# `TestJevExtractScriptListsTheSameGeneratedPromptPrefixes` reads these two
+# lists and compares them with `GeneratedPromptAll`, in the same order.
 GENERATED_PROMPT_PREFIXES = (
     "auto-continue-",
     "quota-retry-",
@@ -307,7 +308,7 @@ def build_authorization(items, end_index):
 
     Mirrors `mj_core::assessment::ContextHistory` step by step. Prompts that
     Mjolnir generated (`is_generated_prompt` by command id, as the daemon seed
-    in `mj-transcript/src/authorization.rs` reads it from the stable id, and
+    in `go/internal/transcript/authorization.go` reads it from the stable id, and
     `is_generated_prompt_text`) are not user messages. Every message is kept by
     head and tail past 6 KiB. When the 32 KiB user budget or the 256-message cap
     is full, the oldest exchange gives way; non-text user content marks the

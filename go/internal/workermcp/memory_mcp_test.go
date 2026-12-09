@@ -148,7 +148,7 @@ func TestMcpRegistersHistoryToolsWithoutProjectDocumentTools(t *testing.T) {
 // returns the query it received.
 func forwardedQuery(t *testing.T, arguments jsonvalue.Object, name string) core.HistoryQuery {
 	t.Helper()
-	socket := filepath.Join(t.TempDir(), "history.sock")
+	socket := filepath.Join(core.ShortTempDir(t), "history.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)

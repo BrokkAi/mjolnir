@@ -10,7 +10,7 @@ Commands
   build     read constructed/*.py sources, apply the production transforms,
             write cases.jsonl, labels/ and queues
   selftest  check the Python mirror of question_evidence and the privacy
-            transforms against expectations taken from the Rust tests
+            transforms against expectations taken from the worker's tests
   jev       run the current Jev question once over every case (TypeSafe direct)
   report    summarise Jev results
 """
@@ -24,10 +24,10 @@ TYPESAFE_KEY = os.path.expanduser("~/.secrets/typesafe_api_key")
 TYPESAFE_URL = "https://api.typesafe.ai/v1/systemone"
 
 # ---------------------------------------------------------------------------
-# Mirror of mj-worker/src/acp/operator_away.rs::question_evidence and the
-# transforms in verdict_client.rs::same_afk_question (mj-core/src/redact.rs).
-# serde_json has preserve_order on in the worker build (cargo tree shows it),
-# so dict insertion order stands for the Rust Value order.
+# Mirror of `questionEvidence` in go/internal/worker/acp_operator_away.go and
+# the transforms in `sameAfkQuestion` (go/internal/worker/acp_verdict_client.go,
+# go/internal/core/redact.go). The worker's JSON objects keep their members'
+# order (`jsonvalue.Object`), so dict insertion order stands for it.
 # ---------------------------------------------------------------------------
 
 def field_is_secret(form, field):
@@ -222,7 +222,7 @@ def cmd_extract(out):
 
 
 def cmd_selftest():
-    # Expectations come from mj-worker/src/acp/operator_away.rs tests.
+    # Expectations come from the tests of go/internal/worker/acp_operator_away.go.
     def form(msg, fields=None):
         return {"id": "x", "message": msg, "fields": fields or []}
     a, b = "a" * 40, "b" * 40

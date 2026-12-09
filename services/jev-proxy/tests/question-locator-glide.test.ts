@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import proxy from "../src/index.ts";
-import frozen from "../../../mj-core/src/activity/question_locator_glide_example_n3.json" with { type: "json" };
+import frozen from "../../../go/internal/core/testdata/activity_question_locator/question_locator_glide_example_n3.json" with { type: "json" };
 
 const state = { latest_user_message: "Please proceed", replies: [
   { reply: 0, text: "Should I make this change?" }, { reply: 1, text: "Waiting for your answer." },

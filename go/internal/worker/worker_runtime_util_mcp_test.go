@@ -135,7 +135,7 @@ func utilMCPTestWaitGone(t *testing.T, guard *UtilMCPShutdownGuard, id string, w
 }
 
 func TestUtilMcpControllerReconcilesHarnessAndEnvironment(t *testing.T) {
-	root := t.TempDir()
+	root := core.ShortTempDir(t)
 	controller := newUtilMCPController(root, root, utilMCPTestRelay(t, root), newDispatchWakeChannel())
 	guard := &utilMCPControllerGuard{controller: controller}
 	reconcile := func(harness core.HarnessKind, environment map[string]string) bool {
@@ -191,7 +191,7 @@ func TestUtilMcpControllerReconcilesHarnessAndEnvironment(t *testing.T) {
 }
 
 func TestUtilMcpSocketTimersSessionCronAndMonitorPipes(t *testing.T) {
-	root := t.TempDir()
+	root := core.ShortTempDir(t)
 	relay := utilMCPTestRelay(t, root)
 	wake := newDispatchWakeChannel()
 	guard := utilMCPTestService(t, root, relay, wake)

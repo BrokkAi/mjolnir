@@ -51,10 +51,10 @@ INTERNED_VIEWER_FIELDS = (
 # pin moves, and the worker then tries to install a harness the fixture never
 # provided.
 _HARNESS_PINS = (
-    pathlib.Path(__file__).resolve().parents[2] / "mj-core/src/harness_runtime.rs"
+    pathlib.Path(__file__).resolve().parents[2] / "go/internal/core/harness_runtime.go"
 ).read_text()
 MANAGED_CODEX_INSTALL_ID = re.search(
-    r'install_id: "(brokkai-codex-acp-[^"]+)"', _HARNESS_PINS
+    r'InstallID: "(brokkai-codex-acp-[^"]+)"', _HARNESS_PINS
 ).group(1)
 CODEX_ACP_VERSION = MANAGED_CODEX_INSTALL_ID.split("-acp-")[1].split("_")[0]
 

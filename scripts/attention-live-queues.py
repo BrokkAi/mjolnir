@@ -307,7 +307,7 @@ def main():
     big = max(size, key=size.get)
     json.dump(dict(
         frozen_at=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        queue_seed=args.seed, wording_hash=corpus.sha(json.load(open(os.path.join(corpus.REPO, "mj-core/src/activity/eot_glide_questions.json")))),
+        queue_seed=args.seed, wording_hash=corpus.sha(json.load(open(os.path.join(corpus.REPO, "go/internal/core/data/activity/eot_glide_questions.json")))),
         population_sizes={p: len(v) for p, v in sorted(pops.items())}, items=len(items), two_pass_items=len(two_pass),
         unrenderable_missing_evidence=len(missing),
         batches=dict(pass1=len(batches1), pass2=len(batches2)),

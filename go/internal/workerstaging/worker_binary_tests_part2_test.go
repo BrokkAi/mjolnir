@@ -1170,7 +1170,9 @@ func TestSSHBareAndSSHContainerInstallsShareOneWorkerCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if installed != filepath.Join(guestRoot, "mbx") {
+	// Rust compares the two as paths, component by component: the target's
+	// path keeps its `/` on a Windows controller, where Join writes `\`.
+	if core.ComparePaths(installed, filepath.Join(guestRoot, "mbx")) != 0 {
 		t.Fatalf("installed %s", installed)
 	}
 	commands := renderedCommands(executor.recorder.take())

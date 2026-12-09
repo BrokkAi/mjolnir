@@ -7,6 +7,7 @@ package targets
 
 import (
 	"errors"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"io"
 	"net"
 	"os"
@@ -38,7 +39,7 @@ func TestIsolatedTestTerminatesItsProcessGroupOnExit(t *testing.T) {
 		}
 		return
 	}
-	socketPath := filepath.Join(t.TempDir(), "sentinel.sock")
+	socketPath := filepath.Join(core.ShortTempDir(t), "sentinel.sock")
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
 		t.Fatal(err)

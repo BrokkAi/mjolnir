@@ -22,7 +22,7 @@ import (
 // history query with a structured refusal. mj-memory must render that as
 // the same daemon_unavailable shape and as a tool error.
 func TestADaemonUnavailableHistoryResultRendersAsAToolError(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "control.sock")
+	socket := filepath.Join(core.ShortTempDir(t), "control.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)

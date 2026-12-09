@@ -2,7 +2,7 @@
 
 // The host CLI skill Mjolnir installs into localhost sessions.
 //
-// The text lives in mj-core/assets/skills/<name>/SKILL.md and is embedded so
+// The text lives in assets/skills/<name>/SKILL.md and is embedded so
 // a published build carries it; the only thing that varies between harnesses
 // is the synced directory the entries are written under.
 

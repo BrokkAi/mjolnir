@@ -66,7 +66,10 @@ func TestNewChoosesTheWorkspaceTheCurrentFolderIsBoundTo(t *testing.T) {
 	}
 	bound := refusal()
 	if strings.Contains(bound, "--workspace") {
-		t.Fatalf("the folder is bound to a workspace, yet the refusal asks for one: %s", bound)
+		canonical, canonicalErr := core.Canonicalize(project)
+		preferences, _ := os.ReadFile(filepath.Join(config, "go.json"))
+		t.Fatalf("the folder is bound to a workspace, yet the refusal asks for one: %s\nbound %q; the command's canonical folder %q (%v); go.json: %s",
+			bound, folder, canonical, canonicalErr, preferences)
 	}
 	if !strings.Contains(bound, "--profile ID") {
 		t.Fatalf("the refusal does not name the missing profile: %s", bound)

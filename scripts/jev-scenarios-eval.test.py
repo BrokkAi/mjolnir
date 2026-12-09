@@ -2,7 +2,7 @@
 """Offline tests for Jev action policy, frozen experiments, and input scoring.
 
 Run: python3 scripts/jev-scenarios-eval.test.py
-The cases mirror `mj-core/src/assessment.rs` tests so the two policies cannot drift.
+The cases mirror the tests of `go/internal/core/assessment.go` so the two policies cannot drift.
 """
 import importlib.util
 import json

@@ -13,7 +13,7 @@ import (
 func TestOpencodeProviderEnvironmentWasGeneratedFromThePinnedOpencode(t *testing.T) {
 	header, _, _ := strings.Cut(opencodeProviderEnvironment, "\n")
 	if !strings.HasPrefix(header, fmt.Sprintf("# OpenCode %s:", OpencodeVersion)) {
-		t.Fatalf("regenerate mj-core/assets/opencode-provider-environment.txt with scripts/generate-opencode-provider-environment.py for the pinned OpenCode; it starts %q", header)
+		t.Fatalf("regenerate go/internal/core/assets/opencode-provider-environment.txt with scripts/generate-opencode-provider-environment.py for the pinned OpenCode; it starts %q", header)
 	}
 }
 
