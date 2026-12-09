@@ -162,6 +162,15 @@ type daemonStorage struct {
 	// retain is why root must outlive the daemon's stop: something outside the
 	// storage still uses it.
 	retain string
+	// afterStop runs once the daemon is confirmed gone, before the root is
+	// removed: work that must not race a daemon still provisioning things.
+	afterStop func() error
+}
+
+// onceStopped registers work for close to run after the daemon has stopped
+// and before root is removed. An error fails the test and keeps root.
+func (s *daemonStorage) onceStopped(work func() error) {
+	s.afterStop = work
 }
 
 // retainRoot keeps root, logs and all, when the storage closes: a test whose
@@ -422,6 +431,12 @@ func (s *daemonStorage) close() {
 	if err := s.stopWriter(); err != nil {
 		stopped = false
 		s.t.Errorf("Could not stop fixture daemon: clean up fixture %s: %v; retained %s", s.root, err, s.root)
+	}
+	if stopped && s.afterStop != nil {
+		if err := s.afterStop(); err != nil {
+			s.t.Errorf("fixture cleanup after the daemon stopped: %v", err)
+			s.retainRoot(fmt.Sprintf("cleanup after the daemon stopped failed: %v", err))
+		}
 	}
 	if s.t.Failed() {
 		entries, err := os.ReadDir(filepath.Join(s.data, "logs"))

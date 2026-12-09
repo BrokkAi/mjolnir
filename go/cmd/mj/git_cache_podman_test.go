@@ -210,6 +210,20 @@ enabled = false
 		command.Env = slices.Clone(engineEnvironment)
 		return command
 	}
+	// The containers go once the daemon is confirmed dead, so none can be
+	// provisioned after the sweep, and before root is removed under them. A
+	// container that cannot be listed or removed keeps the root.
+	storage.onceStopped(func() error {
+		owned, err := commandOutput(podmanCmd("ps", "--all", "--quiet", "--filter", "label=dev.mj.instance="+instance))
+		if err != nil {
+			return err
+		}
+		if owned == "" {
+			return nil
+		}
+		_, err = commandOutput(podmanCmd(append([]string{"rm", "--force"}, strings.Split(owned, "\n")...)...))
+		return err
+	})
 	cli := func(args ...string) (string, error) {
 		command := exec.Command(mjExecutable(t).executable)
 		command.Env = append(slices.Clone(engineEnvironment),
@@ -357,24 +371,13 @@ test ! -e .git/objects/info/alternates
 		return err
 	}()
 	_, stopped := cli("daemon", "stop")
-	cleanup := func() error {
-		owned, err := commandOutput(podmanCmd("ps", "--all", "--quiet", "--filter", "label=dev.mj.instance="+instance))
-		if err != nil {
-			return err
-		}
-		if owned != "" {
-			_, err = commandOutput(podmanCmd(append([]string{"rm", "--force"}, strings.Split(owned, "\n")...)...))
-		}
-		return err
-	}()
-	if cleanup != nil {
-		// A container that could not be listed or removed may still mount the
-		// fixture: its directories stay, with their logs.
-		storage.retainRoot(fmt.Sprintf("podman container cleanup failed: %v", cleanup))
-	}
-	for _, failure := range []error{result, stopped, cleanup} {
+	for _, failure := range []error{result, stopped} {
 		if failure != nil {
 			t.Error(failure)
 		}
 	}
+	// Closing the storage stops anything of the daemon that is left, then
+	// sweeps the containers, then removes root, in that order, here and on
+	// every early exit.
+	storage.close()
 }

@@ -696,11 +696,12 @@ type hookedReceiver struct {
 	hook    string
 }
 
-// hookedReceiverAt is the receiver paused at hook, which has reached it. It is
-// killed when the test ends, however it ends, before the storage it works in
-// is removed: the cleanup is registered after the fixture's. The destination's
-// storage is kept when the receiver cannot be confirmed gone, since it may
-// still be writing there.
+// hookedReceiverAt is the receiver a hook will pause. Call it before the
+// migration starts: the cleanup then runs after the migration's (the process
+// group that holds its ssh session) and before the storage it works in is
+// removed, whether the test fails before the receiver started, while it runs,
+// or while it is paused. The destination's storage is kept when the receiver
+// cannot be confirmed gone, since it may still be writing there.
 func hookedReceiverAt(t testing.TB, storage *daemonStorage, hooks, hook string) *hookedReceiver {
 	t.Helper()
 	receiver := &hookedReceiver{storage: storage, hooks: hooks, hook: hook}
@@ -708,15 +709,19 @@ func hookedReceiverAt(t testing.TB, storage *daemonStorage, hooks, hook string) 
 	return receiver
 }
 
-func (r *hookedReceiver) exited() bool {
-	return exists(filepath.Join(r.hooks, r.hook+receiverExitedSuffix))
+func (r *hookedReceiver) file(suffix string) string {
+	return filepath.Join(r.hooks, r.hook+suffix)
 }
 
-// askToKill has the supervisor kill the receiver and waits until it has.
-func (r *hookedReceiver) askToKill() error {
-	if err := os.WriteFile(filepath.Join(r.hooks, r.hook+receiverKillSuffix), nil, 0o666); err != nil {
-		return err
-	}
+func (r *hookedReceiver) exited() bool { return exists(r.file(receiverExitedSuffix)) }
+
+// requestKill asks the supervisor to kill the receiver, or to not start it.
+func (r *hookedReceiver) requestKill() error {
+	return os.WriteFile(r.file(receiverKillSuffix), nil, 0o666)
+}
+
+// waitExited waits until the supervisor reports the receiver gone.
+func (r *hookedReceiver) waitExited() error {
 	deadline := time.Now().Add(10 * time.Second)
 	for !r.exited() {
 		if !time.Now().Before(deadline) {
@@ -731,18 +736,30 @@ func (r *hookedReceiver) askToKill() error {
 // destination dying mid-migration.
 func (r *hookedReceiver) kill(t testing.TB) {
 	t.Helper()
-	if err := r.askToKill(); err != nil {
+	if err := r.requestKill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.waitExited(); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// reap is the cleanup of a test that failed with the receiver still paused: the
-// hook holds it for up to two minutes.
+// reap is the cleanup: the kill request goes first, so a supervisor still
+// starting sees it before it starts the receiver. Nothing more is needed when
+// no supervisor ever started.
 func (r *hookedReceiver) reap(t testing.TB) {
 	if r.exited() {
 		return
 	}
-	if err := r.askToKill(); err != nil {
+	if err := r.requestKill(); err != nil {
+		t.Errorf("reap the receiver: %v", err)
+		r.storage.retainRoot("a receiver paused at " + r.hook + " could not be asked to exit")
+		return
+	}
+	if !exists(r.file(receiverStartedSuffix)) {
+		return
+	}
+	if err := r.waitExited(); err != nil {
 		t.Errorf("reap the paused receiver: %v", err)
 		r.storage.retainRoot("a receiver paused at " + r.hook + " could not be confirmed gone")
 	}
@@ -912,10 +929,10 @@ func TestActivatedPublicationWithFreshSessionwikiResumesWithoutOverwrite(t *test
 		t.Fatal(err)
 	}
 	log := filepath.Join(w.a.path(), "wiki-migration-test.log")
+	receiver := hookedReceiverAt(t, w.b, hooks, "migrate_before_unfence")
 	migration := startMigration(t, w.migrationCommand([]string{"--include-history"}, "migrate_before_unfence"), log)
 	marker := filepath.Join(hooks, "migrate_before_unfence.reached")
 	waitForHook(t, migration, marker, log, "migration exited before activation", "receiver did not reach activation")
-	receiver := hookedReceiverAt(t, w.b, hooks, "migrate_before_unfence")
 	receiver.kill(t)
 	if waitChild(t, migration).Success() {
 		t.Fatal("the migration succeeded after its receiver was killed")
@@ -962,10 +979,10 @@ func TestCrashWindowsAndCompetingBAutostarter(t *testing.T) {
 				t.Fatal(err)
 			}
 			log := filepath.Join(w.a.path(), "migration-test.log")
+			receiver := hookedReceiverAt(t, w.b, hooks, hook)
 			migration := startMigration(t, w.migrationCommand(nil, hook), log)
 			marker := filepath.Join(hooks, hook+".reached")
 			waitForHook(t, migration, marker, log, "migration exited before "+hook, "receiver did not reach "+hook)
-			receiver := hookedReceiverAt(t, w.b, hooks, hook)
 			var competing *groupChild
 			if hook == "migrate_before_unfence" {
 				command := w.command(true, "daemon", "endpoint", "--json")
