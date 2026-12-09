@@ -173,6 +173,23 @@ func stillClosingReply(requestID, childSessionID, reason string) jsonvalue.Objec
 	)
 }
 
+// dryRunUnansweredReply is the answer to a dry-run close preview Mjolnir
+// has not answered within the call's budget. A dry run never stops the
+// child, so the still_closing guidance (wait for the child to stop before
+// spawning a replacement) would leave a parent waiting forever. Say the
+// preview got no answer instead; nothing changed, and asking again is
+// safe because a preview changes nothing.
+func dryRunUnansweredReply(requestID, childSessionID, reason string) jsonvalue.Object {
+	return subagentObject(
+		"request_id", requestID,
+		"child_session_id", childSessionID,
+		"closed", false,
+		"dry_run", true,
+		"status", "dry_run_unanswered",
+		"note", reason+" Nothing was changed: a dry run changes nothing, and the preview may still be computed. Call close with dry_run again to retry.",
+	)
+}
+
 // replyTimeoutFor is Rust's reply_timeout (renamed so it does not read as
 // the constant REPLY_TIMEOUT, Go's ReplyTimeout): calls use the same bounded
 // reply window.
@@ -184,6 +201,10 @@ func replyTimeoutFor(_ core.SubagentToolAction, _ *core.HarnessKind) time.Durati
 func unansweredReply(requestID string, action core.SubagentToolAction, waited time.Duration) (any, bool) {
 	seconds := uint64(waited / time.Second)
 	if closing, ok := action.(core.SubagentToolActionCloseAgent); ok {
+		if closing.DryRun {
+			return dryRunUnansweredReply(requestID, closing.ChildSessionID, fmt.Sprintf(
+				"Mjolnir did not answer this dry-run close preview within %d seconds.", seconds)), true
+		}
 		return stillClosingReply(requestID, closing.ChildSessionID, fmt.Sprintf(
 			"Mjolnir did not confirm this close within %d seconds. The close may still be running, so this child is not known to be gone.",
 			seconds)), false
@@ -727,6 +748,10 @@ func subagentMCPExecute(socket string, action core.SubagentToolAction, progress 
 	}
 	daemon := daemonContactFromReply(reply)
 	if closing, ok := request.Action.(core.SubagentToolActionCloseAgent); ok {
+		if closing.DryRun {
+			return dryRunUnansweredReply(requestID, closing.ChildSessionID,
+				"Mjolnir took this dry-run close preview but has not answered it, so no preview is available."), true, nil
+		}
 		return stillClosingReply(requestID, closing.ChildSessionID,
 			"Mjolnir took this close but has not confirmed it, so this child is not known to be gone."), false, nil
 	}
