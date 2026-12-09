@@ -281,6 +281,7 @@ func (o *DatabaseWriterOwner) shutdownInner() error {
 	workerResult, reported := <-o.stopped
 	<-o.thread
 	o.thread = nil
+	discardIdleReaders(o.writer.path)
 	if o.panicked != nil {
 		panic(*o.panicked)
 	}

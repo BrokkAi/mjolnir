@@ -5064,3 +5064,26 @@ func TestInSynctestBubbleDetectsOnlyBubbles(t *testing.T) {
 		}
 	})
 }
+
+func TestDiscardIdleReadersClosesPooledHandles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pooled.sqlite3")
+	writer, err := openWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+
+	reader, err := openReaderStrict(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+	discardIdleReaders(path)
+
+	idleReaders.Lock()
+	remaining := len(idleReaders.byPath[path])
+	idleReaders.Unlock()
+	if remaining != 0 {
+		t.Fatalf("discardIdleReaders left %d pooled readers, want 0", remaining)
+	}
+}

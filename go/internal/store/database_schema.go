@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -649,6 +650,19 @@ func reuseIdleReader(path string, identity storeIdentity) *Connection {
 	return reused
 }
 
+// discardIdleReaders closes and drops every idle pooled reader for path.
+// DatabaseWriterOwner.Shutdown calls this so stopping a store releases all
+// open read-only handles to its file.
+func discardIdleReaders(path string) {
+	idleReaders.Lock()
+	readers := idleReaders.byPath[path]
+	delete(idleReaders.byPath, path)
+	idleReaders.Unlock()
+	for _, idle := range readers {
+		_ = idle.connection.Close()
+	}
+}
+
 // openReaderStrict is a read-only connection to path, reused when one is
 // idle. Every checkout checks the store's schema compatibility again, as a
 // new connection did, so a store that another build migrated is refused just
@@ -663,9 +677,22 @@ func inSynctestBubble() bool {
 	return core.TestFixturesEnabled() && time.Now().Year() < 2020
 }
 
+// unpooledTestReader reports whether a test binary must close the read-only
+// handle immediately on Close instead of parking it in idleReaders:
+//   - inside a testing/synctest bubble (prevents stranded database/sql opener
+//     goroutines at bubble exit);
+//   - on Windows test binaries (SQLite opens files without delete sharing on
+//     Windows, so an idle pooled handle blocks t.TempDir() cleanup for direct
+//     *At(path) reads that do not own a DatabaseWriterOwner).
+//
+// Production (core.TestFixturesEnabled() == false) always pools on every OS.
+func unpooledTestReader() bool {
+	return inSynctestBubble() || (runtime.GOOS == "windows" && core.TestFixturesEnabled())
+}
+
 func openReaderStrict(path string) (*reader, error) {
 	identity, known := storeIdentityOf(path)
-	unpooled := inSynctestBubble()
+	unpooled := unpooledTestReader()
 	var connection *Connection
 	if known && !unpooled {
 		connection = reuseIdleReader(path, identity)
