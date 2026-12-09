@@ -393,6 +393,9 @@ func comparePaths(a, b string) int {
 		if left[i].kind != right[i].kind {
 			return int(left[i].kind) - int(right[i].kind)
 		}
+		if left[i].kind == pathComponentRootDir {
+			continue
+		}
 		if order := strings.Compare(left[i].text, right[i].text); order != 0 {
 			return order
 		}
