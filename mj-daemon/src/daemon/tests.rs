@@ -17740,7 +17740,7 @@ async fn startup_configuration_with_a_lost_acknowledgement_settles_from_the_work
     ready.snapshot.as_mut().unwrap().operational.config_options = vec![option].into();
     manager
         .publisher
-        .publish("session-1".into(), ready)
+        .publish("session-1".into(), ready.clone())
         .await
         .unwrap();
     state
@@ -17756,9 +17756,11 @@ async fn startup_configuration_with_a_lost_acknowledgement_settles_from_the_work
         )
         .await
         .unwrap();
-    // Every acknowledgement is lost, past the retry budget. Each round
-    // resubmits the step's own command id, and the group stays undecided.
-    for _ in 0..=super::state::STARTUP_STEP_ATTEMPTS {
+    // The first round's setting is accepted and then the connection drops
+    // before its result arrives; every later acknowledgement is lost, past the
+    // retry budget. Each round resubmits the step's own command id, and the
+    // group stays undecided.
+    for attempt in 0..=super::state::STARTUP_STEP_ATTEMPTS {
         loop {
             match tokio::time::timeout(Duration::from_secs(20), manager.requests.recv())
                 .await
@@ -17780,9 +17782,27 @@ async fn startup_configuration_with_a_lost_acknowledgement_settles_from_the_work
                             value: "model-a".into(),
                         }
                     );
-                    reply
-                        .send(Err(unconfirmed("the acknowledgement was lost")))
-                        .unwrap();
+                    if attempt == 0 {
+                        let mut dropped = ready.clone();
+                        dropped.error =
+                            Some(ViewError::Unreachable("relay proxy disconnected".into()));
+                        manager
+                            .publisher
+                            .publish("session-1".into(), dropped)
+                            .await
+                            .unwrap();
+                        reply.send(Ok(41)).unwrap();
+                        wait_for_startup_pause(&state).await;
+                        manager
+                            .publisher
+                            .publish("session-1".into(), ready.clone())
+                            .await
+                            .unwrap();
+                    } else {
+                        reply
+                            .send(Err(unconfirmed("the acknowledgement was lost")))
+                            .unwrap();
+                    }
                     break;
                 }
                 _ => panic!("unexpected worker request"),
@@ -17863,6 +17883,50 @@ async fn startup_configuration_with_a_lost_acknowledgement_settles_from_the_work
     })
     .await
     .expect("the worker's result settles the startup setting");
+    // A refusal is the worker's own answer, so it still fails the group.
+    state
+        .queue_api_followup(
+            "session-1",
+            "api-refused".into(),
+            crate::server::api::StartFollowup {
+                model: Some("model-a".into()),
+                effort: None,
+                fast_mode: false,
+                prompt: None,
+            },
+        )
+        .await
+        .unwrap();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(20), manager.requests.recv())
+            .await
+            .expect("the refused follow-up is submitted")
+            .unwrap()
+        {
+            RemoteSessionRequest::Sync { reply, .. } => reply.send(Ok(())).unwrap(),
+            RemoteSessionRequest::Submit {
+                command_id, reply, ..
+            } => {
+                assert_eq!(command_id, "api-refused-model");
+                reply
+                    .send(Err(refused("model-a is not available")))
+                    .unwrap();
+                break;
+            }
+            _ => panic!("unexpected worker request"),
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while mj_controller::database::load_latest_startup_group("session-1")
+            .unwrap()
+            .iter()
+            .any(|step| step.phase != "failed")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a refused startup setting fails its group");
     state.cancel_and_join_startup_prompts().await.unwrap();
 }
 
