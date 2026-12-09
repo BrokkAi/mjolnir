@@ -14,12 +14,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"unicode"
 
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
+
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 const MaxImages = 10
@@ -167,13 +168,7 @@ func (r *FileAttachmentRef) UnmarshalJSON(data []byte) error {
 	type plain FileAttachmentRef
 	// serde refuses null for every member; encoding/json would leave the
 	// field at its zero value.
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err == nil {
-		if err := relayRejectNullFields(members, reflect.TypeOf(plain{}), nil); err != nil {
-			return err
-		}
-	}
-	if err := transcriptStrictDecode(data, (*plain)(r), true); err != nil {
+	if err := serdejson.Decode(data, (*plain)(r), serdejson.Options{Deny: true, RejectNull: true}); err != nil {
 		return err
 	}
 	if r.Size < 0 {

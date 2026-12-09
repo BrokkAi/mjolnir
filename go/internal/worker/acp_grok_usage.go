@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // Report is Grok's usage report, as completion metadata and turn-completed
@@ -38,7 +39,7 @@ type Report struct {
 }
 
 func (r *Report) UnmarshalJSON(data []byte) error {
-	if err := acpFeaturesRequireFields(data, "inputTokens", "outputTokens"); err != nil {
+	if err := serdejson.RequireFields(data, "inputTokens", "outputTokens"); err != nil {
 		return err
 	}
 	type plain Report

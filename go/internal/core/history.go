@@ -221,10 +221,7 @@ func historyStrictDecode(data []byte, v any, deny bool, extraKnown ...string) er
 	if !isObject {
 		return transcriptStrictDecode(data, v, deny, extraKnown...) // words the refusal
 	}
-	if err := relayRejectNullFields(members, t.Elem(), nil); err != nil {
-		return err
-	}
-	if err := serdejson.CheckMembers(members, t, serdejson.Options{}); err != nil {
+	if err := serdejson.CheckMembers(members, t, serdejson.Options{RejectNull: true}); err != nil {
 		return err
 	}
 	if !deny {

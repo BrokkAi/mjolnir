@@ -22,11 +22,23 @@ unknown field allowed as extra: <nil>
 unknown field not denied: <nil>
 unknown member comes before missing field: unknown field `zzz`, expected one of `shared`, `name`, `count`, `items`, `maybe`, `opt`, `defaults`, `any`
 first unknown in input order: unknown field `yyy`, expected one of `shared`, `name`, `count`, `items`, `maybe`, `opt`, `defaults`, `any`
+trailing comma: invalid character '}' looking for beginning of object key string
+non-string key: invalid character '1' looking for beginning of object key string
+missing colon: invalid character '"' after object key
+truncated string: unexpected EOF
+truncated container: unexpected EOF
+syntax error before EOF: invalid character 'w' looking for beginning of value
+bad value: invalid character '}' in literal true (expecting 'e')
+empty object: missing field `shared`
+escapes and unicode key: <nil>
+repeated member keeps last: <nil>
 case mismatch is unknown: unknown field `NAME`, expected one of `shared`, `name`, `count`, `items`, `maybe`, `opt`, `defaults`, `any`
 RequireFields [a] on {"b":1}: missing field `a`
 RequireFields [a b] on {"b":1}: missing field `a`
 RequireFields on null: invalid type: unit value, expected a map
 required names without a struct, null refused: invalid type: null for field `a`
+NonNull b beside required a on {"a":1,"b":null}: invalid type: null for field `b`
+NonNull b beside required a on {"a":1}: <nil>
 Unexpected null: unit value
 Expected []: there are no fields
 Expected [a]: expected `a`
