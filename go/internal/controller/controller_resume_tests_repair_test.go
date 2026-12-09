@@ -1,0 +1,256 @@
+// Port of three resume tests of
+// mj-controller/src/controller/resume/tests.rs that drive the parent repair
+// and the destination lookup: which steering hold wins, where a resume into a
+// missing container goes, and which source a direct Move resumes from.
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+)
+
+func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
+	const child = "MJ_TEST_PROJECTED_STEERING_CHILD"
+	if !resumeOriginTestsInChild(t, child) {
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	sessionID := "0123456789abcdef0123456789abcdef"
+	session, _ := resumeOriginMissingNativeHistorySession(t, directory, sessionID)
+	requireNoError(t, store.SaveSession(&session))
+
+	archived := resumeOriginClaudePriorSnapshot()
+	archived.QueuedPrompts = []core.CanonicalQueuedPrompt{{
+		CommandID:  "held-prompt",
+		Content:    []json.RawMessage{json.RawMessage(`{"text":"held","type":"text"}`)},
+		QueuedAtMs: 1,
+	}}
+	archived.UncertainSteering = &core.CanonicalUncertainSteering{
+		CommandID:      "steer-archive",
+		ActivePromptID: "first",
+		QueuedPromptID: "held-prompt",
+		Message:        ctlStr("archived hold"),
+	}
+	projection, err := transcript.MaterializedSessionFromCanonical(sessionID, &archived)
+	requireNoError(t, err)
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+
+	ordinal := projection.AppliedEventOrdinal + 1
+	previousDigest := projection.AppliedEventDigest
+	firstDigest := strings.Repeat("1", 64)
+	projected := core.SteeringOperation{
+		CommandID:      "steer-projected",
+		ActivePromptID: "first",
+		QueuedPromptID: "held-prompt",
+		Status:         core.SteeringStatusPending,
+		Message:        nil,
+	}
+	generation, err := store.ReadProjectionGeneration(sessionID)
+	requireNoError(t, err)
+	_, err = store.ApplyProjectionPage(sessionID, generation, func(page *store.ProjectionPage) (struct{}, error) {
+		if _, err := page.Apply(ordinal, previousDigest, firstDigest, &core.MaterializedSessionMutation{}); err != nil {
+			return struct{}{}, err
+		}
+		page.ApplySteering(core.SteeringEventQueued{Operation: projected})
+		page.ApplySteering(core.SteeringEventDeliveryUnconfirmed{
+			CommandID: "steer-projected",
+			Message:   "worker reported uncertain",
+		})
+		return struct{}{}, nil
+	})
+	requireNoError(t, err)
+
+	recovered, lost, err := currentParentProjection(sessionID, &archived, checkpoint.QueueRestorePolicyRestore)
+	requireNoError(t, err)
+	if len(lost) != 0 {
+		t.Fatalf("lost = %q", lost)
+	}
+	hold := recovered.UncertainSteering
+	if hold == nil {
+		t.Fatal("the projection hold replaces the older copy")
+	}
+	if hold.CommandID != "steer-projected" {
+		t.Fatalf("hold command = %q, want steer-projected", hold.CommandID)
+	}
+	if hold.Message == nil || *hold.Message != "worker reported uncertain" {
+		t.Fatalf("hold message = %v, want %q", hold.Message, "worker reported uncertain")
+	}
+
+	// A projected resolution suppresses the archive's stale hold.
+	ordinal++
+	previousDigest = firstDigest
+	secondDigest := strings.Repeat("2", 64)
+	generation, err = store.ReadProjectionGeneration(sessionID)
+	requireNoError(t, err)
+	_, err = store.ApplyProjectionPage(sessionID, generation, func(page *store.ProjectionPage) (struct{}, error) {
+		if _, err := page.Apply(ordinal, previousDigest, secondDigest, &core.MaterializedSessionMutation{}); err != nil {
+			return struct{}{}, err
+		}
+		page.ApplySteering(core.SteeringEventResolveCompleted{})
+		return struct{}{}, nil
+	})
+	requireNoError(t, err)
+	resolved, _, err := currentParentProjection(sessionID, &archived, checkpoint.QueueRestorePolicyRestore)
+	requireNoError(t, err)
+	if resolved.UncertainSteering != nil {
+		t.Fatalf("the projected resolution left a hold: %#v", resolved.UncertainSteering)
+	}
+}
+
+func TestResumeRunningRemoteMissingContainerEntersRetainedCheckoutRepair(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	missingContainer := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch command.Purpose {
+		case "check for Mjolnir session container":
+			return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte{}}, nil
+		case "probe retained environment directory":
+			return core.CommandOutput{Status: 0, Stdout: []byte("present\n"), Stderr: []byte{}}, nil
+		default:
+			return core.CommandOutput{}, fmt.Errorf("unexpected command before repair: %s", command.Purpose)
+		}
+	}}
+	id := "0123456789abcdef0123456789abcdef"
+	session := store.CheckpointTestSession(id)
+	container, err := core.ResourceName(id)
+	requireNoError(t, err)
+	session.Target = core.TargetLocatorSshPodman{
+		Host:        "builder.test",
+		ContainerID: container,
+		WorkspaceStorage: core.PodmanWorkspaceLocatorHostPath{
+			Path:     "/retained",
+			Helper:   []string{},
+			Resource: "retained",
+		},
+		BorrowedFrom: nil,
+	}
+	projectDirectory := "/retained/project"
+	session.ProjectDirectory = &projectDirectory
+	config := ResumeCompatibilityConfig()
+	var containerTemplate core.ContainerTemplate
+	requireNoError(t, json.Unmarshal([]byte("{}"), &containerTemplate))
+	config.Targets["podman"] = core.TargetTemplateSshPodman{
+		SSH: core.SshConnection{
+			Host:         "builder.test",
+			User:         nil,
+			IdentityFile: nil,
+			ExtraArgs:    []string{},
+		},
+		ContainerTemplate: containerTemplate,
+	}
+	state := core.NewStateState()
+	state.EnvironmentOwners.Insert(id, id)
+	state.Sessions.Insert(id, session)
+	controller := &Controller{Config: config, State: state}
+	requireNoError(t, store.SaveState(&controller.State))
+
+	accepted := false
+	err = store.WorkerTestScope(context.Background(), id, func(ctx context.Context) error {
+		_, err := controller.ResumeSessionControlledWithRepositoryPreflightAndAdmission(
+			ctx,
+			id,
+			"codex",
+			"podman",
+			store.SessionResumeOptions{AdditionalMounts: nil, ResourceAllocation: nil, DiscardQueue: false},
+			nil,
+			missingContainer,
+			func() { accepted = true },
+		)
+		return err
+	})
+	if err == nil {
+		t.Fatal("resuming into a missing container succeeded")
+	}
+	if !accepted {
+		t.Fatalf("did not enter repair: %s", alternateErrorText(err))
+	}
+	if !strings.Contains(alternateErrorText(err), "no recovery copy holds the missing parent history") {
+		t.Fatal(alternateErrorText(err))
+	}
+}
+
+func TestDirectMoveUsesSourceSnapshotWhenOlderRecoveryCopyFails(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	sourceCheckout := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose != "resolve checkout top level for session keep directory" {
+			t.Errorf("purpose = %q, want the keep-directory checkout lookup", command.Purpose)
+		}
+		return core.CommandOutput{Status: 0, Stdout: []byte("\n/source\n"), Stderr: []byte{}}, nil
+	}}
+	id := "0123456789abcdef0123456789abcdef"
+	dir := t.TempDir()
+	archive := WriteNetworkCheckpointArchive(dir, id, 7)
+	legacyCheckpoint := archive
+	verified, err := checkpoint.VerifyArchiveStreaming(archive.ArchivePath)
+	requireNoError(t, err)
+	session := store.CheckpointTestSession(id)
+	session.State = core.SessionStateStopped
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: fmt.Sprintf("/workers/%s", id)}
+	projectDirectory := "/source"
+	session.ProjectDirectory = &projectDirectory
+	stale := archive
+	stale.ArchivePath = filepath.Join(dir, "gone.zip")
+	session.Checkpoint = &stale
+	operation := SourceRecoveryOperation(&session)
+	manifest := verified.Manifest
+	operation.SourceSnapshot = &core.MoveSourceSnapshot{
+		ArchivePath:       archive.ArchivePath,
+		Sha256:            archive.Sha256,
+		Manifest:          &manifest,
+		QueuedPrompts:     []core.CanonicalQueuedPrompt{},
+		Mailbox:           nil,
+		UncertainSteering: nil,
+	}
+	state := core.NewStateState()
+	state.EnvironmentOwners.Insert(id, id)
+	state.Sessions.Insert(id, session)
+	controller := &Controller{Config: core.DefaultConfig(), State: state}
+	requireNoError(t, store.SaveState(&controller.State))
+	empty := core.MaterializedSessionEmpty(id)
+	requireNoError(t, store.SaveMaterializedSession(&empty))
+
+	options := store.SessionResumeOptions{AdditionalMounts: nil, ResourceAllocation: nil, DiscardQueue: false}
+	err = store.WorkerTestScope(context.Background(), id, func(ctx context.Context) error {
+		_, err := controller.resumeSessionWithOrigin(
+			ctx, id, "missing-profile", "missing-target", options, nil, &operation, nil, sourceCheckout, func() {},
+		)
+		return err
+	})
+	if err == nil {
+		t.Fatal("resuming from the source snapshot succeeded")
+	}
+	if !strings.Contains(alternateErrorText(err), "missing-profile") {
+		t.Fatalf("snapshot branch should reach destination profile lookup: %s", alternateErrorText(err))
+	}
+	operation.SourceSnapshot = nil
+	operation.Checkpoint = &legacyCheckpoint
+	err = store.WorkerTestScope(context.Background(), id, func(ctx context.Context) error {
+		_, err := controller.resumeSessionWithOrigin(
+			ctx, id, "missing-profile", "missing-target", options, nil, &operation, nil,
+			&RefusingExecutor{Value: "legacy local archive"}, func() {},
+		)
+		return err
+	})
+	if err == nil {
+		t.Fatal("resuming from the legacy archive succeeded")
+	}
+	if !strings.Contains(alternateErrorText(err), "missing-profile") {
+		t.Fatalf("legacy archive should not contact its source: %s", alternateErrorText(err))
+	}
+}

@@ -34,26 +34,6 @@ func inMissingNativeHistoryChild(t *testing.T) bool {
 	return false
 }
 
-// missingNativeHistorySession is a session whose native conversation the
-// harness lost while its checkout and Mjolnir transcript survived: the state
-// issue #1710 is about.
-func missingNativeHistorySession(t *testing.T, directory string, sessionID string) (core.SessionRecord, string) {
-	t.Helper()
-	checkout := filepath.Join(directory, "retained checkout")
-	requireNoError(t, os.MkdirAll(checkout, 0o777))
-	root := filepath.Join("/worker roots", sessionID)
-	session := store.CheckpointTestSession(sessionID)
-	session.State = core.SessionStateError
-	nativeSessionID := "missing-native-thread"
-	session.NativeSessionID = &nativeSessionID
-	session.Checkpoint = nil
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
-	session.TargetTemplateID = "local-bare"
-	session.ProjectDirectory = &checkout
-	session.LastProfile = "codex"
-	return session, checkout
-}
-
 func missingNativeHistoryController(directory string, session core.SessionRecord) *Controller {
 	config := ResumeCompatibilityConfig()
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(directory, "profile-config"))
@@ -85,7 +65,7 @@ func TestMissingNativeHistoryWithoutACheckpointNamesTheKeptCheckoutAndFreshSessi
 	}
 	installIsolatedWriter(t)
 	sessionID := "0123456789abcdef0123456789abcdef"
-	session, checkout := missingNativeHistorySession(t, t.TempDir(), sessionID)
+	session, checkout := resumeOriginMissingNativeHistorySession(t, t.TempDir(), sessionID)
 	requireNoError(t, store.SaveSession(&session))
 	controller := missingNativeHistoryController(t.TempDir(), session)
 
@@ -146,7 +126,7 @@ func TestARecoveryArchiveForAnotherNativeSessionIsRefusedWithBothIdsAndTheFreshP
 	installIsolatedWriter(t)
 	directory := t.TempDir()
 	sessionID := "0123456789abcdef0123456789abcdef"
-	session, checkout := missingNativeHistorySession(t, directory, sessionID)
+	session, checkout := resumeOriginMissingNativeHistorySession(t, directory, sessionID)
 	archive := WriteCheckpointGateArchive(directory, sessionID, 3)
 	session.Checkpoint = &archive
 	different := "different-native-thread"
@@ -205,7 +185,7 @@ func TestRepairExistingEnvironmentKeepsTheMissingNativeHistoryInstruction(t *tes
 	}
 	installIsolatedWriter(t)
 	sessionID := "0123456789abcdef0123456789abcdef"
-	session, _ := missingNativeHistorySession(t, t.TempDir(), sessionID)
+	session, _ := resumeOriginMissingNativeHistorySession(t, t.TempDir(), sessionID)
 	requireNoError(t, store.SaveSession(&session))
 	controller := missingNativeHistoryController(t.TempDir(), session)
 
@@ -254,7 +234,7 @@ func TestAStartedResumeFailureForMissingNativeHistoryIsNotWrappedAsRetryable(t *
 	}
 	installIsolatedWriter(t)
 	sessionID := "0123456789abcdef0123456789abcdef"
-	session, _ := missingNativeHistorySession(t, t.TempDir(), sessionID)
+	session, _ := resumeOriginMissingNativeHistorySession(t, t.TempDir(), sessionID)
 	requireNoError(t, store.SaveSession(&session))
 	controller := missingNativeHistoryController(t.TempDir(), session)
 	message := "Codex has no native history for session 0123456789abcdef0123456789abcdef; the existing conversation or goal cannot be resumed. The session, checkout, and Mjolnir transcript were kept; read the transcript, export any work, and start a fresh session instead of retrying Resume."
