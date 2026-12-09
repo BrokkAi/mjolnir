@@ -7,6 +7,7 @@ package worker
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -606,6 +607,17 @@ func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabili
 	a.Reason = reason
 	if err := r.storeAssessment(a); err != nil {
 		return "", err
+	}
+	if a.Status == core.StatusScheduled {
+		// Storing the scheduled assessment armed the retry; record it in
+		// the conversation so it outlives the countdown.
+		retry := r.snapshot.CapacityRetry
+		if retry == nil || retry.Submitted {
+			return "", errors.New("scheduling a provider retry armed no retry")
+		}
+		if _, err := r.appendRelayEvent(nil, core.RelayObservationNotice{Message: retry.Notice()}); err != nil {
+			return "", err
+		}
 	}
 	if !suppressed {
 		decision := core.DecisionKeepCurrent

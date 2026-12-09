@@ -209,6 +209,37 @@ func TestServerRetryRequiresAJevVerdictAndRetriesWithBackoff(t *testing.T) {
 	}
 }
 
+// The countdown on the status line disappears once the retry is sent or
+// replaced, so the conversation must keep its own record of the schedule.
+func TestAScheduledProviderRetryLeavesARecordInTheConversation(t *testing.T) {
+	relay := capacityOpen(t, t.TempDir())
+	relay.setAcpReady(true)
+	setVerdictHarness(t, relay, core.HarnessKindAntigravity)
+	capacityStart(t, relay, "user-turn")
+	// Antigravity reports an exhausted model as an ordinary reply that ends
+	// the turn, with no failure record.
+	capacityFinish(t, relay, "user-turn", "\u26a0 Our servers are experiencing high traffic right now, please try again in a minute. "+
+		"(UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-xhigh on the server)", "EndTurn")
+	verdictPrepare(t, relay)
+	if reason := verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glideAnswer("retry_provider", nil)); reason != "server_retry_armed" {
+		t.Fatalf("reason %q", reason)
+	}
+	if _, armed := relay.CapacityRetryDeadline(); !armed {
+		t.Fatal("no retry armed")
+	}
+	materialized := reportingProjected(t, retainedEvents(relay))
+	var system []string
+	for _, item := range materialized.Transcript {
+		if body, ok := item.Body.(core.TranscriptBodySystem); ok {
+			system = append(system, body.Text)
+		}
+	}
+	want := `The provider is unavailable. Mjolnir will send "Continue" in 1m00s (retry 1). A message from you replaces this retry.`
+	if !slices.Contains(system, want) {
+		t.Fatalf("system lines %q, want %q", system, want)
+	}
+}
+
 func TestRetryDispatchesForEachHarnessAfterJevApproval(t *testing.T) {
 	configurations := []struct {
 		harness core.HarnessKind
