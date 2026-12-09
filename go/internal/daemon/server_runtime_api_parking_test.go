@@ -91,3 +91,39 @@ func parkingTestBackend(exports *parkingTestExports) *ApiBackend {
 	backend := NewApiBackend(client.NewSessionControl(apiControl{sessionID: "no-actor"}), noSessionStates, exports)
 	return &backend
 }
+
+func (e *parkingTestExports) ChildReview(context.Context, string) childReview {
+	if e.reviewUnknown.Load() {
+		return childReviewUnknown
+	}
+	if e.awaitingReview.Load() {
+		return childReviewOpen
+	}
+	return childReviewClosed
+}
+func (e *parkingTestExports) RuntimeProjection() (client.RuntimeProjection, bool, error) {
+	return client.RuntimeProjection{}, false, nil
+}
+
+type parkingViewSession struct {
+	client.SessionHandleBackend
+	id   string
+	view client.ManagedSessionView
+}
+
+func (s *parkingViewSession) SessionID() string                     { return s.id }
+func (s *parkingViewSession) View() client.ManagedSessionView       { return s.view }
+func (s *parkingViewSession) CloneBox() client.SessionHandleBackend { copy := *s; return &copy }
+func (s *parkingViewSession) IsStopped() bool                       { return false }
+
+type parkingViewControl struct {
+	id   string
+	view client.ManagedSessionView
+}
+
+func (c parkingViewControl) Session(_ context.Context, id string) (client.SessionHandle, error) {
+	if id != c.id {
+		return client.SessionHandle{}, errors.New("unknown session")
+	}
+	return client.NewSessionHandle(&parkingViewSession{id: id, view: c.view}), nil
+}
