@@ -178,11 +178,18 @@ func (s *daemonStorage) path() string { return s.root }
 // starting. The daemon then recreates every directory it needs, leaving
 // storage behind that teardown already removed and reported gone.
 func (s *daemonStorage) waitUntilOwned(deadline time.Time) bool {
+	return s.waitUntilOwnedWhile(deadline, func() {})
+}
+
+// waitUntilOwnedWhile is waitUntilOwned, calling poll between checks, for a
+// fixture that must keep serving its client while the daemon starts.
+func (s *daemonStorage) waitUntilOwnedWhile(deadline time.Time, poll func()) bool {
 	// Metadata is published only after the daemon owns the store. Taking the
 	// lock to probe startup can instead lock out that daemon's one admission
 	// attempt, making an otherwise isolated fixture fail.
 	metadata := filepath.Join(s.data, "daemon.json")
 	for {
+		poll()
 		if pid, ok := s.daemonPID(metadata); ok && processExists(pid) {
 			return true
 		}

@@ -56,22 +56,6 @@ func profileHomeFor(root string, kind core.HarnessKind) string {
 	return base
 }
 
-func mustWrite(t testing.TB, path string, contents []byte, mode os.FileMode) {
-	t.Helper()
-	if err := os.WriteFile(path, contents, mode); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func mustMkdirAll(t testing.TB, paths ...string) {
-	t.Helper()
-	for _, path := range paths {
-		if err := os.MkdirAll(path, 0o777); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 func installFakeManagedAntigravity(t testing.TB, root, script string) {
 	t.Helper()
 	kind := core.HarnessKindAntigravity
