@@ -2597,12 +2597,32 @@ func configuredCommand(command *CommandSpec) *exec.Cmd {
 		}
 	}
 	if socket, ok := SSHChildSocket(command); ok {
-		process.Env = append(process.Env, "SSH_AUTH_SOCK="+socket)
+		process.Env = withSSHAuthSock(process.Env, socket)
 	}
 	if command.Cwd != nil {
 		process.Dir = *command.Cwd
 	}
 	return process
+}
+
+// withSSHAuthSock is Rust's Command::env("SSH_AUTH_SOCK", socket) layered
+// over env: a nil env inherits this process's environment (appending to a nil
+// env would give the child only the socket, wiping PATH, HOME and the rest),
+// and any existing SSH_AUTH_SOCK entry is replaced rather than duplicated.
+func withSSHAuthSock(env []string, socket string) []string {
+	if env == nil {
+		env = os.Environ()
+	}
+	windows := runtime.GOOS == "windows"
+	replaced := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if name == "SSH_AUTH_SOCK" || (windows && strings.EqualFold(name, "SSH_AUTH_SOCK")) {
+			continue
+		}
+		replaced = append(replaced, entry)
+	}
+	return append(replaced, "SSH_AUTH_SOCK="+socket)
 }
 
 // targetsCommandEnvironment is the child's environment: the inherited one

@@ -32,6 +32,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 type runtimeManifest struct {
@@ -40,7 +41,7 @@ type runtimeManifest struct {
 }
 
 func (m *runtimeManifest) UnmarshalJSON(data []byte) error {
-	if err := requireFields(data, "version", "platforms"); err != nil {
+	if err := serdejson.RequireFields(data, "version", "platforms"); err != nil {
 		return err
 	}
 	type wire runtimeManifest
@@ -53,7 +54,7 @@ type runtimePlatform struct {
 }
 
 func (p *runtimePlatform) UnmarshalJSON(data []byte) error {
-	if err := requireFields(data, "library", "archives"); err != nil {
+	if err := serdejson.RequireFields(data, "library", "archives"); err != nil {
 		return err
 	}
 	type wire runtimePlatform
@@ -68,7 +69,7 @@ type runtimeArchive struct {
 }
 
 func (a *runtimeArchive) UnmarshalJSON(data []byte) error {
-	if err := requireFields(data, "url", "bytes", "sha256", "files"); err != nil {
+	if err := serdejson.RequireFields(data, "url", "bytes", "sha256", "files"); err != nil {
 		return err
 	}
 	type wire runtimeArchive
@@ -83,7 +84,7 @@ type runtimeFile struct {
 }
 
 func (f *runtimeFile) UnmarshalJSON(data []byte) error {
-	if err := requireFields(data, "source", "name", "bytes", "sha256"); err != nil {
+	if err := serdejson.RequireFields(data, "source", "name", "bytes", "sha256"); err != nil {
 		return err
 	}
 	type wire runtimeFile

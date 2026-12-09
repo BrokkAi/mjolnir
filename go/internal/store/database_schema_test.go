@@ -15,7 +15,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"modernc.org/sqlite"
@@ -4532,6 +4534,9 @@ func schemaTestReader(t testing.TB, path string) *reader {
 func TestStrictReadersAreReusedAndSeeLaterCommits(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
+	// openReaderStrict pools on every OS; discard the idle handles so the
+	// temp directory can be removed (Windows holds pooled files open).
+	t.Cleanup(func() { discardIdleReaders(path) })
 	schemaTestMust(t, schemaTestWriter(t, path).Close())
 	before := openedReaders.Load()
 	reader := schemaTestReader(t, path)
@@ -4588,6 +4593,7 @@ func TestIdleReadersFollowStoreReplacementAndSchemaChanges(t *testing.T) {
 	}
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(path) })
 	schemaTestMust(t, schemaTestWriter(t, path).Close())
 	addWorkspace(t, path, "old store")
 	schemaTestReader(t, path).Close()
@@ -5047,5 +5053,255 @@ func TestRevision188AddsGithubQueryStateBesideExistingWatchRows(t *testing.T) {
 		if rows := schemaTestInt(t, connection, "SELECT count(*) FROM "+table); rows != 0 {
 			t.Fatalf("%s: %d", table, rows)
 		}
+	}
+}
+
+// The bubble probe openReaderStrict uses to keep pooled connections'
+// database/sql opener goroutines out of synctest bubbles: false in the
+// ordinary test goroutine, true inside a bubble.
+func TestInSynctestBubbleDetectsOnlyBubbles(t *testing.T) {
+	if inSynctestBubble() {
+		t.Fatal("reported a bubble outside one")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		if !inSynctestBubble() {
+			t.Fatal("did not report the bubble it runs in")
+		}
+	})
+}
+
+func TestDiscardIdleReadersClosesPooledHandles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pooled.sqlite3")
+	writer, err := openWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+
+	reader, err := openReaderStrict(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+	discardIdleReaders(path)
+
+	idleReaders.Lock()
+	remaining := len(idleReaders.byPath[path])
+	idleReaders.Unlock()
+	if remaining != 0 {
+		t.Fatalf("discardIdleReaders left %d pooled readers, want 0", remaining)
+	}
+}
+
+func TestIdleReaderPoolSweepsDeletedTempStores(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows holds open SQLite files until closed")
+	}
+	deletedPath := filepath.Join(t.TempDir(), "deleted.sqlite3")
+	writer, err := openWriter(deletedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	reader, err := openReaderStrict(deletedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(deletedPath + suffix)
+	}
+
+	freshPath := filepath.Join(t.TempDir(), "fresh.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(freshPath) })
+	writer, err = openWriter(freshPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	reader, err = openReaderStrict(freshPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+
+	idleReaders.Lock()
+	_, stillPresent := idleReaders.byPath[deletedPath]
+	idleReaders.Unlock()
+	if stillPresent {
+		t.Fatalf("idleReaders still retained deleted store %s after a newer store closed", deletedPath)
+	}
+}
+
+func TestOpenReaderBootstrapsMissingAndUnmigratedTestStoreThenPools(t *testing.T) {
+	previous := testsAllowUnpooledReaders
+	testsAllowUnpooledReaders = false
+	t.Cleanup(func() { testsAllowUnpooledReaders = previous })
+
+	missingPath := filepath.Join(t.TempDir(), "nested", "mj.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(missingPath) })
+	first, err := openReader(missingPath)
+	if err != nil {
+		t.Fatalf("first openReader on missing test store failed: %v", err)
+	}
+	if first.home != nil {
+		first.Close()
+		t.Fatal("bootstrap reader must not return a writable handle to idleReaders")
+	}
+	first.Close()
+
+	before := openedReaders.Load()
+	second, err := openReader(missingPath)
+	if err != nil {
+		t.Fatalf("second openReader failed: %v", err)
+	}
+	second.Close()
+	third, err := openReader(missingPath)
+	if err != nil {
+		t.Fatalf("third openReader failed: %v", err)
+	}
+	third.Close()
+	if runtime.GOOS != "windows" {
+		if delta := openedReaders.Load() - before; delta != 1 {
+			t.Fatalf("subsequent openReader calls opened %d connections, want 1 (reused from pool)", delta)
+		}
+	}
+
+	concurrentPath := filepath.Join(t.TempDir(), "concurrent", "mj.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(concurrentPath) })
+	const concurrentReaders = 8
+	start := make(chan struct{})
+	errs := make(chan error, concurrentReaders+1)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		w, err := openWriter(concurrentPath)
+		if err != nil {
+			errs <- err
+			return
+		}
+		_ = w.Close()
+	}()
+	for range concurrentReaders {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			r, err := openReader(concurrentPath)
+			if err != nil {
+				errs <- err
+				return
+			}
+			r.Close()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent openWriter/openReader on fresh test store failed: %v", err)
+	}
+
+	// Replacing a previously verified store at the same path with an empty or
+	// unmigrated file must still bootstrap cleanly instead of trusting a stale
+	// verifiedSchemas entry.
+	discardIdleReaders(missingPath)
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(missingPath + suffix)
+	}
+	recreatedMissing, err := openReader(missingPath)
+	if err != nil {
+		t.Fatalf("openReader after removing verified store failed: %v", err)
+	}
+	recreatedMissing.Close()
+	discardIdleReaders(missingPath)
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(missingPath + suffix)
+	}
+	rawReplaced, err := OpenConnection(missingPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawReplaced.Exec("PRAGMA user_version = 0"); err != nil {
+		_ = rawReplaced.Close()
+		t.Fatal(err)
+	}
+	_ = rawReplaced.Close()
+	recreatedUnmigrated, err := openReader(missingPath)
+	if err != nil {
+		t.Fatalf("openReader after replacing verified store with unmigrated DB failed: %v", err)
+	}
+	recreatedUnmigrated.Close()
+
+	unmigratedPath := filepath.Join(t.TempDir(), "unmigrated.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(unmigratedPath) })
+	raw, err := OpenConnection(unmigratedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec("PRAGMA user_version = 0"); err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	_ = raw.Close()
+	migrated, err := openReader(unmigratedPath)
+	if err != nil {
+		t.Fatalf("openReader on unmigrated test store failed: %v", err)
+	}
+	migrated.Close()
+
+	futurePath := filepath.Join(t.TempDir(), "future.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(futurePath) })
+	writer, err := openWriter(futurePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	futureRev := schemaVersion + 1
+	if _, err := writer.Exec(
+		fmt.Sprintf(
+			"INSERT INTO schema_migrations(version, applied_at) VALUES (%d, '2026-01-01T00:00:00Z'); "+
+				"UPDATE schema_compatibility SET minimum_compatible_version = %d; "+
+				"PRAGMA user_version = %d;",
+			futureRev, futureRev, futureRev,
+		),
+	); err != nil {
+		_ = writer.Close()
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	if reader, err := openReader(futurePath); err == nil {
+		reader.Close()
+		t.Fatal("openReader must still refuse a future incompatible schema")
+	} else {
+		var mismatch core.StoreSchemaMismatch
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("future schema error = %v, want StoreSchemaMismatch", err)
+		}
+		if _, incompatible := mismatch.Reason.(core.StoreSchemaMismatchReasonIncompatible); !incompatible {
+			t.Fatalf("future schema reason = %T, want Incompatible", mismatch.Reason)
+		}
+	}
+
+	// Holding store A's init lock must not block opening an independent store B.
+	storeAPath := filepath.Join(t.TempDir(), "store-a.sqlite3")
+	storeBPath := filepath.Join(t.TempDir(), "store-b.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(storeBPath) })
+	initA, releaseA := acquireStoreInitLock(schemaCacheKey(storeAPath))
+	initA.Lock()
+	readerB, err := openReader(storeBPath)
+	initA.Unlock()
+	releaseA()
+	if err != nil {
+		t.Fatalf("openReader on independent store B failed while store A init lock was held: %v", err)
+	}
+	readerB.Close()
+
+	verifiedSchemas.Lock()
+	leakedLocks := len(verifiedSchemas.locks)
+	verifiedSchemas.Unlock()
+	if leakedLocks != 0 {
+		t.Fatalf("verifiedSchemas.locks retained %d entries after all opens finished, want 0", leakedLocks)
 	}
 }

@@ -1,0 +1,1383 @@
+//go:build linux || darwin
+
+// Port of mj-cli/tests/termination_pty.rs: the real `mj` dashboard runs on a
+// real pseudo-terminal against an isolated instance, answers terminal
+// queries the way a terminal does, and is observed through the screen a user
+// would see and the terminal modes it leaves behind.
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/charmbracelet/x/xpty"
+	"golang.org/x/sys/unix"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// Empty-session text that appears after the combined dashboard is ready.
+const readyMarker = "No live session"
+
+const (
+	// Fixture setup includes daemon initialization; interaction and exit remain bounded separately.
+	startupTimeout           = 30 * time.Second
+	ptyTimeout               = 5 * time.Second
+	deviceAttributesQuery    = "\x1b[?u\x1b[c"
+	deviceAttributesResponse = "\x1b[?1;2c"
+	// backgroundQuery is the terminal-background question mj asks first, and
+	// backgroundResponse is this fixture terminal's answer: a white
+	// background, then device attributes.
+	backgroundQuery    = "\x1b]11;?\x1b\\\x1b[c"
+	backgroundResponse = "\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[?1;2c"
+	// launchRelease: a local-target fixture's launches wait in the daemon
+	// until this file exists.
+	launchRelease = "release-launch"
+	// firstRunCheckRelease: a first-run fixture's doctor check waits until
+	// this file exists.
+	firstRunCheckRelease = "release-first-run-check"
+	firstRunCheckStarted = "first-run-check-started"
+)
+
+// The detach chord: `ctrl+b` (byte 0x02) then `q`. The prefix is matched as
+// Control on every platform, so this needs no per-platform encoding.
+const quitKey = "\x02q"
+
+// The create-session chord: the prefix then `c`.
+const newSessionKey = "\x02c"
+
+// mouseCaptureEnable and mouseCaptureDisable are the DECSET pairs the
+// dashboard writes to switch mouse capture on and off. Both are single
+// writes, so any one sequence stands for the whole switch.
+var mouseCaptureEnable = []string{"\x1b[?1000h", "\x1b[?1002h", "\x1b[?1003h", "\x1b[?1015h", "\x1b[?1006h"}
+var mouseCaptureDisable = []string{"\x1b[?1006l", "\x1b[?1015l", "\x1b[?1003l", "\x1b[?1002l", "\x1b[?1000l"}
+
+// failer is what a fixture helper reports a failure to: Rust panics, a test
+// of a helper's own failure supplies one that panics too.
+type failer interface {
+	Helper()
+	Fatalf(format string, args ...any)
+}
+
+// lastIndex is the last offset at which any of sequences appears, so ordering
+// against the alternate-screen leave does not depend on which one the write
+// ended on.
+func lastIndex(t failer, output string, sequences []string) int {
+	t.Helper()
+	last := -1
+	for _, sequence := range sequences {
+		if index := strings.LastIndex(output, sequence); index > last {
+			last = index
+		}
+	}
+	if last < 0 {
+		t.Fatalf("missing mouse capture disable: %q", output)
+	}
+	return last
+}
+
+// reapChild is a process killed and reaped when its owner is dropped.
+type reapChild struct {
+	*child
+}
+
+func startReapChild(t testing.TB, command *exec.Cmd) *reapChild {
+	t.Helper()
+	if err := command.Start(); err != nil {
+		t.Fatalf("spawn %s: %v", command.Path, err)
+	}
+	started := &child{command: command, done: make(chan struct{})}
+	go func() {
+		_ = command.Wait()
+		started.state = command.ProcessState
+		close(started.done)
+	}()
+	return &reapChild{started}
+}
+
+func readTermios(t failer, file *os.File) *unix.Termios {
+	t.Helper()
+	value, err := unix.IoctlGetTermios(int(file.Fd()), ioctlGetTermios)
+	if err != nil {
+		t.Fatalf("read termios: %v", err)
+	}
+	return value
+}
+
+// drain takes what the program has written, answering nothing. It reads only
+// what is ready, as Rust's nonblocking master does: the descriptor is polled
+// first, so the read cannot wait.
+func drain(t failer, master *os.File, output *ptyOutput) {
+	t.Helper()
+	buffer := make([]byte, 4096)
+	fd := int(master.Fd())
+	for {
+		polls := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		ready, err := unix.Poll(polls, 0)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("poll PTY output: %v", err)
+		}
+		if ready == 0 {
+			return
+		}
+		n, err := unix.Read(fd, buffer)
+		switch {
+		case errors.Is(err, syscall.EINTR), errors.Is(err, syscall.EAGAIN):
+			continue
+		// Linux returns EIO when the slave side closes.
+		case errors.Is(err, syscall.EIO):
+			return
+		case err != nil:
+			t.Fatalf("read PTY output: %v", err)
+		case n == 0:
+			return
+		}
+		output.extend(buffer[:n])
+	}
+}
+
+func waitForReady(t failer, c *child, master *os.File, output *ptyOutput, marker string) {
+	t.Helper()
+	waitForOutputUntil(t, master, output, expectedOutput{kind: visible, marker: marker}, time.Now().Add(startupTimeout), c)
+}
+
+func waitForOutput(t failer, master *os.File, output *ptyOutput, marker string, deadline time.Time) {
+	t.Helper()
+	waitForOutputUntil(t, master, output, expectedOutput{kind: bytesSeen, marker: marker}, deadline, nil)
+}
+
+func waitForScreen(t failer, master *os.File, output *ptyOutput, marker string, deadline time.Time) {
+	t.Helper()
+	waitForOutputUntil(t, master, output, expectedOutput{kind: visible, marker: marker}, deadline, nil)
+}
+
+func waitForWizardClose(t failer, master *os.File, output *ptyOutput) {
+	t.Helper()
+	waitForOutputUntil(t, master, output, expectedOutput{kind: hidden, marker: "New session"}, time.Now().Add(ptyTimeout), nil)
+}
+
+type expectedKind int
+
+const (
+	bytesSeen expectedKind = iota
+	visible
+	hidden
+)
+
+// expectedOutput is what a wait is for: raw bytes the program wrote, text
+// visible on the screen, or text gone from it.
+type expectedOutput struct {
+	kind   expectedKind
+	marker string
+}
+
+func (e expectedOutput) String() string {
+	name := [...]string{"Bytes", "Visible", "Hidden"}[e.kind]
+	return fmt.Sprintf("%s(%q)", name, e.marker)
+}
+
+func (e expectedOutput) matches(output *ptyOutput) bool {
+	switch e.kind {
+	case bytesSeen:
+		return bytes.Contains(output.raw, []byte(e.marker))
+	case visible:
+		return strings.Contains(output.screen.contents(), e.marker)
+	default:
+		return !strings.Contains(output.screen.contents(), e.marker)
+	}
+}
+
+// answerTerminal does what the fixture terminal does whenever it is polled:
+// take the program's output and answer the queries it has asked.
+func answerTerminal(t failer, master *os.File, output *ptyOutput) {
+	t.Helper()
+	output.timeline.polled()
+	drain(t, master, output)
+	if output.backgroundQueryNeedsAnswer([]byte(backgroundQuery)) {
+		if _, err := master.WriteString(backgroundResponse); err != nil {
+			t.Fatalf("answer terminal background query: %v", err)
+		}
+		output.answeredBackgroundQuery = true
+		output.timeline.note("answered the background query")
+		now := time.Now()
+		output.timeline.awaitingNextQuery = &now
+	}
+	if output.deviceQueryNeedsAnswer([]byte(deviceAttributesQuery)) {
+		if _, err := master.WriteString(deviceAttributesResponse); err != nil {
+			t.Fatalf("answer terminal device attributes query: %v", err)
+		}
+		output.answeredDeviceQuery = true
+		output.timeline.note("answered the device attributes query")
+		output.timeline.awaitingNextQuery = nil
+	}
+	// The dashboard asks its next question as soon as it has read the answer
+	// to the first, within milliseconds. Record who holds the terminal while
+	// it is still waiting, since by the time a test fails that has passed.
+	if answered := output.timeline.awaitingNextQuery; answered != nil && time.Since(*answered) > 300*time.Millisecond {
+		output.timeline.awaitingNextQuery = nil
+		output.timeline.note("the background answer was still unread after 300ms: " + terminalSnapshot(master))
+	}
+}
+
+// terminalSnapshot is who holds the fixture terminal and what it has not
+// read: the evidence when bytes the fixture wrote do not reach the dashboard.
+func terminalSnapshot(master *os.File) string {
+	slavePath, err := slaveName(int(master.Fd()))
+	if err != nil {
+		return fmt.Sprintf("no terminal name: %v", err)
+	}
+	group, _ := unix.IoctlGetInt(int(master.Fd()), unix.TIOCGPGRP)
+	snapshot := fmt.Sprintf("%s: foreground group %d", slavePath, group)
+	slave, err := os.OpenFile(slavePath, os.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		snapshot += fmt.Sprintf(", open: %v", err)
+	} else {
+		defer slave.Close()
+		unread, _ := unix.IoctlGetInt(int(slave.Fd()), ioctlInputQueue)
+		modes, modesErr := unix.IoctlGetTermios(int(slave.Fd()), ioctlGetTermios)
+		if modesErr == nil {
+			snapshot += fmt.Sprintf(", %d input bytes unread, canonical=%t echo=%t", unread,
+				uint64(modes.Lflag)&unix.ICANON != 0, uint64(modes.Lflag)&unix.ECHO != 0)
+		}
+	}
+	terminal := strings.TrimPrefix(slavePath, "/dev/")
+	processes, err := core.RunWithInput(exec.Command("ps", "-axo", "pid,ppid,pgid,tpgid,stat,tty,command"), nil)
+	if err != nil {
+		return snapshot + fmt.Sprintf(", ps: %v", err)
+	}
+	for _, line := range strings.Split(string(processes.Stdout), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 5 && fields[5] == terminal {
+			snapshot += "\n    " + truncateRunes(line, 200)
+		}
+	}
+	return snapshot
+}
+
+func truncateRunes(text string, limit int) string {
+	runes := []rune(text)
+	if len(runes) > limit {
+		return string(runes[:limit])
+	}
+	return text
+}
+
+func waitForOutputUntil(t failer, master *os.File, output *ptyOutput, expected expectedOutput, deadline time.Time, startup *child) {
+	t.Helper()
+	started := time.Now()
+	slow := false
+	for {
+		answerTerminal(t, master, output)
+		if expected.matches(output) {
+			return
+		}
+		// An interaction is answered within a frame or two. Record who holds
+		// the terminal while this one is still unanswered.
+		if startup == nil && !slow && time.Since(started) > 2*time.Second {
+			slow = true
+			output.timeline.note(fmt.Sprintf("%s not seen after 2s: %s", expected, terminalSnapshot(master)))
+		}
+		if startup != nil {
+			if status := startup.tryWait(); status != nil {
+				t.Fatalf("PTY child %d exited during startup with %s; expected %s; screen: %s; output: %q",
+					startup.id(), status, expected, output.screen.contents(), output.raw)
+			}
+		}
+		if !time.Now().Before(deadline) {
+			phase := "interaction"
+			if startup != nil {
+				phase = "dashboard startup"
+			}
+			t.Fatalf("PTY child did not reach %s; phase: %s; the terminal %s; screen: %s; output: %q",
+				expected, phase, output.timeline, output.screen.contents(), output.raw)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func waitForExit(t failer, c *child, master *os.File, output *ptyOutput, reason string) *os.ProcessState {
+	t.Helper()
+	deadline := time.Now().Add(ptyTimeout)
+	for {
+		drain(t, master, output)
+		if status := c.tryWait(); status != nil {
+			return status
+		}
+		if !time.Now().Before(deadline) {
+			signalStatus := "unavailable"
+			if status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", c.id())); err == nil {
+				var kept []string
+				for _, line := range strings.Split(string(status), "\n") {
+					for _, prefix := range []string{"State:", "Threads:", "SigQ:", "SigPnd:", "ShdPnd:", "SigBlk:", "SigIgn:", "SigCgt:"} {
+						if strings.HasPrefix(line, prefix) {
+							kept = append(kept, line)
+							break
+						}
+					}
+				}
+				signalStatus = strings.Join(kept, ", ")
+			}
+			t.Fatalf("PTY child did not exit after %s; process status: %s; output: %q", reason, signalStatus, output.raw)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// dashboardPty is a dashboard running on a PTY: Rust's DashboardPty, whose
+// drop order (the child, then the storage) is the order the cleanups run.
+type dashboardPty struct {
+	t               testing.TB
+	pty             *xpty.UnixPty
+	master          *os.File
+	slave           *os.File
+	originalTermios *unix.Termios
+	child           *reapChild
+	// output is everything the dashboard wrote, from its first byte: the
+	// fixture reads and answers the terminal while it waits for the daemon.
+	output  *ptyOutput
+	storage *daemonStorage
+	dropped bool
+}
+
+func (d *dashboardPty) takeOutput() *ptyOutput {
+	taken := d.output
+	d.output = newPtyOutput()
+	return taken
+}
+
+// drop is Rust's drop of the fixture: the dashboard is killed and reaped
+// before its storage is torn down. It runs once, however the test ends.
+func (d *dashboardPty) drop() {
+	if d.dropped {
+		return
+	}
+	d.dropped = true
+	if d.child != nil {
+		d.child.kill()
+	}
+	d.storage.close()
+	_ = d.pty.Close()
+}
+
+func spawnDashboardPty(t *testing.T) *dashboardPty {
+	return spawnDashboardPtyWithIdleExit(t, true)
+}
+
+func spawnDashboardPtyWithIdleExit(t *testing.T, exitWhenIdle bool) *dashboardPty {
+	return spawnDashboardPtyFixture(t, exitWhenIdle, false)
+}
+
+func spawnDashboardPtyFixture(t *testing.T, exitWhenIdle, pendingSession bool) *dashboardPty {
+	return spawnDashboardPtyWithLocalTarget(t, exitWhenIdle, pendingSession, false)
+}
+
+func spawnDashboardPtyWithLocalTarget(t *testing.T, exitWhenIdle, pendingSession, localTarget bool) *dashboardPty {
+	return spawnDashboardPtyWithPrefix(t, exitWhenIdle, pendingSession, localTarget, nil)
+}
+
+func spawnDashboardPtyWithPrefix(t *testing.T, exitWhenIdle, pendingSession, localTarget bool, prefix *string) *dashboardPty {
+	return spawnDashboardPtyWithSetup(t, exitWhenIdle, pendingSession, localTarget, prefix, setupDone)
+}
+
+// setup is what the fixture installation says about first-run setup when
+// the dashboard asks its daemon.
+type setup int
+
+const (
+	// setupDone is an existing installation: a written configuration and no
+	// marker.
+	setupDone setup = iota
+	// setupFirstRun is a new installation whose setup is pending.
+	setupFirstRun
+	// setupAnswerHeld is an existing installation whose setup marker is a
+	// named pipe, so the daemon cannot answer whether setup is due until the
+	// test writes it.
+	setupAnswerHeld
+)
+
+func spawnDashboardPtyWithSetup(t *testing.T, exitWhenIdle, pendingSession, localTarget bool, prefix *string, mode setup) *dashboardPty {
+	return spawnDashboardPtyWithSetupAndArgs(t, exitWhenIdle, pendingSession, localTarget, prefix, nil, mode, nil)
+}
+
+func spawnDashboardPtyWithSetupAndArgs(t *testing.T, exitWhenIdle, pendingSession, localTarget bool, prefix *string, theme core.ThemeChoice, mode setup, args []string) *dashboardPty {
+	t.Helper()
+	root := newTempRoot(t, "mj-pty-")
+	configDirectory := filepath.Join(root, "config/hel")
+	dataDirectory := filepath.Join(root, "data/hel")
+	storage := newDaemonStorage(t, root, configDirectory, dataDirectory)
+	configRoot := filepath.Join(root, "config")
+	mustMkdirAll(t, filepath.Join(configRoot, "hel"))
+	mustWrite(t, filepath.Join(configRoot, "hel/config.toml"), []byte(`version = 1
+
+[phone]
+enabled = false
+
+[profiles.codex]
+kind = "codex"
+home = "/profiles/codex"
+# Keep this terminal test independent from any Codex installation on the host.
+environment = { PATH = "/hel-termination-test-no-executables" }
+
+[bundles.hel]
+primary_repo = "hel"
+
+[[bundles.hel.repositories]]
+id = "hel"
+github = "BrokkAi/hel"
+destination = "hel"
+
+[targets.podman]
+kind = "local-podman"
+image = "ubuntu:24.04"
+`), 0o666)
+	// This fixture represents an installed Codex profile. Keep its home
+	// inside the isolated test tree so availability checks see a real home.
+	profileHome := filepath.Join(root, "codex-profile")
+	mustMkdirAll(t, profileHome)
+	// Every fixture here stands for a machine that has run a daemon, which is
+	// what keeps the first-launch placement question away. A setup marker
+	// alone does not: `mj setup` writes one without starting a daemon.
+	dataDirectory = filepath.Join(root, "data/hel")
+	mustMkdirAll(t, dataDirectory)
+	mustWrite(t, filepath.Join(dataDirectory, "mj.sqlite3"), nil, 0o666)
+	configPath := filepath.Join(configRoot, "hel/config.toml")
+	editConfig := func(edit func(config *core.Config)) {
+		t.Helper()
+		config, err := core.ConfigLoadFrom(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(&config)
+		if err := config.SaveTo(configPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	editConfig(func(config *core.Config) {
+		profile := config.Profiles["codex"]
+		profile.Home = profileHome
+		config.Profiles["codex"] = profile
+	})
+	if prefix != nil {
+		editConfig(func(config *core.Config) { config.Keys.Prefix = *prefix })
+	}
+	if theme != nil {
+		editConfig(func(config *core.Config) { config.Theme = theme })
+	}
+	if localTarget {
+		home := filepath.Join(root, "codex")
+		mustMkdirAll(t, home)
+		// This test checks session creation, not a real Node/Codex install.
+		tools := filepath.Join(root, "tools")
+		mustMkdirAll(t, tools)
+		core.InstallFakeCommand(tools, "node", "#!/bin/sh\nexit 0\n")
+		// The daemon's launch preflight runs npm after registering the
+		// session. Every launch waits there until the test releases it, so
+		// each is still in progress whatever the load. The daemon waits for
+		// these commands on its blocking pool, so holding both launches
+		// leaves the fixture's two async workers serving the dashboard.
+		release := filepath.Join(root, launchRelease)
+		core.InstallFakeCommand(tools, "npm",
+			fmt.Sprintf("#!/bin/sh\nwhile [ ! -e '%s' ]; do /bin/sleep 0.05; done\nexit 0\n", release))
+		editConfig(func(config *core.Config) {
+			profile := config.Profiles["codex"]
+			profile.Home = home
+			profile.Environment.Insert("PATH", tools)
+			config.Profiles["codex"] = profile
+			config.Targets = map[string]core.TargetTemplate{}
+			// Exercise target selection even when the host has no container engines.
+			// With just one usable target, the wizard correctly skips that step.
+			for _, id := range []string{"localhost", "localhost-alternative"} {
+				config.Targets[id] = core.TargetTemplateLocalBare{}
+			}
+		})
+	}
+	marker := filepath.Join(root, "data/hel/setup-state")
+	if mode == setupAnswerHeld {
+		mustMkdirAll(t, filepath.Join(root, "data/hel"))
+		if err := syscall.Mkfifo(marker, 0o600); err != nil {
+			t.Fatalf("create the setup marker pipe: %v", err)
+		}
+	}
+	if mode == setupFirstRun {
+		mustWrite(t, configPath, []byte("version = 14\n[phone]\nenabled = false\n\n[targets.docker]\nkind = \"docker\"\nmachine = \"local\"\nimage = \"ubuntu:24.04\"\n"), 0o666)
+		mustMkdirAll(t, filepath.Dir(marker))
+		mustWrite(t, marker, []byte("pending\n"), 0o666)
+		tools := filepath.Join(root, "first-run-tools")
+		mustMkdirAll(t, tools, filepath.Join(root, ".codex"), filepath.Join(root, ".claude"))
+		core.InstallFakeCommand(tools, "codex", "#!/bin/sh\nexit 0\n")
+		core.InstallFakeCommand(tools, "claude", "#!/bin/sh\nexit 1\n")
+		// Hold the doctor image check after setup completes, so the welcome
+		// remains interactive while the first-run checks are in progress.
+		// Docker, unlike local Podman, is checked on Linux and macOS hosts.
+		core.InstallFakeCommand(tools, "docker", fmt.Sprintf(
+			"#!/bin/sh\ncase \"$1\" in\n  info) echo '{\"ServerVersion\":\"27.0.0\",\"OSType\":\"linux\"}' ;;\n  image) : > '%s'; while [ ! -e '%s' ]; do /bin/sleep 0.05; done; exit 1 ;;\n  *) exit 1 ;;\nesac\n",
+			filepath.Join(root, firstRunCheckStarted), filepath.Join(root, firstRunCheckRelease)))
+		// Platform detection is part of first-run setup, and this fixture
+		// deliberately gives the child a restricted PATH.
+		core.InstallFakeCommand(tools, "uname", "#!/bin/sh\nprintf 'Linux x86_64\\n'\n")
+		for _, name := range []string{"node", "npm"} {
+			core.InstallFakeCommand(tools, name, "#!/bin/sh\necho 24.0.0\n")
+		}
+	}
+	var seededWorkspace *string
+	if pendingSession {
+		database := filepath.Join(root, "data/hel/mj.sqlite3")
+		workspace, err := store.CreateWorkspaceAt(database, "Pending session test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A durable session that the manager cannot yet adopt. No provider or
+		// container process is needed to exercise the dashboard wait path.
+		var session core.SessionRecord
+		if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+			"id": "pending-session", "workspace_id": %q,
+			"title": "Pending session", "harness_kind": "codex",
+			"last_profile": "codex", "bundle_id": "hel", "target_template_id": "podman",
+			"state": "running", "created_at": "2026-09-07T00:00:00Z", "updated_at": "2026-09-07T00:00:00Z"
+		}`, workspace.ID)), &session); err != nil {
+			t.Fatal(err)
+		}
+		state := core.NewStateState()
+		state.Sessions.Insert(session.ID, session)
+		if err := store.SaveStateTo(database, &state); err != nil {
+			t.Fatal(err)
+		}
+		seededWorkspace = &workspace.Name
+	}
+	pty, err := xpty.NewUnixPty(ptyColumns, ptyRows)
+	if err != nil {
+		t.Fatalf("create PTY: %v", err)
+	}
+	// Until the fixture owns the PTY, a failing setup closes both descriptors
+	// here; the fixture's own cleanup closes them afterwards.
+	handedOff := false
+	t.Cleanup(func() {
+		if !handedOff {
+			_ = pty.Close()
+		}
+	})
+	master, slave := pty.Master(), pty.Slave()
+	originalTermios := readTermios(t, slave)
+
+	// These tests exercise dashboard lifecycle, not worker execution. An explicit
+	// failing worker keeps startup independent of installed workers and avoids
+	// copying and hashing large debug binaries for every parallel fixture. It
+	// carries this build's stamp, because a mismatched override is an error.
+	worker := filepath.Join(root, "fixture-worker")
+	core.InstallFakeWorkerFrom(fakeWorkerDispatcher(t), root, "fixture-worker", "#!/bin/sh\necho 'PTY fixture cannot launch workers' >&2\nexit 1\n")
+	command := mjCommand(t)
+	setEnv(command, "MJ_WORKER_BINARY", worker)
+	// Every launch detects agent profiles from HOME and PATH, so no fixture
+	// may see the host's own agent homes or installed agent commands.
+	var tools string
+	if mode == setupFirstRun {
+		tools = filepath.Join(root, "first-run-tools")
+	} else {
+		tools = filepath.Join(root, "fixture-tools")
+		mustMkdirAll(t, tools)
+		// Startup probes use these host commands, including the storage
+		// capacity script and process scan. Keep PATH isolated from agents.
+		for _, name := range []string{"uname", "git", "sh", "awk", "dirname", "ps"} {
+			found, err := exec.LookPath(name)
+			if err != nil {
+				t.Fatalf("find host %s: %v", name, err)
+			}
+			if err := os.Symlink(found, filepath.Join(tools, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	agentIsolationUnder(t, root).apply(command)
+	// These tests assert the bytes the real dashboard paints, so a host-wide
+	// NO_COLOR setting must not turn every frame monochrome.
+	unsetEnv(command, "NO_COLOR")
+	// A failing fixture prints its logs; this adds how long the dashboard
+	// waited for the terminal's background and what it received.
+	setEnv(command, "RUST_LOG", "info,mj::terminal_background=debug")
+	setEnv(command, "PATH", tools)
+	command.Args = append(command.Args, "--instance", "terminal-regression")
+	command.Args = append(command.Args, args...)
+	ownTestDaemons(command)
+	if seededWorkspace != nil {
+		command.Args = append(command.Args, "--workspace", *seededWorkspace)
+	}
+	command.Dir = root
+	command.Stdin, command.Stdout, command.Stderr = slave, slave, slave
+	setEnv(command, "MJ_CONFIG_DIR", filepath.Join(configRoot, "hel"))
+	setEnv(command, "MJ_DATA_DIR", filepath.Join(root, "data/hel"))
+	if exitWhenIdle {
+		setEnv(command, "MJ_DAEMON_EXIT_WHEN_IDLE", "1")
+	} else {
+		unsetEnv(command, "MJ_DAEMON_EXIT_WHEN_IDLE")
+		unsetEnv(command, "HEL_DAEMON_EXIT_WHEN_IDLE")
+	}
+	// The dashboard is its own session with the PTY as its controlling
+	// terminal, so terminal queries use this fixture's PTY, including when
+	// the tests were launched from an interactive terminal.
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	fixture := &dashboardPty{
+		t: t, pty: pty, master: master, slave: slave, originalTermios: originalTermios,
+		child: startReapChild(t, command), storage: storage,
+	}
+	// Dropped first: the dashboard goes before its storage does.
+	t.Cleanup(fixture.drop)
+	handedOff = true
+	// The dashboard starts its daemon in the background. Handing this fixture
+	// over before that daemon owns the store would let teardown finish first,
+	// and the daemon would then recreate the storage that teardown removed.
+	// Meanwhile the fixture keeps acting as the terminal: the dashboard asks
+	// for the background before its daemon is ready, and waits two seconds.
+	output := newPtyOutput()
+	if !storage.waitUntilOwnedWhile(time.Now().Add(30*time.Second), func() { answerTerminal(t, master, output) }) {
+		t.Fatal("daemon never took the fixture store")
+	}
+	output.timeline.note("the daemon took the store")
+	fixture.output = output
+	return fixture
+}
+
+func TestScreenWaitsFollowCursorRedrawsAndDoNotMatchErasedText(t *testing.T) {
+	output := newPtyOutput()
+	data := bytes.Repeat([]byte("\x1b[1;1Hworking"), 6000)
+	data = append(data, "\x1b[2J\x1b[5;10HNew\x1b[5;14Hworkspace\x1b[6;10Hcafé"...)
+	if len(data) <= 65536 {
+		t.Fatalf("the fixture is only %d bytes", len(data))
+	}
+	// Small chunks split both escape sequences and UTF-8 characters.
+	for start := 0; start < len(data); start += 7 {
+		output.extend(data[start:min(start+7, len(data))])
+	}
+	if (expectedOutput{kind: bytesSeen, marker: "New workspace"}).matches(output) {
+		t.Fatal("the raw bytes contain the contiguous text")
+	}
+	if !(expectedOutput{kind: visible, marker: "New workspace"}).matches(output) {
+		t.Fatal("the screen does not show the redrawn text")
+	}
+	if !strings.Contains(output.screen.contents(), "café") {
+		t.Fatal("the screen lost a split UTF-8 character")
+	}
+
+	output.clear()
+	if len(output.raw) != 0 {
+		t.Fatal("clear kept the raw capture")
+	}
+	if !(expectedOutput{kind: visible, marker: "New workspace"}).matches(output) {
+		t.Fatal("clear forgot the screen cells")
+	}
+	output.extend([]byte("\x1b[5;10H\x1b[K"))
+	if !(expectedOutput{kind: hidden, marker: "New workspace"}).matches(output) {
+		t.Fatal("erased text still matches")
+	}
+	if !strings.Contains(output.screen.contents(), "café") {
+		t.Fatal("erasing a row removed another")
+	}
+}
+
+func TestAnOpenTerminalAutomaticallyReexecsAfterAnUpgrade(t *testing.T) {
+	fixture := spawnDashboardPtyWithIdleExit(t, false)
+	output := fixture.takeOutput()
+	waitForReady(t, fixture.child.child, fixture.master, output, readyMarker)
+	output.clear()
+	metadataPath := filepath.Join(fixture.storage.path(), "data/hel/daemon.json")
+	metadata := readDaemonMetadata(t, metadataPath)
+	// Advertise a newer release while retaining the real daemon and executable.
+	// This drives the actual keep-alive, terminal teardown, exec, and restore.
+	metadata.BuildVersion = "999.0.0"
+	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.AtomicWrite(metadataPath, encoded); err != nil {
+		t.Fatal(err)
+	}
+	waitForOutput(t, fixture.master, output, "reconnecting this terminal", time.Now().Add(startupTimeout))
+	waitForScreen(t, fixture.master, output, readyMarker, time.Now().Add(startupTimeout))
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		drain(t, fixture.master, output)
+		if fixture.child.tryWait() != nil {
+			t.Fatal("the upgraded terminal exited")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if count := strings.Count(output.String(), "reconnecting this terminal"); count != 1 {
+		t.Fatalf("the same daemon must not cause an exec loop: %d reconnects", count)
+	}
+	handoff := filepath.Join(fixture.storage.path(), "data/hel/terminal-upgrades", fmt.Sprintf("%d.json", fixture.child.id()))
+	if exists(handoff) {
+		t.Fatal("the replacement must consume its handoff")
+	}
+	if _, err := fixture.master.WriteString(quitKey); err != nil {
+		t.Fatal(err)
+	}
+	status := waitForExit(t, fixture.child.child, fixture.master, output, "quit upgraded terminal")
+	if !status.Success() {
+		t.Fatalf("the upgraded terminal exited with %s", status)
+	}
+	if got, want := stableLocalFlags(uint64(readTermios(t, fixture.master).Lflag)), stableLocalFlags(uint64(fixture.originalTermios.Lflag)); got != want {
+		t.Fatalf("local flags %#x, want %#x", got, want)
+	}
+}
+
+func TestPanickingDashboardFixtureReapsTheDashboardBeforeRemovingStorage(t *testing.T) {
+	fixture := spawnDashboardPty(t)
+	output := fixture.takeOutput()
+	waitForReady(t, fixture.child.child, fixture.master, output, readyMarker)
+	root := fixture.storage.path()
+	pid := int(fixture.child.id())
+	// The fixture is dropped while the panic unwinds, as a Rust value is.
+	var panicked any
+	func() {
+		defer func() { panicked = recover() }()
+		defer fixture.drop()
+		panic("exercise dashboard fixture unwinding")
+	}()
+	if panicked == nil {
+		t.Fatal("the fixture scope did not panic")
+	}
+	if exists(root) {
+		t.Fatal("dashboard fixture storage survived cleanup")
+	}
+	// The owned dashboard child must have been killed and reaped by its guard.
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("kill(%d, 0) = %v, want ESRCH", pid, err)
+	}
+}
+
+// Auto asks the terminal for its background before reading any input. The
+// fixture terminal reports white, so the dashboard paints Light's panels and
+// never Midnight's, and the reply is not typed into the screen.
+func TestAutoThemePaintsLightOnATerminalThatReportsAWhiteBackground(t *testing.T) {
+	fixture := spawnDashboardPtyWithSetupAndArgs(t, true, false, false, nil, core.ThemeChoiceAuto{}, setupDone, nil)
+	output := fixture.takeOutput()
+	waitForReady(t, fixture.child.child, fixture.master, output, readyMarker)
+	painted := func(background string) bool { return bytes.Contains(output.raw, []byte(background)) }
+	if !painted("48;2;251;250;247m") {
+		t.Fatalf("Light's panel surface was never painted; the terminal %s; output: %q", output.timeline, output.raw)
+	}
+	if painted("48;2;22;27;30m") {
+		t.Fatalf("Midnight's panel surface was painted; output: %q", output.raw)
+	}
+	if screen := output.screen.contents(); strings.Contains(screen, "rgb:") {
+		t.Fatalf("the reply reached the screen: %s", screen)
+	}
+}
+
+func TestFixtureTeardownBeforeTheDashboardIsReadyRemovesItsStorage(t *testing.T) {
+	// Tearing down as soon as the daemon owns the store can catch it before it
+	// publishes the metadata a stop request needs. Leaving it running there is
+	// what leaked one storage directory for every interrupted terminal test.
+	fixture := spawnDashboardPty(t)
+	root := fixture.storage.path()
+	fixture.drop()
+	// Removal is not enough on its own: a daemon that outlives teardown
+	// recreates the tree it needs, which left storage behind even when
+	// teardown reported success.
+	for range 20 {
+		if exists(root) {
+			t.Fatalf("fixture storage survived or returned after teardown: %s", root)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestEmptyWorkspaceWaitsForExplicitNewBeforeCreatingASession(t *testing.T) {
+	fixture := spawnDashboardPtyWithLocalTarget(t, false, false, true)
+	master, output, root := fixture.master, fixture.output, fixture.storage.path()
+	// Declared after the fixture so that it drops first: the daemon's held
+	// launches must finish before teardown stops it, even when this fails.
+	heldLaunch := releaseOnDrop(t, filepath.Join(root, launchRelease))
+	database := filepath.Join(root, "data/hel/mj.sqlite3")
+	waitForReady(t, fixture.child.child, master, output, readyMarker)
+	// Ordinary background ticks must leave
+	// the workspace empty until the user explicitly starts work.
+	time.Sleep(1100 * time.Millisecond)
+	drain(t, master, output)
+	state, err := store.LoadStateFrom(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Sessions.Len() != 0 {
+		t.Fatal("a background tick created a session")
+	}
+	write := func(text string) {
+		t.Helper()
+		if _, err := master.WriteString(text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(newSessionKey)
+	waitForScreen(t, master, output, "New session · 1/3 target", time.Now().Add(ptyTimeout))
+	// The sole profile is skipped; the fixture has two raw targets to choose
+	// between, so Target remains. The project still requires its real path.
+	write("\r")
+	waitForScreen(t, master, output, "New session · 2/3 local project", time.Now().Add(ptyTimeout))
+	project, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(project)
+	write("\r")
+	waitForScreen(t, master, output, "New session · 3/3 review", time.Now().Add(ptyTimeout))
+	write("\r")
+	deadline := time.Now().Add(ptyTimeout)
+	var session core.SessionRecord
+	for {
+		drain(t, master, output)
+		if exists(database) {
+			if state, err := store.LoadStateFrom(database); err == nil {
+				if first := firstSession(&state, ""); first != nil {
+					if state.Sessions.Len() != 1 {
+						t.Fatalf("%d sessions", state.Sessions.Len())
+					}
+					session = *first
+					break
+				}
+			}
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("first session was not created: %s", output.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if session.LastProfile != "codex" {
+		t.Fatalf("last profile = %q", session.LastProfile)
+	}
+	if session.TargetTemplateID != "localhost" {
+		t.Fatalf("target = %q", session.TargetTemplateID)
+	}
+	if session.ProjectDirectory == nil || *session.ProjectDirectory != project {
+		t.Fatalf("project directory = %v, want %q", session.ProjectDirectory, project)
+	}
+	workspaces, err := store.ListWorkspacesFrom(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(workspaces) != 1 {
+		t.Fatalf("%d workspaces", len(workspaces))
+	}
+	if workspaces[0].ID != session.WorkspaceID {
+		t.Fatalf("workspace %q, session workspace %q", workspaces[0].ID, session.WorkspaceID)
+	}
+	if workspaces[0].Name != filepath.Base(root) {
+		t.Fatalf("workspace name %q, want %q", workspaces[0].Name, filepath.Base(root))
+	}
+	rendered := output.String()
+	if strings.Contains(rendered, "Welcome to Mjolnir setup") {
+		t.Fatal("the setup welcome opened")
+	}
+	// Startup opens the combined dashboard directly; no standalone workspace
+	// selector or Open/New picker is interposed before the wizard.
+	if strings.Contains(rendered, "Open workspace") {
+		t.Fatal("a workspace picker was interposed")
+	}
+
+	// The durable record can precede the next rendered frame. Synchronize
+	// the next command with the visible wizard closing after submission.
+	waitForWizardClose(t, master, output)
+
+	// New remains explicit and uses the same choices whether the first
+	// launch is pending or its failed provisional session has been removed.
+	// This second invocation uses the same explicit shortcut.
+	output.clear()
+	write(newSessionKey)
+	waitForScreen(t, master, output, "New session · 1/3 target", time.Now().Add(ptyTimeout))
+	write("\r")
+	waitForScreen(t, master, output, "New session · 2/3 local project", time.Now().Add(ptyTimeout))
+	// Hard-won: 10e6a4981: recent launch metadata can prefill the second form before this input.
+	write("\x15")
+	write(project)
+	write("\r")
+	waitForScreen(t, master, output, "New session · 3/3 review", time.Now().Add(ptyTimeout))
+	write("\r")
+	deadline = time.Now().Add(ptyTimeout)
+	var created core.SessionRecord
+	for {
+		drain(t, master, output)
+		state, err := store.LoadStateFrom(database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var others []core.SessionRecord
+		for other := range state.Sessions.Values() {
+			if other.ID != session.ID {
+				others = append(others, *other)
+			}
+		}
+		if len(others) > 1 {
+			t.Fatal("one New key created multiple sessions")
+		}
+		if len(others) == 1 {
+			created = others[0]
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("one New key did not create a session: %s", output.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if created.WorkspaceID != session.WorkspaceID {
+		t.Fatalf("workspace %q, want %q", created.WorkspaceID, session.WorkspaceID)
+	}
+	if !equalStringPointers(created.ProjectDirectory, session.ProjectDirectory) {
+		t.Fatalf("project directory %v, want %v", created.ProjectDirectory, session.ProjectDirectory)
+	}
+	if created.LastProfile != "codex" {
+		t.Fatalf("last profile = %q", created.LastProfile)
+	}
+	if created.TargetTemplateID != "localhost" {
+		t.Fatalf("target = %q", created.TargetTemplateID)
+	}
+	if created.DraftInput != "" {
+		t.Fatalf("draft input = %q", created.DraftInput)
+	}
+	if strings.Contains(output.String(), "What would you like to do?") {
+		t.Fatal("the dashboard asked what to do")
+	}
+
+	waitForWizardClose(t, master, output)
+
+	// Both launches are still running in the daemon, which owns them from
+	// registration on. Quitting must release the terminal without waiting
+	// for them.
+	write(quitKey)
+	if !waitForExit(t, fixture.child.child, master, output, "startup quit").Success() {
+		t.Fatal("the dashboard did not exit successfully")
+	}
+	heldLaunch()
+}
+
+func equalStringPointers(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// firstSession is a session of state other than the one named skip.
+func firstSession(state *core.StateState, skip string) *core.SessionRecord {
+	for id, session := range state.Sessions.All() {
+		if id != skip {
+			return session
+		}
+	}
+	return nil
+}
+
+// releaseOnDrop lets a fake command that the fixture holds finish when the
+// returned function runs, and at the latest when the test ends.
+func releaseOnDrop(t testing.TB, path string) func() {
+	t.Helper()
+	release := func() { _ = os.WriteFile(path, nil, 0o666) }
+	t.Cleanup(release)
+	return release
+}
+
+func TestSigtermRestoresRealPtyTerminal(t *testing.T) {
+	fixture := spawnDashboardPty(t)
+	master, output, before := fixture.master, fixture.output, fixture.originalTermios
+
+	waitForReady(t, fixture.child.child, master, output, readyMarker)
+	if err := syscall.Kill(int(fixture.child.id()), syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM to PTY child: %v", err)
+	}
+	status := waitForExit(t, fixture.child.child, master, output, "SIGTERM")
+	drain(t, master, output)
+
+	if !status.Success() {
+		t.Fatalf("PTY child exit: %s", status)
+	}
+	after := readTermios(t, master)
+	if after.Iflag != before.Iflag {
+		t.Fatalf("restore input flags: %#x, want %#x", after.Iflag, before.Iflag)
+	}
+	if after.Oflag != before.Oflag {
+		t.Fatalf("restore output flags: %#x, want %#x", after.Oflag, before.Oflag)
+	}
+	if stableLocalFlags(uint64(after.Lflag)) != stableLocalFlags(uint64(before.Lflag)) {
+		t.Fatalf("restore local flags: %#x, want %#x", after.Lflag, before.Lflag)
+	}
+
+	text := output.String()
+	if !strings.Contains(text, "\x1b[?1049h") {
+		t.Fatalf("missing alternate-screen enter: %q", text)
+	}
+	if !strings.Contains(text, "\x1b[?1049l") {
+		t.Fatalf("missing alternate-screen leave: %q", text)
+	}
+	// Mouse capture is unconditional, and the dashboard turns it on with
+	// button, drag, and SGR tracking in one write.
+	for _, sequence := range mouseCaptureEnable {
+		if !strings.Contains(text, sequence) {
+			t.Fatalf("missing mouse capture enable %q: %q", sequence, text)
+		}
+	}
+	disableMouseCapture := lastIndex(t, text, mouseCaptureDisable)
+	leaveScreen := strings.LastIndex(text, "\x1b[?1049l")
+	if leaveScreen < 0 {
+		t.Fatalf("missing alternate-screen leave: %q", text)
+	}
+	if disableMouseCapture >= leaveScreen {
+		t.Fatalf("mouse capture was disabled after leaving the alternate screen: %q", text)
+	}
+	if !strings.Contains(text, "\x1b[?25h") {
+		t.Fatalf("missing cursor restoration: %q", text)
+	}
+}
+
+func TestControlBackslashPrefixDetachesFromARealTerminal(t *testing.T) {
+	prefix := `ctrl+\`
+	fixture := spawnDashboardPtyWithPrefix(t, true, false, false, &prefix)
+	output := fixture.takeOutput()
+	waitForReady(t, fixture.child.child, fixture.master, output, readyMarker)
+	// The actual byte emitted by a traditional terminal for Ctrl+backslash.
+	if _, err := fixture.master.WriteString("\x1cq"); err != nil {
+		t.Fatalf("send configured detach chord: %v", err)
+	}
+	status := waitForExit(t, fixture.child.child, fixture.master, output, "Ctrl+backslash q")
+	if !status.Success() {
+		t.Fatalf("PTY child exit: %s", status)
+	}
+}
+
+func TestSimpleModeDetachesOnDirectCtrlQAndNeverClaimsCtrlB(t *testing.T) {
+	directory, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := spawnDashboardPtyWithSetupAndArgs(t, true, false, true, nil, nil, setupDone, []string{"simple", directory})
+	output := fixture.takeOutput()
+	// The launch notices replace each other within milliseconds; the session
+	// row stays, and shows the launch went ahead without a wizard.
+	waitForReady(t, fixture.child.child, fixture.master, output, "Conversation 1")
+
+	// This is the old detach chord. In Simple mode Ctrl+B reaches the focused
+	// surface, so q is ordinary prompt text and the dashboard stays alive.
+	if _, err := fixture.master.WriteString("\x02q"); err != nil {
+		t.Fatalf("send the normal prefix sequence: %v", err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if fixture.child.tryWait() != nil {
+		t.Fatal("Ctrl+B must not act as a Mjolnir prefix")
+	}
+
+	// Ctrl+Q is the direct Simple mode detach command.
+	if _, err := fixture.master.WriteString("\x11"); err != nil {
+		t.Fatalf("send direct simple detach: %v", err)
+	}
+	status := waitForExit(t, fixture.child.child, fixture.master, output, "simple Ctrl+Q")
+	if !status.Success() {
+		t.Fatalf("PTY child exit: %s", status)
+	}
+}
+
+// Hard-won: 69ada9be4: a fresh daemon could miss the detach count deadline.
+func TestDashboardDetachRestoresTerminalThenExitsPromptlyWithFinalMessage(t *testing.T) {
+	const reattachMessage = "The Mjolnir daemon is still running with no active sessions. " +
+		"`mj --instance terminal-regression daemon stop` stops it."
+	// This assertion is about leaving the daemon behind, so it must not race an
+	// idle-exit daemon disappearing while the dashboard counts its sessions.
+	fixture := spawnDashboardPtyWithIdleExit(t, false)
+	master, output, before := fixture.master, fixture.output, fixture.originalTermios
+	waitForReady(t, fixture.child.child, master, output, readyMarker)
+
+	// The detach chord. Escape belongs to the composer and to modals now; it
+	// no longer quits, and the prefix key is what starts this sequence.
+	if _, err := master.WriteString(quitKey); err != nil {
+		t.Fatalf("send the quit key: %v", err)
+	}
+	status := waitForExit(t, fixture.child.child, master, output, "dashboard quit")
+	drain(t, master, output)
+
+	if !status.Success() {
+		t.Fatalf("PTY child exit: %s", status)
+	}
+	after := readTermios(t, master)
+	if after.Iflag != before.Iflag {
+		t.Fatalf("restore input flags: %#x, want %#x", after.Iflag, before.Iflag)
+	}
+	if after.Oflag != before.Oflag {
+		t.Fatalf("restore output flags: %#x, want %#x", after.Oflag, before.Oflag)
+	}
+	if stableLocalFlags(uint64(after.Lflag)) != stableLocalFlags(uint64(before.Lflag)) {
+		t.Fatalf("restore local flags: %#x, want %#x", after.Lflag, before.Lflag)
+	}
+
+	text := output.String()
+	leaveScreen := strings.LastIndex(text, "\x1b[?1049l")
+	if leaveScreen < 0 {
+		t.Fatalf("missing alternate-screen leave: %q", text)
+	}
+	disableMouseCapture := lastIndex(t, text, mouseCaptureDisable)
+	if disableMouseCapture >= leaveScreen {
+		t.Fatalf("mouse capture was disabled after leaving the alternate screen: %q", text)
+	}
+	message := strings.Index(text, reattachMessage)
+	if message < 0 {
+		t.Fatalf("missing reattachment message: %q", text)
+	}
+	if leaveScreen >= message {
+		t.Fatalf("reattachment message appeared before terminal restoration: %q", text)
+	}
+	if got := strings.TrimRight(text[message:], "\r\n"); got != reattachMessage {
+		t.Fatalf("reattachment message was not the final output: %q", got)
+	}
+}
+
+// Hard-won: dbb46cc7c: every start opened the first-run welcome until the
+// daemon said it was not needed, and keys typed meanwhile went to that dialog.
+func TestKeysReachTheDashboardWhileTheDaemonChecksForAFirstRun(t *testing.T) {
+	fixture := spawnDashboardPtyWithSetupAndArgs(t, true, false, false, nil, nil, setupAnswerHeld, nil)
+	marker := filepath.Join(fixture.storage.path(), "data/hel/setup-state")
+	output := fixture.takeOutput()
+	waitForReady(t, fixture.child.child, fixture.master, output, readyMarker)
+	// A pipe opens for writing only once it has a reader, which is the daemon
+	// answering the dashboard. Holding it open keeps the daemon waiting.
+	deadline := time.Now().Add(ptyTimeout)
+	var answer *os.File
+	for answer == nil {
+		pipe, err := os.OpenFile(marker, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		switch {
+		case err == nil:
+			answer = pipe
+		case errors.Is(err, syscall.ENXIO):
+		default:
+			t.Fatalf("open the setup marker pipe: %v", err)
+		}
+		if answer != nil {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatal("the dashboard never asked its daemon whether setup is due")
+		}
+		answerTerminal(t, fixture.master, output)
+		time.Sleep(10 * time.Millisecond)
+	}
+	defer answer.Close()
+	output.clear()
+	// As in the test below: Shift-Tab reaches the workspace pane's hamburger
+	// and Enter opens workspace management.
+	if _, err := fixture.master.WriteString("\x1b[Z\r"); err != nil {
+		t.Fatalf("open workspace management: %v", err)
+	}
+	waitForScreen(t, fixture.master, output, "New workspace", time.Now().Add(ptyTimeout))
+	if _, err := answer.WriteString("complete\n"); err != nil {
+		t.Fatalf("let the daemon answer: %v", err)
+	}
+}
+
+func TestWorkspaceManagerTerminatesWithoutLeavingAndReopeningTheDashboard(t *testing.T) {
+	fixture := spawnDashboardPtyWithIdleExit(t, false)
+	master, output, before := fixture.master, fixture.output, fixture.originalTermios
+	waitForReady(t, fixture.child.child, master, output, readyMarker)
+	output.clear()
+	// Shift-Tab from the Sessions pane lands on the workspace pane's pinned
+	// hamburger, which opens management inside the existing terminal. The
+	// command palette no longer lists the command, because that button is the
+	// visible way to run it.
+	if _, err := master.WriteString("\x1b[Z"); err != nil {
+		t.Fatalf("focus the workspace hamburger: %v", err)
+	}
+	if _, err := master.WriteString("\r"); err != nil {
+		t.Fatalf("run the Workspaces command: %v", err)
+	}
+	waitForScreen(t, master, output, "Workspaces", time.Now().Add(ptyTimeout))
+	waitForScreen(t, master, output, "New workspace", time.Now().Add(ptyTimeout))
+	if strings.Contains(output.String(), "\x1b[?1049l") {
+		t.Fatal("opening management must keep the terminal attached")
+	}
+	// Navigation remains responsive while management owns the keyboard.
+	if _, err := master.WriteString("\x1b[6~\x1b[F"); err != nil {
+		t.Fatalf("navigate workspace manager: %v", err)
+	}
+	if err := syscall.Kill(int(fixture.child.id()), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	status := waitForExit(t, fixture.child.child, master, output, "workspace manager SIGTERM")
+	if !status.Success() {
+		t.Fatalf("manager exit: %s", status)
+	}
+	after := readTermios(t, master)
+	if after.Iflag != before.Iflag {
+		t.Fatalf("input flags %#x, want %#x", after.Iflag, before.Iflag)
+	}
+	if after.Oflag != before.Oflag {
+		t.Fatalf("output flags %#x, want %#x", after.Oflag, before.Oflag)
+	}
+	if stableLocalFlags(uint64(after.Lflag)) != stableLocalFlags(uint64(before.Lflag)) {
+		t.Fatalf("local flags %#x, want %#x", after.Lflag, before.Lflag)
+	}
+	text := output.String()
+	disableMouseCapture := lastIndex(t, text, mouseCaptureDisable)
+	leaveScreen := strings.LastIndex(text, "\x1b[?1049l")
+	if leaveScreen < 0 {
+		t.Fatalf("restore alternate screen: %q", text)
+	}
+	if disableMouseCapture >= leaveScreen {
+		t.Fatalf("mouse capture was disabled after leaving the alternate screen: %q", text)
+	}
+}
+
+func TestPendingSessionOpenCanBeCancelledRetriedAndQuitFromARealTerminal(t *testing.T) {
+	fixture := spawnDashboardPtyFixture(t, false, true)
+	master, output, before := fixture.master, fixture.output, fixture.originalTermios
+	// The quit hint can be split by cursor movements during a differential redraw.
+	waitForReady(t, fixture.child.child, master, output, "quits.")
+	if _, err := master.WriteString("\x1b"); err != nil {
+		t.Fatalf("cancel opening: %v", err)
+	}
+	output.clear()
+	waitForScreen(t, master, output,
+		// A differential renderer writes only changed cells; the preceding
+		// words share cells with the opening notice, but this new suffix is
+		// written together.
+		"retry.", time.Now().Add(ptyTimeout))
+	// A background tick must not restart the cancelled request.
+	time.Sleep(1100 * time.Millisecond)
+	drain(t, master, output)
+	if !(expectedOutput{kind: hidden, marker: "quits."}).matches(output) {
+		t.Fatal("a background tick restarted the cancelled request")
+	}
+	output.clear()
+	if _, err := master.WriteString("\r"); err != nil {
+		t.Fatalf("retry opening: %v", err)
+	}
+	waitForScreen(t, master, output, "quits.", time.Now().Add(ptyTimeout))
+	if _, err := master.WriteString(quitKey); err != nil {
+		t.Fatalf("quit while opening: %v", err)
+	}
+	status := waitForExit(t, fixture.child.child, master, output, "quit during session opening")
+	if !status.Success() {
+		t.Fatalf("PTY child exit: %s", status)
+	}
+	if got, want := stableLocalFlags(uint64(readTermios(t, master).Lflag)), stableLocalFlags(uint64(before.Lflag)); got != want {
+		t.Fatalf("local flags %#x, want %#x", got, want)
+	}
+}
+
+// panicFailer turns a helper's failure into a panic the test can read, as
+// Rust's helpers panic.
+type panicFailer struct{}
+
+func (panicFailer) Helper() {}
+func (panicFailer) Fatalf(format string, args ...any) {
+	panic(fmt.Sprintf(format, args...))
+}
+
+func TestStartupWaitReportsAChildExitWithoutWaitingForTheDeadline(t *testing.T) {
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatalf("create startup output stream: %v", err)
+	}
+	if err := syscall.SetNonblock(pair[0], true); err != nil {
+		t.Fatal(err)
+	}
+	master := os.NewFile(uintptr(pair[0]), "startup-output")
+	writer := os.NewFile(uintptr(pair[1]), "startup-writer")
+	t.Cleanup(func() { _ = master.Close(); _ = writer.Close() })
+	failing := startReapChild(t, exec.Command("/bin/sh", "-c", "exit 23"))
+	t.Cleanup(failing.kill)
+	started := time.Now()
+	var failure any
+	func() {
+		defer func() { failure = recover() }()
+		waitForReady(panicFailer{}, failing.child, master, newPtyOutput(), readyMarker)
+	}()
+	if failure == nil {
+		t.Fatal("startup must report child failure")
+	}
+	message, ok := failure.(string)
+	if !ok {
+		t.Fatalf("panic diagnostic is %T", failure)
+	}
+	if !strings.Contains(message, "exited during startup") || !strings.Contains(message, "23") {
+		t.Fatal(message)
+	}
+	if time.Since(started) >= ptyTimeout {
+		t.Fatal("startup failure waited for its deadline")
+	}
+}
+
+func TestFirstStartupDiscoversBothAgentsAndRemainsUsableDuringBackgroundChecks(t *testing.T) {
+	fixture := spawnDashboardPtyWithSetup(t, false, false, false, nil, setupFirstRun)
+	root := fixture.storage.path()
+	// Declared after the fixture so that it drops first: the held check
+	// must finish before teardown, even when this fails.
+	heldCheck := releaseOnDrop(t, filepath.Join(root, firstRunCheckRelease))
+	output := fixture.takeOutput()
+	waitForReady(t, fixture.child.child, fixture.master, output, "Welcome to Mjolnir")
+	// The held authentication check runs in the background while the welcome
+	// is open. Wait for its marker before dismissing the welcome.
+	checkStarted := filepath.Join(root, firstRunCheckStarted)
+	deadline := time.Now().Add(startupTimeout)
+	for !exists(checkStarted) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !exists(checkStarted) {
+		t.Fatal("first-run authentication check did not start")
+	}
+	if _, err := fixture.master.WriteString("\r"); err != nil {
+		t.Fatal(err)
+	}
+	waitForOutputUntil(t, fixture.master, output, expectedOutput{kind: hidden, marker: "Welcome to Mjolnir"}, time.Now().Add(ptyTimeout), nil)
+	heldCheck()
+	// Results that arrive after dismissal become failure notices.
+	waitForScreen(t, fixture.master, output, "Docker image for target docker", time.Now().Add(startupTimeout))
+	config, err := core.ConfigLoadFrom(filepath.Join(root, "config/hel/config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(config.Profiles) != 2 {
+		t.Fatalf("%d profiles", len(config.Profiles))
+	}
+	if got := config.Profiles["codex"].Home; got != filepath.Join(root, ".codex") {
+		t.Fatalf("codex home = %q", got)
+	}
+	if got := config.Profiles["claude"].Home; got != filepath.Join(root, ".claude") {
+		t.Fatalf("claude home = %q", got)
+	}
+	setupState, err := os.ReadFile(filepath.Join(root, "data/hel/setup-state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(setupState) != "complete\n" {
+		t.Fatalf("setup state = %q", setupState)
+	}
+	state, err := store.LoadStateFrom(filepath.Join(root, "data/hel/mj.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Sessions.Len() != 0 {
+		t.Fatal("setup created a session")
+	}
+	// The creation wizard uses the profiles the daemon feed has published,
+	// and the daemon reads the saved configuration on its own schedule.
+	// The Profiles pane lists their provider once the feed has the profiles.
+	// Credentials are intentionally absent here, so profiles themselves show
+	// as unavailable rather than by id.
+	waitForScreen(t, fixture.master, output, "ANTHROPIC", time.Now().Add(startupTimeout))
+	if _, err := fixture.master.WriteString(newSessionKey); err != nil {
+		t.Fatal(err)
+	}
+	waitForScreen(t, fixture.master, output, "New session", time.Now().Add(ptyTimeout))
+	if _, err := fixture.master.WriteString(quitKey); err != nil {
+		t.Fatal(err)
+	}
+	if !waitForExit(t, fixture.child.child, fixture.master, output, "quit first-run terminal").Success() {
+		t.Fatal("the first-run terminal did not exit successfully")
+	}
+}

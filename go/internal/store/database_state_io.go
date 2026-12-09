@@ -3,6 +3,7 @@
 package store
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -853,10 +854,10 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 		return err
 	}
 	if containsSpills {
-		matchesSpill, err := tx.Prepare(`SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
+		matchesSpill, err := tx.Prepare(`SELECT body_json FROM materialized_transcript_items
              WHERE session_id = ?1 AND stable_id = ?2 AND detail_offset IS NOT NULL
                AND position = ?3 AND latest_content_event_ordinal IS ?4
-               AND created_at_ms = ?5 AND last_changed_at_ms = ?6 AND body_json = ?7)`)
+               AND created_at_ms = ?5 AND last_changed_at_ms = ?6`)
 		if err != nil {
 			return err
 		}
@@ -865,16 +866,25 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 			if !core.TranscriptBodyDetailTrimmed(item.Body) {
 				continue
 			}
+			var storedBody string
+			err := matchesSpill.QueryRow(sessionID, item.StableID, item.Position, item.LatestContentEventOrdinal,
+				item.CreatedAtMs, item.LastChangedAtMs).Scan(&storedBody)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
 			body, err := databaseMarshalJSON(item.Body)
 			if err != nil {
 				return err
 			}
-			var matches bool
-			if err := matchesSpill.QueryRow(sessionID, item.StableID, item.Position, item.LatestContentEventOrdinal,
-				item.CreatedAtMs, item.LastChangedAtMs, string(body)).Scan(&matches); err != nil {
-				return err
-			}
-			if matches {
+			if storedBody == string(body) {
+				matchedSpills[item.StableID] = struct{}{}
+			} else if legacyBody, err := legacyDatabaseMarshalJSON(item.Body); err == nil && storedBody == string(legacyBody) {
+				// Preserve spill rows written by a baseline build whose
+				// SetEscapeHTML(false) encoder preserved HTML characters while
+				// escaping U+2028/U+2029, without relaxing byte equality.
 				matchedSpills[item.StableID] = struct{}{}
 			}
 		}
@@ -899,6 +909,19 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 		return replaceMaterializedQueue(tx, materialized.SessionID, materialized.QueuedPrompts)
 	}
 	return nil
+}
+
+// legacyDatabaseMarshalJSON is the pre-SerdeJSON store encoder: compact
+// encoding/json with SetEscapeHTML(false), which kept <, >, & literal while
+// still escaping U+2028 and U+2029.
+func legacyDatabaseMarshalJSON(v any) ([]byte, error) {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
 }
 
 // transcriptStorageMetadata is the item kind, settled flag and update

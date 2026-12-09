@@ -718,10 +718,13 @@ func TestReconnectRetriesSubagentAdmissionAfterLostOpenReply(t *testing.T) {
 
 	relayRoot := t.TempDir()
 	target := LeasedRelayTarget(relayRoot)
+	waitProxies := smTrackReconnectProxies(t, &target)
+	defer waitProxies()
 	if _, err := store.SetOperatorAway(true, 0); err != nil {
 		t.Fatal(err)
 	}
 	var connection *StandaloneSession
+	defer smDetachReconnect(t, &connection)
 	gate := store.WorkerTestGate()
 	ctx := context.Background()
 	if _, err := SyncActorConnection(ctx, gate, &target, &connection); err == nil {
@@ -766,6 +769,7 @@ func TestReconnectRetriesSubagentAdmissionAfterLostOpenReply(t *testing.T) {
 	if open, calls := smAdmissionState(t, relayRoot); !open || calls != 2 {
 		t.Fatalf("admission open=%v calls=%d, want open after 2 calls", open, calls)
 	}
+	smWaitReconnectObserver(t, relayRoot)
 }
 
 func TestReconnectRetriesMessageOnlyAdmissionAfterLostOpenReply(t *testing.T) {
@@ -792,7 +796,10 @@ func TestReconnectRetriesMessageOnlyAdmissionAfterLostOpenReply(t *testing.T) {
 
 	relayRoot := t.TempDir()
 	target := LeasedRelayTarget(relayRoot)
+	waitProxies := smTrackReconnectProxies(t, &target)
+	defer waitProxies()
 	var connection *StandaloneSession
+	defer smDetachReconnect(t, &connection)
 	gate := store.WorkerTestGate()
 	ctx := context.Background()
 	if _, err := SyncActorConnection(ctx, gate, &target, &connection); err == nil {
@@ -814,4 +821,24 @@ func TestReconnectRetriesMessageOnlyAdmissionAfterLostOpenReply(t *testing.T) {
 	if open, calls := smAdmissionState(t, relayRoot); !open || calls != 2 {
 		t.Fatalf("admission open=%v calls=%d, want open after 2 calls", open, calls)
 	}
+	smWaitReconnectObserver(t, relayRoot)
+}
+
+// The observer and main relay must stop before their proxy processes are joined.
+func smDetachReconnect(t *testing.T, connection **StandaloneSession) {
+	t.Helper()
+	if *connection != nil {
+		(*connection).StopObserving(context.Background())
+		if err := (*connection).Detach(context.Background()); err != nil {
+			t.Errorf("detach relay: %v", err)
+		}
+	}
+}
+
+func smWaitReconnectObserver(t *testing.T, relayRoot string) {
+	t.Helper()
+	smEventually(t, 30*time.Second, "observer connected", func() bool {
+		log, _ := os.ReadFile(filepath.Join(relayRoot, core.RelayRequestLog))
+		return strings.Contains(string(log), "poll_subagent_queue\n")
+	})
 }

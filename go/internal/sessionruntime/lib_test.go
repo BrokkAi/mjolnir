@@ -27,5 +27,6 @@ func TestLatchRelayChildServesStdio(t *testing.T) {
 
 // TestLeasedRelayChildServesStdio is `stand_in_relay::leased_relay_child_serves_stdio`.
 func TestLeasedRelayChildServesStdio(t *testing.T) {
+	defer smHoldReconnectProxyLock(t)()
 	worker.ServeLeasedRelay()
 }

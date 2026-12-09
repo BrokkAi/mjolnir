@@ -2928,6 +2928,7 @@ func (r *SessionRecord) UnmarshalJSON(data []byte) error {
 		Subagents          json.RawMessage                           `json:"subagents"`
 		ResourceAllocation stateUnionJSON[SessionResourceAllocation] `json:"resource_allocation"`
 		Target             stateUnionJSON[TargetLocator]             `json:"target"`
+		Review             stateUnionJSON[SessionReview]             `json:"review"`
 	}{plain: (*plain)(r)}
 	r.WorkspaceID = defaultSessionWorkspaceID()
 	r.Oracle = defaultOracleEnabled()
@@ -2936,6 +2937,11 @@ func (r *SessionRecord) UnmarshalJSON(data []byte) error {
 	}
 	r.ResourceAllocation = aux.ResourceAllocation.V
 	r.Target = aux.Target.V
+	r.Review = nil
+	if aux.Review.V != nil {
+		review := aux.Review.V
+		r.Review = &review
+	}
 	r.Subagents = nil
 	if aux.Subagents != nil {
 		policy, err := DeserializeOptionalPolicy(aux.Subagents)
@@ -5425,6 +5431,8 @@ func (w *stateUnionJSON[T]) UnmarshalJSON(data []byte) error {
 		value, err = unmarshalLayoutNode(data)
 	case *EntryMessage:
 		value, err = unmarshalEntryMessage(data)
+	case *SessionReview:
+		value, err = UnmarshalSessionReviewJSON(data)
 	case *NotificationDismissal:
 		value, err = unmarshalNotificationDismissal(data)
 	default:

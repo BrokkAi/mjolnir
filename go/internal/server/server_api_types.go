@@ -62,6 +62,11 @@ type SessionMessageResponse struct {
 	EventKey        *string `json:"-"`
 }
 
+func (r *SessionMessageResponse) UnmarshalJSON(data []byte) error {
+	type plain SessionMessageResponse
+	return core.SerdeDecodeStruct(data, (*plain)(r), true)
+}
+
 // SessionMessageRequest is a message sent by the CLI or another
 // authenticated API client. Rust: deny_unknown_fields.
 type SessionMessageRequest struct {

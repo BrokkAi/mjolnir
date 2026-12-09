@@ -10,7 +10,6 @@
 package checkpoint
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -19,15 +18,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 // NativeCheckpointState is native state whose storage format is owned by the
@@ -261,7 +259,7 @@ func (c *CheckpointRepositoryCapture) UnmarshalJSON(data []byte) error {
 	for i, known := range checkpointRepositoryCaptureModes {
 		names[i] = string(known)
 	}
-	return fmt.Errorf("unknown variant `%s`, %s", mode, checkpointExpected(names))
+	return fmt.Errorf("unknown variant `%s`, %s", mode, serdejson.Expected(names))
 }
 
 // CheckpointExportSpec is uploaded target-side input. It contains
@@ -797,28 +795,17 @@ func CheckpointSha256(path string) (string, error) {
 // module. They are kept local to the checkpoint module (prefixed) until a
 // shared copy is chosen in the final cleanup.
 
-// checkpointMarshal encodes v as serde_json::to_vec does: compact, without
-// HTML escaping.
+// checkpointMarshal encodes v as serde_json::to_vec does: core.SerdeJSON,
+// so stored checkpoint JSON also gets serde's nil-collection normalization
+// and minimal string escaping.
 func checkpointMarshal(v any) ([]byte, error) {
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
+	return core.SerdeJSON(v)
 }
 
-// checkpointMarshalPretty encodes v as serde_json::to_vec_pretty does.
+// checkpointMarshalPretty encodes v as serde_json::to_vec_pretty does:
+// core.SerdeJSONPretty.
 func checkpointMarshalPretty(v any) ([]byte, error) {
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
+	return core.SerdeJSONPretty(v)
 }
 
 // checkpointNonNilPaths writes a present empty path list as [] rather than
@@ -833,92 +820,14 @@ func checkpointNonNilPaths(paths *[]string) *[]string {
 
 // checkpointObject reads a JSON object's members.
 func checkpointObject(data []byte) (map[string]json.RawMessage, error) {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil {
-		return nil, err
-	}
-	if members == nil {
-		return nil, errors.New("invalid type: null, expected a map")
-	}
-	return members, nil
-}
-
-// checkpointExpected is serde's list of expected names in an error.
-func checkpointExpected(names []string) string {
-	quoted := make([]string, len(names))
-	for i, name := range names {
-		quoted[i] = "`" + name + "`"
-	}
-	switch len(quoted) {
-	case 0:
-		return "there are no fields"
-	case 1:
-		return "expected " + quoted[0]
-	case 2:
-		return "expected " + quoted[0] + " or " + quoted[1]
-	}
-	return "expected one of " + strings.Join(quoted, ", ")
-}
-
-// checkpointFields lists a struct type's JSON member names and the required
-// ones: a member is optional when its field is a pointer, has omitempty, or
-// is tagged serde:"default".
-func checkpointFields(t reflect.Type) (known, required []string) {
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	for i := 0; i < t.NumField(); i++ {
-		field := t.Field(i)
-		tag := field.Tag.Get("json")
-		if tag == "-" || !field.IsExported() {
-			continue
-		}
-		name, options, _ := strings.Cut(tag, ",")
-		if name == "" {
-			name = field.Name
-		}
-		known = append(known, name)
-		optional := field.Type.Kind() == reflect.Pointer ||
-			strings.Contains(options, "omitempty") ||
-			field.Tag.Get("serde") == "default"
-		if !optional {
-			required = append(required, name)
-		}
-	}
-	return known, required
+	return serdejson.Check(data, nil, serdejson.Options{})
 }
 
 // checkpointStrictDecode decodes data into v (a pointer to a struct without
 // its own UnmarshalJSON), rejecting a missing required member and, with
 // deny, any member that is not a field of v (serde deny_unknown_fields).
 func checkpointStrictDecode(data []byte, v any, deny bool) error {
-	members, err := checkpointObject(data)
-	if err != nil {
-		return err
-	}
-	known, required := checkpointFields(reflect.TypeOf(v))
-	if deny {
-		allowed := make(map[string]bool, len(known))
-		for _, name := range known {
-			allowed[name] = true
-		}
-		names := make([]string, 0, len(members))
-		for name := range members {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			if !allowed[name] {
-				return fmt.Errorf("unknown field `%s`, %s", name, checkpointExpected(known))
-			}
-		}
-	}
-	for _, name := range required {
-		if _, ok := members[name]; !ok {
-			return fmt.Errorf("missing field `%s`", name)
-		}
-	}
-	return json.Unmarshal(data, v)
+	return serdejson.Decode(data, v, serdejson.Options{Deny: deny})
 }
 
 // checkpointComponentKind is Rust's std::path::Component variant, in its

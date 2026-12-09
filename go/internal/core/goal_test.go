@@ -4,6 +4,7 @@ package core
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -167,6 +168,28 @@ func TestGoalControlsFollowAdvertisedActionsAndExpireOnRestart(t *testing.T) {
 		}}`)
 		if state.Supports(GoalControlActionClear) {
 			t.Fatalf("version %s method %s supports clear", c.version, c.method)
+		}
+	}
+}
+
+func TestMigratedDecodersRefuseAsSerdeDoes(t *testing.T) {
+	for _, check := range []struct {
+		name string
+		into any
+		data string
+		want string
+	}{
+		{"goal null struct", &GoalDecision{}, `null`, "invalid type: unit value, expected a struct"},
+		{"goal null field", &GoalDecision{}, `{"goal":null,"resume":true}`, "invalid type: null for field `goal`"},
+		{"goal missing field", &GoalDecision{}, `{"resume":true}`, "missing field `goal`"},
+		{"goal string", &GoalDecision{}, `"x"`, `invalid type: string "x"`},
+		// The unknown member is met while reading, before the absent one.
+		{"attachment unknown before missing", &AttachmentRef{}, `{"extra":1}`, "unknown field `extra`, expected one of `sha256`"},
+		{"attachment missing field", &AttachmentRef{}, `{"sha256":"s","mime_type":"m","size":1,"width":1}`, "missing field `height`"},
+		{"attachment null", &AttachmentRef{}, `null`, "invalid type: unit value, expected a map"},
+	} {
+		if err := json.Unmarshal([]byte(check.data), check.into); err == nil || !strings.Contains(err.Error(), check.want) {
+			t.Errorf("%s: %v, want %q", check.name, err, check.want)
 		}
 	}
 }

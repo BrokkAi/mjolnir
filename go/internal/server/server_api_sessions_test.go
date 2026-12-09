@@ -920,3 +920,22 @@ func TestWikiRestorePreservesLegacyResponseAndReturnsOptedInRegistration(t *test
 		t.Fatalf("resource allocation = %#v, want %#v", requests[1].ResourceAllocation, want)
 	}
 }
+
+// Hard-won: b9a90454: dashboard-created sessions were published with their IDs as titles.
+func TestASessionNobodyHasNamedIsPublishedByItsCreationTitleNotItsId(t *testing.T) {
+	config, state := sampleConfigState()
+	record := state.Sessions.GetMut("session-1")
+	record.SessionTitleOverride = nil
+	record.ACPSessionTitle = nil
+	record.Title = "proj via fake"
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+	if got := firstSession(&snapshot).Title; got != "proj via fake" {
+		t.Fatalf("title = %q", got)
+	}
+	title := "Fix the parser"
+	state.Sessions.GetMut("session-1").ACPSessionTitle = &title
+	snapshot = ViewerSnapshotFromConfigState(&config, &state, 1)
+	if got := firstSession(&snapshot).Title; got != title {
+		t.Fatalf("title = %q, want %q", got, title)
+	}
+}

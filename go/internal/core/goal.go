@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acp "github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 const NativeArtifactRoot = "mjolnir-goals"
@@ -216,23 +217,8 @@ func goalDecode(value any, out any, nullable bool) error {
 // (neither an Option nor #[serde(default)]) are fields: on a null where the
 // struct belongs, and on a required field that is absent or null.
 func goalRequireFields(data []byte, fields ...string) error {
-	if string(bytes.TrimSpace(data)) == "null" {
-		return errors.New("invalid type: null, expected a struct")
-	}
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil {
-		return err
-	}
-	for _, field := range fields {
-		value, ok := members[field]
-		if !ok {
-			return fmt.Errorf("missing field `%s`", field)
-		}
-		if string(bytes.TrimSpace(value)) == "null" {
-			return fmt.Errorf("invalid type: null for field `%s`", field)
-		}
-	}
-	return nil
+	_, err := serdejson.Check(data, nil, serdejson.Options{Required: fields, RejectNull: true, Noun: "struct"})
+	return err
 }
 
 func (c *GoalCapability) UnmarshalJSON(data []byte) error {

@@ -36,13 +36,9 @@ func runChecked(t testing.TB, command *exec.Cmd) string {
 }
 
 func TestCliImportUploadsClientHistoryToSeparateDaemonStore(t *testing.T) {
-	root, err := os.MkdirTemp("", "mj-import-upload-")
-	if err != nil {
-		t.Fatal(err)
-	}
 	// The daemon storage below removes root after it stops the daemon that
-	// owns it; this covers a test that fails before there is one.
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	// owns it; newTempRoot covers a test that fails before there is one.
+	root := newTempRoot(t, "mj-import-upload-")
 	home := filepath.Join(root, "client-home")
 	// The client home is reached through a symlink, as macOS reaches its
 	// temporary directories through /var -> /private/var: the recorded session

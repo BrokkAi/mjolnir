@@ -179,3 +179,16 @@ func TestDeletingALockFileWhileHeldNeverLetsTwoHoldersIn(t *testing.T) {
 		t.Fatal("the lock file outlived its last holder")
 	}
 }
+
+func TestMicrovmVolumeDecodeRefusesAsSerdeDoes(t *testing.T) {
+	for _, check := range []struct{ data, want string }{
+		{`{"name":"n","destination":"/d"}`, "missing field `read_write`"},
+		{`null`, "invalid type:"},
+		{`"x"`, `invalid type: string "x"`},
+	} {
+		var volume MicrovmVmVolume
+		if err := json.Unmarshal([]byte(check.data), &volume); err == nil || !strings.Contains(err.Error(), check.want) {
+			t.Errorf("%s: %v, want %q", check.data, err, check.want)
+		}
+	}
+}

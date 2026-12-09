@@ -2420,3 +2420,49 @@ func TestTargetRuntimeFollowsTheRecordedMachineWhenItsTemplateIsGone(t *testing.
 		t.Fatalf("a machine that reaches the placement is not overridden by the template: %v", got)
 	}
 }
+
+// Hard-won: #1852: `mj simple` launches failed because a session record with a review choice did not decode.
+func TestSessionRecordRoundTripsItsReviewChoice(t *testing.T) {
+	reviewers := []SubagentChoice{}
+	for _, review := range []SessionReview{SessionReviewOff{}, SessionReviewPush{Reviewers: &reviewers}, SessionReviewInherit{Reviewers: &reviewers}} {
+		record := SessionRecord{
+			ID: "review", WorkspaceID: DefaultWorkspaceID, HarnessKind: HarnessKindCodex, LastProfile: "codex", BundleID: "bundle",
+			TargetTemplateID: "local", State: SessionStateStopped, CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z",
+			Review: &review,
+		}
+		encoded, err := json.Marshal(&record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded SessionRecord
+		if err := json.Unmarshal(encoded, &decoded); err != nil {
+			t.Fatalf("%T: %v", review, err)
+		}
+		if decoded.Review == nil || !reflect.DeepEqual(*decoded.Review, review) {
+			t.Fatalf("review %#v, want %#v", decoded.Review, review)
+		}
+	}
+	record := SessionRecord{
+		ID: "none", WorkspaceID: DefaultWorkspaceID, HarnessKind: HarnessKindCodex, LastProfile: "codex", BundleID: "bundle",
+		TargetTemplateID: "local", State: SessionStateStopped, CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z",
+	}
+	encoded, err := json.Marshal(&record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"review"`) {
+		t.Fatalf("an absent review was written: %s", encoded)
+	}
+	for name, body := range map[string]string{
+		"omitted": string(encoded),
+		"null":    strings.Replace(string(encoded), `"id":"none"`, `"id":"none","review":null`, 1),
+	} {
+		var decoded SessionRecord
+		if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if decoded.Review != nil {
+			t.Fatalf("%s: review %#v, want none", name, decoded.Review)
+		}
+	}
+}

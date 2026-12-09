@@ -1,0 +1,46 @@
+valid: <nil>
+optional members absent: <nil>
+required absent, first in declaration order: missing field `shared`
+required absent, embedded flattened first: missing field `shared`
+required order override: missing field `count`
+null struct: invalid type: unit value, expected a map
+null struct named struct: invalid type: unit value, expected a struct
+array for struct: invalid type: sequence, expected a map
+string for struct: invalid type: string "x", expected a struct
+invalid JSON: unexpected EOF
+non-object lenient: <nil>
+null lenient: <nil>
+invalid JSON lenient: unexpected EOF
+trailing characters: trailing characters
+null field refused: invalid type: null for field `count`
+null field left to decoder: <nil>
+null for a pointer and a nullable field: <nil>
+null string-list element: invalid type: null, expected a string
+string list that is not a list: <nil>
+unknown field: unknown field `zzz`, expected one of `shared`, `name`, `count`, `items`, `maybe`, `opt`, `defaults`, `any`
+unknown field allowed as extra: <nil>
+unknown field not denied: <nil>
+unknown member comes before missing field: unknown field `zzz`, expected one of `shared`, `name`, `count`, `items`, `maybe`, `opt`, `defaults`, `any`
+first unknown in input order: unknown field `yyy`, expected one of `shared`, `name`, `count`, `items`, `maybe`, `opt`, `defaults`, `any`
+trailing comma: invalid character '}' looking for beginning of object key string
+non-string key: invalid character '1' looking for beginning of object key string
+missing colon: invalid character '"' after object key
+truncated string: unexpected EOF
+truncated container: unexpected EOF
+syntax error before EOF: invalid character 'w' looking for beginning of value
+bad value: invalid character '}' in literal true (expecting 'e')
+empty object: missing field `shared`
+escapes and unicode key: <nil>
+repeated member keeps last: <nil>
+case mismatch is unknown: unknown field `NAME`, expected one of `shared`, `name`, `count`, `items`, `maybe`, `opt`, `defaults`, `any`
+RequireFields [a] on {"b":1}: missing field `a`
+RequireFields [a b] on {"b":1}: missing field `a`
+RequireFields on null: invalid type: unit value, expected a map
+required names without a struct, null refused: invalid type: null for field `a`
+NonNull b beside required a on {"a":1,"b":null}: invalid type: null for field `b`
+NonNull b beside required a on {"a":1}: <nil>
+Unexpected null: unit value
+Expected []: there are no fields
+Expected [a]: expected `a`
+Expected [a b]: expected `a` or `b`
+Expected [a b c]: expected one of `a`, `b`, `c`

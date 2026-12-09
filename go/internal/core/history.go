@@ -9,11 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
 const QueryTimeout = 60 * time.Second
@@ -205,21 +206,48 @@ func DecodeHistoryQuery(data []byte) (HistoryQuery, error) {
 // queues what it decodes from agent arguments and a Rust daemon decodes
 // the whole reply, so a query serde would refuse must not get that far.
 func historyStrictDecode(data []byte, v any, deny bool, extraKnown ...string) error {
-	known, _ := transcriptFields(reflect.TypeOf(v))
-	members, err := serdeObjectMembers(data, known)
+	t := reflect.TypeOf(v)
+	known, _ := transcriptFields(t)
+	repeated := repeatedFieldCheck(known)
+	members, isObject, err := serdejson.ReadObject(data, func(name string) error {
+		if deny && !slices.Contains(known, name) && !slices.Contains(extraKnown, name) {
+			return serdejson.Unknown(name, known)
+		}
+		return repeated(name)
+	})
 	if err != nil {
 		return err
 	}
-	if err := relayRejectNullFields(members, reflect.TypeOf(v).Elem(), nil); err != nil {
+	if !isObject {
+		return transcriptStrictDecode(data, v, deny, extraKnown...) // words the refusal
+	}
+	if err := serdejson.CheckMembers(members, t, serdejson.Options{RejectNull: true}); err != nil {
 		return err
 	}
 	if !deny {
-		data, err = serdeExactMembers(data, members, append(known, extraKnown...))
+		data, err = serdeExactMembers(data, members, slices.Concat(known, extraKnown))
 		if err != nil {
 			return err
 		}
 	}
-	return transcriptStrictDecode(data, v, deny, extraKnown...)
+	return json.Unmarshal(data, v)
+}
+
+// repeatedFieldCheck returns a function that refuses the second sighting of
+// a name in known, the struct's fields, as serde's derived Deserialize does;
+// a repeated member it ignores is not an error.
+func repeatedFieldCheck(known []string) func(name string) error {
+	seen := map[string]bool{}
+	return func(name string) error {
+		if !slices.Contains(known, name) {
+			return nil
+		}
+		if seen[name] {
+			return fmt.Errorf("duplicate field `%s`", name)
+		}
+		seen[name] = true
+		return nil
+	}
 }
 
 // serdeExactMembers is data without the members encoding/json would take for
@@ -261,39 +289,15 @@ func SerdeDecodeStruct(data []byte, v any, denyUnknown bool) error {
 }
 
 // serdeObjectMembers reads the members of a JSON object, failing on a
-// repeated name in known, the struct's fields, as serde's derived
-// Deserialize does; a repeated member it ignores is not an error. A value
-// that is not an object is left to the decode that follows.
+// repeated name in known, the struct's fields. A value that is not an object
+// is left to the decode that follows.
 func serdeObjectMembers(data []byte, known []string) (map[string]json.RawMessage, error) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	token, err := decoder.Token()
+	members, isObject, err := serdejson.ReadObject(data, repeatedFieldCheck(known))
 	if err != nil {
 		return nil, err
 	}
-	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+	if !isObject {
 		return map[string]json.RawMessage{}, nil
-	}
-	members := map[string]json.RawMessage{}
-	for decoder.More() {
-		key, err := decoder.Token()
-		if err != nil {
-			return nil, err
-		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, err
-		}
-		name := key.(string)
-		if _, repeated := members[name]; repeated && slices.Contains(known, name) {
-			return nil, fmt.Errorf("duplicate field `%s`", name)
-		}
-		members[name] = value
-	}
-	if _, err := decoder.Token(); err != nil {
-		return nil, err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return nil, errors.New("trailing characters")
 	}
 	return members, nil
 }

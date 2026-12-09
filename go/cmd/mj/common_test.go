@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -32,8 +33,12 @@ const daemonOwnerEnv = "MJ_DAEMON_OWNER_PID"
 // default instance, and the ones that select a store or a session. A fixture
 // names its own store with MJ_DATA_DIR and MJ_CONFIG_DIR, so none of them may
 // reach a child from the session that happens to run the tests.
+//
+// SESSIONWIKI_DATA moves the session history index out of the store, so one
+// the caller exports would have a fixture's daemon write to the caller's.
 var ambientVariables = []string{
 	"MJ_CONFIG_DIR", "MJ_DATA_DIR", "MJ_INSTANCE", "MJ_SESSION_ID", "MJ_SESSION_BASH_ENV", "MJ_NO_SPLASH",
+	"SESSIONWIKI_DATA",
 }
 
 // newCommand is exec.Command with this process's environment minus the
@@ -158,12 +163,54 @@ type daemonStorage struct {
 	config string
 	data   string
 	closed bool
+	// retain is why root must outlive the daemon's stop: something outside the
+	// storage still uses it.
+	retain string
+	// afterStop runs once the daemon is confirmed gone, before the root is
+	// removed: work that must not race a daemon still provisioning things.
+	afterStop func() error
+}
+
+// onceStopped registers work for close to run after the daemon has stopped
+// and before root is removed. An error fails the test and keeps root.
+func (s *daemonStorage) onceStopped(work func() error) {
+	s.afterStop = work
+}
+
+// retainRoot keeps root, logs and all, when the storage closes: a test whose
+// own cleanup could not remove everything that runs against it (a container
+// that still mounts it) must not have the directory deleted under it.
+func (s *daemonStorage) retainRoot(reason string) {
+	s.retain = reason
+}
+
+// claimedRoots are the roots a daemonStorage owns.
+var claimedRoots sync.Map
+
+// newTempRoot is a directory for a fixture's storage. A daemonStorage built
+// on it removes it, and only after it has stopped the daemon that owns the
+// store: one that could not stop the daemon keeps the directory and its logs,
+// and removing it under a live writer would erase both. A test that fails
+// before it hands the root to a daemonStorage still has it removed.
+func newTempRoot(t testing.TB, prefix string) string {
+	t.Helper()
+	root, err := os.MkdirTemp("", prefix)
+	if err != nil {
+		t.Fatalf("create test storage: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, owned := claimedRoots.LoadAndDelete(root); !owned {
+			_ = os.RemoveAll(root)
+		}
+	})
+	return root
 }
 
 // newDaemonStorage tears root down when the test ends: it stops whichever
 // daemon owns data first.
 func newDaemonStorage(t testing.TB, root, config, data string) *daemonStorage {
 	t.Helper()
+	claimedRoots.Store(root, struct{}{})
 	storage := &daemonStorage{t: t, root: root, config: config, data: data}
 	t.Cleanup(storage.close)
 	return storage
@@ -178,11 +225,18 @@ func (s *daemonStorage) path() string { return s.root }
 // starting. The daemon then recreates every directory it needs, leaving
 // storage behind that teardown already removed and reported gone.
 func (s *daemonStorage) waitUntilOwned(deadline time.Time) bool {
+	return s.waitUntilOwnedWhile(deadline, func() {})
+}
+
+// waitUntilOwnedWhile is waitUntilOwned, calling poll between checks, for a
+// fixture that must keep serving its client while the daemon starts.
+func (s *daemonStorage) waitUntilOwnedWhile(deadline time.Time, poll func()) bool {
 	// Metadata is published only after the daemon owns the store. Taking the
 	// lock to probe startup can instead lock out that daemon's one admission
 	// attempt, making an otherwise isolated fixture fail.
 	metadata := filepath.Join(s.data, "daemon.json")
 	for {
+		poll()
 		if pid, ok := s.daemonPID(metadata); ok && processExists(pid) {
 			return true
 		}
@@ -382,6 +436,12 @@ func (s *daemonStorage) close() {
 		stopped = false
 		s.t.Errorf("Could not stop fixture daemon: clean up fixture %s: %v; retained %s", s.root, err, s.root)
 	}
+	if stopped && s.afterStop != nil {
+		if err := s.afterStop(); err != nil {
+			s.t.Errorf("fixture cleanup after the daemon stopped: %v", err)
+			s.retainRoot(fmt.Sprintf("cleanup after the daemon stopped failed: %v", err))
+		}
+	}
 	if s.t.Failed() {
 		entries, err := os.ReadDir(filepath.Join(s.data, "logs"))
 		if err != nil {
@@ -396,7 +456,10 @@ func (s *daemonStorage) close() {
 			s.t.Logf("fixture log tail: %s", tail)
 		}
 	}
-	if stopped {
+	if stopped && s.retain != "" {
+		s.t.Logf("retained fixture %s: %s", s.root, s.retain)
+	}
+	if stopped && s.retain == "" {
 		_ = os.RemoveAll(s.root)
 	}
 }
@@ -436,14 +499,7 @@ func processExists(pid uint32) bool {
 		}
 		return text[end+2] != 'Z'
 	}
-	if err := syscall.Kill(int(pid), 0); err != nil && !errors.Is(err, syscall.EPERM) {
-		return false
-	}
-	output, err := core.RunWithInput(exec.Command("ps", "-o", "stat=", "-p", strconv.FormatUint(uint64(pid), 10)), nil)
-	if err != nil || !output.Status.Success() {
-		return false
-	}
-	return !strings.HasPrefix(strings.TrimSpace(string(output.Stdout)), "Z")
+	return processExistsOnOtherPlatform(pid)
 }
 
 // readDaemonMetadata reads the daemon metadata file at path.
