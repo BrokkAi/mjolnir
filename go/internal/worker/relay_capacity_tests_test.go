@@ -227,6 +227,32 @@ func TestAScheduledProviderRetryLeavesARecordInTheConversation(t *testing.T) {
 	if _, armed := relay.CapacityRetryDeadline(); !armed {
 		t.Fatal("no retry armed")
 	}
+	want := `The provider is unavailable. Mjolnir will send "Continue" in 1m00s (retry 1). A message from you replaces this retry.`
+	capacityRequireOneRetryNotice(t, relay, want)
+	// The notice is a second journal event; a worker that stopped between
+	// the two writes leaves the retry armed with no notice. The restarted
+	// worker writes it, and a retry already announced keeps one line.
+	for _, announced := range []bool{true, false} {
+		root := t.TempDir()
+		relay := capacityOpen(t, root)
+		capacityStart(t, relay, "user-turn")
+		capacityFinish(t, relay, "user-turn", "Provider temporarily unavailable", "EndTurn")
+		verdictPrepare(t, relay)
+		if announced {
+			verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glideAnswer("retry_provider", nil))
+		} else {
+			capacityAssess(t, relay, true)
+		}
+		relay.Shutdown()
+		relay = capacityOpen(t, root)
+		verdictPrepare(t, relay)
+		verdictPrepare(t, relay)
+		capacityRequireOneRetryNotice(t, relay, want)
+	}
+}
+
+func capacityRequireOneRetryNotice(t *testing.T, relay *DurableRelay, want string) {
+	t.Helper()
 	materialized := reportingProjected(t, retainedEvents(relay))
 	var system []string
 	for _, item := range materialized.Transcript {
@@ -234,9 +260,8 @@ func TestAScheduledProviderRetryLeavesARecordInTheConversation(t *testing.T) {
 			system = append(system, body.Text)
 		}
 	}
-	want := `The provider is unavailable. Mjolnir will send "Continue" in 1m00s (retry 1). A message from you replaces this retry.`
-	if !slices.Contains(system, want) {
-		t.Fatalf("system lines %q, want %q", system, want)
+	if count := len(slices.DeleteFunc(slices.Clone(system), func(text string) bool { return text != want })); count != 1 {
+		t.Fatalf("system lines %q, want %q once", system, want)
 	}
 }
 
