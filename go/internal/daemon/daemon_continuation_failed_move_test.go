@@ -26,9 +26,7 @@ func TestFailedMovePublishesNoticeOnDisconnectAndReleasesRefusedWait(t *testing.
 	disconnected := continuationTestView("one", true)
 	continuationQuotaAssessed(&disconnected)
 	disconnected.Connected = false
-	if err := remote.Publisher.Publish(t.Context(), "one", core.DeepClone(disconnected)); err != nil {
-		t.Fatal(err)
-	}
+	publishAndAwaitView(t, remote, "one", core.DeepClone(disconnected), func(v client.ManagedSessionView) bool { return !v.Connected && v.Snapshot != nil })
 	reset := core.EpochMillis() + 3_600_000
 	fallback := continuationRecoveryFor(&disconnected, &reset)
 	request := core.MoveSessionRequest{Preparation: core.MovePreparation{OperationID: "quota-move-test"}}
@@ -46,9 +44,7 @@ func TestFailedMovePublishesNoticeOnDisconnectAndReleasesRefusedWait(t *testing.
 	}
 	connected := continuationTestView("one", true)
 	continuationQuotaAssessed(&connected)
-	if err := remote.Publisher.Publish(t.Context(), "one", core.DeepClone(connected)); err != nil {
-		t.Fatal(err)
-	}
+	publishAndAwaitView(t, remote, "one", core.DeepClone(connected), func(v client.ManagedSessionView) bool { return v.Connected && v.Snapshot != nil })
 	work, err = gate.EnterUnlessDraining("quota assessment")
 	if err != nil {
 		t.Fatal(err)

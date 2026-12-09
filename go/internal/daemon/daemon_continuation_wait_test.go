@@ -17,9 +17,9 @@ func TestQuotaScheduleKeepsTheIdenticalCommandUntilAcceptanceIsKnown(t *testing.
 			remote := continuationRemote(t)
 			env := continuationEnvironment(remote)
 			blocked := continuationTestView("one", true)
-			if err := remote.Publisher.Publish(t.Context(), "one", core.DeepClone(blocked)); err != nil {
-				t.Fatal(err)
-			}
+			publishAndAwaitView(t, remote, "one", core.DeepClone(blocked), func(v client.ManagedSessionView) bool {
+				return v.Snapshot != nil && v.Snapshot.Materialized.LastTurnOutcome != nil && v.Snapshot.Materialized.LastTurnOutcome.CommandID == "request"
+			})
 			run := func(view client.ManagedSessionView, recovery *core.QuotaRecovery) <-chan error {
 				done := make(chan error, 1)
 				go func() { _, err := wait(t.Context(), &env, "one", &view, recovery); done <- err }()
@@ -43,9 +43,9 @@ func TestQuotaScheduleKeepsTheIdenticalCommandUntilAcceptanceIsKnown(t *testing.
 			operational.Continuation.QuotaRecovery = nil
 			operational.LatestOrdinal++
 			operational.LatestDigest = "new evidence"
-			if err := remote.Publisher.Publish(t.Context(), "one", core.DeepClone(blocked)); err != nil {
-				t.Fatal(err)
-			}
+			publishAndAwaitView(t, remote, "one", core.DeepClone(blocked), func(v client.ManagedSessionView) bool {
+				return v.Snapshot != nil && v.Snapshot.Materialized.LastTurnOutcome != nil && v.Snapshot.Materialized.LastTurnOutcome.CommandID == "next-request"
+			})
 			second := run(blocked, nil)
 			req, ok = continuationRequest(t, remote, 3*time.Second)
 			if !ok {

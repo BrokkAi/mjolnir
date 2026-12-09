@@ -140,9 +140,9 @@ func TestAutomaticMoveSettlesBeforeAnyWaitAndReleasesFailedPlacement(t *testing.
 						}
 					}
 					blocked.Snapshot.Operational.Mut().Continuation.QuotaRecovery = recovery
-					if err := remote.Publisher.Publish(t.Context(), "one", blocked); err != nil {
-						t.Fatal(err)
-					}
+					publishAndAwaitView(t, remote, "one", core.DeepClone(blocked), func(v client.ManagedSessionView) bool {
+						return v.Snapshot != nil && v.Snapshot.Operational.Get().Continuation.QuotaRecovery != nil && v.Snapshot.Operational.Get().Continuation.QuotaRecovery.Notice == recovery.Notice
+					})
 					submit.Reply.Send(sessionruntime.ClientSubmitReply{Ordinal: 4})
 					req, ok = continuationRequest(t, remote, 3*time.Second)
 					if !ok {

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -105,9 +106,13 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 			}
 			publish := func(view client.ManagedSessionView) {
 				t.Helper()
-				if err := remote.Publisher.Publish(t.Context(), "one", view); err != nil {
-					t.Fatal(err)
-				}
+				publishAndAwaitView(t, remote, "one", view, func(actual client.ManagedSessionView) bool {
+					if actual.Connected != view.Connected || actual.Snapshot == nil || view.Snapshot == nil {
+						return false
+					}
+					got, want := actual.Snapshot.Operational.Get(), view.Snapshot.Operational.Get()
+					return got.LatestOrdinal == want.LatestOrdinal && reflect.DeepEqual(got.Continuation, want.Continuation) && reflect.DeepEqual(got.BackgroundCommands, want.BackgroundCommands)
+				})
 			}
 			if tc == "assessment-reconnect" {
 				disconnected := core.DeepClone(blocked)
