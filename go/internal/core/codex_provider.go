@@ -427,12 +427,12 @@ func (f *ConfigFiles) Layer(home string) (*string, error) {
 	merged := map[string]any{}
 	if f.Base != nil {
 		if _, err := DecodeTOML(*f.Base, &merged); err != nil {
-			return nil, fmt.Errorf("parse Codex configuration %s: %w", path, err)
+			return nil, fmt.Errorf("parse Codex configuration %s: %w", path, TOMLDocumentError(*f.Base, err))
 		}
 	}
 	layer := map[string]any{}
 	if _, err := DecodeTOML(*f.Overlay.Text, &layer); err != nil {
-		return nil, fmt.Errorf("parse Codex configuration %s: %w", overlayPath, err)
+		return nil, fmt.Errorf("parse Codex configuration %s: %w", overlayPath, TOMLDocumentError(*f.Overlay.Text, err))
 	}
 	mergeTables(merged, layer)
 	var rendered strings.Builder
@@ -541,7 +541,7 @@ func ParseConfig(text, path string) (*CodexProvider, error) {
 func decodeCodexConfigFile(text string, file *CodexConfigFile) error {
 	document := map[string]any{}
 	if _, err := DecodeTOML(text, &document); err != nil {
-		return err
+		return TOMLDocumentError(text, err)
 	}
 	optionalString := func(table map[string]any, key string) (*string, error) {
 		value, ok := table[key]
