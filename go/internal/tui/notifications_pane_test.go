@@ -1390,6 +1390,8 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 					last = skipped.Value
 				case SkippedCardLegacy:
 					last = skipped.Value.SessionID
+				case SkippedCardDecision:
+					t.Fatalf("%s skipped Decision Card %q instead of the session's question", label, skipped.Value)
 				}
 				if last != "q1" {
 					t.Fatalf("last skipped %q", last)

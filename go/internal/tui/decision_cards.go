@@ -375,8 +375,12 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 		// Restoring a draft already happened; a card has no other items
 		// to move between, and muting a session is not part of a decision.
 		return DashboardActionNone{}, true
+	default:
+		// Every other command (Go to Session, Skip, scrolling and the
+		// dashboard's own commands) means the same on a Decision Card as on
+		// any card, so the generic card code handles it.
+		return nil, false
 	}
-	return nil, false
 }
 
 func (d *DashboardState) submitDecision(
