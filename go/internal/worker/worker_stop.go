@@ -62,9 +62,17 @@ import (
 // processes it is waiting for.
 const workerStopPollInterval = 25 * time.Millisecond
 
-// TermGrace is the graceful stop's TERM grace, which the former stop script
-// gave the worker.
-const TermGrace = 2 * time.Second
+// TermGrace is the graceful stop's TERM grace. On TERM the worker waits up to
+// supervisorShutdownWait for its bridge's supervisor to shut the bridge down
+// in order, then exits, so the grace covers that wait and the same exit
+// margin the supervisor gets. A shorter grace killed the bridge's tree in
+// the middle of its own shutdown (#1914).
+const TermGrace = supervisorShutdownWait + supervisorExitMargin
+
+// stopDescendantTermGrace is how long what outlived the worker's TERM grace
+// has to act on its own TERM before KILL: the grace the supervisor gives the
+// bridge's group after TERM.
+const stopDescendantTermGrace = bridgeGraceWait
 
 // workerStopRecordWait is how long the holder of the lock may take to write
 // the startup record that names it. The worker writes it as its first act

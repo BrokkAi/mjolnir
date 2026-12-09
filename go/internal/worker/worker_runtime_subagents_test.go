@@ -1944,6 +1944,8 @@ func TestASocketWaiterIsRegisteredBeforeTheRequestBecomesVisible(t *testing.T) {
 // clock; here the reply budget is shortened instead.
 //
 // Hard-won: dfd2e32: a stalled daemon launched a queued child after the parent had moved on.
+// Hard-won: #1866: a reply completed after the pending answer kept its
+// receipt forever, filling the 512-slot admission bound.
 func TestAnUnansweredRequestIsAnsweredHereWithWhetherTheDaemonPickedItUp(t *testing.T) {
 	budget := subagentsReplyBudget
 	subagentsReplyBudget = 300 * time.Millisecond
@@ -2004,6 +2006,21 @@ func TestAnUnansweredRequestIsAnsweredHereWithWhetherTheDaemonPickedItUp(t *test
 		subagentsMust(t, json.Unmarshal(daemon, &contact))
 		if contact.PickedUp != daemonReadsIt || contact.LastCollectedSecondsAgo == nil {
 			t.Fatalf("reply = %v", reply)
+		}
+		// The call has ended and nobody will acknowledge the late reply,
+		// so it retires on the daemon's acknowledgement alone (#1866).
+		_, err = endpoint.Complete(subagentsTestDone("r-list"))
+		subagentsMust(t, err)
+		subagentsMust(t, endpoint.acknowledgeReplies([]string{"r-list"}, false))
+		if _, err := os.Stat(endpoint.resultPath("r-list")); err == nil {
+			t.Fatal("a reply completed after the pending answer still retires")
+		}
+		endpoint.state.mu.Lock()
+		_, callerAcknowledged := endpoint.state.state.callerAcknowledged["r-list"]
+		_, daemonAcknowledged := endpoint.state.state.daemonAcknowledged["r-list"]
+		endpoint.state.mu.Unlock()
+		if !callerAcknowledged || !daemonAcknowledged {
+			t.Fatal("a retired reply no longer counts against the admission bound")
 		}
 	}
 }

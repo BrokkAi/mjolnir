@@ -103,24 +103,34 @@ func cleanup(t *testing.T, groups []int, pidFiles []string) {
 // lockHolderWithDetachedDescendant is a process that takes the root's real
 // lock as a worker does, keeps it for as long as it lives, and starts a
 // descendant that leaves its group and session and ignores TERM, as a
-// harness helper can.
-func lockHolderWithDetachedDescendant(t *testing.T, root string) *exec.Cmd {
+// harness helper can. With cleaner it also starts a second such descendant
+// that cleans up on TERM (writing `cleaned`, its pid in `cleaner`) and
+// exits, as Codex's sandbox wrapper does.
+func lockHolderWithDetachedDescendant(t *testing.T, root string, cleaner bool) *exec.Cmd {
 	t.Helper()
 	const script = `
 import fcntl, os, subprocess, sys, time
-root = sys.argv[1]
+root, cleaner = sys.argv[1], sys.argv[2] == "1"
 lock = open(os.path.join(root, "worker.lock"), "w")
 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 subprocess.Popen(
     ["sh", "-c", "trap '' TERM; echo $$ > descendant; while :; do sleep 0.05; done"],
     cwd=root, start_new_session=True)
-while not os.path.exists(os.path.join(root, "descendant")):
+if cleaner:
+    subprocess.Popen(
+        ["sh", "-c", "trap 'echo 1 > cleaned; exit 0' TERM; echo $$ > cleaner; while :; do sleep 0.05; done"],
+        cwd=root, start_new_session=True)
+while not (os.path.exists(os.path.join(root, "descendant")) and (not cleaner or os.path.exists(os.path.join(root, "cleaner")))):
     time.sleep(0.01)
 open(os.path.join(root, "ready"), "w").write("1")
 while True:
     time.sleep(1)
 `
-	command := exec.Command("python3", "-c", script, root)
+	flag := "0"
+	if cleaner {
+		flag = "1"
+	}
+	command := exec.Command("python3", "-c", script, root, flag)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := core.SpawnChild(command); err != nil {
 		t.Fatalf("start lock holder: %v", err)
@@ -243,22 +253,27 @@ func TestStoppingALiveWorkerFreesItsLockAndLeavesNoProcess(t *testing.T) {
 // The harness and its helpers lead groups and sessions of their own, so the
 // worker's group can empty while they still write into the root. The stop
 // must take them down too, with or without the TERM grace, before it
-// returns.
+// returns. With the grace, a helper that outlives the worker gets TERM before
+// KILL, so it can clean up after itself.
 // Hard-won: 2f859c8f: a harness outlived its worker group and raced removal of staged state.
 func TestStoppingAWorkerKillsADescendantThatLeftItsProcessGroup(t *testing.T) {
 	for _, kill := range []bool{false, true} {
 		root := t.TempDir()
-		holder := lockHolderWithDetachedDescendant(t, root)
-		cleanup(t, []int{holder.Process.Pid}, []string{filepath.Join(root, "descendant")})
+		holder := lockHolderWithDetachedDescendant(t, root, true)
+		cleanup(t, []int{holder.Process.Pid}, []string{filepath.Join(root, "descendant"), filepath.Join(root, "cleaner")})
 		waitFor(t, filepath.Join(root, "ready"))
-		text, err := os.ReadFile(filepath.Join(root, "descendant"))
-		if err != nil {
-			t.Fatal(err)
+		pidIn := func(name string) int {
+			text, err := os.ReadFile(filepath.Join(root, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(text)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return pid
 		}
-		descendant, err := strconv.Atoi(strings.TrimSpace(string(text)))
-		if err != nil {
-			t.Fatal(err)
-		}
+		descendant, cleaner := pidIn("descendant"), pidIn("cleaner")
 		recordWorker(t, root, holder.Process.Pid, processBirth(t, holder.Process.Pid))
 		if output, _ := hel(t, []string{"liveness"}, root); token(output) != "starting" {
 			t.Fatalf("liveness %v", output)
@@ -274,8 +289,11 @@ func TestStoppingAWorkerKillsADescendantThatLeftItsProcessGroup(t *testing.T) {
 			t.Fatal(stop)
 		}
 		_ = holder.Wait()
-		if !gone(t, descendant) {
-			t.Fatalf("the descendant survived (kill=%v)", kill)
+		if !gone(t, descendant) || !gone(t, cleaner) {
+			t.Fatalf("a descendant survived (kill=%v)", kill)
+		}
+		if _, err := os.Stat(filepath.Join(root, "cleaned")); (err == nil) != !kill {
+			t.Fatalf("a detached helper cleans up on TERM only when the stop has a grace (kill=%v): %v", kill, err)
 		}
 		acquireAndRelease(t, root)
 	}
@@ -287,7 +305,7 @@ func TestStoppingAWorkerKillsADescendantThatLeftItsProcessGroup(t *testing.T) {
 // failure.
 func TestARecycledPidInTheStartupRecordIsNeverSignalled(t *testing.T) {
 	root := t.TempDir()
-	holder := lockHolderWithDetachedDescendant(t, root)
+	holder := lockHolderWithDetachedDescendant(t, root, false)
 	unrelated := exec.Command("sleep", "60")
 	unrelated.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := core.SpawnChild(unrelated); err != nil {
@@ -449,7 +467,7 @@ func TestControlContractGolden(t *testing.T) {
 	}
 	// A worker holds the lock; the current build answers for it.
 	installHel(t, root, workerExecutable)
-	holder := lockHolderWithDetachedDescendant(t, root)
+	holder := lockHolderWithDetachedDescendant(t, root, false)
 	cleanup(t, []int{holder.Process.Pid}, []string{filepath.Join(root, "descendant")})
 	waitFor(t, filepath.Join(root, "ready"))
 	recordWorker(t, root, holder.Process.Pid, processBirth(t, holder.Process.Pid))
@@ -478,7 +496,7 @@ func TestACurrentRootStopsThroughItsOwnHelAndStagesNothing(t *testing.T) {
 	scratch := t.TempDir()
 	root := filepath.Join(scratch, "worker")
 	installHel(t, root, workerExecutable)
-	holder := lockHolderWithDetachedDescendant(t, root)
+	holder := lockHolderWithDetachedDescendant(t, root, false)
 	cleanup(t, []int{holder.Process.Pid}, []string{filepath.Join(root, "descendant")})
 	waitFor(t, filepath.Join(root, "ready"))
 	recordWorker(t, root, holder.Process.Pid, processBirth(t, holder.Process.Pid))
@@ -547,7 +565,7 @@ func TestAReleasedRootWithALiveWorkerIsStoppedByTheStagedControlWorker(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	holder := lockHolderWithDetachedDescendant(t, root)
+	holder := lockHolderWithDetachedDescendant(t, root, false)
 	cleanup(t, []int{holder.Process.Pid}, []string{filepath.Join(root, "descendant")})
 	waitFor(t, filepath.Join(root, "ready"))
 	recordWorker(t, root, holder.Process.Pid, processBirth(t, holder.Process.Pid))

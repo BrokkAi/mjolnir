@@ -636,6 +636,22 @@ func (r *RuntimeState) allocateLifecycleStreamID(sessionID string, operationID s
 	})
 }
 
+// endLifecycleStream retires a stream once its command has returned,
+// whatever the command reported on the way.
+func (r *RuntimeState) endLifecycleStream(sessionID string, operationID string, streamID uint64) {
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		operation, ok := owner.lifecycle[sessionID]
+		if !ok || operation.operationID != operationID {
+			return struct{}{}
+		}
+		if _, ok := operation.progress.streams[streamID]; ok {
+			delete(operation.progress.streams, streamID)
+			operation.progress.lastStageChange = time.Now()
+		}
+		return struct{}{}
+	})
+}
+
 func (r *RuntimeState) recordLifecycleCommandActivity(sessionID string, operationID string, streamID uint64, purpose string, activity core.CommandActivity) {
 	switch activity.Kind {
 	case core.CommandActivityStageStarted:
@@ -665,7 +681,21 @@ func (r *RuntimeState) recordLifecycleCommandActivity(sessionID string, operatio
 				progress.streams[streamID] = stream
 			}
 		case core.CommandActivityStdinFinished:
-			if _, ok := progress.streams[streamID]; ok {
+			stream, ok := progress.streams[streamID]
+			switch {
+			case !ok:
+			case operation.kind == lifecycleKindUnpark:
+				// Local EOF is not the end of the command: the target can
+				// still be extracting or publishing what was sent. Unpark's
+				// stall clock has no stage to fall back on, so the stream
+				// stays armed from here until the command returns
+				// (endLifecycleStream); without it a remote hang after EOF
+				// held the session's lifecycle admission with no bound
+				// (#1840).
+				stream.lastByte = now
+				progress.streams[streamID] = stream
+			default:
+				// The stage clock bounds the rest of the command.
 				delete(progress.streams, streamID)
 				progress.lastStageChange = now
 			}

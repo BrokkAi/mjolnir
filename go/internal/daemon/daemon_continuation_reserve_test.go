@@ -26,18 +26,21 @@ func continuationReserveSubscription(now int64, pct uint8, reset int64) accounts
 	return accounts.CandidateQuota{Kind: accounts.CandidateQuotaSubscription, MonthlyPriceUsd: &price, RefreshedAtEpochSeconds: uint64(now), Windows: []wiretypes.QuotaWindow{{Label: "Week", RemainingPercent: &pct, DurationSeconds: &duration, ResetsAtEpochSeconds: &reset}}}
 }
 
-func continuationReserveOrder(t *testing.T, config *core.Config, candidates []accounts.SubagentCandidate, kind core.HarnessKind, model string, telemetry *accounts.QuotaTelemetrySnapshot, placement accounts.Placement, category string, session *string) []string {
+func continuationReserveOrder(t *testing.T, config *core.Config, candidates []accounts.SubagentCandidate, kind core.HarnessKind, model string, telemetry *accounts.QuotaTelemetrySnapshot, placement accounts.Placement, category string, session *string) ([]string, uint8) {
 	t.Helper()
 	ordered := wrapDestinations(eligibleDestinations(config, "source", kind, model, candidates, 1_000_000), model)
-	err := accounts.DrawScheduledCandidates(&ordered, &accounts.SchedulingContext{Placement: placement, Category: &category, Telemetry: telemetry, PowerRanking: accounts.PowerRankingSnapshotBaseline(), NowSeconds: 1_000_000, SessionID: session})
+	decision, err := accounts.DrawScheduledCandidatesWithDecision(&ordered, &accounts.SchedulingContext{Placement: placement, Category: &category, Telemetry: telemetry, PowerRanking: accounts.PowerRankingSnapshotBaseline(), NowSeconds: 1_000_000, SessionID: session})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if decision == nil {
+		t.Fatal("a destination is drawable")
 	}
 	ids := make([]string, 0, len(ordered))
 	for _, c := range ordered {
 		ids = append(ids, c.candidate.ProfileID)
 	}
-	return ids
+	return ids, decision.ChosenTier
 }
 
 func TestQuotaMovePrefersUnreservedPeersAndKeepsReservedPeersDrawable(t *testing.T) {
@@ -65,12 +68,12 @@ func TestQuotaMovePrefersUnreservedPeersAndKeepsReservedPeersDrawable(t *testing
 		return continuationReserveCandidates(core.HarnessKindCodex, model, map[string]accounts.CandidateQuota{"destination-a": q, "destination-b": q})
 	}
 	config, cs := candidates()
-	ids := continuationReserveOrder(t, config, cs, core.HarnessKindCodex, model, planFor(0), accounts.PlacementChild, "subtle", nil)
+	ids, _ := continuationReserveOrder(t, config, cs, core.HarnessKindCodex, model, planFor(0), accounts.PlacementChild, "subtle", nil)
 	if !slices.Equal(ids, []string{"destination-b", "destination-a"}) {
 		t.Fatalf("order = %v", ids)
 	}
 	config, cs = candidates()
-	ids = continuationReserveOrder(t, config, cs, core.HarnessKindCodex, model, planFor(100), accounts.PlacementChild, "subtle", nil)
+	ids, _ = continuationReserveOrder(t, config, cs, core.HarnessKindCodex, model, planFor(100), accounts.PlacementChild, "subtle", nil)
 	if len(ids) != 2 {
 		t.Fatalf("reserved-only order = %v", ids)
 	}
@@ -91,13 +94,16 @@ func TestQuotaMoveUsesAPinnedSessionsOwnReserve(t *testing.T) {
 	}
 	config, cs := candidates()
 	session := "pinned-gemini"
-	ids := continuationReserveOrder(t, config, cs, core.HarnessKindAntigravity, model, telemetry, accounts.PlacementOrchestrator, "orchestrator", &session)
-	if !slices.Equal(ids, []string{"gemini-pinned", "gemini-paid"}) {
-		t.Fatalf("pinned order = %v", ids)
+	ids, tier := continuationReserveOrder(t, config, cs, core.HarnessKindAntigravity, model, telemetry, accounts.PlacementOrchestrator, "orchestrator", &session)
+	if !slices.Equal(ids, []string{"gemini-pinned", "gemini-paid"}) || tier != 0 {
+		t.Fatalf("pinned order = %v, tier %d", ids, tier)
 	}
+	// Another session meets the pinned session's reserve: the pool is
+	// demoted to the last subscription tier, yet with quota left it still
+	// ranks before paid use.
 	config, cs = candidates()
-	ids = continuationReserveOrder(t, config, cs, core.HarnessKindAntigravity, model, telemetry, accounts.PlacementOrchestrator, "orchestrator", nil)
-	if !slices.Equal(ids, []string{"gemini-paid", "gemini-pinned"}) {
-		t.Fatalf("ordinary order = %v", ids)
+	ids, tier = continuationReserveOrder(t, config, cs, core.HarnessKindAntigravity, model, telemetry, accounts.PlacementOrchestrator, "orchestrator", nil)
+	if !slices.Equal(ids, []string{"gemini-pinned", "gemini-paid"}) || tier != 4 {
+		t.Fatalf("ordinary order = %v, tier %d", ids, tier)
 	}
 }

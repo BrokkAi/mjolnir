@@ -377,6 +377,21 @@ func bubbleStoreRuntime(t *testing.T) (*RuntimeState, *core.RecoveryGate, *Worke
 
 // Hard-won: #1571: removing the transfer deadline left an unattended wake unable to end when its stream stopped.
 func TestAStalledUnparkStreamReleasesAdmissionAndCanRetry(t *testing.T) {
+	stalledUnparkReleasesAdmission(t, false)
+}
+
+// Local EOF is not the end of a streaming command: the target can hang while
+// it still extracts or publishes what was sent.
+// Hard-won: #1840: an Unpark whose command hung after its input ended held the session's admission with no bound.
+func TestAnUnparkThatHangsAfterItsInputEndsReleasesAdmissionAndCanRetry(t *testing.T) {
+	stalledUnparkReleasesAdmission(t, true)
+}
+
+// stalledUnparkReleasesAdmission stalls an Unpark's stream, after its input
+// ended when inputEnds, and checks the stall cancels it, releases its
+// admission and lets the child take a new Unpark.
+func stalledUnparkReleasesAdmission(t *testing.T, inputEnds bool) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the Rust test is unix only")
 	}
@@ -452,6 +467,9 @@ func TestAStalledUnparkStreamReleasesAdmissionAndCanRetry(t *testing.T) {
 		for range 4 {
 			time.Sleep(bound / 2)
 			report(core.CommandActivity{Kind: core.CommandActivityStdinBytes, Bytes: 64 * 1024})
+		}
+		if inputEnds {
+			report(core.CommandActivity{Kind: core.CommandActivityStdinFinished})
 		}
 		time.Sleep(bound - time.Second)
 		notCancelled("before the bound")

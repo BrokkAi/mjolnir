@@ -227,12 +227,9 @@ type PaidSpillCounters struct {
 	EmptyDrawsByCategory        map[string]uint64
 	UnsafeSubFallback           uint64
 	UnsafeSubFallbackByCategory map[string]uint64
-	PaidSpill5hUnsafe           uint64
-	PaidSpillWeeklyUnsafe       uint64
-	// SubCrossRoleReserved counts paid spills whose binding reason was a
-	// cross-role reserve holding a subscription pool below Tier 2, not the
-	// role's own weekly runway.
-	SubCrossRoleReserved       uint64
+	// PaidSpillExhaustedOrAbsent counts paid placements. Paid use ranks
+	// after every subscription with quota left, so each one means the
+	// subscriptions were exhausted or absent.
 	PaidSpillExhaustedOrAbsent uint64
 }
 
@@ -1661,18 +1658,7 @@ func (r *PlacementReservation) Commit(sessionID *string) {
 	if decision := pending.decision; decision != nil {
 		switch reason := decision.Reason; reason.Kind {
 		case PlacementDecisionPaidSpill:
-			if reason.Sub5hUnsafe > 0 {
-				counters.PaidSpill5hUnsafe++
-			}
-			if reason.SubWeeklyUnsafe > 0 {
-				counters.PaidSpillWeeklyUnsafe++
-			}
-			if reason.SubCrossRoleReserved > 0 {
-				counters.SubCrossRoleReserved++
-			}
-			if reason.SubExhaustedOrAbsent > 0 || (reason.Sub5hUnsafe == 0 && reason.SubWeeklyUnsafe == 0 && reason.SubCrossRoleReserved == 0) {
-				counters.PaidSpillExhaustedOrAbsent++
-			}
+			counters.PaidSpillExhaustedOrAbsent++
 		case PlacementDecisionUnsafeSubscriptionFallback:
 			counters.UnsafeSubFallback++
 			if counters.UnsafeSubFallbackByCategory == nil {

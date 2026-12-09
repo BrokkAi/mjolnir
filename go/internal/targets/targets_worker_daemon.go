@@ -377,10 +377,10 @@ func WorkerDaemonHolderScript(workerRoot string) ControlScript {
 }
 
 // StopWorkerDaemonScript stops the detached worker daemon rooted at
-// workerRoot: TERM, then KILL after two seconds. Use this when the session
-// continues from the root, so the worker and its harness can shut down in
-// order. Returns once the root's lock is free and nothing the worker started
-// is left.
+// workerRoot: TERM, then TERM to whatever outlived the worker's grace
+// (worker.TermGrace), then KILL. Use this when the session continues from
+// the root, so the worker and its harness can shut down in order. Returns
+// once the root's lock is free and nothing the worker started is left.
 func StopWorkerDaemonScript(workerRoot string) ControlScript {
 	return installedWorkerScript(workerRoot, "stop", "", ":")
 }
