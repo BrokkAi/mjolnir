@@ -527,6 +527,8 @@ func TestToolDisplayTitleStripsRunPrefixForToolNamesOnly(t *testing.T) {
 		{"Run default_api:update_steps", "default_api:update_steps"},
 		{"Run mcp_mj-agents_spawn_worker", "mj_spawn_worker"},
 		{"Run mcp_mj-agents_spawn_worker [in_progress]", "mj_spawn_worker [in_progress]"},
+		{"mj-agents_spawn_worker", "mj_spawn_worker"},
+		{"Run mj-agents_spawn_worker [in_progress]", "mj_spawn_worker [in_progress]"},
 		{"Run mcp_github_list_issues", "mcp_github_list_issues"},
 		{"Run", "Run"},
 		{"Run [in_progress]", "Run [in_progress]"},

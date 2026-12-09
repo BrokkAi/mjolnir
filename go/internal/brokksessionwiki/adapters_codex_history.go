@@ -602,6 +602,9 @@ func codexReadItem(item any, ts *time.Time, messages []Message, touched *[]strin
 		if !ok {
 			name = "?"
 		}
+		if server, ok := jsStr(jsIndex(item, "server")); ok {
+			name = mjolnirQualifiedToolName(server, name)
+		}
 		var args any = jsonvalue.Object{}
 		if value, ok := jsGet(item, "arguments"); ok {
 			args = value

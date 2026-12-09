@@ -503,6 +503,9 @@ func (a *Codex) Parse(path string) (*Session, error) {
 				if !ok {
 					name = "?"
 				}
+				if namespace, ok := jsStr(jsIndex(payload, "namespace")); ok {
+					name = mjolnirQualifiedToolName(namespace, name)
+				}
 				messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: codexCallID(payload), Name: name, Args: args}))
 			case "custom_tool_call":
 				input := jsStrOr(jsIndex(payload, "input"))
@@ -579,6 +582,9 @@ func (a *Codex) Parse(path string) (*Session, error) {
 				name, ok := jsStr(jsPath(v, "payload", "invocation", "tool"))
 				if !ok {
 					name = "?"
+				}
+				if server, ok := jsStr(jsPath(v, "payload", "invocation", "server")); ok {
+					name = mjolnirQualifiedToolName(server, name)
 				}
 				messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: id, Name: name, Args: args}))
 				var resultValue any

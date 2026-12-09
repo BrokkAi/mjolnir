@@ -1,0 +1,196 @@
+package brokksessionwiki
+
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// Mjolnir's own MCP tools render through the allowlist in every harness
+// spelling: only the listed identifier fields appear, whatever else the
+// call carried.
+func TestMjolnirToolSummariesRenderAllowlistedIdentifiers(t *testing.T) {
+	sentinels := []string{
+		"SENTINEL-INSTRUCTIONS", "SENTINEL-MESSAGE", "SENTINEL-EVIDENCE",
+		"SENTINEL-FINDING", "SENTINEL-REASON", "SENTINEL-HEADLINE",
+		"SENTINEL-REPORT", "SENTINEL-ORACLE", "SENTINEL-UNKNOWN",
+	}
+	cases := []struct {
+		server, tool, args, want string
+		bare                     bool
+	}{
+		{core.SubagentMCPServer, "spawn_orchestrator",
+			`{"task_name":"plan-x","target":"remote-1","repos":["r1","r2"],"instructions":"SENTINEL-INSTRUCTIONS"}`,
+			"mj-agents.spawn_orchestrator(plan-x, remote-1, r1, r2)", true},
+		{core.SubagentMCPServer, "spawn_worker",
+			`{"task_name":"fix-parser","task_type":"straightforward","working_directory":"/repo/sub","instructions":"SENTINEL-INSTRUCTIONS"}`,
+			"mj-agents.spawn_worker(fix-parser, straightforward, /repo/sub)", true},
+		{core.SubagentMCPServer, "fetch",
+			`{"session_id":"0123456789abcdef","path":"/tmp/out.txt","ls":true,"instructions":"SENTINEL-INSTRUCTIONS"}`,
+			"mj-agents.fetch(01234567, /tmp/out.txt, ls)", false},
+		{core.SubagentMCPServer, "fetch",
+			`{"session_id":"0123456789abcdef","path":"/tmp/out.txt"}`,
+			"mj-agents.fetch(01234567, /tmp/out.txt)", false},
+		{core.SubagentMCPServer, "read_remote",
+			`{"session_id":"0123456789abcdef","path":"/repo/big.go","start_line":120,"end_line":240,"byte_offset":999999,"instructions":"SENTINEL-INSTRUCTIONS"}`,
+			"mj-agents.read_remote(01234567, /repo/big.go, 120, 240)", true},
+		{core.SubagentMCPServer, "read_remote",
+			`{"session_id":"0123456789abcdef","path":"/repo/big.go","start_line":"120","byte_offset":999999}`,
+			"mj-agents.read_remote(01234567, /repo/big.go)", true},
+		{core.SubagentMCPServer, "close",
+			`{"child_session_id":"abcdef0123456789","instructions":"SENTINEL-INSTRUCTIONS"}`,
+			"mj-agents.close(abcdef01)", false},
+		{core.SubagentMCPServer, "append_decision_context",
+			`{"decision_id":"dec-1","evidence":[{"type":"markdown","text":"SENTINEL-EVIDENCE"}]}`,
+			"mj-agents.append_decision_context(dec-1)", false},
+		{core.SubagentMCPServer, "withdraw_decision",
+			`{"decision_id":"dec-2","instructions":"SENTINEL-INSTRUCTIONS"}`,
+			"mj-agents.withdraw_decision(dec-2)", false},
+		{core.SubagentMCPServer, "list_agents",
+			`{"instructions":"SENTINEL-INSTRUCTIONS"}`,
+			"mj-agents.list_agents()", false},
+		{core.SubagentMCPServer, "list_targets",
+			`{"instructions":"SENTINEL-INSTRUCTIONS"}`,
+			"mj-agents.list_targets()", false},
+		{core.SubagentMCPServer, "propose_decision",
+			`{"headline":"SENTINEL-HEADLINE","options":[{"label":"x"}]}`,
+			"mj-agents.propose_decision()", false},
+		{core.SubagentMCPServer, "handback",
+			`{"message":"SENTINEL-REPORT"}`,
+			"mj-agents.handback()", true},
+		{core.SubagentMCPServer, "ask_oracle",
+			`{"message":"SENTINEL-ORACLE"}`,
+			"mj-agents.ask_oracle()", true},
+		{core.SubagentMCPServer, "bogus_tool",
+			`{"message":"SENTINEL-UNKNOWN","path":"/sentinel-unknown"}`,
+			"mj-agents.bogus_tool()", false},
+		{core.ReviewMCPServer, "request_review",
+			`{"paths":["/repo/a","/repo/b"],"base":"default","instructions":"SENTINEL-INSTRUCTIONS"}`,
+			"mj-review.request_review(/repo/a, /repo/b, base=default)", true},
+		{core.ReviewMCPServer, "request_review",
+			`{"paths":["/repo/a"]}`,
+			"mj-review.request_review(/repo/a)", true},
+		{core.ReviewMCPServer, "set_baseline",
+			`{"path":"/repo/a","commit":"abc1234","instructions":"SENTINEL-INSTRUCTIONS"}`,
+			"mj-review.set_baseline(/repo/a, abc1234)", true},
+		{core.ReviewMCPServer, "override_review",
+			`{"path":"/repo/a","overrides":[{"finding":"SENTINEL-FINDING","reason":"SENTINEL-REASON"},{"finding":"x","reason":"y"}]}`,
+			"mj-review.override_review(/repo/a, 2 overrides)", true},
+		{core.ReviewMCPServer, "override_review",
+			`{"overrides":[{"finding":"SENTINEL-FINDING","reason":"SENTINEL-REASON"}]}`,
+			"mj-review.override_review(1 override)", true},
+		{core.ReviewMCPServer, "bogus_tool",
+			`{"message":"SENTINEL-UNKNOWN"}`,
+			"mj-review.bogus_tool()", false},
+	}
+	for _, c := range cases {
+		underscore := strings.ReplaceAll(c.server, "-", "_")
+		spellings := []string{
+			"mcp__" + c.server + "__" + c.tool,
+			"mcp__" + underscore + "__" + c.tool,
+			"mcp_" + c.server + "_" + c.tool,
+			"mcp:" + c.server + "/" + c.tool,
+			"mcp." + c.server + "." + c.tool,
+			c.server + "_" + c.tool,
+			c.server + "." + c.tool,
+			underscore + "." + c.tool,
+			"Run mcp_" + c.server + "_" + c.tool,
+			"Run mcp__" + c.server + "__" + c.tool + " [in_progress]",
+		}
+		if c.bare {
+			spellings = append(spellings, c.tool)
+		}
+		for _, name := range spellings {
+			summary := summaryOf(name, summaryJSON(t, c.args), summaryStrPtr("done"), summaryBoolPtr(false))
+			want := "→ " + c.want + " ⇒ ok · 1 line"
+			got := RenderSummary(&summary)
+			if got != want {
+				t.Errorf("%s %s: got %q, want %q", name, c.args, got, want)
+			}
+			for _, sentinel := range sentinels {
+				if strings.Contains(got, sentinel) {
+					t.Errorf("%s leaked %q: %q", name, sentinel, got)
+				}
+			}
+		}
+	}
+}
+
+// The other mj-* servers keep the generic rendering.
+func TestOtherMjolnirServersKeepGenericRendering(t *testing.T) {
+	summary := summaryOf("mcp__mj-memory__search_history", summaryJSON(t, `{"query":"zephyr"}`), summaryStrPtr("done"), summaryBoolPtr(false))
+	if got, want := RenderSummary(&summary), "→ mcp__mj-memory__search_history(zephyr) ⇒ ok · 1 line"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	// A bare generic name is another server's tool until a harness
+	// qualifies it: `fetch` without its server renders as it always has.
+	summary = summaryOf("fetch", summaryJSON(t, `{"path":"/x"}`), summaryStrPtr("done"), summaryBoolPtr(false))
+	if got, want := RenderSummary(&summary), "→ fetch(/x) ⇒ ok · 1 line"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestSendMessageOutcomeRendersOnlyOnSuccess(t *testing.T) {
+	args := `{"session_id":"0123456789abcdef","message":"SENTINEL-MESSAGE"}`
+	accepted := `{"status":"accepted","via":"mailbox"}`
+	cases := []struct {
+		name, output string
+		isError      bool
+		want         string
+	}{
+		{"mcp__mj-agents__send_message", accepted, false,
+			"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 1 line"},
+		{"mcp_mj-agents_send_message", "{\n  \"status\": \"accepted\",\n  \"via\": \"mailbox\"\n}", false,
+			"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 4 lines"},
+		{"mj-agents.send_message", `{"content":[{"type":"text","text":"{\"status\":\"accepted\",\"via\":\"mailbox\"}"}],"isError":false}`, false,
+			"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 1 line"},
+		{"mcp__mj_agents__send_message", `[{"type":"text","text":"{\"status\":\"accepted\",\"via\":\"mailbox\"}"}]`, false,
+			"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 1 line"},
+		{"mcp__mj-agents__send_message", `{"structuredContent":{"status":"queued","via":"mailbox"}}`, false,
+			"→ mj-agents.send_message(01234567, queued via mailbox) ⇒ ok · 1 line"},
+	}
+	for _, c := range cases {
+		summary := summaryOf(c.name, summaryJSON(t, args), summaryStrPtr(c.output), summaryBoolPtr(c.isError))
+		if got := RenderSummary(&summary); got != c.want {
+			t.Errorf("%s output %s: got %q, want %q", c.name, c.output, got, c.want)
+		}
+	}
+	// `session_ids`: every id truncated, joined ahead of the outcome. A
+	// per-recipient result list has no top-level status, so none renders;
+	// a top-level status still does.
+	multiArgs := `{"session_ids":["0123456789abcdef","fedcba9876543210"],"message":"SENTINEL-MESSAGE"}`
+	perRecipient := `[{"session_id":"0123456789abcdef","status":"accepted","via":"mailbox"},{"session_id":"fedcba9876543210","status":"accepted","via":"mailbox"}]`
+	multi := summaryOf("mcp__mj-agents__send_message", summaryJSON(t, multiArgs), summaryStrPtr(perRecipient), summaryBoolPtr(false))
+	if got, want := RenderSummary(&multi), "→ mj-agents.send_message(01234567, fedcba98) ⇒ ok · 1 line"; got != want {
+		t.Fatalf("session_ids per-recipient: got %q, want %q", got, want)
+	}
+	multiOK := summaryOf("mcp__mj-agents__send_message", summaryJSON(t, multiArgs), summaryStrPtr(accepted), summaryBoolPtr(false))
+	if got, want := RenderSummary(&multiOK), "→ mj-agents.send_message(01234567, fedcba98, accepted via mailbox) ⇒ ok · 1 line"; got != want {
+		t.Fatalf("session_ids top-level status: got %q, want %q", got, want)
+	}
+	// On error the outcome is absent, and the message body never appears.
+	summary := summaryOf("mcp__mj-agents__send_message", summaryJSON(t, args), summaryStrPtr(accepted), summaryBoolPtr(true))
+	got := RenderSummary(&summary)
+	if strings.Contains(got, "accepted via mailbox") || strings.Contains(got, "SENTINEL-MESSAGE") {
+		t.Fatalf("error line %q carries the outcome or the message", got)
+	}
+	pending := summaryOf("mcp__mj-agents__send_message", summaryJSON(t, args), nil, nil)
+	if got, want := RenderSummary(&pending), "→ mj-agents.send_message(01234567) ⇒ pending"; got != want {
+		t.Fatalf("pending: got %q, want %q", got, want)
+	}
+}
+
+func TestMjolnirToolSummaryCapsLongIdentifiers(t *testing.T) {
+	args := `{"task_name":"` + strings.Repeat("x", 200) + `","working_directory":"` + strings.Repeat("y", 200) + `","instructions":"SENTINEL-INSTRUCTIONS"}`
+	summary := summaryOf("mcp__mj-agents__spawn_worker", summaryJSON(t, args), summaryStrPtr("done"), summaryBoolPtr(false))
+	got := RenderSummary(&summary)
+	head, _, _ := strings.Cut(got, " ⇒")
+	if n := utf8.RuneCountInString(head); n > 160 {
+		t.Fatalf("head is %d chars: %q", n, got)
+	}
+	if strings.Contains(got, "SENTINEL-INSTRUCTIONS") {
+		t.Fatalf("leaked instructions: %q", got)
+	}
+}

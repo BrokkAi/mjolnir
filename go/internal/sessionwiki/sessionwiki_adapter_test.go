@@ -614,7 +614,10 @@ func TestToolRetentionPreservesWikiSummaryAndCompactsRawDetails(t *testing.T) {
 
 		relay(sessionUpdate("tool_call_update", json.RawMessage(`{"toolCallId":"call-9","status":"`+attempt.status+`"}`)))
 		if attempt.terminalExit != nil {
-			old := projectedTranscriptOf(&projection)
+			old, err := projectedTranscriptOf(&projection)
+			if err != nil {
+				t.Fatalf("projected transcript: %v", err)
+			}
 			if !strings.Contains(old.messages[0].Text, " ⇒ ok · ") {
 				t.Errorf("before the terminal output the call is ok: %q", old.messages[0].Text)
 			}
@@ -639,7 +642,10 @@ func TestToolRetentionPreservesWikiSummaryAndCompactsRawDetails(t *testing.T) {
 			t.Errorf("settled output is error = %v, want true", settled.Presentation.OutputIsError)
 		}
 
-		before := projectedTranscriptOf(&projection)
+		before, err := projectedTranscriptOf(&projection)
+		if err != nil {
+			t.Fatalf("projected transcript: %v", err)
+		}
 		wantText := "→ execute(cargo test) ⇒ error · " + strconv.FormatUint(attempt.lines, 10) + " lines — error[E0063]: missing field"
 		if before.messages[0].Text != wantText {
 			t.Errorf("before = %q, want %q", before.messages[0].Text, wantText)
@@ -653,7 +659,10 @@ func TestToolRetentionPreservesWikiSummaryAndCompactsRawDetails(t *testing.T) {
 		legacy.Body = legacyBody
 		stored := legacy
 		projection.Transcript[0] = &stored
-		raw := projectedTranscriptOf(&projection)
+		raw, err := projectedTranscriptOf(&projection)
+		if err != nil {
+			t.Fatalf("projected transcript: %v", err)
+		}
 		if raw.messages[0].Text != before.messages[0].Text {
 			t.Errorf("the raw fallback = %q, want %q", raw.messages[0].Text, before.messages[0].Text)
 		}
@@ -685,9 +694,88 @@ func TestToolRetentionPreservesWikiSummaryAndCompactsRawDetails(t *testing.T) {
 				t.Errorf("compacted presentation = %+v", trimmed.Presentation)
 			}
 			projection.Transcript[0] = &item
-			after := projectedTranscriptOf(&projection)
+			after, err := projectedTranscriptOf(&projection)
+			if err != nil {
+				t.Fatalf("projected transcript: %v", err)
+			}
 			if after.messages[0].Text != before.messages[0].Text {
 				t.Errorf("after = %q, want %q", after.messages[0].Text, before.messages[0].Text)
+			}
+		}
+	}
+}
+
+// Retention-compacted mj-agents rows index from their spilled detail:
+// the identifier fields and the send_message outcome survive compaction,
+// the instructions and message do not reach the index. A legacy trimmed
+// row with no spill indexes title-only.
+func TestProjectedTranscriptRendersCompactedMjolnirToolsFromSpilledDetail(t *testing.T) {
+	defer SkipWhileBrokkSessionwikiUnported(t)
+	directory := t.TempDir()
+	path := filepath.Join(directory, "mj.sqlite3")
+	sessionID := "mj-detail-session"
+	record := store.TestSession(sessionID, "project")
+	if err := store.SaveSessionTo(path, &record); err != nil {
+		t.Fatalf("save the session: %v", err)
+	}
+	padding := strings.Repeat("padding ", 800)
+	toolItem := func(stableID string, position uint64, call string) *core.TranscriptItem {
+		return &core.TranscriptItem{
+			StableID:        stableID,
+			Position:        position,
+			CreatedAtMs:     int64(position) * 1000,
+			LastChangedAtMs: int64(position) * 1000,
+			Body: core.TranscriptBodyTool{
+				Call: core.OpaqueToolCallFromValue(json.RawMessage(call)),
+			},
+		}
+	}
+	spawn := toolItem("tool:spawn", 1, `{"toolCallId":"c1","title":"mcp__mj-agents__spawn_worker","kind":"other","status":"completed","rawInput":{"task_name":"fix-parser","task_type":"straightforward","instructions":"SENTINEL-INSTRUCTIONS `+padding+`"}}`)
+	send := toolItem("tool:send", 2, `{"toolCallId":"c2","title":"mcp_mj-agents_send_message","kind":"other","status":"completed","rawInput":{"session_id":"0123456789abcdef0123","message":"SENTINEL-MESSAGE `+padding+`"},"rawOutput":{"status":"accepted","via":"mailbox"}}`)
+	legacy := toolItem("tool:fetch", 3, `{"toolCallId":"c3","title":"Run mcp_mj-agents_fetch","kind":"other","status":"completed","rawInput":{"session_id":"aaaaaaaaaaaaaaaa","path":"/tmp/x","instructions":"SENTINEL-FETCH"}}`)
+	legacyBody := legacy.Body
+	if !transcript.CompactToolCallForRetention(&legacyBody) {
+		t.Fatal("compacting the legacy row changed nothing")
+	}
+	legacy.Body = legacyBody
+
+	projection := core.MaterializedSessionEmpty(sessionID)
+	projection.AppliedEventOrdinal = 3
+	projection.AppliedEventDigest = strings.Repeat("a", 64)
+	projection.Transcript = []*core.TranscriptItem{spawn, send, legacy}
+	if err := store.SaveMaterializedSessionTo(path, &projection); err != nil {
+		t.Fatalf("save the projection: %v", err)
+	}
+	spilled, err := store.SpillAndTrimSettledToolsThroughFrom(path, sessionID, 3)
+	if err != nil {
+		t.Fatalf("spill settled tools: %v", err)
+	}
+	if len(spilled) != 2 {
+		t.Fatalf("spilled %d rows, want the spawn and send_message rows", len(spilled))
+	}
+
+	adapter := adapterTestAdapterWithLive(directory, sessionID, map[string]int64{sessionID: 1})
+	adapter.databasePath = &path
+	indexed, err := adapter.projectedTranscript(sessionID)
+	if err != nil {
+		t.Fatalf("project the transcript: %v", err)
+	}
+	var texts []string
+	for _, message := range indexed.messages {
+		texts = append(texts, message.Text)
+	}
+	want := []string{
+		"→ mj-agents.spawn_worker(fix-parser, straightforward) ⇒ ok · 0 lines",
+		"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 0 lines",
+		"→ mj-agents.fetch() ⇒ ok · 0 lines",
+	}
+	if !reflect.DeepEqual(texts, want) {
+		t.Fatalf("got %q, want %q", texts, want)
+	}
+	for _, sentinel := range []string{"SENTINEL-INSTRUCTIONS", "SENTINEL-MESSAGE", "SENTINEL-FETCH", "padding"} {
+		for _, text := range texts {
+			if strings.Contains(text, sentinel) {
+				t.Errorf("line %q carries %q", text, sentinel)
 			}
 		}
 	}
@@ -715,7 +803,10 @@ func TestProjectedTranscriptIndexesPlanThoughtsAndSystemNotices(t *testing.T) {
 		})
 	}
 
-	indexed := projectedTranscriptOf(&projection)
+	indexed, err := projectedTranscriptOf(&projection)
+	if err != nil {
+		t.Fatalf("projected transcript: %v", err)
+	}
 
 	type roleText struct {
 		role brokksessionwiki.Role

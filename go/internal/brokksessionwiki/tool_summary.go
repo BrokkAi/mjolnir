@@ -175,6 +175,10 @@ func lineCount(text string) int {
 func RenderSummary(summary *ToolSummary) string {
 	name := oneLine(summary.Name, primaryArgMax)
 	arg := primaryArg(summary.Name, summary.Args)
+	if tool, ok := mjolnirSummaryTool(summary.Name); ok {
+		name = tool.Server + "." + tool.Tool
+		arg = mjolnirToolArg(tool, summary)
+	}
 	head := fmt.Sprintf("→ %s(%s)", name, arg)
 	if summary.IsError == nil {
 		return head + " ⇒ pending"
