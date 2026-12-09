@@ -21,12 +21,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"unicode"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // dshCredentialsFile is the managed store, beside the `.env` fallback in the
@@ -78,8 +76,31 @@ func dshStored(home, name string) (dshStoredCredentials, error) {
 	return stored, nil
 }
 
-// yamlErrorLine finds the line number in a go-yaml error message.
-var yamlErrorLine = regexp.MustCompile(`line (\d+)`)
+// yamlErrorPosition is where and why a document failed to load, as Rust's
+// yaml-rust2 reports it: `marker().line()`, `marker().col() + 1` and
+// `info()`. Both libraries descend from libyaml, which gives an error a
+// problem with its position and, inside a construct, a context ("while
+// scanning a quoted scalar") with the construct's start. yaml-rust2 keeps
+// one position: the construct's start for an error its scanner finds inside
+// a construct, and the problem's otherwise. Its text joins context and
+// problem with a comma. Line and column are 1-based; both are 0 for an error
+// that carries no position.
+func yamlErrorPosition(err error) (line, column int, info string) {
+	var load *yaml.LoadError
+	if !errors.As(err, &load) {
+		return 0, 0, strings.TrimPrefix(err.Error(), "yaml: ")
+	}
+	// go-yaml names the scan for the next token as a context; yaml-rust2 has
+	// none there.
+	if load.ContextMsg == "" || load.ContextMsg == "while scanning for the next token" {
+		return load.Mark.Line, load.Mark.Column, load.Message
+	}
+	mark := load.Mark
+	if load.Stage == yaml.ScannerStage {
+		mark = load.ContextMark
+	}
+	return mark.Line, mark.Column, load.ContextMsg + ", " + load.Message
+}
 
 // dshCredentialsParse is Rust's dsh_credentials::parse (prefixed: `parse`
 // collides across modules).
@@ -94,10 +115,7 @@ func dshCredentialsParse(text, name string) (dshStoredCredentials, error) {
 			break
 		}
 		if err != nil {
-			line := 0
-			if match := yamlErrorLine.FindStringSubmatch(err.Error()); match != nil {
-				line, _ = strconv.Atoi(match[1])
-			}
+			line, _, _ := yamlErrorPosition(err)
 			return dshStoredCredentials{}, fmt.Errorf("not valid YAML at line %d", line)
 		}
 		documents = append(documents, &document)

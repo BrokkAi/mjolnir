@@ -1,0 +1,25 @@
+# The inputs of the Go session worker, for its build identity: the Go form
+# of mj-core/worker-build-inputs.txt, read by the same helper
+# (mj-core/worker_build_inputs.py --package-root go). Paths are relative to
+# the repository root. Keep the directories in sync with the packages
+# ./cmd/mj-worker imports on any platform; a test in
+# internal/logfmt/import_boundaries_test.go fails when one is missing. A
+# directory entry covers the package's sources, tests and embedded files;
+# go.mod and go.sum choose the toolchain and every outside dependency.
+go/cmd/mj-worker
+go/go.mod
+go/go.sum
+go/internal/async
+go/internal/buildid
+go/internal/checkpoint
+go/internal/core
+go/internal/harnessinstall
+go/internal/logfmt
+go/internal/microvm
+go/internal/review
+go/internal/serdejson
+go/internal/transcript
+go/internal/worker
+go/internal/workerbin
+go/internal/workermcp
+go/internal/workerreview

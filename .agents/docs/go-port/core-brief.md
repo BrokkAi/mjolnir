@@ -139,7 +139,7 @@ function bodies are `panic("unported: ...")`. These rules settle what the
 declaration agents left open.
 
 - Libraries: zstd `github.com/klauspost/compress/zstd`; Windows APIs
-  `golang.org/x/sys/windows`; YAML `go.yaml.in/yaml/v3`; JSONC
+  `golang.org/x/sys/windows`; YAML `go.yaml.in/yaml/v4`; JSONC
   `github.com/tailscale/hujson`; HuggingFace tokenizer JSON
   `github.com/sugarme/tokenizer` (only the `github-history` code uses it).
   Unified diffs (Rust `similar`): use an established Go diff library only if

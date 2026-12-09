@@ -115,7 +115,7 @@ func configurationConfiguredLimit(text *string, table, field string) (*string, e
 	}
 	var document map[string]any
 	if _, err := core.DecodeTOML(*text, &document); err != nil {
-		return nil, fmt.Errorf("parse host mbx configuration: %w", err)
+		return nil, fmt.Errorf("parse host mbx configuration: %w", core.TOMLDocumentError(*text, err))
 	}
 	section, ok := document[table].(map[string]any)
 	if !ok {

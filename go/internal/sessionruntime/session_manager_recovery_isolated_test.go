@@ -2,6 +2,8 @@
 // recovery.rs against a session record in an isolated store: each runs in a
 // child of the test binary with its own data directory.
 
+//go:build unix
+
 package sessionruntime
 
 import (

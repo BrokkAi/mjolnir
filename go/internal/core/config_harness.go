@@ -20,12 +20,11 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 	"github.com/tailscale/hujson"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // HarnessKind is a harness Mjolnir runs (serde kebab-case; note OpenCode is
@@ -2782,10 +2781,7 @@ func (h HarnessProfile) ready(id string) error {
 
 // ensureDshProfilePatchValid: dsh-acp aborts startup on a malformed SDK
 // profile patch, with an error only its stderr carries. Parse it here so the
-// person is told which file and line to fix.
-//
-// Unlike Rust's yaml-rust2 error, go-yaml's names the line but not the column,
-// so the message has no column.
+// person is told which file, line and column to fix.
 func (h HarnessProfile) ensureDshProfilePatchValid() error {
 	if h.Kind != HarnessKindDsh {
 		return nil
@@ -2824,13 +2820,8 @@ func (h HarnessProfile) ensureDshProfilePatchValid() error {
 			return nil
 		}
 		if err != nil {
-			line, info := 0, strings.TrimPrefix(err.Error(), "yaml: ")
-			if match := yamlErrorLine.FindStringSubmatch(info); match != nil {
-				line, _ = strconv.Atoi(match[1])
-				info = strings.TrimPrefix(info, match[0])
-				info = strings.TrimPrefix(info, ": ")
-			}
-			return fmt.Errorf("DSH profile patch %s is not valid YAML at line %d: %s; fix the profile configuration", path, line, info)
+			line, column, info := yamlErrorPosition(err)
+			return fmt.Errorf("DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration", path, line, column, info)
 		}
 	}
 }

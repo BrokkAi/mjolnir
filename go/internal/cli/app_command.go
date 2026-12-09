@@ -194,8 +194,16 @@ func installedDesktopApp() (string, bool) {
 		return firstExistingFile([]string{filepath.Join(local, "Programs", "Mjolnir Desktop", "Mjolnir Desktop.exe")})
 	default:
 		var candidates []string
-		for _, directory := range filepath.SplitList(os.Getenv("PATH")) {
-			candidates = append(candidates, filepath.Join(directory, "mjolnir-desktop"))
+		if path, set := os.LookupEnv("PATH"); set {
+			directories := filepath.SplitList(path)
+			if path == "" {
+				// Rust's `split_paths` yields one empty entry for an empty
+				// PATH, which names the current directory.
+				directories = []string{""}
+			}
+			for _, directory := range directories {
+				candidates = append(candidates, filepath.Join(directory, "mjolnir-desktop"))
+			}
 		}
 		return firstExistingFile(append(candidates, managedAppImage()))
 	}
@@ -229,14 +237,38 @@ func desktopGet(ctx context.Context, url string) (*http.Response, error) {
 	return response, nil
 }
 
-func desktopBody(response *http.Response, url string) ([]byte, error) {
+// desktopErrorForStatus is reqwest's `error_for_status` under the request's
+// `GET <url>` context: a client or server error status is an error naming
+// the status and the URL that answered. Any other status is not an error.
+func desktopErrorForStatus(response *http.Response, url string) error {
+	var kind string
+	switch {
+	case response.StatusCode >= 400 && response.StatusCode < 500:
+		kind = "client"
+	case response.StatusCode >= 500 && response.StatusCode < 600:
+		kind = "server"
+	default:
+		return nil
+	}
+	answered := url
+	if response.Request != nil && response.Request.URL != nil {
+		answered = response.Request.URL.String()
+	}
+	return fmt.Errorf("GET %s: %w", url,
+		fmt.Errorf("HTTP status %s error (%s) for url (%s)", kind, response.Status, answered))
+}
+
+// desktopBody is the body of a response that is not an error status. reading
+// names a failure to read it: Rust says `read <url>` for the manifest's text
+// and `download <url>` for the installer's bytes.
+func desktopBody(response *http.Response, url, reading string) ([]byte, error) {
 	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, fmt.Errorf("GET %s: HTTP %d", url, response.StatusCode)
+	if err := desktopErrorForStatus(response, url); err != nil {
+		return nil, err
 	}
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil, fmt.Errorf("download %s: %w", url, err)
+		return nil, fmt.Errorf("%s %s: %w", reading, url, err)
 	}
 	return body, nil
 }
@@ -277,7 +309,7 @@ func runApp(ctx context.Context, _ appArgs) error {
 			"release v%s has no Mjolnir Desktop installers. "+
 				"Download one from https://github.com/BrokkAi/mjolnir/releases and run `mj app` again.", version)
 	}
-	manifest, err := desktopBody(manifestResponse, manifestURL)
+	manifest, err := desktopBody(manifestResponse, manifestURL, "read")
 	if err != nil {
 		return err
 	}
@@ -288,7 +320,7 @@ func runApp(ctx context.Context, _ appArgs) error {
 	if err != nil {
 		return err
 	}
-	content, err := desktopBody(assetResponse, assetURL)
+	content, err := desktopBody(assetResponse, assetURL, "download")
 	if err != nil {
 		return err
 	}

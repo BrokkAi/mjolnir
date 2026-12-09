@@ -87,7 +87,7 @@ func TestAManagedCloneOnAWindowsTargetIsRefusedWhenTheSessionIsRegistered(t *tes
 		_, err := controller.RegisterSessionWithResources("codex", "", "winbox", "windows session", options)
 		requireErrorContains(t, err, "cannot choose its starting revision")
 	}
-	if len(controller.State.Sessions.All()) != 0 {
+	if !controller.State.Sessions.IsEmpty() {
 		t.Fatal("a refused registration left a session")
 	}
 }
@@ -120,7 +120,7 @@ func TestAHarnessWithNoWindowsLaunchIsRefusedWhenTheSessionIsRegistered(t *testi
 			t.Fatalf("%s: %v", id, err)
 		}
 	}
-	if len(controller.State.Sessions.All()) != 0 {
+	if !controller.State.Sessions.IsEmpty() {
 		t.Fatal("a refused registration left a session")
 	}
 }
