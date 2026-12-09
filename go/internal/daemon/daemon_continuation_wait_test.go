@@ -25,6 +25,20 @@ func TestQuotaScheduleKeepsTheIdenticalCommandUntilAcceptanceIsKnown(t *testing.
 				go func() { _, err := wait(t.Context(), &env, "one", &view, recovery); done <- err }()
 				return done
 			}
+			awaitDone := func(label string, done <-chan error) error {
+				t.Helper()
+				select {
+				case err := <-done:
+					return err
+				case <-remote.Requests.Requests.Ready():
+					req, ok, _ := remote.Requests.Requests.TryRecv()
+					t.Fatalf("%s sent unexpected relay request: %#v (received=%v)", label, req, ok)
+					return nil
+				case <-time.After(5 * time.Second):
+					t.Fatalf("waiting for %s timed out", label)
+					return nil
+				}
+			}
 			first := run(blocked, func() *core.QuotaRecovery { r := continuationRecoveryFor(&blocked, nil); return &r }())
 			req, ok := continuationRequest(t, remote, 3*time.Second)
 			if !ok {
@@ -32,7 +46,7 @@ func TestQuotaScheduleKeepsTheIdenticalCommandUntilAcceptanceIsKnown(t *testing.
 			}
 			original := continuationSubmit(t, req, "first schedule")
 			original.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &client.SubmitFailure{Message: "lost acknowledgement", Unconfirmed: true}})
-			if err := <-first; err == nil {
+			if err := awaitDone("first schedule", first); err == nil {
 				t.Fatal("lost acknowledgement succeeded")
 			}
 			blocked.Snapshot.Materialized.LastTurnOutcome.CompletedOrdinal++
@@ -69,7 +83,7 @@ func TestQuotaScheduleKeepsTheIdenticalCommandUntilAcceptanceIsKnown(t *testing.
 				}
 				sync.Reply.Send(nil)
 			}
-			if err := <-second; err != nil {
+			if err := awaitDone("reconciliation", second); err != nil {
 				t.Fatal(err)
 			}
 			recovery := continuationRecoveryFor(&blocked, nil)
@@ -92,20 +106,12 @@ func TestQuotaScheduleKeepsTheIdenticalCommandUntilAcceptanceIsKnown(t *testing.
 				t.Fatalf("new acceptance sync: %T", req)
 			}
 			sync.Reply.Send(nil)
-			if err := <-third; err != nil {
+			if err := awaitDone("new completion", third); err != nil {
 				t.Fatal(err)
 			}
 			final := run(blocked, &recovery)
-			select {
-			case err := <-final:
-				if err != nil {
-					t.Fatal(err)
-				}
-			case <-remote.Requests.Requests.Ready():
-				req, ok, _ := remote.Requests.Requests.TryRecv()
-				t.Fatalf("answered completion resubmitted: %#v (received=%v)", req, ok)
-			case <-time.After(5 * time.Second):
-				t.Fatal("waiting for answered completion timed out")
+			if err := awaitDone("answered completion", final); err != nil {
+				t.Fatal(err)
 			}
 			if req, ok, _ := remote.Requests.Requests.TryRecv(); ok {
 				t.Fatalf("answered completion resubmitted: %#v", req)

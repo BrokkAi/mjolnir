@@ -60,8 +60,19 @@ func TestFailedMovePublishesNoticeOnDisconnectAndReleasesRefusedWait(t *testing.
 	}
 	submit := continuationSubmit(t, req, "initial Wait")
 	submit.Reply.Send(sessionruntime.ClientSubmitReply{Failure: &client.SubmitFailure{Message: "quota recovery evidence is stale", Refused: true}})
-	if err := <-done; err == nil {
-		t.Fatal("stale cursor refusal must end admitted attempt")
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("stale cursor refusal must end admitted attempt")
+		}
+	case <-remote.Requests.Requests.Ready():
+		req, ok, _ := remote.Requests.Requests.TryRecv()
+		t.Fatalf("stale refusal looped under admission: %#v (received=%v)", req, ok)
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiting for refused quota wait timed out")
+	}
+	if labels := gate.ActiveLabels(); len(labels) != 0 {
+		t.Fatalf("refused quota wait held admission: %v", labels)
 	}
 	if unanswered(&env, "one") || finished(&env, "one", &connected) {
 		t.Fatal("refusal must leave no unanswered exchange or finished turn")
