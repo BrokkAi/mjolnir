@@ -1,10 +1,11 @@
 name: Checks
 
-# The checks of what is not Go source: the release, image and installer
-# scripts, the workflows those scripts are tied to, npm packaging, and the web
-# viewer. The Go build's own checks are go.yml (Linux, on check-in) and
-# go-macos.yml and go-windows.yml (nightly and on release). Nothing here
-# compiles Mjolnir.
+# The checks of what is not Go source: the release, image, installer and
+# source-checkout scripts, the workflows those scripts are tied to, npm
+# packaging, the web viewer, and the reliability smoke, which drives a built
+# `mj` with two dashboards and a web client. The Go build's own checks are
+# go.yml (Linux, on check-in) and go-macos.yml and go-windows.yml (nightly and
+# on release).
 #
 # It runs on every check-in, and release.yml calls it for the commit it
 # releases and publishes only when it passes.
@@ -70,9 +71,101 @@ jobs:
     - name: Test the installer and release packaging
       run: node --test scripts/linux-release.test.mjs
 
+    - name: Test the source-checkout install and run scripts
+      run: node --test scripts/install.test.mjs scripts/run.test.mjs scripts/build-alignment.test.mjs
+
+    - name: Test the offline evaluation scripts
+      run: |
+        python3 scripts/attention-live-score.test.py
+        python3 scripts/jev-scenarios-eval.test.py
+
+    - name: Test the reliability and SSH lab harnesses
+      run: |
+        python3 tests/e2e/reliability_lab.test.py
+        python3 tests/e2e/ssh_docker_lab.test.py
+
     - name: Test npm packaging
       working-directory: npm
       run: npm test
+
+  reliability-smoke:
+    name: Three-client reliability smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        ref: ${{ env.CI_COMMIT }}
+        persist-credentials: false
+
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: go/go.mod
+        cache-dependency-path: go/go.sum
+
+    # The development build of go/scripts/build.sh, with the build tags that
+    # compile in the crash hooks (`mjtesthooks` for mj, `testhooks` for the
+    # worker), as the Go tests build the mj they run. A Linux worker is built
+    # without cgo and is static, so it is also the worker mj uploads to a
+    # container, which mj looks for beside itself under the target's name.
+    - name: Build mj and its worker with the test hooks
+      env:
+        GOFLAGS: -tags=mjtesthooks,testhooks
+        MJ_GO_PACKAGES: ./cmd/mj ./cmd/mj-worker
+      run: |
+        go/scripts/build.sh
+        ln -f go/bin/mj-worker go/bin/mj-worker-x86_64-unknown-linux-musl
+
+    - name: Run deterministic daemon, two-TUI, and web scenario
+      run: tests/e2e/run-reliability.sh --scenario multi-client-happy-path --seed 1 go/bin/mj
+
+    - name: Upload reliability evidence
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: pull-request-reliability-smoke
+        path: target/reliability-artifacts/
+        if-no-files-found: warn
+        retention-days: 14
+
+    # scripts/install.test.mjs and scripts/run.test.mjs run these scripts
+    # against a stand-in for go/scripts/build.sh; here they build for real.
+    # The unoptimized build shares the compiled packages of the step above.
+    - name: Install from the checkout and run the installed build
+      env:
+        MJ_GO_OPTIMIZE: '0'
+        CARGO_INSTALL_ROOT: ${{ runner.temp }}/source-install
+        # The runner's own default instance, kept out of its home directory.
+        XDG_DATA_HOME: ${{ runner.temp }}/source-install-data
+        XDG_CONFIG_HOME: ${{ runner.temp }}/source-install-config
+      run: |
+        scripts/install.sh
+        installed="$CARGO_INSTALL_ROOT/bin"
+        ls -l "$installed"
+        [[ "$("$installed/mj" --version)" == "mj "*" (go)" ]]
+        # The workers mj will stage are the ones this build expects.
+        expected="$("$installed/mj-worker" worker build-id)"
+        for worker in "$installed"/mj-worker-*-unknown-linux-musl; do
+          LC_ALL=C grep -a -q -F "MJ-WORKER-BUILD:$expected" "$worker" || {
+            echo "$worker is not build $expected" >&2
+            exit 1
+          }
+        done
+        # An installed build is not a development build: it may start the
+        # default instance's daemon, which a build run from go/bin refuses.
+        if go/bin/mj daemon restart 2>"$RUNNER_TEMP/refused.txt"; then
+          echo "the development build in go/bin took the default instance" >&2
+          exit 1
+        fi
+        grep -q 'this is a development build' "$RUNNER_TEMP/refused.txt"
+        "$installed/mj" daemon restart
+        "$installed/mj" daemon status
+        "$installed/mj" daemon stop
+
+    - name: Build and run from the checkout
+      env:
+        MJ_GO_OPTIMIZE: '0'
+      run: '[[ "$(scripts/run.sh -- --version)" == "mj "*" (go)" ]]'
 
   web-viewer:
     name: Web viewer unit and deterministic browser tests

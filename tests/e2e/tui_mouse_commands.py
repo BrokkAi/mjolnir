@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Exercise workspace/session commands by mouse in an isolated real terminal.
 
-Build mj and mj-worker (or pass ``--hel``/``--mj`` and ``--worker-binary``
-for other builds, e.g. ``go/bin/mj``), then run this script with tmux on
-PATH. Navigation and
+Build mj and mj-worker with go/scripts/build.sh (or pass ``--hel``/``--mj``
+and ``--worker-binary`` for another build), then run this script with tmux
+on PATH. Navigation and
 submission primarily use SGR clicks; text fields use ordinary keyboard editing.
 Evidence and captures are retained under target/reliability-artifacts.
 """
@@ -358,8 +358,8 @@ def main() -> int:
         "--mj",
         dest="hel",
         type=pathlib.Path,
-        default=REPO_ROOT / "target/debug/mj",
-        help="actual mj executable (default: target/debug/mj)",
+        default=REPO_ROOT / "go/bin/mj",
+        help="actual mj executable (default: go/bin/mj)",
     )
     parser.add_argument(
         "--worker-binary",

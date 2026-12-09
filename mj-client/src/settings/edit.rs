@@ -38,16 +38,14 @@ pub fn apply_value(
     };
     let mut text = text;
     let mut rewritten = None;
-    let parent = &path[..path.len() - 1];
+    let (key, parent) = path.split_last().ok_or("This setting no longer exists.")?;
     let parent_value = draft
         .pointer(&pointer(parent))
         .ok_or_else(|| "This setting no longer exists.".to_owned())?;
     let defaults = schema::defaults(parent, parent_value);
     let clear = choice.is_none()
         && text.is_empty()
-        && (defaults
-            .get(path.last().unwrap())
-            .is_some_and(Value::is_null)
+        && (defaults.get(key).is_some_and(Value::is_null)
             || path == ["interface", "prefix"]
             || schema::whole_number(path).is_some_and(|n| n.defaulted));
     if !clear && !text.is_empty() && choice.is_none() {
@@ -108,8 +106,13 @@ pub fn apply_value(
     };
     // An empty optional field means the account/runtime default.
     let mut parent_path = path.to_vec();
-    let key = parent_path.pop().unwrap();
-    let defaults = schema::defaults(&parent_path, draft.pointer(&pointer(&parent_path)).unwrap());
+    let key = parent_path.pop().ok_or("This setting no longer exists.")?;
+    let defaults = schema::defaults(
+        &parent_path,
+        draft
+            .pointer(&pointer(&parent_path))
+            .ok_or("This setting no longer exists.")?,
+    );
     let value = if value == "" && defaults.get(&key).is_some_and(Value::is_null) {
         Value::Null
     } else {
@@ -144,9 +147,15 @@ pub fn apply_value(
     }
     let changed = old != value;
     if key == "kind" {
-        let old_parent = draft.pointer(&pointer(&parent_path)).unwrap().clone();
+        let old_parent = draft
+            .pointer(&pointer(&parent_path))
+            .ok_or("This setting no longer exists.")?
+            .clone();
         let mut replacement = schema::defaults(&parent_path, &json!({"kind":value}));
-        for (key, target) in replacement.as_object_mut().unwrap() {
+        for (key, target) in replacement
+            .as_object_mut()
+            .ok_or("This setting no longer exists.")?
+        {
             if key != "kind"
                 && let Some(old) = old_parent.get(key)
                 && (key != "memory_hard_limit" || defaults.get(key) != Some(old))
@@ -155,9 +164,13 @@ pub fn apply_value(
             }
         }
         replacement["kind"] = value;
-        *draft.pointer_mut(&pointer(&parent_path)).unwrap() = replacement;
+        *draft
+            .pointer_mut(&pointer(&parent_path))
+            .ok_or("This setting no longer exists.")? = replacement;
     } else {
-        *draft.pointer_mut(&pointer(path)).unwrap() = value;
+        *draft
+            .pointer_mut(&pointer(path))
+            .ok_or("This setting no longer exists.")? = value;
     }
     if changed
         && path.len() == 4
@@ -168,11 +181,21 @@ pub fn apply_value(
         )
         && key == "model"
     {
-        draft["subagents"][&path[1]][path[2].parse::<usize>().unwrap()]["effort"] = Value::Null;
+        if let Some(entry) = draft
+            .pointer_mut(&pointer(&path[..3]))
+            .and_then(Value::as_object_mut)
+        {
+            entry.insert("effort".into(), Value::Null);
+        }
     }
     if changed && path.len() == 4 && path[0] == "review" && path[1] == "reviewers" && key == "model"
     {
-        draft["review"]["reviewers"][path[2].parse::<usize>().unwrap()]["effort"] = Value::Null;
+        if let Some(entry) = draft
+            .pointer_mut(&pointer(&path[..3]))
+            .and_then(Value::as_object_mut)
+        {
+            entry.insert("effort".into(), Value::Null);
+        }
     }
     if changed && path.len() == 4 && path[0] == "review" && path[1] == "reviewers" {
         clear_review_legacy(draft);
@@ -195,7 +218,7 @@ pub fn stage(draft: &mut Value, path: &[String], value: &Value) -> Result<(), St
         let parent = &path[..depth];
         let parent_value = draft
             .pointer(&pointer(parent))
-            .expect("parent of a setting");
+            .ok_or("This setting no longer exists.")?;
         if hidden_key(parent, parent_value, &path[depth]) {
             return Err("Settings does not offer this setting here".into());
         }
@@ -300,7 +323,11 @@ pub fn add_entry(
     name: Option<&str>,
 ) -> Result<Vec<String>, String> {
     if collection == ["review", "reviewers"] && draft.pointer(&pointer(collection)).is_none() {
-        draft["review"]["reviewers"] = json!([]);
+        let review = draft
+            .get_mut("review")
+            .and_then(Value::as_object_mut)
+            .ok_or("This list no longer exists.")?;
+        review.insert("reviewers".into(), json!([]));
     }
     let value = draft
         .pointer_mut(&pointer(collection))
@@ -418,7 +445,10 @@ pub fn remove_entry(draft: &mut Value, path: &[String]) -> Result<Removal, Strin
     };
     let mut removed = vec![path.to_vec()];
     let mut list_index = None;
-    match draft.pointer_mut(&pointer(parent)).unwrap() {
+    match draft
+        .pointer_mut(&pointer(parent))
+        .ok_or("This setting no longer exists.")?
+    {
         Value::Object(object) => {
             object.remove(key);
         }

@@ -1,155 +1,112 @@
+// scripts/install.sh installs the Go build from a checkout. These tests run
+// the real script in a checkout whose go/scripts/build.sh and `go` are
+// stand-ins (scripts/lib/source-build-fixture.mjs), so they cover what the
+// script decides: what lands where, in which order, and what a failure or a
+// second build leaves behind. checks.yml also runs the script for real.
 import assert from 'node:assert/strict';
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { fixture, until } from './lib/source-build-fixture.mjs';
 
-function fixture(os, arch) {
-  const root = mkdtempSync(path.join(tmpdir(), 'mj-install-'));
-  const scripts = path.join(root, 'scripts');
-  const bin = path.join(root, 'bin');
-  mkdirSync(path.join(scripts, 'lib'), { recursive: true });
-  mkdirSync(bin);
-  for (const name of ['install.sh', 'build-linux-worker.sh']) {
-    copyFileSync(new URL(name, import.meta.url), path.join(scripts, name));
-    chmodSync(path.join(scripts, name), 0o755);
-  }
-  copyFileSync(new URL('lib/build.sh', import.meta.url), path.join(scripts, 'lib', 'build.sh'));
-  if (os === 'Darwin') {
-    writeFileSync(path.join(scripts, 'build-linux-worker.sh'), `#!/bin/bash
-set -eu
-profile=release
-if [ "${'${1:-}'}" = docker ] && [ "${'${2:-}'}" = --profile ]; then profile=$3; fi
-[ "$profile" != dev ] || profile=debug
-mkdir -p "target/worker/aarch64-unknown-linux-musl/$profile"
-echo 'worker from container' > "target/worker/aarch64-unknown-linux-musl/$profile/mj-worker"
-echo aarch64-unknown-linux-musl
-`, { mode: 0o755 });
-  }
-  const tool = (name, body) => {
-    writeFileSync(path.join(bin, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
-  };
-  tool('uname', `case "$1" in -s) echo ${os} ;; -m) echo ${arch} ;; esac`);
-  tool('rustup', 'echo "${INSTALLED_TARGET:-}"');
-  // A built worker records its target so the test can tell which one landed
-  // where. Emit the Cargo JSON artifact message consumed by install.sh.
-  tool('cargo', `
-    command=$1
-    shift
-    target_dir='' triple='' root='' path='' binaries=() locked=0 profile=debug
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --bin) binaries+=("$2"); shift ;;
-        --target-dir) target_dir=$2; shift ;;
-        --target) triple=$2; shift ;;
-        --root) root=$2; shift ;;
-        --path) path=$2; shift ;;
-        --locked) locked=1 ;;
-        --release|-r) profile=release ;;
-        --profile) profile=$2; shift ;;
-        --profile=*) profile=\${1#--profile=} ;;
-      esac
-      shift
-    done
-    test "$locked" = 1
-    if [ "$profile" = dev ]; then profile=debug; fi
-    if [ "$command" = build ]; then
-      for binary in "\${binaries[@]}"; do
-      if [ "\${FAIL_BUILD:-0}" = 1 ] || [ "\${FAIL_TARGET:-none}" = "\${triple:-native}" ] || [ "\${FAIL_TARGET:-none}" = "$binary" ]; then exit 42; fi
-      output="\${target_dir:-target}/\${triple:+$triple/}$profile"
-      mkdir -p "$output"
-      if [ "$binary" = mj ]; then
-        printf '#!/bin/bash\necho mj test\n' > "$output/$binary"
-        chmod 755 "$output/$binary"
-      else
-        echo "worker \${triple:-native}" > "$output/$binary"
-      fi
-      printf '{"reason":"compiler-artifact","target":{"name":"%s","kind":["bin"]},"executable":"%s"}\n' "$binary" "$output/$binary"
-      done
-    elif [ "$command" = install ]; then
-      test "$path" = mj-cli
-      mkdir -p "$root/bin"
-      printf '#!/bin/bash\\necho mj test\\n' > "$root/bin/mj"
-      chmod 755 "$root/bin/mj"
-    fi
-  `);
-  tool('docker', `
-    if [ "$1" = info ]; then exit 0; fi
-    for arg in "$@"; do if [ "$arg" = uname ]; then echo aarch64; exit 0; fi; done
-    for arg in "$@"; do
-      case "$arg" in
-        type=bind,source=*,target=/output)
-          output=\${arg#type=bind,source=}
-          output=\${output%,target=/output}
-          mkdir -p "$output"
-          echo "worker from container" > "$output/mj-worker"
-          ;;
-      esac
-    done
-  `);
-  const installRoot = path.join(root, 'cargo-root');
-  const { CARGO_TARGET_DIR: _t, CARGO_BUILD_TARGET_DIR: _bt, ...baseEnv } = process.env;
-  const run = (env = {}, args = []) => spawnSync('/bin/bash', [path.join(scripts, 'install.sh'), ...args], {
-    encoding: 'utf8',
-    env: { ...baseEnv, PATH: `${bin}:${process.env.PATH}`, CARGO_INSTALL_ROOT: installRoot, ...env },
-  });
-  return { root, installed: (name) => path.join(installRoot, 'bin', name), run };
-}
+const NAMES = ['mj-worker', 'mj-worker-x86_64-unknown-linux-musl', 'mj-worker-aarch64-unknown-linux-musl',
+  'mj-voice-worker', 'mj'];
 
-for (const target of ['native', 'x86_64-unknown-linux-musl', 'mj-voice-worker']) {
-  test(`failed ${target} build preserves an existing installation`, () => {
-    const { root, installed, run } = fixture('Linux', 'x86_64');
+for (const failure of ['voice', 'host/host', 'linux/arm64']) {
+  test(`a failed ${failure} build preserves an existing installation`, () => {
+    const f = fixture();
     try {
-      mkdirSync(path.dirname(installed('mj')), { recursive: true });
-      const names = ['mj', 'mj-voice-worker', 'mj-worker', 'mj-worker-x86_64-unknown-linux-musl'];
-      for (const name of names) writeFileSync(installed(name), `previous ${name}`);
-      const result = run({ INSTALLED_TARGET: 'x86_64-unknown-linux-musl', FAIL_TARGET: target });
+      mkdirSync(path.dirname(f.installed('mj')), { recursive: true });
+      for (const name of NAMES) writeFileSync(f.installed(name), `previous ${name}`);
+      const result = f.run('install', [], { FAIL_BUILD: failure });
       assert.notEqual(result.status, 0, result.stderr);
-      for (const name of names) assert.equal(readFileSync(installed(name), 'utf8'), `previous ${name}`);
-    } finally { rmSync(root, { recursive: true, force: true }); }
+      assert.match(result.stderr, new RegExp(`${failure}-failed`));
+      for (const name of NAMES) assert.equal(readFileSync(f.installed(name), 'utf8'), `previous ${name}`);
+      assert.deepEqual(readdirSync(path.dirname(f.installed('mj'))).sort(), [...NAMES].sort());
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 }
 
-// The install must land in the same profile directory scripts/run.sh uses, or
-// the two scripts invalidate each other's Cargo artifacts on every run.
-for (const [args, profile] of [[[], 'release'], [['--release'], 'release'], [['--profile', 'dev'], 'debug']]) {
-  // Hard-won: 3038175: install and run used different Cargo profile paths and rebuilt all artifacts.
-  test(`install with [${args}] builds every binary under target/${profile}`, () => {
-    const { root, installed, run } = fixture('Linux', 'x86_64');
+for (const [os, arch, x86_64, aarch64] of [
+  // A Linux machine's own worker is the static worker for its architecture.
+  ['Linux', 'x86_64', 'worker host/host', 'worker linux/arm64'],
+  ['Linux', 'aarch64', 'worker linux/amd64', 'worker host/host'],
+  ['Darwin', 'arm64', 'worker linux/amd64', 'worker linux/arm64'],
+]) {
+  test(`${os} ${arch} installs mj with its helper and workers, and not as a development build`, () => {
+    const f = fixture(os, arch);
     try {
-      const result = run({ INSTALLED_TARGET: 'x86_64-unknown-linux-musl' }, args);
+      const result = f.run('install');
       assert.equal(result.status, 0, result.stderr);
-      const triple = 'x86_64-unknown-linux-musl';
-      for (const built of [
-        `target/${profile}/mj-worker`,
-        `target/worker/${triple}/${profile}/mj-worker`,
-        `target/${profile}/mj-voice-worker`,
-        `target/${profile}/mj`,
-      ]) {
-        assert.ok(existsSync(path.join(root, built)), `missing ${built}`);
-      }
-      assert.equal(readFileSync(installed('mj-worker'), 'utf8'), 'worker native\n');
-      assert.equal(readFileSync(installed(`mj-worker-${triple}`), 'utf8'), `worker ${triple}\n`);
-      const installedOrder = result.stderr
-        .split('\n')
-        .filter(line => line.startsWith('Installed '))
+      assert.equal(result.stdout, 'mj test\n');
+
+      // Companions land before `mj`, so nothing starts the new controller
+      // beside an older worker.
+      const order = result.stderr.split('\n').filter(line => line.startsWith('Installed '))
         .map(line => path.basename(line.slice('Installed '.length)));
-      assert.deepEqual(installedOrder, ['mj-worker', `mj-worker-${triple}`, 'mj-voice-worker', 'mj']);
-    } finally { rmSync(root, { recursive: true, force: true }); }
+      assert.deepEqual(order, NAMES);
+      assert.deepEqual(readdirSync(path.dirname(f.installed('mj'))).sort(), [...NAMES].sort());
+      assert.equal(readFileSync(f.installed('mj-worker'), 'utf8'), 'worker host/host\n');
+      assert.equal(readFileSync(f.installed('mj-worker-x86_64-unknown-linux-musl'), 'utf8'), `${x86_64}\n`);
+      assert.equal(readFileSync(f.installed('mj-worker-aarch64-unknown-linux-musl'), 'utf8'), `${aarch64}\n`);
+      assert.equal(readFileSync(f.installed('mj-voice-worker'), 'utf8'), 'voice helper\n');
+
+      // go/scripts/build.sh marked the directory it built in. The mark makes
+      // `mj` refuse the default instance, and `mj` looks for it beside itself
+      // and one directory up, so neither place of the installation has one.
+      assert.equal(f.builds().filter(build => build.tool === 'build.sh').length > 0, true);
+      assert.equal(existsSync(path.join(f.installRoot, 'bin/.mj-development-build')), false);
+      assert.equal(existsSync(path.join(f.installRoot, '.mj-development-build')), false);
+      // Nothing is left of the staging directory, and the developer's own
+      // build in go/bin was not written.
+      assert.deepEqual(readdirSync(path.join(f.root, 'go/bin')), ['.source-build.lock']);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 }
 
-
-test('Darwin installs the native and portable workers with both host binaries', () => {
-  const { root, installed, run } = fixture('Darwin', 'arm64');
+test('an option of the Cargo scripts is refused by name and nothing is built or installed', () => {
+  const f = fixture();
   try {
-    const result = run();
-    assert.equal(result.status, 0, result.stderr);
-    for (const name of ['mj', 'mj-voice-worker', 'mj-worker', 'mj-worker-aarch64-unknown-linux-musl']) {
-      assert.ok(existsSync(installed(name)), `missing ${name}`);
-      assert.equal(existsSync(`${installed(name)}.next`), false);
+    mkdirSync(path.dirname(f.installed('mj')), { recursive: true });
+    writeFileSync(f.installed('mj'), 'previous mj');
+    for (const [args, said] of [
+      [['--profile', 'dev'], /--profile was a Cargo option.*MJ_GO_OPTIMIZE=0/],
+      [['--release'], /--release was a Cargo option/],
+      [['--target-dir', 'elsewhere'], /--target-dir was a Cargo option.*GOCACHE/],
+      [['--features', 'test-hooks'], /unexpected argument --features/],
+    ]) {
+      const result = f.run('install', args);
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, said);
     }
-    assert.equal(readFileSync(installed('mj-worker-aarch64-unknown-linux-musl'), 'utf8'), 'worker from container\n');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+    assert.deepEqual(f.builds(), []);
+    assert.equal(readFileSync(f.installed('mj'), 'utf8'), 'previous mj');
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// Two builds of one checkout share go/scripts/build.sh's worker stamp and the
+// staging directory, so the second must not start until the first is done.
+test('a second install waits for the one that is building and then installs', async () => {
+  const f = fixture();
+  try {
+    const gate = path.join(f.root, 'hold-the-first-build');
+    writeFileSync(gate, '');
+    const first = f.start('install', [], { BLOCK_BUILD: gate });
+    await until(() => f.builds().some(build => build.tool === 'build.sh'), 'the first install to reach its build');
+    const reached = f.builds().length;
+    const second = f.start('install');
+    await until(() => /waiting for it to finish/.test(second.stderr), 'the second install to report the wait');
+    // The second install has started nothing while the first holds the lock.
+    assert.equal(f.builds().length, reached);
+    assert.equal(existsSync(f.installed('mj')), false);
+
+    rmSync(gate);
+    assert.equal((await first.finished).status, 0, first.stderr);
+    assert.equal((await second.finished).status, 0, second.stderr);
+    // Each install ran its three builds and its helper build, one install
+    // after the other.
+    const tools = f.builds().map(build => build.tool);
+    assert.deepEqual(tools, [...Array(2)].flatMap(() => ['go', 'build.sh', 'build.sh']));
+    assert.deepEqual(readdirSync(path.dirname(f.installed('mj'))).sort(), [...NAMES].sort());
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
 });

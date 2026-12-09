@@ -344,8 +344,8 @@ repositories = [{{ id = "fixture", github = {quote(args.repository)}, destinatio
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mj", type=Path, default=Path("target/debug/mj"))
-    parser.add_argument("--worker", type=Path, required=True, help="Portable musl worker binary")
+    parser.add_argument("--mj", type=Path, default=Path("go/bin/mj"))
+    parser.add_argument("--worker", type=Path, required=True, help="Static Linux worker binary (go/bin/mj-worker on Linux)")
     parser.add_argument("--profile-home", type=Path, required=True, help="Signed-in harness home")
     parser.add_argument("--harness", choices=("codex", "claude", "kimi", "grok", "muse", "opencode", "dsh"), default="codex")
     parser.add_argument("--engine", choices=("docker", "podman"), default="docker")

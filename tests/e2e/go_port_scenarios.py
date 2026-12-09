@@ -11,27 +11,19 @@ reach the agent; a turn survives a daemon restart; a suspended session comes
 back with its checkout and conversation; and destroying sessions leaves no
 process or file behind.
 
-It is the acceptance suite for the Go port's milestones (see
-.agents/plans/go-port.md). Run it against a Rust daemon with the Rust worker
-(the control) and with `--worker-binary <go worker>`, which the daemon this
-script starts runs instead of its own worker:
+It was the acceptance suite for the Go port's milestones (see
+.agents/plans/go-port.md) and is now an acceptance suite for the build. Build
+with go/scripts/build.sh and run:
 
-    tests/e2e/go_port_scenarios.py --mj target/debug/mj --instance go-e2e-rust
-    tests/e2e/go_port_scenarios.py --mj target/debug/mj --instance go-e2e \\
-        --worker-binary go/bin/mj-worker
+    tests/e2e/go_port_scenarios.py --mj go/bin/mj --instance go-e2e
 
-`--daemon-mj <binary>` starts every daemon the suite starts (at the beginning
-and after the daemon-restart scenario stops it) with that `mj` and drives
-every other command with `--mj`, so a Go `mj` can be judged against a Rust
-daemon:
-
-    tests/e2e/go_port_scenarios.py --mj go/bin/mj --daemon-mj target/debug/mj \\
-        --instance go-e2e --worker-binary go/bin/mj-worker
-
-The two must then be the same build (go/scripts/build.sh with the Rust
-build's revision, commit time, worker inputs and MJ_BUILD_EXECUTABLE_TIME_FROM
-naming its `mj`): a client that orders itself newer replaces the daemon, and
-the suite fails when `--mj` does not report that the daemon runs its build.
+Two options remain from judging one build against another. `--worker-binary
+<worker>` makes the daemon this script starts run that worker instead of its
+own. `--daemon-mj <binary>` starts every daemon the suite starts (at the
+beginning and after the daemon-restart scenario stops it) with that `mj` and
+drives every other command with `--mj`. The two must then be the same build:
+a client that orders itself newer replaces the daemon, and the suite fails
+when `--mj` does not report that the daemon runs its build.
 
 The instance's config.toml must define a bare target `localhost` and the
 profile `--profile` names (default `oc`), of kind `open-code` or `codex`.
@@ -84,7 +76,7 @@ INHERITED_SESSION_VARIABLES = (
     "MJ_INSTANCE", "MJ_NO_SPLASH", "MJ_WORKER_BINARY",
 )
 # The worker's own allowance for a harness to open its native session
-# (NativeSessionStartupTimeout in mj-core/src/relay.rs), plus time to provision.
+# (NativeSessionStartupTimeout in go/internal/core/relay.go), plus time to provision.
 SESSION_START_SECONDS = 330
 # CLI calls that do not wait for a turn answer within seconds.
 CLI_SECONDS = 120
@@ -97,8 +89,8 @@ class ScenarioFailure(AssertionError):
 
 
 def product_directory(kind: str) -> Path:
-    """Mjolnir's configuration or data directory, as mj-core's loading.rs
-    resolves it through the `dirs` crate on Linux and macOS."""
+    """Mjolnir's configuration or data directory, as
+    go/internal/core/config_loading.go resolves it on Linux and macOS."""
     home = Path.home()
     if sys.platform == "darwin":
         return home / "Library" / "Application Support" / "mjolnir"
@@ -113,7 +105,7 @@ class Suite:
     def __init__(self, args: argparse.Namespace):
         # Tool processes are found by their command line, which is visible
         # host-wide, so each run gives its markers a number of its own:
-        # another run's `sleep` (a concurrent suite, the Rust control) can
+        # another run's `sleep` (a concurrent suite) can
         # then never satisfy this run's checks.
         self.nonce = str(int.from_bytes(os.urandom(4), "big") % 1_000_000).zfill(6)
         self.args = args

@@ -131,8 +131,8 @@ def relay_gate(root, gates, source_sockets):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mj", type=Path, default=Path("target/debug/mj"))
-    parser.add_argument("--worker", type=Path, default=Path("target/debug/mj-worker"))
+    parser.add_argument("--mj", type=Path, default=Path("go/bin/mj"))
+    parser.add_argument("--worker", type=Path, default=Path("go/bin/mj-worker"))
     parser.add_argument("--instance", default="move-v3b-e2e-" + uuid.uuid4().hex[:12])
     args = parser.parse_args()
     if args.instance == "default":

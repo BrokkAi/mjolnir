@@ -15,9 +15,10 @@ set -euo pipefail
 : "${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT must be set}"
 : "${GITHUB_SHA:?GITHUB_SHA must be set}"
 
-# Both lanes run in one nightly workflow. Each lane's jobs are named
-# "<caller job name> / <job name>", so the prefix keeps one lane's issue from
-# reporting the other lane's failures.
+# Both lanes run in one nightly workflow: the Go build's go-macos.yml and
+# go-windows.yml, called by nightly.yml's jobs "macOS" and "Windows". Each
+# lane's jobs are named "<caller job name> / <job name>", so the prefix keeps
+# one lane's issue from reporting the other lane's failures.
 case "$CI_LANE" in
     macos) lane_name=macOS ;;
     windows) lane_name=Windows ;;
@@ -106,8 +107,9 @@ if [[ "$LANE_RESULT" == failure ]]; then
             cat <<EOF
 $marker
 
-The scheduled $lane_name lane in \`.github/workflows/nightly.yml\` failed on the default branch.
+The scheduled $lane_name lane of the Go build (\`.github/workflows/go-$CI_LANE.yml\`, run by \`.github/workflows/nightly.yml\`) failed on the default branch.
 This issue stays open until a nightly run passes; the workflow closes it then, and later failures reopen it.
+To run the lane alone: \`gh workflow run go-$CI_LANE.yml --ref master\`.
 
 Latest failure:
 

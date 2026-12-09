@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Verify unified selection across real TUI startup, clicks, filters and restart.
 
-Build mj and mj-worker in the dev profile first (or pass ``--mj`` and
-``--worker-binary`` for other builds, e.g. ``go/bin/mj``). Runs only in the
+Build mj and mj-worker with go/scripts/build.sh first (or pass ``--mj`` and
+``--worker-binary`` for another build). Runs only in the
 named selection-consistency instance with the existing lab's disposable
 directories.
 """
@@ -156,7 +156,7 @@ def exercise(lab, terminal):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mj", type=pathlib.Path, default=REPO_ROOT / "target/debug/mj")
+    parser.add_argument("--mj", type=pathlib.Path, default=REPO_ROOT / "go/bin/mj")
     parser.add_argument(
         "--worker-binary",
         "--worker",
