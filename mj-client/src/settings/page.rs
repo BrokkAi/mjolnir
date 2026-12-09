@@ -329,42 +329,39 @@ pub enum RowKind {
 /// lists entries, and every entry opens its own page, even one that holds a
 /// single value.
 pub fn row_kind(draft: &Value, page: &[String], path: &[String]) -> RowKind {
-    let value = draft
-        .pointer(&pointer(path))
-        .expect("a listed setting exists");
+    try_row_kind(draft, page, path).expect("a listed setting exists")
+}
+
+pub fn try_row_kind(draft: &Value, page: &[String], path: &[String]) -> Option<RowKind> {
+    let value = draft.pointer(&pointer(path))?;
+    let (key, parent) = path.split_last()?;
     if path == ["jev", "fastino_key"] {
-        return RowKind::Field;
+        return Some(RowKind::Field);
     }
     let collection = draft
         .pointer(&pointer(page))
         .is_some_and(|current| is_collection(page, current));
     if value.is_object() || value.is_array() || collection {
-        return RowKind::Page;
+        return Some(RowKind::Page);
     }
     let mut choices = if schema::is_build_cache_field(path, "enabled") {
         vec![Value::Null, Value::Bool(true), Value::Bool(false)]
     } else {
         schema::choices(&storage_path(path), draft)
     };
-    let parent = &path[..path.len() - 1];
-    let defaults = schema::defaults(
-        &storage_path(parent),
-        draft.pointer(&pointer(parent)).unwrap(),
-    );
+    let defaults = schema::defaults(&storage_path(parent), draft.pointer(&pointer(parent))?);
     if !choices.is_empty()
-        && defaults
-            .get(path.last().unwrap())
-            .is_some_and(Value::is_null)
+        && defaults.get(key).is_some_and(Value::is_null)
         && !choices.contains(&Value::Null)
     {
         choices.insert(0, Value::Null);
     }
     if !choices.is_empty() {
-        RowKind::Choices(choices)
+        Some(RowKind::Choices(choices))
     } else if value.is_boolean() {
-        RowKind::Checkbox
+        Some(RowKind::Checkbox)
     } else {
-        RowKind::Field
+        Some(RowKind::Field)
     }
 }
 

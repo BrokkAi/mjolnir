@@ -412,14 +412,20 @@ func (i Implementation) Label() string {
 }
 
 // PublishedFor reports whether releases publish this build for a platform,
-// named as Rust's `std::env::consts::OS` and `ARCH` name it. The Go build is
-// published for Linux on x86_64 and arm64 only; the Rust build everywhere.
+// named as Rust's `std::env::consts::OS` and `ARCH` name it. Mjolnir is
+// released as the Go build only: for Linux and macOS on x86_64 and arm64, and
+// for Windows on x86_64. No release carries the Rust build.
 func (i Implementation) PublishedFor(os, arch string) bool {
 	switch i {
 	case ImplementationRust:
-		return true
+		return false
 	case ImplementationGo:
-		return os == "linux" && (arch == "x86_64" || arch == "aarch64")
+		switch os {
+		case "linux", "macos":
+			return arch == "x86_64" || arch == "aarch64"
+		case "windows":
+			return arch == "x86_64"
+		}
 	}
 	return false
 }

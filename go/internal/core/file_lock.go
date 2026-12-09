@@ -74,6 +74,13 @@ func TryLockFile(file *os.File, shared bool) (bool, error) {
 	return tryLockFile(file)
 }
 
+// UnlockFile is Rust's File::unlock: it releases the lock TryLockFile took and
+// leaves file open, for a caller that goes on using the file. A lock handed
+// to NewFileLock is released through the FileLock, which closes the file.
+func UnlockFile(file *os.File) error {
+	return fileUnlock(file)
+}
+
 // AcquireFileLockCancellable waits for an exclusive lock on file, checking
 // cancellation between attempts (Rust FileLock::acquire_cancellable).
 func AcquireFileLockCancellable(file *os.File, cancelled func() bool) (*FileLock, error) {
@@ -104,7 +111,20 @@ func (l *FileLock) File() *os.File {
 func (l *FileLock) Release() error {
 	file := l.File()
 	l.file = nil
-	return fileUnlock(file)
+	return unlockAndClose(file)
+}
+
+// unlockAndClose ends the lock's ownership of file. Rust's FileLock owns its
+// File, so releasing the lock drops the File and closes it; Go has no drop,
+// and a handle left to the garbage collector keeps the lock file, and the
+// directory it is in, from being removed or replaced on Windows. A caller
+// that also closes the file finds it closed, which is not an error here.
+func unlockAndClose(file *os.File) error {
+	err := fileUnlock(file)
+	if closeErr := file.Close(); err == nil && closeErr != nil && !errors.Is(closeErr, os.ErrClosed) {
+		err = closeErr
+	}
+	return err
 }
 
 // Drop is Rust's Drop: release if still held, logging a failure. Call it
@@ -115,7 +135,7 @@ func (l *FileLock) Drop() {
 	}
 	file := l.file
 	l.file = nil
-	if err := fileUnlock(file); err != nil {
+	if err := unlockAndClose(file); err != nil {
 		slog.Warn("could not release file lock", "error", err)
 	}
 }
