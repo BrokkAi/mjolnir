@@ -29,15 +29,18 @@ class SelectionLab(Lab):
         worker = self.worker_binary
         if worker is None and os.environ.get("MJ_WORKER_BINARY"):
             worker = pathlib.Path(os.environ["MJ_WORKER_BINARY"])
-        if worker is None:
-            worker = REPO_ROOT / "target/debug/mj-worker"
         env.update({
             "MJ_INSTANCE": INSTANCE,
             "MJOLNIR_NO_UPDATE_CHECK": "1",
-            "MJ_WORKER_BINARY": str(worker),
             "SESSIONWIKI_DATA": str(self.runtime_root / "sessionwiki"),
             "TERM": "xterm-256color",
         })
+        # Only an explicitly supplied worker is injected; otherwise leave
+        # MJ_WORKER_BINARY unset so mj finds its sibling mj-worker.
+        if worker is not None:
+            env["MJ_WORKER_BINARY"] = str(worker)
+        else:
+            env.pop("MJ_WORKER_BINARY", None)
         return env
 
     def command(self, *args, **kwargs):
@@ -153,7 +156,7 @@ if __name__ == "__main__":
         dest="worker_binary",
         type=pathlib.Path,
         default=None,
-        help="mj-worker executable the daemon runs (default: $MJ_WORKER_BINARY or target/debug/mj-worker)",
+        help="mj-worker executable the daemon runs (default: $MJ_WORKER_BINARY or the sibling mj-worker beside --mj)",
     )
     args = parser.parse_args()
     worker = args.worker_binary.resolve() if args.worker_binary is not None else None

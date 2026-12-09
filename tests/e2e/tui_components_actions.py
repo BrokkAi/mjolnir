@@ -196,23 +196,42 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
     tmux.wait_for("Commands")
     tmux.send_text("suspend session")
     tmux.wait_for("Suspend session")
-    # Enter runs the entry. A session still working at that moment takes
-    # the interrupt confirmation; an idle one takes the plain confirmation.
+    # Enter runs the entry. An idle session takes the plain confirmation;
+    # a still-busy one takes the interrupt confirmation — and submitting
+    # the plain one can still transition into the interrupt dialog if the
+    # session is busy when the request lands (the plain dialog dismisses
+    # on refusal before the interrupt one draws). Loop on the drawn
+    # buttons until the session actually suspends instead of choosing
+    # only once.
     tmux.send_key("Enter")
-    # The dialog title can draw before its buttons; decide on the buttons.
-    tmux.wait_until(
-        lambda: "Interrupt & suspend" in tmux.capture() or "  Suspend  " in tmux.capture(),
-        "suspend confirmation buttons",
-    )
-    if "Interrupt & suspend" in tmux.capture():
-        click(tmux, "Interrupt & suspend")
+    from tui_components_tmux import locate_text
+
+    deadline = time.monotonic() + 30 * TIMEOUT_SCALE
+    while time.monotonic() < deadline:
+        if any(
+            row["id"] == session_id and row["state"] == "suspended"
+            for row in lab.snapshot()["sessions"]
+        ):
+            break
+        screen = tmux.capture()
+        interrupt = "Interrupt & suspend" in screen
+        plain = "  Suspend  " in screen
+        # The dialog can dismiss or transition between this capture and
+        # the click landing; press from a fresh capture each time (the
+        # shared click helper's long wait would outlive a transient
+        # dialog) and treat a vanished button as "re-check the pane".
+        try:
+            label = "Interrupt & suspend" if interrupt else "  Suspend  " if plain else None
+            if label is not None:
+                time.sleep(0.3 * TIMEOUT_SCALE)
+                x, y = locate_text(tmux.capture(), label, last=True)
+                tmux.mouse_click(x + 2, y)
+            else:
+                time.sleep(0.1)
+        except ScenarioFailure:
+            continue
     else:
-        click(tmux, "  Suspend  ")
-    tmux.wait_until(
-        lambda: "Interrupt & suspend" not in tmux.capture()
-        and "Suspend session?" not in tmux.capture(),
-        "suspend confirmation dismissed",
-    )
+        raise ScenarioFailure("session did not suspend after confirmations")
     lab.wait_snapshot(lambda value: any(row["id"] == session_id and row["state"] == "suspended" for row in value["sessions"]), "session suspended with recovery copy")
     record(tmux, evidence, "stop-command-dismissed", "Close palette; reopen, Enter on Suspend session, confirm", "Closing the palette retains the session; running the command and confirming suspends it")
     from tui_review_discovery import exercise_offline_cancel
@@ -243,6 +262,12 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
     # that lands before the submit is enabled starts nothing, so keep
     # pressing Resume until the wizard dismisses.
     for _ in range(40):
+        # A previous click may already have dismissed the wizard (its
+        # preflight finished between iterations); never click a Resume
+        # button that is no longer there.
+        screen = tmux.capture()
+        if "Resume · 3/3 review" not in screen and "  Resume  " not in screen:
+            break
         click(tmux, "  Resume  ")
         try:
             tmux.wait_until(

@@ -294,7 +294,7 @@ def main() -> int:
         dest="worker_binary",
         type=pathlib.Path,
         default=None,
-        help="mj-worker executable the daemon runs (default: $MJ_WORKER_BINARY or target/debug/mj-worker)",
+        help="mj-worker executable the daemon runs (default: $MJ_WORKER_BINARY or the sibling mj-worker beside --mj)",
     )
     args = parser.parse_args()
     binary = args.hel.resolve()
@@ -312,7 +312,9 @@ def main() -> int:
     elif os.environ.get("MJ_WORKER_BINARY"):
         worker = pathlib.Path(os.environ["MJ_WORKER_BINARY"])
     else:
-        worker = REPO_ROOT / "target/debug/mj-worker"
+        # No explicit worker: leave MJ_WORKER_BINARY unset everywhere so
+        # mj finds its sibling mj-worker beside the chosen executable.
+        worker = None
     terminal_binary = shutil.which("tmux")
     if terminal_binary is None:
         raise SystemExit("tmux must be on PATH")
@@ -335,9 +337,12 @@ def main() -> int:
         for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "KIMI_API_KEY"):
             environment.pop(key, None)
         environment.update(HOME=str(home), CODEX_HOME=str(lab.profile),
-                           MJ_WORKER_BINARY=str(worker),
                            TERM="xterm-256color", LC_ALL="C.UTF-8",
                            PATH=f"{lab.runtime_root / 'bin'}:{pathlib.Path(terminal_binary).parent}:/usr/bin:/bin")
+        if worker is not None:
+            environment["MJ_WORKER_BINARY"] = str(worker)
+        else:
+            environment.pop("MJ_WORKER_BINARY", None)
         tmux_config = lab.root / "tmux.conf"
         tmux_config.write_text("set -g status off\nset -g mouse off\nset -g default-terminal xterm-256color\n")
         tmux = TmuxController(lab.runtime_root / "tmux.sock", tmux_config, environment, binary)

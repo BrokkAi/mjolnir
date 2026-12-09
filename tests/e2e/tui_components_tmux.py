@@ -847,7 +847,7 @@ def parse_args() -> argparse.Namespace:
         dest="worker_binary",
         type=pathlib.Path,
         default=None,
-        help="mj-worker executable the daemon runs (default: $MJ_WORKER_BINARY or target/debug/mj-worker)",
+        help="mj-worker executable the daemon runs (default: $MJ_WORKER_BINARY or the sibling mj-worker beside --hel)",
     )
     return parser.parse_args()
 
@@ -904,13 +904,19 @@ def main() -> int:
         {
             "HOME": str(fake_home),
             "CODEX_HOME": str(lab.profile),
-            "MJ_WORKER_BINARY": os.environ.get("MJ_WORKER_BINARY") or str((REPO_ROOT / "target/debug/mj-worker").resolve()),
             "TMPDIR": str(fake_tmp),
             "TERM": "xterm-256color",
             "LC_ALL": "C.UTF-8",
             "PATH": f"{lab.runtime_root / 'bin'}:/usr/bin:/bin",
         }
     )
+    # Only an explicitly supplied worker (flag, already published to the
+    # environment above, or inherited MJ_WORKER_BINARY) is injected;
+    # otherwise leave it unset so mj finds its sibling mj-worker.
+    if os.environ.get("MJ_WORKER_BINARY"):
+        environment["MJ_WORKER_BINARY"] = os.environ["MJ_WORKER_BINARY"]
+    else:
+        environment.pop("MJ_WORKER_BINARY", None)
     tmux = TmuxController(lab.runtime_root / "tmux.sock", tmux_config, environment, binary)
     print(f"live-tmux: artifacts={lab.root}", flush=True)
     try:
