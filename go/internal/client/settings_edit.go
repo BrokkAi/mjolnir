@@ -207,13 +207,14 @@ func ApplyValue(draft *any, path []string, input SettingInput) (*string, error) 
 	} else {
 		settingsPointerMut(draft, Pointer(path), func(target *any) { *target = value })
 	}
-	if changed && len(path) == 4 && path[0] == "subagents" && isSettingsTask(path[1]) && key == "model" {
-		index, _ := strconv.Atoi(path[2])
-		settingsSet(draft, nil, "subagents", path[1], index, "effort")
-	}
-	if changed && len(path) == 4 && path[0] == "review" && path[1] == "reviewers" && key == "model" {
-		index, _ := strconv.Atoi(path[2])
-		settingsSet(draft, nil, "review", "reviewers", index, "effort")
+	if changed && len(path) == 4 && key == "model" &&
+		((path[0] == "subagents" && isSettingsTask(path[1])) || (path[0] == "review" && path[1] == "reviewers")) {
+		settingsPointerMut(draft, Pointer(path[:3]), func(entry *any) {
+			if object, ok := (*entry).(jsonvalue.Object); ok {
+				object.Set("effort", nil)
+				*entry = object
+			}
+		})
 	}
 	if changed && len(path) == 4 && path[0] == "review" && path[1] == "reviewers" {
 		clearReviewLegacy(draft)
@@ -247,7 +248,7 @@ func Stage(draft *any, path []string, value any) error {
 		parent := path[:depth]
 		parentValue, found := settingsPointer(*draft, Pointer(parent))
 		if !found {
-			panic("parent of a setting")
+			return settingsError("This setting no longer exists.")
 		}
 		if HiddenKey(parent, parentValue, path[depth]) {
 			return settingsError("Settings does not offer this setting here")
@@ -376,7 +377,12 @@ func Toggle(draft *any, path []string) (*string, error) {
 func EditAddEntry(draft *any, collection []string, name *string) ([]string, error) {
 	isReviewers := slices.Equal(collection, []string{"review", "reviewers"})
 	if _, found := settingsPointer(*draft, Pointer(collection)); isReviewers && !found {
-		settingsSet(draft, []any{}, "review", "reviewers")
+		review, ok := settingsGet(*draft, "review").(jsonvalue.Object)
+		if !ok {
+			return nil, settingsError("This list no longer exists.")
+		}
+		review.Set("reviewers", []any{})
+		settingsPointerMut(draft, "/review", func(value *any) { *value = review })
 	}
 	value, found := settingsPointer(*draft, Pointer(collection))
 	if !found {

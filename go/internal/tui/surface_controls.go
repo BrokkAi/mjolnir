@@ -241,6 +241,8 @@ func (d *DashboardState) activateSurfaceControl(control SurfaceControl) Dashboar
 			return DashboardActionNone{}
 		}
 		return d.activateNotification(*gesture)
+	case SurfaceControlDecision:
+		return d.activateDecisionControl(control)
 	case SurfaceControlCommand:
 		return d.runAvailableCommand(CommandId(control))
 	case SurfaceControlFooter:

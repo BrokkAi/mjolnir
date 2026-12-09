@@ -11,12 +11,15 @@
 //!
 //! A daemon publishes these facts as semver build metadata on the
 //! `build_version` it already reports, for example
-//! `2.24.0+19485f17….c1790824791.m1790830000123456789`. `daemon.json` and the
+//! `2.24.0+19485f17….c1790824791.m1790830000123456789.rust`. The last part
+//! names the build, Rust or Go, so a report can say which daemon and which
+//! client were running; it takes no part in the order. `daemon.json` and the
 //! status reply reject unknown fields, so a new field would break every older
 //! client that reads them. Build metadata is invisible to older clients: they
 //! compare versions with `cmp_precedence`, which ignores it.
 
 use anyhow::{Context as _, Result};
+use mj_core::config::Implementation;
 use std::cmp::Ordering;
 
 /// One build of Mjolnir, as far as it can be ordered against another.
@@ -30,6 +33,10 @@ pub struct BuildIdentity {
     commit_time: Option<i64>,
     /// When the executable file was last written, in Unix nanoseconds.
     executable_modified: Option<u128>,
+    /// Whether this is the Rust or the Go build. `None` for a daemon that
+    /// predates publishing it. It identifies the build to a person and never
+    /// orders two builds.
+    implementation: Option<Implementation>,
 }
 
 const COMMIT_TIME_PREFIX: &str = "c";
@@ -48,6 +55,7 @@ impl BuildIdentity {
             revision: None,
             commit_time: None,
             executable_modified: None,
+            implementation: None,
         };
         for part in metadata.as_str().split('.').filter(|part| !part.is_empty()) {
             if part.len() == 40 && part.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -62,6 +70,8 @@ impl BuildIdentity {
                 .and_then(|time| time.parse().ok())
             {
                 identity.executable_modified = Some(time);
+            } else if let Some(implementation) = Implementation::from_id(part) {
+                identity.implementation = Some(implementation);
             }
         }
         Ok(identity)
@@ -79,6 +89,9 @@ impl BuildIdentity {
         if let Some(time) = self.executable_modified {
             metadata.push(format!("{EXECUTABLE_MODIFIED_PREFIX}{time}"));
         }
+        if let Some(implementation) = self.implementation {
+            metadata.push(implementation.id().to_owned());
+        }
         if metadata.is_empty() {
             self.version.to_string()
         } else {
@@ -87,12 +100,16 @@ impl BuildIdentity {
     }
 
     /// The build for a message a person reads, such as
-    /// `2.24.0+19485f17, committed 2026-09-30 15:31:22 UTC, built 2026-09-30 16:02:09 UTC`.
+    /// `2.24.0+19485f17, Rust build, committed 2026-09-30 15:31:22 UTC, built 2026-09-30 16:02:09 UTC`.
+    /// A daemon that does not say which build it is gets no such part.
     pub fn describe(&self) -> String {
         let mut text = self.version.to_string();
         if let Some(revision) = &self.revision {
             text.push('+');
             text.push_str(&revision[..8]);
+        }
+        if let Some(implementation) = self.implementation {
+            text.push_str(&format!(", {} build", implementation.label()));
         }
         if let Some(time) = self
             .commit_time
@@ -114,6 +131,26 @@ impl BuildIdentity {
         text
     }
 
+    /// How a dashboard names this build as the daemon it is using, longest
+    /// first so a narrow pane can take the longest that fits:
+    /// `daemon go 3.1.0+19485f17`, `daemon go 3.1.0`, `daemon go`. A daemon
+    /// that does not say which build it is has no last form.
+    pub fn daemon_stamps(&self) -> Vec<String> {
+        let build = self
+            .implementation
+            .map(|implementation| format!(" {}", implementation.id()))
+            .unwrap_or_default();
+        let mut stamps = Vec::new();
+        if let Some(revision) = &self.revision {
+            stamps.push(format!("daemon{build} {}+{}", self.version, &revision[..8]));
+        }
+        stamps.push(format!("daemon{build} {}", self.version));
+        if !build.is_empty() {
+            stamps.push(format!("daemon{build}"));
+        }
+        stamps
+    }
+
     /// Whether `self` and `other` were built from the same release version
     /// and Git revision, whatever their executable files' times. That is
     /// what identifies a daemon running an image's own copy of this build.
@@ -125,6 +162,11 @@ impl BuildIdentity {
 
     pub fn version(&self) -> &semver::Version {
         &self.version
+    }
+
+    /// Whether this is the Rust or the Go build, when the build says.
+    pub fn implementation(&self) -> Option<Implementation> {
+        self.implementation
     }
 }
 
@@ -145,6 +187,7 @@ pub fn this_build() -> &'static BuildIdentity {
             revision,
             commit_time: mj_core::worker_build::commit_time().parse().ok(),
             executable_modified: running_executable_modified(),
+            implementation: Some(Implementation::RUNNING),
         }
     })
 }
@@ -262,6 +305,48 @@ mod tests {
         // Releases come first.
         assert_eq!(order(&format!("2.25.0+{NEW}.c1")), DaemonBuildOrder::Newer);
         assert_eq!(order("2.23.0"), DaemonBuildOrder::Older);
+    }
+
+    // A report must be able to say which daemon and which client ran. The
+    // part naming the build is read back, shown to a person, ignored when it
+    // is absent or unknown (an older daemon, a later build), and never
+    // changes which build is newer.
+    #[test]
+    fn the_published_build_names_rust_or_go_without_changing_the_order() {
+        let go = build(&format!("3.1.0+{OLD}.c100.m5000.go"));
+        assert_eq!(go.implementation(), Some(Implementation::Go));
+        assert_eq!(go.published(), format!("3.1.0+{OLD}.c100.m5000.go"));
+        assert_eq!(
+            go.describe(),
+            "3.1.0+6a2a0713, Go build, committed 1970-01-01 00:01:40 UTC, built 1970-01-01 00:00:00 UTC"
+        );
+        let rust = build(&format!("3.1.0+{OLD}.c100.m5000.rust"));
+        assert_eq!(rust.implementation(), Some(Implementation::Rust));
+        assert_eq!(compare_daemon_build(&go, &rust), DaemonBuildOrder::Same);
+
+        for unnamed in [
+            format!("3.1.0+{OLD}.c100.m5000"),
+            format!("3.1.0+{OLD}.c100.m5000.zig"),
+        ] {
+            let unnamed = build(&unnamed);
+            assert_eq!(unnamed.implementation(), None);
+            assert_eq!(
+                unnamed.describe(),
+                "3.1.0+6a2a0713, committed 1970-01-01 00:01:40 UTC, built 1970-01-01 00:00:00 UTC"
+            );
+            assert_eq!(compare_daemon_build(&unnamed, &go), DaemonBuildOrder::Same);
+        }
+        assert_eq!(this_build().implementation(), Some(Implementation::RUNNING));
+
+        assert_eq!(
+            go.daemon_stamps(),
+            ["daemon go 3.1.0+6a2a0713", "daemon go 3.1.0", "daemon go"]
+        );
+        assert_eq!(
+            build(&format!("3.0.0+{OLD}.c100.m5000")).daemon_stamps(),
+            ["daemon 3.0.0+6a2a0713", "daemon 3.0.0"]
+        );
+        assert_eq!(build("2.21.0").daemon_stamps(), ["daemon 2.21.0"]);
     }
 
     #[test]

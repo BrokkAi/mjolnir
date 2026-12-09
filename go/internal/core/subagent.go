@@ -779,6 +779,37 @@ type SubagentToolActionHandback struct {
 	Message string `json:"message"`
 }
 
+// Decision cards are Go-only after the cutover; Rust has no matching actions.
+type SubagentToolActionProposeDecision struct {
+	Proposal DecisionProposalInput `json:"proposal"`
+}
+type SubagentToolActionAppendDecisionContext struct {
+	DecisionID string              `json:"decision_id"`
+	Append     DecisionAppendInput `json:"append"`
+}
+type SubagentToolActionWithdrawDecision struct {
+	DecisionID string `json:"decision_id"`
+}
+
+func (SubagentToolActionProposeDecision) isSubagentToolAction()   {}
+func (SubagentToolActionProposeDecision) MutatesChildState() bool { return false }
+func (a SubagentToolActionProposeDecision) MarshalJSON() ([]byte, error) {
+	type plain SubagentToolActionProposeDecision
+	return transcriptMarshalAdjacent("action", "propose_decision", "params", plain(a))
+}
+func (SubagentToolActionAppendDecisionContext) isSubagentToolAction()   {}
+func (SubagentToolActionAppendDecisionContext) MutatesChildState() bool { return false }
+func (a SubagentToolActionAppendDecisionContext) MarshalJSON() ([]byte, error) {
+	type plain SubagentToolActionAppendDecisionContext
+	return transcriptMarshalAdjacent("action", "append_decision_context", "params", plain(a))
+}
+func (SubagentToolActionWithdrawDecision) isSubagentToolAction()   {}
+func (SubagentToolActionWithdrawDecision) MutatesChildState() bool { return false }
+func (a SubagentToolActionWithdrawDecision) MarshalJSON() ([]byte, error) {
+	type plain SubagentToolActionWithdrawDecision
+	return transcriptMarshalAdjacent("action", "withdraw_decision", "params", plain(a))
+}
+
 func (SubagentToolActionFetch) isSubagentToolAction()                   {}
 func (SubagentToolActionListProfiles) isSubagentToolAction()            {}
 func (SubagentToolActionSubscribeGithub) isSubagentToolAction()         {}
@@ -805,6 +836,12 @@ func (SubagentToolActionHandback) isSubagentToolAction()                {}
 // call.
 func SubagentToolActionToolName(action SubagentToolAction) string {
 	switch action.(type) {
+	case SubagentToolActionProposeDecision:
+		return "propose_decision"
+	case SubagentToolActionAppendDecisionContext:
+		return "append_decision_context"
+	case SubagentToolActionWithdrawDecision:
+		return "withdraw_decision"
 	case SubagentToolActionFetch:
 		return "fetch"
 	case SubagentToolActionListProfiles:
@@ -1015,6 +1052,18 @@ func DecodeSubagentToolAction(data []byte) (SubagentToolAction, error) {
 	}
 	var err error
 	switch outer.Action {
+	case "propose_decision":
+		var v SubagentToolActionProposeDecision
+		err = json.Unmarshal(params, &v)
+		return v, err
+	case "append_decision_context":
+		var v SubagentToolActionAppendDecisionContext
+		err = json.Unmarshal(params, &v)
+		return v, err
+	case "withdraw_decision":
+		var v SubagentToolActionWithdrawDecision
+		err = json.Unmarshal(params, &v)
+		return v, err
 	case "fetch":
 		type plain SubagentToolActionFetch
 		var v plain
@@ -1684,6 +1733,9 @@ func (r SubagentMcpRole) ToolNames(oracle bool, orchestratorsEnabled bool) []str
 			tools = append(tools, "spawn_orchestrator", "list_targets")
 		}
 		tools = append(tools, "list_agents", "send_message", "close", "fetch")
+	}
+	if r == SubagentMcpRoleParent || r == SubagentMcpRoleMessageOnly || r == "" {
+		tools = append(tools, "propose_decision", "append_decision_context", "withdraw_decision")
 	}
 	if oracle && r != SubagentMcpRoleChild {
 		tools = append(tools, "ask_oracle")

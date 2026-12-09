@@ -92,10 +92,6 @@ const homebrewManagedEnv = "MJOLNIR_MANAGED_BY_HOMEBREW"
 
 const noUpdateCheckEnv = "MJOLNIR_NO_UPDATE_CHECK"
 
-// runningImplementation is the build this binary is. The Rust original of
-// this module says Rust.
-const runningImplementation = core.ImplementationGo
-
 const installScriptURL = "https://raw.githubusercontent.com/BrokkAi/mjolnir/master/install.sh"
 
 // The endpoints a channel consults, grouped so loopback tests can point
@@ -514,9 +510,21 @@ func latestUpdate(ctx context.Context, sources *updateSources, method InstallMet
 		return availableUpdateManaged{version: latest, method: method}, nil
 	}
 	if wanted != running {
+		if !running.CanSwitchTo(wanted) {
+			return availableUpdateSwitchUnavailable{notice: oneWaySwitchNotice(running, wanted, current)}, nil
+		}
 		return availableUpdateSwitchUnavailable{notice: managedSwitchNotice(running, wanted, method)}, nil
 	}
 	return nil, nil
+}
+
+// oneWaySwitchNotice says why an install that runs the Go build stays on it
+// when Settings ask for the Rust one (core.Implementation.CanSwitchTo).
+func oneWaySwitchNotice(running, wanted core.Implementation, current semverVersion) string {
+	return fmt.Sprintf(
+		"Settings ask for the %s build, but the move to the %s build is one way: it upgraded the store, "+
+			"and the %s build cannot open it. mj %s stays on the %s build; clear Implementation under Settings, Advanced.",
+		wanted.Label(), running.Label(), wanted.Label(), current, running.Label())
 }
 
 // Why a package-manager install cannot switch builds, and how to get the
@@ -536,9 +544,9 @@ func switchAnnouncement(update *updateInfo, running core.Implementation, current
 }
 
 // What a direct install does with the newest release: switch to the wanted
-// build when Settings ask for the other one and the release carries it,
-// otherwise upgrade the running build. A switch never goes to an older
-// release: that would downgrade the daemon and store.
+// build when Settings ask for the other one and releases publish it for this
+// platform, otherwise upgrade the running build. A switch never goes to an
+// older release: that would downgrade the daemon and store.
 func updateFromRelease(release *gitHubRelease, current semverVersion, platform *platform, running, wanted core.Implementation) (availableUpdate, error) {
 	unavailable := ""
 	if wanted != running {
@@ -547,28 +555,26 @@ func updateFromRelease(release *gitHubRelease, current semverVersion, platform *
 			return nil, fmt.Errorf("parse release tag %s: %w", release.TagName, err)
 		}
 		staying := fmt.Sprintf("mj %s stays on the %s build", current, running.Label())
-		if _, published := releaseArchiveName(wanted, release.TagName, platform); !published {
+		if !running.CanSwitchTo(wanted) {
+			unavailable = oneWaySwitchNotice(running, wanted, current)
+		} else if name, published := releaseArchiveName(wanted, release.TagName, platform); !published {
 			unavailable = fmt.Sprintf("Settings ask for the %s build, which is not published for %s/%s; %s.",
 				wanted.Label(), platform.osFamily, platform.arch, staying)
 		} else if semverCompare(latest, current) < 0 {
 			unavailable = fmt.Sprintf("Settings ask for the %s build, but the newest release (%s) is older than this mj; %s.",
 				wanted.Label(), release.TagName, staying)
 		} else {
-			asset, checksumAsset, found, err := releaseArchive(release, wanted, platform)
+			asset, checksumAsset, err := releaseArchive(release, name, platform)
 			if err != nil {
 				return nil, err
 			}
-			if found {
-				return availableUpdateSwitch{value: updateInfo{
-					version:        latest,
-					tag:            release.TagName,
-					implementation: wanted,
-					asset:          asset,
-					checksumAsset:  checksumAsset,
-				}}, nil
-			}
-			unavailable = fmt.Sprintf("Settings ask for the %s build, but release %s has none for %s/%s; %s until a release does.",
-				wanted.Label(), release.TagName, platform.osFamily, platform.arch, staying)
+			return availableUpdateSwitch{value: updateInfo{
+				version:        latest,
+				tag:            release.TagName,
+				implementation: wanted,
+				asset:          asset,
+				checksumAsset:  checksumAsset,
+			}}, nil
 		}
 	}
 	// Upgrading the running build meanwhile keeps it current; the restarted
@@ -834,17 +840,17 @@ func updateInfoFromRelease(release *gitHubRelease, current semverVersion, platfo
 	if semverCompare(latest, current) <= 0 {
 		return updateInfo{}, false, nil
 	}
-	asset, checksumAsset, found, err := releaseArchive(release, running, platform)
-	if err != nil {
-		return updateInfo{}, false, err
-	}
-	if !found {
-		// The Go build is published for fewer platforms, and a release can
-		// leave it out when it failed its checks. Nothing newer of this
-		// build exists, which is not an error.
-		slog.Info(fmt.Sprintf("the newest release has no %s build for this platform", running.Label()),
+	name, published := releaseArchiveName(running, release.TagName, platform)
+	if !published {
+		// No release carries this build for this platform, so nothing newer
+		// of it exists, which is not an error.
+		slog.Info(fmt.Sprintf("releases carry no %s build for this platform", running.Label()),
 			"release", release.TagName, "os", platform.osFamily, "arch", platform.arch)
 		return updateInfo{}, false, nil
+	}
+	asset, checksumAsset, err := releaseArchive(release, name, platform)
+	if err != nil {
+		return updateInfo{}, false, err
 	}
 	return updateInfo{
 		version:        latest,
@@ -855,11 +861,11 @@ func updateInfoFromRelease(release *gitHubRelease, current semverVersion, platfo
 	}, true, nil
 }
 
-// releaseArchive is the archive of implementation for platform in release
-// and its checksum sidecar; found is false when the release does not carry
-// that build. The Rust build is published for every platform, so its
-// absence is an error; the Go build's is not.
-func releaseArchive(release *gitHubRelease, implementation core.Implementation, platform *platform) (asset, checksum releaseAsset, found bool, err error) {
+// releaseArchive is the archive called name in release and its checksum
+// sidecar. Every release carries the archive of each platform the build is
+// published for (releaseArchiveName), so a release without it is broken,
+// which is an error, as it was for the Rust build.
+func releaseArchive(release *gitHubRelease, name string, platform *platform) (asset, checksum releaseAsset, err error) {
 	find := func(name string) (releaseAsset, bool) {
 		index := slices.IndexFunc(release.Assets, func(candidate releaseAsset) bool { return candidate.Name == name })
 		if index < 0 {
@@ -867,52 +873,39 @@ func releaseArchive(release *gitHubRelease, implementation core.Implementation, 
 		}
 		return release.Assets[index], true
 	}
-	name, published := releaseArchiveName(implementation, release.TagName, platform)
-	if !published {
-		return releaseAsset{}, releaseAsset{}, false, nil
-	}
 	asset, ok := find(name)
 	if !ok {
-		if implementation == core.ImplementationRust {
-			var available []string
-			for _, asset := range release.Assets {
-				if !strings.HasSuffix(asset.Name, ".sha256") {
-					available = append(available, asset.Name)
-				}
+		var available []string
+		for _, asset := range release.Assets {
+			if !strings.HasSuffix(asset.Name, ".sha256") {
+				available = append(available, asset.Name)
 			}
-			return releaseAsset{}, releaseAsset{}, false, fmt.Errorf("no mj archive found for target %s; available assets: %s", platform.rustTarget, strings.Join(available, ", "))
 		}
-		return releaseAsset{}, releaseAsset{}, false, nil
+		return releaseAsset{}, releaseAsset{}, fmt.Errorf("no mj archive found for target %s; available assets: %s", platform.rustTarget, strings.Join(available, ", "))
 	}
 	checksumName := name + ".sha256"
 	checksum, ok = find(checksumName)
 	if !ok {
-		return releaseAsset{}, releaseAsset{}, false, fmt.Errorf("release %s is missing required checksum asset %s", release.TagName, checksumName)
+		return releaseAsset{}, releaseAsset{}, fmt.Errorf("release %s is missing required checksum asset %s", release.TagName, checksumName)
 	}
-	return asset, checksum, true, nil
+	return asset, checksum, nil
 }
 
 // releaseArchiveName is the name of implementation's archive for platform
-// in the release tagged tag; published is false when that build is not
-// published for the platform. Rust names end in the Rust target triple. Go
-// names carry none, because every Rust updater since 2.0 and `install.sh`
-// take the first `brokk-mjolnir-*` asset ending in `-<triple>.tar.gz`: a Go
-// archive named that way would turn existing Rust installs into Go ones.
+// in the release tagged tag; published is false when no release carries that
+// build for the platform (core.Implementation.PublishedFor). The name ends
+// in the platform's Rust target triple, as the Rust build's archives did:
+// every Rust updater and `install.sh` take the archive of that name, which
+// is how an existing Rust install moves to the Go build. Releases up to
+// 3.1.0 named the Go build's Linux archives
+// `brokk-mjolnir-go-<tag>-linux-<goarch>.tar.gz`; a release still carries
+// copies under those names for the 3.1.0 Go build, and nothing here reads
+// them.
 func releaseArchiveName(implementation core.Implementation, tag string, platform *platform) (name string, published bool) {
-	switch implementation {
-	case core.ImplementationRust:
-		return "brokk-mjolnir-" + tag + "-" + platform.rustTarget + platformArchiveExt(platform), true
-	case core.ImplementationGo:
-		if !implementation.PublishedFor(platform.osFamily, platform.arch) {
-			return "", false
-		}
-		arch := "amd64"
-		if platform.arch == "aarch64" {
-			arch = "arm64"
-		}
-		return "brokk-mjolnir-go-" + tag + "-linux-" + arch + ".tar.gz", true
+	if !implementation.PublishedFor(platform.osFamily, platform.arch) {
+		return "", false
 	}
-	return "", false
+	return "brokk-mjolnir-" + tag + "-" + platform.rustTarget + platformArchiveExt(platform), true
 }
 
 func platformArchiveExt(platform *platform) string {
@@ -1059,7 +1052,7 @@ func CheckPromptAndApply(ctx context.Context) StartupUpdateOutcome {
 	method := installMethodCurrent()
 	wanted := configuredImplementation()
 	sources := defaultUpdateSources()
-	update, err := latestUpdate(ctx, &sources, method, runningImplementation, wanted)
+	update, err := latestUpdate(ctx, &sources, method, core.RunningImplementation, wanted)
 	if err != nil {
 		// A broken check must never keep someone out of mj.
 		return startupUpdateOutcomeFailed("Update check", err)
@@ -1102,7 +1095,7 @@ func CheckPromptAndApply(ctx context.Context) StartupUpdateOutcome {
 				return StartupUpdateOutcomeDeclined{}
 			}
 		}
-		fmt.Println(switchAnnouncement(&update.value, runningImplementation, core.PackageVersion))
+		fmt.Println(switchAnnouncement(&update.value, core.RunningImplementation, core.PackageVersion))
 		if err := downloadApplyAndRestart(ctx, &update.value); err != nil {
 			return startupUpdateOutcomeFailed(fmt.Sprintf("Switching to the %s build", update.value.implementation.Label()), err)
 		}
@@ -1150,10 +1143,10 @@ func configuredImplementation() core.Implementation {
 	if err != nil {
 		slog.Warn("could not read which build Settings ask for; keeping this one",
 			"error", strings.Join(core.ErrorChain(err), ": "))
-		return runningImplementation
+		return core.RunningImplementation
 	}
 	if preference == nil {
-		return runningImplementation
+		return core.RunningImplementation
 	}
 	return *preference
 }

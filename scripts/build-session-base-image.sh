@@ -26,12 +26,13 @@ print(config.get("WorkingDir") or "/")
   IFS= read -r workdir
 } <<< "$field_lines"
 
+# `mj image base` prints the Containerfile and touches no daemon or store, so
+# this checkout's development build of the command is enough.
 if [[ -n "${MJ_BIN:-}" ]]; then
   mj_command=("$MJ_BIN")
-elif command -v mbx >/dev/null 2>&1; then
-  mj_command=(mbx run --manifest-path "$repo_root/Cargo.toml" -p brokk-mjolnir --bin mj --)
 else
-  mj_command=(cargo run --quiet --manifest-path "$repo_root/Cargo.toml" -p brokk-mjolnir --bin mj --)
+  MJ_GO_PACKAGES=./cmd/mj "$repo_root/go/scripts/build.sh"
+  mj_command=("$repo_root/go/bin/mj")
 fi
 if [[ "${engine##*/}" == docker ]]; then
   build_input=(-)

@@ -41,12 +41,26 @@ type runtimeHistory struct {
 		V0 uint64
 		V1 *server.ViewerSnapshot
 	}
-	browserWatch    *async.WatchSender[server.ViewerSnapshot]
-	bytes           int
-	nativeOwners    nativeOwners
-	full            wiretypes.RuntimeProjection
-	attentionSource wiretypes.RuntimeProjection
-	committed       *store.CommittedState
+	browserWatch *async.WatchSender[server.ViewerSnapshot]
+	bytes        int
+	nativeOwners nativeOwners
+	full         wiretypes.RuntimeProjection
+	// The open cards in full were read from this store at this card change
+	// sequence. While no decision write commits (decisionCardsStoreRev) and
+	// no session changes state or archival, they are still the open cards;
+	// after either, only the cards written since the sequence, and the
+	// cards of the sessions that changed, are read again.
+	decisionCardsLoaded    bool
+	decisionCardsStoreRev  uint64
+	decisionCardsDBPath    string
+	decisionCardsChangeSeq int64
+	// rawOpenDecisionCards is every open card in the store at that sequence,
+	// whatever its session; full.DecisionCards is the deck shown, derived
+	// from it and full.Records alone.
+	rawOpenDecisionCards          core.SnapshotMap[string, core.DecisionCard]
+	rawOpenDecisionCardsBySession core.SnapshotMap[string, core.SnapshotMap[string, struct{}]]
+	attentionSource               wiretypes.RuntimeProjection
+	committed                     *store.CommittedState
 	// Family-scoped views recently served, oldest first. A terminal's next
 	// poll finds its base here and scopes only the changes since.
 	scopedField []struct {
@@ -77,6 +91,33 @@ const (
 	historyBytes   = 16 * 1024 * 1024
 )
 
+// decisionCardDeltaBytes is the size of a card delta as JSON, measured one
+// entry at a time. It stops as soon as the total passes budget, so what it
+// has encoded is at most one card past it, however large the batch is.
+func decisionCardDeltaBytes(changes wiretypes.KeyChanges[core.DecisionCard], budget int) (exceeded bool, total int, err error) {
+	if len(changes) == 0 {
+		return false, 0, nil
+	}
+	total = 2 // "[]"
+	for i, change := range changes {
+		if i > 0 {
+			total++ // ","
+		}
+		if total > budget {
+			return true, total, nil
+		}
+		encoded, err := core.SerdeJSON(change)
+		if err != nil {
+			return false, 0, err
+		}
+		total += len(encoded)
+		if total > budget {
+			return true, total, nil
+		}
+	}
+	return false, total, nil
+}
+
 func (r *runtimeHistory) cursor() wiretypes.RuntimeCursor {
 	return wiretypes.RuntimeCursor{
 		AlertSequence: 0,
@@ -100,11 +141,29 @@ func (r *runtimeHistory) retain(next wiretypes.RuntimeProjection, browser browse
 		if delta.IsEmpty() && previous.browser.sameAs(&browser) {
 			return nil
 		}
-		encoded, err := core.SerdeJSON(delta)
-		if err != nil {
-			return err
+		// The cards are measured entry by entry, so a burst of them is never
+		// held as one buffer, and one past the budget is not measured further.
+		cardBytes := 0
+		if len(delta.DecisionCards) > 0 {
+			exceeded, total, err := decisionCardDeltaBytes(delta.DecisionCards, historyBytes)
+			if err != nil {
+				return err
+			}
+			if exceeded {
+				// Past the budget, the history is discarded down to this
+				// publication, so the rest of the delta is not measured.
+				size = historyBytes + 1
+			}
+			cardBytes = total + len(`,"decision_cards":`)
+			delta.DecisionCards = nil
 		}
-		size = len(encoded)
+		if size == 0 {
+			encoded, err := core.SerdeJSON(delta)
+			if err != nil {
+				return err
+			}
+			size = len(encoded) + cardBytes
+		}
 	}
 	r.sequence++
 	// `u64::try_from(epoch_millis()).unwrap_or_default() / 1_000`
@@ -161,6 +220,46 @@ func (r *runtimeHistory) sessionTail(cursor *wiretypes.RuntimeCursor, sessionID 
 		return wiretypes.SessionTailReply{Kind: wiretypes.SessionTailReplyNoTail}
 	}
 	return wiretypes.SessionTailReplyOf(tail)
+}
+
+// The open Decision Cards as they were at `cursor`, newest first, or when
+// `from` is given the cards that changed or closed between the two cursors;
+// false when the daemon holds neither. Like a tail, they are read at the
+// client's own versions so the deltas after `cursor` apply to them. The cards
+// are the shared entries of the retained publications, not copies.
+func (r *runtimeHistory) decisionCardChanges(from, cursor *wiretypes.RuntimeCursor) (wiretypes.KeyChanges[core.DecisionCard], bool) {
+	if cursor.Incarnation != r.incarnation {
+		return nil, false
+	}
+	after := r.snapshot(cursor.Sequence)
+	if after == nil {
+		return nil, false
+	}
+	var changes wiretypes.KeyChanges[core.DecisionCard]
+	if from == nil {
+		cards := make([]*core.DecisionCard, 0, after.DecisionCards.Len())
+		for _, card := range after.DecisionCards.All() {
+			cards = append(cards, card)
+		}
+		slices.SortFunc(cards, func(a, b *core.DecisionCard) int {
+			return core.CompareDecisionCards(*a, *b)
+		})
+		for _, card := range cards {
+			changes = append(changes, wiretypes.KeyChange[core.DecisionCard]{ID: card.DecisionID, Value: card})
+		}
+		return changes, true
+	}
+	if from.Incarnation != r.incarnation {
+		return nil, false
+	}
+	before := r.snapshot(from.Sequence)
+	if before == nil {
+		return nil, false
+	}
+	for id, card := range before.DecisionCards.Changes(after.DecisionCards, server.DecisionCardWireEqual) {
+		changes = append(changes, wiretypes.KeyChange[core.DecisionCard]{ID: id, Value: card})
+	}
+	return changes, true
 }
 
 func (r *runtimeHistory) index(sequence uint64) (int, bool) {
@@ -313,6 +412,19 @@ func (r *runtimeHistory) frameForSubagentParents(requested *wiretypes.RuntimeCur
 		from := *requested
 		from.SubagentParents = maps.Clone(requested.SubagentParents)
 		changes := wiretypes.RuntimeDeltaBetween(&before.Projection, &current.Projection)
+		if len(changes.DecisionCards) > 0 {
+			// A burst of card changes is not sent in one frame: the delta
+			// says so, and the client streams the changes between the two
+			// cursors, keeping the cards it holds.
+			exceeded, _, err := decisionCardDeltaBytes(changes.DecisionCards, core.MaxFrameBytes/2)
+			if err != nil {
+				return wiretypes.RuntimeFrame{Kind: wiretypes.RuntimeFrameResetRequired}
+			}
+			if exceeded {
+				changes.DecisionCards = nil
+				changes.DecisionCardsDeferred = true
+			}
+		}
 		return wiretypes.RuntimeFrame{Kind: wiretypes.RuntimeFrameDelta, From: from, Cursor: cursor, Changes: &changes}
 	default:
 		return wiretypes.RuntimeFrame{Kind: wiretypes.RuntimeFrameResetRequired}
@@ -466,6 +578,12 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		return wiretypes.RuntimeCursor{}, err
 	}
 	full, browser, native, committed := captured.full, captured.browser, captured.nativeOwners, captured.committed
+	storeRev, dbPath := store.DecisionCardsRevision(), store.DatabasePath()
+	openCards, err := history.readOpenDecisionCards(full.Records, storeRev, dbPath)
+	if err != nil {
+		return wiretypes.RuntimeCursor{}, err
+	}
+	full.DecisionCards = openCards.visible
 
 	var availabilityReport *setup.AvailabilityReport
 	r.availabilityField.With(func(state *availability) { availabilityReport = state.report })
@@ -623,6 +741,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	source.Metadata.UnreadFrontiers = full.Metadata.UnreadFrontiers
 	source.Metadata.NotificationDismissals = full.Metadata.NotificationDismissals
 	source.Metadata.NotificationCards = full.Metadata.NotificationCards
+	source.DecisionCards = full.DecisionCards
 	source.Metadata.FormHolders = full.Metadata.FormHolders
 	source.Metadata.SessionAttention = full.Metadata.SessionAttention
 	source.Verdicts = full.Verdicts
@@ -630,13 +749,187 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	history.nativeOwners = native
 	history.committed = committed
 	history.full = full
+	history.decisionCardsLoaded = true
+	history.decisionCardsStoreRev = storeRev
+	history.decisionCardsDBPath = dbPath
+	history.decisionCardsChangeSeq = openCards.changeSeq
+	history.rawOpenDecisionCards = openCards.raw
+	history.rawOpenDecisionCardsBySession = openCards.bySession
 	return history.cursor(), nil
+}
+
+// sessionDecisionVisibilityChanges is the sessions that were added or
+// removed or changed state or archival: what decides whether their open
+// cards are shown and whether they are suspended.
+func sessionDecisionVisibilityChanges(before, after core.SnapshotMap[string, core.SessionRecord]) []string {
+	var changed []string
+	for id := range before.Changes(after, func(a, b *core.SessionRecord) bool {
+		return a.State == b.State && a.Archived == b.Archived
+	}) {
+		changed = append(changed, id)
+	}
+	return changed
+}
+
+// decisionCardIndex is every open card in the store, with what finds them
+// again, and the deck shown, derived from them and the session records alone.
+type decisionCardIndex struct {
+	// raw is every open card whatever its session, never suspended.
+	raw core.SnapshotMap[string, core.DecisionCard]
+	// bySession is the IDs of the open cards of each session.
+	bySession core.SnapshotMap[string, core.SnapshotMap[string, struct{}]]
+	// visible is the deck shown: the cards of the sessions whose cards are
+	// shown, suspended while their session is stopped.
+	visible core.SnapshotMap[string, core.DecisionCard]
+	// changeSeq is the card change sequence raw was read at.
+	changeSeq int64
+}
+
+// putRaw makes card the open card with its ID, keeping the entry already held
+// when it is the same to every client.
+func (i *decisionCardIndex) putRaw(card core.DecisionCard) *core.DecisionCard {
+	held := i.raw.GetShared(card.DecisionID)
+	if held == nil || !server.DecisionCardWireEqual(held, &card) {
+		i.raw.Insert(card.DecisionID, card)
+		held = i.raw.GetShared(card.DecisionID)
+	}
+	ids, _ := i.bySession.Get(card.SessionID)
+	ids.Insert(card.DecisionID, struct{}{})
+	i.bySession.Insert(card.SessionID, ids)
+	return held
+}
+
+// dropRaw makes the card with this ID not open.
+func (i *decisionCardIndex) dropRaw(id, session string) {
+	i.raw.Remove(id)
+	i.visible.Remove(id)
+	ids, found := i.bySession.Get(session)
+	if !found {
+		return
+	}
+	ids.Remove(id)
+	if ids.Len() == 0 {
+		i.bySession.Remove(session)
+	} else {
+		i.bySession.Insert(session, ids)
+	}
+}
+
+// reconcile brings the shown deck to what raw says about one card, as its
+// session's record says it is to be shown: the one place a card's visibility
+// and suspension are decided, from the record the capture holds, so the two
+// can never come from different moments.
+func (i *decisionCardIndex) reconcile(raw *core.DecisionCard, records core.SnapshotMap[string, core.SessionRecord]) {
+	record := records.GetShared(raw.SessionID)
+	if record == nil || !core.DecisionSessionVisible(record.State, record.Archived) {
+		i.visible.Remove(raw.DecisionID)
+		return
+	}
+	card := *raw
+	card.Suspended = record.State == core.SessionStateStopped
+	if held := i.visible.GetShared(card.DecisionID); held == nil || !server.DecisionCardWireEqual(held, &card) {
+		i.visible.Insert(card.DecisionID, card)
+	}
+}
+
+// readOpenDecisionCards is the deck for the capture being made. The store is
+// read for the cards alone: all of them the first time, then only those
+// written since the sequence they were last read at, and only when a decision
+// write has committed. Which cards are shown, and which suspended, comes from
+// the session records of this capture, so a session changing state costs no
+// read at all, and every card not touched keeps its shared entry.
+func (r *runtimeHistory) readOpenDecisionCards(records core.SnapshotMap[string, core.SessionRecord], storeRev uint64, dbPath string) (decisionCardIndex, error) {
+	held := decisionCardIndex{raw: r.rawOpenDecisionCards, bySession: r.rawOpenDecisionCardsBySession, visible: r.full.DecisionCards, changeSeq: r.decisionCardsChangeSeq}
+	if r.decisionCardsLoaded && r.decisionCardsDBPath == dbPath {
+		changedSessions := sessionDecisionVisibilityChanges(r.full.Records, records)
+		if r.decisionCardsStoreRev == storeRev && len(changedSessions) == 0 {
+			return held, nil
+		}
+		incremental := true
+		if r.decisionCardsStoreRev != storeRev {
+			delta, err := store.LoadRawDecisionCardDelta(r.decisionCardsChangeSeq)
+			if err != nil {
+				return decisionCardIndex{}, err
+			}
+			if incremental = !delta.NeedFullReload; incremental {
+				for _, change := range delta.Changes {
+					if !change.Open {
+						held.dropRaw(change.DecisionID, change.SessionID)
+						continue
+					}
+					held.reconcile(held.putRaw(*change.Card), records)
+				}
+				held.changeSeq = delta.Seq
+			}
+		}
+		if incremental {
+			for _, session := range changedSessions {
+				ids, found := held.bySession.Get(session)
+				if !found {
+					continue
+				}
+				// A destroyed session's cards are deleted by the store without a
+				// card write, while its record stays.
+				record := records.GetShared(session)
+				gone := record == nil || record.State == core.SessionStateDestroyedWithDataLoss
+				var open []string
+				for id := range ids.Keys() {
+					open = append(open, id)
+				}
+				for _, id := range open {
+					if gone {
+						held.dropRaw(id, session)
+					} else {
+						held.reconcile(held.raw.GetShared(id), records)
+					}
+				}
+			}
+			return held, nil
+		}
+	}
+	// First read, another store, or one that is not the one read before:
+	// every open card, still keeping the entries that did not change.
+	cards, seq, err := store.LoadRawOpenDecisionCardsSnapshot()
+	if err != nil {
+		return decisionCardIndex{}, err
+	}
+	fresh := decisionCardIndex{changeSeq: seq}
+	if r.decisionCardsDBPath == dbPath {
+		fresh.raw, fresh.visible = r.rawOpenDecisionCards, r.full.DecisionCards
+	}
+	open := make(map[string]struct{}, len(cards))
+	for _, card := range cards {
+		open[card.DecisionID] = struct{}{}
+		fresh.reconcile(fresh.putRaw(card), records)
+	}
+	var closed []string
+	for id := range fresh.raw.All() {
+		if _, stillOpen := open[id]; !stillOpen {
+			closed = append(closed, id)
+		}
+	}
+	for _, id := range closed {
+		card := fresh.raw.GetShared(id)
+		fresh.dropRaw(id, card.SessionID)
+	}
+	for id := range fresh.visible.All() {
+		if _, stillOpen := open[id]; !stillOpen {
+			fresh.visible.Remove(id)
+		}
+	}
+	return fresh, nil
 }
 
 func (r *RuntimeState) sessionTail(sessionID string, cursor *wiretypes.RuntimeCursor) wiretypes.SessionTailReply {
 	history := r.feed.Lock()
 	defer r.feed.Unlock()
 	return history.sessionTail(cursor, sessionID)
+}
+
+func (r *RuntimeState) decisionCardsAt(from, cursor *wiretypes.RuntimeCursor) (wiretypes.KeyChanges[core.DecisionCard], bool) {
+	history := r.feed.Lock()
+	defer r.feed.Unlock()
+	return history.decisionCardChanges(from, cursor)
 }
 
 func (r *RuntimeState) runtimeChangesForSubagentParents(ctx context.Context, cursor *wiretypes.RuntimeCursor, wait bool, subagentParents map[string]struct{}) (wiretypes.RuntimeFrame, error) {

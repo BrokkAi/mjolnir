@@ -1,5 +1,9 @@
 # Literals each triage.tsv row was reviewed for; written by `run.py --record`. See README.md.
 01be7b994962ef06	["mj-checkpoint", "mj-checkpoint/src/archive/git.rs", "create_symlink", "symlink restore is not supported on this platform"]
+01c43678b24100f0	["mj-controller", "mj-controller/src/controller/recovery_scan.rs", "adopt_orphan_worker_inner", "read adoption projection generation"]
+01c43678b24100f0	["mj-controller", "mj-controller/src/controller/recovery_scan.rs", "adopt_orphan_worker_inner", "read current adoption configuration"]
+01c43678b24100f0	["mj-controller", "mj-controller/src/controller/recovery_scan.rs", "adopt_orphan_worker_inner", "read durable adoption owner"]
+01c43678b24100f0	["mj-worker", "mj-worker/src/worker_runtime/harness_launch.rs", "freeze_node_entrypoints", "prepare Node entrypoint launchers"]
 02c93f9e451ba09e	["mj-cli", "mj-cli/src/acp.rs", "termination", "could not listen for termination signals; only an interrupt is heard"]
 056edfdb799f177d	["mj-core", "mj-core/src/config.rs", "load_from", "rewrite Mjolnir config {}"]
 0ad482def1646217	["mj-core", "mj-core/src/path_completion.rs", "local_completions", "path completion directory entry could not be read"]

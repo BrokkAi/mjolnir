@@ -208,6 +208,10 @@ type ViewerSnapshot struct {
 	// Notices are safe background notices, retained even after a session is
 	// destroyed.
 	Notices []wiretypes.RuntimeNotice `json:"notices,omitempty" serde:"default"`
+	// DecisionCards is the open Decision Cards by decision ID. Never part of
+	// the snapshot or delta wire: the viewer feed sends them one frame per
+	// card.
+	DecisionCards core.SnapshotMap[string, core.DecisionCard] `json:"-"`
 }
 
 // ViewerSessions is the public wire shape of the session rows: an array in
@@ -633,12 +637,14 @@ func ViewerSnapshotFromConfigRecords(
 		Revision:                revision,
 		GeneratedAt:             strconv.FormatUint(nowUnix(), 10),
 		ServerTimeMs:            core.EpochMillis(),
-		ServerVersion:           core.PackageVersion,
-		Sessions:                sessions,
-		Profiles:                profiles,
-		DisabledProfileIDs:      disabledProfileIDs,
-		Targets:                 viewerTargets,
-		Bundles:                 bundles,
+		// The web viewer and the desktop client show this as it is, so it
+		// names the daemon's build too: `3.1.0 (go)`.
+		ServerVersion:      core.RunningVersion(),
+		Sessions:           sessions,
+		Profiles:           profiles,
+		DisabledProfileIDs: disabledProfileIDs,
+		Targets:            viewerTargets,
+		Bundles:            bundles,
 		ReviewConfig: ViewerReviewConfig{
 			Trigger:   config.Review.Trigger(),
 			Reviewers: slices.Clone(config.Review.Reviewers),
@@ -1038,6 +1044,38 @@ type ViewerQueuedPrompt struct {
 	Kind      core.QueuedCommandKind `json:"kind,omitempty" serde:"default"`
 	Text      string                 `json:"text"`
 	CreatedAt string                 `json:"created_at"`
+}
+
+// MarshalJSON omits the default prompt kind, matching serde's is_prompt predicate.
+func (p ViewerQueuedPrompt) MarshalJSON() ([]byte, error) {
+	type plain ViewerQueuedPrompt
+	if p.Kind != nil && p.Kind.IsPrompt() {
+		p.Kind = nil
+	}
+	return json.Marshal(plain(p))
+}
+
+// UnmarshalJSON decodes the externally tagged kind and defaults it to prompt.
+func (p *ViewerQueuedPrompt) UnmarshalJSON(data []byte) error {
+	var decoded struct {
+		ID        string          `json:"id"`
+		Kind      json.RawMessage `json:"kind" serde:"default"`
+		Text      string          `json:"text"`
+		CreatedAt string          `json:"created_at"`
+	}
+	if err := core.SerdeDecodeStruct(data, &decoded, true); err != nil {
+		return err
+	}
+	kind := core.QueuedCommandKind(core.QueuedCommandKindPrompt{})
+	if decoded.Kind != nil {
+		var err error
+		kind, err = core.UnmarshalQueuedCommandKindJSON(decoded.Kind)
+		if err != nil {
+			return err
+		}
+	}
+	*p = ViewerQueuedPrompt{ID: decoded.ID, Kind: kind, Text: decoded.Text, CreatedAt: decoded.CreatedAt}
+	return nil
 }
 
 // ViewerUserShell is one running user shell. Rust: deny_unknown_fields.

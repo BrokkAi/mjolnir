@@ -155,6 +155,11 @@ func (r *Response) Send(w http.ResponseWriter) {
 	if status == 0 {
 		status = http.StatusOK
 	}
+	// A body of known size is sent with its length, as hyper sends axum's
+	// `Body::from`; left to itself net/http sends one over 2 KiB chunked.
+	if sized, ok := r.Body.(interface{ Len() int }); ok && header.Get("Content-Length") == "" {
+		header.Set("Content-Length", strconv.Itoa(sized.Len()))
+	}
 	w.WriteHeader(status)
 	flusher, _ := w.(http.Flusher)
 	if r.Stream && flusher != nil {
@@ -458,6 +463,15 @@ func ExtractQuery[T any](r *http.Request, deny bool) (T, error) {
 	return value, nil
 }
 
+// queryMemberError is an error serde met while it read the member named
+// name, its key or its value, as axum reports it: axum decodes a query
+// through serde_path_to_error, which puts the path to the member before the
+// message ("limit: invalid digit found in string"). An error about the
+// whole query, a missing or a repeated member, has no path.
+func queryMemberError(name string, err error) error {
+	return fmt.Errorf("%s: %w", name, err)
+}
+
 // QueryUnmarshaler is implemented by a query type whose Rust `Deserialize` is
 // written by hand (TranscriptQuery): ExtractQuery hands it the query pairs.
 type QueryUnmarshaler interface {
@@ -523,7 +537,7 @@ func decodeQuery(target reflect.Value, pairs [][2]string, deny bool) error {
 				for i, known := range fields {
 					names[i] = known.name
 				}
-				return fmt.Errorf("unknown field `%s`, %s", pair[0], serdejson.Expected(names))
+				return queryMemberError(pair[0], fmt.Errorf("unknown field `%s`, %s", pair[0], serdejson.Expected(names)))
 			}
 			continue
 		}
@@ -532,7 +546,7 @@ func decodeQuery(target reflect.Value, pairs [][2]string, deny bool) error {
 		}
 		seen[field.name] = true
 		if err := setQueryValue(target.Field(field.index), pair[1]); err != nil {
-			return err
+			return queryMemberError(field.name, err)
 		}
 	}
 	for _, field := range fields {
@@ -786,11 +800,9 @@ type routerRoute struct {
 	middleware []routerLayer
 }
 
-// routerLayer is one layer of a route. routeOnly marks a layer `RouteLayer`
-// added: it runs for a matched method only, not for the 405 of its path.
+// routerLayer is one layer of a route.
 type routerLayer struct {
 	middleware Middleware
-	routeOnly  bool
 }
 
 // NewRouter is `Router::new()`.
@@ -826,11 +838,14 @@ func (r *Router) Layer(middleware Middleware) *Router {
 }
 
 // RouteLayer is axum's `Router::route_layer`: the middleware wraps every route
-// added so far, but only a request that matches a route reaches it, so an
-// authentication layer does not turn a 404 or a 405 into a 401.
+// added so far, but only a request whose path matches a route reaches it, so
+// an authentication layer does not turn a 404 into a 401. It wraps each
+// path's whole method router, the 405 of a method the path does not serve
+// included: a request without credentials is refused before it learns which
+// methods exist.
 func (r *Router) RouteLayer(middleware Middleware) *Router {
 	for i := range r.routes {
-		r.routes[i].middleware = append(r.routes[i].middleware, routerLayer{middleware: middleware, routeOnly: true})
+		r.routes[i].middleware = append(r.routes[i].middleware, routerLayer{middleware: middleware})
 	}
 	return r
 }
@@ -1081,12 +1096,10 @@ func (h *routerHandler) runChain(r *http.Request, layers []Middleware, final fun
 	return next(r)
 }
 
-func routeLayers(layers []routerLayer, matched bool) []Middleware {
-	var out []Middleware
-	for _, layer := range layers {
-		if matched || !layer.routeOnly {
-			out = append(out, layer.middleware)
-		}
+func routeLayers(layers []routerLayer) []Middleware {
+	out := make([]Middleware, len(layers))
+	for i, layer := range layers {
+		out[i] = layer.middleware
 	}
 	return out
 }
@@ -1106,20 +1119,27 @@ func (h *routerHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return StatusResponse(http.StatusNotFound), nil
 		})
 	} else if route, head := group.route(r.Method); route == nil {
-		response = h.runChain(r, routeLayers(group.routes[0].middleware, false), func(*http.Request) (*Response, error) {
-			refusal := StatusResponse(http.StatusMethodNotAllowed)
-			refusal.Header.Set("Allow", group.allowHeader())
-			return refusal, nil
+		response = h.runChain(r, routeLayers(group.routes[0].middleware), func(*http.Request) (*Response, error) {
+			return StatusResponse(http.StatusMethodNotAllowed), nil
 		})
+		// axum's method router names the path's methods on whatever answers
+		// a method it does not serve, a layer's refusal as much as the 405.
+		if response.Header.Get("Allow") == "" {
+			response.Header.Set("Allow", group.allowHeader())
+		}
 	} else {
 		request, invalid := h.withPathValues(r, group, values)
-		response = h.runChain(request, routeLayers(route.middleware, true), func(request *http.Request) (*Response, error) {
+		response = h.runChain(request, routeLayers(route.middleware), func(request *http.Request) (*Response, error) {
 			if invalid != nil {
 				return nil, invalid
 			}
 			return route.handler(request.Context(), h.state, request)
 		})
 		if head && response.Body != nil {
+			// The answer to HEAD keeps the length of the body it leaves out.
+			if sized, ok := response.Body.(interface{ Len() int }); ok && response.Header.Get("Content-Length") == "" {
+				response.Header.Set("Content-Length", strconv.Itoa(sized.Len()))
+			}
 			response.Body.Close()
 			response.Body = nil
 		}

@@ -4378,6 +4378,32 @@ fn golden_dashboard_layout_render() {
         );
     }
 
+    // The Workspaces pane names the daemon in use on its bottom border: the
+    // other build here, then a daemon too old to say which build it is, then
+    // none answering.
+    let revision = "6a2a0713".repeat(5);
+    for (label, build) in [
+        (
+            "a Go daemon",
+            Some(format!("3.1.0+{revision}.c100.m5000.go")),
+        ),
+        ("a daemon that names no build", Some("2.21.0".to_owned())),
+        ("no daemon answering", None),
+    ] {
+        append_golden_value(
+            &mut output,
+            &format!("daemon stamp changes for {label}"),
+            dashboard.set_daemon_build(build.as_deref()),
+        );
+        append_dashboard_golden(
+            &mut output,
+            &format!("dashboard at 80 columns using {label}"),
+            80,
+            30,
+            &mut dashboard,
+        );
+    }
+
     mj_core::golden::assert_golden(
         env!("CARGO_MANIFEST_DIR"),
         "dashboard-layout-render",

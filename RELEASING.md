@@ -1,27 +1,26 @@
 # Releasing Mjolnir
 
+Mjolnir is released as the Go build under `go/`, for Linux (x86_64, arm64),
+macOS (Intel, Apple silicon) and Windows (x64). `.github/workflows/release.yml`
+builds, checks and publishes a release; nothing is built on a maintainer's
+machine.
+
 ## Prepare a version
 
-Install cargo-release once: `cargo install --locked cargo-release --version 1.1.5`.
-
-From a clean checkout, run:
+The version has one owner: the constant `PackageVersion` in
+`go/internal/core/worker_build.go`. From a clean checkout, run:
 
 ```sh
-cargo release minor --workspace --execute
+version="$(scripts/bump-version.sh minor)"
+git commit -m "Release $version" go/internal/core/worker_build.go
 git push
 ```
 
-Use `patch`, `major`, or an exact version instead of `minor` when appropriate.
-The plugin updates the workspace version, internal dependency requirements,
-and Cargo.lock, then creates one commit. Its pre-release hook
-(`scripts/sync-go-version.sh`) gives the Go build's `PackageVersion` in
-`go/internal/core/worker_build.go` the same version in that commit. Repository configuration disables
-tagging, publishing, and automatic pushing during this preparation step.
-Without `--execute`, it only previews the change.
-
-There are no generated notices or copied package assets to update or commit.
-Cargo includes the shared project LICENSE and README directly in source
-packages. Runtime guides live in the controller crate that embeds them.
+Use `patch` instead of `minor`, or an exact version such as `4.0.0` or
+`4.0.0-rc.1`, when appropriate. The script rewrites the constant and prints the
+new version; it makes no commit and no tag. There is nothing else to update:
+no lock file carries the version, and the third-party notices are generated
+during the release, not committed.
 
 ## Preflight without publishing
 
@@ -39,8 +38,9 @@ gh workflow run release.yml --ref master \
   -f preflight_commit=<prepared-commit>
 ```
 
-A `preflight_tag` run executes CI, every platform build and archive assembly,
-release notices, crate packaging, npm tarball generation and its Linux install
+A `preflight_tag` run executes everything a release does short of publishing:
+the checks under "What gates a release", the three build jobs and their five
+archives, the release notices, npm tarball generation and its Linux install
 smoke test, and both daemon-image architectures. It uploads those results as
 short-lived Actions artifacts and writes `release-preflight-vX.Y.Z` with the
 exact commit. It does not create a tag or GitHub Release, push a container tag,
@@ -48,51 +48,129 @@ dispatch registry publishing, or send the Discord announcement. Re-run this
 mode after any change to release inputs; the tag-triggered release below remains
 the only publication trigger.
 
-Exercise the production GitHub OIDC identities without uploading anything:
+Exercise the production npm OIDC identity without uploading anything:
 
 ```sh
-gh workflow run publish.yml --ref master \
-  -f release_tag=vX.Y.Z -f release_commit=<prepared-commit> \
-  -f publish=false -f authorization_only=true
 gh workflow run publish-npm.yml --ref master \
   -f release_tag=vX.Y.Z -f release_commit=<prepared-commit> \
   -f publish=false -f authorization_only=true
 ```
 
-The crates.io job exchanges GitHub OIDC for a temporary token and lists every
-crate's trusted-publisher configuration. The npm job performs npm's per-package
-OIDC token exchanges. Both artifacts identify the exact commit and record
-`publication: false`; neither job packages or publishes a release.
+The job performs npm's per-package OIDC token exchanges. Its artifact
+identifies the exact commit and records `publication: false`; it neither
+packages nor publishes.
 
-Every platform archive contains `release-manifest.json`, which names the tag,
-workspace version, exact Git commit, target triple, payload paths, SHA-256
-digests and Unix modes. Preflight downloads every uploaded Actions artifact and
-checks those manifests. A publishing run uploads a private draft, re-downloads
-every draft asset and compares it byte-for-byte with the staged artifacts
-before it can publish the release.
+## What a release builds
+
+Three jobs, one for each operating system, run
+`go/scripts/package-release.sh` on a `ubuntu-latest`, a `macos-latest` and a
+`windows-latest` runner. `mj` and the session workers are pure Go and
+cross-compile; only the dictation helper `mj-voice-worker` needs the runner's C
+compiler. Each job packages every target of its system:
+
+| Archive | Built on | Binaries |
+| --- | --- | --- |
+| `brokk-mjolnir-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | Linux | `mj`, `mj-voice-worker`, four `mj-worker-<triple>` |
+| `brokk-mjolnir-vX.Y.Z-aarch64-unknown-linux-gnu.tar.gz` | Linux | the same |
+| `brokk-mjolnir-vX.Y.Z-x86_64-apple-darwin.tar.gz` | macOS | the same, and `mj-worker` |
+| `brokk-mjolnir-vX.Y.Z-aarch64-apple-darwin.tar.gz` | macOS | the same, and `mj-worker` |
+| `brokk-mjolnir-vX.Y.Z-x86_64-pc-windows-msvc.zip` | Windows | `mj.exe`, `mj-voice-worker.exe`, the two Linux `mj-worker-<triple>` |
+
+The four session workers are `mj-worker-x86_64-unknown-linux-musl`,
+`mj-worker-aarch64-unknown-linux-musl`, `mj-worker-x86_64-apple-darwin` and
+`mj-worker-aarch64-apple-darwin`. Every archive has one top-level directory
+named like the archive, with `README.md`, `LICENSE`, `licenses/` and
+`release-manifest.json`, and a `.sha256` sidecar beside it. The manifest names
+the tag, version, exact Git commit, target triple, payload paths, SHA-256
+digests and Unix modes. The archives are not signed or notarized; the
+installers and the update check clear the macOS quarantine attribute.
+
+`licenses/` carries two generated reports. `THIRD_PARTY_GO_NOTICES.txt` is
+written by each build job from the binaries it linked (`go/scripts/notices`):
+the license files of the Go standard library and of every Go module in them.
+`SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt` is written once per release by
+`scripts/generate-supplemental-third-party-notices.mjs` and covers what Go
+module metadata cannot see: the embedded web UI's font and npm packages, and
+what Mjolnir downloads at run time. That script fails when the embedded fonts,
+the web packages' licenses or the pinned ONNX Runtime change, until someone
+reviews the change.
+
+The release job downloads every staged archive, in a preflight too, and
+refuses anything but exactly the files listed under "Destinations" with
+matching checksums. A publishing run then uploads a private draft,
+re-downloads every draft asset and compares it byte-for-byte with the staged
+file before it can publish the release.
+
+## What gates a release
+
+The GitHub Release is published only when all of these pass on the tagged
+commit:
+
+- `go.yml`: the Go build's static checks and its whole test suite under the
+  race detector, on Linux;
+- `go-macos.yml` and `go-windows.yml`: the Go build's tests on a Mac and on
+  Windows, and the Windows installer's tests;
+- `checks.yml`: the tests of the release, image and installer scripts and of
+  npm packaging, and the web viewer's tests;
+- the three build jobs and the daemon image build; and
+- the move from Rust, below.
+
+### The move from Rust
+
+Every install of a Rust release (3.1.0 and earlier) finds a new release through
+its ordinary update check and installs the archive that carries its platform's
+name. That archive is now the Go build, so the job `switch-from-rust` proves
+the move before anything is published. It downloads the x86_64 Linux archive
+of v3.1.0, the last release that carries a Rust build, and runs
+`tests/e2e/implementation_switch.py` from it to the new x86_64 Linux archive:
+on one store, the new build takes over the Rust daemon and its running session,
+and the Rust build, still open or installed again on top, must then refuse the
+upgraded store and leave the new daemon running. The move is one way. The Rust
+side stays pinned to v3.1.0, because every later release is the Go build.
+
+To run it by hand against a preflight's archive:
+
+```sh
+gh release download v3.1.0 -p 'brokk-mjolnir-v3.1.0-x86_64-unknown-linux-gnu.tar.gz' -D rust
+tar xzf rust/brokk-mjolnir-v3.1.0-x86_64-unknown-linux-gnu.tar.gz -C rust
+tar xzf brokk-mjolnir-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz
+python3 tests/e2e/implementation_switch.py \
+  --rust rust/brokk-mjolnir-v3.1.0-x86_64-unknown-linux-gnu \
+  --go brokk-mjolnir-vX.Y.Z-x86_64-unknown-linux-gnu
+```
 
 ## Destinations and publishing identities
 
 A release publishes:
 
-- one GitHub Release with five platform archives, their SHA-256 sidecars and
-  `daemon-image.txt`, which also becomes the latest-release update feed, plus
-  the Go build's two Linux archives and their sidecars when it passed its
-  checks (see "The Go build" below);
-- all 34 publishable workspace crates on crates.io, in dependency order;
-- the `@brokkai/mjolnir` npm wrapper after its four platform packages;
-- the multi-architecture `ghcr.io/brokkai/mjolnir/daemon:<version>` image; and
+- one GitHub Release with fifteen assets, which also becomes the
+  latest-release update feed: the five archives above and their SHA-256
+  sidecars; `daemon-image.txt`; and, for the two Linux archives, a
+  byte-identical copy under the name `brokk-mjolnir-go-vX.Y.Z-linux-amd64.tar.gz`
+  or `-linux-arm64.tar.gz` with its own sidecar. Go installs of 3.1.0 look for
+  their update only under those names; an install of this release or a later
+  one looks for the archive named for its platform, so a later release can
+  drop the copies;
+- the `@brokkai/mjolnir` npm wrapper after its four platform packages, built
+  from the four `.tar.gz` archives;
+- the multi-architecture `ghcr.io/brokkai/mjolnir/daemon:<version>` image,
+  built from the same commit by `publish-daemon-image.yml`; and
 - an updated `BrokkAi/homebrew-tap` formula through that repository's own
-  scheduled workflow.
+  scheduled workflow, which reads the same four non-Windows archive names.
 
-GitHub assets and the package manifest use the release repository's
-`GITHUB_TOKEN`. Crates.io uses the `crates-io` environment with crates.io
-Trusted Publishing and OIDC. npm uses the `npm-publish` environment with npm
-Trusted Publishing, OIDC and provenance. The daemon image uses
-`GITHUB_TOKEN` with `packages: write`. Homebrew uses the tap repository's own
-`GITHUB_TOKEN`. The Discord announcement is optional and non-blocking. The
-documentation site deploys separately from master path-filtered changes and is
-not a release destination.
+`install.sh` and `install.ps1` install the latest release's archive for the
+machine they run on.
+
+crates.io is no longer a channel: cargo cannot install a Go program. The
+crates stay at 3.1.0, and a machine that installed with `cargo install` moves
+to the Go build by running the installer.
+
+GitHub assets use the release repository's `GITHUB_TOKEN`. npm uses the
+`npm-publish` environment with npm Trusted Publishing, OIDC and provenance.
+The daemon image uses `GITHUB_TOKEN` with `packages: write`. Homebrew uses the
+tap repository's own `GITHUB_TOKEN`. The Discord announcement is optional and
+non-blocking. The documentation site deploys separately from master
+path-filtered changes and is not a release destination.
 
 ## Release the prepared commit
 
@@ -105,62 +183,23 @@ git push origin vX.Y.Z
 
 Use the configured upstream remote if it is not origin. The commit need not
 be current master or merged into master, and it need not have a finished
-branch CI run: the release workflow runs the full CI suite on the tagged
-commit itself. Do not rerun CI locally just to release it. Never move a
-published tag.
+branch CI run: the release workflow runs every check on the tagged commit
+itself. Do not rerun them locally just to release it. Never move a published
+tag.
 
-The tag is the publication trigger. GitHub Actions checks the version, runs
-CI, builds the platform binaries in parallel, generates third-party notices
-from the tagged dependency graph, and packages those notices in every release
-archive. CI and the builds run side by side; archive assembly waits only for
-the binaries and notices it needs. The GitHub Release is published only once
-CI and every archive pass, followed by crates.io and npm publication. If CI
-fails, nothing is published: cancel the run, commit the fix on top of the
-release commit, delete the unpublished tag, and tag the fixed commit with the
-same version. Existing environment approvals still apply. Prerelease tags create
-GitHub prereleases and use npm's `next` channel; stable versions use `latest`.
+The tag is the publication trigger. GitHub Actions checks that the tag names
+the commit's `PackageVersion`, then runs the checks, the three build jobs and
+the daemon image build side by side; the move from Rust starts as soon as the
+Linux archives exist. The GitHub Release is published only once everything
+under "What gates a release" has passed, followed by npm publication. If
+anything fails, nothing is published: cancel the run, commit the fix on top of
+the release commit, delete the unpublished tag, and tag the fixed commit with
+the same version. Existing environment approvals still apply. Prerelease tags
+create GitHub prereleases and use npm's `next` channel; stable versions use
+`latest`.
 
 A release request authorizes the normal tag push and publication. Registry
 authorization is configured once, not audited again for every release.
-
-## Add a published crate
-
-Register a new workspace crate on crates.io before the commit that creates it
-reaches master, because the nightly release publishes master and
-`publish.yml` stops at the first crate it may not publish:
-
-    scripts/register-crate.py brokk-mj-<name> --description "<one line>"
-
-The script reserves the name with a `0.0.0` placeholder, adds the standard
-owners, configures Trusted Publishing for `publish.yml`, and then restricts the
-crate to Trusted Publishing. It needs a crates.io token with the scopes
-`publish-new`, `change-owners` and `trusted-publishing`, and it is safe to run
-again. Invited owners must accept at crates.io before they count; until then
-the script reports them as pending. `--check` reports the state of a crate
-without changing it. Then add the crate to the publication order in
-`.github/workflows/publish.yml`.
-
-## The Go build
-
-Every release also builds the Go build of `mj` (`go/`) for Linux and
-publishes `brokk-mjolnir-go-vX.Y.Z-linux-amd64.tar.gz` and
-`brokk-mjolnir-go-vX.Y.Z-linux-arm64.tar.gz` with `.sha256` sidecars beside
-the Rust archives. The names carry no Rust target triple on purpose: every
-Rust updater and `install.sh` take the first `brokk-mjolnir-*` asset ending
-in `-<triple>.tar.gz`, and must never take a Go archive. Go installs update
-from these archives, and Settings > Advanced > Implementation switches an
-install between the two builds.
-
-`build-go-linux` builds them with `go/scripts/package-linux-release.sh`, and
-`check-go-linux` runs `tests/e2e/implementation_switch.py` on the tag's two
-x86_64 archives: one store's daemon and session move from the Rust build to
-the Go build and back. The Go archives are published only when both pass.
-Neither job decides the release: `publish-npm.yml` publishes only after a
-successful run, so a Go failure leaves the run green, adds an error
-annotation named "Go build not published" that says what failed, and the
-release goes out without the Go archives. Go installs keep their version
-until a release carries the Go build again; fix the cause on master for the
-next release. A backfill never builds the Go archives.
 
 ## The desktop app
 
@@ -183,19 +222,20 @@ launch in System Settings, and it does not update itself.
 
 ## Nightly release
 
-The scheduled run of `.github/workflows/nightly.yml` (05:41 UTC) releases
-master when its macOS and Windows lanes both pass, master's CI passed on the
-same change, and the latest release does not already contain it. It runs
-`cargo release minor` as above on exactly the commit the lanes tested, tags
-it, updates master with the version commit (merging it if master moved in
-the meantime), and starts `release.yml` on the tag, so the result is an
-ordinary release on every channel. Manual dispatches of `nightly.yml` never
-release.
+The scheduled run of `.github/workflows/nightly.yml` (05:41 UTC) runs the Go
+build's macOS and Windows lanes (`go-macos.yml`, `go-windows.yml`) on master.
+It releases master when both pass, `go.yml` passed on the same commit, and the
+latest release does not already contain it: it runs `scripts/bump-version.sh
+minor` on exactly the commit the lanes tested, commits the result as
+"Release X.Y.Z", tags it, updates master with the version commit (merging it
+if master moved in the meantime), and starts `release.yml` on the tag, so the
+result is an ordinary release on every channel. Manual dispatches of
+`nightly.yml` never release.
 
 ## Backfill a failed release
 
 A tag whose release run failed stays unpublished. To publish it without
-running CI, dispatch the release workflow on master:
+running the checks again, dispatch the release workflow on master:
 
 ```sh
 gh workflow run release.yml --ref master -f backfill_tag=vX.Y.Z
@@ -203,31 +243,31 @@ gh workflow run release.yml --ref master -f backfill_tag=vX.Y.Z
 
 The backfill checks each part of the release and produces only what is
 missing. It reuses the artifacts of every completed release run of the tag at
-the tag's commit: archives are published as they are, built binaries are
-packaged, and only missing binaries are built. It reuses `daemon:<version>`
-when that image was built from the tag's commit, builds it when it is absent,
-and stops when it was built from another commit. It publishes the GitHub
-release unless it is already published, and never marks it latest, so the
-installers and the update check keep offering the newest release. It then
-starts crates.io and npm publication, which skip versions already on the
-registry; npm uses the `backfill` dist-tag so `latest` never moves back. There
-is no Discord announcement.
+the tag's commit: an operating system whose archives all exist is published
+as it is, and one that lacks an archive is built again by its build job, with
+the earlier run's notices when they exist. It reuses `daemon:<version>` when
+that image was built from the tag's commit, builds it when it is absent, and
+stops when it was built from another commit. The move from Rust runs on the
+archives it is about to publish, reused or not, and a failure stops the
+backfill. It publishes the GitHub release unless it is already published, and
+never marks it latest, so the installers and the update check keep offering
+the newest release. It then starts npm publication, which skips versions
+already on the registry and uses the `backfill` dist-tag so `latest` never
+moves back. There is no Discord announcement.
+
+A backfill builds with the tag's own packaging script, so it can complete only
+a tag of the Go-only release line. A tag from before it cannot be backfilled:
+its archives are a Rust build, which the move from Rust refuses.
 
 Retry a failed backfill by rerunning its failed jobs, which keeps everything
 that run already produced. Run backfills that must build macOS targets one at a
 time, because the organization's macOS runners are shared and capped.
 
-When the tag's own notices script is broken, add `-f notices_script_ref=<ref>`
-to run the script from a commit that handles the tag's tree. Master's script
-handled v2.78.0 and v2.79.0, the first tags that embed the React web UI;
-earlier tags need their own script.
-
 ## Recovery and optional channels
 
-Rerun failed workflow jobs for the same tag. Registry jobs skip versions already
+Rerun failed workflow jobs for the same tag. The npm job skips versions already
 published, so partial publication can resume without overwriting packages.
-Manual `publish.yml` and `publish-npm.yml` runs support inspection with
-`publish` disabled.
+Manual `publish-npm.yml` runs support inspection with `publish` disabled.
 
 The Homebrew formula in `BrokkAi/homebrew-tap` updates and deploys on its own;
 releases need no Homebrew step. Its wrapper exports `MJOLNIR_MANAGED_BY_HOMEBREW`, not

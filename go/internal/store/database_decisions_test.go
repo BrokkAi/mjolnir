@@ -1,0 +1,963 @@
+package store
+
+import (
+	"errors"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestDecisionReplayAndAdmission(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	for _, id := range []string{"lead", "other"} {
+		r := session(id, "project")
+		if err := SaveSessionTo(path, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	input := ProposeDecisionInput{SessionID: "lead", RequestID: "req", Proposal: core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}}
+	out, err := proposeDecisionWith(conn, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = proposeDecisionWith(conn, input); err != nil {
+		t.Fatal(err)
+	}
+	input.SessionID = "other"
+	if _, err = proposeDecisionWith(conn, input); err == nil {
+		t.Fatal("cross session replay accepted")
+	}
+	appendInput := AppendDecisionContextInput{SessionID: "lead", DecisionID: out.Card.DecisionID, RequestID: "a1", Append: core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "q", Answer: "a"}}}}
+	if _, err = appendDecisionContextWith(conn, appendInput); err != nil {
+		t.Fatal(err)
+	}
+	card, err := appendDecisionContextWith(conn, appendInput)
+	if err != nil || len(card.ContextQA) != 1 {
+		t.Fatalf("replay: %#v %v", card, err)
+	}
+	if _, err = conn.Exec("UPDATE sessions SET state='stopped' WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	reply := RespondDecisionInput{SessionID: "lead", DecisionID: out.Card.DecisionID, Kind: core.DecisionResponseKindOption, OptionID: "a"}
+	if _, err = respondDecisionWith(conn, reply); err == nil || !strings.Contains(err.Error(), "resume") {
+		t.Fatalf("admission: %v", err)
+	}
+	card, err = readDecision(conn, "lead", out.Card.DecisionID)
+	if err != nil || card.Status != core.DecisionCardStatusOpen {
+		t.Fatalf("rollback: %#v %v", card, err)
+	}
+	if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = respondDecisionWith(conn, reply); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := respondDecisionWith(conn, reply)
+	if err != nil || !answer.Duplicate {
+		t.Fatalf("response replay: %#v %v", answer, err)
+	}
+	reply.Note = "different"
+	if _, err = respondDecisionWith(conn, reply); err == nil {
+		t.Fatal("conflicting reply accepted")
+	}
+	var count int
+	if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("outbox %d %v", count, err)
+	}
+}
+
+func TestDecisionConcurrentResponse(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	proposal := ProposeDecisionInput{SessionID: "lead", RequestID: "race", Proposal: core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}, {ID: "b", Label: "B"}}}}
+	card, err := proposeDecisionWith(conn, proposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct{ err error }
+	results := make(chan result, 2)
+	for _, choice := range []string{"a", "b"} {
+		go func(choice string) {
+			other, e := open(path)
+			if e != nil {
+				results <- result{e}
+				return
+			}
+			defer other.Close()
+			_, e = respondDecisionWith(other, RespondDecisionInput{SessionID: "lead", DecisionID: card.Card.DecisionID, Kind: core.DecisionResponseKindOption, OptionID: choice})
+			results <- result{e}
+		}(choice)
+	}
+	a, b := <-results, <-results
+	if (a.err == nil) == (b.err == nil) {
+		t.Fatalf("expected one winner: %v %v", a.err, b.err)
+	}
+	var n int
+	if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("outbox count %d: %v", n, err)
+	}
+}
+
+func TestDecisionAwayAndVisibility(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	proposal := ProposeDecisionInput{SessionID: "lead", RequestID: "away", Proposal: core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}}
+	if _, err = proposeDecisionWith(conn, proposal); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = setWith(conn, true, 0); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err = conn.QueryRow("SELECT event_json FROM mailbox_outbox WHERE target_session_id='lead'").Scan(&body); err != nil || !strings.Contains(body, "open_cards") {
+		t.Fatalf("away notice %s: %v", body, err)
+	}
+	for _, state := range []string{"lost", "error", "closing"} {
+		if _, err = conn.Exec("UPDATE sessions SET state=?1 WHERE session_id='lead'", state); err != nil {
+			t.Fatal(err)
+		}
+		cards, e := loadOpenDecisionCardsWith(conn)
+		if e != nil || len(cards) != 0 {
+			t.Fatalf("%s: %v %v", state, cards, e)
+		}
+	}
+	if _, err = conn.Exec("UPDATE sessions SET state='stopped' WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	cards, err := loadOpenDecisionCardsWith(conn)
+	if err != nil || len(cards) != 1 || !cards[0].Suspended {
+		t.Fatalf("stopped: %#v %v", cards, err)
+	}
+}
+
+func TestDecisionSubagentAndAppendSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	for _, id := range []string{"lead", "child"} {
+		r := session(id, "project")
+		if err := SaveSessionTo(path, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.Exec("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','lead','child','{}')"); err != nil {
+		t.Fatal(err)
+	}
+	input := ProposeDecisionInput{SessionID: "child", RequestID: "one", Proposal: core.DecisionProposalInput{Headline: "Question", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}}
+	if _, err = proposeDecisionWith(conn, input); err == nil {
+		t.Fatal("managed child accepted")
+	}
+	input.SessionID = "lead"
+	out, err := proposeDecisionWith(conn, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := AppendDecisionContextInput{SessionID: "lead", DecisionID: out.Card.DecisionID, RequestID: "a", Append: core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", core.MaxElicitationBytes)}}}}
+	if _, err = appendDecisionContextWith(conn, a); err == nil {
+		t.Fatal("oversized append accepted")
+	}
+	var n int
+	if err = conn.QueryRow("SELECT count(*) FROM decision_card_appends").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("append rollback %d: %v", n, err)
+	}
+}
+
+func TestDecisionMigrationAndCleanup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ledger string
+	if err = fresh.QueryRow("SELECT group_concat(version, ',') FROM (SELECT version FROM schema_migrations ORDER BY version)").Scan(&ledger); err != nil {
+		t.Fatal(err)
+	}
+	fresh.Close()
+	stampSchemaVersion(t, path, 188)
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var migrated string
+	if err = conn.QueryRow("SELECT group_concat(version, ',') FROM (SELECT version FROM schema_migrations ORDER BY version)").Scan(&migrated); err != nil || migrated != ledger {
+		t.Fatalf("migration ledger differs: %s vs %s: %v", ledger, migrated, err)
+	}
+	var foreignKeys int
+	if err = conn.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
+		t.Fatalf("foreign keys %d: %v", foreignKeys, err)
+	}
+	input := ProposeDecisionInput{SessionID: "lead", RequestID: "cleanup", Proposal: core.DecisionProposalInput{Headline: "Question", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}}
+	out, err := proposeDecisionWith(conn, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendInput := AppendDecisionContextInput{SessionID: "lead", DecisionID: out.Card.DecisionID, RequestID: "append", Append: core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "q", Answer: "a"}}}}
+	if _, err = appendDecisionContextWith(conn, appendInput); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec("UPDATE sessions SET state='destroyed-with-data-loss' WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = conn.QueryRow("SELECT (SELECT count(*) FROM decision_cards)+(SELECT count(*) FROM decision_card_appends)").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("destroy cleanup %d: %v", count, err)
+	}
+	if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	out, err = proposeDecisionWith(conn, ProposeDecisionInput{SessionID: "lead", RequestID: "hard-delete", Proposal: input.Proposal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendInput.DecisionID = out.Card.DecisionID
+	if _, err = appendDecisionContextWith(conn, appendInput); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec("DROP TRIGGER session_rows_deleted"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = conn.Exec("DELETE FROM sessions WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.QueryRow("SELECT (SELECT count(*) FROM decision_cards)+(SELECT count(*) FROM decision_card_appends)").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("hard delete cleanup %d: %v", count, err)
+	}
+
+}
+
+func TestDecisionParallelAppendReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	out, err := proposeDecisionWith(conn, ProposeDecisionInput{SessionID: "lead", RequestID: "parallel", Proposal: core.DecisionProposalInput{Headline: "q", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := []AppendDecisionContextInput{}
+	for _, id := range []string{"A1", "A2"} {
+		inputs = append(inputs, AppendDecisionContextInput{SessionID: "lead", DecisionID: out.Card.DecisionID, RequestID: id, Append: core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: id, Answer: "answer"}}}})
+	}
+	results := make(chan error, 2)
+	for _, input := range inputs {
+		go func(input AppendDecisionContextInput) {
+			c, e := open(path)
+			if e == nil {
+				_, e = appendDecisionContextWith(c, input)
+				c.Close()
+			}
+			results <- e
+		}(input)
+	}
+	for range inputs {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := len(inputs) - 1; i >= 0; i-- {
+		if _, err = appendDecisionContextWith(conn, inputs[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := readDecision(conn, "lead", out.Card.DecisionID)
+	if err != nil || len(c.ContextQA) != 2 {
+		t.Fatalf("appends: %#v %v", c.ContextQA, err)
+	}
+	var n int
+	if err = conn.QueryRow("SELECT count(*) FROM decision_card_appends").Scan(&n); err != nil || n != 2 {
+		t.Fatalf("rows %d: %v", n, err)
+	}
+	large := AppendDecisionContextInput{SessionID: "lead", DecisionID: out.Card.DecisionID, RequestID: "too-big", Append: core.DecisionAppendInput{Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: strings.Repeat("x", core.MaxElicitationBytes)}}}}
+	if _, err = appendDecisionContextWith(conn, large); err == nil {
+		t.Fatal("whole-card bound not enforced")
+	}
+}
+
+func TestDecisionAwayProposalRace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		out ProposeDecisionOutcome
+		err error
+	}
+	proposed := make(chan result, 1)
+	changed := make(chan error, 1)
+	go func() {
+		c, e := open(path)
+		if e != nil {
+			proposed <- result{err: e}
+			return
+		}
+		defer c.Close()
+		out, e := proposeDecisionWith(c, ProposeDecisionInput{SessionID: "lead", RequestID: "race-away", Proposal: core.DecisionProposalInput{Headline: "q", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}})
+		proposed <- result{out, e}
+	}()
+	go func() {
+		c, e := open(path)
+		if e == nil {
+			_, e = setWith(c, true, 0)
+			c.Close()
+		}
+		changed <- e
+	}()
+	res := <-proposed
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	if err = <-changed; err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key LIKE 'operator-away-cards-%'").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if (res.out.OperatorAway && n != 0) || (!res.out.OperatorAway && n != 1) {
+		t.Fatalf("serialized order: away=%v notices=%d", res.out.OperatorAway, n)
+	}
+	if res.out.Card.Status != core.DecisionCardStatusOpen {
+		t.Fatal(res.out.Card.Status)
+	}
+	if _, err = setWith(conn, false, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = setWith(conn, true, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key LIKE 'operator-away-cards-%'").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("notice count %d want 1 after pruning the earlier period", n)
+	}
+}
+
+func TestDecisionRefusalVisibilityMatrix(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	out, err := proposeDecisionWith(conn, ProposeDecisionInput{SessionID: "lead", RequestID: "matrix", Proposal: core.DecisionProposalInput{Headline: "q", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := RespondDecisionInput{SessionID: "lead", DecisionID: out.Card.DecisionID, Kind: core.DecisionResponseKindOption, OptionID: "a"}
+	for _, state := range []string{"stopped", "closing", "lost", "error", "destroying", "startup-cleanup"} {
+		t.Run(state, func(t *testing.T) {
+			if _, err = conn.Exec("UPDATE sessions SET state=?1 WHERE session_id='lead'", state); err != nil {
+				t.Fatal(err)
+			}
+			_, e := respondDecisionWith(conn, input)
+			if e == nil {
+				t.Fatal("response accepted")
+			}
+			var refusal core.Refusal
+			if !errors.As(e, &refusal) || refusal.Kind() != core.RefusalKindPrecondition {
+				t.Fatalf("not a precondition refusal: %v", e)
+			}
+
+			if state == "stopped" && !strings.Contains(e.Error(), "resume") {
+				t.Fatal(e)
+			}
+			c, e := readDecision(conn, "lead", out.Card.DecisionID)
+			if e != nil || c.Status != core.DecisionCardStatusOpen {
+				t.Fatalf("rollback %v %v", c.Status, e)
+			}
+			var n int
+			if e = conn.QueryRow("SELECT count(*) FROM mailbox_outbox").Scan(&n); e != nil || n != 0 {
+				t.Fatalf("outbox %d %v", n, e)
+			}
+			cards, e := loadOpenDecisionCardsWith(conn)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if state == "stopped" {
+				if len(cards) != 1 || !cards[0].Suspended {
+					t.Fatalf("stopped: %#v", cards)
+				}
+			} else if len(cards) != 0 {
+				t.Fatalf("visible: %#v", cards)
+			}
+			if state == "lost" || state == "error" {
+				if _, e = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); e != nil {
+					t.Fatal(e)
+				}
+				cards, e = loadOpenDecisionCardsWith(conn)
+				if e != nil || len(cards) != 1 {
+					t.Fatalf("recovery: %#v %v", cards, e)
+				}
+			}
+		})
+	}
+	if _, err = conn.Exec("UPDATE sessions SET state='running',archived=1 WHERE session_id='lead'"); err != nil {
+		t.Fatal(err)
+	}
+	cards, err := loadOpenDecisionCardsWith(conn)
+	if err != nil || len(cards) != 0 {
+		t.Fatalf("archived: %#v %v", cards, err)
+	}
+}
+
+func TestDecisionReturnProposalRace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = setWith(conn, true, 0); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		out ProposeDecisionOutcome
+		err error
+	}
+	proposal := make(chan result, 1)
+	returned := make(chan error, 1)
+	go func() {
+		c, e := open(path)
+		if e != nil {
+			proposal <- result{err: e}
+			return
+		}
+		defer c.Close()
+		v, e := proposeDecisionWith(c, ProposeDecisionInput{SessionID: "lead", RequestID: "return-race", Proposal: core.DecisionProposalInput{Headline: "q", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}})
+		proposal <- result{v, e}
+	}()
+	go func() {
+		c, e := open(path)
+		if e == nil {
+			_, e = setWith(c, false, 0)
+			c.Close()
+		}
+		returned <- e
+	}()
+	resultValue := <-proposal
+	if resultValue.err != nil {
+		t.Fatal(resultValue.err)
+	}
+	if err = <-returned; err != nil {
+		t.Fatal(err)
+	}
+	if resultValue.out.Card.Status != core.DecisionCardStatusOpen {
+		t.Fatal(resultValue.out.Card.Status)
+	}
+	var away bool
+	if err = conn.QueryRow("SELECT away FROM operator_away WHERE singleton=1").Scan(&away); err != nil || away {
+		t.Fatalf("presence: %v %v", away, err)
+	}
+	var n int
+	if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key LIKE 'operator-away-cards-%'").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("unexpected notice %d: %v", n, err)
+	}
+}
+
+func TestDecisionQAIDsAndCommittedAppendOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	proposal := ProposeDecisionInput{SessionID: "lead", RequestID: "ids", Proposal: core.DecisionProposalInput{Headline: "q", Options: []core.DecisionOption{{ID: "a", Label: "A"}}, ContextQA: []core.DecisionQA{{Question: "base one", Answer: "a"}, {Question: "base two", Answer: "b"}}}}
+	created, err := proposeDecisionWith(conn, proposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Card.ContextQA[0].ID != "qa-1" || created.Card.ContextQA[1].ID != "qa-2" {
+		t.Fatalf("base IDs: %#v", created.Card.ContextQA)
+	}
+	makeAppend := func(id, question string) AppendDecisionContextInput {
+		return AppendDecisionContextInput{SessionID: "lead", DecisionID: created.Card.DecisionID, RequestID: id, Append: core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: question, Answer: "answer"}}}}
+	}
+	first, second := makeAppend("req-z", "first"), makeAppend("req-a", "second")
+	if _, err = appendDecisionContextWith(conn, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = appendDecisionContextWith(conn, second); err != nil {
+		t.Fatal(err)
+	}
+	// Identical timestamps and reversed request IDs must preserve commit order.
+	if _, err = conn.Exec("UPDATE decision_card_appends SET created_at_ms=100 WHERE decision_id=?1", created.Card.DecisionID); err != nil {
+		t.Fatal(err)
+	}
+	assertOrder := func() {
+		t.Helper()
+		card, e := readDecision(conn, "lead", created.Card.DecisionID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if len(card.ContextQA) != 4 || card.ContextQA[2].Question != "first" || card.ContextQA[2].ID != "qa-3" || card.ContextQA[3].Question != "second" || card.ContextQA[3].ID != "qa-4" {
+			t.Fatalf("order/IDs: %#v", card.ContextQA)
+		}
+	}
+	assertOrder()
+	if _, err = conn.Exec("UPDATE decision_card_appends SET created_at_ms=99 WHERE decision_id=?1 AND request_id='req-a'", created.Card.DecisionID); err != nil {
+		t.Fatal(err)
+	}
+	assertOrder()
+	replay, err := appendDecisionContextWith(conn, first)
+	if err != nil || len(replay.ContextQA) != 4 || replay.ContextQA[2].ID != "qa-3" {
+		t.Fatalf("replay: %#v %v", replay.ContextQA, err)
+	}
+	duplicate := makeAppend("duplicate", "duplicate")
+	duplicate.Append.ContextQA[0].ID = " qa-1 "
+	if _, err = appendDecisionContextWith(conn, duplicate); err == nil {
+		t.Fatal("duplicate against base accepted")
+	}
+	duplicate.Append.ContextQA = []core.DecisionQA{{ID: "x", Question: "q", Answer: "a"}, {ID: " x ", Question: "q", Answer: "a"}}
+	if _, err = appendDecisionContextWith(conn, duplicate); err == nil {
+		t.Fatal("duplicate within append accepted")
+	}
+	proposal.RequestID = "bad"
+	proposal.Proposal.ContextQA = duplicate.Append.ContextQA
+	if _, err = proposeDecisionWith(conn, proposal); err == nil {
+		t.Fatal("duplicate within proposal accepted")
+	}
+}
+
+func TestOperatorBackDecisionReconciliation(t *testing.T) {
+	for _, scenario := range []string{"unattempted", "accepted", "inflight", "withdrawn", "answered", "proposed-away", "combined", "back-pruned", "old-period"} {
+		t.Run(scenario, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "db.sqlite")
+			r := session("lead", "project")
+			if err := SaveSessionTo(path, &r); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if _, err = conn.Exec("UPDATE sessions SET state='disconnected' WHERE session_id='lead'"); err != nil {
+				t.Fatal(err)
+			}
+			proposal := ProposeDecisionInput{SessionID: "lead", RequestID: "r", Proposal: core.DecisionProposalInput{Headline: "decision headline", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}}
+			if scenario != "proposed-away" {
+				if _, err = proposeDecisionWith(conn, proposal); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = setWith(conn, true, 0); err != nil {
+				t.Fatal(err)
+			}
+			const awayKey = "operator-away-cards-lead-1"
+			if scenario == "proposed-away" {
+				out, e := proposeDecisionWith(conn, proposal)
+				if e != nil || !out.OperatorAway {
+					t.Fatalf("proposal while away: %#v %v", out, e)
+				}
+			}
+			if scenario == "proposed-away" {
+				var rev int
+				if err = conn.QueryRow("SELECT proposed_away_period FROM decision_cards WHERE decision_id='dec_r'").Scan(&rev); err != nil || rev != 1 {
+					t.Fatalf("proposal period %d: %v", rev, err)
+				}
+			}
+			if scenario == "accepted" || scenario == "withdrawn" || scenario == "answered" || scenario == "combined" || scenario == "back-pruned" || scenario == "old-period" {
+				if _, err = conn.Exec("UPDATE mailbox_outbox SET accepted_at='accepted' WHERE event_key=?1", awayKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "inflight" {
+				if _, err = conn.Exec("INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id) VALUES (?1,'attempt','command')", awayKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "withdrawn" {
+				if _, err = withdrawDecisionWith(conn, "lead", "dec_r"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "answered" {
+				_, err = respondDecisionWith(conn, RespondDecisionInput{SessionID: "lead", DecisionID: "dec_r", Kind: core.DecisionResponseKindOption, OptionID: "a"})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "combined" {
+				if _, err = conn.Exec(`INSERT INTO operator_away_requests(session_id,requested_seq,elicitation_id,request,period,resolved_seq,action) VALUES ('lead',1,'form','form question',1,2,?1)`, core.OperatorAwayAction); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = setWith(conn, false, 0); err != nil {
+				t.Fatal(err)
+			}
+			var awayExists, awayAccepted bool
+			var reason *string
+			found, err := valuesOptional(conn.QueryRow("SELECT o.accepted_at IS NOT NULL,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key=?1", awayKey).Scan(&awayAccepted, &reason))
+			if err != nil {
+				t.Fatal(err)
+			}
+			awayExists = found
+			if scenario == "unattempted" && awayExists {
+				t.Fatal("undelivered away notice survived")
+			}
+			if scenario == "inflight" && (!awayExists || !awayAccepted || reason == nil) {
+				t.Fatalf("inflight was not made uncertain: %v %v %v", awayExists, awayAccepted, reason)
+			}
+			var eventJSON string
+			var wake, unpark bool
+			found, err = valuesOptional(conn.QueryRow("SELECT event_json,wake,unpark FROM mailbox_outbox WHERE event_key='operator-back-cards-lead-1'").Scan(&eventJSON, &wake, &unpark))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := scenario == "accepted" || scenario == "inflight" || scenario == "proposed-away" || scenario == "back-pruned" || scenario == "old-period" || scenario == "combined"
+			if found != want {
+				t.Fatalf("return notice found %v, want %v", found, want)
+			}
+			if found && (wake || unpark || !strings.Contains(eventJSON, "decision headline") || !strings.Contains(eventJSON, `"source":"operator_away"`)) {
+				t.Fatalf("return notice %s wake=%v unpark=%v", eventJSON, wake, unpark)
+			}
+			if scenario == "combined" {
+				var data string
+				var n int
+				if err = conn.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key='operator-back-1-lead'").Scan(&data); err != nil || !strings.Contains(data, "form question") || strings.Contains(data, "decision headline") {
+					t.Fatalf("combined form notice %s %v", data, err)
+				}
+				if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key LIKE 'operator-back%'").Scan(&n); err != nil || n != 2 {
+					t.Fatalf("return count %d %v", n, err)
+				}
+				// Going away again prunes the undelivered card notice by
+				// prefix and leaves the native form notice untouched.
+				if _, err = setWith(conn, true, 0); err != nil {
+					t.Fatal(err)
+				}
+				if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key='operator-back-cards-lead-1'").Scan(&n); err != nil || n != 0 {
+					t.Fatalf("stale card notice %d %v", n, err)
+				}
+				if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key='operator-back-1-lead'").Scan(&n); err != nil || n != 1 {
+					t.Fatalf("form notice lost %d %v", n, err)
+				}
+			}
+			if scenario == "back-pruned" || scenario == "old-period" {
+				if _, err = setWith(conn, true, 0); err != nil {
+					t.Fatal(err)
+				}
+				var n int
+				if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key='operator-back-cards-lead-1'").Scan(&n); err != nil || n != 0 {
+					t.Fatalf("stale back %d %v", n, err)
+				}
+				if scenario == "old-period" {
+					if _, err = setWith(conn, false, 0); err != nil {
+						t.Fatal(err)
+					}
+					if err = conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key='operator-back-cards-lead-3'").Scan(&n); err != nil || n != 0 {
+						t.Fatalf("old period triggered return %d %v", n, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A response is accepted only if the worker can take it: one that would be
+// refused as too large for the relay leaves the card open and unanswered, and
+// the largest one that fits is accepted.
+func TestDecisionResponseMustFitTheWorkerMailboxBudget(t *testing.T) {
+	for _, kind := range []core.DecisionResponseKind{core.DecisionResponseKindNote, core.DecisionResponseKindOption} {
+		t.Run(string(kind), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "db.sqlite")
+			r := session("lead", "project")
+			if err := SaveSessionTo(path, &r); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
+				t.Fatal(err)
+			}
+			out, err := proposeDecisionWith(conn, ProposeDecisionInput{SessionID: "lead", RequestID: "req", Proposal: core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			optionID := ""
+			if kind == core.DecisionResponseKindOption {
+				optionID = "a"
+			}
+			response := func(noteBytes int) RespondDecisionInput {
+				return RespondDecisionInput{SessionID: "lead", DecisionID: out.Card.DecisionID, Kind: kind, OptionID: optionID, Note: strings.Repeat("a", noteBytes)}
+			}
+			// The longest note whose response still fits the budget.
+			fits := func(noteBytes int) bool {
+				in := response(noteBytes)
+				return core.ValidateDecisionResponseBudget(core.DecisionResponseMailboxEvent(out.Card, in.Kind, in.OptionID, in.Note, 1_700_000_000_000)) == nil
+			}
+			low, high := 1, core.RelayCommandByteBudget
+			for low < high {
+				middle := (low + high + 1) / 2
+				if fits(middle) {
+					low = middle
+				} else {
+					high = middle - 1
+				}
+			}
+			largest := low
+			if !fits(largest) || fits(largest+1) {
+				t.Fatalf("the budget boundary is not at %d bytes", largest)
+			}
+
+			_, err = respondDecisionWith(conn, response(largest+1))
+			var budget *core.RelayBudgetExceeded
+			if !errors.As(err, &budget) {
+				t.Fatalf("an oversized response was accepted or failed otherwise: %v", err)
+			}
+			var status string
+			var resolved *int64
+			var queued int
+			if err := conn.QueryRow("SELECT status,resolved_at_ms FROM decision_cards WHERE decision_id=?1", out.Card.DecisionID).Scan(&status, &resolved); err != nil || status != "open" || resolved != nil {
+				t.Fatalf("the card is %q resolved %v after a refused response: %v", status, resolved, err)
+			}
+			if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key=?1", "decision-response:"+out.Card.DecisionID).Scan(&queued); err != nil || queued != 0 {
+				t.Fatalf("a refused response queued %d mailbox events: %v", queued, err)
+			}
+
+			answered, err := respondDecisionWith(conn, response(largest))
+			if err != nil || answered.Duplicate {
+				t.Fatalf("the largest response that fits was refused: %v", err)
+			}
+			if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key=?1", "decision-response:"+out.Card.DecisionID).Scan(&queued); err != nil || queued != 1 {
+				t.Fatalf("the accepted response queued %d mailbox events: %v", queued, err)
+			}
+		})
+	}
+}
+
+func decisionDeltaIDs(delta RawDecisionCardDelta) []string {
+	var ids []string
+	for _, change := range delta.Changes {
+		id := change.DecisionID
+		if !change.Open {
+			id += "-closed"
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// The card change sequence is the one place that says which cards were
+// written: a reader that holds a sequence reads exactly the cards written
+// since, only those, and replays and deletions cannot confuse it.
+func TestDecisionCardDeltaReadsOnlyTheCardsWrittenSinceASequence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	for _, id := range []string{"lead", "other"} {
+		r := session(id, "project")
+		if err := SaveSessionTo(path, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = conn.Exec("UPDATE sessions SET state='running'"); err != nil {
+		t.Fatal(err)
+	}
+	propose := func(session, request string) {
+		t.Helper()
+		_, err := proposeDecisionWith(conn, ProposeDecisionInput{SessionID: session, RequestID: request, Proposal: core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "a", Label: "A"}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	delta := func(after int64) RawDecisionCardDelta {
+		t.Helper()
+		got, err := rawDecisionCardDeltaWith(conn, after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	expect := func(after int64, want ...string) RawDecisionCardDelta {
+		t.Helper()
+		got := delta(after)
+		if !reflect.DeepEqual(decisionDeltaIDs(got), want) {
+			t.Fatalf("written since %d: %v, want %v", after, decisionDeltaIDs(got), want)
+		}
+		return got
+	}
+
+	propose("lead", "c1")
+	propose("lead", "c2")
+	got := expect(0, "dec_c1", "dec_c2")
+	seq := got.Seq
+	propose("lead", "c3")
+	propose("lead", "c3") // a replay writes nothing
+	got = expect(seq, "dec_c3")
+	seq = got.Seq
+
+	appendInput := AppendDecisionContextInput{SessionID: "lead", DecisionID: "dec_c1", RequestID: "a1", Append: core.DecisionAppendInput{ContextQA: []core.DecisionQA{{Question: "q", Answer: "a"}}}}
+	if _, err = appendDecisionContextWith(conn, appendInput); err != nil {
+		t.Fatal(err)
+	}
+	got = expect(seq, "dec_c1")
+	if got.Changes[0].Card == nil || len(got.Changes[0].Card.ContextQA) != 1 {
+		t.Fatalf("the appended card was not read whole: %#v", got.Changes[0].Card)
+	}
+	seq = got.Seq
+	if _, err = appendDecisionContextWith(conn, appendInput); err != nil {
+		t.Fatal(err)
+	}
+	expect(seq)
+
+	answer := RespondDecisionInput{SessionID: "lead", DecisionID: "dec_c2", Kind: core.DecisionResponseKindOption, OptionID: "a"}
+	if _, err = respondDecisionWith(conn, answer); err != nil {
+		t.Fatal(err)
+	}
+	got = expect(seq, "dec_c2-closed")
+	if got.Changes[0].Card != nil {
+		t.Fatal("a closed card was read")
+	}
+	seq = got.Seq
+	if out, err := respondDecisionWith(conn, answer); err != nil || !out.Duplicate {
+		t.Fatalf("replay: %v %v", out.Duplicate, err)
+	}
+	expect(seq)
+	if _, err = withdrawDecisionWith(conn, "lead", "dec_c3"); err != nil {
+		t.Fatal(err)
+	}
+	got = expect(seq, "dec_c3-closed")
+	seq = got.Seq
+	if _, err = withdrawDecisionWith(conn, "lead", "dec_c3"); err != nil {
+		t.Fatal(err)
+	}
+	expect(seq)
+
+	// Deleting the newest card with its session does not free its number.
+	propose("other", "c4")
+	got = expect(seq, "dec_c4")
+	newest := got.Seq
+	if _, err = conn.Exec("DELETE FROM sessions WHERE session_id='other'"); err != nil {
+		t.Fatal(err)
+	}
+	propose("lead", "c5")
+	var c5 int64
+	if err = conn.QueryRow("SELECT change_seq FROM decision_cards WHERE decision_id='dec_c5'").Scan(&c5); err != nil || c5 <= newest {
+		t.Fatalf("a card written after the newest was deleted took number %d, not above %d: %v", c5, newest, err)
+	}
+
+	// The whole of what is open, whatever its session, at that sequence.
+	open, seq, err := rawOpenDecisionCardsWith(conn)
+	if err != nil || seq != c5 {
+		t.Fatalf("snapshot at sequence %d: %v", seq, err)
+	}
+	var ids []string
+	for _, card := range open {
+		ids = append(ids, card.DecisionID)
+	}
+	if !reflect.DeepEqual(ids, []string{"dec_c5", "dec_c1"}) && !reflect.DeepEqual(ids, []string{"dec_c1", "dec_c5"}) {
+		t.Fatalf("the open cards: %v", ids)
+	}
+	if got := delta(c5); len(got.Changes) != 0 || got.NeedFullReload || got.Seq != c5 {
+		t.Fatalf("nothing was written since %d: %#v", c5, got)
+	}
+	if got := delta(c5 + 100); !got.NeedFullReload {
+		t.Fatal("a store older than the reader's sequence was read as a delta")
+	}
+}
+
+// A session going away deletes its cards and their appends by session, and
+// must find them by index however many resolved cards the tables hold.
+func TestDecisionCleanupBySessionUsesAnIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for table, index := range map[string]string{"decision_cards": "idx_decision_cards_session", "decision_card_appends": "idx_decision_card_appends_session"} {
+		rows, err := conn.Query("EXPLAIN QUERY PLAN DELETE FROM "+table+" WHERE session_id=?1", "lead")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		joined := strings.Join(plan, "; ")
+		if strings.Contains(joined, "SCAN") || !strings.Contains(joined, "SEARCH "+table) || !strings.Contains(joined, "INDEX "+index) {
+			t.Fatalf("deleting %s by session plans as %q, want a search using %s", table, joined, index)
+		}
+	}
+}

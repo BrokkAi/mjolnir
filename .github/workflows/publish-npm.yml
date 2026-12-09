@@ -61,11 +61,9 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
-      - name: Confirm the tag owns the Cargo release version
-        run: |
-          version="$(sed -n '/^\[workspace\.package\]$/,/^\[/s/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
-          test -n "$version"
-          test "v$version" = "$RELEASE_TAG"
+      # Every later step takes the version from the tag.
+      - name: Confirm the tag owns the release version
+        run: test "v$(node scripts/package-version.mjs)" = "$RELEASE_TAG"
 
       - name: Download GitHub release assets and checksums
         env:
@@ -77,8 +75,9 @@ jobs:
           # The release lookup can report no embedded assets even when the
           # dedicated asset endpoint lists all uploaded files: four tarballs,
           # the Windows zip, and a checksum for each, plus the daemon
-          # image pointer and, when it passed its checks, the Go build's
-          # Linux archives, which npm neither downloads nor publishes.
+          # image pointer and the copies of the Linux archives under the
+          # names Go installs of 3.1.0 look for, which npm neither downloads
+          # nor publishes.
           jq -e '[.[].name | select(. != "daemon-image.txt" and (startswith("brokk-mjolnir-go-") | not))] | length == 10' <<< "$assets" > /dev/null
           mkdir release-assets
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin; do
@@ -114,14 +113,19 @@ jobs:
 
       - name: Smoke-test the Linux npm installation
         run: |
-          version="$(sed -n '/^\[workspace\.package\]$/,/^\[/s/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
           mkdir npm-smoke
           npm install --prefix npm-smoke --ignore-scripts \
             "npm/dist/brokkai-mjolnir-$version.tgz" \
             "npm/dist/brokkai-mjolnir-linux-x64-gnu-$version.tgz"
           test -x npm-smoke/node_modules/@brokkai/mjolnir-linux-x64-gnu/bin/mj
           test -x npm-smoke/node_modules/@brokkai/mjolnir-linux-x64-gnu/bin/mj-voice-worker
-          npm-smoke/node_modules/.bin/mj --version
+          reported="$(npm-smoke/node_modules/.bin/mj --version)"
+          if [ "$reported" != "mj $version (go)" ]; then
+            echo "the npm package's mj reports '$reported', not 'mj $version (go)'" >&2
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v7
         with:
@@ -205,7 +209,9 @@ jobs:
           DIST_TAG: ${{ inputs.dist_tag }}
         run: |
           set -euo pipefail
-          version="$(sed -n '/^\[workspace\.package\]$/,/^\[/s/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
+          # The package job built these tarballs only after confirming that the
+          # tag names the version.
+          version="${RELEASE_TAG#v}"
           if [ -n "${DIST_TAG:-}" ]; then
             dist_tag="$DIST_TAG"
           elif [[ "$version" == *-* ]]; then

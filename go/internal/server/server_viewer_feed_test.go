@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -367,5 +369,242 @@ func TestPresentationKeyChangeAtTheSameSequenceEmitsADelta(t *testing.T) {
 	want := map[string]any{"a": map[string]any{"latest_seq": float64(5), "presentation_key": "regrouped"}}
 	if !reflect.DeepEqual(frame["conversation_versions"], want) {
 		t.Fatalf("conversation_versions = %v, want %v", frame["conversation_versions"], want)
+	}
+}
+
+func frameKinds(t *testing.T, frames []encodedFrame) []string {
+	t.Helper()
+	kinds := make([]string, len(frames))
+	for i, frame := range frames {
+		kinds[i] = decodeFrame(t, frame)["kind"].(string)
+	}
+	return kinds
+}
+
+func decisionCard(id string, createdAtMs int64, headline string) core.DecisionCard {
+	return core.DecisionCard{DecisionID: id, SessionID: "a", CreatedAtMs: createdAtMs, Headline: headline}
+}
+
+// The open cards ride one frame each, never inside the snapshot or a delta:
+// a catch-up on connect, then only what changed, newest first, and the closed
+// ones by ID.
+func TestDecisionViewerFeedSendsOneFramePerCard(t *testing.T) {
+	var feed testFeed
+	snapshot := feedSnapshot(1, feedRow(t, "a", "live"))
+	snapshot.DecisionCards = decisionSnapshotMap(decisionCard("dec_a", 1, "old"), decisionCard("dec_b", 2, "newer"), decisionCard("dec_gone", 3, "gone"))
+	frames, err := feed.start(snapshot, nil)
+	frames = mustEncode(t, frames, err)
+	want := []string{"snapshot", "decision_cards_reset", "decision_card", "decision_card", "decision_card", "decision_cards_synced"}
+	if got := frameKinds(t, frames); !reflect.DeepEqual(got, want) {
+		t.Fatalf("connect frames = %v, want %v", got, want)
+	}
+	if strings.Contains(frames[0].data, `"decision_cards":`) {
+		t.Fatalf("the snapshot carries cards: %s", frames[0].data)
+	}
+	for i, id := range []string{"dec_gone", "dec_b", "dec_a"} {
+		if got := decodeFrame(t, frames[2+i])["card"].(map[string]any)["decision_id"]; got != id {
+			t.Fatalf("catch-up card %d = %v, want %s", i, got, id)
+		}
+	}
+
+	snapshot.Revision++
+	snapshot.DecisionCards = decisionSnapshotMap(decisionCard("dec_a", 1, "old"), decisionCard("dec_b", 2, "edited"), decisionCard("dec_new", 4, "new"))
+	frames, err = feed.update(snapshot)
+	frames = mustEncode(t, frames, err)
+	want = []string{"delta", "decision_cards_batch", "decision_card", "decision_card", "decision_card_removed", "decision_cards_synced"}
+	if got := frameKinds(t, frames); !reflect.DeepEqual(got, want) {
+		t.Fatalf("change frames = %v, want %v", got, want)
+	}
+	if strings.Contains(frames[0].data, `"decision_cards":`) {
+		t.Fatalf("the delta carries cards: %s", frames[0].data)
+	}
+	if first := decodeFrame(t, frames[2])["card"].(map[string]any); first["decision_id"] != "dec_new" {
+		t.Fatalf("changed cards are not newest first: %v", first)
+	}
+	if removed := decodeFrame(t, frames[4]); removed["decision_id"] != "dec_gone" {
+		t.Fatalf("removed card = %v", removed)
+	}
+
+	// Nothing about the cards changed: the next publication sends none.
+	snapshot.Revision++
+	frames, err = feed.update(snapshot)
+	if got := frameKinds(t, mustEncode(t, frames, err)); !reflect.DeepEqual(got, []string{"delta"}) {
+		t.Fatalf("unchanged cards sent %v", got)
+	}
+}
+
+// A browser that took its snapshot from the snapshot endpoint resumes at that
+// very cursor and still gets the cards, once, and a changed set of cards
+// without any other change is a delta of its own.
+func TestDecisionViewerFeedCatchesUpAResumedClientAtItsOwnCursor(t *testing.T) {
+	cursor := wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 5}
+	current := feedSnapshot(5, feedRow(t, "a", "live"))
+	current.DecisionCards = decisionSnapshotMap(decisionCard("dec_a", 1, "Choose"))
+	var feed viewerFeed
+	frames, err := feed.encode(BrowserViews{Cursor: cursor, Current: &current, Base: &current}, &cursor, nil)
+	want := []string{"decision_cards_reset", "decision_card", "decision_cards_synced"}
+	if got := frameKinds(t, mustEncode(t, frames, err)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("resume frames = %v, want %v", got, want)
+	}
+	frames, err = feed.encode(BrowserViews{Cursor: cursor, Current: &current}, nil, nil)
+	if frames = mustEncode(t, frames, err); len(frames) != 0 {
+		t.Fatalf("the cards were sent twice: %v", frameKinds(t, frames))
+	}
+
+	// An earlier base: the cards come after the delta, as a catch-up.
+	earlier := feedSnapshot(4, feedRow(t, "a", "live"))
+	from := cursor
+	from.Sequence = 4
+	feed = viewerFeed{}
+	frames, err = feed.encode(BrowserViews{Cursor: cursor, Current: &current, Base: &earlier}, &from, nil)
+	want = []string{"delta", "decision_cards_reset", "decision_card", "decision_cards_synced"}
+	if got := frameKinds(t, mustEncode(t, frames, err)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("resume from an earlier base = %v, want %v", got, want)
+	}
+}
+
+// Hundreds of megabytes of cards cost the snapshot and each frame nothing:
+// the snapshot stays small and every frame holds one card.
+func TestDecisionViewerFeedKeepsMoreCardsThanOneFrameOutOfEveryFrame(t *testing.T) {
+	var feed testFeed
+	snapshot := feedSnapshot(1, feedRow(t, "a", "live"))
+	cards := decisionCardsOf(150, 60*1024)
+	snapshot.DecisionCards = decisionSnapshotMap(cards...)
+	frames, err := feed.start(snapshot, nil)
+	frames = mustEncode(t, frames, err)
+	total := 0
+	for _, frame := range frames {
+		total += len(frame.data)
+		if len(frame.data) > core.MaxFrameBytes {
+			t.Fatalf("a frame is %d bytes", len(frame.data))
+		}
+	}
+	if len(frames) != len(cards)+3 || len(frames[0].data) > 64*1024 || total <= core.MaxFrameBytes {
+		t.Fatalf("%d frames, snapshot %d bytes, %d bytes in all", len(frames), len(frames[0].data), total)
+	}
+}
+
+// The open cards go out as they are encoded: a connection that closes after
+// the first card is never sent, or made to encode, the rest, and is not
+// counted as caught up.
+func TestDecisionViewerFeedStopsEncodingCardsWhenTheConnectionIsGone(t *testing.T) {
+	snapshot := feedSnapshot(1, feedRow(t, "a", "live"))
+	snapshot.DecisionCards = decisionSnapshotMap(decisionCardsOf(5, 16)...)
+	views := BrowserViews{Cursor: wiretypes.RuntimeCursor{Incarnation: "test", Sequence: 1}, Current: &snapshot}
+
+	var interrupted viewerFeed
+	var kinds []string
+	err := interrupted.write(views, nil, false, nil, func(frame encodedFrame) bool {
+		kinds = append(kinds, decodeFrame(t, frame)["kind"].(string))
+		return len(kinds) < 3
+	})
+	if err != nil || !reflect.DeepEqual(kinds, []string{"snapshot", "decision_cards_reset", "decision_card"}) {
+		t.Fatalf("frames after the connection closed on the first card: %v, %v", kinds, err)
+	}
+	if interrupted.decisionCardsSent {
+		t.Fatal("a catch-up that stopped early counts as sent")
+	}
+
+	var whole viewerFeed
+	kinds = nil
+	if err := whole.write(views, nil, false, nil, func(frame encodedFrame) bool {
+		kinds = append(kinds, decodeFrame(t, frame)["kind"].(string))
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"snapshot", "decision_cards_reset", "decision_card", "decision_card", "decision_card", "decision_card", "decision_card", "decision_cards_synced"}
+	if !reflect.DeepEqual(kinds, want) || !whole.decisionCardsSent {
+		t.Fatalf("frames %v (sent %v), want %v", kinds, whole.decisionCardsSent, want)
+	}
+}
+
+// A batch of card changes ends at its synced marker only when the client took
+// every frame: one that is gone after the first card is sent no more and no
+// more is encoded for it.
+func TestDecisionViewerFeedStopsAChangeBatchWhenTheConnectionIsGone(t *testing.T) {
+	cursor := wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 5}
+	previous := feedSnapshot(4, feedRow(t, "a", "live"))
+	current := feedSnapshot(5, feedRow(t, "a", "live"))
+	current.DecisionCards = decisionSnapshotMap(decisionCardsOf(5, 16)...)
+	var feed viewerFeed
+	var kinds []string
+	err := feed.write(BrowserViews{Cursor: cursor, Current: &current, Base: &previous}, &wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 4}, true, nil, func(frame encodedFrame) bool {
+		kinds = append(kinds, decodeFrame(t, frame)["kind"].(string))
+		return len(kinds) < 3
+	})
+	if err != nil || !reflect.DeepEqual(kinds, []string{"delta", "decision_cards_batch", "decision_card"}) {
+		t.Fatalf("frames after the connection closed on the first card: %v, %v", kinds, err)
+	}
+}
+
+// A client that has taken every open card through the cursor it resumes at is
+// sent only what changed since: nothing at the same cursor, and from an older
+// one a delta that says whether a card batch follows. Any other client is
+// caught up on the whole deck.
+func TestDecisionViewerFeedResumesFromTheClientsLastCompleteCardBatch(t *testing.T) {
+	from := wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 4}
+	cursor := wiretypes.RuntimeCursor{Incarnation: "runtime", Sequence: 5}
+	deck := decisionSnapshotMap(decisionCard("dec_a", 1, "a"), decisionCard("dec_b", 2, "b"))
+	older := feedSnapshot(4, feedRow(t, "a", "live"))
+	older.DecisionCards = deck
+	same := feedSnapshot(5, feedRow(t, "a", "live"), feedRow(t, "b", "live"))
+	same.DecisionCards = deck
+	changed := feedSnapshot(5, feedRow(t, "a", "live"))
+	changed.DecisionCards = decisionSnapshotMap(decisionCard("dec_a", 1, "a"), decisionCard("dec_b", 2, "edited"))
+
+	write := func(views BrowserViews, reconnect *wiretypes.RuntimeCursor, cardsSynced bool) []encodedFrame {
+		t.Helper()
+		var feed viewerFeed
+		var frames []encodedFrame
+		err := feed.write(views, reconnect, cardsSynced, nil, func(frame encodedFrame) bool {
+			frames = append(frames, frame)
+			return true
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return frames
+	}
+	kinds := func(frames []encodedFrame) []string { return frameKinds(t, frames) }
+
+	// At the same cursor there is nothing to send.
+	if frames := write(BrowserViews{Cursor: from, Current: &older, Base: &older}, &from, true); len(frames) != 0 {
+		t.Fatalf("a client with every card at its cursor was sent %v", kinds(frames))
+	}
+	// From an older cursor, with no card changed, the delta says so.
+	frames := write(BrowserViews{Cursor: cursor, Current: &same, Base: &older}, &from, true)
+	if !reflect.DeepEqual(kinds(frames), []string{"delta"}) || strings.Contains(frames[0].data, "decision_cards_changed") {
+		t.Fatalf("no card changed: %v %s", kinds(frames), frames[0].data)
+	}
+	// With one card changed, the delta says a batch follows, and the batch is
+	// that card alone.
+	frames = write(BrowserViews{Cursor: cursor, Current: &changed, Base: &older}, &from, true)
+	want := []string{"delta", "decision_cards_batch", "decision_card", "decision_cards_synced"}
+	if !reflect.DeepEqual(kinds(frames), want) || !strings.Contains(frames[0].data, `"decision_cards_changed":true`) {
+		t.Fatalf("one card changed: %v %s", kinds(frames), frames[0].data)
+	}
+	if card := decodeFrame(t, frames[2])["card"].(map[string]any); card["decision_id"] != "dec_b" {
+		t.Fatalf("the batch carried %v", card)
+	}
+	// A client that is not caught up, at either cursor, is sent every card.
+	for _, test := range []struct {
+		views BrowserViews
+		want  []string
+	}{
+		{BrowserViews{Cursor: from, Current: &older, Base: &older}, []string{"decision_cards_reset", "decision_card", "decision_card", "decision_cards_synced"}},
+		{BrowserViews{Cursor: cursor, Current: &changed, Base: &older}, []string{"delta", "decision_cards_reset", "decision_card", "decision_card", "decision_cards_synced"}},
+	} {
+		frames := write(test.views, &from, false)
+		if !reflect.DeepEqual(kinds(frames), test.want) || strings.Contains(frames[0].data, "decision_cards_changed") {
+			t.Fatalf("a client without its cards was sent %v, want %v", kinds(frames), test.want)
+		}
+	}
+	// A base the daemon no longer retains is a new snapshot and every card,
+	// whatever the client held.
+	frames = write(BrowserViews{Cursor: cursor, Current: &changed}, &from, true)
+	want = []string{"snapshot", "decision_cards_reset", "decision_card", "decision_card", "decision_cards_synced"}
+	if !reflect.DeepEqual(kinds(frames), want) {
+		t.Fatalf("an evicted base: %v, want %v", kinds(frames), want)
 	}
 }

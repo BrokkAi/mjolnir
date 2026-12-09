@@ -148,7 +148,8 @@ func (b *RuntimeBootstrap) UnmarshalJSON(data []byte) error {
 
 func (b RuntimeBootstrap) IntoReplica() RuntimeReplica {
 	cursor := b.Cursor
-	return RuntimeReplica{Cursor: &cursor, Projection: b.Projection}
+	published := max(b.Cursor.AlertSequence, b.Projection.Metadata.AlertHighSequence)
+	return RuntimeReplica{Cursor: &cursor, Projection: b.Projection, PublishedAlertSequence: &published}
 }
 
 // SessionVerdict is session facts and action offers from the daemon's
@@ -269,6 +270,11 @@ type RuntimeProjection struct {
 	// fetches the tails it needs at its cursor, then follows them through
 	// deltas.
 	Transcripts core.SnapshotMap[string, SessionTail] `json:"-"`
+	// DecisionCards is the daemon's open Decision Cards by decision ID.
+	// Never part of a snapshot frame or bootstrap: the collection has no
+	// size bound, so a client streams it one card per line at its cursor
+	// (StreamDecisionCards), then follows it through deltas.
+	DecisionCards core.SnapshotMap[string, core.DecisionCard] `json:"-"`
 }
 
 func (p RuntimeProjection) MarshalJSON() ([]byte, error) {
@@ -332,7 +338,8 @@ func (p *RuntimeProjection) Equal(other *RuntimeProjection) bool {
 		p.NativeAgents.Equal(other.NativeAgents, feedJSONEqual[core.NativeAgentSummary]) &&
 		p.SessionCPU.Equal(other.SessionCPU, feedJSONEqual[SessionCpuView]) &&
 		p.Metadata.Equal(&other.Metadata) &&
-		p.Transcripts.Equal(other.Transcripts, sessionTailEqual)
+		p.Transcripts.Equal(other.Transcripts, sessionTailEqual) &&
+		p.DecisionCards.Equal(other.DecisionCards, feedJSONEqual[core.DecisionCard])
 }
 
 // feedJSONEqual is a type's PartialEq read as the values' serialized forms,
@@ -396,13 +403,29 @@ type ScopedProjection struct {
 // scopeSelection is what decides membership besides each session's own
 // record and relation.
 type scopeSelection struct {
+	// decisionCounts is the open Decision Cards of each session. It is kept
+	// from one selection to the next by the cards that changed, never by
+	// walking them all.
+	decisionCounts core.SnapshotMap[string, int]
 	// operations is the sessions with an active lifecycle or move operation.
 	operations map[string]struct{}
 	// ancestors is the opened parents and all of their ancestors.
 	ancestors map[string]struct{}
 }
 
+// scopeSelectionOf is the selection for full: the base, and the cards counted.
 func scopeSelectionOf(full *RuntimeProjection, parents map[string]struct{}) scopeSelection {
+	selection := scopeSelectionBaseOf(full, parents)
+	for _, card := range full.DecisionCards.All() {
+		count, _ := selection.decisionCounts.Get(card.SessionID)
+		selection.decisionCounts.Insert(card.SessionID, count+1)
+	}
+	return selection
+}
+
+// scopeSelectionBaseOf is the selection without the cards: the sessions with
+// an operation and the opened families' ancestors.
+func scopeSelectionBaseOf(full *RuntimeProjection, parents map[string]struct{}) scopeSelection {
 	operations := map[string]struct{}{}
 	for _, operation := range full.Metadata.Lifecycles {
 		operations[operation.SessionID] = struct{}{}
@@ -466,7 +489,8 @@ func (s *scopeSelection) keeps(full *RuntimeProjection, parents map[string]struc
 	}
 	_, operation := s.operations[id]
 	_, ancestor := s.ancestors[id]
-	return notification || operation || (!record.Archived && (live || inFamily || ancestor))
+	decision := s.decisionCounts.ContainsKey(id)
+	return notification || operation || decision || (!record.Archived && (live || inFamily || ancestor))
 }
 
 // keepsRelation: relationships stay for counts and navigation unless their
@@ -526,12 +550,39 @@ func (s *ScopedProjection) Advance(before, after *RuntimeProjection) ScopedProje
 	if parents == nil {
 		parents = map[string]struct{}{}
 	}
-	selection := scopeSelectionOf(after, parents)
+	selection := scopeSelectionBaseOf(after, parents)
+	// The sessions with open cards follow the cards that changed; an
+	// unchanged deck is not looked at, and its counts stay as they are.
+	selection.decisionCounts = s.selection.decisionCounts
+	cardSessions := map[string]struct{}{}
+	for id, card := range before.DecisionCards.Changes(after.DecisionCards, feedJSONEqual[core.DecisionCard]) {
+		old := before.DecisionCards.GetShared(id)
+		if old != nil && card != nil && old.SessionID == card.SessionID {
+			continue
+		}
+		if old != nil {
+			count, _ := selection.decisionCounts.Get(old.SessionID)
+			if count <= 1 {
+				selection.decisionCounts.Remove(old.SessionID)
+				cardSessions[old.SessionID] = struct{}{}
+			} else {
+				selection.decisionCounts.Insert(old.SessionID, count-1)
+			}
+		}
+		if card != nil {
+			count, _ := selection.decisionCounts.Get(card.SessionID)
+			if count == 0 {
+				cardSessions[card.SessionID] = struct{}{}
+			}
+			selection.decisionCounts.Insert(card.SessionID, count+1)
+		}
+	}
 	result := s.Projection
 	result.Revision = after.Revision
 	result.Metadata = after.Metadata
+	result.DecisionCards = after.DecisionCards
 
-	candidates := map[string]struct{}{}
+	candidates := cardSessions
 	for id := range before.Records.Changes(after.Records, feedJSONEqual[core.SessionRecord]) {
 		candidates[id] = struct{}{}
 	}
@@ -1797,6 +1848,12 @@ type RuntimeDelta struct {
 	SessionCPU        KeyChanges[SessionCpuView]          `json:"session_cpu"`
 	Metadata          *RuntimeMetadata                    `json:"metadata"`
 	Transcripts       []KeyedTranscriptChange             `json:"transcripts,omitempty"`
+	// DecisionCards is the open cards that appeared, changed or closed.
+	DecisionCards KeyChanges[core.DecisionCard] `json:"decision_cards,omitempty"`
+	// DecisionCardsDeferred: the card changes were too many to send in this
+	// delta, so DecisionCards is empty and the receiver reads them, from the
+	// cursor this delta is from to the one it brings it to, as a stream.
+	DecisionCardsDeferred bool `json:"decision_cards_deferred,omitempty"`
 }
 
 func (d RuntimeDelta) MarshalJSON() ([]byte, error) {
@@ -1940,6 +1997,7 @@ func RuntimeDeltaBetween(before, after *RuntimeProjection) RuntimeDelta {
 		Moves:             changes(before.Moves, after.Moves, feedJSONEqual[core.MoveOperation]),
 		NativeAgents:      changes(before.NativeAgents, after.NativeAgents, feedJSONEqual[core.NativeAgentSummary]),
 		SessionCPU:        changes(before.SessionCPU, after.SessionCPU, feedJSONEqual[SessionCpuView]),
+		DecisionCards:     changes(before.DecisionCards, after.DecisionCards, feedJSONEqual[core.DecisionCard]),
 	}
 	if before.Revision != after.Revision {
 		revision := after.Revision
@@ -1971,7 +2029,7 @@ func (d *RuntimeDelta) IsEmpty() bool {
 	return d.Revision == nil && len(d.Records) == 0 && len(d.EnvironmentOwners) == 0 &&
 		len(d.Subagents) == 0 && len(d.Sessions) == 0 && len(d.Verdicts) == 0 &&
 		len(d.Moves) == 0 && len(d.NativeAgents) == 0 && len(d.SessionCPU) == 0 &&
-		d.Metadata == nil && len(d.Transcripts) == 0
+		d.Metadata == nil && len(d.Transcripts) == 0 && len(d.DecisionCards) == 0 && !d.DecisionCardsDeferred
 }
 
 func (d *RuntimeDelta) apply(projection *RuntimeProjection) {
@@ -1986,6 +2044,7 @@ func (d *RuntimeDelta) apply(projection *RuntimeProjection) {
 	applyKeys(&projection.Moves, d.Moves)
 	applyKeys(&projection.NativeAgents, d.NativeAgents)
 	applyKeys(&projection.SessionCPU, d.SessionCPU)
+	applyKeys(&projection.DecisionCards, d.DecisionCards)
 	if d.Metadata != nil {
 		projection.Metadata = *d.Metadata
 	}
@@ -2032,6 +2091,49 @@ func applyKeys[T any](m *core.SnapshotMap[string, T], changes KeyChanges[T]) {
 type RuntimeReplica struct {
 	Cursor     *RuntimeCursor
 	Projection RuntimeProjection
+	// DecisionCardsSynced is whether Projection.DecisionCards holds the
+	// daemon's open cards at Cursor. A snapshot or reset leaves it false:
+	// the cards are streamed at the cursor, not carried by the frame, and
+	// deltas only follow them once they are held.
+	DecisionCardsSynced bool
+	// DecisionCardsDeltaFrom is, while the cards are not synced, the cursor
+	// they are held at: the changes since then are read, not the whole set.
+	// Nil means the whole set is read.
+	DecisionCardsDeltaFrom *RuntimeCursor
+	// PublishedAlertSequence is the alert frontier the consumer has been
+	// handed: it moves only when a publication is taken, so alerts a
+	// snapshot carried stay owed until then, however often the cursor is
+	// replaced meanwhile. Nil until the replica has published.
+	PublishedAlertSequence *uint64
+}
+
+// AlertFrontier is the alert sequence a request for a new cursor starts
+// from: everything through it has been published.
+func (r *RuntimeReplica) AlertFrontier() uint64 {
+	switch {
+	case r.PublishedAlertSequence != nil:
+		return *r.PublishedAlertSequence
+	case r.Cursor != nil:
+		return r.Cursor.AlertSequence
+	default:
+		return r.Projection.Metadata.AlertHighSequence
+	}
+}
+
+// TakePublication is the projection for one publication. The transient alert
+// batch belongs to this publication only, including across unchanged polls,
+// and the alerts it carries are published from here on.
+func (r *RuntimeReplica) TakePublication() RuntimeProjection {
+	events := r.Projection.Metadata.AlertEvents
+	r.Projection.Metadata.AlertEvents = nil
+	published := max(r.Projection.Metadata.AlertHighSequence, r.AlertFrontier())
+	if r.Cursor != nil {
+		published = max(published, r.Cursor.AlertSequence)
+	}
+	r.PublishedAlertSequence = &published
+	projection := r.Projection
+	projection.Metadata.AlertEvents = events
+	return projection
 }
 
 // Apply validates the entire cursor before applying any part of a
@@ -2044,11 +2146,34 @@ func (r *RuntimeReplica) Apply(frame RuntimeFrame) (bool, error) {
 	}
 	switch frame.Kind {
 	case RuntimeFrameSnapshot:
-		acknowledged := r.Projection.Metadata.AlertHighSequence
-		if r.Cursor != nil {
-			acknowledged = r.Cursor.AlertSequence
+		acknowledged := r.AlertFrontier()
+		// The open cards are the same in every scope, so a snapshot of the
+		// same daemon, at or after the cursor the cards are held at, keeps
+		// them and reads only what changed since; any other snapshot starts
+		// them again.
+		heldCards := r.Projection.DecisionCards
+		var cardsBase *RuntimeCursor
+		sameDaemon := func(base RuntimeCursor) bool {
+			return base.Incarnation == frame.Cursor.Incarnation && base.Sequence <= frame.Cursor.Sequence
+		}
+		if r.Cursor != nil && sameDaemon(*r.Cursor) && r.DecisionCardsSynced {
+			base := *r.Cursor
+			cardsBase = &base
+		} else if r.DecisionCardsDeltaFrom != nil && !r.DecisionCardsSynced && sameDaemon(*r.DecisionCardsDeltaFrom) {
+			base := *r.DecisionCardsDeltaFrom
+			cardsBase = &base
 		}
 		r.Projection = *frame.Projection
+		r.DecisionCardsSynced = false
+		r.DecisionCardsDeltaFrom = nil
+		if cardsBase != nil {
+			r.Projection.DecisionCards = heldCards
+			if cardsBase.Sequence == frame.Cursor.Sequence {
+				r.DecisionCardsSynced = true
+			} else {
+				r.DecisionCardsDeltaFrom = cardsBase
+			}
+		}
 		retainAlerts(acknowledged, frame.Cursor.AlertSequence)
 		cursor := frame.Cursor
 		r.Cursor = &cursor
@@ -2068,12 +2193,21 @@ func (r *RuntimeReplica) Apply(frame RuntimeFrame) (bool, error) {
 		}
 		r.Projection.Metadata.AlertEvents = nil
 		frame.Changes.apply(&r.Projection)
+		if frame.Changes.DecisionCardsDeferred && r.DecisionCardsSynced {
+			// The cards held are at the cursor this delta is from; a replica
+			// already waiting for cards keeps the earlier cursor it holds.
+			base := from
+			r.DecisionCardsDeltaFrom = &base
+			r.DecisionCardsSynced = false
+		}
 		retainAlerts(from.AlertSequence, cursor.AlertSequence)
 		r.Cursor = &cursor
 		return true, nil
 	case RuntimeFrameResetRequired:
 		r.Projection.Metadata.AlertEvents = nil
 		r.Cursor = nil
+		r.DecisionCardsSynced = false
+		r.DecisionCardsDeltaFrom = nil
 		return false, nil
 	}
 	panic(fmt.Sprintf("unclassified RuntimeFrame kind %d", int(frame.Kind)))

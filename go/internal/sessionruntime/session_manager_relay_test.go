@@ -38,6 +38,29 @@ func smRunInIsolatedChild(t *testing.T, marker string, test string) {
 		Run()
 }
 
+// smRelayRoot is a relay root for a test that drops or detaches its own
+// connections: the root is removed only after every relay proxy started in
+// it has ended.
+//
+// Dropping a connection only begins to stop its proxies. A sync also starts
+// the sub-agent queue observer, whose own proxy can still be starting when
+// the test ends, and a stand-in relay logs every request into its root
+// (requests.log), so a root removed under it is not empty when the removal
+// finishes and `t.TempDir()` fails the test.
+func smRelayRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	// Registered after the root, so it runs before the root is removed.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if err := RelayProxiesEndedForTest(ctx); err != nil {
+			t.Errorf("relay proxies were still running a minute after the test ended: %v", err)
+		}
+	})
+	return root
+}
+
 // smIsChild is whether this process is the isolated child for marker.
 func smIsChild(marker string) bool {
 	_, isChild := os.LookupEnv(marker)

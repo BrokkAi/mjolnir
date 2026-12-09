@@ -993,8 +993,8 @@ async fn npm_registry_update_is_offered_when_newer() {
     let update = latest_update(
         &sources,
         &InstallMethod::Npm,
-        RUNNING_IMPLEMENTATION,
-        RUNNING_IMPLEMENTATION,
+        Implementation::RUNNING,
+        Implementation::RUNNING,
     )
     .await
     .expect("update check");
@@ -1015,8 +1015,8 @@ async fn up_to_date_channel_offers_nothing() {
     let update = latest_update(
         &sources,
         &InstallMethod::Npm,
-        RUNNING_IMPLEMENTATION,
-        RUNNING_IMPLEMENTATION,
+        Implementation::RUNNING,
+        Implementation::RUNNING,
     )
     .await
     .expect("update check");
@@ -1032,8 +1032,8 @@ async fn homebrew_formula_update_is_offered_when_newer() {
     let update = latest_update(
         &sources,
         &InstallMethod::Homebrew,
-        RUNNING_IMPLEMENTATION,
-        RUNNING_IMPLEMENTATION,
+        Implementation::RUNNING,
+        Implementation::RUNNING,
     )
     .await
     .expect("update check");
@@ -1073,8 +1073,8 @@ async fn failed_channel_fetch_is_reported_as_an_error() {
     let error = latest_update(
         &sources,
         &InstallMethod::Npm,
-        RUNNING_IMPLEMENTATION,
-        RUNNING_IMPLEMENTATION,
+        Implementation::RUNNING,
+        Implementation::RUNNING,
     )
     .await
     .expect_err("404 should fail the check");

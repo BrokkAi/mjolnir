@@ -13,19 +13,20 @@ available at:
 https://github.com/BrokkAi/mjolnir
 
 Mjolnir and its voice worker are licensed under `GPL-3.0-only`; `LICENSE`
-contains the GNU GPL version 3 text. `THIRD_PARTY_LICENSES.html` covers the
-locked Rust graph. `SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt` and the other files in
-this directory cover native libraries, the embedded web UI's font and npm
-packages, and standalone notices not fully represented by Cargo metadata.
+contains the GNU GPL version 3 text. `THIRD_PARTY_GO_NOTICES.txt` carries the
+license files of the Go standard library and of every Go module linked into the
+binaries. `SUPPLEMENTAL_THIRD_PARTY_NOTICES.txt` and the other files in this
+directory cover the embedded web UI's font and npm packages, what Mjolnir
+downloads at run time, and standalone notices that Go module metadata does not
+represent.
 
-The HTML and supplemental reports are generated during GitHub release packaging
-and included alongside this file in release archives, not stored in the source
-checkout. The license-policy configuration and audited upstream texts remain
-source inputs.
+Both reports are generated during GitHub release packaging and included
+alongside this file in release archives, not stored in the source checkout. The
+audited upstream texts remain source inputs.
 
 The local Guardian model uses a native ONNX Runtime,
 downloaded from official pinned upstream artifacts.
 The verified runtime cache contains its upstream license and third-party notice
 texts; Windows also retains the DirectML redistribution licenses beside its DLL.
 The source URLs, versions and checksums are in
-`mj-github-relevance/src/onnx_runtime/runtime.json`.
+`go/internal/githubrelevance/data/onnx_runtime/runtime.json`.

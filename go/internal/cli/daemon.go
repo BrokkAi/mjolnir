@@ -4635,6 +4635,13 @@ func (DaemonPresenceUpgraded) isDaemonPresence() {}
 type Attachment struct {
 	Task     *core.JoinHandle[struct{}]
 	Presence *async.WatchCell[DaemonPresence]
+	// DaemonBuild is the `build_version` of the daemon that answered the
+	// last refresh, so the dashboard can say which daemon it is using. It
+	// is what that daemon published when the refresh connected to it, never
+	// a value remembered from startup: a daemon replaced by another build
+	// shows as the new one within one refresh. Empty while no daemon
+	// answers (Rust's `None`; a published build is never empty).
+	DaemonBuild *async.WatchCell[string]
 }
 
 const attachmentRefreshDisplayTimeout = 5 * time.Second
@@ -4655,6 +4662,7 @@ const attachmentRefreshPeriod = 2 * time.Second
 // instead.
 func MaintainAttachment(cancellation context.Context, clientID string) Attachment {
 	presence := async.NewWatchCell[DaemonPresence](DaemonPresenceAttached{})
+	daemonBuild := async.NewWatchCell[string]("")
 	task := core.Spawn(func() struct{} {
 		// tokio's interval: the first tick is at once; a late tick delays
 		// the ones after it (MissedTickBehavior::Delay).
@@ -4669,7 +4677,7 @@ func MaintainAttachment(cancellation context.Context, clientID string) Attachmen
 			}
 			ticked := time.Now()
 			refreshing, cancel := context.WithTimeout(cancellation, attachmentRefreshDisplayTimeout)
-			observed, err := observeAttachment(refreshing, clientID)
+			observed, observedBuild, err := observeAttachment(refreshing, clientID)
 			timedOut := errors.Is(refreshing.Err(), context.DeadlineExceeded)
 			cancel()
 			if cancellation.Err() != nil {
@@ -4683,44 +4691,51 @@ func MaintainAttachment(cancellation context.Context, clientID string) Attachmen
 			if err != nil {
 				reason := "could not refresh daemon attachment: " + err.Error()
 				slog.Warn(reason)
-				observed = DaemonPresenceMissing{Reason: reason}
+				observed, observedBuild = DaemonPresenceMissing{Reason: reason}, ""
 			}
 			// Only a change is sent, so a daemon that keeps answering does
 			// not wake the render loop every two seconds.
+			if daemonBuild.Borrow() != observedBuild {
+				daemonBuild.SendReplace(observedBuild)
+			}
 			if presence.Borrow() != observed {
 				presence.SendReplace(observed)
 			}
 			next = ticked.Add(attachmentRefreshPeriod)
 		}
 	})
-	return Attachment{Task: task, Presence: presence}
+	return Attachment{Task: task, Presence: presence, DaemonBuild: daemonBuild}
 }
 
-func observeAttachment(ctx context.Context, clientID string) (DaemonPresence, error) {
+// observeAttachment is one refresh: what it saw of the daemon, and the build
+// the daemon it attached to published. A daemon that did not take the
+// attachment is not the daemon in use, so it names no build.
+func observeAttachment(ctx context.Context, clientID string) (DaemonPresence, string, error) {
 	target, err := upgradedDaemonExecutable(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if target != nil {
-		return DaemonPresenceUpgraded{Target: *target}, nil
+		return DaemonPresenceUpgraded{Target: *target}, "", nil
 	}
 	daemon, err := client.ConnectExisting(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer daemon.Close()
+	build := daemon.BuildVersion()
 	api, err := daemon.HTTP(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	attached, err := api.TryAttach(ctx, clientID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if attached {
-		return DaemonPresenceAttached{}, nil
+		return DaemonPresenceAttached{}, build, nil
 	}
-	return DaemonPresenceMissing{Reason: "daemon upgrade handoff is in progress"}, nil
+	return DaemonPresenceMissing{Reason: "daemon upgrade handoff is in progress"}, "", nil
 }
 
 // UpgradeTarget is the newer build an upgraded daemon runs.

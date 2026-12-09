@@ -12,6 +12,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -63,6 +64,8 @@ func dashboardRoutes() *Router {
 		Route(http.MethodGet, "/workspaces/{workspace_id}/go-startup", goStartupSession).
 		Route(http.MethodGet, "/sessions/text-search", sessionTextSearch).
 		Route(http.MethodPost, "/sessions/{session_id}/notifications/dismiss", dismissNotification).
+		Route(http.MethodPost, "/sessions/{session_id}/decisions/{decision_id}/respond", respondDecision).
+		Route(http.MethodPost, "/decision-cards/stream", streamDecisionCards).
 		Route(http.MethodPost, "/operator/activity", recordOperatorActivity).
 		Route(http.MethodPut, "/operator/away", setOperatorAway).
 		Route(http.MethodPost, "/terminal-clients/{client_id}/attach", attach).
@@ -108,6 +111,7 @@ func dashboardMutation(ctx context.Context, state *serverState, label string, wo
 // DashboardBackend is the dashboard operations owned by the daemon runtime.
 // It includes TerminalOperations (Rust's supertrait).
 type DashboardBackend interface {
+	RespondDecision(context.Context, store.RespondDecisionInput) (store.RespondDecisionOutcome, error)
 	TerminalOperations
 	ProfileProviders(ctx context.Context) (map[string]core.QuotaProvider, error)
 	SelectProviderProfile(ctx context.Context, request client.ProviderProfileSelectionRequest) (string, error)
@@ -119,6 +123,11 @@ type DashboardBackend interface {
 	StoredAgentMessageThrough(ctx context.Context, sessionID string, through uint64) (*core.TranscriptItem, error)
 	StoredSessionSummary(ctx context.Context, sessionID string) (*core.MaterializedSessionSummary, error)
 	SessionTail(ctx context.Context, sessionID string, cursor wiretypes.RuntimeCursor) (wiretypes.SessionTailReply, error)
+	// DecisionCardsAt is the open Decision Cards at a feed cursor, newest
+	// first, or when from is not nil the cards that changed or closed
+	// between from and the cursor; false when the daemon no longer holds
+	// either cursor.
+	DecisionCardsAt(ctx context.Context, from *wiretypes.RuntimeCursor, cursor wiretypes.RuntimeCursor) (wiretypes.KeyChanges[core.DecisionCard], bool, error)
 	ResumeCandidates(ctx context.Context) (client.ResumeCandidates, error)
 	SessionRecordWithVerdict(ctx context.Context, sessionID string) (*client.SessionRecordWithVerdict, error)
 	GoStartupSession(ctx context.Context, workspaceID string, lastSessionID *string) (*core.SessionRecord, error)

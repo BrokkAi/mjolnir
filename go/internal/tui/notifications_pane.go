@@ -47,6 +47,7 @@ type NotificationsPane struct {
 	// scrollCard is the last displayed card, used to match the selected
 	// item across publications.
 	scrollCard           *CardIdentity
+	decisions            decisionPaneState
 	selectedItem         int
 	selectionRevision    uint64
 	renderedPresentation *notificationPresentation
@@ -190,12 +191,16 @@ func (r NotificationReadRequest) Compare(other NotificationReadRequest) int {
 type CardIdentity struct {
 	action    NotificationCard
 	published *wiretypes.NotificationCard
+	// decisionID is set for a Decision Card, which several of one session
+	// can share a session id and a nil target with.
+	decisionID string
 }
 
 // equal is CardIdentity's derived PartialEq; the published card compares by
 // value, as Rust's Arc does.
 func (c *CardIdentity) equal(other *CardIdentity) bool {
-	return reflect.DeepEqual(c.action, other.action) && reflect.DeepEqual(c.published, other.published)
+	return c.decisionID == other.decisionID &&
+		reflect.DeepEqual(c.action, other.action) && reflect.DeepEqual(c.published, other.published)
 }
 
 // SkippedCard is a deferred card: a published card by its session, or a
@@ -210,8 +215,12 @@ type SkippedCardPublished struct{ Value string }
 
 type SkippedCardLegacy struct{ Value NotificationCard }
 
+// SkippedCardDecision is a deferred Decision Card, by decision id.
+type SkippedCardDecision struct{ Value string }
+
 func (SkippedCardPublished) isSkippedCard() {}
 func (SkippedCardLegacy) isSkippedCard()    {}
+func (SkippedCardDecision) isSkippedCard()  {}
 
 // skippedCardEqual is SkippedCard's derived PartialEq.
 func skippedCardEqual(a, b SkippedCard) bool {
@@ -219,6 +228,9 @@ func skippedCardEqual(a, b SkippedCard) bool {
 }
 
 func (c *CardIdentity) skipIdentity() SkippedCard {
+	if c.decisionID != "" {
+		return SkippedCardDecision{Value: c.decisionID}
+	}
 	if c.published != nil {
 		return SkippedCardPublished{Value: c.action.SessionID}
 	}
@@ -255,6 +267,16 @@ type NotificationEntry struct {
 	recency   uint64
 	target    core.NotificationDismissal
 	published *wiretypes.NotificationCard
+	// decision is the Decision Card this entry shows; nil for notification
+	// entries.
+	decision *core.DecisionCard
+}
+
+func (e *NotificationEntry) decisionID() string {
+	if e.decision == nil {
+		return ""
+	}
+	return e.decision.DecisionID
 }
 
 func (e *NotificationEntry) actionCard() NotificationCard {
@@ -262,11 +284,12 @@ func (e *NotificationEntry) actionCard() NotificationCard {
 }
 
 func (e *NotificationEntry) identity() CardIdentity {
-	return CardIdentity{action: e.actionCard(), published: e.published}
+	return CardIdentity{action: e.actionCard(), published: e.published, decisionID: e.decisionID()}
 }
 
 func (e *NotificationEntry) matches(card *CardIdentity) bool {
 	return e.sessionID == card.action.SessionID &&
+		e.decisionID() == card.decisionID &&
 		reflect.DeepEqual(e.target, card.action.Target) &&
 		reflect.DeepEqual(e.published, card.published)
 }
@@ -276,9 +299,11 @@ func (e *NotificationEntry) matchesSkip(skipped SkippedCard) bool {
 	case SkippedCardPublished:
 		return e.published != nil && e.sessionID == skipped.Value
 	case SkippedCardLegacy:
-		return e.published == nil &&
+		return e.published == nil && e.decision == nil &&
 			e.sessionID == skipped.Value.SessionID &&
 			reflect.DeepEqual(e.target, skipped.Value.Target)
+	case SkippedCardDecision:
+		return e.decision != nil && e.decision.DecisionID == skipped.Value
 	}
 	return false
 }
@@ -362,10 +387,11 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		d.CycleFocus(key.Mod.Contains(tea.ModShift))
 		return DashboardActionNone{}
 	}
-	sessionID, ok := d.DisplayedNotificationSessionID()
-	if !ok {
+	entries := d.notificationEntries()
+	if len(entries) == 0 {
 		return nil
 	}
+	sessionID := d.notificationDestination(&entries[0])
 	if _, form := d.NotificationFormSession(); form {
 		d.recordEventHandled()
 		if command, ok := paneCommandForKey(key, d.focus); ok {
@@ -373,7 +399,11 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 		}
 		return DashboardActionNone{}
 	}
-	result := d.quickReplyMut(sessionID).editor.HandleSingleLinePromptKey(standbyPromptKey(key).(tea.KeyPressMsg))
+	if card := entries[0].decision; card != nil && d.handleDecisionKey(key, card) {
+		d.recordEventHandled()
+		return DashboardActionNone{}
+	}
+	result := d.replyMut(entries[0].identity(), sessionID).editor.HandleSingleLinePromptKey(standbyPromptKey(key).(tea.KeyPressMsg))
 	switch action := result.Action.(type) {
 	case chat.ChatActionCycleFocus:
 		d.CycleFocus(action.Reverse)
@@ -394,8 +424,9 @@ func (d *DashboardState) pasteNotificationReply(text string) {
 	if _, form := d.NotificationFormSession(); form {
 		return
 	}
-	if sessionID, ok := d.DisplayedNotificationSessionID(); ok {
-		d.quickReplyMut(sessionID).editor.PasteSingleLinePrompt(text)
+	if entries := d.notificationEntries(); len(entries) > 0 {
+		sessionID := d.notificationDestination(&entries[0])
+		d.replyMut(entries[0].identity(), sessionID).editor.PasteSingleLinePrompt(text)
 	}
 }
 
@@ -507,7 +538,9 @@ func (d *DashboardState) notificationAction(command CommandId) DashboardAction {
 // displayableNotificationEntries is every displayable card, in no
 // particular order.
 func (d *DashboardState) displayableNotificationEntries() []NotificationEntry {
-	var entries []NotificationEntry
+	// Decision Cards come first, in the daemon's order, and are never mixed
+	// into the notification ordering below.
+	entries := d.decisionEntries()
 	if cards := d.notificationCards; cards != nil {
 		for id := range cards.Keys() {
 			card := cards.GetShared(id)
@@ -557,6 +590,18 @@ func (d *DashboardState) notificationEntries() []NotificationEntry {
 	slices.SortStableFunc(entries, func(a, b NotificationEntry) int {
 		if order := cmp.Compare(rank(&a), rank(&b)); order != 0 {
 			return order
+		}
+		// Among entries equally deferred, Decision Cards lead and keep the
+		// daemon's order; the notifications behind them keep theirs.
+		if (a.decision != nil) != (b.decision != nil) {
+			if a.decision != nil {
+				return -1
+			}
+			return 1
+		}
+		if a.decision != nil {
+			// Equal rank keeps the daemon's order.
+			return 0
 		}
 		var order int
 		if a.published != nil && b.published != nil {
@@ -613,6 +658,9 @@ func (d *DashboardState) notificationEntry(
 }
 
 func (d *DashboardState) notificationDestination(entry *NotificationEntry) string {
+	if entry.decision != nil {
+		return entry.sessionID
+	}
 	if entry.published != nil {
 		return entry.published.ItemDestination(entry.sessionID, d.selectedNotificationItem(entry))
 	}
@@ -1002,6 +1050,9 @@ func (d *DashboardState) loadedNotificationText(sessionID, stableID string) (str
 }
 
 func (d *DashboardState) notificationReadRequest(entry *NotificationEntry) *NotificationReadRequest {
+	if entry.decision != nil {
+		return nil
+	}
 	var sessionID string
 	var source NotificationReadSource
 	if card := entry.published; card != nil {
@@ -1085,6 +1136,9 @@ func (d *DashboardState) NotificationMessageReadFinished(request *NotificationRe
 }
 
 func (d *DashboardState) selectedNotificationText(entry *NotificationEntry) string {
+	if entry.decision != nil {
+		return ""
+	}
 	if entry.published == nil {
 		return d.notificationCardText(entry.sessionID, entry.level)
 	}
@@ -1138,7 +1192,7 @@ func (d *DashboardState) gestureForNotification(entry *NotificationEntry, comman
 	sessionID := d.notificationDestination(entry)
 	var text string
 	var restoreText *string
-	if reply, ok := d.notifications.replies[sessionID]; ok {
+	if reply, ok := d.existingReply(entry, sessionID); ok {
 		text = reply.editor.SingleLinePromptText()
 		if command == CommandIdNotificationRestore {
 			if candidate, ok := reply.restoreCandidate(); ok {
@@ -1164,7 +1218,7 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 	card := identity.action
 	if gesture.restoreText != nil {
 		restore := *gesture.restoreText
-		reply := d.quickReplyMut(sessionID)
+		reply := d.replyMut(identity, sessionID)
 		// The gesture carries the captured recovery. Preserve the current
 		// draft too, including any edits made after this button was drawn.
 		previous := reply.editor.SetSingleLinePromptText(restore)
@@ -1180,6 +1234,11 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		return DashboardActionNone{}
 	}
 	blank := strings.TrimSpace(text) == ""
+	if identity.decisionID != "" {
+		if action, handled := d.activateDecision(gesture, blank); handled {
+			return action
+		}
+	}
 	switch {
 	case command == CommandIdNotificationOpen || (command == CommandIdNotificationDefault && blank):
 		action := d.focusSessionFromCPUReport(sessionID)
@@ -1226,6 +1285,7 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 			Target:    target,
 		}
 	case command == CommandIdNotificationSkip || command == CommandIdNotificationIgnoreSession:
+		d.notifications.decisions.qaArmed = false
 		entries := d.notificationEntries()
 		skipped := identity.skipIdentity()
 		d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(previous SkippedCard) bool {
@@ -1276,11 +1336,11 @@ func (d *DashboardState) notificationClear() DashboardAction {
 }
 
 func (d *DashboardState) NotificationHasRecoverableReply() bool {
-	id, ok := d.DisplayedNotificationSessionID()
-	if !ok {
+	entries := d.notificationEntries()
+	if len(entries) == 0 {
 		return false
 	}
-	reply, ok := d.notifications.replies[id]
+	reply, ok := d.existingReply(&entries[0], d.notificationDestination(&entries[0]))
 	if !ok {
 		return false
 	}
@@ -1438,6 +1498,10 @@ func notificationsPaneRender(
 		CommandIdNotificationNextMessage,
 	} {
 		pane.controls = append(pane.controls, dashboard.gestureForNotification(entry, command))
+	}
+	if entry.decision != nil {
+		renderDecisionCard(frame, inner, dashboard, entry, focused)
+		return
 	}
 	header := chat.RawLine(fmt.Sprintf("%c %s · %s · %s", glyph, entry.title, entry.project, age))
 	headerWidth := renderMessageNavigation(frame, inner, dashboard, entry, focused, header.Width())

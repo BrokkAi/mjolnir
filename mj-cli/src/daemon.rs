@@ -4250,6 +4250,12 @@ pub enum DaemonPresence {
 pub struct Attachment {
     pub task: mj_core::runtime::JoinHandle<()>,
     pub presence: tokio::sync::watch::Receiver<DaemonPresence>,
+    /// The `build_version` of the daemon that answered the last refresh, so
+    /// the dashboard can say which daemon it is using. It is what that
+    /// daemon published when the refresh connected to it, never a value
+    /// remembered from startup: a daemon replaced by another build shows as
+    /// the new one within one refresh. `None` while no daemon answers.
+    pub daemon_build: tokio::sync::watch::Receiver<Option<String>>,
 }
 
 const ATTACHMENT_REFRESH_DISPLAY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -4265,6 +4271,7 @@ const ATTACHMENT_REFRESH_DISPLAY_TIMEOUT: Duration = Duration::from_secs(5);
 /// surface says so and offers its explicit restart instead.
 pub fn maintain_attachment(client_id: String, cancellation: CancellationToken) -> Attachment {
     let (presence_tx, presence) = tokio::sync::watch::channel(DaemonPresence::Attached);
+    let (daemon_build_tx, daemon_build) = tokio::sync::watch::channel(None);
     let task = mj_core::runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -4276,17 +4283,25 @@ pub fn maintain_attachment(client_id: String, cancellation: CancellationToken) -
                         _ = cancellation.cancelled() => return,
                         result = tokio::time::timeout(ATTACHMENT_REFRESH_DISPLAY_TIMEOUT, observe_attachment(&client_id)) => {
                             match result {
-                                Ok(Ok(presence)) => presence,
+                                Ok(Ok(observed)) => observed,
                                 result => {
                                     let reason = format!("could not refresh daemon attachment: {result:?}");
                                     tracing::warn!(%reason);
-                                    DaemonPresence::Missing(reason)
+                                    (DaemonPresence::Missing(reason), None)
                                 }
                             }
                         }
                     };
+                    let (observed, observed_build) = observed;
                     // `send_if_modified` so a daemon that keeps answering does
                     // not wake the render loop every two seconds.
+                    daemon_build_tx.send_if_modified(|current| {
+                        let changed = *current != observed_build;
+                        if changed {
+                            *current = observed_build;
+                        }
+                        changed
+                    });
                     presence_tx.send_if_modified(|current| {
                         let changed = *current != observed;
                         if changed {
@@ -4298,24 +4313,33 @@ pub fn maintain_attachment(client_id: String, cancellation: CancellationToken) -
             }
         }
     });
-    Attachment { task, presence }
+    Attachment {
+        task,
+        presence,
+        daemon_build,
+    }
 }
 
-async fn observe_attachment(client_id: &str) -> Result<DaemonPresence> {
+/// One refresh: what it saw of the daemon, and the build the daemon it
+/// attached to published. A daemon that did not take the attachment is not
+/// the daemon in use, so it names no build.
+async fn observe_attachment(client_id: &str) -> Result<(DaemonPresence, Option<String>)> {
     if let Some(target) = upgraded_daemon_executable().await? {
-        return Ok(DaemonPresence::Upgraded(target));
+        return Ok((DaemonPresence::Upgraded(target), None));
     }
-    let attached = connect_existing()
-        .await?
+    let mut daemon = connect_existing().await?;
+    let build = daemon.build_version().to_owned();
+    let attached = daemon
         .http()
         .await?
         .try_attach(client_id.to_owned())
         .await?;
     if attached {
-        Ok(DaemonPresence::Attached)
+        Ok((DaemonPresence::Attached, Some(build)))
     } else {
-        Ok(DaemonPresence::Missing(
-            "daemon upgrade handoff is in progress".into(),
+        Ok((
+            DaemonPresence::Missing("daemon upgrade handoff is in progress".into()),
+            None,
         ))
     }
 }
@@ -5939,8 +5963,13 @@ esac
             }
         });
         let cancellation = CancellationToken::new();
-        let Attachment { task, mut presence } =
-            maintain_attachment("display-client".into(), cancellation.clone());
+        let Attachment {
+            task,
+            mut presence,
+            daemon_build,
+        } = maintain_attachment("display-client".into(), cancellation.clone());
+        // No refresh has attached yet, so no daemon is named as the one in use.
+        assert_eq!(*daemon_build.borrow(), None);
         assert!(
             tokio::time::timeout(Duration::from_millis(2100), presence.changed())
                 .await
@@ -5956,6 +5985,8 @@ esac
             *presence.borrow(),
             DaemonPresence::Missing("daemon upgrade handoff is in progress".into())
         );
+        // A daemon that refuses the attachment is not the daemon in use.
+        assert_eq!(*daemon_build.borrow(), None);
         control.await.unwrap();
         api.abort();
         cancellation.cancel();

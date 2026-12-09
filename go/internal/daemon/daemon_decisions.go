@@ -1,0 +1,50 @@
+package daemon
+
+import (
+	"context"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+func (r *RuntimeState) ProposeDecision(ctx context.Context, in store.ProposeDecisionInput) (store.ProposeDecisionOutcome, error) {
+	return apiBlocking(ctx, "propose decision", func() (store.ProposeDecisionOutcome, error) {
+		out, err := store.ProposeDecision(in)
+		if err == nil {
+			r.publishRevision()
+		}
+		return out, err
+	})
+}
+func (r *RuntimeState) AppendDecisionContext(ctx context.Context, in store.AppendDecisionContextInput) (core.DecisionCard, error) {
+	return apiBlocking(ctx, "append decision context", func() (core.DecisionCard, error) {
+		out, err := store.AppendDecisionContext(in)
+		if err == nil {
+			r.publishRevision()
+		}
+		return out, err
+	})
+}
+func (r *RuntimeState) WithdrawDecision(ctx context.Context, sessionID, decisionID string) (store.WithdrawDecisionOutcome, error) {
+	return apiBlocking(ctx, "withdraw decision", func() (store.WithdrawDecisionOutcome, error) {
+		out, err := store.WithdrawDecision(sessionID, decisionID)
+		if err == nil {
+			r.publishRevision()
+		}
+		return out, err
+	})
+}
+func (r *RuntimeState) RespondDecision(ctx context.Context, in store.RespondDecisionInput) (store.RespondDecisionOutcome, error) {
+	admission, err := core.UpgradeActivityUnlessDraining("decision card response")
+	if err != nil {
+		return store.RespondDecisionOutcome{}, err
+	}
+	return apiBlocking(ctx, "respond decision", func() (store.RespondDecisionOutcome, error) {
+		defer admission.Release()
+		out, err := store.RespondDecision(in)
+		if err == nil {
+			r.publishRevision()
+		}
+		return out, err
+	})
+}

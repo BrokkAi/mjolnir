@@ -8,7 +8,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -112,7 +114,7 @@ func projectEvent(tx *Transaction, session string, seq uint64, atMs int64, event
 				session, int64(requested), period); err != nil {
 				return err
 			}
-			body = core.MailboxEventBodyOperatorAway{Request: request}
+			body = core.NewOperatorAwayForm(request)
 		} else {
 			body = core.MailboxEventBodyOperatorBack{Requests: []string{request}}
 		}
@@ -127,6 +129,33 @@ func projectEvent(tx *Transaction, session string, seq uint64, atMs int64, event
 		}
 	}
 	return nil
+}
+
+// pruneCardNotices resolves undelivered rows through the outbox state machine.
+func pruneCardNotices(tx *Transaction, pattern, reason string) (map[string]string, error) {
+	type candidate struct {
+		key, session string
+		row          core.OutboxRow
+	}
+	rows, err := valuesQueryMap(tx, `SELECT o.event_key,o.target_session_id,o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.event_key LIKE ?1 AND o.accepted_at IS NULL AND o.failure IS NULL`, []any{pattern}, func(rows *sql.Rows) (candidate, error) {
+		var c candidate
+		err := rows.Scan(append([]any{&c.key, &c.session}, outboxRowDests(&c.row)...)...)
+		return c, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	uncertain := make(map[string]string)
+	for _, c := range rows {
+		decision := core.ApplyRow(&c.row, core.RowEventPrune{Reason: reason})
+		if _, ok := decision.(core.RowDecisionUncertain); ok {
+			uncertain[c.key] = c.session
+		}
+		if err = writeRowDecision(tx, c.key, decision); err != nil {
+			return nil, err
+		}
+	}
+	return uncertain, nil
 }
 
 // setWith records operator presence; false when it did not change.
@@ -152,13 +181,74 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 	}
 	nextRevision := period + 1
 	if away {
+		if _, err := pruneCardNotices(tx, "operator-back-cards-%", "operator went away before return notice was delivered"); err != nil {
+			return false, err
+		}
 		if _, err := tx.Exec("UPDATE operator_away SET away=1,revision=?1,changed_at_ms=?2 WHERE singleton=1", nextRevision, now); err != nil {
 			return false, err
+		}
+		recipients, err := valuesQueryMap(tx, `SELECT DISTINCT d.session_id FROM decision_cards d JOIN sessions s ON s.session_id=d.session_id
+            WHERE d.status='open' AND s.archived=0 AND s.state IN ('running','disconnected','provisioning','checkpointing','parked')
+            AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id=s.session_id)`, nil, func(rows *sql.Rows) (string, error) {
+			var id string
+			err := rows.Scan(&id)
+			return id, err
+		})
+		if err != nil {
+			return false, err
+		}
+		for _, session := range recipients {
+			headlines, err := valuesQueryMap(tx, `SELECT headline FROM decision_cards WHERE session_id=?1 AND status='open' ORDER BY created_at_ms DESC,decision_id LIMIT 8`, []any{session}, func(rows *sql.Rows) (string, error) { var h string; err := rows.Scan(&h); return h, err })
+			if err != nil {
+				return false, err
+			}
+			event := core.MailboxEvent{Key: fmt.Sprintf("operator-away-cards-%s-%d", session, nextRevision), Source: "operator_away", Wake: true, CreatedAtMs: uint64(max(now, 0)), Body: core.NewOperatorAwayOpenCards(headlines)}
+			data, err := databaseMarshalJSON(event)
+			if err != nil {
+				return false, err
+			}
+			if _, err = EnqueueMailboxEventWith(tx, event.Key, session, string(data), true, false); err != nil {
+				return false, err
+			}
 		}
 		if _, err := tx.Exec("DELETE FROM operator_away_requests WHERE resolved_seq IS NOT NULL"); err != nil {
 			return false, err
 		}
 	} else {
+		uncertain, err := pruneCardNotices(tx, "operator-away-cards-%", "operator returned before away notice was delivered")
+		if err != nil {
+			return false, err
+		}
+		notified := make(map[string]bool)
+		for key, session := range uncertain {
+			if key == fmt.Sprintf("operator-away-cards-%s-%d", session, period) {
+				notified[session] = true
+			}
+		}
+		sessions, err := valuesQueryMap(tx, `SELECT target_session_id FROM mailbox_outbox WHERE accepted_at IS NOT NULL AND failure IS NULL AND event_key = 'operator-away-cards-' || target_session_id || '-' || ?1 UNION SELECT session_id FROM decision_cards WHERE status='open' AND proposed_away_period=?1`, []any{period}, func(rows *sql.Rows) (string, error) { var id string; err := rows.Scan(&id); return id, err })
+		if err != nil {
+			return false, err
+		}
+		for _, id := range sessions {
+			notified[id] = true
+		}
+		cardSessions := make(map[string][]string)
+		for session := range notified {
+			var eligible bool
+			if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.session_id=?1 AND s.archived=0 AND s.state IN ('running','disconnected','provisioning','checkpointing','parked') AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id=s.session_id))`, session).Scan(&eligible); err != nil {
+				return false, err
+			}
+			if !eligible {
+				continue
+			}
+			headlines, e := valuesQueryMap(tx, `SELECT headline FROM decision_cards WHERE session_id=?1 AND status='open' ORDER BY created_at_ms DESC,decision_id LIMIT 8`, []any{session}, func(rows *sql.Rows) (string, error) { var h string; err := rows.Scan(&h); return h, err })
+			if e != nil {
+				return false, e
+			}
+			if len(headlines) > 0 {
+				cardSessions[session] = headlines
+			}
+		}
 		type recipient struct {
 			session  string
 			lastAway uint64
@@ -231,9 +321,24 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 			if requests == nil {
 				requests = []string{}
 			}
+			body := core.MailboxEventBodyOperatorBack{Requests: requests}
 			if err := enqueue(tx, recipient.session, fmt.Sprintf("operator-back-%d-%s", period, recipient.session),
-				core.EpochMillis(), core.MailboxEventBodyOperatorBack{Requests: requests}); err != nil {
+				core.EpochMillis(), body); err != nil {
 				return false, err
+			}
+		}
+		// Card return notices keep their own key family so the next
+		// away transition prunes every undelivered one by prefix, leaving
+		// form notices untouched.
+		for _, session := range slices.Sorted(maps.Keys(cardSessions)) {
+			headlines := cardSessions[session]
+			event := core.MailboxEvent{Key: fmt.Sprintf("operator-back-cards-%s-%d", session, period), Source: "operator_away", Wake: false, CreatedAtMs: uint64(max(now, 0)), Body: core.NewOperatorBackOpenCards(headlines)}
+			data, e := databaseMarshalJSON(event)
+			if e != nil {
+				return false, e
+			}
+			if _, e = EnqueueMailboxEventWith(tx, event.Key, session, string(data), false, false); e != nil {
+				return false, e
 			}
 		}
 		if _, err := tx.Exec("UPDATE operator_away SET away=0,revision=?1,changed_at_ms=?2 WHERE singleton=1", nextRevision, now); err != nil {

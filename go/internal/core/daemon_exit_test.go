@@ -96,7 +96,10 @@ func TestDaemonExitRecordReplacesAtomicallyAndFormatsWaitStatus(t *testing.T) {
 	if got := FormatExitReason(&record); got != "terminated by signal SIGKILL (9)" {
 		t.Fatalf("reason = %q", got)
 	}
-	originalFile, err := os.Open(path)
+	// Held as ReadDaemonExitRecord holds it: on Windows that shares the file
+	// for deletion, as Rust's File::open did, where os.Open would refuse the
+	// replacement below.
+	originalFile, err := openForReading(path)
 	if err != nil {
 		t.Fatal(err)
 	}

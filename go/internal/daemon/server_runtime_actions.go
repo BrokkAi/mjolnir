@@ -318,6 +318,9 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		}
 		_, err = session.Submit(ctx, commandID, core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: action.QueueID})
 		return err
+	case server.ControllerActionRespondDecision:
+		_, err := services.daemonRuntime.RespondDecision(ctx, store.RespondDecisionInput{SessionID: action.SessionID, DecisionID: action.DecisionID, Kind: action.Kind, OptionID: action.OptionID, Note: action.Note})
+		return err
 	case server.ControllerActionRespondElicitation:
 		sessionID, elicitationID := action.SessionID, action.ElicitationID
 		if target, found := services.daemonRuntime.ReviewHost().QuestionTarget(ctx, sessionID, elicitationID); found {

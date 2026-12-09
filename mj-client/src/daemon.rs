@@ -1531,6 +1531,11 @@ impl DaemonClient {
         self.metadata.pid
     }
 
+    /// The `build_version` the connected daemon published.
+    pub fn build_version(&self) -> &str {
+        &self.metadata.build_version
+    }
+
     /// Connector-owned SSH origin; never inferred from daemon-host placement.
     pub fn connector(&self) -> Option<&std::sync::Arc<connector::DaemonConnector>> {
         self.connector.as_ref()
