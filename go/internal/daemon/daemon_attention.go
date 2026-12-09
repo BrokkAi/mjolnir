@@ -180,6 +180,11 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 	var previousViews core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 	previousClosing := map[string]struct{}{}
 	retryIDs := map[string]struct{}{}
+	// fencedUntilEligible are sessions whose prune was fenced while they
+	// took no live submission. They are reconsidered on every revision
+	// until they take one again: a close hold that is taken and released
+	// between two revisions leaves no change to notice (#1818).
+	fencedUntilEligible := map[string]struct{}{}
 	retriedFenced := map[string]uint64{}
 	attempted := map[string]uint64{}
 	tasks := async.NewJoinSet[*fencedPrune]()
@@ -225,6 +230,9 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 				changed[id] = struct{}{}
 			}
 			retryIDs = map[string]struct{}{}
+			for id := range fencedUntilEligible {
+				changed[id] = struct{}{}
+			}
 			eligible := map[string]struct{}{}
 			for id := range changed {
 				var active *core.CloseKind
@@ -243,6 +251,7 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 			var command core.RelayCommand
 			var through uint64
 			candidate := false
+			waitsForEligibility := false
 			record, view := records.GetShared(id), views.GetShared(id)
 			if record != nil && view != nil && view.Operational != nil {
 				live := view.Operational.Get()
@@ -254,6 +263,10 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 				if view.Connected && hasReadEntry && eligible {
 					commandID, command, through, candidate = sessionruntime.NotificationsRead(live, viewed)
 				}
+				waitsForEligibility = view.Connected && hasReadEntry && !eligible
+			}
+			if !waitsForEligibility {
+				delete(fencedUntilEligible, id)
 			}
 			if !candidate {
 				delete(attempted, id)
@@ -313,6 +326,9 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 						delete(attempted, fenced.id)
 					}
 					allowed := withOwner(state, func(owner *runtimeStateOwner) bool { return owner.allowsLiveSubmission(fenced.id) })
+					if !allowed {
+						fencedUntilEligible[fenced.id] = struct{}{}
+					}
 					if allowed {
 						previous, retried := retriedFenced[fenced.id]
 						retriedFenced[fenced.id] = fenced.through
