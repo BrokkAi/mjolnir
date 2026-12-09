@@ -3796,8 +3796,14 @@ impl Controller {
         let requests = if move_operation.is_none() {
             SessionResumeOptions { additional_mounts: additional_mounts.clone(), resource_allocation: resource_allocation.clone(), discard_queue }
         } else { SessionResumeOptions { additional_mounts: None, resource_allocation: None, discard_queue } };
+        // A session with no size of its own, such as an imported one, takes
+        // the size a Move would give it; a container target refuses a launch
+        // without one. The daemon reserves capacity with the same rule.
+        let inherited_size = previous.resource_allocation.clone().or_else(|| {
+            super::move_session::default_container_allocation(&self.state, &target_template)
+        });
         let (resource_allocation, additional_mounts, destination_notice) = destination_settings(
-            &target_template, previous.resource_allocation.clone(), previous.additional_mounts.clone(),
+            &target_template, inherited_size, previous.additional_mounts.clone(),
             resource_allocation, additional_mounts,
         );
         ensure!(
