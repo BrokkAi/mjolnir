@@ -188,9 +188,9 @@ func TestStartupConfigurationRetryHandlesRecordedRejectionAndSyncFailure(t *test
 		return
 	}
 	for _, tc := range []struct {
-		name                string
-		optional, syncFails bool
-	}{{"required-rejection", false, false}, {"optional-rejection", true, false}, {"sync-failure", false, true}} {
+		name                           string
+		optional, syncFails, cancelled bool
+	}{{"required-rejection", false, false, false}, {"optional-rejection", true, false, false}, {"sync-failure", false, true, false}, {"optional-sync-failure", true, true, false}, {"optional-cancelled", true, true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := "retry-" + tc.name
 			manager := newTestRemoteManager(t, id)
@@ -223,8 +223,10 @@ func TestStartupConfigurationRetryHandlesRecordedRejectionAndSyncFailure(t *test
 				err      error
 			}
 			done := make(chan result, 1)
+			callCtx, cancelCall := context.WithCancel(t.Context())
+			defer cancelCall()
 			go func() {
-				ordinal, accepted, err := state.runStartupStep(t.Context(), id, handle, store.StartupStepConfigure{Key: "model", Value: "gpt-5-codex", Optional: tc.optional}, commandID, true)
+				ordinal, accepted, err := state.runStartupStep(callCtx, id, handle, store.StartupStepConfigure{Key: "model", Value: "gpt-5-codex", Optional: tc.optional}, commandID, true)
 				done <- result{ordinal, accepted, err}
 			}()
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -241,7 +243,9 @@ func TestStartupConfigurationRetryHandlesRecordedRejectionAndSyncFailure(t *test
 			if tc.syncFails {
 				syncErr = errors.New("worker sync unavailable")
 			}
-			if !syncRequest.Reply.Send(syncErr) {
+			if tc.cancelled {
+				cancelCall()
+			} else if !syncRequest.Reply.Send(syncErr) {
 				t.Fatal("sync reply was not accepted")
 			}
 			var got result
@@ -255,6 +259,14 @@ func TestStartupConfigurationRetryHandlesRecordedRejectionAndSyncFailure(t *test
 			}
 			var rejected *startupRejected
 			switch {
+			case tc.cancelled:
+				if !errors.Is(got.err, context.Canceled) {
+					t.Fatalf("cancelled reconciliation = %v", got.err)
+				}
+			case tc.syncFails && tc.optional:
+				if got.err != nil {
+					t.Fatalf("optional sync failure = %v", got.err)
+				}
 			case tc.syncFails:
 				if got.err == nil || errors.As(got.err, &rejected) {
 					t.Fatalf("sync failure = %v", got.err)

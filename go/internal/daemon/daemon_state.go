@@ -1314,18 +1314,25 @@ func (r *RuntimeState) runStartupStep(ctx context.Context, sessionID string, han
 		sessionClient := handle.Client()
 		if retrying {
 			// Reconcile the durable worker result before replaying an uncertain command.
-			if err := sessionClient.SyncNow(ctx); err != nil {
-				return 0, false, err
-			}
 			type configResult struct {
 				rejection *string
 				done      bool
 			}
-			result, err := blocking(ctx, func() (configResult, error) {
-				rejection, done, err := store.LoadConfigResult(sessionID, commandID)
-				return configResult{rejection: rejection, done: done}, err
-			})
+			reconcile := func() (configResult, error) {
+				if err := sessionClient.SyncNow(ctx); err != nil {
+					return configResult{}, err
+				}
+				return blocking(ctx, func() (configResult, error) {
+					rejection, done, err := store.LoadConfigResult(sessionID, commandID)
+					return configResult{rejection: rejection, done: done}, err
+				})
+			}
+			result, err := reconcile()
 			if err != nil {
+				if typed.Optional && ctx.Err() == nil {
+					slog.Warn("optional startup configuration reconciliation did not settle", "key", typed.Key, "value", typed.Value, "error", err)
+					return 0, false, nil
+				}
 				return 0, false, err
 			}
 			if result.done {
