@@ -232,6 +232,11 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
             continue
     else:
         raise ScenarioFailure("session did not suspend after confirmations")
+    tmux.wait_until(
+        lambda: "Interrupt & suspend" not in tmux.capture()
+        and "Suspend session?" not in tmux.capture(),
+        "suspend confirmation dismissed",
+    )
     lab.wait_snapshot(lambda value: any(row["id"] == session_id and row["state"] == "suspended" for row in value["sessions"]), "session suspended with recovery copy")
     record(tmux, evidence, "stop-command-dismissed", "Close palette; reopen, Enter on Suspend session, confirm", "Closing the palette retains the session; running the command and confirming suspends it")
     from tui_review_discovery import exercise_offline_cancel
@@ -263,12 +268,21 @@ def stop_and_resume(lab, tmux, evidence, session_id, dialogs_only=False):
     # pressing Resume until the wizard dismisses.
     for _ in range(40):
         # A previous click may already have dismissed the wizard (its
-        # preflight finished between iterations); never click a Resume
-        # button that is no longer there.
+        # preflight finished between iterations); capture fresh and treat
+        # a vanished button as a dismissal to re-check rather than waiting
+        # out the full click timeout on a closed wizard.
         screen = tmux.capture()
-        if "Resume · 3/3 review" not in screen and "  Resume  " not in screen:
+        if "Resume · 3/3 review" not in screen:
             break
-        click(tmux, "  Resume  ")
+        try:
+            time.sleep(0.3 * TIMEOUT_SCALE)
+            fresh = tmux.capture()
+            if "Resume · 3/3 review" not in fresh:
+                break
+            x, y = locate_text(fresh, "  Resume  ", last=True)
+            tmux.mouse_click(x + 2, y)
+        except ScenarioFailure:
+            continue
         try:
             tmux.wait_until(
                 lambda: "Resume · 3/3 review" not in tmux.capture(),
