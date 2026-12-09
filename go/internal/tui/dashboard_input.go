@@ -387,9 +387,9 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 		case inputMouseLeftDown(mouse):
 			d.focus = FocusNotifications
 		case inputMouseWheel(mouse, tea.MouseWheelUp):
-			d.wheelPriority(-1, column, row)
+			d.wheelPriority(-1)
 		case inputMouseWheel(mouse, tea.MouseWheelDown):
-			d.wheelPriority(1, column, row)
+			d.wheelPriority(1)
 		default:
 			return DashboardActionNone{}
 		}

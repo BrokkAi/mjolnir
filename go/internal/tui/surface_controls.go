@@ -28,8 +28,14 @@ type SurfaceControl interface {
 // SurfaceControlCommand runs a registry command.
 type SurfaceControlCommand CommandId
 
-// SurfaceControlNotification is a notification card's action.
-type SurfaceControlNotification CommandId
+// SurfaceControlNotification is one card's action. Several cards are on
+// screen at once, so a control names its card, not just its command.
+type SurfaceControlNotification struct {
+	Command CommandId
+	// SessionID and DecisionID name the card, as [priorityCardKey] does.
+	SessionID  string
+	DecisionID string
+}
 
 // SurfaceControlFooter is a footer hint that runs its command.
 type SurfaceControlFooter CommandId
@@ -187,7 +193,7 @@ func (d *DashboardState) handleSurfaceMouse(mouse tea.MouseMsg) (DashboardAction
 	if leftPress {
 		d.notifications.gesture = nil
 		for _, gesture := range d.notifications.controls {
-			if d.surfaceForm.IsArmed(SurfaceControlNotification(gesture.command)) {
+			if d.surfaceForm.IsArmed(gesture.control()) {
 				found := gesture
 				d.notifications.gesture = &found
 				break
@@ -215,10 +221,10 @@ func (d *DashboardState) activateSurfaceControl(control SurfaceControl) Dashboar
 	case SurfaceControlNotification:
 		gesture := d.notifications.gesture
 		d.notifications.gesture = nil
-		if gesture == nil || gesture.command != CommandId(control) {
+		if gesture == nil || gesture.control() != control {
 			return DashboardActionNone{}
 		}
-		return d.activateNotification(*gesture)
+		return d.activateCardGesture(*gesture)
 	case SurfaceControlDecision:
 		return d.activateDecisionControl(control)
 	case SurfaceControlCommand:

@@ -1,6 +1,7 @@
 // Tests of the Priority centerpiece (#1891): the pinned Sessions row, the
-// chronological deck and its filter, the review check-in card, what survives
-// a trip to a session, and the `N waiting` chip.
+// chronological stream of fully drawn cards and its Activity and Decisions
+// tabs, the review check-in card, what survives a trip to a session, and the
+// `N waiting` chip.
 
 package tui
 
@@ -45,8 +46,9 @@ func decisionAt(id, sessionID string, createdAtMs int64) core.DecisionCard {
 	return card
 }
 
-// The deck lists everything by time, newest first, whatever kind it is. A tie
-// goes to the Decision Card, and two cards of one kind to the lower id.
+// The Activity tab lists everything by time, newest first, whatever kind it
+// is. A tie goes to the Decision Card, and two cards of one kind to the lower
+// id.
 func TestPriorityDeckInterleavesDecisionsAndNotificationsNewestFirst(t *testing.T) {
 	dashboard := priorityDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{
@@ -71,26 +73,28 @@ func TestPriorityDeckInterleavesDecisionsAndNotificationsNewestFirst(t *testing.
 		t.Fatalf("after Skip %q, want %q", got, want)
 	}
 
-	// Decisions only keeps just the Decision Cards, in the same order, and
-	// the count of what waits does not shrink with it.
-	dashboard.SetPriorityFilter(PriorityFilterDecisions)
-	want = []string{"dec_a", "dec_b", "dec_t", "dec_z"}
+	// The Decisions tab keeps just the Decision Cards, a session's together:
+	// d1 and d2 both have an unskipped card as new as 25 ms, so the session id
+	// breaks the tie, and inside d1 the skipped dec_z follows dec_b. The count
+	// of what waits does not shrink with the tab.
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	want = []string{"dec_b", "dec_z", "dec_a", "dec_t"}
 	if got := entryIDs(dashboard); !slices.Equal(got, want) {
-		t.Fatalf("Decisions only %q, want %q", got, want)
+		t.Fatalf("Decisions tab %q, want %q", got, want)
 	}
 	if dashboard.PriorityWaiting() != 7 {
 		t.Fatalf("waiting %d", dashboard.PriorityWaiting())
 	}
-	// Alt+a flips the filter back.
+	// Alt+a flips the tab back.
 	dashboard.HandleKey(altKey('a'))
-	if dashboard.PriorityFilter() != PriorityFilterAll || len(entryIDs(dashboard)) != 7 {
-		t.Fatal("Alt+a returns to All")
+	if dashboard.PriorityTab() != PriorityTabActivity || len(entryIDs(dashboard)) != 7 {
+		t.Fatal("Alt+a returns to Activity")
 	}
 }
 
 // A session's open Decision Card does not stand in for its other cards: a
 // prose question asked about something else, and a session with a review
-// check-in, keep their notification beside the card. Only Decisions only
+// check-in, keep their notification beside the card. Only the Decisions tab
 // leaves them out.
 func TestAPriorityDecisionCardLeavesTheSessionsOtherCardsAlone(t *testing.T) {
 	dashboard := priorityDashboard()
@@ -100,17 +104,18 @@ func TestAPriorityDecisionCardLeavesTheSessionsOtherCardsAlone(t *testing.T) {
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_q1", "q1", 60), checkin})
 	want := []string{"dec_q1", "dec_review", "q1", "q2", "i1"}
 	if got := entryIDs(dashboard); !slices.Equal(got, want) {
-		t.Fatalf("All %q, want %q", got, want)
+		t.Fatalf("Activity %q, want %q", got, want)
 	}
-	dashboard.SetPriorityFilter(PriorityFilterDecisions)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
 	if got, want := entryIDs(dashboard), []string{"dec_q1", "dec_review"}; !slices.Equal(got, want) {
-		t.Fatalf("Decisions only %q, want %q", got, want)
+		t.Fatalf("Decisions %q, want %q", got, want)
 	}
 }
 
-// However many cards wait, the expanded card keeps rows for its message, and
-// a taller terminal gives the extra rows to it rather than to previews.
-func TestTheExpandedPriorityCardKeepsItsMessageWhenManyCardsWait(t *testing.T) {
+// Every card is drawn in full, one under another, however many wait: nothing
+// folds into a one-row preview, and a short viewport shows a window of the
+// same stream rather than fewer, smaller cards.
+func TestPriorityDrawsEveryCardInFullAndTheViewportIsAWindowOfTheStream(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	dashboard.state.Mut().Sessions.Clear()
 	for index := range 25 {
@@ -131,21 +136,29 @@ func TestTheExpandedPriorityCardKeepsItsMessageWhenManyCardsWait(t *testing.T) {
 	}
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
-	expanded := func(height int) int {
-		terminal := newRatatuiTestTerminal(100, height)
-		lines := terminal.drawPriority(dashboard, map[string]*chat.ActiveChat{})
-		// The newest waiter leads and is expanded.
-		if !anyLineContains(lines, "Question body for waiter 24?") {
-			t.Fatalf("height %d lost the selected message:\n%s", height, strings.Join(lines, "\n"))
+	count := func(lines []string, text string) int {
+		total := 0
+		for _, line := range lines {
+			if strings.Contains(line, text) {
+				total++
+			}
 		}
-		buttons := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "Go to Session") })
-		if buttons < 0 {
-			t.Fatalf("height %d lost the buttons", height)
-		}
-		return buttons
+		return total
 	}
-	if short, tall := expanded(20), expanded(44); tall <= short {
-		t.Fatalf("expanded card ends at row %d on 20 rows and %d on 44: the extra rows went to previews", short, tall)
+	tall := newRatatuiTestTerminal(100, 60).drawPriority(dashboard, map[string]*chat.ActiveChat{})
+	// The newest waiter leads; each card on screen has its message, its Quick
+	// reply and its buttons.
+	for _, want := range []string{"Question body for waiter 24?", "Question body for waiter 23?", "Question body for waiter 22?"} {
+		if !anyLineContains(tall, want) {
+			t.Fatalf("a card is missing %q:\n%s", want, strings.Join(tall, "\n"))
+		}
+	}
+	if cards := count(tall, "Go to Session"); cards < 3 || count(tall, "Quick reply:") < cards {
+		t.Fatalf("%d cards with buttons and %d Quick replies:\n%s", cards, count(tall, "Quick reply:"), strings.Join(tall, "\n"))
+	}
+	short := newRatatuiTestTerminal(100, 12).drawPriority(dashboard, map[string]*chat.ActiveChat{})
+	if !anyLineContains(short, "Question body for waiter 24?") || !anyLineContains(short, "▼") {
+		t.Fatalf("a short viewport shows the head of the same stream, with a mark for what is below:\n%s", strings.Join(short, "\n"))
 	}
 }
 
@@ -233,16 +246,17 @@ func TestThePriorityRowIsPinnedFirstAndSwitchesTheViewport(t *testing.T) {
 }
 
 // Priority keeps its place when the person goes to a session and comes back:
-// the selected card, the scroll, the filter, and what they were typing.
+// the active card, the scroll, the tab, and what they were typing. Each tab
+// keeps its own.
 func TestPriorityRemembersItsStateAcrossGoToSession(t *testing.T) {
 	dashboard := priorityDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40), decisionAt("dec_2", "d2", 35)})
-	// dec_1, dec_2, q1, q2, i1: choose the third card, scroll it, type to it.
+	// dec_1, dec_2, q1, q2, i1: choose the third card, type to it, scroll it.
 	dashboard.HandleKey(altKey(']'))
 	dashboard.HandleKey(altKey(']'))
 	drawn(dashboard, 140, 50)
 	if got := entryIDs(dashboard)[0]; got != "q1" {
-		t.Fatalf("selected %q", got)
+		t.Fatalf("active %q", got)
 	}
 	var long []string
 	for i := range 80 {
@@ -250,13 +264,14 @@ func TestPriorityRemembersItsStateAcrossGoToSession(t *testing.T) {
 	}
 	text := strings.Join(long, "\n")
 	mutableSessionDetail(dashboard, "q1").lastAgentMessage = &text
+	typeDecisionText(dashboard, "draft for q1")
 	drawn(dashboard, 140, 50)
 	dashboard.scrollNotification(7)
 	drawn(dashboard, 140, 50)
-	scroll := dashboard.notifications.scroll
-	typeDecisionText(dashboard, "draft for q1")
-	dashboard.SetPriorityFilter(PriorityFilterAll)
-	top := dashboard.notifications.priority.top
+	scroll := dashboard.notifications.priority.current().scroll
+	if scroll == 0 {
+		t.Fatal("the stream did not scroll")
+	}
 
 	// Go to Session shows that session's conversation.
 	dashboard.HandleKey(altKey('g'))
@@ -274,22 +289,30 @@ func TestPriorityRemembersItsStateAcrossGoToSession(t *testing.T) {
 	if got := entryIDs(dashboard)[0]; got != "q1" {
 		t.Fatalf("returned to %q", got)
 	}
-	if dashboard.notifications.scroll != scroll || dashboard.notifications.priority.top != top {
-		t.Fatalf("scroll %d top %d, want %d and %d", dashboard.notifications.scroll, dashboard.notifications.priority.top, scroll, top)
+	if got := dashboard.notifications.priority.current().scroll; got != scroll {
+		t.Fatalf("scroll %d, want %d", got, scroll)
 	}
 	if draft := dashboard.quickReplyMut("q1").editor.SingleLinePromptText(); draft != "draft for q1" {
 		t.Fatalf("draft %q", draft)
 	}
-	if dashboard.PriorityFilter() != PriorityFilterAll {
-		t.Fatal("the filter changed")
-	}
 
-	// The filter survives too.
-	dashboard.SetPriorityFilter(PriorityFilterDecisions)
+	// The other tab has a place of its own: switching never carries the
+	// active card or the scroll over, and coming back finds them as left.
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	drawn(dashboard, 140, 50)
+	if tab := dashboard.notifications.priority.current(); tab.active != nil || tab.scroll != 0 {
+		t.Fatalf("the Decisions tab starts from %#v", *tab)
+	}
+	dashboard.HandleKey(altKey(']'))
 	dashboard.HandleKey(altKey('g'))
 	dashboard.ShowPriority()
-	if dashboard.PriorityFilter() != PriorityFilterDecisions {
-		t.Fatal("the filter was lost")
+	if dashboard.PriorityTab() != PriorityTabDecisions || entryIDs(dashboard)[0] != "dec_2" {
+		t.Fatalf("the Decisions tab came back on %v at %q", dashboard.PriorityTab(), entryIDs(dashboard)[0])
+	}
+	dashboard.SetPriorityTab(PriorityTabActivity)
+	drawn(dashboard, 140, 50)
+	if got := entryIDs(dashboard)[0]; got != "q1" || dashboard.notifications.priority.current().scroll != scroll {
+		t.Fatalf("Activity came back on %q at %d", got, dashboard.notifications.priority.current().scroll)
 	}
 }
 
@@ -319,17 +342,23 @@ func TestAReviewCheckinHasNoDismissal(t *testing.T) {
 	checkin.CreatedAtMs = time.Now().UnixMilli()
 	dashboard.SetDecisionCards([]core.DecisionCard{checkin, decisionFixtureCard("dec_plain", "d2")})
 	dashboard.focus = FocusNotifications
-	lines := drawn(dashboard, 140, 50)
+	lines := drawn(dashboard, 140, 70)
 	text := strings.Join(lines, "\n")
 	for _, want := range []string{"Review check-in (round 3)", "mj-1891-worktree", "Go to Session", "Skip"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q missing:\n%s", want, text)
 		}
 	}
-	// The expanded check-in has no Dismiss button; the next card does.
-	expanded := strings.Join(lines[:strings.Index(text, "DECISION")/140+1], "\n")
-	if strings.Contains(expanded, "Dismiss") {
-		t.Fatalf("the check-in offers Dismiss:\n%s", expanded)
+	// The check-in's buttons row has no Dismiss; the plain decision's, drawn
+	// under it in the same stream, does.
+	var buttons []string
+	for _, line := range lines {
+		if strings.Contains(line, "Go to Session") {
+			buttons = append(buttons, line)
+		}
+	}
+	if len(buttons) < 2 || strings.Contains(buttons[0], "Dismiss") || !strings.Contains(buttons[1], "Dismiss") {
+		t.Fatalf("buttons rows %q:\n%s", buttons, text)
 	}
 	if availability := spec(CommandIdNotificationClear).available(dashboard); availability != (AvailabilityHidden{}) {
 		t.Fatalf("Clear availability %#v", availability)
@@ -449,9 +478,9 @@ func TestAShowSessionRequestWithAPlacementShowsTheSessionInTheOneViewport(t *tes
 	}
 }
 
-// The checked-in golden: the deck with its expanded card and neighbours, the
-// filter, the empty Decisions-only hint, a review check-in, and a conversation
-// carrying the waiting chip.
+// The checked-in golden: the Activity stream of full cards with its rail, the
+// Decisions tab grouped by session, the empty Decisions hint, a review
+// check-in, and a conversation carrying the waiting chip.
 func TestGoldenPriorityViewport(t *testing.T) {
 	var output strings.Builder
 	dashboard := priorityDashboard()
@@ -461,22 +490,22 @@ func TestGoldenPriorityViewport(t *testing.T) {
 		decisionAt("dec_2", "d2", now-4*60*1000),
 	})
 	dashboard.focus = FocusNotifications
-	renderAppendDashboardGolden(&output, "newest first: decisions and notifications interleaved", 120, 44, dashboard)
+	renderAppendDashboardGolden(&output, "Activity: decisions and notifications interleaved, newest first, every card in full", 120, 60, dashboard)
 
 	dashboard.HandleKey(altKey(']'))
 	dashboard.HandleKey(altKey(']'))
-	renderAppendDashboardGolden(&output, "the third card selected, the others stay as previews", 120, 44, dashboard)
+	renderAppendDashboardGolden(&output, "the third card active: the rail moves, the others stay drawn", 120, 30, dashboard)
 
-	dashboard.SetPriorityFilter(PriorityFilterDecisions)
-	renderAppendDashboardGolden(&output, "Decisions only", 120, 44, dashboard)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	renderAppendDashboardGolden(&output, "Decisions: one header per session, cards in full", 120, 44, dashboard)
 
 	dashboard.SetDecisionCards(nil)
-	renderAppendDashboardGolden(&output, "Decisions only with nothing decided, other cards waiting", 120, 20, dashboard)
+	renderAppendDashboardGolden(&output, "Decisions with nothing decided, other cards waiting", 120, 20, dashboard)
 
 	checkin := reviewCheckinCard()
 	checkin.CreatedAtMs = now - 3*60*1000
-	dashboard.SetPriorityFilter(PriorityFilterAll)
-	dashboard.clearPriorityPin()
+	dashboard.SetPriorityTab(PriorityTabActivity)
+	dashboard.clearPriorityActive()
 	dashboard.SetDecisionCards([]core.DecisionCard{checkin})
 	renderAppendDashboardGolden(&output, "a review check-in has no Dismiss", 120, 40, dashboard)
 
@@ -531,33 +560,111 @@ func TestRetiredPaneCommandsStayBindableAndChangeNothing(t *testing.T) {
 	}
 }
 
-// The deck is as clickable as it is keyboard-driven: a preview row selects its
-// card, and the two filter chips set the filter.
-func TestPriorityPreviewsAndFilterChipsAreClickable(t *testing.T) {
+// The stream is as clickable as it is keyboard-driven: a card's header
+// focuses it, a button or Quick reply on any card acts on that card, and the
+// two tab chips switch tabs.
+func TestPriorityCardsAndTabChipsAreClickable(t *testing.T) {
 	dashboard := priorityDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40)})
 	dashboard.focus = FocusSessions
-	drawn(dashboard, 140, 40)
+	drawn(dashboard, 140, 80)
 	if head := entryIDs(dashboard)[0]; head != "dec_1" {
 		t.Fatalf("head %q", head)
 	}
-	// dec_1, q1, q2, i1: click the preview of q2.
-	preview, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "q2"})
+	// dec_1, q1, q2, i1 are all on screen: click q2's header.
+	header, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "q2"})
 	if !ok {
-		t.Fatal("the third card has no preview row")
+		t.Fatal("the third card has no header control")
 	}
-	paneControlsClick(dashboard, uv.Pos(preview.Min.X+2, preview.Min.Y))
+	paneControlsClick(dashboard, uv.Pos(header.Min.X+2, header.Min.Y))
 	if head := entryIDs(dashboard)[0]; head != "q2" || dashboard.focus != FocusNotifications {
 		t.Fatalf("head %q focus %v", head, dashboard.focus)
 	}
-	drawn(dashboard, 140, 40)
-	chip, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlFilter, Index: int(PriorityFilterDecisions)})
+	drawn(dashboard, 140, 80)
+	chip, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlFilter, Index: int(PriorityTabDecisions)})
 	if !ok {
-		t.Fatal("no Decisions only chip")
+		t.Fatal("no Decisions chip")
 	}
 	paneControlsClick(dashboard, uv.Pos(chip.Min.X+2, chip.Min.Y))
-	if dashboard.PriorityFilter() != PriorityFilterDecisions || len(entryIDs(dashboard)) != 1 {
-		t.Fatalf("filter %v shows %q", dashboard.PriorityFilter(), entryIDs(dashboard))
+	if dashboard.PriorityTab() != PriorityTabDecisions || len(entryIDs(dashboard)) != 1 {
+		t.Fatalf("tab %v shows %q", dashboard.PriorityTab(), entryIDs(dashboard))
+	}
+}
+
+// A card's header and its Quick reply are two controls with two hitboxes:
+// registering both under one key would leave only the Quick reply's. A click
+// on either focuses the card; one in the Quick reply also keeps it in view for
+// typing.
+func TestACardsHeaderAndQuickReplyAreSeparateHitboxes(t *testing.T) {
+	dashboard := priorityDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40)})
+	dashboard.focus = FocusNotifications
+	drawn(dashboard, 140, 80)
+	// dec_1 is active; q1 and q2 are inactive and show their Quick replies.
+	for _, session := range []string{"q1", "q2"} {
+		header, headerOK := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: session, Index: priorityCardHeader})
+		reply, replyOK := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: session, Index: priorityCardReply})
+		if !headerOK || !replyOK || header.Min.Y == reply.Min.Y {
+			t.Fatalf("%s: header %v (%v) and reply %v (%v) must be on different rows", session, header, headerOK, reply, replyOK)
+		}
+	}
+	header, _ := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "q2", Index: priorityCardHeader})
+	paneControlsClick(dashboard, uv.Pos(header.Min.X+2, header.Min.Y))
+	if head := entryIDs(dashboard)[0]; head != "q2" || dashboard.notifications.priority.current().revealInput {
+		t.Fatalf("a header click focused %q", head)
+	}
+	drawn(dashboard, 140, 80)
+	// The active card's Quick reply is the keyboard's already; the inactive
+	// card's takes it.
+	reply, _ := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "q1", Index: priorityCardReply})
+	paneControlsClick(dashboard, uv.Pos(reply.Min.X+1, reply.Min.Y))
+	if head := entryIDs(dashboard)[0]; head != "q1" || !dashboard.notifications.priority.current().revealInput {
+		t.Fatalf("a Quick reply click focused %q", head)
+	}
+}
+
+// With several cards on screen a click acts on the card it landed on, whether
+// or not that card had the keyboard, and gives it the keyboard: Skip on the
+// second card skips the second card, and Send on its Quick reply sends what
+// was typed into that card.
+func TestAButtonOnAnyCardInTheStreamActsOnThatCard(t *testing.T) {
+	dashboard := priorityDashboard()
+	dashboard.focus = FocusNotifications
+	drawn(dashboard, 140, 60)
+	// q1 is active; q2 is the second card. Type into q2's own reply.
+	dashboard.quickReplyMut("q2").editor.SetDraft("answer for q2")
+	drawn(dashboard, 140, 60)
+	send := SurfaceControlNotification{Command: CommandIdNotificationSend, SessionID: "q2"}
+	area, ok := dashboard.surfaceForm.ControlArea(send)
+	if !ok || !dashboard.surfaceForm.IsEnabled(send) {
+		t.Fatalf("q2's Send is not drawn and enabled: %v", ok)
+	}
+	// The first card's Send is a different control: it is off, with no draft.
+	if first := (SurfaceControlNotification{Command: CommandIdNotificationSend, SessionID: "q1"}); dashboard.surfaceForm.IsEnabled(first) {
+		t.Fatal("q1 has no draft to send")
+	}
+	action := paneControlsClick(dashboard, uv.Pos(area.Min.X+1, area.Min.Y))
+	reply, sent := action.(DashboardActionNotificationReply)
+	if !sent || reply.SessionID != "q2" || reply.Prompt.Payload.Text != "answer for q2" {
+		t.Fatalf("Send on the second card did %#v", action)
+	}
+	if head := entryIDs(dashboard)[0]; head != "q2" {
+		t.Fatalf("the clicked card is not active: %q", head)
+	}
+
+	// Skip on a card that is not active skips that card.
+	drawn(dashboard, 140, 60)
+	skip := SurfaceControlNotification{Command: CommandIdNotificationSkip, SessionID: "i1"}
+	area, ok = dashboard.surfaceForm.ControlArea(skip)
+	if !ok {
+		t.Fatal("i1's Skip is not drawn")
+	}
+	action = paneControlsClick(dashboard, uv.Pos(area.Min.X+1, area.Min.Y))
+	if skipped, ok := action.(DashboardActionNotificationSkip); !ok || skipped.Card.SessionID != "i1" {
+		t.Fatalf("Skip on the third card did %#v", action)
+	}
+	if got, want := entryIDs(dashboard), []string{"q1", "q2", "i1"}; !slices.Equal(got, want) {
+		t.Fatalf("deck %q, want %q", got, want)
 	}
 }
 
@@ -577,15 +684,15 @@ func TestMutingASessionKeepsItsReviewCheckinOnPriority(t *testing.T) {
 	if dashboard.PriorityWaiting() != 3 {
 		t.Fatalf("waiting %d", dashboard.PriorityWaiting())
 	}
-	dashboard.SetPriorityFilter(PriorityFilterDecisions)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
 	if got, want := entryIDs(dashboard), []string{"dec_review"}; !slices.Equal(got, want) {
-		t.Fatalf("Decisions only %q, want %q", got, want)
+		t.Fatalf("Decisions %q, want %q", got, want)
 	}
 }
 
 // A session that failed or cannot be reached needs a person even though the
 // daemon publishes no card for it: it joins the deck beside the published
-// cards, as a `×` row with its reason, and Decisions only leaves it out.
+// cards, as a `×` row with its reason, and the Decisions tab leaves it out.
 func TestFailedAndUnreachableSessionsJoinPriorityBesidePublishedCards(t *testing.T) {
 	dashboard := publishedDashboard()
 	for _, fixture := range []struct {
@@ -618,73 +725,79 @@ func TestFailedAndUnreachableSessionsJoinPriorityBesidePublishedCards(t *testing
 	if waiting != 4 {
 		t.Fatalf("waiting %d, want the two published cards and the two failures", waiting)
 	}
-	dashboard.notifications.priority.selected = &priorityPin{sessionID: "broken"}
+	dashboard.focusPriorityCard(priorityCardKey{sessionID: "broken"})
 	dashboard.focus = FocusNotifications
-	text := strings.Join(drawn(dashboard, 140, 44), "\n")
-	for _, want := range []string{"× Session broken", "target exploded during launch", "× Session gone", "Go to Session", "Skip", "Ignore Session"} {
+	text := strings.Join(drawn(dashboard, 140, 70), "\n")
+	for _, want := range []string{"× Session broken", "target exploded during launch", "× Session gone", "cannot be reached", "Go to Session", "Skip", "Ignore Session"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q missing:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "Quick reply") {
-		t.Fatal("a failed session has nothing to reply to")
+	// The failure cards have no Quick reply row: nothing between a failure's
+	// header and the rule under it mentions one.
+	lines := strings.Split(text, "\n")
+	for _, header := range []string{"× Session broken", "× Session gone"} {
+		start := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, header) })
+		for _, line := range lines[start:] {
+			if strings.Contains(line, "──────") {
+				break
+			}
+			if strings.Contains(line, "Quick reply") {
+				t.Fatalf("%s has a Quick reply:\n%s", header, text)
+			}
+		}
 	}
-	// The unreachable one, expanded, says why.
-	dashboard.notifications.priority.selected = &priorityPin{sessionID: "gone"}
-	if text := strings.Join(drawn(dashboard, 140, 44), "\n"); !strings.Contains(text, "cannot be reached") {
-		t.Fatalf("no reason for the unreachable session:\n%s", text)
-	}
-	dashboard.SetPriorityFilter(PriorityFilterDecisions)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
 	if len(entryIDs(dashboard)) != 0 {
-		t.Fatalf("Decisions only shows %q", entryIDs(dashboard))
+		t.Fatalf("the Decisions tab shows %q", entryIDs(dashboard))
 	}
 	if dashboard.PriorityWaiting() != waiting {
-		t.Fatal("the count follows the filter")
+		t.Fatal("the count follows the tab")
 	}
 }
 
-// A preview's click is bound to the card it was drawn for. If the deck
-// changes between the press and the release, the release selects that card,
+// A card control's click is bound to the card it was drawn for. If the deck
+// changes between the press and the release, the release focuses that card,
 // not whichever one now sits at its old position, and a card that resolved
-// meanwhile selects nothing.
-func TestAPreviewClickFollowsItsCardWhenTheDeckChangesUnderIt(t *testing.T) {
+// meanwhile focuses nothing.
+func TestACardClickFollowsItsCardWhenTheDeckChangesUnderIt(t *testing.T) {
 	dashboard := priorityDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 40)})
 	dashboard.focus = FocusSessions
-	drawn(dashboard, 140, 40)
-	// dec_1, q1, q2, i1: press on the preview of q2.
-	preview, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "q2"})
+	drawn(dashboard, 140, 80)
+	// dec_1, q1, q2, i1: press on the header of q2.
+	header, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "q2"})
 	if !ok {
-		t.Fatal("q2 has no preview row")
+		t.Fatal("q2 has no header control")
 	}
-	at := uv.Pos(preview.Min.X+2, preview.Min.Y)
+	at := uv.Pos(header.Min.X+2, header.Min.Y)
 	dashboard.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseLeft}, at))
 	// A newer card arrives above q2 before the release.
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_new", "d2", 90), decisionAt("dec_1", "d1", 40)})
 	dashboard.HandleMouse(mouseAt(tea.MouseReleaseMsg{Button: tea.MouseLeft}, at))
 	if head := entryIDs(dashboard)[0]; head != "q2" {
-		t.Fatalf("the click selected %q, not the card it pressed", head)
+		t.Fatalf("the click focused %q, not the card it pressed", head)
 	}
 
-	// A card that resolves between press and release selects nothing.
-	dashboard.clearPriorityPin()
-	drawn(dashboard, 140, 40)
-	preview, ok = dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "i1"})
+	// A card that resolves between press and release focuses nothing.
+	dashboard.clearPriorityActive()
+	drawn(dashboard, 140, 80)
+	header, ok = dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlCard, SessionID: "i1"})
 	if !ok {
-		t.Fatal("i1 has no preview row")
+		t.Fatal("i1 has no header control")
 	}
-	at = uv.Pos(preview.Min.X+2, preview.Min.Y)
+	at = uv.Pos(header.Min.X+2, header.Min.Y)
 	dashboard.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseLeft}, at))
 	dashboard.notificationDismissals.Mut().Insert("i1", core.NotificationDismissalReadThrough{Value: 99})
 	dashboard.state.Mut().Sessions.GetMut("i1").NotificationsIgnored = true
 	dashboard.HandleMouse(mouseAt(tea.MouseReleaseMsg{Button: tea.MouseLeft}, at))
 	if head := entryIDs(dashboard)[0]; head != "dec_new" {
-		t.Fatalf("a resolved card's click selected %q", head)
+		t.Fatalf("a resolved card's click focused %q", head)
 	}
 }
 
-// Skipping a notification, then a decision under Decisions only, keeps the
-// notification deferred when All returns.
+// Skipping a notification, then a decision on the Decisions tab, keeps the
+// notification deferred when Activity returns.
 func TestASkippedNotificationSurvivesSkippingADecisionUnderTheFilter(t *testing.T) {
 	dashboard := priorityDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 5), decisionAt("dec_2", "d2", 4)})
@@ -694,9 +807,9 @@ func TestASkippedNotificationSurvivesSkippingADecisionUnderTheFilter(t *testing.
 		t.Fatalf("head %q", got)
 	}
 	dashboard.HandleKey(altKey('s')) // skip q1
-	dashboard.SetPriorityFilter(PriorityFilterDecisions)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
 	dashboard.HandleKey(altKey('s')) // skip dec_1
-	dashboard.SetPriorityFilter(PriorityFilterAll)
+	dashboard.SetPriorityTab(PriorityTabActivity)
 	want := []string{"q2", "i1", "dec_2", "q1", "dec_1"}
 	if got := entryIDs(dashboard); !slices.Equal(got, want) {
 		t.Fatalf("deck %q, want %q: q1 is still deferred", got, want)
@@ -728,8 +841,8 @@ func TestThePriorityShortcutIsNotAdvertisedOverAUserBinding(t *testing.T) {
 	}
 }
 
-// Card navigation and the filter keep working while the selected card holds
-// an interactive inline form: those keys are the deck's, not the form's.
+// Card navigation and the tab keep working while the active card holds an
+// interactive inline form: those keys are the stream's, not the form's.
 func TestPriorityNavigationKeysPassAroundAnInlineForm(t *testing.T) {
 	dashboard := priorityDashboard()
 	request := booleanQuestion("q1", false)
@@ -808,15 +921,29 @@ func TestAFailureCardNeverSubmitsOrFillsAReply(t *testing.T) {
 	}
 }
 
-// With no room for a preview row the title steps through the deck, so a
-// pointer can still reach every card.
-func TestAShortPriorityViewportStepsThroughTheDeckFromItsTitle(t *testing.T) {
+// The Decisions tab groups a session's cards under one header, and its title
+// steps from decision to decision with `‹ k/D ›`, as Alt+[ and Alt+] do: the
+// target scrolls into view even when it starts far below the window.
+func TestTheDecisionsTabStepsFromGroupToGroupAndScrollsToTheTarget(t *testing.T) {
 	dashboard := priorityDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{
+		decisionAt("dec_a", "d1", 50), decisionAt("dec_b", "d2", 40), decisionAt("dec_c", "d1", 30),
+	})
+	dashboard.SetPriorityTab(PriorityTabDecisions)
 	dashboard.focus = FocusSessions
-	terminal := newRatatuiTestTerminal(100, 12)
-	lines := terminal.drawPriority(dashboard, map[string]*chat.ActiveChat{})
-	if len(lines) == 0 || !strings.Contains(lines[0], "‹ 1/3 ›") {
-		t.Fatalf("no step buttons in the title:\n%s", strings.Join(lines, "\n"))
+	// d1 (dec_a, dec_c) then d2 (dec_b), each decision taller than the window's
+	// third.
+	if got, want := entryIDs(dashboard), []string{"dec_a", "dec_c", "dec_b"}; !slices.Equal(got, want) {
+		t.Fatalf("deck %q, want %q", got, want)
+	}
+	terminal := newRatatuiTestTerminal(100, 24)
+	chats := map[string]*chat.ActiveChat{}
+	lines := terminal.drawPriority(dashboard, chats)
+	if !strings.Contains(lines[0], "‹ 1/3 ›") || !anyLineContains(lines, "Decider d1 · ") {
+		t.Fatalf("no steps in the title, or no group header:\n%s", strings.Join(lines, "\n"))
+	}
+	if groups := strings.Count(strings.Join(lines, "\n"), "Decider d2 ("); groups > 1 {
+		t.Fatalf("a group header repeated:\n%s", strings.Join(lines, "\n"))
 	}
 	click := func(delta int) {
 		t.Helper()
@@ -825,28 +952,34 @@ func TestAShortPriorityViewportStepsThroughTheDeckFromItsTitle(t *testing.T) {
 			t.Fatalf("no step control for %d", delta)
 		}
 		paneControlsClick(dashboard, uv.Pos(area.Min.X, area.Min.Y))
-		terminal.drawPriority(dashboard, map[string]*chat.ActiveChat{})
+		lines = terminal.drawPriority(dashboard, chats)
 	}
 	head := func() string { return entryIDs(dashboard)[0] }
-	if head() != "q1" {
+	if head() != "dec_a" {
 		t.Fatalf("head %q", head())
 	}
 	click(1)
-	if head() != "q2" {
+	if head() != "dec_c" {
 		t.Fatalf("› selected %q", head())
 	}
 	click(1)
-	if head() != "i1" {
-		t.Fatalf("› selected %q", head())
+	if head() != "dec_b" || !anyLineContains(lines, "Decider d2 · hel (1)") || !strings.Contains(lines[0], "‹ 3/3 ›") {
+		t.Fatalf("› selected %q and brought its group into view:\n%s", head(), strings.Join(lines, "\n"))
+	}
+	if _, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlStep, Index: 1}); !ok || dashboard.surfaceForm.IsEnabled(SurfaceControlPriority{Kind: priorityControlStep, Index: 1}) {
+		t.Fatal("› is off on the last decision")
 	}
 	click(-1)
-	if head() != "q2" {
+	if head() != "dec_c" {
 		t.Fatalf("‹ selected %q", head())
 	}
-	// A tall viewport shows previews and no buttons.
-	lines = newRatatuiTestTerminal(100, 44).drawPriority(dashboard, map[string]*chat.ActiveChat{})
-	if strings.Contains(lines[0], "‹") {
-		t.Fatalf("step buttons beside previews: %s", lines[0])
+	// The keys do the same, from the first card to the last.
+	dashboard.focus = FocusNotifications
+	dashboard.HandleKey(altKey('['))
+	dashboard.HandleKey(altKey('['))
+	dashboard.HandleKey(altKey(']'))
+	if head() != "dec_c" || !dashboard.notifications.priority.current().reveal {
+		t.Fatalf("Alt+] selected %q", head())
 	}
 }
 
@@ -857,7 +990,7 @@ func TestPriorityReturnsToTheCardThatWasExpandedByDefault(t *testing.T) {
 	dashboard := priorityDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", 40)})
 	dashboard.focus = FocusNotifications
-	if dashboard.notifications.priority.selected != nil || entryIDs(dashboard)[0] != "dec_a" {
+	if dashboard.notifications.priority.current().active != nil || entryIDs(dashboard)[0] != "dec_a" {
 		t.Fatal("the fixture starts on the default head")
 	}
 	dashboard.HandleKey(altKey('g'))
@@ -871,10 +1004,9 @@ func TestPriorityReturnsToTheCardThatWasExpandedByDefault(t *testing.T) {
 	}
 }
 
-// The wheel scrolls the expanded card where the pointer is over it, and steps
-// through the deck anywhere else, so cards hidden below the previews are
-// reachable.
-func TestThePriorityWheelScrollsTheCardOrStepsTheDeck(t *testing.T) {
+// The wheel scrolls the one stream wherever the pointer is: it moves the
+// window, never the active card, and stops at both ends.
+func TestThePriorityWheelScrollsTheOneStream(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	dashboard.state.Mut().Sessions.Clear()
 	for index := range 12 {
@@ -900,35 +1032,38 @@ func TestThePriorityWheelScrollsTheCardOrStepsTheDeck(t *testing.T) {
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 	drawn(dashboard, 140, 44)
-	expanded := *dashboard.notifications.priorityExpandedArea
+	area := *dashboard.notificationsArea
 	if head := entryIDs(dashboard)[0]; head != "n00" {
 		t.Fatalf("head %q", head)
 	}
-	wheel := func(at uv.Position) {
-		dashboard.HandleMouse(mouseAt(tea.MouseWheelMsg{Button: tea.MouseWheelDown}, at))
+	wheel := func(kind tea.MouseButton, at uv.Position, notches int) {
+		for range notches {
+			dashboard.HandleMouse(mouseAt(tea.MouseWheelMsg{Button: kind}, at))
+		}
 		drawn(dashboard, 140, 44)
 	}
-	// Over the card: its body scrolls, the selection stays.
-	wheel(uv.Pos(expanded.Min.X+4, expanded.Min.Y+2))
-	if dashboard.notifications.scroll == 0 || entryIDs(dashboard)[0] != "n00" {
-		t.Fatalf("scroll %d head %q", dashboard.notifications.scroll, entryIDs(dashboard)[0])
+	scroll := func() int { return dashboard.notifications.priority.current().scroll }
+	for _, at := range []uv.Position{uv.Pos(area.Min.X+6, area.Min.Y+3), uv.Pos(area.Min.X+6, area.Max.Y-3)} {
+		before := scroll()
+		wheel(tea.MouseWheelDown, at, 1)
+		if scroll() != before+3 || entryIDs(dashboard)[0] != "n00" {
+			t.Fatalf("scroll %d after %d, head %q", scroll(), before, entryIDs(dashboard)[0])
+		}
 	}
-	// Over a preview row: the deck steps.
-	expanded = *dashboard.notifications.priorityExpandedArea
-	wheel(uv.Pos(expanded.Min.X+4, expanded.Max.Y))
-	if head := entryIDs(dashboard)[0]; head != "n01" {
-		t.Fatalf("head %q after the wheel over a preview", head)
+	// Enough notches reach the last card, and no further.
+	wheel(tea.MouseWheelDown, uv.Pos(area.Min.X+6, area.Min.Y+3), 400)
+	end := scroll()
+	lines := drawn(dashboard, 140, 44)
+	if !anyLineContains(lines, "body line 59") || anyLineContains(lines, "▼") {
+		t.Fatalf("the last card is not reachable (scroll %d):\n%s", end, strings.Join(lines, "\n"))
 	}
-	if dashboard.notifications.scroll != 0 {
-		t.Fatal("the new card opens at its beginning")
+	wheel(tea.MouseWheelDown, uv.Pos(area.Min.X+6, area.Min.Y+3), 1)
+	if scroll() != end {
+		t.Fatalf("scrolled past the end: %d then %d", end, scroll())
 	}
-	// Enough steps reach cards that were hidden behind the ▼ count.
-	for range 10 {
-		expanded = *dashboard.notifications.priorityExpandedArea
-		wheel(uv.Pos(expanded.Min.X+4, expanded.Max.Y))
-	}
-	if head := entryIDs(dashboard)[0]; head != "n11" {
-		t.Fatalf("the last card is not reachable: head %q", head)
+	wheel(tea.MouseWheelUp, uv.Pos(area.Min.X+6, area.Min.Y+3), 400)
+	if scroll() != 0 {
+		t.Fatalf("scroll %d at the top", scroll())
 	}
 }
 
@@ -967,7 +1102,7 @@ func TestInputQueuedBehindACardChangeWaitsForTheFrameThatDrawsIt(t *testing.T) {
 	}
 	// The filter and the way back change the card the same way.
 	dashboard.HandleKey(altKey('['))
-	dashboard.SetPriorityFilter(PriorityFilterAll)
+	dashboard.SetPriorityTab(PriorityTabActivity)
 	if !dashboard.NotificationInputNeedsFrame() {
 		t.Fatal("stepping back needs a frame too")
 	}
@@ -1018,14 +1153,14 @@ func TestAlertsForAConversationBehindPriorityStillRing(t *testing.T) {
 	}
 }
 
-// What leaves with the person is the card actually expanded, not a stale pin.
+// What leaves with the person is the card actually active, not a stale key.
 func TestPriorityRemembersTheFallbackCardItLeft(t *testing.T) {
 	dashboard := priorityDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", 40), decisionAt("dec_b", "d2", 35)})
 	dashboard.focus = FocusNotifications
-	dashboard.selectPriorityCard(0)
-	// A is pinned; Decisions only keeps it, so unpin by resolving A: B takes
-	// A's place by fallback index.
+	dashboard.focusPriorityCard(priorityCardKey{sessionID: "d1", decisionID: "dec_a"})
+	// A is active; resolving it leaves nothing to find, so the head, B,
+	// stands in for it.
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_b", "d2", 35)})
 	if head := entryIDs(dashboard)[0]; head != "dec_b" {
 		t.Fatalf("head %q", head)
@@ -1104,18 +1239,18 @@ func TestKeysOnThePriorityRowNeverActOnTheHiddenNativeAgent(t *testing.T) {
 	}
 }
 
-// A failed ordinary reply stays recoverable in its card whichever filter is
-// on, so the host does not also restore it into the composer. A failure card
+// A failed ordinary reply stays recoverable in its card whichever tab is
+// shown, so the host does not also restore it into the composer. A failure card
 // has no reply to keep.
-func TestAReplyStaysRecoverableInItsCardUnderDecisionsOnly(t *testing.T) {
+func TestAReplyStaysRecoverableInItsCardOnTheDecisionsTab(t *testing.T) {
 	dashboard := priorityDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 50)})
 	if !dashboard.HasNotificationForSession("q1") {
 		t.Fatal("q1's card can keep a reply")
 	}
-	dashboard.SetPriorityFilter(PriorityFilterDecisions)
+	dashboard.SetPriorityTab(PriorityTabDecisions)
 	if !dashboard.HasNotificationForSession("q1") {
-		t.Fatal("Decisions only hides the card, not its recoverable reply")
+		t.Fatal("the Decisions tab hides the card, not its recoverable reply")
 	}
 	if dashboard.HasNotificationForSession("d1") {
 		t.Fatal("a Decision Card is not an ordinary reply target")
@@ -1125,14 +1260,52 @@ func TestAReplyStaysRecoverableInItsCardUnderDecisionsOnly(t *testing.T) {
 	session.UpdatedAt = "2099-01-01T00:00:00Z"
 	dashboard.state.Mut().Sessions.Insert("broken", session)
 	serveAttention(dashboard, []string{"broken"}, core.SessionAttentionFailed)
-	dashboard.SetPriorityFilter(PriorityFilterAll)
+	dashboard.SetPriorityTab(PriorityTabActivity)
 	if dashboard.HasNotificationForSession("broken") {
 		t.Fatal("a failure card has no reply to keep")
 	}
 }
 
+// Every card in the stream fills in its own message, not only the active one:
+// the next read is for the first card whose message is not here yet, and a
+// message read once is kept by where it was read from.
+func TestEveryCardInTheStreamReadsItsOwnMessage(t *testing.T) {
+	dashboard := publishedDashboard()
+	dashboard.ShowPriority()
+	// q1 is active and shows its form, which needs no read; i1 is below it.
+	request := requireReadRequest(t, dashboard.WantedNotificationMessage())
+	if request.SessionID != "i1" || !reflect.DeepEqual(request.Source, NotificationReadSource(NotificationReadSourceThrough{Value: 7})) {
+		t.Fatalf("the first read is %#v", request)
+	}
+	dashboard.SyncNotificationMessageRead(&request, true)
+	text := "the update body"
+	if !dashboard.NotificationMessageReadFinished(&request, &text) {
+		t.Fatal("the read finished")
+	}
+	if !anyLineContains(drawn(dashboard, 120, 50), text) {
+		t.Fatal("the card below the active one shows its own message")
+	}
+	if dashboard.WantedNotificationMessage() != nil {
+		t.Fatal("every message is here")
+	}
+	// A read that found nothing is not asked for again while the selection
+	// stays; the card says so.
+	dashboard.notifications.messages = nil
+	dashboard.notifications.messageRead = nil
+	request = requireReadRequest(t, dashboard.WantedNotificationMessage())
+	dashboard.SyncNotificationMessageRead(&request, true)
+	if !dashboard.NotificationMessageReadFinished(&request, nil) || dashboard.WantedNotificationMessage() != nil {
+		t.Fatal("an unavailable message is asked for once per selection")
+	}
+	// Moving the keyboard is a new selection, and asks once more.
+	dashboard.HandleKey(altKey(']'))
+	if dashboard.WantedNotificationMessage() == nil {
+		t.Fatal("a new selection reads again")
+	}
+}
+
 // The counts are made from the same candidates as the deck, so they equal its
-// length for every filter across every kind of card and every way one is
+// length for every tab across every kind of card and every way one is
 // hidden.
 func TestPriorityCountsEqualTheDeckAcrossEveryKindOfCard(t *testing.T) {
 	dashboard := publishedDashboard()
@@ -1163,10 +1336,10 @@ func TestPriorityCountsEqualTheDeckAcrossEveryKindOfCard(t *testing.T) {
 	// d2 is muted: its plain decision hides, its check-in stays.
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_plain", "d1", 70), decisionAt("dec_muted", "d2", 60), checkin, decisionAt("dec_orphan", "nowhere", 50)})
 	all, decisions := dashboard.priorityCounts()
-	if want := len(dashboard.priorityEntries(PriorityFilterAll)); all != want {
+	if want := len(dashboard.priorityEntries(PriorityTabActivity)); all != want {
 		t.Fatalf("all %d, the deck has %d: %q", all, want, entryIDs(dashboard))
 	}
-	if want := len(dashboard.priorityEntries(PriorityFilterDecisions)); decisions != want {
+	if want := len(dashboard.priorityEntries(PriorityTabDecisions)); decisions != want {
 		t.Fatalf("decisions %d, the deck has %d", decisions, want)
 	}
 	// Two decisions (d1's and the muted session's check-in), the two published

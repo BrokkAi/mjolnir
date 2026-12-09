@@ -185,7 +185,7 @@ export type PriorityEntry =
  * The unified Priority feed, newest first. Ties put Decision Cards before
  * notifications, then order by id, matching the Go TUI.
  * Nothing is dropped: a session's prose question is not the same question as
- * its Decision Card, and the `Decisions only` filter is how to focus.
+ * its Decision Card, and the Decisions tab is how to focus.
  * `cards` must already be visible (see `visibleDecisionCards`).
  */
 export function priorityEntries(
@@ -207,6 +207,52 @@ export function priorityEntries(
       (left.kind === right.kind ? 0 : left.kind === 'decision' ? -1 : 1) ||
       (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
   );
+}
+
+export interface DecisionSessionGroup {
+  sessionId: string;
+  row: SessionRow;
+  /** Newest first. */
+  cards: DecisionCard[];
+  newestTimestampMs: number;
+}
+
+/**
+ * Visible Decision Cards grouped by session: groups newest first (by their
+ * newest card, then session id), cards within a group newest first (then id).
+ * A card whose session has no row is skipped.
+ */
+export function decisionSessionGroups(
+  cards: readonly DecisionCard[],
+  rowById: ReadonlyMap<string, SessionRow>,
+): DecisionSessionGroup[] {
+  const bySession = new Map<string, DecisionSessionGroup>();
+  for (const card of cards) {
+    const row = rowById.get(card.session_id);
+    if (!row) continue;
+    const group = bySession.get(card.session_id);
+    if (group) group.cards.push(card);
+    else bySession.set(card.session_id, { sessionId: card.session_id, row, cards: [card], newestTimestampMs: 0 });
+  }
+  const groups = Array.from(bySession.values());
+  for (const group of groups) {
+    group.cards.sort(
+      (left, right) =>
+        right.created_at_ms - left.created_at_ms ||
+        (left.decision_id < right.decision_id ? -1 : left.decision_id > right.decision_id ? 1 : 0),
+    );
+    group.newestTimestampMs = group.cards[0].created_at_ms;
+  }
+  return groups.sort(
+    (left, right) =>
+      right.newestTimestampMs - left.newestTimestampMs ||
+      (left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0),
+  );
+}
+
+/** The cards in the order the Decisions tab shows them, for Previous and Next. */
+export function flattenDecisionGroups(groups: readonly DecisionSessionGroup[]): DecisionCard[] {
+  return groups.flatMap(group => group.cards);
 }
 
 /** The lazy full-message selector for one stack entry. */

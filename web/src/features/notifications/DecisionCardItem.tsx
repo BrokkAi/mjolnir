@@ -5,8 +5,8 @@ import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { relativeTime } from './notificationsLogic';
 
-export function DecisionCardItem({ card, row, workspaceName, now }: {
-  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number;
+export function DecisionCardItem({ card, row, workspaceName, now, active }: {
+  card: DecisionCard; row: SessionRow; workspaceName?: string; now: number; active?: boolean;
 }) {
   const dispatch = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
@@ -37,7 +37,7 @@ export function DecisionCardItem({ card, row, workspaceName, now }: {
   }
   const checkin = card.kind === 'review_checkin';
   const button = 'min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50';
-  return <article tabIndex={0} className="rounded-2xl border border-line bg-surface p-4" onKeyDown={event => {
+  return <article tabIndex={0} className={`rounded-2xl border bg-surface p-4 ${active ? 'border-accent/60 ring-1 ring-accent/40' : 'border-line'}`} onKeyDown={event => {
     if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key < '1' || event.key > '9') return;
     const option = card.options[Number(event.key) - 1];
     if (option && !card.suspended && !pending) { event.preventDefault(); setSelected(option.id); }

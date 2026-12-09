@@ -10,14 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
-	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -423,11 +420,13 @@ func (d *DashboardState) submitDecision(
 
 // activateDecisionControl runs a click on one of the card's own controls.
 func (d *DashboardState) activateDecisionControl(control SurfaceControlDecision) DashboardAction {
-	entries := d.notificationEntries()
-	if len(entries) == 0 || entries[0].decision == nil || entries[0].decision.DecisionID != control.DecisionID {
+	// The control names its card, which need not be the active one: a click
+	// on any card in the stream acts on that card, and gives it the keyboard.
+	card := d.decisionCard(control.DecisionID)
+	if card == nil || !d.focusPriorityCard(priorityCardKey{sessionID: card.SessionID, decisionID: card.DecisionID}) {
 		return DashboardActionNone{}
 	}
-	card := entries[0].decision
+	d.focus = FocusNotifications
 	switch control.Kind {
 	case decisionControlOption:
 		d.toggleDecisionOption(card, control.Index)
@@ -754,182 +753,11 @@ func decisionAge(nowMs, createdMs int64) string {
 	}
 }
 
-// renderDecisionCard draws the displayed Decision Card inside the pane's
-// frame: a header, a scrollable body, a status row, the quick reply and
-// the buttons.
-func renderDecisionCard(
-	frame *chat.Frame,
-	inner uv.Rectangle,
-	dashboard *DashboardState,
-	entry *NotificationEntry,
-	focused bool,
-) {
-	pane := &dashboard.notifications
-	state := &pane.decisions
-	state.ensure()
-	card := entry.decision
-	palette := chat.ThemePalette()
-	flight, inFlight := state.inFlight[card.DecisionID]
-	blocked := dashboard.decisionBlocked(card)
-	_, _, hasChoice := dashboard.selectedDecisionOption(card)
-	pane.textRows = nil
-	pane.formText = nil
-
-	// Header: badge, where it is from, how old it is, and the live state.
-	workspace := entry.project
-	if session := dashboard.state.Get().Sessions.GetShared(card.SessionID); session != nil {
-		workspace = dashboard.workspaceDisplayName(session.WorkspaceID)
-	}
-	status, statusStyle := "", chat.Style{}
-	switch {
-	case card.Suspended:
-		status, statusStyle = decisionSuspendedTag, chat.Style{}.Foreground(palette.Warning)
-	case dashboard.sessionIsWorking(card.SessionID):
-		status, statusStyle = chat.ThemeGlyphs().Bullet+" working", chat.Style{}.Foreground(palette.SessionActivity)
-	}
-	statusWidth := cellWidth(status)
-	if statusWidth > 0 {
-		statusWidth = min(statusWidth+1, inner.Dx())
-	}
-	badge := " DECISION "
-	where := workspace
-	if card.IsReviewCheckin() {
-		badge = fmt.Sprintf(" Review check-in (round %d) ", card.ReviewRound)
-		if card.ReviewRoot != "" {
-			where = filepath.Base(card.ReviewRoot) + " · " + workspace
-		}
-	}
-	left := chat.LineFrom(
-		chat.StyledSpan(badge, chat.FocusControl()),
-		chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", where, entry.title, decisionAge(time.Now().UnixMilli(), card.CreatedAtMs)),
-			chat.Style{}.Foreground(palette.Secondary).Add(chat.ModifierBold)),
-	)
-	leftWidth := max(inner.Dx()-statusWidth, 0)
-	frame.RenderWidget(
-		chat.NewParagraph(chat.TextFrom(chat.TruncateLineToWidth(left, leftWidth))),
-		uv.Rect(inner.Min.X, inner.Min.Y, leftWidth, 1),
-	)
-	if statusWidth > 0 {
-		frame.RenderWidget(
-			chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(status, statusWidth-1, TruncatePlain), statusStyle))),
-			uv.Rect(inner.Max.X-statusWidth+1, inner.Min.Y, statusWidth-1, 1),
-		)
-	}
-
-	height := inner.Dy()
-	if height < 3 {
-		return
-	}
-	buttonsY := inner.Max.Y - 1
-	replyY := inner.Max.Y - 2
-	bodyBottom := replyY
-	statusY := -1
-	if height >= 5 {
-		statusY = replyY - 1
-		bodyBottom = statusY
-	}
-	body := uv.Rect(inner.Min.X+1, inner.Min.Y+1, max(inner.Dx()-2, 0), max(bodyBottom-(inner.Min.Y+1), 0))
-	rows := dashboard.decisionBody(card, body.Dx())
-	maxScroll := min(max(len(rows)-body.Dy(), 0), 1<<16-1)
-	pane.scroll = min(pane.scroll, uint16(maxScroll))
-	registered := map[SurfaceControlDecision]bool{}
-	for offset := range body.Dy() {
-		index := int(pane.scroll) + offset
-		if index >= len(rows) {
-			break
-		}
-		row := rows[index]
-		area := uv.Rect(body.Min.X, body.Min.Y+offset, body.Dx(), 1)
-		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(row.line)), area)
-		if row.control != nil && !registered[*row.control] {
-			registered[*row.control] = true
-			enabled := row.control.Kind == decisionControlQA || !blocked
-			dashboard.surfaceForm.Register(*row.control, chat.ControlKindButton{}, area, enabled)
-		}
-	}
-
-	// Status row: the one thing to know right now.
-	if statusY >= 0 {
-		text, style := decisionStatusText(dashboard, card, flight, inFlight, hasChoice)
-		frame.RenderWidget(
-			chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(text, max(inner.Dx()-2, 0), TruncatePlain), style))),
-			uv.Rect(inner.Min.X+1, statusY, max(inner.Dx()-2, 0), 1),
-		)
-	}
-
-	// Quick reply: this card's own draft, answered through RespondDecision.
-	reply := dashboard.decisionReplyMut(card.DecisionID, card.SessionID)
-	text := reply.editor.SingleLinePromptText()
-	canSend := !blocked && strings.TrimSpace(text) != ""
-	sendLabel := " Send "
-	switch {
-	case inFlight && flight.done:
-		sendLabel = " Sent "
-	case inFlight:
-		sendLabel = " Sending… "
-	}
-	sendWidth := min(chat.RawLine(sendLabel).Width(), inner.Dx())
-	sendArea := uv.Rect(max(inner.Max.X-sendWidth, 0), replyY, sendWidth, 1)
-	frame.RenderWidget(
-		chat.NewParagraph(chat.RawText("Quick reply: ")).WithStyle(chat.Muted()),
-		uv.Rect(inner.Min.X, replyY, min(13, inner.Dx()), 1),
-	)
-	input := uv.Rect(inner.Min.X+13, replyY, max(sendArea.Min.X-(inner.Min.X+14), 0), 1)
-	reply.editor.DrawSingleLinePrompt(frame, input, focused && !dashboard.ModalOpen())
-	dashboard.surfaceForm.Register(SurfaceControlNotification(CommandIdNotificationSend), chat.ControlKindButton{}, sendArea, canSend)
-	sendStyle := chat.Muted()
-	if canSend {
-		sendStyle = chat.Actionable().Patch(chat.Raised())
-	}
-	frame.RenderWidget(chat.NewParagraph(chat.RawText(sendLabel)).WithStyle(sendStyle), sendArea)
-
-	// Buttons: confirm a highlighted option, resume or open the session,
-	// dismiss, skip.
-	type button struct {
-		control SurfaceControl
-		label   string
-		enabled bool
-	}
-	var buttons []button
-	if hasChoice {
-		_, index, _ := dashboard.selectedDecisionOption(card)
-		buttons = append(buttons, button{
-			SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlConfirm},
-			fmt.Sprintf("Confirm option %d", index+1), !blocked,
-		})
-	}
-	if card.Suspended {
-		buttons = append(buttons, button{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlResume}, "Resume", true})
-	}
-	buttons = append(buttons,
-		button{SurfaceControlNotification(CommandIdNotificationOpen), "Go to Session", true},
-	)
-	if !card.IsReviewCheckin() {
-		buttons = append(buttons, button{SurfaceControlNotification(CommandIdNotificationClear), "Dismiss", !blocked})
-	}
-	buttons = append(buttons, button{SurfaceControlNotification(CommandIdNotificationSkip), "Skip", true})
-	x := inner.Min.X
-	for _, item := range buttons {
-		width := chat.RawLine(item.label).Width() + 2
-		if x+width > inner.Max.X {
-			break
-		}
-		area := uv.Rect(x, buttonsY, width, 1)
-		dashboard.surfaceForm.Register(item.control, chat.ControlKindButton{}, area, item.enabled)
-		style := chat.Muted()
-		if item.enabled {
-			style = chat.Actionable().Patch(chat.Raised())
-		}
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(" "+item.label+" ")).WithStyle(style), area)
-		x += width + 1
-	}
-}
-
 func decisionStatusText(
 	dashboard *DashboardState,
 	card *core.DecisionCard,
 	flight decisionInFlight,
-	inFlight, hasChoice bool,
+	inFlight, hasChoice, active bool,
 ) (string, chat.Style) {
 	palette := chat.ThemePalette()
 	state := &dashboard.notifications.decisions
@@ -950,12 +778,16 @@ func decisionStatusText(
 			return "Unsent reply kept; Alt+Enter restores it.", chat.Muted()
 		}
 	}
-	if state.qaArmed {
+	if active && state.qaArmed {
 		return fmt.Sprintf("Context: press 1–%d to toggle, Esc to cancel.", len(card.ContextQA)), chat.Muted()
 	}
 	if hasChoice {
 		_, index, _ := dashboard.selectedDecisionOption(card)
 		return fmt.Sprintf("Option %d chosen — Enter or Confirm sends it; Alt+%d clears.", index+1, index+1), chat.Muted()
+	}
+	// The keys act on the active card, so only it advertises them.
+	if !active {
+		return "", chat.Muted()
 	}
 	hint := "Alt+1-9 choose option, Enter confirms"
 	if len(card.ContextQA) > 0 {

@@ -59,7 +59,8 @@ export interface PriorityAnchor {
   offset: number;
 }
 
-export type PriorityFilter = 'all' | 'decisions';
+/** Priority's two views: everything chronologically, or Decision Cards grouped by session. */
+export type PriorityTab = 'activity' | 'decisions';
 
 export type RouteName = Route['name'];
 
@@ -221,17 +222,17 @@ interface UiState {
   selectedWorkspaceId: string | null;
   setSelectedWorkspaceId: (id: string | null) => void;
   /** Priority view state that survives opening a session and coming Back. */
-  priorityFilter: PriorityFilter;
-  setPriorityFilter: (filter: PriorityFilter) => void;
+  priorityTab: PriorityTab;
+  setPriorityTab: (tab: PriorityTab) => void;
   /** Decision Card interaction state by decision id; it survives Open Session and Back. */
   decisionDrafts: Record<string, DecisionDraft>;
   setDecisionDraft: (decisionId: string, patch: Partial<DecisionDraft>) => void;
   clearDecisionDraft: (decisionId: string) => void;
-  /** The Priority entry in view, and its distance below the top of the scrollport. */
-  priorityAnchor: PriorityAnchor | null;
-  setPriorityAnchor: (anchor: PriorityAnchor | null) => void;
-  priorityScrollTop: number;
-  setPriorityScrollTop: (scrollTop: number) => void;
+  /** Per tab: the Priority entry in view, and its distance below the top of the scrollport. */
+  priorityAnchor: Record<PriorityTab, PriorityAnchor | null>;
+  setPriorityAnchor: (tab: PriorityTab, anchor: PriorityAnchor | null) => void;
+  priorityScrollTop: Record<PriorityTab, number>;
+  setPriorityScrollTop: (tab: PriorityTab, scrollTop: number) => void;
   drawerOpen: boolean;
   layers: BackLayer[];
   toasts: Toast[];
@@ -277,8 +278,8 @@ export const useUiStore = create<UiState>((set, get) => ({
     } catch { /* The choice remains available for this page. */ }
     set({ selectedWorkspaceId: id });
   },
-  priorityFilter: 'all',
-  setPriorityFilter: priorityFilter => set({ priorityFilter }),
+  priorityTab: 'activity',
+  setPriorityTab: priorityTab => set({ priorityTab }),
   decisionDrafts: {},
   setDecisionDraft: (decisionId, patch) =>
     set(state => ({
@@ -293,10 +294,12 @@ export const useUiStore = create<UiState>((set, get) => ({
       const { [decisionId]: _removed, ...rest } = state.decisionDrafts;
       return { decisionDrafts: rest };
     }),
-  priorityAnchor: null,
-  setPriorityAnchor: priorityAnchor => set({ priorityAnchor }),
-  priorityScrollTop: 0,
-  setPriorityScrollTop: priorityScrollTop => set({ priorityScrollTop }),
+  priorityAnchor: { activity: null, decisions: null },
+  setPriorityAnchor: (tab, anchor) =>
+    set(state => ({ priorityAnchor: { ...state.priorityAnchor, [tab]: anchor } })),
+  priorityScrollTop: { activity: 0, decisions: 0 },
+  setPriorityScrollTop: (tab, scrollTop) =>
+    set(state => ({ priorityScrollTop: { ...state.priorityScrollTop, [tab]: scrollTop } })),
   drawerOpen: false,
   layers: [],
   toasts: [],

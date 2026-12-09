@@ -699,6 +699,11 @@ func sameReadRequest(a *NotificationReadRequest, b *NotificationReadRequest) boo
 // Hard-won: 1f62bc101: changing card items retained a hidden form's armed click.
 func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	dashboard := publishedDashboard()
+	// Other cards in the stream are read too; these checks are about the
+	// card the keyboard is on.
+	activeRead := func() *NotificationReadRequest {
+		return dashboard.notificationReadRequest(&dashboard.notificationEntries()[0])
+	}
 	entries := dashboard.notificationEntries()
 	if len(entries) != 2 {
 		t.Fatalf("q2 has attention but no published card: %d entries", len(entries))
@@ -749,7 +754,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 		t.Fatalf("newest item: %#v", newest)
 	}
 	dashboard.HandleKey(altKey(tea.KeyPgDown))
-	if dashboard.WantedNotificationMessage() != nil {
+	if activeRead() != nil {
 		t.Fatal("a form needs no message read")
 	}
 
@@ -832,8 +837,10 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	if !anyLineContains(reading, "1 of 3") || !anyLineContains(reading, "The earlier completed update") {
 		t.Fatalf("reading: %#v", reading)
 	}
-	if !sameReadRequest(dashboard.WantedNotificationMessage(), &item) {
-		t.Fatal("the selected entry keeps its read")
+	// The message was read, and the read is kept by where it came from: the
+	// republished card shows it, and nothing reads it again.
+	if activeRead() != nil {
+		t.Fatal("the selected entry's message is already read")
 	}
 
 	dashboard.HandleKey(altKey(tea.KeyPgDown))
@@ -843,11 +850,9 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	dashboard.HandleKey(altKey(tea.KeyPgDown))
 	dashboard.HandleKey(altKey(tea.KeyPgUp))
 	dashboard.HandleKey(altKey(tea.KeyPgUp))
-	returning := requireReadRequest(t, dashboard.WantedNotificationMessage())
-	if returning.Compare(item) == 0 {
-		t.Fatal("returning to an entry is a new read")
+	if activeRead() != nil {
+		t.Fatal("returning to an entry that was read reads nothing again")
 	}
-	dashboard.SyncNotificationMessageRead(&returning, true)
 	if dashboard.NotificationMessageReadFinished(&item, nil) {
 		t.Fatal("the earlier read is stale")
 	}
@@ -859,7 +864,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	replacement.SinceMs = 25
 	replacement.Form.RequestID = "replacement"
 	dashboard.SetNotificationCards(&cards)
-	if dashboard.NotificationMessageReadFinished(&returning, nil) {
+	if dashboard.NotificationMessageReadFinished(&item, nil) {
 		t.Fatal("a replaced card's read is stale")
 	}
 	if !anyLineContains(drawn(dashboard, 120, 44), "3 of 3") {
@@ -871,7 +876,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	dashboard.ApplyMaterializedSession(&projection)
 	dashboard.HandleKey(altKey(tea.KeyPgUp))
 	dashboard.HandleKey(altKey(tea.KeyPgUp))
-	if dashboard.WantedNotificationMessage() != nil {
+	if activeRead() != nil {
 		t.Fatal("loaded text needs no read")
 	}
 	if !anyLineContains(drawn(dashboard, 120, 44), "The earlier completed update") {
@@ -899,7 +904,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	if !anyLineContains(drawn(dashboard, 120, 44), "1 of 1") {
 		t.Fatal("the form alone remains")
 	}
-	if dashboard.WantedNotificationMessage() != nil {
+	if activeRead() != nil {
 		t.Fatal("a form needs no read")
 	}
 
@@ -1030,8 +1035,8 @@ func TestANewCardFromTheSameSessionOpensAtItsBeginning(t *testing.T) {
 	drawn(dashboard, 140, 50)
 	dashboard.scrollNotification(5)
 	drawn(dashboard, 140, 50)
-	if dashboard.notifications.scroll != 5 {
-		t.Fatalf("scroll %d", dashboard.notifications.scroll)
+	if dashboard.notifications.priority.current().scroll != 5 {
+		t.Fatalf("scroll %d", dashboard.notifications.priority.current().scroll)
 	}
 	// The same session publishes a new question while staying the top card.
 	dashboard.notificationDismissals.Mut().Insert("q1", core.NotificationDismissalQuestion{Value: core.InferredQuestion{
@@ -1042,8 +1047,8 @@ func TestANewCardFromTheSameSessionOpensAtItsBeginning(t *testing.T) {
 	if dashboard.notificationEntries()[0].sessionID != "q1" {
 		t.Fatal("q1 stays the top card")
 	}
-	if dashboard.notifications.scroll != 0 {
-		t.Fatalf("scroll %d", dashboard.notifications.scroll)
+	if dashboard.notifications.priority.current().scroll != 0 {
+		t.Fatalf("scroll %d", dashboard.notifications.priority.current().scroll)
 	}
 }
 
@@ -1151,6 +1156,14 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 				race.notifications.skipped = append(race.notifications.skipped, identity.skipIdentity())
 			}
 			drawn(race, 140, 50)
+			if !replaceTarget {
+				// A card that was skipped moves down the stream with its
+				// buttons, so the press no longer lies under the pointer: the
+				// click is cancelled, not delivered to the card that moved
+				// into its place.
+				requireDashboardAction(t, race.HandleMouse(mouseAt(leftButtonUp, button)), DashboardActionNone{}, label)
+				continue
+			}
 			switch action := race.HandleMouse(mouseAt(leftButtonUp, button)).(type) {
 			case DashboardActionOpen:
 				if action.SessionID != "q1" {
@@ -1393,9 +1406,13 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 		t.Fatal("the notification body is a selection surface")
 	}
 	selection := chat.NewSelectionState()
-	selection.OnMouseDown(body.Rect.Min.X, body.Rect.Min.Y, surfaces)
-	selection.OnMouseDrag(body.Rect.Max.X+5, body.Rect.Max.Y+2, surfaces)
-	copied, ok := selection.OnMouseUp(body.Rect.Max.X+5, body.Rect.Max.Y+2, surfaces).(chat.SelectionActionCopyRequested)
+	// The surface spans the whole stream; the first row is the card's header,
+	// which is not text, so the drag starts on the message below it.
+	// It ends past the message's last row, which clamps to the end of it.
+	last := body.Rect.Min.Y + len(wrappedRows(source, body.Rect.Dx()))
+	selection.OnMouseDown(body.Rect.Min.X, body.Rect.Min.Y+1, surfaces)
+	selection.OnMouseDrag(body.Rect.Max.X+5, last, surfaces)
+	copied, ok := selection.OnMouseUp(body.Rect.Max.X+5, last, surfaces).(chat.SelectionActionCopyRequested)
 	generation, isText := copied.Surface.(chat.SurfaceIdNotificationText)
 	if !ok || !isText {
 		t.Fatal("drag copies the notification body")
@@ -1411,7 +1428,7 @@ func TestDraggingNotificationTextUsesTranscriptSelectionAndCardIdentity(t *testi
 		renderDashboardForTest(frame, dashboard)
 		chat.Highlight(frame.Buffer(), body, &copied.Range)
 	})
-	if cell := terminal.buffer.CellAt(body.Rect.Min.X, body.Rect.Min.Y); cell == nil || !chat.CellStyle(cell).AddModifier.Contains(chat.ModifierReversed) {
+	if cell := terminal.buffer.CellAt(body.Rect.Min.X, body.Rect.Min.Y+1); cell == nil || !chat.CellStyle(cell).AddModifier.Contains(chat.ModifierReversed) {
 		t.Fatal("the selection is highlighted")
 	}
 	if surface := surfaces.SurfaceAt(body.Rect.Min.X, body.Rect.Max.Y+1); surface != nil {
@@ -1573,10 +1590,12 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	}
 	replies.pasteNotificationReply("draft /? d")
 	drawn(replies, 140, 50)
+	// The paste scrolled its Quick reply into view; scroll from the top.
+	replies.scrollNotification(-1000)
 	replies.scrollNotification(5)
 	drawn(replies, 140, 50)
-	if replies.notifications.scroll != 5 {
-		t.Fatalf("scroll %d", replies.notifications.scroll)
+	if replies.notifications.priority.current().scroll != 5 {
+		t.Fatalf("scroll %d", replies.notifications.priority.current().scroll)
 	}
 	if !replies.NotificationReplyUnconfirmed("q1", prompt.CommandID, "lost acknowledgement") {
 		t.Fatal("the pending reply is unconfirmed")
@@ -2034,7 +2053,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	// input.
 	chats["child-session"].HandleEventResult(tea.KeyPressMsg{Code: tea.KeyPgUp, Mod: tea.ModCtrl})
 	terminal := newRatatuiTestTerminal(120, 50)
-	terminal.drawCombined(family, chats)
+	cardLines := terminal.drawCombined(family, chats)
 	if family.notifications.formArea == nil {
 		t.Fatal("the form is drawn inline")
 	}
@@ -2053,10 +2072,10 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 		t.Fatalf("selection text %q", text)
 	}
 
-	area := *family.notificationsArea
+	goTo := point(cardLines, "Go to Session")
 	var open DashboardAction = DashboardActionNone{}
 	for _, kind := range []tea.MouseMsg{leftButtonDown, leftButtonUp} {
-		mouse := mouseAtCell(kind, area.Min.X+2, area.Max.Y-2)
+		mouse := mouseAtCell(kind, goTo.X+2, goTo.Y)
 		if _, ok := family.HandleNotificationFormEvent(chats, mouse); ok {
 			t.Fatal("the card's buttons belong to the dashboard")
 		}
@@ -2142,7 +2161,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	chats["child-session"] = restoredChat
 	family.ShowPriority()
 	lines = terminal.drawCombined(family, chats)
-	area = *family.notificationsArea
+	area := *family.notificationsArea
 	if !anyLineContains(lines[area.Min.Y:area.Max.Y], "Answer was not sent: not permitted") {
 		t.Fatalf("%#v", lines)
 	}

@@ -460,7 +460,6 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	}
 	dashboard.paneAreas = nil
 	dashboard.notificationsArea = nil
-	dashboard.notifications.priorityExpandedArea = nil
 	dashboard.clearWorkspaceTabAreas()
 	dashboard.workspacePaneArea = nil
 	dashboard.sessionRowAreas = dashboard.sessionRowAreas[:0]

@@ -268,7 +268,7 @@ func TestSuspendedDecisionCardCannotBeAnswered(t *testing.T) {
 	requireDashboardAction(t, dashboard.HandleKey(altKey('n')), DashboardActionNone{}, "suspended dismiss")
 	requireDashboardAction(t, dashboard.activateSurfaceControl(SurfaceControlDecision{DecisionID: "dec_1", Kind: decisionControlOption, Index: 0}),
 		DashboardActionNone{}, "suspended option click")
-	text := strings.Join(drawn(dashboard, 120, 40), "\n")
+	text := strings.Join(drawn(dashboard, 120, 70), "\n")
 	for _, want := range []string{"Suspended — resume to answer", "Suspended — resume session to answer", "Resume"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q missing:\n%s", want, text)
@@ -574,7 +574,7 @@ func TestDecisionQuickReplySendNeverConfirmsAHighlightedOption(t *testing.T) {
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
-	send := SurfaceControlNotification(CommandIdNotificationSend)
+	send := SurfaceControlNotification{Command: CommandIdNotificationSend, SessionID: "d1", DecisionID: "dec_1"}
 	click := func() DashboardAction {
 		t.Helper()
 		gesture := dashboard.notificationGesture(CommandIdNotificationSend)
@@ -585,7 +585,7 @@ func TestDecisionQuickReplySendNeverConfirmsAHighlightedOption(t *testing.T) {
 	}
 	enabled := func(control SurfaceControl) bool {
 		t.Helper()
-		drawn(dashboard, 120, 40)
+		drawn(dashboard, 120, 70)
 		return dashboard.surfaceForm.IsEnabled(control)
 	}
 

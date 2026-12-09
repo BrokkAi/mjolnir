@@ -10,11 +10,9 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"math"
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -25,37 +23,74 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-// NotificationsPane is the Priority view's card state: the deck's selection
-// and filter, deferrals, per-card reply editors and their submission
-// feedback. Make one with newNotificationsPane (Rust's Default).
+// NotificationsPane is the Priority view's card state: the active tab and
+// each tab's active card and scroll, deferrals, per-card reply editors and
+// their submission feedback. Make one with newNotificationsPane (Rust's
+// Default).
 type NotificationsPane struct {
-	// priority is the deck's filter, selection and scroll position.
+	// priority is the tabs, and each tab's active card and scroll.
 	priority priorityState
-	// priorityExpandedArea is where the last frame drew the expanded card;
-	// nil when Priority is not on screen. The wheel scrolls the card there
-	// and steps through the deck elsewhere in the viewport.
-	priorityExpandedArea *uv.Rectangle
-	skipped              []SkippedCard
-	errors               map[string]string
-	gesture              *NotificationGesture
-	controls             []NotificationGesture
-	messageRead          *NotificationMessageRead
+	skipped  []SkippedCard
+	errors   map[string]string
+	gesture  *NotificationGesture
+	// controls are the gestures of the buttons the last frame drew, on every
+	// card in view.
+	controls    []NotificationGesture
+	messageRead *NotificationMessageRead
+	// messages are the messages already read, by where they were read from,
+	// so every card in the stream shows its own text and not only the active
+	// one. A nil value is a read that found nothing, at the selection
+	// revision it ran in.
+	messages map[notificationMessageKey]notificationMessage
 	// replies is keyed by session; iterate it in sorted key order, as
 	// Rust's BTreeMap does.
 	replies    map[string]*QuickReply
 	formErrors map[string]string
 	formArea   *uv.Rectangle
-	scroll     uint16
-	// scrollCard is the last displayed card, used to match the selected
-	// item across publications.
-	scrollCard           *CardIdentity
+	// scrollCard is the last active card, used to notice a change of card, and
+	// syncedTab the tab it was the active card of.
+	scrollCard *CardIdentity
+	syncedTab  PriorityTab
+	// items is the stacked message each session's card shows.
+	items                map[string]cardItem
 	decisions            decisionPaneState
-	selectedItem         int
 	selectionRevision    uint64
 	renderedPresentation *notificationPresentation
 	textGeneration       uint64
 	textRows             *chat.SelectableText
 	formText             *notificationFormText
+}
+
+// cardItem is the message of a stacked card that is shown, found again across
+// a republished card by [NotificationEntry.retainedItemIndex].
+type cardItem struct {
+	card  CardIdentity
+	index int
+}
+
+// notificationMessageKey is where a message was read from.
+type notificationMessageKey struct {
+	sessionID string
+	// item is the located message's id, or empty for a read through ordinal.
+	item    string
+	ordinal uint64
+}
+
+type notificationMessage struct {
+	text *string
+	// revision is the selection revision a read that found nothing ran in; a
+	// later selection reads again.
+	revision uint64
+}
+
+func messageKey(sessionID string, source NotificationReadSource) notificationMessageKey {
+	switch source := source.(type) {
+	case NotificationReadSourceItem:
+		return notificationMessageKey{sessionID: sessionID, item: source.Value}
+	case NotificationReadSourceThrough:
+		return notificationMessageKey{sessionID: sessionID, ordinal: source.Value}
+	}
+	return notificationMessageKey{sessionID: sessionID}
 }
 
 // notificationPresentation is NotificationsPane.renderedPresentation: the
@@ -429,8 +464,16 @@ func (d *DashboardState) handleNotificationKey(key tea.KeyPressMsg) DashboardAct
 			return d.runAvailableCommand(command)
 		}
 	}
+	d.revealPriorityInput()
 	d.recordEventHandled()
 	return DashboardActionNone{}
+}
+
+// revealPriorityInput keeps the active card's Quick Reply in view while the
+// person types in it.
+func (d *DashboardState) revealPriorityInput() {
+	state := d.notifications.priority.current()
+	state.reveal, state.revealInput = true, true
 }
 
 func (d *DashboardState) pasteNotificationReply(text string) {
@@ -440,6 +483,7 @@ func (d *DashboardState) pasteNotificationReply(text string) {
 	if entries := d.notificationEntries(); len(entries) > 0 && entries[0].allowsQuickReply() {
 		sessionID := d.notificationDestination(&entries[0])
 		d.replyMut(entries[0].identity(), sessionID).editor.PasteSingleLinePrompt(text)
+		d.revealPriorityInput()
 	}
 }
 
@@ -476,7 +520,7 @@ func (d *DashboardState) ReportNotificationReplyFailure(sessionID, text, errorTe
 
 func (d *DashboardState) revealNotificationReplyError(sessionID string) {
 	if displayed, ok := d.DisplayedNotificationSessionID(); ok && displayed == sessionID {
-		d.notifications.scroll = 0
+		d.notifications.priority.current().reveal = true
 	}
 }
 
@@ -739,9 +783,10 @@ func (d *DashboardState) notificationDestination(entry *NotificationEntry) strin
 	return d.notificationContentSession(entry.sessionID, entry.level)
 }
 
+// resetNotificationItem drops what belongs to the card that was active: its
+// text selection, its form and its message read.
 func (d *DashboardState) resetNotificationItem() {
 	pane := &d.notifications
-	pane.scroll = 0
 	pane.textGeneration++
 	pane.textRows = nil
 	pane.formText = nil
@@ -750,6 +795,7 @@ func (d *DashboardState) resetNotificationItem() {
 	pane.selectionRevision++
 }
 
+// syncNotificationSelection notices that the active card changed.
 func (d *DashboardState) syncNotificationSelection(entry *NotificationEntry) {
 	card := d.notifications.scrollCard
 	var changed bool
@@ -764,25 +810,41 @@ func (d *DashboardState) syncNotificationSelection(entry *NotificationEntry) {
 	if !changed {
 		return
 	}
-	retained, kept := 0, false
+	// The message shown stays when the same session's card was republished
+	// with it still in the stack; a different card starts afresh.
+	// A new card in the same tab is read from its start; a change of tab
+	// leaves each tab where it was.
+	tab := d.notifications.priority.tab
+	if d.notifications.syncedTab == tab {
+		d.notifications.priority.current().reveal = true
+	}
+	d.notifications.syncedTab = tab
+	kept := false
 	if entry != nil {
-		retained, kept = d.retainedNotificationItem(entry)
+		if stored, ok := d.notifications.items[entry.sessionID]; ok && card != nil {
+			_, kept = entry.retainedItemIndex(card, stored.index)
+		}
 		identity := entry.identity()
 		d.notifications.scrollCard = &identity
 	} else {
 		d.notifications.scrollCard = nil
 	}
-	switch {
-	case kept:
-		d.notifications.selectedItem = retained
-	case entry != nil:
-		d.notifications.selectedItem = max(entry.itemCount()-1, 0)
-	default:
-		d.notifications.selectedItem = 0
-	}
 	if !kept {
 		d.resetNotificationItem()
 	}
+}
+
+// refreshNotificationItems remembers the message each card of the deck shows
+// under its current identity, so a republished card keeps it, and forgets the
+// sessions that left.
+func (d *DashboardState) refreshNotificationItems(deck []NotificationEntry) {
+	items := make(map[string]cardItem, len(deck))
+	for index := range deck {
+		if entry := &deck[index]; entry.published != nil {
+			items[entry.sessionID] = cardItem{card: entry.identity(), index: d.selectedNotificationItem(entry)}
+		}
+	}
+	d.notifications.items = items
 }
 
 func (d *DashboardState) canNavigateNotification(command CommandId) bool {
@@ -795,11 +857,11 @@ func (d *DashboardState) canNavigateNotification(command CommandId) bool {
 }
 
 func (d *DashboardState) retainedNotificationItem(entry *NotificationEntry) (int, bool) {
-	previous := d.notifications.scrollCard
-	if previous == nil {
+	stored, ok := d.notifications.items[entry.sessionID]
+	if !ok || entry.published == nil {
 		return 0, false
 	}
-	return entry.retainedItemIndex(previous, d.notifications.selectedItem)
+	return entry.retainedItemIndex(&stored.card, stored.index)
 }
 
 func (d *DashboardState) selectedNotificationItem(entry *NotificationEntry) int {
@@ -807,6 +869,14 @@ func (d *DashboardState) selectedNotificationItem(entry *NotificationEntry) int 
 		return index
 	}
 	return max(entry.itemCount()-1, 0)
+}
+
+// showNotificationItem makes index the message the entry's card shows.
+func (d *DashboardState) showNotificationItem(entry *NotificationEntry, index int) {
+	if d.notifications.items == nil {
+		d.notifications.items = map[string]cardItem{}
+	}
+	d.notifications.items[entry.sessionID] = cardItem{card: entry.identity(), index: index}
 }
 
 func (d *DashboardState) notificationItemInDirection(entry *NotificationEntry, command CommandId) (int, bool) {
@@ -835,21 +905,21 @@ func (d *DashboardState) DisplayedNotificationSessionID() (string, bool) {
 	return d.notificationDestination(&entries[0]), true
 }
 
+// cardFormRequested is whether the card's own form is the item it shows.
+func (d *DashboardState) cardFormRequested(entry *NotificationEntry) bool {
+	card := entry.published
+	return entry.level == AttentionLevelWaiting && card != nil && card.Form != nil &&
+		card.Form.RequiresElicitation() && d.selectedNotificationItem(entry) == len(card.Entries)
+}
+
 // notificationFormContentSession: a card requests a warm chat; only that
-// chat decides which form it shows.
+// chat decides which form it shows. Only the active card asks for one.
 func (d *DashboardState) notificationFormContentSession() (string, bool) {
 	entries := d.notificationEntries()
-	if len(entries) == 0 {
+	if len(entries) == 0 || !d.cardFormRequested(&entries[0]) {
 		return "", false
 	}
-	entry := &entries[0]
-	card := entry.published
-	formSelected := card != nil && card.Form != nil && card.Form.RequiresElicitation() &&
-		d.selectedNotificationItem(entry) == len(card.Entries)
-	if entry.level != AttentionLevelWaiting || !formSelected {
-		return "", false
-	}
-	return d.notificationDestination(entry), true
+	return d.notificationDestination(&entries[0]), true
 }
 
 // NotificationFormSession is the session whose form the Priority deck draws
@@ -1107,6 +1177,9 @@ func (d *DashboardState) loadedNotificationText(sessionID, stableID string) (str
 	return detail.projection.agentMessageText(stableID)
 }
 
+// notificationReadRequest is the read that would bring the entry's message,
+// or nil when it is already here: in the session's projection, read before, or
+// not read from anywhere.
 func (d *DashboardState) notificationReadRequest(entry *NotificationEntry) *NotificationReadRequest {
 	if entry.decision != nil {
 		return nil
@@ -1136,6 +1209,10 @@ func (d *DashboardState) notificationReadRequest(entry *NotificationEntry) *Noti
 			return nil
 		}
 	}
+	if read, done := d.notifications.messages[messageKey(sessionID, source)]; done &&
+		(read.text != nil || read.revision == d.notifications.selectionRevision) {
+		return nil
+	}
 	return &NotificationReadRequest{
 		SessionID:         sessionID,
 		Source:            source,
@@ -1152,6 +1229,9 @@ func notificationItemSource(item *core.NotificationStackEntry) NotificationReadS
 	return NotificationReadSourceThrough{Value: item.CompletedOrdinal}
 }
 
+// WantedNotificationMessage is the message to read next: the active card's,
+// else the first of the other cards whose message is not here yet, so every
+// card in the stream fills in. One read runs at a time.
 func (d *DashboardState) WantedNotificationMessage() *NotificationReadRequest {
 	if !d.ViewingPriority() {
 		return nil
@@ -1162,7 +1242,33 @@ func (d *DashboardState) WantedNotificationMessage() *NotificationReadRequest {
 		return nil
 	}
 	d.syncNotificationSelection(&entries[0])
-	return d.notificationReadRequest(&entries[0])
+	d.refreshNotificationItems(entries)
+	d.pruneNotificationMessages(entries)
+	for index := range entries {
+		if request := d.notificationReadRequest(&entries[index]); request != nil {
+			return request
+		}
+	}
+	return nil
+}
+
+// pruneNotificationMessages forgets the messages of cards that left.
+func (d *DashboardState) pruneNotificationMessages(deck []NotificationEntry) {
+	if len(d.notifications.messages) == 0 {
+		return
+	}
+	live := map[notificationMessageKey]struct{}{}
+	for index := range deck {
+		if card := deck[index].published; card != nil {
+			for item := range card.Entries {
+				live[messageKey(deck[index].sessionID, notificationItemSource(&card.Entries[item]))] = struct{}{}
+			}
+		}
+	}
+	maps.DeleteFunc(d.notifications.messages, func(key notificationMessageKey, _ notificationMessage) bool {
+		_, kept := live[key]
+		return !kept
+	})
 }
 
 func (d *DashboardState) SyncNotificationMessageRead(wanted *NotificationReadRequest, loading bool) {
@@ -1191,6 +1297,13 @@ func (d *DashboardState) NotificationMessageReadFinished(request *NotificationRe
 	if read := d.notifications.messageRead; read != nil && read.request.Compare(*request) == 0 {
 		read.status = TranscriptHydrationReady
 		read.text = text
+		if d.notifications.messages == nil {
+			d.notifications.messages = map[notificationMessageKey]notificationMessage{}
+		}
+		d.notifications.messages[messageKey(request.SessionID, request.Source)] = notificationMessage{
+			text:     text,
+			revision: request.SelectionRevision,
+		}
 		return true
 	}
 	return false
@@ -1224,6 +1337,9 @@ func (d *DashboardState) notificationItemText(session string, card *wiretypes.No
 		}
 	}
 	source := notificationItemSource(item)
+	if read, done := d.notifications.messages[messageKey(destination, source)]; done && read.text != nil {
+		return *read.text
+	}
 	read := d.notifications.messageRead
 	if read != nil && (read.request.SessionID != destination || CompareNotificationReadSource(read.request.Source, source) != 0) {
 		read = nil
@@ -1269,6 +1385,27 @@ func (d *DashboardState) gestureForNotification(entry *NotificationEntry, comman
 		text:              text,
 		restoreText:       restoreText,
 	}
+}
+
+// control is the surface control the gesture was taken from.
+func (g *NotificationGesture) control() SurfaceControlNotification {
+	return SurfaceControlNotification{
+		Command:    g.command,
+		SessionID:  g.identity.action.SessionID,
+		DecisionID: g.identity.decisionID,
+	}
+}
+
+// activateCardGesture runs a click on a button of one card in the stream. The
+// card takes the keyboard, so what the button does is done to the card the
+// person clicked. The gesture carries the card as it was when the button was
+// pressed, so a card that was republished or resolved meanwhile is still the
+// one the click names; the daemon refuses what is no longer current.
+func (d *DashboardState) activateCardGesture(gesture NotificationGesture) DashboardAction {
+	if d.focusPriorityCard(priorityCardKey{sessionID: gesture.identity.action.SessionID, decisionID: gesture.identity.decisionID}) {
+		d.focus = FocusNotifications
+	}
+	return d.activateNotification(gesture)
 }
 
 func (d *DashboardState) activateNotification(gesture NotificationGesture) DashboardAction {
@@ -1349,10 +1486,10 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		}
 	case command == CommandIdNotificationSkip || command == CommandIdNotificationIgnoreSession:
 		d.notifications.decisions.qaArmed = false
-		// Deferrals follow the whole deck, not the filtered view: skipping a
-		// decision under Decisions only must not forget a skipped
-		// notification the filter is hiding.
-		entries := d.priorityEntries(PriorityFilterAll)
+		// Deferrals follow the whole deck, not the tab: skipping a decision
+		// on the Decisions tab must not forget a skipped notification that
+		// tab does not list.
+		entries := d.priorityEntries(PriorityTabActivity)
 		skipped := identity.skipIdentity()
 		d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(previous SkippedCard) bool {
 			return skippedCardEqual(previous, skipped) || !slices.ContainsFunc(entries, func(entry NotificationEntry) bool {
@@ -1367,13 +1504,12 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		}
 		// The card just skipped is behind the rest, so the deck's head is the
 		// next one.
-		d.clearPriorityPin()
+		d.clearPriorityActive()
 		if next := d.notificationEntries(); len(next) > 0 {
 			d.syncNotificationSelection(&next[0])
 		} else {
 			d.syncNotificationSelection(nil)
 		}
-		d.notifications.scroll = 0
 		if command == CommandIdNotificationIgnoreSession {
 			return DashboardActionSetSessionNotificationsIgnored{
 				SessionID: card.SessionID,
@@ -1387,8 +1523,9 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 			entry := &entries[0]
 			d.syncNotificationSelection(entry)
 			if index, ok := d.notificationItemInDirection(entry, command); ok {
-				d.notifications.selectedItem = index
+				d.showNotificationItem(entry, index)
 				d.resetNotificationItem()
+				d.notifications.priority.current().reveal = true
 			}
 		}
 		return DashboardActionNone{}
@@ -1418,11 +1555,11 @@ func (d *DashboardState) NotificationHasRecoverableReply() bool {
 }
 
 // HasNotificationForSession is whether an ordinary card of the session can
-// keep an unsent reply: it asks the whole deck, not the filtered view, so a
-// failed reply stays recoverable in its card whichever filter is on. A
+// keep an unsent reply: it asks the whole deck, not the tab on screen, so a
+// failed reply stays recoverable in its card whichever tab is shown. A
 // Decision Card keeps its own note, and a failure has no reply at all.
 func (d *DashboardState) HasNotificationForSession(sessionID string) bool {
-	for _, entry := range d.priorityEntries(PriorityFilterAll) {
+	for _, entry := range d.priorityEntries(PriorityTabActivity) {
 		if entry.decision != nil || !entry.allowsQuickReply() {
 			continue
 		}
@@ -1452,337 +1589,16 @@ func (d *DashboardState) NotificationSelectionText(generation uint64, selection 
 	return d.notifications.textRows.SelectionText(selection), true
 }
 
-// AutoscrollNotificationSelection: selection edge scrolling uses the pane's
-// existing scroll offset.
+// AutoscrollNotificationSelection: selection edge scrolling uses the stream's
+// scroll offset.
 func (d *DashboardState) AutoscrollNotificationSelection(direction int8) {
 	d.scrollNotification(int16(direction))
 }
 
+// scrollNotification moves the stream by delta rows. The next frame clamps it
+// to the stream's end.
 func (d *DashboardState) scrollNotification(delta int16) {
-	next := int(d.notifications.scroll) + int(delta)
-	d.notifications.scroll = uint16(min(max(next, 0), math.MaxUint16))
-}
-
-// renderPriorityCard draws the selected card, expanded, into inner: its
-// header, message or form, quick reply and buttons. text is the card's
-// message; activeChat is the warm chat of the card's session, or nil.
-func renderPriorityCard(
-	frame *chat.Frame,
-	inner uv.Rectangle,
-	dashboard *DashboardState,
-	entry *NotificationEntry,
-	text string,
-	activeChat *chat.ActiveChat,
-	focused bool,
-) {
-	pane := &dashboard.notifications
-	if inner.Dy() == 0 {
-		return
-	}
-	pane.controls = nil
-	now := uint64(max(time.Now().Unix(), 0))
-	recencySeconds := entry.recency / 1_000
-	age := "age unknown"
-	if recencySeconds != 0 {
-		var elapsed uint64
-		if now > recencySeconds {
-			elapsed = now - recencySeconds
-		}
-		age = fmt.Sprintf("%ds ago", elapsed)
-	}
-	for _, command := range [...]CommandId{
-		CommandIdNotificationOpen,
-		CommandIdNotificationSend,
-		CommandIdNotificationRestore,
-		CommandIdNotificationClear,
-		CommandIdNotificationSkip,
-		CommandIdNotificationIgnoreSession,
-		CommandIdNotificationPreviousMessage,
-		CommandIdNotificationNextMessage,
-	} {
-		pane.controls = append(pane.controls, dashboard.gestureForNotification(entry, command))
-	}
-	if entry.decision != nil {
-		renderDecisionCard(frame, inner, dashboard, entry, focused)
-		return
-	}
-	header := chat.RawLine(fmt.Sprintf("%s %s · %s · %s", entry.marker(), entry.title, entry.project, age))
-	headerWidth := renderMessageNavigation(frame, inner, dashboard, entry, focused, header.Width())
-	frame.RenderWidget(
-		chat.NewParagraph(chat.TextFrom(header)).WithStyle(
-			chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold),
-		),
-		uv.Rect(inner.Min.X, inner.Min.Y, headerWidth, 1),
-	)
-	_, formRequested := dashboard.NotificationFormSession()
-	formOpen := false
-	if activeChat != nil {
-		_, formOpen = activeChat.ElicitationHeight(inner.Dx())
-	}
-	// The form's panel needs its two borders and one interior row inside the
-	// card body (the card's header and bottom margin take two rows).
-	formFits := max(inner.Dy()-2, 0) >= 3
-	inlineForm := formRequested && formOpen && formFits
-	sessionID := dashboard.notificationDestination(entry)
-	replyError := ""
-	// Unsent-reply notes are for a card that can be replied to.
-	if reply, ok := pane.replies[sessionID]; ok && entry.allowsQuickReply() {
-		var messages []string
-		if reply.error != nil {
-			messages = append(messages, *reply.error)
-		}
-		for _, unsent := range reply.recoverable {
-			shown := strings.ReplaceAll(unsent.text, "\n", "⏎")
-			restore := "Alt+Enter restores; Enter sends restored text"
-			if unsent.text == reply.editor.SingleLinePromptText() {
-				restore = "Enter sends this text"
-			}
-			if unsent.error != nil {
-				messages = append(messages, fmt.Sprintf("Not sent: %s — %s; %s.", shown, *unsent.error, restore))
-			} else {
-				messages = append(messages, fmt.Sprintf("Saved draft: %s; %s.", shown, restore))
-			}
-		}
-		replyError = strings.Join(messages, "\n")
-	}
-	if errorText, ok := pane.errors[entry.sessionID]; ok {
-		text = fmt.Sprintf("Could not clear: %s\n%s", errorText, text)
-	}
-	if replyError != "" {
-		text = fmt.Sprintf("%s\n%s", replyError, text)
-	}
-	if formRequested && !inlineForm {
-		if formError, ok := pane.formErrors[sessionID]; ok {
-			text = fmt.Sprintf("Could not load form: %s. Use Go to Session to answer it there.\n%s", formError, text)
-		} else if activeChat == nil && dashboard.SessionFailed(sessionID) {
-			// No attach will run for a failed session, so no attach error
-			// will arrive either; say why instead of loading forever.
-			reason := dashboard.sessionFailureText(sessionID)
-			text = fmt.Sprintf("Could not load form: %s\n%s", reason, text)
-		} else if activeChat == nil && dashboard.PaneSessionIsSuspended(sessionID) {
-			text = fmt.Sprintf("Could not load form: the session is suspended.\n%s", text)
-		} else if formOpen {
-			// The question comes first: it is what a cramped card must keep.
-			text = fmt.Sprintf("%s\nEnlarge this pane to answer here, or use Go to Session.", text)
-		} else if activeChat == nil {
-			text = fmt.Sprintf("Loading form…\n%s", text)
-		} else {
-			text = fmt.Sprintf("Waiting for the session's form update…\n%s", text)
-		}
-	}
-	// Header, top text margin, bottom margin, blank separator, reply and
-	// buttons.
-	top, reserved := 2, 6
-	switch {
-	case formRequested:
-		top, reserved = 1, 2
-	case entry.isFailure():
-		// No quick reply row.
-		reserved = 4
-	}
-	body := uv.Rect(inner.Min.X+1, inner.Min.Y+top, max(inner.Dx()-2, 0), max(inner.Dy()-reserved, 0))
-	if inlineForm {
-		pane.textRows = nil
-		if !dashboard.ChatInputAvailable(sessionID) {
-			activeChat.CancelComponentPointer()
-		}
-		surfaces := activeChat.DrawElicitationIn(frame, body, focused && !dashboard.ModalOpen())
-		var formText *notificationFormText
-		if message, ok := activeChat.ElicitationMessageText(); ok {
-			width := 0
-			if surface := surfaces.Surface(chat.SurfaceIdElicitationMessage{}); surface != nil {
-				width = surface.Rect.Dx()
-			}
-			formText = &notificationFormText{text: message, width: width}
-		}
-		sameText := (pane.formText == nil) == (formText == nil) && (formText == nil || *pane.formText == *formText)
-		if !sameText {
-			pane.textGeneration++
-			pane.formText = formText
-		}
-		// Claim input exactly when HandleNotificationFormEvent accepts it.
-		if dashboard.ChatInputAvailable(sessionID) &&
-			activeChat.HasLiveComposer() &&
-			activeChat.ElicitationInputAvailableIn(chat.ElicitationSurfaceNotification) {
-			formArea := body
-			pane.formArea = &formArea
-		} else {
-			pane.formArea = nil
-		}
-		for _, mapping := range [...]struct{ source, target chat.SurfaceId }{
-			{chat.SurfaceIdElicitationMessage{}, chat.SurfaceIdNotificationText(pane.textGeneration)},
-			{chat.SurfaceIdModalBody{}, chat.SurfaceIdNotificationFormBody(pane.textGeneration)},
-		} {
-			if surface := surfaces.Surface(mapping.source); surface != nil {
-				copied := *surface
-				copied.ID = mapping.target
-				dashboard.frameSurfaces.Push(copied)
-			}
-		}
-	} else {
-		pane.formText = nil
-		if pane.textRows == nil || !pane.textRows.Matches(text, body.Dx()) {
-			pane.textGeneration++
-			rows := chat.NewSelectableText(text, body.Dx())
-			pane.textRows = &rows
-		}
-		rows := pane.textRows.Rows()
-		maxScroll := min(max(len(rows)-body.Dy(), 0), math.MaxUint16)
-		pane.scroll = min(pane.scroll, uint16(maxScroll))
-		if body.Dy() > 0 {
-			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(rows...)).WithScroll(int(pane.scroll), 0), body)
-			dashboard.frameSurfaces.Push(chat.SurfaceFrameScrollable(
-				chat.SurfaceIdNotificationText(pane.textGeneration),
-				body,
-				int(pane.scroll),
-				len(rows),
-			))
-		}
-	}
-	if inner.Dy() < 3 {
-		return
-	}
-	if !formRequested && !entry.isFailure() {
-		currentCard := entry.identity()
-		reply := dashboard.quickReplyMut(sessionID)
-		_, restoring := reply.restoreCandidate()
-		var pending *ReplySubmission
-		for index := range reply.pending {
-			if reply.pending[index].text == reply.editor.SingleLinePromptText() {
-				pending = &reply.pending[index]
-				break
-			}
-		}
-		var sendLabel string
-		switch {
-		case pending != nil && !pending.card.equal(&currentCard):
-			sendLabel = " Sending earlier reply… "
-		case pending != nil:
-			sendLabel = " Sending… "
-		case len(reply.pending) > 0:
-			sendLabel = " Send (reply in flight) "
-		default:
-			sendLabel = " Send "
-		}
-		canSend := pending == nil && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""
-		sendWidth := min(chat.RawLine(sendLabel).Width(), inner.Dx())
-		replyY := inner.Max.Y - 2
-		sendArea := uv.Rect(max(inner.Max.X-sendWidth, 0), replyY, sendWidth, 1)
-		const restoreLabel = " Restore unsent "
-		restoreWidth := 0
-		if restoring {
-			restoreWidth = min(chat.RawLine(restoreLabel).Width(), max(sendArea.Min.X-inner.Min.X, 0))
-		}
-		restoreArea := uv.Rect(max(sendArea.Min.X-restoreWidth, 0), replyY, restoreWidth, 1)
-		if restoring && restoreWidth > 0 {
-			dashboard.surfaceForm.Register(
-				SurfaceControlNotification(CommandIdNotificationRestore),
-				chat.ControlKindButton{},
-				restoreArea,
-				true,
-			)
-			frame.RenderWidget(
-				chat.NewParagraph(chat.RawText(restoreLabel)).WithStyle(chat.Actionable().Patch(chat.Raised())),
-				restoreArea,
-			)
-		}
-		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText("Quick reply: ")).WithStyle(chat.Muted()),
-			uv.Rect(inner.Min.X, replyY, min(13, inner.Dx()), 1),
-		)
-		input := uv.Rect(
-			min(inner.Min.X+13, restoreArea.Min.X),
-			replyY,
-			max(restoreArea.Min.X-(inner.Min.X+14), 0),
-			1,
-		)
-		inputFocused := focused && !dashboard.ModalOpen()
-		dashboard.quickReplyMut(sessionID).editor.DrawSingleLinePrompt(frame, input, inputFocused)
-		dashboard.surfaceForm.Register(
-			SurfaceControlNotification(CommandIdNotificationSend),
-			chat.ControlKindButton{},
-			sendArea,
-			canSend,
-		)
-		sendStyle := chat.Muted()
-		if canSend {
-			sendStyle = chat.Actionable().Patch(chat.Raised())
-		}
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(sendLabel)).WithStyle(sendStyle), sendArea)
-	}
-	x := inner.Min.X
-	for _, button := range [...]struct {
-		id      CommandId
-		label   string
-		enabled bool
-	}{
-		{CommandIdNotificationOpen, "Go to Session", true},
-		{
-			CommandIdNotificationClear,
-			"Clear & Next",
-			entry.target != nil && !dashboard.notificationDismissalPending(entry.sessionID),
-		},
-		{CommandIdNotificationSkip, "Skip", true},
-		{CommandIdNotificationIgnoreSession, "Ignore Session", true},
-	} {
-		width := chat.RawLine(button.label).Width() + 2
-		if x+width > inner.Max.X {
-			break
-		}
-		rect := uv.Rect(x, inner.Max.Y-1, width, 1)
-		dashboard.surfaceForm.Register(SurfaceControlNotification(button.id), chat.ControlKindButton{}, rect, button.enabled)
-		style := chat.Muted()
-		if button.enabled {
-			style = chat.Actionable().Patch(chat.Raised())
-		}
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(" "+button.label+" ")).WithStyle(style), rect)
-		x += width + 1
-	}
-}
-
-func renderMessageNavigation(
-	frame *chat.Frame,
-	inner uv.Rectangle,
-	dashboard *DashboardState,
-	entry *NotificationEntry,
-	focused bool,
-	headerWidth int,
-) int {
-	if entry.published == nil || entry.itemCount() == 0 {
-		return inner.Dx()
-	}
-	index := dashboard.selectedNotificationItem(entry)
-	position := fmt.Sprintf("%d of %d", index+1, entry.itemCount())
-	right := inner.Max.X
-	fullLabels := [2]string{" Next Alt+PgDn ", " Previous Alt+PgUp "}
-	fullWidth := len(fullLabels[0]) + len(fullLabels[1]) + len(position) + 1
-	labels := [2]string{" Next ", " Previous "}
-	if focused && inner.Dx() >= headerWidth+fullWidth {
-		labels = fullLabels
-	}
-	// One message has nowhere to go, so the buttons would only be noise.
-	var buttons []CommandId
-	if entry.itemCount() > 1 {
-		buttons = []CommandId{CommandIdNotificationNextMessage, CommandIdNotificationPreviousMessage}
-	}
-	for index, command := range buttons {
-		label := labels[index]
-		width := len(label)
-		if max(right-inner.Min.X, 0) < width+len(position)+1 {
-			continue
-		}
-		right -= width
-		area := uv.Rect(right, inner.Min.Y, width, 1)
-		_, enabled := dashboard.notificationItemInDirection(entry, command)
-		dashboard.surfaceForm.Register(SurfaceControlNotification(command), chat.ControlKindButton{}, area, enabled)
-		style := chat.Muted()
-		if enabled {
-			style = chat.Actionable().Patch(chat.Raised())
-		}
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(label)).WithStyle(style), area)
-	}
-	width := min(len(position), right-inner.Min.X)
-	right -= width
-	frame.RenderWidget(chat.NewParagraph(chat.RawText(position)).WithStyle(chat.Muted()), uv.Rect(right, inner.Min.Y, width, 1))
-	return max(right-inner.Min.X-1, 0)
+	state := d.notifications.priority.current()
+	state.scroll = max(state.scroll+int(delta), 0)
+	state.reveal, state.revealInput = false, false
 }

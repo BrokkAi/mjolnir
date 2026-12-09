@@ -44,8 +44,11 @@ Slice 1 (`#1889`) delivered Decision Cards inside the existing bottom `Notificat
   Rationale: Explicit preference from Jonathan (2026-12-09), replacing separate Decision-Cards-above-notifications banding.
 - Decision: Do **not** apply session-ID-only prose-`?` suppression when a session has an open Decision Card (revised in Round 1 review).
   Rationale: Session-ID-only suppression cannot distinguish a redundant prose summary from a genuine separate question raised while continuing independent work (or alongside a `reviewhost`-owned `review_checkin` card). Without causal/turn-level evidence that two items are the same request, preserving both in `All` (with `Decisions only` available as a one-key filter) prevents silently stranding real user questions; true classifier-level dedup is deferred to a follow-up issue.
-- Decision: Reserve `priorityExpandedMinimum = 10` rows (6 chrome + ≥4 body rows) and cap preview rows (`priorityMaxPreviewRows = 6`, at most `inner.Dy()/3`) in Go TUI Priority.
-  Rationale: Prevents long waiting lists from squeezing the expanded notification body to zero rows and gives extra terminal height to reading the selected card.
+- Decision: Replace the `All` / `Decisions only` accordion model with two tabs—**`Activity`** and **`Decisions`**—both rendered as **1D continuous streams of fully expanded cards** (Jonathan, 2026-12-09).
+  Rationale: Mixing an ordered event stream with an emptying decision inbox inside a single accordion created overlapping scroll axes and index-fallback drift (`pin.index`). Under the two-tab model:
+  - **`Activity`** is a pure 1D chronological stream of fully expanded cards (`!` updates, `?` questions/forms, `×` failures, and Decision Cards with inline Quick Reply/options).
+  - **`Decisions`** is also a 1D continuous stream of fully expanded Decision Cards (with inline Quick Reply/options, NOT one-at-a-time and NOT an accordion), **grouped by session** (session header + that session's open cards), with **Previous / Next (`‹` / `›`)** navigation arrows to step smoothly through decisions.
+  - Active card tracking uses pure `(sessionID, decisionID)` identity with zero index fallback, and every visible card button carries its card identity.
 - Decision: Keep `#notifications` working alongside `#priority` in the Web router (`parseRoute` accepts both `#priority` and `#notifications`, including `/<id>` origins; Web Push URL `/#notifications` continues routing directly to the Priority view).
   Rationale: Zero breakage for existing browser bookmarks, service-worker push payloads, and in-flight sessions during upgrade.
 

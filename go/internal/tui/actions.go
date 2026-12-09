@@ -947,11 +947,11 @@ func commandTable() []CommandSpec {
 		},
 		{
 			id:          CommandIdPriorityFilter,
-			label:       "Priority: All / Decisions only",
-			description: "Switch Priority between every waiting card and Decision Cards only.",
+			label:       "Priority: Activity / Decisions",
+			description: "Switch Priority between the Activity tab, every waiting card, and the Decisions tab, Decision Cards grouped by session.",
 			scope:       ScopeNotifications,
 			paneKeys:    []KeyHint{keyHintAlt('a', "Alt+a")},
-			footer:      footerWord("filter"),
+			footer:      footerWord("view"),
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
 			available:   alwaysReady,
@@ -2340,7 +2340,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		d.ShowPriority()
 		return DashboardActionNone{}
 	case CommandIdPriorityFilter:
-		return d.togglePriorityFilter()
+		return d.togglePriorityTab()
 	case CommandIdPriorityPreviousCard:
 		d.movePriorityCard(-1)
 		return DashboardActionNone{}

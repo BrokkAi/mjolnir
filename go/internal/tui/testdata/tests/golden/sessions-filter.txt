@@ -1837,7 +1837,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha "@0
 
 === Up leaves text editing for the Sessions pane (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (0) ──────────────────────────────────────────────── All (0)   Decisions only (0) ╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (0) ──────────────────────────────────────────────── Activity (0)   Decisions (0) ╮
 │ default                                  ≡ ││Nothing needs you                                                                           │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions · /alpha × ──────────── ▁   ▄   □ ╮│                                                                                            │

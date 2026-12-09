@@ -234,7 +234,7 @@ var distantAge = regexp.MustCompile(`\d{3,}d ago`)
 // Goldens retain the header and its spacing while replacing just that
 // changing value.
 func pinNotificationAges(lines []string) {
-	headers := []string{"│? ", "│! ", "|? ", "|! "}
+	headers := []string{"│? ", "│! ", "|? ", "|! ", "│┃ ? ", "│┃ ! ", "││ ? ", "││ ! "}
 	for index, line := range lines {
 		// A Priority preview of a card whose only timestamp is a fixture's
 		// tiny one reads as thousands of days.

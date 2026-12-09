@@ -6,11 +6,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { SessionRow } from '../../api/types';
 import { PushBanner } from '../push/PushBanner';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { useUiStore, type PriorityAnchor, type PriorityFilter } from '../../stores/useUiStore';
+import { useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
 import { NotificationItem } from './NotificationItem';
 import {
+  decisionSessionGroups,
   dismissalTarget,
+  flattenDecisionGroups,
   inboxItems,
   notificationsIgnored,
   priorityEntries,
@@ -103,15 +105,16 @@ function anchorOf(entry: Element, main: Element): PriorityAnchor | null {
  * alias and the implicit default route alike. The place is the entry they last
  * touched (or else the topmost one in view) and its offset, not a pixel count:
  * entries that arrived or resolved meanwhile would otherwise move it away.
+ * Each tab keeps its own place, so switching tabs restores the other one.
  * Listeners go on unmount, before the next screen resets the scrollport.
  */
-function useRememberedScroll(ref: RefObject<HTMLElement | null>): void {
+function useRememberedScroll(ref: RefObject<HTMLElement | null>, tab: PriorityTab, barRef: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const main = ref.current?.closest('main');
     if (!main) return;
     const ui = useUiStore.getState();
-    main.scrollTop = ui.priorityScrollTop;
-    const target = ui.priorityAnchor;
+    main.scrollTop = ui.priorityScrollTop[tab];
+    const target = ui.priorityAnchor[tab];
     const entry = target
       ? Array.from(main.querySelectorAll(ENTRY)).find(el => el.getAttribute('data-priority-entry') === target.key)
       : undefined;
@@ -121,22 +124,26 @@ function useRememberedScroll(ref: RefObject<HTMLElement | null>): void {
       // and when only its tail would show, land on its top instead.
       const height = entry.getBoundingClientRect().height;
       const sliver = Math.min(height, VISIBLE_SLIVER_PX);
+      // A sticky bar covers the top of the scrollport; land below it.
+      const barHeight = barRef.current?.getBoundingClientRect().height ?? 0;
       const offset = target.offset < sliver - height
-        ? 0
+        ? barHeight
         : Math.min(target.offset, main.getBoundingClientRect().height - sliver);
       main.scrollTop = Math.max(0, main.scrollTop + offsetIn(entry, main) - offset);
     }
 
     const onScroll = () => {
       const state = useUiStore.getState();
-      state.setPriorityScrollTop(main.scrollTop);
+      state.setPriorityScrollTop(tab, main.scrollTop);
       const mainTop = main.getBoundingClientRect().top;
       const top = Array.from(main.querySelectorAll(ENTRY)).find(el => el.getBoundingClientRect().bottom > mainTop);
-      state.setPriorityAnchor(top ? anchorOf(top, main) : null);
+      state.setPriorityAnchor(tab, top ? anchorOf(top, main) : null);
     };
     const onClick = (event: Event) => {
-      const touched = (event.target as Element | null)?.closest(ENTRY);
-      if (touched) useUiStore.getState().setPriorityAnchor(anchorOf(touched, main));
+      const source = event.target as Element | null;
+      // A click in a session group's header anchors on that group's first card.
+      const touched = source?.closest(ENTRY) ?? source?.closest('[data-decision-session-group]')?.querySelector(ENTRY);
+      if (touched) useUiStore.getState().setPriorityAnchor(tab, anchorOf(touched, main));
     };
     main.addEventListener('scroll', onScroll, { passive: true });
     main.addEventListener('click', onClick, true);
@@ -144,7 +151,7 @@ function useRememberedScroll(ref: RefObject<HTMLElement | null>): void {
       main.removeEventListener('scroll', onScroll);
       main.removeEventListener('click', onClick, true);
     };
-  }, [ref]);
+  }, [ref, tab, barRef]);
 }
 
 export default function NotificationsView(_props: NotificationsViewProps) {
@@ -153,8 +160,8 @@ export default function NotificationsView(_props: NotificationsViewProps) {
   const decisionCards = useSessionStore(state => state.decisionCards);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
-  const filter = useUiStore(state => state.priorityFilter);
-  const setFilter = useUiStore(state => state.setPriorityFilter);
+  const tab = useUiStore(state => state.priorityTab);
+  const setTab = useUiStore(state => state.setPriorityTab);
 
   const [accepted, setAccepted] = useState<Record<string, AcceptedDismissal>>({});
   const [muted, setMuted] = useState<Record<string, boolean>>({});
@@ -162,7 +169,9 @@ export default function NotificationsView(_props: NotificationsViewProps) {
   const [afkError, setAfkError] = useState<string | null>(null);
   const mounted = useRef(true);
   const rootRef = useRef<HTMLDivElement>(null);
-  useRememberedScroll(rootRef);
+  const navRef = useRef<HTMLDivElement>(null);
+  const [activeDecisionId, setActiveDecisionId] = useState<string | null>(null);
+  useRememberedScroll(rootRef, tab, navRef);
 
   useEffect(() => {
     mounted.current = true;
@@ -187,18 +196,89 @@ export default function NotificationsView(_props: NotificationsViewProps) {
 
   const items = useMemo(() => inboxItems(rows, accepted), [accepted, rows]);
   const rowMap = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
-  const entries = useMemo(
-    () => priorityEntries(items, visibleDecisionCards(decisionCards, rowMap)),
-    [decisionCards, items, rowMap],
-  );
-  const decisionCount = entries.filter(entry => entry.kind === 'decision').length;
-  const shownEntries = filter === 'decisions' ? entries.filter(entry => entry.kind === 'decision') : entries;
+  const visibleCards = useMemo(() => visibleDecisionCards(decisionCards, rowMap), [decisionCards, rowMap]);
+  const entries = useMemo(() => priorityEntries(items, visibleCards), [items, visibleCards]);
+  const groups = useMemo(() => decisionSessionGroups(visibleCards, rowMap), [visibleCards, rowMap]);
+  const orderedDecisions = useMemo(() => flattenDecisionGroups(groups), [groups]);
+  const decisionCount = orderedDecisions.length;
+  // Tracked by id, so a resolved card moves the highlight instead of shifting it.
+  const activeId = orderedDecisions.some(card => card.decision_id === activeDecisionId)
+    ? activeDecisionId
+    : orderedDecisions[0]?.decision_id ?? null;
+  const activeIndex = orderedDecisions.findIndex(card => card.decision_id === activeId);
+  // `activeId` is the one owner of "which decision". The ref lets a programmatic
+  // step claim it before its own scroll event arrives, so the two never fight.
+  const activeIdRef = useRef<string | null>(null);
+  activeIdRef.current = activeId;
+  const setActive = useCallback((id: string) => {
+    activeIdRef.current = id;
+    setActiveDecisionId(id);
+  }, []);
   const now = meta?.server_time_ms ?? Date.now();
   const workspaceNames = useMemo(() => {
     const names: Record<string, string> = {};
     for (const workspace of meta?.workspaces ?? []) names[workspace.id] = workspace.name;
     return names;
   }, [meta?.workspaces]);
+
+  /** Move to the previous or next decision, always from the active one. */
+  const stepDecision = useCallback(
+    (delta: -1 | 1) => {
+      const main = rootRef.current?.closest('main');
+      if (!main || orderedDecisions.length === 0) return;
+      const target = orderedDecisions[Math.min(orderedDecisions.length - 1, Math.max(0, activeIndex + delta))];
+      const targetEl = Array.from(main.querySelectorAll<HTMLElement>('[data-decision-id]'))
+        .find(el => el.dataset.decisionId === target.decision_id);
+      if (!targetEl) return;
+      setActive(target.decision_id);
+      const barHeight = navRef.current?.getBoundingClientRect().height ?? 0;
+      // Land on the session's header when this is the first card of its group.
+      const group = targetEl.closest('[data-decision-session-group]');
+      const first = group?.querySelector('[data-decision-id]') === targetEl;
+      const anchor = first && group ? group : targetEl;
+      main.scrollTop += anchor.getBoundingClientRect().top - main.getBoundingClientRect().top - barHeight;
+      targetEl.querySelector<HTMLElement>('article')?.focus({ preventScroll: true });
+    },
+    [activeIndex, orderedDecisions, setActive],
+  );
+
+  // Scrolling by hand past the active card makes the topmost visible one active.
+  useEffect(() => {
+    if (tab !== 'decisions') return;
+    const main = rootRef.current?.closest('main');
+    if (!main) return;
+    const onScroll = () => {
+      const cards = Array.from(main.querySelectorAll<HTMLElement>('[data-decision-id]'));
+      const mainRect = main.getBoundingClientRect();
+      const top = mainRect.top + (navRef.current?.getBoundingClientRect().height ?? 0);
+      const inView = (el: HTMLElement) => {
+        const rect = el.getBoundingClientRect();
+        return rect.bottom > top && rect.top < mainRect.bottom;
+      };
+      const current = cards.find(el => el.dataset.decisionId === activeIdRef.current);
+      if (current && inView(current)) return;
+      const first = cards.find(inView);
+      if (first?.dataset.decisionId) setActive(first.dataset.decisionId);
+    };
+    main.addEventListener('scroll', onScroll, { passive: true });
+    return () => main.removeEventListener('scroll', onScroll);
+  }, [tab, setActive]);
+
+  useEffect(() => {
+    if (tab !== 'decisions') return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (orderedDecisions.length <= 1) return;
+      if (event.code === 'BracketLeft') stepDecision(-1);
+      else if (event.code === 'BracketRight') stepDecision(1);
+      else return;
+      event.preventDefault();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [tab, stepDecision, orderedDecisions.length]);
 
   const away = afkPending ?? meta?.operator_away === true;
 
@@ -293,20 +373,21 @@ export default function NotificationsView(_props: NotificationsViewProps) {
           </p>
         )}
         <PushBanner />
-        <div role="group" aria-label="Priority filter" className="flex flex-wrap gap-2">
+        <div role="tablist" aria-label="Priority views" className="flex flex-wrap gap-2">
           {(
             [
-              ['all', `All (${entries.length})`],
-              ['decisions', `Decisions only (${decisionCount})`],
-            ] as [PriorityFilter, string][]
+              ['activity', `Activity (${entries.length})`],
+              ['decisions', `Decisions (${decisionCount})`],
+            ] as [PriorityTab, string][]
           ).map(([value, label]) => (
             <button
               key={value}
               type="button"
-              aria-pressed={filter === value}
-              onClick={() => setFilter(value)}
+              role="tab"
+              aria-selected={tab === value}
+              onClick={() => setTab(value)}
               className={`min-h-10 rounded-full border px-4 text-sm font-medium ${
-                filter === value ? 'border-accent bg-accent/15 text-accent' : 'border-line bg-raised text-fg'
+                tab === value ? 'border-accent bg-accent/15 text-accent' : 'border-line bg-raised text-fg'
               }`}
             >
               {label}
@@ -330,45 +411,130 @@ export default function NotificationsView(_props: NotificationsViewProps) {
             Open Workspaces
           </button>
         </section>
-      ) : shownEntries.length === 0 ? (
-        <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
-          <h2 className="text-lg font-semibold text-fg">No decisions waiting</h2>
-          <p className="max-w-sm text-sm text-muted">
-            {entries.length} other {entries.length === 1 ? 'item needs' : 'items need'} you.
-          </p>
-          <button
-            type="button"
-            onClick={() => setFilter('all')}
-            className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg"
-          >
-            Show all ({entries.length})
-          </button>
-        </section>
+      ) : tab === 'decisions' ? (
+        <div role="tabpanel" aria-label="Decisions" className="flex min-w-0 flex-col gap-4">
+          {decisionCount === 0 ? (
+            <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
+              <h2 className="text-lg font-semibold text-fg">No decisions waiting</h2>
+              <p className="max-w-sm text-sm text-muted">
+                {entries.length} other {entries.length === 1 ? 'item needs' : 'items need'} you.
+              </p>
+              <button
+                type="button"
+                onClick={() => setTab('activity')}
+                className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg"
+              >
+                View Activity ({entries.length})
+              </button>
+            </section>
+          ) : (
+            <>
+              <div
+                ref={navRef}
+                role="navigation"
+                aria-label="Decision navigation"
+                className="sticky top-0 z-10 flex items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2"
+              >
+                <button
+                  type="button"
+                  onClick={() => stepDecision(-1)}
+                  disabled={orderedDecisions.length <= 1 || activeIndex <= 0}
+                  className="min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50"
+                >
+                  ‹ Previous
+                </button>
+                <span className="text-sm text-muted" aria-live="polite">
+                  {activeIndex + 1} / {orderedDecisions.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => stepDecision(1)}
+                  disabled={orderedDecisions.length <= 1 || activeIndex >= orderedDecisions.length - 1}
+                  className="min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50"
+                >
+                  Next ›
+                </button>
+              </div>
+              {groups.map(group => {
+                const { row } = group;
+                const workspaceName = row.workspace_id ? workspaceNames[row.workspace_id] : undefined;
+                const suspended = group.cards.some(card => card.suspended);
+                return (
+                  <section key={group.sessionId} data-decision-session-group={group.sessionId} className="flex min-w-0 flex-col gap-3">
+                    <header className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
+                      <h2 className="min-w-0 truncate font-semibold text-fg">{row.title || row.id}</h2>
+                      {workspaceName && <span className="text-muted">{workspaceName}</span>}
+                      <span className="rounded-full border border-line px-2 py-0.5 text-xs text-muted">
+                        {group.cards.length === 1 ? '1 decision' : `${group.cards.length} decisions`}
+                      </span>
+                      <span className="text-xs text-muted">
+                        {suspended ? 'Suspended' : row.attention === 'working' ? '● working' : 'Idle'}
+                      </span>
+                      {suspended && row.workspace_id ? (
+                        <button
+                          type="button"
+                          onClick={() => navigate({ name: 'resume', workspaceId: row.workspace_id!, sessionId: row.id, from: 'priority' })}
+                          className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium"
+                        >
+                          Resume
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}
+                          className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium"
+                        >
+                          Open Session ↗
+                        </button>
+                      )}
+                    </header>
+                    <ul role="list" className="flex min-w-0 flex-col gap-3">
+                      {group.cards.map(card => (
+                        <li
+                          key={card.decision_id}
+                          role="listitem"
+                          data-priority-entry={`decision:${card.decision_id}`}
+                          data-decision-id={card.decision_id}
+                          onClickCapture={() => setActive(card.decision_id)}
+                          onFocusCapture={() => setActive(card.decision_id)}
+                        >
+                          <DecisionCardItem card={card} row={row} workspaceName={workspaceName} now={now} active={card.decision_id === activeId} />
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                );
+              })}
+            </>
+          )}
+        </div>
       ) : (
-        <ul role="list" className="flex min-w-0 flex-col gap-3">
-          {shownEntries.map(entry => {
-            if (entry.kind === 'decision') {
-              const row = rowMap.get(entry.card.session_id)!;
+        <div role="tabpanel" aria-label="Activity">
+          <ul role="list" className="flex min-w-0 flex-col gap-3">
+            {entries.map(entry => {
+              if (entry.kind === 'decision') {
+                const row = rowMap.get(entry.card.session_id)!;
+                return (
+                  <li key={`decision:${entry.id}`} role="listitem" data-priority-entry={`decision:${entry.id}`}>
+                    <DecisionCardItem card={entry.card} row={row} workspaceName={row.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} />
+                  </li>
+                );
+              }
+              const { item } = entry;
               return (
-                <li key={`decision:${entry.id}`} role="listitem" data-priority-entry={`decision:${entry.id}`}>
-                  <DecisionCardItem card={entry.card} row={row} workspaceName={row.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} />
+                <li key={`notification:${entry.id}`} role="listitem" className="min-w-0" data-priority-entry={`notification:${entry.id}`}>
+                  <NotificationItem
+                    item={item}
+                    workspaceName={item.row.workspace_id ? workspaceNames[item.row.workspace_id] : undefined}
+                    now={now}
+                    onDismiss={onDismiss}
+                    onMute={onMute}
+                  />
                 </li>
               );
-            }
-            const { item } = entry;
-            return (
-              <li key={`notification:${entry.id}`} role="listitem" className="min-w-0" data-priority-entry={`notification:${entry.id}`}>
-                <NotificationItem
-                  item={item}
-                  workspaceName={item.row.workspace_id ? workspaceNames[item.row.workspace_id] : undefined}
-                  now={now}
-                  onDismiss={onDismiss}
-                  onMute={onMute}
-                />
-              </li>
-            );
-          })}
-        </ul>
+            })}
+          </ul>
+        </div>
       )}
     </div>
   );

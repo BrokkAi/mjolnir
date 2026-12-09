@@ -3,7 +3,7 @@ title: Priority and Decision Cards
 description: Triage Decision Cards and notifications in Priority, with Web Push and AFK support.
 ---
 
-Mjolnir brings decisions and session attention together in **Priority** in the terminal dashboard and [Web UI](/web-viewer/). The feed interleaves open Decision Cards with notifications, forms, important updates and failures in chronological order, newest first; cards come before notifications on ties. **All** and **Decisions only** filter the feed. Unrelated prose questions remain visible alongside open cards.
+Mjolnir brings decisions and session attention together in **Priority** in the terminal dashboard and [Web UI](/web-viewer/). **Activity** is a chronological, newest-first scrolling stream of fully expanded Decision Cards, notifications, forms, important updates and failures; Decision Cards come before notifications on ties. **Decisions** shows fully expanded open Decision Cards grouped by session, with Previous and Next arrows to step between them. Unrelated prose questions remain visible alongside open cards.
 
 ## Decision Cards
 
@@ -13,7 +13,7 @@ Choose an option, send an inline Quick Reply, or dismiss an eligible card. The r
 
 ## Priority in the terminal and Web UI
 
-Priority is pinned at the top of the terminal Sessions list with a waiting count. Its full-height view lets you expand a card, navigate previews, reply, or go to the session. The Web UI navigation opens **Priority** at `/#priority`; `/#notifications` and `/#notifications/<id>` remain transparent aliases for bookmarks and Web Push URLs. Forms remain outstanding until answered; eligible notifications can be dismissed. Client read receipts are separate.
+Priority is pinned at the top of the terminal Sessions list with a waiting count. Its full-height view lets you scroll the Activity or Decisions stream, reply inline, or go to the session. In the terminal, `Alt+a` switches tabs and `Alt+[` / `Alt+]` step between decisions. The Web UI navigation opens **Priority** at `/#priority`; `/#notifications` and `/#notifications/<id>` remain transparent aliases for bookmarks and Web Push URLs. Forms remain outstanding until answered; eligible notifications can be dismissed. Client read receipts are separate.
 
 The `prefix+o` attention walk selects failures first, then unreachable sessions, sessions waiting for input, and unread answers across workspaces. **Settings → Advanced → Session order → Priority** is a separate session list layout.
 

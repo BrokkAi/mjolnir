@@ -139,7 +139,7 @@ function decisionCard(id, createdAtMs, overrides = {}) {
   };
 }
 
-test('Priority interleaves decisions and notifications, filters, and marks review check-ins', async ({ browser }) => {
+test('Priority interleaves decisions and notifications, groups decisions by session, and marks review check-ins', async ({ browser }) => {
   server.setSnapshot(
     snapshot({
       meta: {
@@ -174,11 +174,21 @@ test('Priority interleaves decisions and notifications, filters, and marks revie
     await expect(checkin.getByRole('button', { name: 'Dismiss' })).toHaveCount(0);
     await expect(items.nth(1).getByRole('button', { name: 'Dismiss' })).toBeVisible();
 
-    // Decisions only hides the notification; All brings it back.
-    await page.getByRole('button', { name: 'Decisions only (3)' }).click();
+    // Decisions groups the cards by session and drops the notification;
+    // Previous and Next step through them in order.
+    await page.getByRole('tab', { name: 'Decisions (3)' }).click();
     await expect(page.locator('article[data-testid^="notification-"]')).toHaveCount(0);
-    await expect(items).toHaveCount(3);
-    await page.getByRole('button', { name: 'All (4)' }).click();
+    await expect(page.locator('[data-decision-session-group]')).toHaveCount(1);
+    await expect(page.locator('[data-decision-session-group="s1"]')).toContainText('3 decisions');
+    await expect(page.locator('[data-decision-id]')).toHaveCount(3);
+    await expect(page.getByText('1 / 3')).toBeVisible();
+    await expect(page.getByRole('button', { name: '‹ Previous' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Next ›' }).click();
+    await expect(page.getByText('2 / 3')).toBeVisible();
+    await expect(page.locator('[data-decision-id="middle"] article')).toBeFocused();
+
+    // Activity brings the notification back.
+    await page.getByRole('tab', { name: 'Activity (4)' }).click();
     await expect(page.locator('article[data-testid^="notification-"]')).toHaveCount(1);
     await guards.assertClean();
   } finally {
