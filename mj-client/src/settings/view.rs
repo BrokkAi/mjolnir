@@ -215,16 +215,41 @@ fn notices(path: &[String]) -> Vec<String> {
     }
 }
 
+#[derive(Debug)]
+pub enum RenderError {
+    NotFound(String),
+    InvalidDraft(String),
+}
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(s) | Self::InvalidDraft(s) => f.write_str(s),
+        }
+    }
+}
+impl std::error::Error for RenderError {}
+
+fn invalid_draft() -> RenderError {
+    RenderError::InvalidDraft("a settings draft is incomplete".into())
+}
+
+fn section_has_wrong_type(path: &[String], value: &Value) -> bool {
+    matches!(path, [section] if schema::defaults(&[], &Value::Null).get(section).is_some_and(Value::is_object))
+        && !value.is_object()
+}
+
 fn row(
     draft: &Value,
     page_path: &[String],
     parent: &Value,
     key: &str,
     path: Vec<String>,
-) -> SettingsRow {
-    let value = draft
-        .pointer(&pointer(&path))
-        .expect("a listed setting exists");
+) -> Result<SettingsRow, RenderError> {
+    let value = draft.pointer(&pointer(&path)).ok_or_else(invalid_draft)?;
+    if section_has_wrong_type(&path, value) {
+        return Err(invalid_draft());
+    }
     let field_parent_path = path.get(..path.len().saturating_sub(1)).unwrap_or_default();
     let field_parent = draft.pointer(&pointer(field_parent_path)).unwrap_or(parent);
     let label = page::row_label(field_parent_path, field_parent, key, Some(value));
@@ -244,7 +269,7 @@ fn row(
                 .unwrap_or_else(|| displayed(&path, value, draft)),
         }
     } else {
-        match page::row_kind(draft, page_path, &path) {
+        match page::try_row_kind(draft, page_path, &path).ok_or_else(invalid_draft)? {
             RowKind::Page => SettingsControl::Page {
                 summary: page::machine_build_cache_summary(&path, value)
                     .or_else(|| page::contents_summary(&path, value))
@@ -274,19 +299,27 @@ fn row(
             },
         }
     };
-    SettingsRow {
+    Ok(SettingsRow {
         path,
         label,
         help,
         control,
-    }
+    })
 }
 
 /// Render the page at `path` of `draft`.
-pub fn render_page(draft: &Value, path: &[String]) -> Result<SettingsPage, String> {
+pub fn render_page(draft: &Value, path: &[String]) -> Result<SettingsPage, RenderError> {
+    if !draft.is_object() {
+        return Err(RenderError::InvalidDraft(
+            "a settings draft must be an object".into(),
+        ));
+    }
     let current = draft
         .pointer(&pointer(path))
-        .ok_or_else(|| "This settings page no longer exists.".to_owned())?;
+        .ok_or_else(|| RenderError::NotFound("This settings page no longer exists.".into()))?;
+    if section_has_wrong_type(path, current) {
+        return Err(invalid_draft());
+    }
     let mut groups: Vec<SettingsGroup> = Vec::new();
     if path != ["jev", "fastino_key"]
         && ((current.is_object() && !hidden::is_marker(current)) || current.is_array())
@@ -313,7 +346,7 @@ pub fn render_page(draft: &Value, path: &[String]) -> Result<SettingsPage, Strin
                     let parent = draft.pointer(&pointer(parent_path)).unwrap_or(current);
                     group
                         .rows
-                        .push(row(draft, path, parent, key, child.clone()));
+                        .push(row(draft, path, parent, key, child.clone())?);
                 }
             }
         }
@@ -322,8 +355,8 @@ pub fn render_page(draft: &Value, path: &[String]) -> Result<SettingsPage, Strin
         // page with that one value on it.
         let parent = draft
             .pointer(&pointer(parent_path))
-            .expect("a page's parent exists");
-        let mut single = row(draft, path, parent, key, path.to_vec());
+            .ok_or_else(invalid_draft)?;
+        let mut single = row(draft, path, parent, key, path.to_vec())?;
         single.label = page::row_label(parent_path, parent, key, Some(current));
         groups.push(SettingsGroup {
             heading: None,
@@ -386,7 +419,7 @@ pub fn apply(
     page: &[String],
     change: SettingsEdit,
 ) -> Result<EditResult, String> {
-    let rendered = render_page(draft, page)?;
+    let rendered = render_page(draft, page).map_err(|error| error.to_string())?;
     let offered = |path: &[String]| {
         rendered
             .groups

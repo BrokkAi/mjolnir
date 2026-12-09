@@ -293,6 +293,14 @@ func checkDraft(value any) error {
 	return apiErrorBadRequest("a settings draft must be an object")
 }
 
+func settingsRenderError(err error) error {
+	var rendered *client.SettingsRenderError
+	if errors.As(err, &rendered) && rendered.InvalidDraft {
+		return apiErrorBadRequest(err.Error())
+	}
+	return apiErrorNotFound(err.Error())
+}
+
 // readSettings is `GET /api/v1/settings`.
 func readSettings(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	capabilities := capabilities(state)
@@ -494,7 +502,7 @@ func renderSettingsPage(ctx context.Context, state *serverState, r *http.Request
 	unreachable := discover(&draft, &capabilities, state.subagent)
 	page, err := renderSettingsDraft(draft, request.Path, unreachable)
 	if err != nil {
-		return nil, apiErrorNotFound(err.Error())
+		return nil, settingsRenderError(err)
 	}
 	subagentOptions, err := settingsRaw(valueMember(draft, "_subagent_options"))
 	if err != nil {
@@ -520,6 +528,9 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	if err := checkDraft(incoming); err != nil {
 		return nil, err
+	}
+	if _, err := client.RenderPage(incoming, request.Page); err != nil {
+		return nil, settingsRenderError(err)
 	}
 	gpus := guardianGPUs(ctx, state, request.Page)
 	capabilities := capabilities(state)
@@ -559,7 +570,7 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 			page, err = renderSettingsDraft(draft, request.Page, unreachable)
 		}
 		if err != nil {
-			return nil, apiErrorNotFound(err.Error())
+			return nil, settingsRenderError(err)
 		}
 		draftRaw, err := settingsRaw(draft)
 		if err != nil {
@@ -569,7 +580,7 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	page, err := renderSettingsDraft(before, request.Page, unreachable)
 	if err != nil {
-		return nil, apiErrorNotFound(err.Error())
+		return nil, settingsRenderError(err)
 	}
 	draftRaw, err := settingsRaw(before)
 	if err != nil {
@@ -723,7 +734,7 @@ func autoconfigureSettings(ctx context.Context, state *serverState, incomingDraf
 	}
 	review, ok := valueMember(draft, "review").(jsonvalue.Object)
 	if !ok {
-		return settingsEditResponse{}, apiErrorBadRequest("a settings draft must hold a review object")
+		return settingsEditResponse{}, apiErrorBadRequest("a settings draft is incomplete")
 	}
 	review.Set("reviewers", reviewersValue)
 	for _, key := range []string{"count", "profile", "effort"} {
@@ -734,7 +745,7 @@ func autoconfigureSettings(ctx context.Context, state *serverState, incomingDraf
 	discover(&draft, ptr(capabilities(state)), backend)
 	page, err := renderSettingsDraft(draft, []string{"review"}, nil)
 	if err != nil {
-		return settingsEditResponse{}, apiErrorNotFound(err.Error())
+		return settingsEditResponse{}, settingsRenderError(err)
 	}
 	draftRaw, err := settingsRaw(draft)
 	if err != nil {
@@ -765,6 +776,9 @@ func saveSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	if err := checkDraft(draft); err != nil {
 		return nil, err
+	}
+	if _, err := client.RenderPage(draft, []string{}); err != nil {
+		return nil, settingsRenderError(err)
 	}
 	// A save is short daemon-owned work. While an upgrade handoff waits it is
 	// refused exactly as the closed gate refuses a request, before anything is

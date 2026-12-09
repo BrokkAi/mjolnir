@@ -506,3 +506,41 @@ func TestSettingsGuardianPageInjectsDetectedGpus(t *testing.T) {
 		t.Fatalf("no choice offers the detected GPU: %s", body)
 	}
 }
+
+// Hard-won: malformed viewer drafts previously panicked during settings rendering.
+func TestSettingsRejectsIncompleteDrafts(t *testing.T) {
+	if !inIsolatedStore(t, "TestSettingsRejectsIncompleteDrafts") {
+		return
+	}
+	app := serve(newTestServer(t, anySnapshot()).options)
+	cookie := loginCookie(t, app)
+	for _, tc := range []struct {
+		uri, body string
+		status    int
+	}{
+		{"/api/v1/settings/page", `{"draft":{},"path":[]}`, 400},
+		{"/api/v1/settings/page", `{"draft":{"profiles":{}},"path":[]}`, 400},
+		{"/api/v1/settings/page", `{"draft":{},"path":["interface"]}`, 400},
+		{"/api/v1/settings/page", `{"draft":{"subagents":{}},"path":["subagents"]}`, 400},
+		{"/api/v1/settings/page", `{"draft":{"advanced":{},"profiles":123},"path":[]}`, 400},
+		{"/api/v1/settings/page", `{"draft":{"subagents":null},"path":["subagents"]}`, 400},
+		{"/api/v1/settings/page", `{"draft":{},"path":["profiles"]}`, 404},
+		{"/api/v1/settings/edit", `{"draft":{},"page":[],"edit":{"kind":"toggle","path":["x"]}}`, 400},
+		{"/api/v1/settings/save", `{"original":{},"draft":{},"page":[]}`, 400},
+	} {
+		status, body := settingsRequest(app, cookie, tc.uri, &tc.body)
+		if status != tc.status {
+			t.Errorf("%s %s: got %d %s, want %d", tc.uri, tc.body, status, body, tc.status)
+		}
+		if !strings.Contains(body, `"error"`) {
+			t.Errorf("expected JSON error: %s", body)
+		}
+	}
+	_, body := settingsRequest(app, cookie, "/api/v1/settings", nil)
+	opened := mustParse(t, body)
+	malformed := mustMarshal(t, jsonvalue.Object{{Key: "original", Value: mustParse(t, `{"profiles":123}`)}, {Key: "draft", Value: valueMember(opened, "draft")}, {Key: "page", Value: []any{}}})
+	status, body := settingsRequest(app, cookie, "/api/v1/settings/save", &malformed)
+	if status != 400 {
+		t.Errorf("malformed original: got %d %s", status, body)
+	}
+}

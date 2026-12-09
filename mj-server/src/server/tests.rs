@@ -5967,3 +5967,76 @@ async fn settings_guardian_page_injects_detected_gpus() {
             .any(|choice| choice["label"] == "GPU 2: Test GPU")
     );
 }
+
+// Hard-won: malformed viewer drafts previously panicked during settings rendering.
+#[tokio::test]
+async fn settings_rejects_incomplete_drafts() {
+    if !in_isolated_store("settings_rejects_incomplete_drafts") {
+        return;
+    }
+    let (app, ..) = app();
+    let cookie = login_cookie(&app).await;
+    for (uri, request, expected) in [
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{},"path":[]}),
+            400,
+        ),
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{"profiles":{}},"path":[]}),
+            400,
+        ),
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{},"path":["interface"]}),
+            400,
+        ),
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{"subagents":{}},"path":["subagents"]}),
+            400,
+        ),
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{"advanced":{},"profiles":123},"path":[]}),
+            400,
+        ),
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{"subagents":null},"path":["subagents"]}),
+            400,
+        ),
+        (
+            "/api/v1/settings/page",
+            serde_json::json!({"draft":{},"path":["profiles"]}),
+            404,
+        ),
+        (
+            "/api/v1/settings/edit",
+            serde_json::json!({"draft":{},"page":[],"edit":{"kind":"toggle","path":["x"]}}),
+            400,
+        ),
+        (
+            "/api/v1/settings/save",
+            serde_json::json!({"original":{},"draft":{},"page":[]}),
+            400,
+        ),
+    ] {
+        let (status, body) = settings_request(&app, &cookie, uri, Some(&request)).await;
+        assert_eq!(status.as_u16(), expected, "{uri}: {body}");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&body)
+                .unwrap()
+                .get("error")
+                .is_some()
+        );
+    }
+    let (_, body) = settings_request(&app, &cookie, "/api/v1/settings", None).await;
+    let opened: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let malformed =
+        serde_json::json!({"original":{"profiles":123}, "draft":opened["draft"], "page":[]});
+    let (status, _) =
+        settings_request(&app, &cookie, "/api/v1/settings/save", Some(&malformed)).await;
+    assert_eq!(status.as_u16(), 400);
+}

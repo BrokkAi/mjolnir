@@ -196,7 +196,7 @@ fn render(
     draft: &Value,
     path: &[String],
     unreachable: Option<&str>,
-) -> Result<view::SettingsPage, String> {
+) -> Result<view::SettingsPage, view::RenderError> {
     let mut page = view::render_page(draft, path)?;
     if path == ["review"]
         && let Some(action) = page.actions.first_mut()
@@ -253,6 +253,13 @@ async fn guardian_gpus(
     }
 }
 
+fn render_error(error: view::RenderError) -> ApiError {
+    match error {
+        view::RenderError::NotFound(message) => ApiError::not_found(message),
+        view::RenderError::InvalidDraft(message) => ApiError::bad_request(message),
+    }
+}
+
 pub(super) async fn render_settings_page(
     State(state): State<ServerState>,
     Json(request): Json<SettingsPageRequest>,
@@ -268,8 +275,7 @@ pub(super) async fn render_settings_page(
             discovery::set_guardian_gpus(&mut draft, &gpus);
         }
         let unreachable = discover(&mut draft, &capabilities, backend.as_deref());
-        let page =
-            render(&draft, &request.path, unreachable.as_deref()).map_err(ApiError::not_found)?;
+        let page = render(&draft, &request.path, unreachable.as_deref()).map_err(render_error)?;
         Ok(SettingsPageResponse {
             page,
             subagent_options: draft["_subagent_options"].take(),
@@ -286,6 +292,7 @@ pub(super) async fn edit_settings(
     Json(request): Json<SettingsEditRequest>,
 ) -> Result<Json<SettingsEditResponse>, ApiError> {
     check_draft(&request.draft)?;
+    view::render_page(&request.draft, &request.page).map_err(render_error)?;
     let gpus = guardian_gpus(&state, &request.page).await;
     let capabilities = capabilities(&state);
     let backend = state.subagent.clone();
@@ -318,7 +325,7 @@ pub(super) async fn edit_settings(
                 let unreachable = discover(&mut draft, &capabilities, backend.as_deref());
                 let page = render(&draft, &result.page, unreachable.as_deref())
                     .or_else(|_| render(&draft, &request.page, unreachable.as_deref()))
-                    .map_err(ApiError::not_found)?;
+                    .map_err(render_error)?;
                 Ok(SettingsEditResponse {
                     draft,
                     page,
@@ -327,8 +334,8 @@ pub(super) async fn edit_settings(
                 })
             }
             Err(refusal) => {
-                let page = render(&before, &request.page, unreachable.as_deref())
-                    .map_err(ApiError::not_found)?;
+                let page =
+                    render(&before, &request.page, unreachable.as_deref()).map_err(render_error)?;
                 Ok(SettingsEditResponse {
                     draft: before,
                     page,
@@ -487,6 +494,9 @@ async fn autoconfigure_settings(
         ));
     }
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
+    if !draft.get("review").is_some_and(Value::is_object) {
+        return Err(ApiError::bad_request("a settings draft is incomplete"));
+    }
     draft["review"]["reviewers"] = serde_json::to_value(reviewers).map_err(unreadable)?;
     for key in ["count", "profile", "effort"] {
         draft["review"].as_object_mut().unwrap().remove(key);
@@ -496,7 +506,7 @@ async fn autoconfigure_settings(
     let backend = state.subagent.clone();
     mj_core::runtime::spawn_blocking(move || {
         discover(&mut draft, &snapshot, backend.as_deref());
-        let page = render(&draft, &["review".into()], None).map_err(ApiError::not_found)?;
+        let page = render(&draft, &["review".into()], None).map_err(render_error)?;
         Ok(SettingsEditResponse {
             draft,
             page,
@@ -514,6 +524,9 @@ pub(super) async fn save_settings(
 ) -> Response<Body> {
     if let Err(error) = check_draft(&request.original).and(check_draft(&request.draft)) {
         return error.into_response();
+    }
+    if let Err(error) = view::render_page(&request.draft, &[]) {
+        return render_error(error).into_response();
     }
     // A save is short daemon-owned work. While an upgrade handoff waits it
     // is refused exactly as the closed gate refuses a request, before
