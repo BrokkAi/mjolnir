@@ -435,23 +435,27 @@ profile is signed in with a ChatGPT account, then retry. See
 
 ## Which build is running
 
-Mjolnir ships as two builds that share one configuration, store and protocol:
-the Rust build and the Go build. The client you type commands into and the
-daemon it talks to are separate programs and can be different builds, so a
-bug report should name both.
+Mjolnir is released as one build, written in Go. Releases up to 3.1.0 were
+built from the original Rust source, and an installation of one stays a Rust
+build until it updates (see
+[Moving from a Rust release](/install/#moving-from-a-rust-release)). The
+client you type commands into and the daemon it talks to are separate programs
+and can be different releases, or during that move different builds, so a bug
+report should name both.
 
 - **The client:** `mj --version` prints the release and the build, for example
-  `mj 3.1.0 (go)` or `mj 3.1.0 (rust)`.
+  `mj 3.1.0 (go)`, or `mj 3.1.0 (rust)` from a Rust release.
 - **The daemon:** `mj daemon status` prints the daemon's build on its first
   line, for example `(version 3.1.0+3c17f6cd, Go build, committed ..., built ...)`.
   The next line says `This daemon runs this build.` when the client is that
   same build; otherwise it describes the client's build beside the daemon's.
 - **In the dashboard:** the Workspaces pane shows both. Its top border names
   the client (`MJOLNIR v3.1.0 go`) and its bottom border names the daemon the
-  dashboard is attached to (`daemon rust 3.1.0+3c17f6cd`). The dashboard asks
+  dashboard is attached to (`daemon go 3.1.0+3c17f6cd`, or `daemon rust ...`
+  for a Rust daemon). The dashboard asks
   the daemon every two seconds, so the bottom border follows a daemon that is
   replaced while the dashboard stays open and is empty while none answers. A
-  narrow sidebar shortens it to `daemon rust 3.1.0` and then `daemon rust`.
+  narrow sidebar shortens it to `daemon go 3.1.0` and then `daemon go`.
 - **In the web viewer and the desktop client:** both are served by the daemon,
   so the version they show (`Mjolnir v3.1.0 (go)`) is the daemon's.
 

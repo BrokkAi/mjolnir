@@ -41,13 +41,14 @@ In production, `materialized_transcript_items` (and to a lesser extent
 On multi-GB production stores that exceed RAM, the gap widens sharply: a sidecar
 table writes ~180× less WAL and avoids rewriting gigabytes of overflow pages.
 
-## Built-in migration fast path (`mj-store/src/database/schema.rs`)
+## Built-in migration fast path (`go/internal/store/database_schema.go`)
 
 - **Fresh-store baseline**: A new store is created directly at
-  `BASELINE_SCHEMA_VERSION` (consolidated at revision 185 in `baseline.sql`), so
+  `baselineSchemaVersion` (consolidated at revision 185 in
+  `go/internal/store/data/database/baseline.sql`), so
   it runs only migrations newer than that revision instead of the full ladder.
   Existing stores keep every shipped forward migration, including
-  `legacy_schema::migrate_to_baseline` for revisions below 33.
+  `migrateToBaseline` (`database_legacy_schema.go`) for revisions below 33.
   `baseline_v33.sql` is retained for that historical path and its tests. When a
   baseline is reconsolidated, regenerate `baseline.sql` by replaying the ladder
   and dumping `sqlite_schema`; the fresh/upgraded schema tests must stay equal.
@@ -76,7 +77,8 @@ table writes ~180× less WAL and avoids rewriting gigabytes of overflow pages.
    - When existing rows must be transformed, do **O(1) DDL at startup** (nullable
      column or empty sidecar table) and run a **handoff-cancellable background
      backfill** in small transactions after the daemon starts serving (see
-     `backfill_tool_details` in `mj-daemon/src/daemon/process.rs`), with fallback
+     `backfillToolDetails` in `go/internal/daemon/daemon_process.go`, which calls
+     `store.BackfillToolDetailsBatch`), with fallback
      handling on reads until backfill completes.
 2. **Keep large `TEXT`/`BLOB` columns last.** On every new or rebuilt table,
    declare fixed-width and frequently indexed/filtered columns first and large
@@ -84,15 +86,16 @@ table writes ~180× less WAL and avoids rewriting gigabytes of overflow pages.
    a large blob via `ALTER TABLE ADD COLUMN`.
 3. **Do not encode evolving enums in SQLite `CHECK(col IN (...))` constraints.**
    SQLite cannot widen a `CHECK` constraint without rebuilding the table. Validate
-   evolving enum sets (harnesses, target kinds, session states) in Rust instead,
+   evolving enum sets (harnesses, target kinds, session states) in Go instead,
    following revision 126's removal of `harness_kind` constraints.
 4. **Always use scoped foreign-key checks after table rebuilds.** Call
-   `has_foreign_key_violation_for_tables(&transaction, &["rebuilt_table"])` rather
+   `hasForeignKeyViolationForTables(transaction, []string{"rebuilt_table"})` rather
    than unscoped `PRAGMA foreign_key_check`.
-5. **Parse JSON once in Rust if a scan is unavoidable.** Borrow `body_json`
-   zero-copy (`row.get_ref(i)?.as_str()?`) and use a streaming `serde_json`
-   visitor with `serde::de::IgnoredAny` so multi-MB fields are skipped without
-   heap allocation (see `extract_v153_transcript_metadata`).
+5. **Parse JSON once in Go if a scan is unavoidable.** Read `body_json` once
+   per row and scan it in a single pass that parses only the fields the
+   migration reads and checks the rest against the JSON grammar, so multi-MB
+   fields are skipped without being decoded (see `v153Scanner` and
+   `extractV153TranscriptMetadata` in `database_schema.go`).
 6. **Never rewrite an already-applied migration's schema contract.** You may
    optimize how an existing migration computes the exact same schema and row
    values for stores that have not yet reached that revision, but any change to

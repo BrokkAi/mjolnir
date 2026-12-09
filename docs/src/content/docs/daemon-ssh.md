@@ -57,7 +57,7 @@ connects. Connect with `ssh linux-box` first to verify access and host trust.
 Use your SSH configuration or `ssh_args` for connection options. Mjolnir runs
 `remote_command` through the remote user's login shell, so the shell's profile
 must put the installed `mj` on PATH. If it does not, use an absolute path such
-as `/home/me/.cargo/bin/mj`. The remote configuration must use host or container
+as `/home/me/.local/bin/mj`. The remote configuration must use host or container
 placement, rather than forwarding to another SSH daemon.
 
 ## Projects and settings
@@ -127,20 +127,22 @@ path completion, project and settings discovery, target tests, and installation
 of the `mbx` build cache. The dashboard does not need those paths or tools on the
 client computer.
 
-## One command for development builds
+## Development builds
 
-Run this from a Windows checkout with native Git, OpenSSH and Rust's MSVC
-build tools installed. Configure the selected instance's SSH placement first.
-The command resolves the Linux checkout's HEAD (or `-Commit`), fetches that
-commit, and builds and installs only the Windows client. The Linux installation
-is managed separately on that host.
+To try a Windows client built from source against a daemon built from the same
+commit, build both in the Linux computer's checkout. `mj` is pure Go, so Linux
+builds the Windows client too, and Windows needs no build tools:
 
-```powershell
-pwsh -File scripts/dev-remote.ps1 -SshHost linux-box -Instance remote-dev
+```bash
+scripts/install.sh
+GOOS=windows GOARCH=amd64 MJ_GO_OPTIMIZE=1 MJ_GO_PACKAGES=./cmd/mj \
+  MJ_GO_OUTPUT="$PWD/go/bin/windows" go/scripts/build.sh
 ```
 
-Use `-RemoteCheckout`, `-WindowsCheckout`, and `-Commit` to select the source.
-The script uses a locked, dedicated Windows build worktree and checks the SSH
-placement after installation. The Windows destination is
-`MJOLNIR_INSTALL_DIR`, or `%LOCALAPPDATA%\Programs\Mjolnir\bin` by default.
-Set `MJOLNIR_NO_MODIFY_PATH` to leave the user PATH alone.
+The first command installs the Linux build (see `CONTRIBUTING.md`). The second
+writes `go/bin/windows/mj.exe`. Copy that file to the Windows computer, over
+the `mj.exe` of an existing installation
+(`%LOCALAPPDATA%\Programs\Mjolnir\bin` by default) or into any directory on
+PATH, configure the selected instance's SSH placement, and run
+`mj --instance remote-dev daemon status`: it names the configured host and
+both builds, and reports `same_source: true` when they match.

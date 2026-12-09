@@ -10,7 +10,7 @@ source: the `env` lists of the bundled models.dev snapshot, and the literal
 
 Usage: generate-opencode-provider-environment.py <opencode checkout> <version> <output>
 
-Run it against a checkout of the tag Mjolnir pins (`OpencodeVersion` in
+Run it against a checkout of the tag Mjolnir pins (the OpenCode pin in
 go/internal/core/harness_runtime.go) whenever that pin changes, writing
 go/internal/core/assets/opencode-provider-environment.txt.
 """
