@@ -50,7 +50,11 @@ func TestPodmanBundleUsesAHostOnlyGitSourceWithoutLaterHistory(t *testing.T) {
 		t.Skip("requires Podman, a locally available session-base image, and a matching portable MJ_WORKER_BINARY (Rust: #[ignore]); set " + targets.IncludeIgnoredEnv + "=1")
 	}
 	root := newTempRoot(t, "mj-gitcache-")
-	repository := filepath.Join(root, "project")
+	// The served repository has a directory of its own, registered before the
+	// listener, so the listener is stopped before the repository goes and
+	// neither waits for the daemon storage in root, which is torn down first.
+	repoRoot := t.TempDir()
+	repository := filepath.Join(repoRoot, "project")
 	profile := filepath.Join(root, "profile")
 	mustMkdirAll(t, repository, profile)
 	// Start the real adapter without using a real account or API.
@@ -85,7 +89,7 @@ func TestPodmanBundleUsesAHostOnlyGitSourceWithoutLaterHistory(t *testing.T) {
 	source := fmt.Sprintf("git://127.0.0.1:%d/project", port)
 	git("remote", "add", "origin", source)
 	listenerCommand := newCommand("git", "daemon", "--listen=127.0.0.1", "--export-all",
-		fmt.Sprintf("--port=%d", port), "--base-path="+root, repository)
+		fmt.Sprintf("--port=%d", port), "--base-path="+repoRoot, repository)
 	listener := startGroup(t, listenerCommand)
 
 	deadline := time.Now().Add(5 * time.Second)
