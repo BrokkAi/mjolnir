@@ -568,8 +568,12 @@ func TestClaudeProfileRepairAcceptsSymlinkedAncestorsWithDifferentPathSpellings(
 			t.Fatalf("config = %v", config)
 		}
 		settings := subagentsJSONFile(t, filepath.Join(home, "settings.json"))
+		// A message-only session is top-level, so it also has the Decision
+		// Card tools; every tool its server lists has a rule.
 		if got := subagentsStrings(subagentsGet(settings, "permissions", "allow")); !slices.Equal(got, []string{
-			"mcp__mj-agents__send_message", "mcp__mj-agents__fetch", "mcp__mj-agents__ask_oracle",
+			"mcp__mj-agents__send_message", "mcp__mj-agents__fetch",
+			"mcp__mj-agents__propose_decision", "mcp__mj-agents__append_decision_context", "mcp__mj-agents__withdraw_decision",
+			"mcp__mj-agents__ask_oracle",
 		}) {
 			t.Fatalf("allow = %q", got)
 		}
@@ -1109,8 +1113,12 @@ func TestAMessageOnlySessionGetsSendMessageOnAProfileStagedWithoutIt(t *testing.
 	if args[role] != "message_only" {
 		t.Fatalf("args = %q", args)
 	}
+	// A message-only session is top-level, so it also has the Decision Card
+	// tools; every tool its server lists has a rule.
 	if allow := subagentsClaudeAllow(t, home); !slices.Equal(allow, []string{
-		"mcp__mj-agents__send_message", "mcp__mj-agents__fetch", "mcp__mj-agents__ask_oracle",
+		"mcp__mj-agents__send_message", "mcp__mj-agents__fetch",
+		"mcp__mj-agents__propose_decision", "mcp__mj-agents__append_decision_context", "mcp__mj-agents__withdraw_decision",
+		"mcp__mj-agents__ask_oracle",
 	}) {
 		t.Fatalf("allow = %q", allow)
 	}
