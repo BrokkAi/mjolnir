@@ -202,8 +202,11 @@ func TestTheOracleIsHiddenFromThePrimarysOrdinaryChildTools(t *testing.T) {
 	}
 	exports.setState(t, "oracle-1", core.SessionStateParked)
 	listed := call("list", core.SubagentToolActionListAgents{})
-	if strings.Contains(listed.Message, "oracle") {
-		t.Fatalf("listing = %s", listed.Message)
+	if listed.IsError {
+		t.Fatalf("list_agents failed: %s", listed.Message)
+	}
+	if !strings.Contains(listed.Message, "child-1") || strings.Contains(listed.Message, "oracle") {
+		t.Fatalf("listing = %s, want child-1 visible and oracle hidden", listed.Message)
 	}
 	for _, spec := range []struct {
 		name   string
