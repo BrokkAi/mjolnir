@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,109 +19,134 @@ func TestStartupConfigurationRetriesUnderTheSameCommandID(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
 	}
-	manager := newTestRemoteManager(t, "session-1")
-	session := apiParentRecord("session-1", "parent")
-	if err := store.SaveSession(&session); err != nil {
-		t.Fatal(err)
-	}
-	state := durableRuntimeStateWithManager(t, manager)
-	view := continuationTestView("session-1", false)
-	view.Snapshot.Operational = core.NewSharedSnapshot(readyViewOperational(t, "gpt-5-codex"))
-	if err := manager.publisher.Publish(t.Context(), "session-1", view); err != nil {
-		t.Fatal(err)
-	}
-	handle, err := manager.control.WaitForSession(t.Context(), "session-1", 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	viewCtx, stopView := context.WithTimeout(t.Context(), 5*time.Second)
-	defer stopView()
-	for {
-		current := handle.CurrentView()
-		if current.Connected && current.Snapshot != nil && current.Snapshot.Operational.Get().NativeSessionIsReady() {
-			break
-		}
-		if _, err := handle.Changed(viewCtx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	group := "startup-group"
-	commandID := store.StartupStepID(group, "model")
-	step := store.StartupStepConfigure{Key: "model", Value: "gpt-5-codex"}
-	encoded, err := json.Marshal(step)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{{SessionID: "session-1", CommandID: commandID, StepJSON: string(encoded), Phase: "pending", GroupID: &group}}); err != nil {
-		t.Fatal(err)
-	}
-	run := func() <-chan bool {
-		done := make(chan bool, 1)
-		go func() { done <- state.drainStartupStep(t.Context(), "session-1", t.Context()) }()
-		return done
-	}
-	awaitDrain := func(done <-chan bool) bool {
-		t.Helper()
-		select {
-		case result := <-done:
-			return result
-		case <-time.After(5 * time.Second):
-			t.Fatal("startup drain did not settle")
-			return false
-		}
-	}
-	firstDone := run()
-	first := nextRawSubmit(t, manager)
-	want := core.RelayCommandSetConfig{Key: "model", Value: "gpt-5-codex"}
-	if first.CommandID != commandID || !reflect.DeepEqual(first.Command, want) {
-		t.Fatalf("first=%#v", first)
-	}
-	answerStartupSubmit(t, first.Reply, sessionruntime.ClientSubmitReply{Failure: &client.SubmitFailure{Message: "acknowledgement lost", Unconfirmed: true}})
-	if awaitDrain(firstDone) {
-		t.Fatal("unconfirmed first attempt unexpectedly settled")
-	}
-	retained, err := store.LoadStartupDelivery(commandID)
-	if err != nil || retained == nil || retained.Phase != "delivering" {
-		t.Fatalf("retained=%#v, %v", retained, err)
-	}
-	retryDone := run()
-	retry := nextRawSubmit(t, manager)
-	if retry.CommandID != first.CommandID || !reflect.DeepEqual(retry.Command, first.Command) {
-		t.Fatalf("retry=%#v, first=%#v", retry, first)
-	}
-	// Simulate the worker's durable configuration completion before it
-	// acknowledges the retry; the daemon then synchronizes its actor view.
-	conn, err := store.OpenConnection(store.DatabasePath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if _, err := conn.Exec(`INSERT INTO api_config_results(session_id,command_id,error) VALUES (?1,?2,NULL)`, "session-1", commandID); err != nil {
-		t.Fatal(err)
-	}
-	answerStartupSubmit(t, retry.Reply, sessionruntime.ClientSubmitReply{Ordinal: 12})
-	syncCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	request, ok := manager.requests.Recv(syncCtx)
-	if !ok {
-		t.Fatal("configuration completion did not request sync")
-	}
-	syncRequest, ok := request.(sessionruntime.RemoteSessionRequestSync)
-	if !ok {
-		t.Fatalf("expected configuration sync, got %T", request)
-	}
-	if !syncRequest.Reply.Send(nil) {
-		t.Fatal("configuration sync reply was not accepted")
-	}
-	if !awaitDrain(retryDone) {
-		t.Fatal("retry did not settle")
-	}
-	final, err := store.LoadStartupDelivery(commandID)
-	if err != nil || final == nil || final.Phase != "done" || final.AcceptedOrdinal == nil || *final.AcceptedOrdinal != 12 {
-		t.Fatalf("final=%#v, %v", final, err)
-	}
-	if _, ok, _ := manager.requests.Requests.TryRecv(); ok {
-		t.Fatal("extra submission")
+	for _, alreadyApplied := range []bool{false, true} {
+		t.Run(map[bool]string{false: "not-applied", true: "already-applied"}[alreadyApplied], func(t *testing.T) {
+			id := "session-" + t.Name()[len("TestStartupConfigurationRetriesUnderTheSameCommandID/"):]
+			manager := newTestRemoteManager(t, id)
+			session := apiParentRecord(id, "parent")
+			if err := store.SaveSession(&session); err != nil {
+				t.Fatal(err)
+			}
+			state := durableRuntimeStateWithManager(t, manager)
+			view := continuationTestView(id, false)
+			view.Snapshot.Operational = core.NewSharedSnapshot(readyViewOperational(t, "gpt-5-codex"))
+			if err := manager.publisher.Publish(t.Context(), id, view); err != nil {
+				t.Fatal(err)
+			}
+			handle, err := manager.control.WaitForSession(t.Context(), id, 5*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			viewCtx, stopView := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stopView()
+			for {
+				current := handle.CurrentView()
+				if current.Connected && current.Snapshot != nil && current.Snapshot.Operational.Get().NativeSessionIsReady() {
+					break
+				}
+				if _, err := handle.Changed(viewCtx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			group := "startup-group-" + id
+			commandID := store.StartupStepID(group, "model")
+			step := store.StartupStepConfigure{Key: "model", Value: "gpt-5-codex"}
+			encoded, err := json.Marshal(step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{{SessionID: id, CommandID: commandID, StepJSON: string(encoded), Phase: "pending", GroupID: &group}}); err != nil {
+				t.Fatal(err)
+			}
+			run := func() <-chan bool {
+				done := make(chan bool, 1)
+				go func() { done <- state.drainStartupStep(t.Context(), id, t.Context()) }()
+				return done
+			}
+			await := func(done <-chan bool) bool {
+				t.Helper()
+				select {
+				case result := <-done:
+					return result
+				case <-time.After(5 * time.Second):
+					t.Fatal("startup drain did not settle")
+					return false
+				}
+			}
+			firstDone := run()
+			first := nextRawSubmit(t, manager)
+			want := core.RelayCommandSetConfig{Key: "model", Value: "gpt-5-codex"}
+			if first.CommandID != commandID || !reflect.DeepEqual(first.Command, want) {
+				t.Fatalf("first=%#v", first)
+			}
+			answerStartupSubmit(t, first.Reply, sessionruntime.ClientSubmitReply{Failure: &client.SubmitFailure{Message: "acknowledgement lost", Unconfirmed: true}})
+			if await(firstDone) {
+				t.Fatal("unconfirmed first attempt unexpectedly settled")
+			}
+			retained, err := store.LoadStartupDelivery(commandID)
+			if err != nil || retained == nil || retained.Phase != "delivering" {
+				t.Fatalf("retained=%#v, %v", retained, err)
+			}
+			conn, err := store.OpenConnection(store.DatabasePath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			recordApplied := func() {
+				t.Helper()
+				if _, err := conn.Exec(`INSERT INTO api_config_results(session_id,command_id,error) VALUES (?1,?2,NULL)`, id, commandID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			retryDone := run()
+			receiveSync := func() {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				request, ok := manager.requests.Recv(ctx)
+				if !ok {
+					t.Fatal("configuration did not request sync")
+				}
+				syncRequest, ok := request.(sessionruntime.RemoteSessionRequestSync)
+				if !ok {
+					t.Fatalf("expected configuration sync, got %T", request)
+				}
+				if !syncRequest.Reply.Send(nil) {
+					t.Fatal("configuration sync reply was not accepted")
+				}
+			}
+			// The worker's journal is projected while the pre-retry sync runs.
+			if alreadyApplied {
+				recordApplied()
+			}
+			receiveSync()
+			if !alreadyApplied {
+				retry := nextRawSubmit(t, manager)
+				if retry.CommandID != first.CommandID || !reflect.DeepEqual(retry.Command, first.Command) {
+					t.Fatalf("retry=%#v, first=%#v", retry, first)
+				}
+				recordApplied()
+				answerStartupSubmit(t, retry.Reply, sessionruntime.ClientSubmitReply{Ordinal: 12})
+				receiveSync()
+			}
+			if !await(retryDone) {
+				t.Fatal("retry did not settle")
+			}
+			final, err := store.LoadStartupDelivery(commandID)
+			if err != nil || final == nil || final.Phase != "done" {
+				t.Fatalf("final=%#v, %v", final, err)
+			}
+			if alreadyApplied {
+				if final.AcceptedOrdinal != nil {
+					t.Fatalf("unexpected ordinal = %v", *final.AcceptedOrdinal)
+				}
+			} else if final.AcceptedOrdinal == nil || *final.AcceptedOrdinal != 12 {
+				t.Fatalf("ordinal = %v", final.AcceptedOrdinal)
+			}
+			if request, ok, _ := manager.requests.Requests.TryRecv(); ok {
+				t.Fatalf("extra request = %#v", request)
+			}
+		})
 	}
 }
 
@@ -154,5 +180,97 @@ func TestStartupConfigurationKeepsGenuineRefusalPolicy(t *testing.T) {
 		if accepted || (optional && err != nil) || (!optional && !errors.As(err, &rejected)) {
 			t.Fatalf("optional=%v accepted=%v err=%v", optional, accepted, err)
 		}
+	}
+}
+
+func TestStartupConfigurationRetryHandlesRecordedRejectionAndSyncFailure(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	for _, tc := range []struct {
+		name                string
+		optional, syncFails bool
+	}{{"required-rejection", false, false}, {"optional-rejection", true, false}, {"sync-failure", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "retry-" + tc.name
+			manager := newTestRemoteManager(t, id)
+			session := apiParentRecord(id, "parent")
+			if err := store.SaveSession(&session); err != nil {
+				t.Fatal(err)
+			}
+			state := durableRuntimeStateWithManager(t, manager)
+			handle, err := manager.control.WaitForSession(t.Context(), id, 5*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			commandID := "startup-config-" + tc.name
+			if !tc.syncFails {
+				conn, err := store.OpenConnection(store.DatabasePath())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := conn.Exec(`INSERT INTO api_config_results(session_id,command_id,error) VALUES (?1,?2,?3)`, id, commandID, "worker rejected config"); err != nil {
+					conn.Close()
+					t.Fatal(err)
+				}
+				if err := conn.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			type result struct {
+				ordinal  uint64
+				accepted bool
+				err      error
+			}
+			done := make(chan result, 1)
+			go func() {
+				ordinal, accepted, err := state.runStartupStep(t.Context(), id, handle, store.StartupStepConfigure{Key: "model", Value: "gpt-5-codex", Optional: tc.optional}, commandID, true)
+				done <- result{ordinal, accepted, err}
+			}()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			request, ok := manager.requests.Recv(ctx)
+			if !ok {
+				t.Fatal("missing reconciliation sync")
+			}
+			syncRequest, ok := request.(sessionruntime.RemoteSessionRequestSync)
+			if !ok {
+				t.Fatalf("request = %T", request)
+			}
+			var syncErr error
+			if tc.syncFails {
+				syncErr = errors.New("worker sync unavailable")
+			}
+			if !syncRequest.Reply.Send(syncErr) {
+				t.Fatal("sync reply was not accepted")
+			}
+			var got result
+			select {
+			case got = <-done:
+			case <-ctx.Done():
+				t.Fatal("reconciliation did not finish")
+			}
+			if got.ordinal != 0 || got.accepted {
+				t.Fatalf("result = %#v", got)
+			}
+			var rejected *startupRejected
+			switch {
+			case tc.syncFails:
+				if got.err == nil || errors.As(got.err, &rejected) {
+					t.Fatalf("sync failure = %v", got.err)
+				}
+			case tc.optional:
+				if got.err != nil {
+					t.Fatalf("optional rejection = %v", got.err)
+				}
+			default:
+				if !errors.As(got.err, &rejected) || !strings.Contains(got.err.Error(), "worker rejected config") {
+					t.Fatalf("required rejection = %v", got.err)
+				}
+			}
+			if unexpected, ok, _ := manager.requests.Requests.TryRecv(); ok {
+				t.Fatalf("unexpected replay = %#v", unexpected)
+			}
+		})
 	}
 }
