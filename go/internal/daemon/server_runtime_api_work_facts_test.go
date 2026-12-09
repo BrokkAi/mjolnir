@@ -190,3 +190,62 @@ func TestAnEndingThatWasNotACompletedPromptTookNoObservation(t *testing.T) {
 		t.Fatalf("report = %#v", report)
 	}
 }
+
+func TestAFinishedChildWhoseLastDeliveryFailedIsReportedWithItsRecordedFacts(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	conversation := core.MaterializedSessionEmpty("child-1")
+	conversation.AppliedEventOrdinal = 9
+	conversation.AppliedEventDigest = fmt.Sprintf("%064x", 9)
+	turn := finishedTurnOutcome("task")
+	turn.Outcome = core.TurnOutcomeKindRejected{Message: "ACP prompt returned no session updates"}
+	observed := observedWorkFixture()
+	turn.WorkFacts = &observed
+	conversation.LastTurnOutcome = &turn
+	if err := store.SaveMaterializedSession(&conversation); err != nil {
+		t.Fatal(err)
+	}
+	parent := continuationTestView("parent-1", false)
+	parent.Snapshot.Materialized.Execution = core.MaterializedExecutionStateRunning{StartedAtMs: 1}
+	accepted := uint64(2)
+	parent.Snapshot.Materialized.ActiveTurn = &core.MaterializedTurn{CommandID: "parent-turn", AcceptedOrdinal: &accepted, TurnStartPosition: 3, StartedAtMs: 1}
+	encoded, err := json.Marshal(map[string]any{"child_session_id": "child-1", "created_at_ms": 1, "status": "failed", "error": "the child's session was gone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := core.SubagentToolResult{RequestID: "m1", CompletedAtMs: 2, IsError: true, Message: string(encoded)}
+	parent.Snapshot.SubagentCompletions = core.NewSharedSnapshot([]core.SubagentCompletion{core.SubagentCompletionFrom(&result)})
+	backend := NewApiBackend(client.NewSessionControl(parkingViewControl{id: "parent-1", view: parent}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, newParkingTestExports(core.SessionStateParked, nil, false))
+	if err := backend.reconcileParentReports(t.Context(), "parent-1"); err != nil {
+		t.Fatal(err)
+	}
+	relation, err := store.LoadSubagent("child-1")
+	if err != nil || relation == nil || relation.ReportedFinish == nil || relation.ReportedFinish.Kind != core.SubagentFinishIdentityTurn || relation.ReportedFinish.CompletedOrdinal != 9 {
+		t.Fatalf("relation = %#v, %v", relation, err)
+	}
+	events, err := store.PendingMailboxEvents(10)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("events = %#v, %v", events, err)
+	}
+	var finishes, notices []string
+	for _, row := range events {
+		var event core.MailboxEvent
+		if err := json.Unmarshal([]byte(row.EventJSON), &event); err != nil {
+			t.Fatal(err)
+		}
+		body, ok := event.Body.(core.MailboxEventBodySubagentFinished)
+		if !ok {
+			t.Fatalf("event = %#v", event)
+		}
+		if body.Report.Finished {
+			finishes = append(finishes, core.RenderMailboxEvent(&event))
+		} else {
+			notices = append(notices, core.RenderMailboxEvent(&event))
+		}
+	}
+	if len(finishes) != 1 || !strings.Contains(finishes[0], "pid 41301") || strings.Contains(finishes[0], "without a completed turn") || len(notices) != 1 || !strings.Contains(notices[0], "Message m1 failed: the child's session was gone") {
+		t.Fatalf("finishes = %v, notices = %v", finishes, notices)
+	}
+}
