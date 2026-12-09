@@ -492,7 +492,9 @@ func (c *Controller) resetInterruptedCreate(ctx context.Context, sessionID strin
 		if err := c.retireFailedCreateEnvironment(ctx, sessionID, &cleanup); err != nil {
 			return err
 		}
-	} else if err := stopBorrower(ctx, sessionID, &c.Config, &cleanup); err != nil {
+		// Stop only: the retried create restages into the same roots, and
+		// ResetSessionForCreateRetry retires the attempt's restart intent.
+	} else if err := stopBorrower(ctx, sessionID, &c.Config, &cleanup, false); err != nil {
 		return fmt.Errorf("clean up the interrupted attempt's worker: %w", err)
 	}
 	record := c.State.Sessions.GetMut(sessionID)
@@ -561,7 +563,10 @@ func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionI
 		if ownsEnvironment {
 			outcome = c.retireFailedCreateEnvironment(ctx, sessionID, executor)
 		} else {
-			outcome = stopBorrower(ctx, sessionID, &c.Config, executor)
+			// A retry restages into the same roots, so between attempts
+			// only the stop and the attempt's startup records go.
+			// Terminal cleanup removes the roots.
+			outcome = stopBorrower(ctx, sessionID, &c.Config, executor, !retryAfterStop)
 		}
 		record := c.State.Sessions.GetMut(sessionID)
 		record.UpdatedAt = now()

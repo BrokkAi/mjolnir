@@ -249,10 +249,10 @@ func LocalNestedProfileRoot(sessionID string) string {
 // worker state from a target owned by its parent. This never removes the
 // target or project workspace.
 func BorrowedWorkerCleanupPlan(locator *core.TargetsTargetLocator, childSessionID string) (WorkerControlPlan, error) {
-	return borrowedWorkerCleanupPlanScoped(locator, childSessionID, nil)
+	return borrowedWorkerCleanupPlanScoped(locator, childSessionID, nil, false)
 }
 
-func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSessionID string, stopped StoppedWorkerProof) (WorkerControlPlan, error) {
+func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSessionID string, stopped StoppedWorkerProof, startupRecordsOnly bool) (WorkerControlPlan, error) {
 	if err := core.VerifyLocator(locator, childSessionID); err != nil {
 		return WorkerControlPlan{}, err
 	}
@@ -264,18 +264,26 @@ func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSe
 		return WorkerControlPlan{}, err
 	}
 	script := KillWorkerDaemonScript(workerRoot)
-	if stopped != nil {
-		script = ControlScriptWithoutControl("")
-	}
-	script = script.MapScript(func(script string) string {
-		return fmt.Sprintf("%srm -rf -- %s %s\n",
-			script,
-			core.PosixQuote(workerRoot),
-			core.PosixQuote(sessionProfileRoot(locator, childSessionID)))
-	})
 	purpose := "stop a borrowed-target sub-agent and remove its private worker state"
-	if stopped != nil {
-		purpose = "remove a stopped borrowed-target sub-agent's private worker state"
+	if stopped != nil && startupRecordsOnly {
+		script = ControlScriptWithoutControl("").MapScript(func(script string) string {
+			return fmt.Sprintf("%srm -f -- %s %s\n",
+				script,
+				core.PosixQuote(core.Join(workerRoot, core.WorkerStartupFile)),
+				core.PosixQuote(core.Join(workerRoot, core.WorkerExitFile)))
+		})
+		purpose = "remove a stopped borrowed-target sub-agent's startup records"
+	} else {
+		if stopped != nil {
+			script = ControlScriptWithoutControl("")
+			purpose = "remove a stopped borrowed-target sub-agent's private worker state"
+		}
+		script = script.MapScript(func(script string) string {
+			return fmt.Sprintf("%srm -rf -- %s %s\n",
+				script,
+				core.PosixQuote(workerRoot),
+				core.PosixQuote(sessionProfileRoot(locator, childSessionID)))
+		})
 	}
 	command := script.IntoCommand(func(script string) core.CommandSpec {
 		return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithPurpose(purpose)
@@ -765,7 +773,22 @@ func StoppedBorrowedWorkerCleanupPlan[P StoppedWorkerProof](proof P) (StoppedCle
 	if err := ensureStoppedRoot(proof); err != nil {
 		return StoppedCleanupPlan[P]{}, err
 	}
-	plan, err := borrowedWorkerCleanupPlanScoped(proof.Target(), proof.SessionID(), proof)
+	plan, err := borrowedWorkerCleanupPlanScoped(proof.Target(), proof.SessionID(), proof, false)
+	if err != nil {
+		return StoppedCleanupPlan[P]{}, err
+	}
+	return StoppedCleanupPlan[P]{proof: proof, plan: plan}, nil
+}
+
+// StoppedBorrowedWorkerStartupRecordsPlan removes only the startup and exit
+// records a stopped borrowed worker left in its root. A create retry keeps
+// the roots and restages into them; without this, the retry's first probe
+// can read the attempt's records with no live process and fail at once.
+func StoppedBorrowedWorkerStartupRecordsPlan[P StoppedWorkerProof](proof P) (StoppedCleanupPlan[P], error) {
+	if err := ensureStoppedRoot(proof); err != nil {
+		return StoppedCleanupPlan[P]{}, err
+	}
+	plan, err := borrowedWorkerCleanupPlanScoped(proof.Target(), proof.SessionID(), proof, true)
 	if err != nil {
 		return StoppedCleanupPlan[P]{}, err
 	}

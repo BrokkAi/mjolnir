@@ -728,37 +728,77 @@ func TestStartupConnectReportsAWorkerWhoseProcessVanished(t *testing.T) {
 	})
 }
 
-// A worker that is alive but has not moved for the grace period is stuck.
-// Naming the step it is stuck on is the whole point of the record.
+// A worker that is alive but never leaves one step is waited for up to
+// the ceiling, not failed at a per-step grace: alive on one step is slow,
+// not stuck. The failure at the ceiling names the step it never left and
+// that the worker was still alive.
 // Hard-won: 9c9c8c9b: startup reported no progress instead of the live worker’s last recorded step
-func TestStartupConnectReportsTheStepALiveWorkerIsStuckOn(t *testing.T) {
+func TestStartupConnectFailsAtTheCeilingNamingTheStepALiveWorkerNeverLeft(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		defer settleBubble()
 		worker := &fakeStartingWorker{stuckStep: stringPtr("review-baseline")}
+		started := time.Now()
 
 		_, err := connectFake(worker, idleExecutor())
 		if err == nil {
-			t.Fatal("a stuck worker was connected")
+			t.Fatal("a worker that never accepts was connected")
 		}
 
+		if elapsed := time.Since(started); elapsed != workerStartupConnectCeiling {
+			t.Fatalf("a live worker must be waited for up to the ceiling, took %v", elapsed)
+		}
 		reported := err.Error()
-		if !(strings.Contains(reported, "review-baseline") && strings.Contains(reported, "without progress")) {
+		if !strings.Contains(reported, "review-baseline") {
+			t.Fatal(reported)
+		}
+		if !strings.Contains(reported, "still alive") {
+			t.Fatal(reported)
+		}
+		if strings.Contains(reported, "without progress") {
 			t.Fatal(reported)
 		}
 	})
 }
 
+// A live worker slow on the durable-relay step under CPU saturation stays
+// on that one step for 80 s while the connect attempt hangs, then binds
+// and serves. The wait must succeed, not fail the worker at 60 s.
+// Hard-won: #1876: a live worker slow on one startup step under CPU saturation was failed after 60 s and replaced
+func TestStartupConnectWaitsForALiveWorkerSlowOnOneStartupStep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		defer settleBubble()
+		worker := acceptingAfter(1)
+		worker.connectDelay = 80 * time.Second
+		worker.stuckStep = stringPtr("durable-relay")
+		started := time.Now()
+
+		relay, err := connectFake(worker, idleExecutor())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if relay != "relay" {
+			t.Fatalf("relay = %q", relay)
+		}
+		if elapsed := time.Since(started); elapsed != 80*time.Second {
+			t.Fatalf("took %v, want the full 80 s slow step", elapsed)
+		}
+		if got := worker.attempts.Load(); got != 1 {
+			t.Fatalf("attempts = %d", got)
+		}
+	})
+}
+
 // A worker that stays on the login-environment step while its shell probe
-// runs is not stalled: the probe owns that step's deadline, so the wait
-// outlasts the per-step grace instead of reporting a healthy, slow
-// startup as a failure.
+// runs is alive, so the wait runs to the startup ceiling like any live
+// worker instead of reporting a healthy, slow startup as a failure.
 // Hard-won: #1452: a fixed 10s probe cap contradicted the startup ceiling,
 // and raising only the cap still died at the stall grace; the probe budget
 // and the startup wait must be one budget.
 func TestStartupConnectOutlastsASlowLoginShellProbe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		defer settleBubble()
-		// 150 attempts at 500ms is 75 seconds: past the 60-second stall grace,
+		// 150 attempts at 500ms is 75 seconds: past the first window,
 		// well inside the startup ceiling.
 		worker := acceptingAfter(150)
 		worker.stuckStep = stringPtr(core.WorkerStartupStepLoginEnvironment)
@@ -772,8 +812,8 @@ func TestStartupConnectOutlastsASlowLoginShellProbe(t *testing.T) {
 		if relay != "relay" {
 			t.Fatalf("relay = %q", relay)
 		}
-		if elapsed := time.Since(started); elapsed <= workerStartupProgressGrace {
-			t.Fatalf("the wait must outlast the stall grace for a running probe, took %v", elapsed)
+		if elapsed := time.Since(started); elapsed <= workerStartupConnectTimeout {
+			t.Fatalf("the wait must outlast its first window for a running probe, took %v", elapsed)
 		}
 	})
 }
@@ -823,7 +863,8 @@ func TestStartupConnectGivesUpWithTheLastErrorAfterTheDeadline(t *testing.T) {
 func TestStartupConnectExtendsPastAHangingAttemptWhileTheRecordAdvances(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		defer settleBubble()
-		// One slow attempt spans repeated progress probes and the first window.
+		// One slow attempt spans repeated progress probes and the first
+		// window, with the worker alive throughout.
 		worker := acceptingAfter(1)
 		worker.connectDelay = 75 * time.Second
 		worker.progressing = true
@@ -1157,7 +1198,7 @@ func TestStartupConnectPreservesSlowAttemptAfterServing(t *testing.T) {
 // A hang after serving waits to the ceiling and names the last step,
 // preserving the fact that the worker had already started accepting.
 // Hard-won: da519db5: hanging relay attempts hid the last recorded startup step in the failure
-func TestStartupConnectNamesTheLastRecordedStepWhenAnAttemptHangsWithoutProgress(t *testing.T) {
+func TestStartupConnectNamesTheLastRecordedStepWhenAnAttemptHangsAfterServing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		defer settleBubble()
 		worker := neverAccepts()

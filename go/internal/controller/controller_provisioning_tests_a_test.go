@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -17,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // provAArgsContainPair is `args.windows(2).any(|pair| pair == [first, second])`.
@@ -546,6 +549,137 @@ func TestFailedStartupCleanupRetainsCapacityAndResumesWithoutRelaunching(t *test
 	}
 	if len(usage.Sessions) != 2 {
 		t.Fatalf("usage tree sessions = %d", len(usage.Sessions))
+	}
+}
+
+// Hard-won: #1876: a borrowed child's retry was refused because attempt 1's restart intent outlived the worker the retry cleanup stopped
+func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
+	skipOnWindowsLocalBare(t)
+	if !checkpointTestsInChild(t, "MJ_TEST_BORROWED_RETRY_INTENT", func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	controller, childID := startupCleanupFixture(t, false)
+	target := controller.State.Sessions.Index(childID).Target
+	workerRoot := filepath.Join(core.CurrentDataLayout().Root(), childID)
+	executor := provRecordingExecutorSucceeding()
+	locator := core.TargetsTargetLocator{}
+	err := store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
+		owner, err := store.Require(ctx, childID)
+		if err != nil {
+			return err
+		}
+		// Attempt 1's durable sequence, under the create's one permit:
+		// the intent reaches AwaitingReadiness before the worker launches.
+		if err := owner.BeginRestart(ctx, target, ""); err != nil {
+			return err
+		}
+		if err := store.AdvanceWorkerRestart(ctx, childID, owner.OperationID(), store.WorkerRestartPhaseSwapping); err != nil {
+			return err
+		}
+		if err := store.AdvanceWorkerRestart(ctx, childID, owner.OperationID(), store.WorkerRestartPhaseAwaitingReadiness); err != nil {
+			return err
+		}
+		if intent, err := store.LoadWorkerRestart(childID); err != nil || intent == nil {
+			t.Fatalf("attempt 1 left no restart intent: intent=%v err=%v", intent, err)
+		}
+		if err := controller.finishFailedStartupControlled(ctx, childID, executor, true); err != nil {
+			return err
+		}
+		intent, err := store.LoadWorkerRestart(childID)
+		if err != nil {
+			return err
+		}
+		if intent != nil {
+			t.Fatal("retry cleanup left attempt 1's restart intent behind")
+		}
+		// Attempt 2 under the same permit must pass the launch gate. Any
+		// later error is fixture plumbing, not the duplicate-launch refusal.
+		err = workerstaging.StartWorkerDurablyWithAwsProfile(ctx, owner, target, executor, &locator, workerRoot, &core.GithubConfig{}, nil)
+		if err != nil && strings.Contains(err.Error(), "worker replacement has already launched") {
+			t.Fatalf("attempt 2 was refused as a duplicate launch: %v", err)
+		}
+		return nil
+	})
+	requireNoError(t, err)
+}
+
+// Hard-won: #1876: the borrowed retry cleanup removed the attempt's worker and profile roots under the shared failed-launch deadline, so attempt 2 never started
+func TestBorrowedRetryCleanupStopsWithoutRemovingRoots(t *testing.T) {
+	skipOnWindowsLocalBare(t)
+	if !checkpointTestsInChild(t, "MJ_TEST_BORROWED_RETRY_STOP_ONLY", func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	controller, childID := startupCleanupFixture(t, false)
+	var mu sync.Mutex
+	var purposes []string
+	var commands []string
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		mu.Lock()
+		purposes = append(purposes, command.Purpose)
+		commands = append(commands, strings.Join(append([]string{command.Program}, command.Args...), " "))
+		mu.Unlock()
+		return core.CommandOutput{Status: 0}, nil
+	}}
+	recorded := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(purposes)
+	}
+	recordedCommands := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Join(commands, "\n")
+	}
+	// Between attempts the next attempt restages into the same roots, so
+	// the cleanup stops the worker, removes the attempt's startup records
+	// (which its first probe would otherwise read as a verdict), and
+	// removes no roots.
+	requireNoError(t, store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
+		return controller.finishFailedStartupControlled(ctx, childID, executor, true)
+	}))
+	if !slices.Contains(recorded(), "stop Mjolnir worker daemon") {
+		t.Fatalf("retry cleanup did not stop the worker: %q", recorded())
+	}
+	if slices.Contains(recorded(), "remove a stopped borrowed-target sub-agent's private worker state") {
+		t.Fatalf("retry cleanup removed roots the retry restages into: %q", recorded())
+	}
+	if !slices.Contains(recorded(), "remove a stopped borrowed-target sub-agent's startup records") {
+		t.Fatalf("retry cleanup did not remove the attempt's startup records: %q", recorded())
+	}
+	retryCommands := recordedCommands()
+	for _, name := range []string{core.WorkerStartupFile, core.WorkerExitFile} {
+		if !strings.Contains(retryCommands, name) {
+			t.Fatalf("retry cleanup did not remove %s: %s", name, retryCommands)
+		}
+	}
+	if !strings.Contains(retryCommands, "rm -f --") || strings.Contains(retryCommands, "rm -rf") {
+		t.Fatalf("retry cleanup must remove only the record files:\n%s", retryCommands)
+	}
+	// Terminal cleanup still reclaims the roots (#1602).
+	record := controller.State.Sessions.GetMut(childID)
+	record.State = core.SessionStateStartupCleanup
+	requireNoError(t, store.SaveLifecycleSession(record))
+	mu.Lock()
+	purposes = nil
+	commands = nil
+	mu.Unlock()
+	requireNoError(t, store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
+		return controller.CleanupFailedStartupControlled(ctx, childID, executor)
+	}))
+	if !slices.Contains(recorded(), "stop Mjolnir worker daemon") {
+		t.Fatalf("terminal cleanup did not stop the worker: %q", recorded())
+	}
+	if !slices.Contains(recorded(), "remove a stopped borrowed-target sub-agent's private worker state") {
+		t.Fatalf("terminal cleanup did not remove the private roots: %q", recorded())
+	}
+	if !strings.Contains(recordedCommands(), "rm -rf --") {
+		t.Fatalf("terminal cleanup did not rm -rf the roots:\n%s", recordedCommands())
 	}
 }
 
