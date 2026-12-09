@@ -368,7 +368,7 @@ assert all(child.exitcode == 0 for child in children)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mj", type=pathlib.Path, default=pathlib.Path("target/debug/mj"))
+    parser.add_argument("--mj", type=pathlib.Path, default=pathlib.Path("go/bin/mj"))
     parser.add_argument("--container-only", action="store_true", help="run only the isolated container sibling-work case")
     args = parser.parse_args()
     lab = CpuLab(args.mj, "session-cpu", 1, watchdog=False)

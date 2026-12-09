@@ -194,7 +194,7 @@ def logical_mirror_file(directory: pathlib.Path, entry: dict) -> bytes:
     """The bytes a published mirror file stands for, as mj-checkpoint reads them.
 
     A SQLite file is its base layer overlaid with page patches
-    (`open_published_file` in mj-checkpoint/src/mirror.rs); other files are
+    (`openPublishedFile` in go/internal/sessionruntime/live_sync.go); other files are
     their storage limited to the recorded length.
     """
     base = (directory / entry["storage"]).read_bytes()

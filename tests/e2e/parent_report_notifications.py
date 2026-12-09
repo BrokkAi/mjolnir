@@ -133,7 +133,7 @@ effort = "medium"
         try:
             with socket.socket(socket.AF_UNIX) as connection:
                 connection.settimeout(5)
-                # Like mj-core's local_sockets, use the basename so long data
+                # Like the daemon's own local sockets, use the basename so long data
                 # directories do not exceed sockaddr_un.sun_path. This driver
                 # is single-threaded and restores cwd before doing other work.
                 previous = Path.cwd()

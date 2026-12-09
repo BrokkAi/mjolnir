@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Exercise HTTPS port recovery with disposable daemons; requires Linux and openssl.
 
-Build first with cargo build -p brokk-mjolnir, then run:
-    python3 tests/e2e/web_viewer_recovery.py --mj target/debug/mj
+Build first with go/scripts/build.sh, then run:
+    python3 tests/e2e/web_viewer_recovery.py --mj go/bin/mj
 No existing daemon or user configuration is read or modified.
 """
 
