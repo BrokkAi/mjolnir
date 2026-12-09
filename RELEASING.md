@@ -154,7 +154,9 @@ install between the two builds.
 `build-go-linux` builds them with `go/scripts/package-linux-release.sh`, and
 `check-go-linux` runs `tests/e2e/implementation_switch.py` on the tag's two
 x86_64 archives: one store's daemon and session move from the Rust build to
-the Go build and back. The Go archives are published only when both pass.
+the Go build, and the Rust build, still open or installed again on top, must
+then refuse the upgraded store and leave the Go daemon running (the move is
+one way). The Go archives are published only when both pass.
 Neither job decides the release: `publish-npm.yml` publishes only after a
 successful run, so a Go failure leaves the run green, adds an error
 annotation named "Go build not published" that says what failed, and the

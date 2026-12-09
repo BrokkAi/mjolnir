@@ -245,13 +245,42 @@ func TestNeitherBuildSelectsTheOtherBuildsArchive(t *testing.T) {
 }
 
 func TestASwitchNeverDowngradesAndWaitsForAReleaseWithTheOtherBuild(t *testing.T) {
-	// A Rust install whose Settings ask for Go, and a Go install asking for
-	// Rust: the rules are the same in both directions.
-	for _, entry := range []struct{ running, other core.Implementation }{
-		{core.ImplementationRust, core.ImplementationGo},
-		{core.ImplementationGo, core.ImplementationRust},
-	} {
-		switchDecisions(t, entry.running, entry.other)
+	// A Rust install whose Settings ask for Go. (Rust's test also runs the
+	// other direction; the Go build made that move one way, below.)
+	switchDecisions(t, core.ImplementationRust, core.ImplementationGo)
+}
+
+// The move to the Go build is one way: the Go build upgrades the store to a
+// revision the Rust build refuses to open. A Go install whose Settings ask
+// for Rust therefore never installs it, even from a release that carries
+// both builds, says why, and keeps upgrading as the Go build.
+func TestAGoInstallNeverSwitchesBackToTheRustBuild(t *testing.T) {
+	current := mustSemver(t, "3.1.0")
+	host := linuxX64()
+	both := func(tag string) gitHubRelease {
+		return updateTestRelease(tag,
+			"brokk-mjolnir-"+tag+"-x86_64-unknown-linux-gnu.tar.gz",
+			"brokk-mjolnir-go-"+tag+"-linux-amd64.tar.gz",
+		)
+	}
+	decide := func(release gitHubRelease) availableUpdate {
+		t.Helper()
+		decision, err := updateFromRelease(&release, current, &host, core.ImplementationGo, core.ImplementationRust)
+		requireNoError(t, err)
+		return decision
+	}
+	const notice = "Settings ask for the Rust build, but the move to the Go build is one way: it upgraded the store, " +
+		"and the Rust build cannot open it. mj 3.1.0 stays on the Go build; clear Implementation under Settings, Advanced."
+	staying, ok := decide(both("v3.1.0")).(availableUpdateSwitchUnavailable)
+	if !ok || staying.notice != notice {
+		t.Fatalf("its own release: %#v", decide(both("v3.1.0")))
+	}
+	upgrade, ok := decide(both("v3.2.0")).(availableUpdateDirect)
+	if !ok || upgrade.value.implementation != core.ImplementationGo || upgrade.value.tag != "v3.2.0" {
+		t.Fatalf("a newer release: %#v", decide(both("v3.2.0")))
+	}
+	if core.ImplementationGo.CanSwitchTo(core.ImplementationRust) || !core.ImplementationRust.CanSwitchTo(core.ImplementationGo) {
+		t.Fatal("the move must be allowed from Rust to Go only")
 	}
 }
 

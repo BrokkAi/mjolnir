@@ -992,10 +992,11 @@ jobs:
             go-release/brokk-mjolnir-go-*.tar.gz.sha256
           if-no-files-found: error
 
-  # A person switches builds in Settings, and the other build of the same
-  # release takes over the daemon and the running sessions. The Go build is
-  # published only when the tag's two x86_64 archives do that on one store,
-  # from Rust to Go and back.
+  # A Rust install moves to the Go build, which takes over the daemon and the
+  # running sessions. The move is one way: the Go build upgrades the store and
+  # the Rust build must then refuse it and leave the Go daemon alone. The Go
+  # build is published only when the tag's two x86_64 archives do that on one
+  # store.
   check-go-linux:
     name: Check the switch between the Rust and Go builds
     needs: [verify-version, build-go-linux, package-x86_64-unknown-linux-gnu]
@@ -1029,7 +1030,7 @@ jobs:
       # Two worker swaps, each of which the daemon bounds by its own
       # WORKER_UPGRADE_TIMEOUT of 15 minutes (mj-daemon/src/worker_upgrade.rs),
       # and the rest of the check, which takes under a minute locally.
-      - name: Hand one store from Rust to Go and back
+      - name: Hand one store from Rust to Go, one way
         id: switch
         if: steps.rust.outcome == 'success'
         continue-on-error: true

@@ -510,9 +510,21 @@ func latestUpdate(ctx context.Context, sources *updateSources, method InstallMet
 		return availableUpdateManaged{version: latest, method: method}, nil
 	}
 	if wanted != running {
+		if !running.CanSwitchTo(wanted) {
+			return availableUpdateSwitchUnavailable{notice: oneWaySwitchNotice(running, wanted, current)}, nil
+		}
 		return availableUpdateSwitchUnavailable{notice: managedSwitchNotice(running, wanted, method)}, nil
 	}
 	return nil, nil
+}
+
+// oneWaySwitchNotice says why an install that runs the Go build stays on it
+// when Settings ask for the Rust one (core.Implementation.CanSwitchTo).
+func oneWaySwitchNotice(running, wanted core.Implementation, current semverVersion) string {
+	return fmt.Sprintf(
+		"Settings ask for the %s build, but the move to the %s build is one way: it upgraded the store, "+
+			"and the %s build cannot open it. mj %s stays on the %s build; clear Implementation under Settings, Advanced.",
+		wanted.Label(), running.Label(), wanted.Label(), current, running.Label())
 }
 
 // Why a package-manager install cannot switch builds, and how to get the
@@ -543,7 +555,9 @@ func updateFromRelease(release *gitHubRelease, current semverVersion, platform *
 			return nil, fmt.Errorf("parse release tag %s: %w", release.TagName, err)
 		}
 		staying := fmt.Sprintf("mj %s stays on the %s build", current, running.Label())
-		if _, published := releaseArchiveName(wanted, release.TagName, platform); !published {
+		if !running.CanSwitchTo(wanted) {
+			unavailable = oneWaySwitchNotice(running, wanted, current)
+		} else if _, published := releaseArchiveName(wanted, release.TagName, platform); !published {
 			unavailable = fmt.Sprintf("Settings ask for the %s build, which is not published for %s/%s; %s.",
 				wanted.Label(), platform.osFamily, platform.arch, staying)
 		} else if semverCompare(latest, current) < 0 {

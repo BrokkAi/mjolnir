@@ -424,9 +424,26 @@ func (i Implementation) PublishedFor(os, arch string) bool {
 	return false
 }
 
+// CanSwitchTo reports whether an install running this build may move to
+// wanted. The move is one way. Mjolnir is released as the Go build, and the
+// Go build upgrades the store to a revision the Rust build refuses to open
+// (Decision Cards, revision 189), so an install that has run the Go build
+// never returns to the Rust one.
+func (i Implementation) CanSwitchTo(wanted Implementation) bool {
+	return i == wanted || wanted == ImplementationGo
+}
+
 // ImplementationChoiceAvailableHere reports whether this computer can run
-// either build: only then is there a choice of build for Settings to offer.
+// either build and the running build may move to the other one: only then
+// is there a choice of build for Settings to offer.
 func ImplementationChoiceAvailableHere() bool {
+	other := ImplementationGo
+	if RunningImplementation == ImplementationGo {
+		other = ImplementationRust
+	}
+	if !RunningImplementation.CanSwitchTo(other) {
+		return false
+	}
 	os, arch := runtime.GOOS, runtime.GOARCH
 	if os == "darwin" {
 		os = "macos"
