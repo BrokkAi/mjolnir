@@ -1,0 +1,5 @@
+error: unexpected value 'zzz' for '--no-splash' found; no more were expected
+
+Usage: mj <--instance <NAME>|--no-splash|--workspace <NAME>>
+
+For more information, try '--help'.

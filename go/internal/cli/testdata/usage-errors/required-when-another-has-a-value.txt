@@ -1,0 +1,6 @@
+error: the following required arguments were not provided:
+  --branch <BRANCH>
+
+Usage: mj export --session <SESSION> --kind <KIND> --branch <BRANCH>
+
+For more information, try '--help'.

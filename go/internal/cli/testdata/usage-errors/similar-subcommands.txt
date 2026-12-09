@@ -1,0 +1,7 @@
+error: unrecognized subcommand 'imag'
+
+  tip: some similar subcommands exist: 'message', 'image'
+
+Usage: mj [OPTIONS] [COMMAND]
+
+For more information, try '--help'.

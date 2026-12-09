@@ -99,7 +99,7 @@ func (args *imageArgs) bind(cmd *cobra.Command, run func() error) {
 	buildCmd := subcommand("build", "Build, push, and assign an image from the repository's mise recipe")
 	meta.subcommand(buildCmd)
 	buildClap := clapOf(buildCmd)
-	buildClap.option("path", "Directory inside the repository; defaults to the current directory", storeOptional(&build.path))
+	buildClap.option("path", "Directory inside the repository; defaults to the current directory", storeOptional(&build.path), pathValue())
 	buildClap.option("bundle", "Bundle to assign; defaults to the session's bundle or this local repository", storeOptional(&build.bundle))
 	buildClap.option("target", "Container target whose configured image supplies the base", storeOptional(&build.target))
 	buildClap.option("name", "Registry image name; defaults to the bundle id", storeOptional(&build.name))
@@ -113,7 +113,7 @@ func (args *imageArgs) bind(cmd *cobra.Command, run func() error) {
 	statusCmd := subcommand("status", "Compare published project images with the repository's current recipe")
 	meta.subcommand(statusCmd)
 	statusClap := clapOf(statusCmd)
-	statusClap.option("path", "Directory inside the repository; defaults to the current directory", storeOptional(&status.path))
+	statusClap.option("path", "Directory inside the repository; defaults to the current directory", storeOptional(&status.path), pathValue())
 	statusClap.option("bundle", "Bundle to inspect; defaults to the session's bundle or this local repository", storeOptional(&status.bundle))
 	statusClap.option("target", "Target whose base image determines the expected recipe hash", storeOptional(&status.target))
 	leaf(statusCmd, func() error {

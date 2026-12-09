@@ -34,8 +34,8 @@ type goArgs struct {
 // bind declares the go arguments on cmd.
 func (args *goArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
-	meta.positional("folder", "Source folder (defaults to the current directory)", storeOptional(&args.folder))
-	meta.option("path", "Explicit project path on the daemon host", storeOptional(&args.path), conflictsWith("folder"))
+	meta.positional("folder", "Source folder (defaults to the current directory)", storeOptional(&args.folder), pathValue())
+	meta.option("path", "Explicit project path on the daemon host", storeOptional(&args.path), conflictsWith("folder"), pathValue())
 	meta.flag(&args.setup, "setup", "Change the remembered setup for this folder")
 	meta.flag(&args.globalDefault, "global_default", "Choose a setup and also make it the default for other new projects")
 	leaf(cmd, run)

@@ -1,0 +1,7 @@
+error: unexpected argument '-Z' found
+
+  tip: to pass '-Z' as a value, use '-- -Z'
+
+Usage: mj prompt [OPTIONS] --session <SESSION> [TEXT]
+
+For more information, try '--help'.

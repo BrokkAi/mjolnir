@@ -119,7 +119,7 @@ func (args *nativeImportArgs) bind(cmd *cobra.Command) {
 	meta.flag(&args.latest, "latest", "Import the most recently modified session")
 	meta.option("profile", "Daemon profile to associate with the session. Needed when several enabled profiles run this harness", storeOptional(&args.profile))
 	meta.option("bundle", "Existing configured bundle to associate with the imported session", storeOptional(&args.bundle))
-	meta.option("path", "Project directory on the daemon host (defaults to the recorded directory)", storeOptional(&args.path))
+	meta.option("path", "Project directory on the daemon host (defaults to the recorded directory)", storeOptional(&args.path), pathValue())
 	meta.option("title", "Title displayed in Mjolnir's dashboard", storeOptional(&args.title))
 	meta.flag(&args.allowDirtyLocal, "allow_dirty_local", "Proceed after acknowledging dirty detected Git roots", withLong("allow-dirty"), visibleAlias("allow-dirty-local"))
 	meta.flag(&args.allowOmittedNonGit, "allow_omitted_non_git", "Proceed after acknowledging edited non-Git or scratch directories will be omitted")
