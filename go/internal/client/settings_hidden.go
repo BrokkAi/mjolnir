@@ -2,7 +2,7 @@
 
 // Literal environment values never leave the daemon for a browser.
 //
-// A profile or container runtime may hold an API key as a literal
+// A profile, container runtime or MCP server may hold an API key as a literal
 // environment value. The browser's copy of a draft carries a marker in its
 // place; the browser may replace the value but never reads it. Saving puts
 // the stored value back first. A reference (`from_env`, `from_secret`) names
@@ -30,14 +30,49 @@ func IsMarker(value any) bool {
 	return ok && marked == true
 }
 
+// environmentOwner is a configuration section whose named entries each
+// hold an environment map.
+type environmentOwner struct {
+	// label is what the error messages call one entry.
+	label string
+	// collection is the entries' parent, from the configuration root.
+	collection []string
+	// field is the environment map's key inside one entry.
+	field string
+}
+
+var environmentOwners = []environmentOwner{
+	{label: "profile", collection: []string{"profiles"}, field: "environment"},
+	{label: "runtime", collection: []string{"targets"}, field: "environment"},
+	{label: "MCP server", collection: []string{"mcp", "servers"}, field: "env"},
+}
+
 // hiddenEnvironment is one environment map of a configuration value, with
-// what owns it: section is "profile" or "runtime", id the entry's name.
-// entries shares its members with the value, so replacing a member's value
-// changes the configuration.
+// what owns it: owner is its section, id the entry's name. entries shares
+// its members with the value, so replacing a member's value changes the
+// configuration.
 type hiddenEnvironment struct {
-	section string
+	owner   *environmentOwner
 	id      string
 	entries jsonvalue.Object
+}
+
+// environmentEntry is the value key has in this environment's counterpart in
+// value, or nil.
+func (environment hiddenEnvironment) environmentEntry(value any, key string) any {
+	value = settingsPath(value, environment.owner.collection...)
+	return settingsPath(value, environment.id, environment.owner.field, key)
+}
+
+// environmentOwnerOf is the owner whose collection starts at the root key
+// section, or nil.
+func environmentOwnerOf(section string) *environmentOwner {
+	for i := range environmentOwners {
+		if environmentOwners[i].collection[0] == section {
+			return &environmentOwners[i]
+		}
+	}
+	return nil
 }
 
 // environments is the environment maps of a configuration value, with what
@@ -48,26 +83,22 @@ func environments(value *any) iter.Seq[hiddenEnvironment] {
 		if !ok {
 			return
 		}
-		for _, sectionMember := range root {
-			var section string
-			switch sectionMember.Key {
-			case "profiles":
-				section = "profile"
-			case "targets":
-				section = "runtime"
-			default:
+		// In the root's order, as the Rust model walks it.
+		for _, section := range root {
+			owner := environmentOwnerOf(section.Key)
+			if owner == nil {
 				continue
 			}
-			entries, ok := settingsObject(sectionMember.Value)
+			entries, ok := settingsObject(settingsPath(section.Value, owner.collection[1:]...))
 			if !ok {
 				continue
 			}
 			for _, entry := range entries {
-				environment, ok := settingsObject(settingsGet(entry.Value, "environment"))
+				environment, ok := settingsObject(settingsGet(entry.Value, owner.field))
 				if !ok {
 					continue
 				}
-				if !yield(hiddenEnvironment{section: section, id: entry.Key, entries: environment}) {
+				if !yield(hiddenEnvironment{owner: owner, id: entry.Key, entries: environment}) {
 					return
 				}
 			}
@@ -77,15 +108,6 @@ func environments(value *any) iter.Seq[hiddenEnvironment] {
 
 // hiddenMarker is the value that stands in for a hidden literal.
 func hiddenMarker() any { return jsonvalue.Object{{Key: markerKey, Value: true}} }
-
-// hiddenOwner is the configuration section that owns an environment's
-// section.
-func hiddenOwner(section string) string {
-	if section == "profile" {
-		return "profiles"
-	}
-	return "targets"
-}
 
 // Hide replaces literal credentials in a configuration or draft value with
 // the marker.
@@ -116,10 +138,9 @@ func RehideRestored(value *any, incoming any) {
 		})
 	}
 	for environment := range environments(value) {
-		owner := hiddenOwner(environment.section)
 		for i := range environment.entries {
 			key := environment.entries[i].Key
-			if IsMarker(settingsPath(incoming, owner, environment.id, "environment", key)) {
+			if IsMarker(environment.environmentEntry(incoming, key)) {
 				environment.entries[i].Value = hiddenMarker()
 			}
 		}
@@ -133,17 +154,16 @@ func RehideRestored(value *any, incoming any) {
 func Restore(value *any, stored any) ([]string, error) {
 	var restored []string
 	for environment := range environments(value) {
-		owner := hiddenOwner(environment.section)
 		for i := range environment.entries {
 			if !IsMarker(environment.entries[i].Value) {
 				continue
 			}
 			key := environment.entries[i].Key
-			literal, ok := settingsString(settingsPath(stored, owner, environment.id, "environment", key))
+			literal, ok := settingsString(environment.environmentEntry(stored, key))
 			if !ok {
 				return nil, settingsError(fmt.Sprintf(
 					"The hidden value of %s in %s %s was changed or removed in another client. Reopen Settings, then enter it again.",
-					key, environment.section, buildIdentityDebug(environment.id)))
+					key, environment.owner.label, buildIdentityDebug(environment.id)))
 			}
 			restored = append(restored, literal)
 			environment.entries[i].Value = literal

@@ -23,7 +23,7 @@ var RootGroups = []struct {
 	Keys    []string
 }{
 	{"Setup", []string{"profiles", "bundles", "targets", "machines", "daemon"}},
-	{"Sessions", []string{"guardian", "review", "subagents", "sessionwiki", "phone"}},
+	{"Sessions", []string{"guardian", "review", "subagents", "mcp", "sessionwiki", "phone"}},
 	{"Display", []string{"interface", "notify", "advanced"}},
 	{"Privacy", []string{"jev"}},
 }
@@ -246,7 +246,14 @@ func IsCollection(path []string, value any) bool {
 			return true
 		}
 	}
-	return len(path) > 0 && path[len(path)-1] == "environment"
+	return settingsPathIs(path, "mcp", "servers") || IsEnvironment(path)
+}
+
+// IsEnvironment is whether path is an environment map: a profile's or
+// runtime's `environment`, or an MCP server's `env`.
+func IsEnvironment(path []string) bool {
+	return (len(path) > 0 && path[len(path)-1] == "environment") ||
+		settingsPathIs(path, "mcp", "servers", "*", "env")
 }
 
 // RowLabel is the name a row carries on the page path. value nil is Rust's

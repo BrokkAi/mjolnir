@@ -106,7 +106,7 @@ fn live_socket(_path: &Path) -> Option<PathBuf> {
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn reset_for_test() {
     *client_socket() = None;
 }

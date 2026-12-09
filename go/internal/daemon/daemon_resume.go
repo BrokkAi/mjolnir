@@ -43,8 +43,13 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 // Reserve the host resources a resume would create before its potentially
 // long preflight begins. The lease lives until the daemon has published
 // the resumed session as `Provisioning` or the lifecycle ends.
+//
+// A session with no size of its own, such as an imported one, is reserved the
+// size a Move would give it, the size the controller's resume then provisions
+// with.
 func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerCapacityLease, bool, error) {
 	sessionID := request.SessionID
+	targetTemplateID := request.TargetTemplateID
 	requestedAllocation := request.ResourceAllocation
 	allocation, err := blocking(ctx, func() (core.SessionResourceAllocation, error) {
 		loaded, err := controller.ControllerLoad()
@@ -58,7 +63,13 @@ func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, reque
 		if requestedAllocation != nil {
 			return requestedAllocation, nil
 		}
-		return session.ResourceAllocation, nil
+		if session.ResourceAllocation != nil {
+			return session.ResourceAllocation, nil
+		}
+		if target, found := loaded.Config.Targets[targetTemplateID]; found {
+			return controller.DefaultContainerAllocation(&loaded.State, target), nil
+		}
+		return nil, nil
 	})
 	if err != nil {
 		return containerCapacityLease{}, false, err

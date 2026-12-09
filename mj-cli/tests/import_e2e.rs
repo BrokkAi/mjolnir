@@ -159,6 +159,7 @@ async fn imported_claude_session_resumes_natively_async() -> anyhow::Result<()> 
     );
     config.save()?;
     mj_controller::database::save_state(&State::default())?;
+    create_workspace()?;
 
     let output = Command::new(mj_binary())
         .args(["import", "claude", "--latest", "--bundle", "scratch"])
@@ -291,6 +292,7 @@ async fn imported_kimi_session_resumes_natively_async() -> anyhow::Result<()> {
     };
     config.save()?;
     mj_controller::database::save_state(&State::default())?;
+    create_workspace()?;
 
     let output = Command::new(mj_binary())
         .args([
@@ -431,6 +433,7 @@ async fn imported_grok_session_resumes_natively_async() -> anyhow::Result<()> {
     };
     config.save()?;
     mj_controller::database::save_state(&State::default())?;
+    create_workspace()?;
 
     let output = Command::new(mj_binary())
         .args([
@@ -517,14 +520,12 @@ async fn exercise_resumed_session(
         Some(text.as_str())
     });
     let messages = new_system_messages.collect::<Vec<_>>();
+    // A native resume records no note of its own; a harness that started a
+    // fresh session instead notes "harness session started", and a failure
+    // to resume natively is a warning.
     assert!(
-        messages.contains(&"harness session resumed"),
-        "resume messages: {messages:?}"
-    );
-    assert!(
-        !messages
-            .iter()
-            .any(|message| message.starts_with("warning:")),
+        !messages.iter().any(|message| *message == "harness session started"
+            || message.starts_with("warning:")),
         "resume messages: {messages:?}"
     );
 
@@ -582,6 +583,12 @@ fn agent_text_after(materialized: &MaterializedSession, after_ordinal: u64) -> S
         })
         .collect::<Vec<_>>()
         .join("")
+}
+
+/// A fresh store lists no workspace (the default one appears once it holds a
+/// session), and `mj import` needs one, as a person's first `mj` makes.
+fn create_workspace() -> anyhow::Result<()> {
+    run(Command::new(mj_binary()).args(["workspaces", "create", "import-e2e"]))
 }
 
 fn required_path(name: &str) -> PathBuf {
@@ -678,6 +685,7 @@ async fn imported_codex_session_resumes_natively_async() -> anyhow::Result<()> {
     };
     config.save()?;
     mj_controller::database::save_state(&State::default())?;
+    create_workspace()?;
 
     let output = Command::new(mj_binary())
         .args([

@@ -6882,10 +6882,12 @@ fn move_requested_allocation<'a>(
     }
 }
 
-/// The size a Move gives a destination that has none of its own: the host's
-/// remembered size, configured target size or baseline. Capacity admission
-/// checks the result against current host totals.
-fn move_default_allocation(
+/// The size a session gets on a container target when it has none of its own,
+/// as a Move destination or a resumed imported session: the host's remembered
+/// size, configured target size or baseline. Capacity admission checks the
+/// result against current host totals. None for a target that is not a
+/// container.
+pub fn default_container_allocation(
     state: &mj_core::state::State,
     target: &mj_core::config::TargetTemplate,
 ) -> Option<mj_core::state::SessionResourceAllocation> {
@@ -6975,7 +6977,7 @@ fn resolve_move_destination_size(
     state: &mj_core::state::State,
     target: &mj_core::config::TargetTemplate,
 ) -> bool {
-    let Some(default_size) = move_default_allocation(state, target) else {
+    let Some(default_size) = default_container_allocation(state, target) else {
         return false;
     };
     if let Some(inherited) = move_requested_allocation(source, selection) {

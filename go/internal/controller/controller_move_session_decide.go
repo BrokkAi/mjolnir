@@ -393,10 +393,12 @@ func moveRequestedAllocation(source *core.SessionRecord, selection *core.MoveSel
 	return source.ResourceAllocation
 }
 
-// The size a Move gives a destination that has none of its own: the host's
-// remembered size, configured target size or baseline. Capacity admission
-// checks the result against current host totals.
-func moveDefaultAllocation(state *core.StateState, target core.TargetTemplate) core.SessionResourceAllocation {
+// DefaultContainerAllocation is the size a session gets on a container
+// target when it has none of its own, as a Move destination or a resumed
+// imported session: the host's remembered size, configured target size or
+// baseline. Capacity admission checks the result against current host
+// totals. Nil for a target that is not a container.
+func DefaultContainerAllocation(state *core.StateState, target core.TargetTemplate) core.SessionResourceAllocation {
 	host, ok := core.ContainerSizeHost(target)
 	if !ok {
 		return nil
@@ -478,7 +480,7 @@ func resolveMoveSizeForEnvironment(source *core.SessionRecord, selection *core.M
 // sealed selection is its own record of what was decided and is re-prepared
 // and compared by execution.
 func resolveMoveDestinationSize(source *core.SessionRecord, selection *core.MoveSelection, state *core.StateState, target core.TargetTemplate) bool {
-	defaultSize := moveDefaultAllocation(state, target)
+	defaultSize := DefaultContainerAllocation(state, target)
 	if defaultSize == nil {
 		return false
 	}

@@ -9,8 +9,9 @@
 #   .agents/plans/go-port.md and .agents/docs/go-port/replay-brief.md).
 # already-applied: later Rust commits whose go/ changes landed early. The
 #   replay skips them. 489dbc5c4 (#1895, startup configuration
-#   reconciliation) and e1526b431 (its accepted-without-result follow-up)
-#   changed Rust and Go together. 1f2e72944 (stale daemon_startup
+#   reconciliation), e1526b431 (its accepted-without-result follow-up) and
+#   ed0c3c22a (#1886, default size for a sizeless resume) and fffea49d9
+#   (MCP servers in Settings) changed Rust and Go together. 1f2e72944 (stale daemon_startup
 #   fixture and close refusal assertions, after 2097d8203) is now behind
 #   replayed-through. Earlier: 0fc96c573, b1200383e and
 #   e14e4a6fe were taken off on 2026-12-02 because overwriting a copy from a
@@ -20,4 +21,4 @@
 #   2026-12-02.
 target 3f3033e24e3b75a5778e48f0e6d160171ae35362
 replayed-through 3f3033e24e3b75a5778e48f0e6d160171ae35362
-already-applied 489dbc5c4e978f11b6158c90568fb97d2aed2549 e1526b431bcab9f42f27df753c90b63c19ebfd69
+already-applied 489dbc5c4e978f11b6158c90568fb97d2aed2549 e1526b431bcab9f42f27df753c90b63c19ebfd69 ed0c3c22a4c300901bd9a99e8b0bf92f63a7c1e8 fffea49d9083007411d0ba7d0cf8e64756d751e0
