@@ -27,7 +27,6 @@ func (d *DashboardState) SetPaneSession(pane PaneId, sessionID *string) {
 	if !d.navigation.assign(pane, sessionID) {
 		return
 	}
-	d.reconcilePins()
 	d.markLayoutModified()
 	d.clampSelections()
 }

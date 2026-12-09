@@ -137,10 +137,6 @@ func renderFooter(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardStat
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(prefixBannerLine(dashboard))).WithStyle(rowStyle), area)
 		return
 	}
-	if dashboard.ResizeModeActive() {
-		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(resizeBannerLine())).WithStyle(rowStyle), area)
-		return
-	}
 	notice, hasNotice := dashboard.notices.Current()
 	groups := fittedFooterGroups(dashboard, area.Dx())
 	var line chat.Line
@@ -175,11 +171,6 @@ func renderFooter(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardStat
 			x += width
 		}
 	}
-}
-
-// resizeBannerLine is the footer row while panes are being resized.
-func resizeBannerLine() chat.Line {
-	return chat.RawLine("Resize panes: h/j/k/l or arrows · Esc done")
 }
 
 // prefixBannerLine is the `PREFIX` banner with this dashboard's live prefix

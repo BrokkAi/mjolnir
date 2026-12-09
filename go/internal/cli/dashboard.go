@@ -831,104 +831,6 @@ func (c *dashboardContext) retireChatsOutsideTheLayout() {
 	}
 }
 
-func (c *dashboardContext) openSessionInSplit(sessionID string, direction chat.Direction) {
-	if _, pinned := c.dashboard.PinID(sessionID); pinned {
-		c.openChatSession(sessionID)
-		return
-	}
-	if !c.controller.State.Sessions.ContainsKey(sessionID) && !c.dashboard.IsNativeAgent(sessionID) {
-		return
-	}
-	browse := c.dashboard.BrowsePane()
-	newPane, ok := c.dashboard.SplitConversationPane(browse, direction)
-	if !ok {
-		return
-	}
-	c.pinSessionIn(sessionID, browse)
-	c.dashboard.FocusPane(newPane)
-	c.dashboard.FocusSessions()
-	c.syncOpeningSession()
-	c.saveActiveWorkspaceLayout()
-}
-
-func (c *dashboardContext) splitEmptyPane(direction chat.Direction) {
-	c.splitConversationPane(c.dashboard.FocusedPane(), direction)
-}
-
-func (c *dashboardContext) splitConversationPane(target tui.PaneId, direction chat.Direction) {
-	if _, ok := c.dashboard.SplitConversationPane(target, direction); !ok {
-		return
-	}
-	c.selection.Clear()
-	c.syncOpeningSession()
-	c.saveActiveWorkspaceLayout()
-}
-
-func (c *dashboardContext) pinSessionIn(sessionID string, pane tui.PaneId) {
-	if pane == c.dashboard.BrowsePane() || !c.dashboard.HasConversationPane(pane) {
-		return
-	}
-	if !c.controller.State.Sessions.ContainsKey(sessionID) && !c.dashboard.IsNativeAgent(sessionID) {
-		return
-	}
-	if source, ok := c.dashboard.PaneForSession(sessionID); ok {
-		if source == pane {
-			return
-		}
-		c.cancelChatOpenIn(source)
-	}
-	c.openChatSessionInto(pane, sessionID)
-	c.syncOpeningSession()
-	c.saveActiveWorkspaceLayout()
-}
-
-func (c *dashboardContext) unpinSession(sessionID string) {
-	pane, ok := c.dashboard.PaneForSession(sessionID)
-	if !ok || pane == c.dashboard.BrowsePane() {
-		return
-	}
-	c.captureComposerDraft(sessionID)
-	c.saveQuestionDraft(sessionID)
-	c.cancelChatOpenIn(pane)
-	c.dashboard.SetPaneSession(pane, nil)
-	c.retireChatsOutsideTheLayout()
-	c.saveActiveWorkspaceLayout()
-}
-
-// focusConversationPane moves the keyboard into one conversation pane and
-// its composer. The arrangement is saved, because which pane has the focus
-// is part of it.
-func (c *dashboardContext) focusConversationPane(pane tui.PaneId) {
-	if c.dashboard.FocusedPane() != pane {
-		c.dashboard.FocusPane(pane)
-		c.selection.Clear()
-		c.syncOpeningSession()
-		c.saveActiveWorkspaceLayout()
-	}
-	c.dashboard.FocusPrompt()
-}
-
-// closePane removes a pinned or empty pane while preserving its
-// conversation state.
-func (c *dashboardContext) closePane(pane tui.PaneId) {
-	if pane == c.dashboard.BrowsePane() {
-		c.dashboard.SetNotice("Browse must remain; move it with Swap pane.")
-		return
-	}
-	if sessionID, ok := c.dashboard.PaneSession(pane); ok {
-		c.captureComposerDraft(sessionID)
-		c.saveQuestionDraft(sessionID)
-	}
-	delete(c.openingChatSessions, pane)
-	c.cancelChatOpenIn(pane)
-	if _, closed := c.dashboard.ClosePane(pane); closed {
-		c.retireChatsOutsideTheLayout()
-		c.selection.Clear()
-	}
-	c.syncOpeningSession()
-	c.saveActiveWorkspaceLayout()
-}
-
 // saveActiveWorkspaceLayout queues the active workspace's arrangement for
 // saving once this client has changed it.
 func (c *dashboardContext) saveActiveWorkspaceLayout() {
@@ -1532,28 +1434,17 @@ func dispatchEvent(context *dashboardContext, event tea.Msg, action *tui.Dashboa
 		return chatResult(result)
 	}
 	dashboardPointer := isMouse && context.dashboard.ComponentHandlesMouse(mouse)
-	// The wheel belongs to the pane under the pointer. Only an unfocused
-	// pane needs saying so: over the focused pane the conversation below is
-	// the one visibleChat already returns.
-	var wheelPane *tui.PaneId
-	if wheel, ok := event.(tea.MouseWheelMsg); ok && !dashboardPointer && !context.dashboard.ModalOpen() &&
-		(wheel.Button == tea.MouseWheelUp || wheel.Button == tea.MouseWheelDown) {
-		if pane, ok := context.dashboard.ChatRegionContains(wheel.X, wheel.Y); ok && pane != context.dashboard.FocusedPane() {
-			wheelPane = &pane
-		}
-	}
 	_, isKey := event.(tea.KeyMsg)
 	transcriptKey := isKey && !dashboardPointer && !context.dashboard.ModalOpen() && context.dashboard.TranscriptHasFocus()
 	toChat := false
 	if !dashboardPointer {
 		if isMouse && !context.dashboard.ModalOpen() {
 			pointer := mouse.Mouse()
-			pane, overPane := context.dashboard.ChatRegionContains(pointer.X, pointer.Y)
+			_, overPane := context.dashboard.ChatRegionContains(pointer.X, pointer.Y)
 			if click, ok := event.(tea.MouseClickMsg); ok && overPane && click.Button == tea.MouseLeft {
-				// A click in a pane takes the keyboard there before the event
-				// reaches a conversation, so it reaches the conversation the
-				// user just pointed at.
-				context.focusConversationPane(pane)
+				// A click in the conversation takes the keyboard there before
+				// the event reaches it.
+				context.dashboard.FocusPrompt()
 			}
 			visible := context.visibleChat()
 			toChat = overPane || (visible != nil && visible.ComponentHandlesMouse(mouse))
@@ -1572,11 +1463,7 @@ func dispatchEvent(context *dashboardContext, event tea.Msg, action *tui.Dashboa
 	toChat = toChat || transcriptKey
 	var target *chat.ActiveChat
 	if toChat {
-		if wheelPane != nil {
-			target = context.paneChatMut(*wheelPane)
-		} else {
-			target = context.visibleChat()
-		}
+		target = context.visibleChat()
 	}
 	if target == nil {
 		return dashboardResult()

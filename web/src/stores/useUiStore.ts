@@ -15,7 +15,7 @@ import { create } from 'zustand';
 export type ChildKind = 'reviewer';
 
 export type Route =
-  | { name: 'notifications' }
+  | { name: 'priority' }
   /** The dashboard of one workspace, or of one parent's children. */
   | { name: 'workspace'; workspaceId?: string; subagentParentId?: string; childKind?: ChildKind }
   | {
@@ -23,7 +23,7 @@ export type Route =
       sessionId: string;
       subagentParentId?: string;
       childKind?: ChildKind;
-      from?: 'notifications';
+      from?: 'priority';
     }
   | { name: 'new'; workspaceId: string }
   | {
@@ -31,13 +31,15 @@ export type Route =
       workspaceId: string;
       sessionId?: string;
       wikiId?: string;
-      from?: 'notifications';
+      from?: 'priority';
     }
   | { name: 'move'; workspaceId: string; sessionId: string }
   | { name: 'targets' }
   | { name: 'quota' }
   | { name: 'usage' }
   | { name: 'settings'; path: string[] };
+
+export type PriorityFilter = 'all' | 'decisions';
 
 export type RouteName = Route['name'];
 
@@ -54,10 +56,12 @@ const ROUTE_PATTERNS: [RegExp, (m: string[]) => Route][] = [
   [new RegExp(`^workspace/(${ID})/move/(${ID})$`), ([w, s]) => ({ name: 'move', workspaceId: w, sessionId: s })],
   [new RegExp(`^workspace/(${ID})$`), ([w]) => ({ name: 'workspace', workspaceId: w })],
   [new RegExp(`^conversation/(${ID})$`), ([s]) => ({ name: 'conversation', sessionId: s })],
-  // Routes opened from the notifications screen carry that origin for Back.
-  [new RegExp(`^notifications/(${ID})/(${ID})$`), ([w, s]) => ({ name: 'resume', workspaceId: w, sessionId: s, from: 'notifications' })],
-  [new RegExp(`^notifications/(${ID})$`), ([s]) => ({ name: 'conversation', sessionId: s, from: 'notifications' })],
-  [/^notifications$/, () => ({ name: 'notifications' })],
+  // Routes opened from the Priority screen carry that origin for Back.
+  // `#notifications` is the old name of Priority; bookmarks and Web Push URLs
+  // still use it, so it parses to the same routes. Only `#priority` is written.
+  [new RegExp(`^(?:priority|notifications)/(${ID})/(${ID})$`), ([w, s]) => ({ name: 'resume', workspaceId: w, sessionId: s, from: 'priority' })],
+  [new RegExp(`^(?:priority|notifications)/(${ID})$`), ([s]) => ({ name: 'conversation', sessionId: s, from: 'priority' })],
+  [/^(?:priority|notifications)$/, () => ({ name: 'priority' })],
   [/^targets$/, () => ({ name: 'targets' })],
   [/^quota$/, () => ({ name: 'quota' })],
   [/^usage$/, () => ({ name: 'usage' })],
@@ -100,8 +104,8 @@ export function routeHash(route: Route): string {
     case 'new':
       return `#workspace/${route.workspaceId}/new`;
     case 'resume':
-      if (route.from === 'notifications' && route.sessionId) {
-        return `#notifications/${route.workspaceId}/${route.sessionId}`;
+      if (route.from === 'priority' && route.sessionId) {
+        return `#priority/${route.workspaceId}/${route.sessionId}`;
       }
       if (route.wikiId) return `#workspace/${route.workspaceId}/resume/archive/${route.wikiId}`;
       return route.sessionId
@@ -110,11 +114,11 @@ export function routeHash(route: Route): string {
     case 'move':
       return `#workspace/${route.workspaceId}/move/${route.sessionId}`;
     case 'conversation':
-      return route.from === 'notifications'
-        ? `#notifications/${route.sessionId}`
+      return route.from === 'priority'
+        ? `#priority/${route.sessionId}`
         : `#conversation/${route.sessionId}`;
-    case 'notifications':
-      return '#notifications';
+    case 'priority':
+      return '#priority';
     case 'targets':
       return '#targets';
     case 'quota':
@@ -131,7 +135,7 @@ export function routeHash(route: Route): string {
 /** Top-level screens: the ones the bottom navigation and the drawer switch between. */
 export function isTopLevelRoute(route: Route): boolean {
   return (
-    route.name === 'notifications' ||
+    route.name === 'priority' ||
     route.name === 'workspace' ||
     route.name === 'targets' ||
     route.name === 'quota' ||
@@ -196,6 +200,11 @@ interface UiState {
   theme: Theme;
   selectedWorkspaceId: string | null;
   setSelectedWorkspaceId: (id: string | null) => void;
+  /** Priority view state that survives opening a session and coming Back. */
+  priorityFilter: PriorityFilter;
+  setPriorityFilter: (filter: PriorityFilter) => void;
+  priorityScrollTop: number;
+  setPriorityScrollTop: (scrollTop: number) => void;
   drawerOpen: boolean;
   layers: BackLayer[];
   toasts: Toast[];
@@ -241,6 +250,10 @@ export const useUiStore = create<UiState>((set, get) => ({
     } catch { /* The choice remains available for this page. */ }
     set({ selectedWorkspaceId: id });
   },
+  priorityFilter: 'all',
+  setPriorityFilter: priorityFilter => set({ priorityFilter }),
+  priorityScrollTop: 0,
+  setPriorityScrollTop: priorityScrollTop => set({ priorityScrollTop }),
   drawerOpen: false,
   layers: [],
   toasts: [],

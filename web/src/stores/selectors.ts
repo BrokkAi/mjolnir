@@ -10,7 +10,7 @@ export const isSubagentSession = (row: SessionRow): boolean => Boolean(row.subag
 /**
  * Sessions that need the person: a published notification card, or a failed
  * or unreachable session that needs a person. Sessions the person muted are
- * excluded. This is what decides the default screen; the Notifications view
+ * excluded. This is what decides the default screen; the Priority view
  * owns the richer ordering and dismissal handling.
  */
 export function attentionSessions(rows: Iterable<SessionRow>): SessionRow[] {
@@ -37,7 +37,7 @@ export function attentionCount(
   const byId = new Map(all.map(row => [row.id, row]));
   for (const card of cards ?? []) {
     const row = byId.get(card.session_id);
-    if (card.status === 'open' && row && (row.detail === false || row.notifications_ignored !== true)) ids.add(row.id);
+    if (card.status === 'open' && row && (card.kind === 'review_checkin' || row.detail === false || row.notifications_ignored !== true)) ids.add(row.id);
   }
   return ids.size + (launchFailures?.length ?? 0);
 }
@@ -69,8 +69,7 @@ export function selectedWorkspaceId(
 }
 
 /**
- * The route to render. A hash that names no screen opens the notifications
- * inbox when something needs attention, else the active workspace.
+ * The route to render. A hash that names no screen opens Priority when something needs attention, else the active workspace.
  */
 export function effectiveRoute(
   route: Route,
@@ -79,7 +78,7 @@ export function effectiveRoute(
   rememberedWorkspaceId?: string | null,
 ): Route {
   if (implicit && route.name === 'workspace' && !route.workspaceId) {
-    if (hasAttention) return { name: 'notifications' };
+    if (hasAttention) return { name: 'priority' };
     if (rememberedWorkspaceId) return { name: 'workspace', workspaceId: rememberedWorkspaceId };
   }
   return route;

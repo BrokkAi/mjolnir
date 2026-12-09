@@ -352,15 +352,13 @@ func (c *dashboardContext) restoreQuestionDraft(sessionID string, active *chat.A
 	active.RestoreElicitationDrafts(restored)
 }
 
-// openChatSession enters an existing pin or opens the session in Browse.
-// The replaced view is saved and the new chat attaches in the background.
+// openChatSession opens the session in the conversation. The replaced view
+// is saved and the new chat attaches in the background.
 func (c *dashboardContext) openChatSession(sessionID string) {
-	pane, ok := c.dashboard.PaneForSession(sessionID)
-	if !ok {
-		pane = c.dashboard.BrowsePane()
-	}
-	c.dashboard.RevealPane(pane)
+	pane := c.dashboard.ConversationPane()
 	c.dashboard.FocusPane(pane)
+	// Opening a session shows it, even over Priority.
+	c.dashboard.ShowSession()
 	c.openChatSessionInto(pane, sessionID)
 }
 

@@ -1,9 +1,8 @@
-// Decision Cards in the Notifications pane (#1889).
+// Decision Cards in the Priority view (#1889, #1891).
 //
 // The daemon publishes open Decision Cards independently of notification
-// cards, in the order it wants them shown. The pane draws them ahead of the
-// notification entries it already had, so those keep their order. Go-only:
-// the Rust TUI has no Decision Cards.
+// cards. The deck merges them with the notification entries by time (see
+// priority.go). Go-only: the Rust TUI has no Decision Cards.
 
 package tui
 
@@ -11,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -152,15 +152,17 @@ func decisionCardsEqual(a, b []core.DecisionCard) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// decisionEntries are the cards the pane shows, in the daemon's order. A
-// muted session shows none, as it shows no other notification.
+// decisionEntries are the cards the deck can show. A muted session shows
+// none, as it shows no other notification, except its review check-in.
 func (d *DashboardState) decisionEntries() []NotificationEntry {
 	var entries []NotificationEntry
 	cards := *d.decisionCards.Get()
 	for index := range cards {
 		card := &cards[index]
 		session := d.state.Get().Sessions.GetShared(card.SessionID)
-		if session == nil || session.NotificationsIgnored {
+		// A review check-in is a gate that only this view can answer, so
+		// muting the session does not hide it.
+		if session == nil || (session.NotificationsIgnored && !card.IsReviewCheckin()) {
 			continue
 		}
 		entries = append(entries, NotificationEntry{
@@ -363,6 +365,11 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 		}
 		return d.submitDecision(card, core.DecisionResponseKindNote, "", gesture.text), true
 	case CommandIdNotificationClear:
+		// A review check-in is answered, never dismissed: dismissing it
+		// would leave the review waiting on a gate nobody opened.
+		if card.IsReviewCheckin() {
+			return DashboardActionNone{}, true
+		}
 		if card.Suspended {
 			d.SetNotice(decisionSuspendedHint)
 			return DashboardActionNone{}, true
@@ -777,9 +784,16 @@ func renderDecisionCard(
 		statusWidth = min(statusWidth+1, inner.Dx())
 	}
 	badge := " DECISION "
+	where := workspace
+	if card.IsReviewCheckin() {
+		badge = fmt.Sprintf(" Review check-in (round %d) ", card.ReviewRound)
+		if card.ReviewRoot != "" {
+			where = filepath.Base(card.ReviewRoot) + " · " + workspace
+		}
+	}
 	left := chat.LineFrom(
 		chat.StyledSpan(badge, chat.FocusControl()),
-		chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", workspace, entry.title, decisionAge(time.Now().UnixMilli(), card.CreatedAtMs)),
+		chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", where, entry.title, decisionAge(time.Now().UnixMilli(), card.CreatedAtMs)),
 			chat.Style{}.Foreground(palette.Secondary).Add(chat.ModifierBold)),
 	)
 	leftWidth := max(inner.Dx()-statusWidth, 0)
@@ -881,9 +895,11 @@ func renderDecisionCard(
 	}
 	buttons = append(buttons,
 		button{SurfaceControlNotification(CommandIdNotificationOpen), "Go to Session", true},
-		button{SurfaceControlNotification(CommandIdNotificationClear), "Dismiss", !blocked},
-		button{SurfaceControlNotification(CommandIdNotificationSkip), "Skip", true},
 	)
+	if !card.IsReviewCheckin() {
+		buttons = append(buttons, button{SurfaceControlNotification(CommandIdNotificationClear), "Dismiss", !blocked})
+	}
+	buttons = append(buttons, button{SurfaceControlNotification(CommandIdNotificationSkip), "Skip", true})
 	x := inner.Min.X
 	for _, item := range buttons {
 		width := chat.RawLine(item.label).Width() + 2

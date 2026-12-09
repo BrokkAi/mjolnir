@@ -7,7 +7,7 @@ export type ResumeViewProps = {
   workspaceId: string;
   sessionId?: string;
   wikiId?: string;
-  from?: 'notifications';
+  from?: 'priority';
 };
 
 type Tab = 'suspended' | 'wiki';

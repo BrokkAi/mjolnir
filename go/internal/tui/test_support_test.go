@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -225,12 +226,22 @@ func drawn(dashboard *DashboardState, width, height int) []string {
 	return lines
 }
 
+// distantAge is an age of more than a hundred days, which only a fixture's
+// timestamp near the epoch produces.
+var distantAge = regexp.MustCompile(`\d{3,}d ago`)
+
 // pinNotificationAges: notification ages use the wall clock in production.
 // Goldens retain the header and its spacing while replacing just that
 // changing value.
 func pinNotificationAges(lines []string) {
 	headers := []string{"│? ", "│! ", "|? ", "|! "}
 	for index, line := range lines {
+		// A Priority preview of a card whose only timestamp is a fixture's
+		// tiny one reads as thousands of days.
+		lines[index] = distantAge.ReplaceAllStringFunc(line, func(age string) string {
+			return "<age>" + strings.Repeat(" ", len([]rune(age))-len("<age>"))
+		})
+		line = lines[index]
 		// A menu can cover the title; recognize the card header itself.
 		end := strings.Index(line, "s ago")
 		if end < 0 {

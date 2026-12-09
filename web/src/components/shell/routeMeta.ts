@@ -8,8 +8,8 @@ type RowById = (id: string) => SessionRow | undefined;
 
 export function routeTitle(route: Route, rowById: RowById): string {
   switch (route.name) {
-    case 'notifications':
-      return 'Notifications';
+    case 'priority':
+      return 'Priority';
     case 'workspace':
       if (route.subagentParentId) return route.childKind === 'reviewer' ? 'Reviewers' : 'Sub-agents';
       return 'Workspaces';
@@ -36,7 +36,7 @@ export function routeTitle(route: Route, rowById: RowById): string {
 export function parentRoute(route: Route, rowById: RowById): Route {
   switch (route.name) {
     case 'conversation': {
-      if (route.from === 'notifications') return { name: 'notifications' };
+      if (route.from === 'priority') return { name: 'priority' };
       if (route.subagentParentId) {
         return { name: 'workspace', subagentParentId: route.subagentParentId, childKind: route.childKind };
       }
@@ -45,7 +45,7 @@ export function parentRoute(route: Route, rowById: RowById): Route {
     case 'new':
     case 'resume':
     case 'move':
-      if (route.name === 'resume' && route.from === 'notifications') return { name: 'notifications' };
+      if (route.name === 'resume' && route.from === 'priority') return { name: 'priority' };
       return { name: 'workspace', workspaceId: route.workspaceId };
     case 'settings':
       return route.path.length ? { name: 'settings', path: route.path.slice(0, -1) } : { name: 'workspace' };

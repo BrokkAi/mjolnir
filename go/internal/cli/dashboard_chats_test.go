@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -212,12 +211,12 @@ func titledPaneChat() *chat.ActiveChat {
 	)
 }
 
-// Launch findings B-2 and D-1: the pane chrome ("Browse | Conversation")
-// was drawn over the start of the conversation's own title, so the title
-// row read `Conversation e` for Idle. The title must start after the
-// chrome, so the target and the state word stay whole.
+// Launch findings B-2 and D-1: a label drawn over the start of the
+// conversation's own title made the row read `Conversation e` for Idle. The
+// main viewport has no pane chrome now, and the title row must start with the
+// target, profile and title, whole.
 // Hard-won: bf7797a1ca: Launch findings B-2/D-1 recorded pane chrome overwriting the conversation title; the render assertion checks the target, profile, and title stay visible.
-func TestThePaneChromeDoesNotCoverTheConversationTitle(t *testing.T) {
+func TestTheConversationTitleKeepsTheTargetProfileAndTitleWhole(t *testing.T) {
 	dashboard := populatedDashboard()
 	chats := focusedChats(dashboard, titledPaneChat())
 	terminal := newDashboardTerminal(140, 40)
@@ -228,71 +227,18 @@ func TestThePaneChromeDoesNotCoverTheConversationTitle(t *testing.T) {
 	var title string
 	found := false
 	for _, row := range rows {
-		if strings.Contains(row, "| Conversation") {
+		if strings.Contains(row, "podman-target") && strings.Contains(row, "╭") {
 			title, found = row, true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("no pane title row:\n%s", strings.Join(rows, "\n"))
+		t.Fatalf("no conversation title row:\n%s", strings.Join(rows, "\n"))
 	}
-	if !strings.Contains(title, "| Conversation  podman-target  ") {
+	if !strings.Contains(title, "╭ podman-target  ") {
 		t.Fatalf("%s", title)
 	}
 	if !strings.Contains(title, "  fake  S4") {
 		t.Fatalf("%s", title)
 	}
-}
-
-// Launch finding D-11: in a narrow pane the title row read
-// `Browse |t ◇r`: the chrome label was cut without an ellipsis, a letter of
-// the conversation title showed between the label and the pin chip, and
-// another leaked through the chip's unpainted third cell. At every width
-// the row must show whole words or an ellipsis, never stray letters.
-// Hard-won: 1881eaf49c: Launch finding D-11 found title letters leaking past truncated chrome and pin chips; the width sweep rejects stray letters across 40–140 columns.
-func TestANarrowPaneTitleEndsInAnEllipsisNotStrayLetters(t *testing.T) {
-	for width := 40; width <= 140; width += 3 {
-		dashboard := populatedDashboard()
-		chats := focusedChats(dashboard, titledPaneChat())
-		terminal := newDashboardTerminal(width, 30)
-		terminal.draw(func(frame *chat.Frame) {
-			tui.RenderCombined(frame, dashboard, chats, map[tui.PaneId]string{}, false)
-		})
-		var row []string
-		found := false
-		for y := range terminal.height {
-			cells := make([]string, 0, terminal.width)
-			for x := range terminal.width {
-				cells = append(cells, terminal.symbol(x, y))
-			}
-			if strings.Contains(strings.Join(cells, ""), " Browse ") {
-				row, found = cells, true
-				break
-			}
-		}
-		if !found {
-			continue
-		}
-		text := strings.Join(row, "")
-		for i := 0; i+1 < len(row); i++ {
-			left, right := row[i], row[i+1]
-			// Rust's `char::is_alphanumeric` on the first char of the symbol.
-			first, _ := firstRune(right)
-			letter := unicode.IsLetter(first) || unicode.IsNumber(first) || right == "…"
-			switch left {
-			case "|", "◇", "◆", "⋯", "×":
-				if letter {
-					t.Fatalf("width %d: %s", width, text)
-				}
-			}
-		}
-	}
-}
-
-// firstRune is the first char of symbol, and whether it has one.
-func firstRune(symbol string) (rune, bool) {
-	for _, r := range symbol {
-		return r, true
-	}
-	return 0, false
 }

@@ -29,6 +29,7 @@ export function DecisionCardItem({ card, row, workspaceName, now }: {
   for (const qa of card.context_qa ?? []) {
     if (qa.id) qaCounts.set(qa.id, (qaCounts.get(qa.id) ?? 0) + 1);
   }
+  const checkin = card.kind === 'review_checkin';
   const button = 'min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50';
   return <article tabIndex={0} className="rounded-2xl border border-line bg-surface p-4" onKeyDown={event => {
     if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key < '1' || event.key > '9') return;
@@ -37,10 +38,13 @@ export function DecisionCardItem({ card, row, workspaceName, now }: {
   }}>
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
       <span className="rounded-full border border-accent/50 px-2 py-1 font-semibold text-accent">Decision</span>
+      {checkin && <span className="rounded-full border border-warn/50 bg-warn/10 px-2 py-1 font-semibold text-warn">
+        Review check-in{card.review_round != null ? ` · Round ${card.review_round}` : ''}{card.review_root ? ` · ${card.review_root.split(/[\\/]/).filter(Boolean).pop()}` : ''}
+      </span>}
       {workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span>
       <span>{relativeTime(card.created_at_ms, now)}</span>
       <span>{card.suspended ? 'Suspended — resume to answer' : row.attention === 'working' ? '● working' : 'Idle'}</span>
-      {card.suspended && <button type="button" className={button} onClick={() => row.workspace_id && navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'notifications' })}>Resume</button>}
+      {card.suspended && <button type="button" className={button} onClick={() => row.workspace_id && navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' })}>Resume</button>}
     </div>
     <h2 className="mt-3 text-lg font-semibold text-fg">{card.headline}</h2>
     {card.recommendation && <div className="mt-2"><MarkdownContent text={card.recommendation} compact /></div>}
@@ -64,7 +68,7 @@ export function DecisionCardItem({ card, row, workspaceName, now }: {
       <button className={button} disabled={card.suspended || pending || !draft.trim()}>Send</button>
     </form>
     {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
-    <div className="mt-3 flex gap-2"><button type="button" className={button} disabled={card.suspended || pending} onClick={() => void respond('dismiss')}>Dismiss</button>
-      <button type="button" className={button} onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'notifications' })}>Open Session ↗</button></div>
+    <div className="mt-3 flex gap-2">{!checkin && <button type="button" className={button} disabled={card.suspended || pending} onClick={() => void respond('dismiss')}>Dismiss</button>}
+      <button type="button" className={button} onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}>Open Session ↗</button></div>
   </article>;
 }

@@ -1,7 +1,8 @@
-// The inbox asks one question: which sessions need this person, in what order?
+// Priority asks one question: which sessions need this person, in what order?
 // The daemon publishes the facts; this module only orders and addresses them.
 
 import type {
+  DecisionCard,
   NotificationDismissal,
   NotificationMessageSelector,
   NotificationStackEntry,
@@ -156,6 +157,56 @@ export function inboxItems(
       BADGE_RANK[left.badge] - BADGE_RANK[right.badge] ||
       String(left.row.title || '').localeCompare(String(right.row.title || '')) ||
       left.row.id.localeCompare(right.row.id),
+  );
+}
+
+/** When an ordinary notification was raised; the key Priority orders it by. */
+export function inboxItemTimestamp(item: InboxItem): number {
+  return item.timestamp;
+}
+
+/** Open Decision Cards whose session exists and is not muted; review check-ins ignore muting. */
+export function visibleDecisionCards(
+  cards: readonly DecisionCard[],
+  rowById: ReadonlyMap<string, SessionRow>,
+): DecisionCard[] {
+  return cards.filter(card => {
+    const row = rowById.get(card.session_id);
+    // A check-in gate can only be answered here, so muting never hides it.
+    return card.status === 'open' && row !== undefined && (card.kind === 'review_checkin' || !notificationsIgnored(row));
+  });
+}
+
+export type PriorityEntry =
+  | { kind: 'decision'; id: string; timestampMs: number; card: DecisionCard }
+  | { kind: 'notification'; id: string; timestampMs: number; item: InboxItem };
+
+/**
+ * The unified Priority feed, newest first. Ties put Decision Cards before
+ * notifications, then order by id (notifications keep their `inboxItems` order).
+ * Nothing is dropped: a session's prose question is not the same question as
+ * its Decision Card, and the `Decisions only` filter is how to focus.
+ * `cards` must already be visible (see `visibleDecisionCards`).
+ */
+export function priorityEntries(
+  items: readonly InboxItem[],
+  cards: readonly DecisionCard[],
+): PriorityEntry[] {
+  const entries: PriorityEntry[] = cards.map(card => ({
+    kind: 'decision',
+    id: card.decision_id,
+    timestampMs: card.created_at_ms,
+    card,
+  }));
+  for (const item of items) {
+    entries.push({ kind: 'notification', id: item.row.id, timestampMs: inboxItemTimestamp(item), item });
+  }
+  return entries.sort(
+    (left, right) =>
+      right.timestampMs - left.timestampMs ||
+      (left.kind === right.kind ? 0 : left.kind === 'decision' ? -1 : 1) ||
+      // Notifications keep `inboxItems` order (badge, title, id): the sort is stable.
+      (left.kind === 'decision' ? (left.id < right.id ? -1 : left.id > right.id ? 1 : 0) : 0),
   );
 }
 

@@ -5,7 +5,6 @@
 package tui
 
 import (
-	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -26,34 +25,6 @@ import (
 type PaneOperation interface {
 	isPaneOperation()
 }
-
-type PaneOperationSplit struct {
-	Pane      PaneId
-	Direction chat.Direction
-}
-
-type PaneOperationPinSplit struct {
-	SessionID string
-	Direction chat.Direction
-}
-
-type PaneOperationPinHere struct {
-	SessionID string
-	Pane      PaneId
-}
-
-type PaneOperationChooseEmpty string
-
-type PaneOperationUnpin string
-
-type PaneOperationSwap struct {
-	Source PaneId
-	Target PaneId
-}
-
-type PaneOperationZoom PaneId
-
-type PaneOperationClose PaneId
 
 // PaneOperationCommand runs one registry command, exactly as its key or
 // palette row does.
@@ -92,14 +63,6 @@ type PaneOperationNewSessionLike string
 
 type PaneOperationClearWorkspaceNotifications string
 
-func (PaneOperationSplit) isPaneOperation()                       {}
-func (PaneOperationPinSplit) isPaneOperation()                    {}
-func (PaneOperationPinHere) isPaneOperation()                     {}
-func (PaneOperationChooseEmpty) isPaneOperation()                 {}
-func (PaneOperationUnpin) isPaneOperation()                       {}
-func (PaneOperationSwap) isPaneOperation()                        {}
-func (PaneOperationZoom) isPaneOperation()                        {}
-func (PaneOperationClose) isPaneOperation()                       {}
 func (PaneOperationCommand) isPaneOperation()                     {}
 func (PaneOperationInformation) isPaneOperation()                 {}
 func (PaneOperationWorkspace) isPaneOperation()                   {}
@@ -118,14 +81,10 @@ type paneMenuEntry struct {
 
 // PaneMenu is the open pane, title, row or dropdown menu.
 type PaneMenu struct {
-	title              string
-	entries            []paneMenuEntry
-	form               chat.Dialog[int]
-	destinations       bool
-	pressedDestination *int
-	// popup is where the menu was last drawn. The empty-pane chooser lies
-	// inside a destination pane, so a click on the menu must not count as a
-	// click on the pane beneath it.
+	title   string
+	entries []paneMenuEntry
+	form    chat.Dialog[int]
+	// popup is where the menu was last drawn.
 	popup uv.Rectangle
 	// anchor is the title a dropdown hangs from. Nil centres the menu.
 	anchor *uv.Rectangle
@@ -137,7 +96,7 @@ type PaneMenu struct {
 	capacityTarget *string
 }
 
-func (d *DashboardState) showPaneMenu(title string, entries []paneMenuEntry, destinations bool) {
+func (d *DashboardState) showPaneMenu(title string, entries []paneMenuEntry) {
 	form := chat.NewDialog[int]()
 	form.Register(0, chat.ControlKindChoiceList{Len: len(entries), Selected: 0}, uv.Rectangle{}, true)
 	form.SetMenu(true)
@@ -145,10 +104,9 @@ func (d *DashboardState) showPaneMenu(title string, entries []paneMenuEntry, des
 	form.EndFrame(0)
 	d.CancelComponentPointer()
 	d.paneMenu = &PaneMenu{
-		title:        title,
-		entries:      entries,
-		form:         form,
-		destinations: destinations,
+		title:   title,
+		entries: entries,
+		form:    form,
 	}
 }
 
@@ -174,7 +132,7 @@ func (d *DashboardState) beginWorkspaceDropdown() {
 	if len(entries) == 0 {
 		return
 	}
-	d.showPaneMenu("Workspaces", entries, false)
+	d.showPaneMenu("Workspaces", entries)
 	if menu := d.paneMenu; menu != nil {
 		menu.anchor = &anchor
 		menu.form.SetSelected(0, selected)
@@ -206,7 +164,7 @@ func (d *DashboardState) beginCapacityDisksMenu(index int) {
 	for _, line := range rows {
 		entries = append(entries, paneMenuEntry{label: line.String(), operation: PaneOperationInformation{}})
 	}
-	d.showPaneMenu("Disks", entries, false)
+	d.showPaneMenu("Disks", entries)
 	if menu := d.paneMenu; menu != nil {
 		menu.anchor = &anchor
 		menu.displayRows = rows
@@ -255,7 +213,7 @@ func (d *DashboardState) beginSupportPaneMenu(pane SupportPane) {
 	for _, entry := range settings {
 		entries = append(entries, paneMenuEntry{label: entry.label, operation: PaneOperationCommand(entry.command)})
 	}
-	d.showPaneMenu(title, entries, false)
+	d.showPaneMenu(title, entries)
 	// The title's first cell: one in from the pane's left edge, after the
 	// border's corner or the minimized row's rule.
 	var anchor *uv.Rectangle
@@ -281,7 +239,7 @@ func (d *DashboardState) beginQuotaRowMenu(profileID string, at uv.Position) {
 	} else if d.canPreferQuotaProfile(profileID) {
 		entries = append(entries, paneMenuEntry{"Pin as preferred", PaneOperationSetPreferredProfile{ProfileID: profileID, Preferred: true}})
 	}
-	d.showPaneMenu(profileID, entries, false)
+	d.showPaneMenu(profileID, entries)
 	if d.paneMenu != nil {
 		anchor := uv.Rect(at.X, at.Y, 1, 1)
 		d.paneMenu.anchor = &anchor
@@ -326,7 +284,7 @@ func (d *DashboardState) beginSessionRowMenu(sessionID string, at uv.Position) {
 	firstEnabled := max(slices.IndexFunc(entries, func(entry paneMenuEntry) bool {
 		return d.paneOperationEnabled(entry.operation)
 	}), 0)
-	d.showPaneMenu("Session", entries, false)
+	d.showPaneMenu("Session", entries)
 	if menu := d.paneMenu; menu != nil {
 		anchor := uv.Rect(at.X, at.Y, 1, 1)
 		menu.anchor = &anchor
@@ -352,7 +310,7 @@ func (d *DashboardState) dismissibleSessionsIn(workspaceID string) []string {
 
 func (d *DashboardState) beginWorkspaceRowMenu(workspaceID string, at uv.Position) {
 	entries := []paneMenuEntry{{"Clear notifications", PaneOperationClearWorkspaceNotifications(workspaceID)}}
-	d.showPaneMenu("Workspace", entries, false)
+	d.showPaneMenu("Workspace", entries)
 	if d.paneMenu != nil {
 		anchor := uv.Rect(at.X, at.Y, 1, 1)
 		d.paneMenu.anchor = &anchor
@@ -398,66 +356,6 @@ func (d *DashboardState) runSessionCommand(sessionID string, id CommandId) Dashb
 	return action
 }
 
-func (d *DashboardState) beginPinMenu(session string) {
-	if !d.state.Get().Sessions.ContainsKey(session) {
-		return
-	}
-	entries := []paneMenuEntry{
-		{"Pin and browse right", PaneOperationPinSplit{SessionID: session, Direction: chat.DirectionHorizontal}},
-		{"Pin and browse down", PaneOperationPinSplit{SessionID: session, Direction: chat.DirectionVertical}},
-	}
-	if len(d.emptyPinPanes()) > 0 {
-		entries = append(entries, paneMenuEntry{"Pin in empty pane…", PaneOperationChooseEmpty(session)})
-	}
-	d.showPaneMenu("Pin session", entries, false)
-}
-
-// paneShowsPinHint says whether the pane chrome puts "Pin selected here" on
-// the pane's first inside row: an empty pane other than Browse. Anything
-// drawn in the pane keeps clear of that row.
-func (d *DashboardState) paneShowsPinHint(pane PaneId) bool {
-	_, occupied := d.PaneSession(pane)
-	return !occupied && pane != d.BrowsePane()
-}
-
-func (d *DashboardState) emptyPinPanes() []PaneId {
-	panes := []PaneId{}
-	for _, pane := range d.navigation.layout().PaneIDs() {
-		if _, occupied := d.PaneSession(pane); pane != d.BrowsePane() && !occupied {
-			panes = append(panes, pane)
-		}
-	}
-	return panes
-}
-
-func (d *DashboardState) toggleSessionPin(session string) DashboardAction {
-	if _, pinned := d.PinID(session); pinned {
-		return DashboardActionUnpinSession{SessionID: session}
-	}
-	d.beginPinMenu(session)
-	return DashboardActionNone{}
-}
-
-func (d *DashboardState) beginPaneMenu(pane PaneId) {
-	entries := []paneMenuEntry{
-		{"Split right", PaneOperationSplit{Pane: pane, Direction: chat.DirectionHorizontal}},
-		{"Split down", PaneOperationSplit{Pane: pane, Direction: chat.DirectionVertical}},
-	}
-	if focused := d.FocusedPane(); focused != pane {
-		entries = append(entries, paneMenuEntry{"Swap with focused pane", PaneOperationSwap{Source: focused, Target: pane}})
-	}
-	if pane != d.BrowsePane() {
-		if session, ok := d.PaneSession(pane); ok {
-			entries = append(entries, paneMenuEntry{"Unpin", PaneOperationUnpin(session)})
-		} else if session, ok := d.SelectedSessionID(); ok {
-			entries = append(entries, paneMenuEntry{"Pin selected here", PaneOperationPinHere{SessionID: session, Pane: pane}})
-		}
-		entries = append(entries, paneMenuEntry{"Close pane", PaneOperationClose(pane)})
-	}
-	entries = append(entries, paneMenuEntry{"Zoom / unzoom", PaneOperationZoom(pane)})
-	d.showPaneMenu("Pane", entries, false)
-}
-
 func (d *DashboardState) handlePaneMenuEvent(event tea.Msg) DashboardAction {
 	d.lastEventConsumed = true
 	if menu := d.paneMenu; menu != nil && menu.capacityTarget != nil {
@@ -479,35 +377,6 @@ func (d *DashboardState) handlePaneMenuEvent(event tea.Msg) DashboardAction {
 		return DashboardActionNone{}
 	}
 	direct := -1
-	if mouseEvent, ok := event.(tea.MouseMsg); ok && menu.destinations {
-		mouse := mouseEvent.Mouse()
-		if !rectContains(menu.popup, mouse.X, mouse.Y) {
-			hit := slices.IndexFunc(menu.entries, func(entry paneMenuEntry) bool {
-				pinHere, ok := entry.operation.(PaneOperationPinHere)
-				if !ok {
-					return false
-				}
-				return slices.ContainsFunc(d.conversationPaneAreas, func(area conversationPaneArea) bool {
-					return area.pane == pinHere.Pane &&
-						(rectContains(area.transcript, mouse.X, mouse.Y) || rectContains(area.prompt, mouse.X, mouse.Y))
-				})
-			})
-			_, press := mouseEvent.(tea.MouseClickMsg)
-			_, release := mouseEvent.(tea.MouseReleaseMsg)
-			if press && mouse.Button == tea.MouseLeft && hit >= 0 {
-				menu.pressedDestination = &hit
-				return DashboardActionNone{}
-			}
-			if release && mouse.Button == tea.MouseLeft && menu.pressedDestination != nil {
-				pressed := *menu.pressedDestination
-				menu.pressedDestination = nil
-				if hit != pressed {
-					return DashboardActionNone{}
-				}
-				direct = pressed
-			}
-		}
-	}
 	if key, ok := event.(tea.KeyPressMsg); ok {
 		if code := chat.KeyPressCode(key); code >= '1' && code <= '9' {
 			direct = int(code - '1')
@@ -537,34 +406,6 @@ func (d *DashboardState) handlePaneMenuEvent(event tea.Msg) DashboardAction {
 	d.paneMenu = nil
 	d.lastRowClick = nil
 	switch operation := operation.(type) {
-	case PaneOperationSplit:
-		return DashboardActionSplitConversation{Pane: operation.Pane, Direction: operation.Direction}
-	case PaneOperationPinSplit:
-		return DashboardActionOpenSessionInSplit{SessionID: operation.SessionID, Direction: operation.Direction}
-	case PaneOperationPinHere:
-		return DashboardActionPinSession{SessionID: operation.SessionID, Pane: operation.Pane}
-	case PaneOperationUnpin:
-		return DashboardActionUnpinSession{SessionID: string(operation)}
-	case PaneOperationChooseEmpty:
-		session := string(operation)
-		entries := []paneMenuEntry{}
-		for index, pane := range d.emptyPinPanes() {
-			entries = append(entries, paneMenuEntry{
-				label:     fmt.Sprintf("%d: Pin in empty pane", index+1),
-				operation: PaneOperationPinHere{SessionID: session, Pane: pane},
-			})
-		}
-		d.conversationZoomed = false
-		d.showPaneMenu("Choose empty pane (click or number)", entries, true)
-		return DashboardActionNone{}
-	case PaneOperationSwap:
-		d.SwapConversationPanes(operation.Source, operation.Target)
-		return DashboardActionConversationPanesChanged{FocusMoved: false}
-	case PaneOperationZoom:
-		d.FocusPane(PaneId(operation))
-		return d.zoomPaneCommand()
-	case PaneOperationClose:
-		return DashboardActionClosePane{Pane: PaneId(operation)}
 	case PaneOperationCommand:
 		return d.runAvailableCommand(CommandId(operation))
 	case PaneOperationInformation:
@@ -602,46 +443,15 @@ func (d *DashboardState) handlePaneMenuEvent(event tea.Msg) DashboardAction {
 	}
 }
 
-const paneChromeSuffix = "| Conversation "
-
-// paneChromeLabel is the pane's own name in its title row: Browse, its pin
-// badge, or Empty.
-func paneChromeLabel(dashboard *DashboardState, pane PaneId) string {
-	if pane == dashboard.BrowsePane() {
-		return "Browse"
-	}
-	if session, ok := dashboard.PaneSession(pane); ok {
-		if badge, ok := dashboard.PinID(session); ok {
-			return chat.ThemeGlyphs().Pinned + " " + chat.PinLabel(badge)
-		}
-	}
-	return "Empty"
-}
-
-// paneChromeWidth is how many columns at the left of a pane's title row
-// renderPaneChrome draws over, so the conversation drawn beneath can start
-// its own title after them instead of losing its first words.
-func paneChromeWidth(dashboard *DashboardState, pane PaneId, width int) int {
-	if width < 12 {
-		return 0
-	}
-	label := paneChromeLabel(dashboard, pane)
-	drawn := chat.RawLine(" " + label + " " + paneChromeSuffix).Width()
-	return min(drawn, width-12)
-}
-
 // childPaneTitle is the title of a pane that shows a child's conversation
 // read-only in place of a chat (a native child, a stopped sub-agent): the
 // child's name first, then as many of its status words as fit, dropped from
 // the end. A name too long for the row alone ends in an ellipsis.
 //
-// Like the chat title, it starts after the label renderPaneChrome draws at
-// the left of the title row and stops short of the chips at the right. The
-// native child's title started under the label, so the row read "Browse |
-// Conversation d · availability unknown" (R12-3).
+// Like the chat title, it stops short of the chips at the right of the title
+// row (the `N waiting` chip).
 func childPaneTitle(dashboard *DashboardState, pane PaneId, width int, name string, status []string) chat.Line {
-	lead := paneChromeWidth(dashboard, pane, width)
-	room := max(max(max(width-2, 0)-lead, 0)-paneTitleReserve(dashboard, width, 0), 0)
+	room := max(max(width-2, 0)-paneTitleReserve(dashboard, width, 0), 0)
 	var fitted *chat.Line
 	for shown := len(status); shown >= 0; shown-- {
 		var title strings.Builder
@@ -661,96 +471,14 @@ func childPaneTitle(dashboard *DashboardState, pane PaneId, width int, name stri
 		line := chat.TruncateLineToWidth(chat.RawLine(" "+name+" "), room)
 		fitted = &line
 	}
-	spans := []chat.Span{chat.RawSpan(strings.Repeat(" ", lead))}
-	spans = append(spans, fitted.Spans...)
-	return chat.LineFrom(spans...)
+	return *fitted
 }
 
-// paneChromeChipsReserve is how many columns from the right of a pane's
-// title row the pane chips start at: the pin chip, then the menu chip, then
-// room for the close chip.
-const paneChromeChipsReserve = 10
-
-// paneTitleReserve is the columns a pane's own title must leave clear at
-// the right: the host's reserve for its close and zoom chips, widened to
-// clear the pin and menu chips renderPaneChrome draws whenever the pane is
-// wide enough for them. A title that ran under a chip showed through its
-// unpainted cells.
+// paneTitleReserve is the columns a conversation's own title must leave clear
+// at the right for the chips drawn over it: the `N waiting` chip, and
+// whatever else the host reserved.
 func paneTitleReserve(dashboard *DashboardState, width int, reserve int) int {
-	if width < 12 {
-		return reserve
-	}
-	zoom := 0
-	if dashboard.ConversationZoomed() {
-		zoom = 3
-	}
-	return max(reserve, paneChromeChipsReserve+zoom)
-}
-
-func renderPaneChrome(frame *chat.Frame, dashboard *DashboardState) {
-	for _, paneArea := range dashboard.conversationPaneAreas {
-		pane, transcript := paneArea.pane, paneArea.transcript
-		width := transcript.Dx()
-		if width < 12 || transcript.Dy() == 0 {
-			continue
-		}
-		session, hasSession := dashboard.PaneSession(pane)
-		var badge *uint32
-		if hasSession {
-			if id, ok := dashboard.PinID(session); ok {
-				badge = &id
-			}
-		}
-		label := paneChromeLabel(dashboard, pane)
-		style := chat.Muted()
-		if badge != nil {
-			style = chat.Style{}.Foreground(chat.PinColor(*badge))
-		}
-		badgeStyle := style
-		if selected, ok := dashboard.SelectedSessionID(); dashboard.Focus() == FocusSessions && hasSession && ok && session == selected {
-			badgeStyle = style.Add(chat.ModifierBold | chat.ModifierUnderlined)
-		}
-		// A label cut short ends in an ellipsis rather than a stray letter.
-		header := chat.TruncateLineToWidth(
-			chat.LineFrom(
-				chat.StyledSpan(" "+label+" ", badgeStyle),
-				chat.StyledSpan(paneChromeSuffix, chat.Muted()),
-			),
-			width-12,
-		)
-		frame.RenderWidget(
-			chat.NewParagraph(chat.TextFrom(header)),
-			uv.Rect(transcript.Min.X+1, transcript.Min.Y, width-12, 1),
-		)
-		form := &dashboard.surfaceForm
-		zoomReserve := 0
-		if dashboard.ConversationZoomed() {
-			zoomReserve = 3
-		}
-		pinGlyph := chat.ThemeGlyphs().Pin
-		if badge != nil {
-			pinGlyph = chat.ThemeGlyphs().Pinned
-		}
-		for _, chip := range []struct {
-			control SurfaceControl
-			offset  int
-			glyph   string
-		}{
-			{SurfaceControlPaneMenu(pane), 7, chat.ThemeGlyphs().RowMenu},
-			{SurfaceControlPanePin(pane), 10, pinGlyph},
-		} {
-			area := uv.Rect(max(transcript.Max.X-(chip.offset+zoomReserve), 0), transcript.Min.Y, 3, 1)
-			form.Register(chip.control, chat.ControlKindButton{}, area, true)
-			// Paint all three cells, so nothing underneath shows through.
-			frame.RenderWidget(chat.NewParagraph(chat.RawText(" "+chip.glyph+" ")).WithStyle(style), area)
-		}
-		if dashboard.paneShowsPinHint(pane) && transcript.Dy() > 2 {
-			area := uv.Rect(transcript.Min.X+1, transcript.Min.Y+1, min(19, width-2), 1)
-			_, selected := dashboard.SelectedSessionID()
-			form.Register(SurfaceControlPinHere(pane), chat.ControlKindButton{}, area, selected)
-			frame.RenderWidget(chat.NewParagraph(chat.RawText("Pin selected here")).WithStyle(chat.Title(true)), area)
-		}
-	}
+	return max(reserve, waitingChipReserve(dashboard))
 }
 
 // dropdownPopup is where a dropdown sits: under the title it hangs from, as
@@ -805,57 +533,10 @@ func renderPaneMenu(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	switch {
 	case menu.anchor != nil:
 		popup = dropdownPopup(area, *menu.anchor, menu.title, items)
-	case menu.destinations:
-		// Open inside the first destination pane, under its "[1] Pin here"
-		// marker, so the chooser sits beside the panes it names; without a
-		// drawn pane, centre it like any other menu.
-		width := min(area.Dx(), 44)
-		height := min(area.Dy(), len(menu.entries)+2)
-		var anchor *uv.Rectangle
-		for _, entry := range menu.entries {
-			pinHere, ok := entry.operation.(PaneOperationPinHere)
-			if !ok {
-				continue
-			}
-			index := slices.IndexFunc(dashboard.conversationPaneAreas, func(area conversationPaneArea) bool {
-				return area.pane == pinHere.Pane
-			})
-			if index >= 0 {
-				transcript := dashboard.conversationPaneAreas[index].transcript
-				anchor = &transcript
-				break
-			}
-		}
-		if anchor != nil {
-			x := min(anchor.Min.X+1, max(area.Max.X-width, 0))
-			y := min(anchor.Min.Y+3, max(area.Max.Y-height, 0))
-			popup = uv.Rect(max(x, area.Min.X), max(y, area.Min.Y), width, height)
-		} else {
-			popup = uv.Rect(area.Min.X+(area.Dx()-width)/2, area.Min.Y+(area.Dy()-height)/2, width, height)
-		}
 	default:
 		width := min(area.Dx(), 44)
 		height := min(area.Dy(), len(menu.entries)+2)
 		popup = uv.Rect(area.Min.X+(area.Dx()-width)/2, area.Min.Y+(area.Dy()-height)/2, width, height)
-	}
-	if menu.destinations {
-		for index, entry := range menu.entries {
-			pinHere, ok := entry.operation.(PaneOperationPinHere)
-			if !ok {
-				continue
-			}
-			at := slices.IndexFunc(dashboard.conversationPaneAreas, func(area conversationPaneArea) bool {
-				return area.pane == pinHere.Pane
-			})
-			if at < 0 {
-				continue
-			}
-			transcript := dashboard.conversationPaneAreas[at].transcript
-			frame.RenderWidget(
-				chat.NewParagraph(chat.RawText(fmt.Sprintf(" [%d] Pin here ", index+1))).WithStyle(chat.Selection(true)),
-				uv.Rect(transcript.Min.X+1, transcript.Min.Y+2, max(transcript.Dx()-2, 0), 1),
-			)
-		}
 	}
 	menu.popup = popup
 	form := &menu.form

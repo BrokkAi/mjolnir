@@ -167,3 +167,48 @@ func TestAFailedExecRetainsLargeDraftsAndClearedInputs(t *testing.T) {
 		}
 	}
 }
+
+// A handoff written by a build that tiled conversations carries a multi-pane
+// layout. The upgraded terminal has one viewport: it resumes on the session
+// the keyboard was in instead of failing or opening empty, and what it saves
+// next is a one-pane layout.
+func TestAHandoffCarryingATiledLayoutResumesOnTheFocusedSession(t *testing.T) {
+	browse := uint32(1)
+	tiled := core.ConversationLayout{
+		Root: core.LayoutNodeSplit{
+			Axis:   core.SplitAxisHorizontal,
+			Ratio:  0.5,
+			First:  core.LayoutNodePane{ID: 1},
+			Second: core.LayoutNodePane{ID: 2},
+		},
+		Focus:    2,
+		Browse:   &browse,
+		Sessions: map[uint32]string{1: "session-1", 2: "session-2"},
+		Pins:     map[string]uint32{"session-2": 0},
+	}
+	encoded, err := json.Marshal(upgradeResume{
+		Version:     1,
+		WorkspaceID: core.DefaultWorkspaceID,
+		ClientID:    "terminal-1",
+		Layouts:     map[string]core.ConversationLayout{core.DefaultWorkspaceID: tiled},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resume upgradeResume
+	if err := json.Unmarshal(encoded, &resume); err != nil {
+		t.Fatal(err)
+	}
+	dashboard := populatedDashboard()
+	dashboard.CacheWorkspaceLayout(core.DefaultWorkspaceID, cloneConversationLayout(resume.Layouts[core.DefaultWorkspaceID]))
+	if selected, ok := dashboard.SelectedSessionID(); !ok || selected != "session-2" {
+		t.Fatalf("resumed on %q, %v", selected, ok)
+	}
+	saved := dashboard.ConversationLayoutFor(core.DefaultWorkspaceID)
+	if _, single := saved.Root.(core.LayoutNodePane); !single || len(saved.Sessions) != 1 || len(saved.Pins) != 0 {
+		t.Fatalf("saved layout %#v", saved)
+	}
+	if err := saved.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

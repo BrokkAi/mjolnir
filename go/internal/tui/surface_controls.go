@@ -37,14 +37,6 @@ type SurfaceControlFooter CommandId
 // SurfaceControlSession is a session row's menu, by row index.
 type SurfaceControlSession int
 
-// SurfaceControlClosePane is the close chip on one conversation pane's
-// title row.
-type SurfaceControlClosePane PaneId
-
-// SurfaceControlPaneMenu is the menu chip on one conversation pane's title
-// row.
-type SurfaceControlPaneMenu PaneId
-
 // SurfaceControlPaneTitleMenu is a support pane's title, which opens the
 // menu that hangs from it.
 type SurfaceControlPaneTitleMenu SupportPane
@@ -61,16 +53,6 @@ type SurfaceControlSessionsFilterInput struct{}
 // matches in other workspaces.
 type SurfaceControlMoreWorkspaceMatches struct{}
 
-// SurfaceControlPanePin is the pin chip on one conversation pane's title
-// row.
-type SurfaceControlPanePin PaneId
-
-// SurfaceControlPinHere is "Pin selected here" inside an empty pane.
-type SurfaceControlPinHere PaneId
-
-// SurfaceControlSessionPin is the pin badge on a session row, by row index.
-type SurfaceControlSessionPin int
-
 // SurfaceControlWorkspaceMenu is the pinned workspace manager control.
 type SurfaceControlWorkspaceMenu struct{}
 
@@ -82,15 +64,10 @@ func (SurfaceControlCommand) isSurfaceControl()              {}
 func (SurfaceControlNotification) isSurfaceControl()         {}
 func (SurfaceControlFooter) isSurfaceControl()               {}
 func (SurfaceControlSession) isSurfaceControl()              {}
-func (SurfaceControlClosePane) isSurfaceControl()            {}
-func (SurfaceControlPaneMenu) isSurfaceControl()             {}
 func (SurfaceControlPaneTitleMenu) isSurfaceControl()        {}
 func (SurfaceControlClearSessionsFilter) isSurfaceControl()  {}
 func (SurfaceControlSessionsFilterInput) isSurfaceControl()  {}
 func (SurfaceControlMoreWorkspaceMatches) isSurfaceControl() {}
-func (SurfaceControlPanePin) isSurfaceControl()              {}
-func (SurfaceControlPinHere) isSurfaceControl()              {}
-func (SurfaceControlSessionPin) isSurfaceControl()           {}
 func (SurfaceControlWorkspaceMenu) isSurfaceControl()        {}
 func (SurfaceControlCapacityDisks) isSurfaceControl()        {}
 
@@ -172,7 +149,8 @@ func (d *DashboardState) beginSurfaceFrame() {
 			d.sessionActionFocus = &id
 		}
 	}
-	if d.Focus() == FocusSessions && !d.ModalOpen() && len(d.visibleSessionIndices()) == 0 && d.sessionActionFocus == nil {
+	if d.Focus() == FocusSessions && !d.ModalOpen() && !d.ViewingPriority() &&
+		len(d.visibleSessionIndices()) == 0 && d.sessionActionFocus == nil {
 		if id, ok := firstEnabledSessionAction(d); ok {
 			d.sessionActionFocus = &id
 		}
@@ -255,11 +233,8 @@ func (d *DashboardState) activateSurfaceControl(control SurfaceControl) Dashboar
 			}
 		}
 		return DashboardActionNone{}
-	case SurfaceControlClosePane:
-		return DashboardActionClosePane{Pane: PaneId(control)}
-	case SurfaceControlPaneMenu:
-		d.beginPaneMenu(PaneId(control))
-		return DashboardActionNone{}
+	case SurfaceControlPriority:
+		return d.activatePriorityControl(control)
 	case SurfaceControlPaneTitleMenu:
 		d.beginSupportPaneMenu(SupportPane(control))
 		return DashboardActionNone{}
@@ -277,23 +252,6 @@ func (d *DashboardState) activateSurfaceControl(control SurfaceControl) Dashboar
 		return DashboardActionNone{}
 	case SurfaceControlSessionsFilterInput:
 		d.beginSessionsFilter()
-		return DashboardActionNone{}
-	case SurfaceControlPanePin:
-		if id, ok := d.PaneSession(PaneId(control)); ok {
-			return d.toggleSessionPin(id)
-		}
-		d.beginPaneMenu(PaneId(control))
-		return DashboardActionNone{}
-	case SurfaceControlPinHere:
-		if sessionID, ok := d.SelectedSessionID(); ok {
-			return DashboardActionPinSession{SessionID: sessionID, Pane: PaneId(control)}
-		}
-		return DashboardActionNone{}
-	case SurfaceControlSessionPin:
-		index := int(control)
-		if index >= 0 && index < len(d.sessionMenuIDs) {
-			return d.toggleSessionPin(d.sessionMenuIDs[index])
-		}
 		return DashboardActionNone{}
 	case SurfaceControlWorkspaceMenu:
 		d.focus = FocusWorkspaces
@@ -549,27 +507,6 @@ func renderSessionRowActions(frame *chat.Frame, dashboard *DashboardState) {
 		if width < 5 || row.Dy() == 0 {
 			continue
 		}
-		if width >= 10 {
-			pinArea := uv.Rect(row.Max.X-5, row.Min.Y, 2, 1)
-			alignment := chat.AlignmentRight
-			if width < 24 {
-				pinArea = uv.Rect(row.Max.X-3, row.Min.Y, 3, 1)
-				// Beside the menu, the badge sits against the menu's leading
-				// space so one space separates the two whatever the badge's
-				// width.
-				alignment = chat.AlignmentLeft
-			}
-			control := SurfaceControlSessionPin(index)
-			form.Register(control, chat.ControlKindButton{}, pinArea, true)
-			var pin *uint32
-			if index >= 0 && index < len(dashboard.sessionMenuIDs) {
-				if id, ok := dashboard.PinID(dashboard.sessionMenuIDs[index]); ok {
-					pin = &id
-				}
-			}
-			text, style := sessionPinBadge(pin)
-			frame.RenderWidget(chat.NewParagraph(chat.RawText(text)).WithStyle(style).WithAlignment(alignment), pinArea)
-		}
 		if width < 24 {
 			continue
 		}
@@ -584,75 +521,14 @@ func renderSessionRowActions(frame *chat.Frame, dashboard *DashboardState) {
 	}
 }
 
-// sessionPinBadge is the pin badge at a session row's right edge: the pin
-// glyph for an unpinned session, or the session's pin label in its pin
-// colour.
-func sessionPinBadge(pin *uint32) (string, chat.Style) {
-	if pin == nil {
-		return chat.ThemeGlyphs().Pin, chat.Actionable()
-	}
-	id := *pin
-	text := chat.PinLabel(id)
-	if id < 26 {
-		text = chat.ThemeGlyphs().Pinned + text
-	}
-	return text, chat.Style{}.Foreground(chat.PinColor(id))
-}
-
 // sessionTitleWidth is the cells of a session row's first line left of the
 // controls that renderSessionRowActions draws over its right edge. A wide
 // row keeps one space between its text and the pin badge.
-func sessionTitleWidth(rowWidth int, pin *uint32) int {
+func sessionTitleWidth(rowWidth int) int {
 	if rowWidth < 24 {
-		return max(rowWidth-3, 0)
+		return max(rowWidth, 0)
 	}
-	badge, _ := sessionPinBadge(pin)
-	return max(rowWidth-(3+chat.RawLine(badge).Width()+1), 0)
-}
-
-// paneCloseControlReserve is the width a pane title has to leave clear for
-// renderPaneCloseControl.
-const paneCloseControlReserve = 4
-
-// renderPaneCloseControl draws the three-cell close chip on one
-// conversation pane's title row, in the same right-edge column the support
-// panes put their size controls in.
-func renderPaneCloseControl(frame *chat.Frame, dashboard *DashboardState, transcript uv.Rectangle, pane PaneId) {
-	if pane == dashboard.BrowsePane() || transcript.Dx() < paneCloseControlReserve+2 || transcript.Dy() == 0 {
-		return
-	}
-	area := uv.Rect(max(transcript.Max.X-paneCloseControlReserve, 0), transcript.Min.Y, 3, 1)
-	control := SurfaceControlClosePane(pane)
-	form := &dashboard.surfaceForm
-	form.Register(control, chat.ControlKindButton{}, area, pane != dashboard.BrowsePane())
-	style := chat.Actionable()
-	if form.IsArmed(control) {
-		style = chat.Selection(true)
-	}
-	frame.RenderWidget(chat.NewParagraph(chat.RawText(chat.ThemeGlyphs().Close)).WithStyle(style), area)
-}
-
-// paneZoomControlReserve is the width a pane title leaves clear for
-// renderPaneZoomControl, on top of the close chip's own reserve.
-const paneZoomControlReserve = 3
-
-// renderPaneZoomControl draws the zoom chip on the zoomed pane's title row,
-// left of the close chip. Clicking it runs the same command the key does,
-// which unzooms.
-func renderPaneZoomControl(frame *chat.Frame, dashboard *DashboardState, transcript uv.Rectangle) {
-	reserve := paneCloseControlReserve + paneZoomControlReserve
-	if transcript.Dx() < reserve+2 || transcript.Dy() == 0 {
-		return
-	}
-	area := uv.Rect(max(transcript.Max.X-reserve, 0), transcript.Min.Y, 3, 1)
-	control := SurfaceControlCommand(CommandIdZoomPane)
-	form := &dashboard.surfaceForm
-	form.Register(control, chat.ControlKindButton{}, area, true)
-	style := chat.Actionable()
-	if form.IsArmed(control) {
-		style = chat.Selection(true)
-	}
-	frame.RenderWidget(chat.NewParagraph(chat.RawText(" Z ")).WithStyle(style), area)
+	return max(rowWidth-4, 0)
 }
 
 func renderFooterCommand(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, id CommandId, text string) {

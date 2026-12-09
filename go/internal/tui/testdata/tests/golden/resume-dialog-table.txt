@@ -1,12 +1,12 @@
 === Hel records with project targets (140x34) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                                          ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
-│Create n  │                                                                                                                   │           │
-│          │ Search:                                                                                                           │           │
+│○ Priori  │  Live   Suspended   Import   Archived                                                                             │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ Search:                                                                                                           │           │
 │          │                                                                                                                   │           │
 │          │ ╭ Suspended sessions · newest first · ? Syncing session index… ─────────────────────────────────────────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
@@ -34,14 +34,14 @@
 ╰────────                                                                                                                         ─────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === native import target (140x34) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                                          ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
-│Create n  │                                                                                                                   │           │
-│          │ Search:                                                                                                           │           │
+│○ Priori  │  Live   Suspended   Import   Archived                                                                             │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ Search:                                                                                                           │           │
 │          │                                                                                                                   │           │
 │          │ ╭ Importable sessions · newest first · ? Syncing session index… ────────────────────────────────────────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
@@ -69,14 +69,14 @@
 ╰────────                                                                                                                         ─────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === stored target after config removal (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ defaul                                                                                                           ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ defaul                                                                                                               │
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Suspended   Import   Archived                                                            │         │
-│Create   │                                                                                                  │         │
-│         │ Search:                                                                                          │         │
+│○ Prior  │  Live   Suspended   Import   Archived                                                            │         │
+│No sess  │                                                                                                  │         │
+│Create   │ Search:                                                                                          │         │
 │         │                                                                                                  │         │
 │         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
@@ -105,14 +105,14 @@
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then g sessions · a read · b panes · q detach · u web · : / ? palette
 ordered resume titles: ["Native July", "Newest record", "Native March", "ACP pretty name"]
 === cross-source activity order (140x34) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                                          ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
-│Create n  │                                                                                                                   │           │
-│          │ Search:                                                                                                           │           │
+│○ Priori  │  Live   Suspended   Import   Archived                                                                             │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ Search:                                                                                                           │           │
 │          │                                                                                                                   │           │
 │          │ ╭ Suspended sessions · newest first · ? Syncing session index… ─────────────────────────────────────────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
@@ -140,14 +140,14 @@ ordered resume titles: ["Native July", "Newest record", "Native March", "ACP pre
 ╰────────                                                                                                                         ─────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === history including older archived records (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ defaul                                                                                                           ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ defaul                                                                                                               │
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Suspended   Import   Archived                                                            │         │
-│Create   │                                                                                                  │         │
-│         │ Search:                                                                                          │         │
+│○ Prior  │  Live   Suspended   Import   Archived                                                            │         │
+│No sess  │                                                                                                  │         │
+│Create   │ Search:                                                                                          │         │
 │         │                                                                                                  │         │
 │         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
@@ -176,14 +176,14 @@ ordered resume titles: ["Native July", "Newest record", "Native March", "ACP pre
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 native archive metadata: true
 === native archived conversation (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ defaul                                                                                                           ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ defaul                                                                                                               │
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Suspended   Import   Archived                                                            │         │
-│Create   │                                                                                                  │         │
-│         │ Search:                                                                                          │         │
+│○ Prior  │  Live   Suspended   Import   Archived                                                            │         │
+│No sess  │                                                                                                  │         │
+│Create   │ Search:                                                                                          │         │
 │         │                                                                                                  │         │
 │         │ ╭ Importable sessions · newest first · ? Syncing session index… ───────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
@@ -212,14 +212,14 @@ native archive metadata: true
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 archive shortcut action: None
 === native archived conversation remains listed (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ defaul                                                                                                           ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ defaul                                                                                                               │
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Suspended   Import   Archived                                                            │         │
-│Create   │                                                                                                  │         │
-│         │ Search:                                                                                          │         │
+│○ Prior  │  Live   Suspended   Import   Archived                                                            │         │
+│No sess  │                                                                                                  │         │
+│Create   │ Search:                                                                                          │         │
 │         │                                                                                                  │         │
 │         │ ╭ Importable sessions · newest first · ? Syncing session index… ───────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
@@ -248,14 +248,14 @@ archive shortcut action: None
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 d key action: None
 === resume dialog before destroy button (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ defaul                                                                                                           ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ defaul                                                                                                               │
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Suspended   Import   Archived                                                            │         │
-│Create   │                                                                                                  │         │
-│         │ Search:                                                                                          │         │
+│○ Prior  │  Live   Suspended   Import   Archived                                                            │         │
+│No sess  │                                                                                                  │         │
+│Create   │ Search:                                                                                          │         │
 │         │                                                                                                  │         │
 │         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
@@ -284,14 +284,14 @@ d key action: None
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 Destroy button action: None
 === destroy confirmation (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
+│○ Priority                            ││                                                                              │
 │No sessions yet                       ││                                                                              │
-│Create new work or open a session.    ││                                                                              │
-│                                      ││                                                                              │
+│Create new work or open a session.    ││                               ✦  M J O L N I R                               │
 │                                                                                                                      │
 │                                                                                                                      │
 │                ╭ × Destroy suspended session? ──────────────────────────────────────────────────────╮                │
@@ -325,14 +325,14 @@ archived row archived retired profile/origin: ("codex-2", "was-a-target")
 archived row archived untagged profile/origin: ("mjolnir", "local/project")
 archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 === archived rows with indexed profile and target (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││                                                                                            │
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create                                                                                                                                   │
-│No sessi                                                                                                                                  │
-│Create n  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
-│          │                                                                                                                   │           │
+│○ Priori                                                                                                                                  │
+│No sessi  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
+│Create n  │                                                                                                                   │           │
 │          │  Live   Suspended   Import   Archived                                                                             │           │
 │          │                                                                                                                   │           │
 │          │ Search:                                                                                                           │           │
@@ -366,14 +366,14 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === Hel tab (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ defaul                                                                                                           ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ defaul                                                                                                               │
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Suspended   Import   Archived                                                            │         │
-│Create   │                                                                                                  │         │
-│         │ Search:                                                                                          │         │
+│○ Prior  │  Live   Suspended   Import   Archived                                                            │         │
+│No sess  │                                                                                                  │         │
+│Create   │ Search:                                                                                          │         │
 │         │                                                                                                  │         │
 │         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
@@ -401,14 +401,14 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰───────                                                                                                        ───────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === Import tab (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ defaul                                                                                                           ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ defaul                                                                                                               │
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Suspended   Import   Archived                                                            │         │
-│Create   │                                                                                                  │         │
-│         │ Search:                                                                                          │         │
+│○ Prior  │  Live   Suspended   Import   Archived                                                            │         │
+│No sess  │                                                                                                  │         │
+│Create   │ Search:                                                                                          │         │
 │         │                                                                                                  │         │
 │         │ ╭ Importable sessions · newest first · ? Syncing session index… ───────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
@@ -436,14 +436,14 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰───────                                                                                                        ───────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === Left returns to Hel (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ defaul                                                                                                           ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ defaul                                                                                                               │
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Suspended   Import   Archived                                                            │         │
-│Create   │                                                                                                  │         │
-│         │ Search:                                                                                          │         │
+│○ Prior  │  Live   Suspended   Import   Archived                                                            │         │
+│No sess  │                                                                                                  │         │
+│Create   │ Search:                                                                                          │         │
 │         │                                                                                                  │         │
 │         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
@@ -471,14 +471,14 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰───────                                                                                                        ───────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === mirror-only recovery (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ defaul                                                                                                           ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ defaul                                                                                                               │
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Suspended   Import   Archived                                                            │         │
-│Create   │                                                                                                  │         │
-│         │ Search:                                                                                          │         │
+│○ Prior  │  Live   Suspended   Import   Archived                                                            │         │
+│No sess  │                                                                                                  │         │
+│Create   │ Search:                                                                                          │         │
 │         │                                                                                                  │         │
 │         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
@@ -506,14 +506,14 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 ╰───────                                                                                                        ───────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === select resumable Hel row (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ defaul                                                                                                           ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ defaul                                                                                                               │
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Suspended   Import   Archived                                                            │         │
-│Create   │                                                                                                  │         │
-│         │ Search:                                                                                          │         │
+│○ Prior  │  Live   Suspended   Import   Archived                                                            │         │
+│No sess  │                                                                                                  │         │
+│Create   │ Search:                                                                                          │         │
 │         │                                                                                                  │         │
 │         │ ╭ Suspended sessions · newest first · ? Syncing session index… ────────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
@@ -543,14 +543,14 @@ archived row archived worktree profile/origin: ("codex-2", "localhost/project")
 resume selection action: None
 mode after selecting Hel row: "Resume wizard"
 === resume wizard (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ─────                                                                                                       │
 │ Create   Open                                                                                                        │
-│No sessions yet  ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                 │
-│Create new work  │                                                                                  │                 │
-│                 │   PROFILE   HARNESS      WEEKLY      5H                                          │                 │
+│○ Priority       ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                 │
+│No sessions yet  │                                                                                  │                 │
+│Create new work  │   PROFILE   HARNESS      WEEKLY      5H                                          │                 │
 │                 │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                 │
 │                 │   codex-1   Codex        refreshing                                              │                 │
 │                 │   codex-2   Codex        refreshing                                              │                 │
@@ -578,14 +578,14 @@ mode after selecting Hel row: "Resume wizard"
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === select importable native row (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ defaul                                                                                                           ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ defaul                                                                                                               │
 ╰───────                                                                                                               │
 ╭ Sessio  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
 │ Create  │                                                                                                  │         │
-│No sess  │  Live   Suspended   Import   Archived                                                            │         │
-│Create   │                                                                                                  │         │
-│         │ Search:                                                                                          │         │
+│○ Prior  │  Live   Suspended   Import   Archived                                                            │         │
+│No sess  │                                                                                                  │         │
+│Create   │ Search:                                                                                          │         │
 │         │                                                                                                  │         │
 │         │ ╭ Importable sessions · newest first · ? Syncing session index… ───────────────────────────────╮ │         │
 │         │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
@@ -614,17 +614,17 @@ mode after selecting Hel row: "Resume wizard"
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 native import action: ImportSession { profile_id: "codex-1", native_session_id: "native-2", display_title: "Native" }
 === dashboard after importing native row (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
+│○ Priority                            ││                                                                              │
 │No sessions yet                       ││                                                                              │
-│Create new work or open a session.    ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
+│Create new work or open a session.    ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                      Create a session to start building.                     │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -649,22 +649,22 @@ native import action: ImportSession { profile_id: "codex-1", native_session_id: 
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === Live tab across workspaces (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ Default  Other                     ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ Default  Other                     ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
-│hel ───                                                                                                               │
-│  · Swe  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│  Idle   │                                                                                                  │         │
-│  │ No   │  Live   Suspended   Import   Archived                                                            │         │
-│  │      │                                                                                                  │         │
-│         │ Search:                                                                                          │         │
-│  · Cou  │                                                                                                  │         │
-│  Idle   │ ╭ Live sessions · every workspace · newest first · ? Syncing session index… ───────────────────╮ │         │
-│  │ No   │ │  WORKSPACE                 LAST ACTIVE     SESSION                                           │ │         │
-│  │      │ │Default                   Aug 9, 2026     ? Sweep the hearth                                  │ │         │
-│         │ │Default                   Aug 9, 2026     ? Count the coins                                   │ │         │
+│○ Prior                                                                                                               │
+│hel ───  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│  · Swe  │                                                                                                  │         │
+│  Idle   │  Live   Suspended   Import   Archived                                                            │         │
+│  │ No   │                                                                                                  │         │
+│  │      │ Search:                                                                                          │         │
+│         │                                                                                                  │         │
+│  · Cou  │ ╭ Live sessions · every workspace · newest first · ? Syncing session index… ───────────────────╮ │         │
+│  Idle   │ │  WORKSPACE                 LAST ACTIVE     SESSION                                           │ │         │
+│  │ No   │ │Default                   Aug 9, 2026     ? Sweep the hearth                                  │ │         │
+│  │      │ │Default                   Aug 9, 2026     ? Count the coins                                   │ │         │
 │         │ │Other                     Aug 9, 2026     ? Raise the mast                                    │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -690,22 +690,22 @@ native import action: ImportSession { profile_id: "codex-1", native_session_id: 
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === left wraps to Archived tab (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ Default  Other                     ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ Default  Other                     ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
-│hel ───                                                                                                               │
-│  · Swe  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│  Idle   │                                                                                                  │         │
-│  │ No   │  Live   Suspended   Import   Archived                                                            │         │
-│  │      │                                                                                                  │         │
-│         │ Search:                                                                                          │         │
-│  · Cou  │                                                                                                  │         │
-│  Idle   │ ╭ Archived sessions · newest first · ? Syncing session index… ─────────────────────────────────╮ │         │
-│  │ No   │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
-│  │      │ │No archived sessions                                                                          │ │         │
-│         │ │                                                                                              │ │         │
+│○ Prior                                                                                                               │
+│hel ───  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│  · Swe  │                                                                                                  │         │
+│  Idle   │  Live   Suspended   Import   Archived                                                            │         │
+│  │ No   │                                                                                                  │         │
+│  │      │ Search:                                                                                          │         │
+│         │                                                                                                  │         │
+│  · Cou  │ ╭ Archived sessions · newest first · ? Syncing session index… ─────────────────────────────────╮ │         │
+│  Idle   │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
+│  │ No   │ │No archived sessions                                                                          │ │         │
+│  │      │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -736,22 +736,22 @@ search key a action: SearchArchivedSessions { request_id: 3, query: "ma" }
 search key s action: SearchArchivedSessions { request_id: 4, query: "mas" }
 search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 === Live search result (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ Default  Other                     ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ Default  Other                     ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
-│hel ───                                                                                                               │
-│  · Swe  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│  Idle   │                                                                                                  │         │
-│  │ No   │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                            │         │
-│  │      │                                                                                                  │         │
-│         │ Search: mast                                                                                     │         │
-│  · Cou  │                                                                                                  │         │
-│  Idle   │ ╭ 1 match · ? Syncing session index… ──────────────────────────────────────────────────────────╮ │         │
-│  │ No   │ │  WORKSPACE                 LAST ACTIVE     SESSION                                           │ │         │
-│  │      │ │Other                     Aug 9, 2026     ? Raise the mast                                    │ │         │
-│         │ │                                                                                              │ │         │
+│○ Prior                                                                                                               │
+│hel ───  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│  · Swe  │                                                                                                  │         │
+│  Idle   │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                            │         │
+│  │ No   │                                                                                                  │         │
+│  │      │ Search: mast                                                                                     │         │
+│         │                                                                                                  │         │
+│  · Cou  │ ╭ 1 match · ? Syncing session index… ──────────────────────────────────────────────────────────╮ │         │
+│  Idle   │ │  WORKSPACE                 LAST ACTIVE     SESSION                                           │ │         │
+│  │ No   │ │Other                     Aug 9, 2026     ? Raise the mast                                    │ │         │
+│  │      │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -777,22 +777,22 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === Live matches while viewing Mjolnir (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ Default  Other                     ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ Default  Other                     ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
-│hel ───                                                                                                               │
-│  · Swe  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│  Idle   │                                                                                                  │         │
-│  │ No   │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                            │         │
-│  │      │                                                                                                  │         │
-│         │ Search: mast                                                                                     │         │
-│  · Cou  │                                                                                                  │         │
-│  Idle   │ ╭ ? Searching… · ? Syncing session index… ─────────────────────────────────────────────────────╮ │         │
-│  │ No   │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
-│  │      │ │No matching sessions                                                                          │ │         │
-│         │ │                                                                                              │ │         │
+│○ Prior                                                                                                               │
+│hel ───  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│  · Swe  │                                                                                                  │         │
+│  Idle   │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                            │         │
+│  │ No   │                                                                                                  │         │
+│  │      │ Search: mast                                                                                     │         │
+│         │                                                                                                  │         │
+│  · Cou  │ ╭ ? Searching… · ? Syncing session index… ─────────────────────────────────────────────────────╮ │         │
+│  Idle   │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                           │ │         │
+│  │ No   │ │No matching sessions                                                                          │ │         │
+│  │      │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -818,22 +818,22 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === Live search with state filter (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ Default  Other                     ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ Default  Other                     ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
-│hel ───                                                                                                               │
-│  · Swe  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│  Idle   │                                                                                                  │         │
-│  │ No   │  Live · blocked · 0   Suspended · 0   Import · 0   Archived · 0                                  │         │
-│  │      │                                                                                                  │         │
-│         │ Search: mast                                                                                     │         │
-│  · Cou  │                                                                                                  │         │
-│  Idle   │ ╭ 0 matches · ? Syncing session index… ────────────────────────────────────────────────────────╮ │         │
-│  │ No   │ │  WORKSPACE                 LAST ACTIVE     SESSION                                           │ │         │
-│  │      │ │No matching live sessions                                                                     │ │         │
-│         │ │                                                                                              │ │         │
+│○ Prior                                                                                                               │
+│hel ───  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│  · Swe  │                                                                                                  │         │
+│  Idle   │  Live · blocked · 0   Suspended · 0   Import · 0   Archived · 0                                  │         │
+│  │ No   │                                                                                                  │         │
+│  │      │ Search: mast                                                                                     │         │
+│         │                                                                                                  │         │
+│  · Cou  │ ╭ 0 matches · ? Syncing session index… ────────────────────────────────────────────────────────╮ │         │
+│  Idle   │ │  WORKSPACE                 LAST ACTIVE     SESSION                                           │ │         │
+│  │ No   │ │No matching live sessions                                                                     │ │         │
+│  │      │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
 │         │ │                                                                                              │ │         │
@@ -859,14 +859,14 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === session index sync progress (140x34) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                                          ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
-│Create n  │                                                                                                                   │           │
-│          │ Search:                                                                                                           │           │
+│○ Priori  │  Live   Suspended   Import   Archived                                                                             │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ Search:                                                                                                           │           │
 │          │                                                                                                                   │           │
 │          │ ╭ Live sessions · every workspace · newest first · Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ──────────────╮ │           │
 │          │ │  WORKSPACE                 LAST ACTIVE     SESSION                                                            │ │           │
@@ -894,17 +894,17 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                         ─────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === narrow session index sync progress (80x34) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────
-╭ Wo                                                                       ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
 │ de                                                                           │
-╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-╭ Se  │                                                                 │      │
-│ Cr  │  Live   Suspended   Import   Archived                           │      │
+╰───                                                                           │
+╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│ Cr  │                                                                 │      │
+│○ P  │  Live   Suspended   Import   Archived                           │      │
 │No   │                                                                 │      │
 │Cre  │ Search:                                                         │      │
 │     │                                                                 │      │
-│     │ ╭ Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ─────────────╮ │      │
-│     │ │  WORKSPACE            LAST ACTIVE     SESSION               │ │  ng. │
+│     │ ╭ Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ─────────────╮ │  ng. │
+│     │ │  WORKSPACE            LAST ACTIVE     SESSION               │ │      │
 │     │ │No live sessions                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -929,14 +929,14 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰───                                                                       ────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === session index sync failure (140x34) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                                          ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
-│Create n  │                                                                                                                   │           │
-│          │ Search:                                                                                                           │           │
+│○ Priori  │  Live   Suspended   Import   Archived                                                                             │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ Search:                                                                                                           │           │
 │          │                                                                                                                   │           │
 │          │ ╭ Live sessions · every workspace · newest first · Index sync failed: database is locked ───────────────────────╮ │           │
 │          │ │  WORKSPACE                 LAST ACTIVE     SESSION                                                            │ │           │
@@ -964,17 +964,17 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                         ─────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === narrow session index sync failure (80x34) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────
-╭ Wo                                                                       ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
 │ de                                                                           │
-╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-╭ Se  │                                                                 │      │
-│ Cr  │  Live   Suspended   Import   Archived                           │      │
+╰───                                                                           │
+╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│ Cr  │                                                                 │      │
+│○ P  │  Live   Suspended   Import   Archived                           │      │
 │No   │                                                                 │      │
 │Cre  │ Search:                                                         │      │
 │     │                                                                 │      │
-│     │ ╭ Index sync failed: database is locked ──────────────────────╮ │      │
-│     │ │  WORKSPACE            LAST ACTIVE     SESSION               │ │  ng. │
+│     │ ╭ Index sync failed: database is locked ──────────────────────╮ │  ng. │
+│     │ │  WORKSPACE            LAST ACTIVE     SESSION               │ │      │
 │     │ │No live sessions                                             │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -999,14 +999,14 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰───                                                                       ────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Hel history loading with sync progress (140x34) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                                          ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
-│Create n  │                                                                                                                   │           │
-│          │ Search:                                                                                                           │           │
+│○ Priori  │  Live   Suspended   Import   Archived                                                                             │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ Search:                                                                                                           │           │
 │          │                                                                                                                   │           │
 │          │ ╭ ? Loading suspended sessions… · Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ───────────────────────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
@@ -1034,14 +1034,14 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                         ─────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === Hel history failure with sync failure (140x34) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                                          ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
-│Create n  │                                                                                                                   │           │
-│          │ Search:                                                                                                           │           │
+│○ Priori  │  Live   Suspended   Import   Archived                                                                             │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ Search:                                                                                                           │           │
 │          │                                                                                                                   │           │
 │          │ ╭ Could not list suspended sessions: history lookup failed · Index sync failed: index unavailable ──────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
@@ -1069,17 +1069,17 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                         ─────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === Hel compact history and sync failures (80x34) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────
-╭ Wo                                                                       ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
 │ de                                                                           │
-╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-╭ Se  │                                                                 │      │
-│ Cr  │  Live   Suspended   Import   Archived                           │      │
+╰───                                                                           │
+╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│ Cr  │                                                                 │      │
+│○ P  │  Live   Suspended   Import   Archived                           │      │
 │No   │                                                                 │      │
 │Cre  │ Search:                                                         │      │
 │     │                                                                 │      │
-│     │ ╭ History failed · Sync: Index sync failed: index unavailable ╮ │      │
-│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │  ng. │
+│     │ ╭ History failed · Sync: Index sync failed: index unavailable ╮ │  ng. │
+│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
 │     │ │No suspended sessions                                        │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1104,17 +1104,17 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰───                                                                       ────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Hel history loading during final search (80x34) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────
-╭ Wo                                                                       ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
 │ de                                                                           │
-╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-╭ Se  │                                                                 │      │
-│ Cr  │  Live   Suspended   Import   Archived                           │      │
+╰───                                                                           │
+╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│ Cr  │                                                                 │      │
+│○ P  │  Live   Suspended   Import   Archived                           │      │
 │No   │                                                                 │      │
 │Cre  │ Search:                                                         │      │
 │     │                                                                 │      │
-│     │ ╭ ? Loading suspended sessions… · Searching… ─────────────────╮ │      │
-│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │  ng. │
+│     │ ╭ ? Loading suspended sessions… · Searching… ─────────────────╮ │  ng. │
+│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
 │     │ │No suspended sessions                                        │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1139,17 +1139,17 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰───                                                                       ────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Hel history failure during final search (80x34) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────
-╭ Wo                                                                       ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
 │ de                                                                           │
-╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-╭ Se  │                                                                 │      │
-│ Cr  │  Live   Suspended   Import   Archived                           │      │
+╰───                                                                           │
+╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│ Cr  │                                                                 │      │
+│○ P  │  Live   Suspended   Import   Archived                           │      │
 │No   │                                                                 │      │
 │Cre  │ Search:                                                         │      │
 │     │                                                                 │      │
-│     │ ╭ History failed · Sync: Searching… ──────────────────────────╮ │      │
-│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │  ng. │
+│     │ ╭ History failed · Sync: Searching… ──────────────────────────╮ │  ng. │
+│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
 │     │ │No suspended sessions                                        │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1174,14 +1174,14 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰───                                                                       ────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Import history loading with sync progress (140x34) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                                          ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
-│Create n  │                                                                                                                   │           │
-│          │ Search:                                                                                                           │           │
+│○ Priori  │  Live   Suspended   Import   Archived                                                                             │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ Search:                                                                                                           │           │
 │          │                                                                                                                   │           │
 │          │ ╭ ? Loading suspended sessions… · Syncing Claude Code 2/7 ▕███░░░░░░░▏ 1204/3090 ───────────────────────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
@@ -1209,14 +1209,14 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                         ─────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === Import history failure with sync failure (140x34) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                                          ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰────────                                                                                                                                  │
 ╭ Session  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
 │ Create   │                                                                                                                   │           │
-│No sessi  │  Live   Suspended   Import   Archived                                                                             │           │
-│Create n  │                                                                                                                   │           │
-│          │ Search:                                                                                                           │           │
+│○ Priori  │  Live   Suspended   Import   Archived                                                                             │           │
+│No sessi  │                                                                                                                   │           │
+│Create n  │ Search:                                                                                                           │           │
 │          │                                                                                                                   │           │
 │          │ ╭ Could not list suspended sessions: history lookup failed · Index sync failed: index unavailable ──────────────╮ │           │
 │          │ │  PROFILE         TARGET                    LAST ACTIVE     SESSION                                            │ │           │
@@ -1244,17 +1244,17 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰────────                                                                                                                         ─────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === Import compact history and sync failures (80x34) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────
-╭ Wo                                                                       ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
 │ de                                                                           │
-╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-╭ Se  │                                                                 │      │
-│ Cr  │  Live   Suspended   Import   Archived                           │      │
+╰───                                                                           │
+╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│ Cr  │                                                                 │      │
+│○ P  │  Live   Suspended   Import   Archived                           │      │
 │No   │                                                                 │      │
 │Cre  │ Search:                                                         │      │
 │     │                                                                 │      │
-│     │ ╭ History failed · Sync: Index sync failed: index unavailable ╮ │      │
-│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │  ng. │
+│     │ ╭ History failed · Sync: Index sync failed: index unavailable ╮ │  ng. │
+│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
 │     │ │No importable sessions                                       │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1279,17 +1279,17 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰───                                                                       ────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Import history loading during final search (80x34) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────
-╭ Wo                                                                       ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
 │ de                                                                           │
-╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-╭ Se  │                                                                 │      │
-│ Cr  │  Live   Suspended   Import   Archived                           │      │
+╰───                                                                           │
+╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│ Cr  │                                                                 │      │
+│○ P  │  Live   Suspended   Import   Archived                           │      │
 │No   │                                                                 │      │
 │Cre  │ Search:                                                         │      │
 │     │                                                                 │      │
-│     │ ╭ ? Loading suspended sessions… · Searching… ─────────────────╮ │      │
-│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │  ng. │
+│     │ ╭ ? Loading suspended sessions… · Searching… ─────────────────╮ │  ng. │
+│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
 │     │ │No importable sessions                                       │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │
@@ -1314,17 +1314,17 @@ search key t action: SearchArchivedSessions { request_id: 5, query: "mast" }
 ╰───                                                                       ────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · : / ? palette
 === Import history failure during final search (80x34) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────
-╭ Wo                                                                       ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
 │ de                                                                           │
-╰───  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
-╭ Se  │                                                                 │      │
-│ Cr  │  Live   Suspended   Import   Archived                           │      │
+╰───                                                                           │
+╭ Se  ╭ × Sessions ─────────────────────────────────────────────────────╮      │
+│ Cr  │                                                                 │      │
+│○ P  │  Live   Suspended   Import   Archived                           │      │
 │No   │                                                                 │      │
 │Cre  │ Search:                                                         │      │
 │     │                                                                 │      │
-│     │ ╭ History failed · Sync: Searching… ──────────────────────────╮ │      │
-│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │  ng. │
+│     │ ╭ History failed · Sync: Searching… ──────────────────────────╮ │  ng. │
+│     │ │  PROFILE    TARGET    LAST ACTIVE     SESSION               │ │      │
 │     │ │No importable sessions                                       │ │      │
 │     │ │                                                             │ │      │
 │     │ │                                                             │ │      │

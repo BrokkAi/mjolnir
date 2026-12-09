@@ -1,15 +1,15 @@
 === global task choices (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                               ────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
-│hel ───────────────  │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
-│› ■ ACP pretty name  │ sub-agents.                                                                                  │                     │
-│  Stopped  podman    │                                                                                              │                     │
-│  │ No messages yet  │ Maximum concurrent children       8                                                          │                     │
-│  │                  │   Primary and orchestrator        0 entries  ›                                               │                     │
-│                     │   Straightforward                 0 entries  ›                                               │                     │
+│○ Priority           │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
+│hel ───────────────  │ sub-agents.                                                                                  │                     │
+│› ■ ACP pretty name  │                                                                                              │                     │
+│  Stopped  podman    │ Maximum concurrent children       8                                                          │                     │
+│  │ No messages yet  │   Primary and orchestrator        0 entries  ›                                               │                     │
+│  │                  │   Straightforward                 0 entries  ›                                               │                     │
 │                     │   Subtle                          0 entries  ›                                               │                     │
 │                     │   Oracle                          0 entries  ›                                               │                     │
 │                     │                                                                                              │                     │
@@ -41,17 +41,17 @@
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 
 === partly configured row rejected (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                               ────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Straightforward                                                      │                     │
-│hel ───────────────  │ Work with a clear method. Add one or more (model, effort) pairs.                             │                     │
+│○ Priority           │ Work with a clear method. Add one or more (model, effort) pairs.                             │                     │
+│hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │                                                                                              │                     │
-│  │ No messages yet  │     Model                                   Effort                                     Add   │                     │
-│  │                  │   1 Select a model ▾                        —                              Remove            │                     │
-│                     │                                                                                              │                     │
+│  Stopped  podman    │     Model                                   Effort                                     Add   │                     │
+│  │ No messages yet  │   1 Select a model ▾                        —                              Remove            │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -83,17 +83,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 
 === straightforward (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                               ────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Straightforward                                                      │                     │
-│hel ───────────────  │ Work with a clear method. Add one or more (model, effort) pairs.                             │                     │
+│○ Priority           │ Work with a clear method. Add one or more (model, effort) pairs.                             │                     │
+│hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │                                                                                              │                     │
-│  │ No messages yet  │     Model                                   Effort                                     Add   │                     │
-│  │                  │   1 shared ▾                                high ▾                         Remove            │                     │
-│                     │   2 smarter ▾                               Default (Harness default) ▾    Remove            │                     │
+│  Stopped  podman    │     Model                                   Effort                                     Add   │                     │
+│  │ No messages yet  │   1 shared ▾                                high ▾                         Remove            │                     │
+│  │                  │   2 smarter ▾                               Default (Harness default) ▾    Remove            │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -125,17 +125,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 
 === subtle (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                               ────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Subtle                                                               │                     │
-│hel ───────────────  │ Optional. Work needing judgment. Use a smarter model or higher effort than Straightforward.  │                     │
+│○ Priority           │ Optional. Work needing judgment. Use a smarter model or higher effort than Straightforward.  │                     │
+│hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │                                                                                              │                     │
-│  │ No messages yet  │     Model                                   Effort                                     Add   │                     │
-│  │                  │   1 smarter ▾                               high ▾                         Remove            │                     │
-│                     │                                                                                              │                     │
+│  Stopped  podman    │     Model                                   Effort                                     Add   │                     │
+│  │ No messages yet  │   1 smarter ▾                               high ▾                         Remove            │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -167,17 +167,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 
 === oracle (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                               ────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Oracle                                                               │                     │
-│hel ───────────────  │ For read-only tricky questions that the primary agent isn't sure about.                      │                     │
+│○ Priority           │ For read-only tricky questions that the primary agent isn't sure about.                      │                     │
+│hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │                                                                                              │                     │
-│  │ No messages yet  │     Model                                   Effort                                     Add   │                     │
-│  │                  │   1 smarter ▾                               high ▾                         Remove            │                     │
-│                     │                                                                                              │                     │
+│  Stopped  podman    │     Model                                   Effort                                     Add   │                     │
+│  │ No messages yet  │   1 smarter ▾                               high ▾                         Remove            │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -209,17 +209,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 
 === cleared choice (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                               ────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
-│hel ───────────────  │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
-│› ■ ACP pretty name  │ sub-agents.                                                                                  │                     │
-│  Stopped  podman    │                                                                                              │                     │
-│  │ No messages yet  │ Maximum concurrent children       8                                                          │                     │
-│  │                  │   Primary and orchestrator        0 entries  ›                                               │                     │
-│                     │   Straightforward                 0 entries  ›                                               │                     │
+│○ Priority           │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
+│hel ───────────────  │ sub-agents.                                                                                  │                     │
+│› ■ ACP pretty name  │                                                                                              │                     │
+│  Stopped  podman    │ Maximum concurrent children       8                                                          │                     │
+│  │ No messages yet  │   Primary and orchestrator        0 entries  ›                                               │                     │
+│  │                  │   Straightforward                 0 entries  ›                                               │                     │
 │                     │   Subtle                          1 entry  ›                                                 │                     │
 │                     │   Oracle                          1 entry  ›                                                 │                     │
 │                     │                                                                                              │                     │
@@ -251,17 +251,17 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 
 === invalid save keeps draft and reports validation (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
-│ default                                                                                                               ────────── ◇   ⋯───╮
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
-│hel ───────────────  │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
-│› ■ ACP pretty name  │ sub-agents.                                                                                  │                     │
-│  Stopped  podman    │                                                                                              │                     │
-│  │ No messages yet  │ Maximum concurrent children       8                                                          │                     │
-│  │                  │   Primary and orchestrator        0 entries  ›                                               │                     │
-│                     │   Straightforward                 0 entries  ›                                               │                     │
+│○ Priority           │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
+│hel ───────────────  │ sub-agents.                                                                                  │                     │
+│› ■ ACP pretty name  │                                                                                              │                     │
+│  Stopped  podman    │ Maximum concurrent children       8                                                          │                     │
+│  │ No messages yet  │   Primary and orchestrator        0 entries  ›                                               │                     │
+│  │                  │   Straightforward                 0 entries  ›                                               │                     │
 │                     │   Subtle                          1 entry  ›                                                 │                     │
 │                     │   Oracle                          1 entry  ›                                                 │                     │
 │                     │                                                                                              │                     │

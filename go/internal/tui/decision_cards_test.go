@@ -127,6 +127,7 @@ func TestDecisionCardsLeadNotificationsAndSkipRotatesOnlyCards(t *testing.T) {
 func TestDecisionCardOptionsNeedExplicitConfirmation(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 
 	// Typing a note first: digits belong to the editor, not the choice.
@@ -202,13 +203,14 @@ func TestDecisionCardOptionsNeedExplicitConfirmation(t *testing.T) {
 func TestDecisionCardQuickReplyAndDismissNeverBecomeAPrompt(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), decisionFixtureCard("dec_2", "d2")})
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 
 	typeDecisionText(dashboard, "first")
 	dashboard.HandleKey(altKey('s'))
 	typeDecisionText(dashboard, "second")
 	// Skipping every entry brings the first card back to the front.
-	for range 3 {
+	for range len(dashboard.notificationEntries()) - 1 {
 		dashboard.HandleKey(altKey('s'))
 	}
 	if got := dashboard.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != "first" {
@@ -254,6 +256,7 @@ func TestSuspendedDecisionCardCannotBeAnswered(t *testing.T) {
 	card := decisionFixtureCard("dec_1", "d2")
 	card.Suspended = true
 	dashboard.SetDecisionCards([]core.DecisionCard{card})
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 
 	dashboard.HandleKey(altKey('1'))
@@ -279,8 +282,8 @@ func TestSuspendedDecisionCardCannotBeAnswered(t *testing.T) {
 func TestDecisionCardContextOpensInlineWithoutSubmitting(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d2")})
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
-	dashboard.SetPaneSize(SupportPaneNotifications, core.PaneSizeMaximized)
 
 	if text := strings.Join(drawn(dashboard, 120, 50), "\n"); strings.Contains(text, "infra/pricing.md") {
 		t.Fatal("context starts collapsed")
@@ -378,6 +381,7 @@ func TestDecisionLiteralAndShortcuts(t *testing.T) {
 	for _, input := range []string{"2 weeks should be enough", "? why not sqlite"} {
 		d := decisionFixtureDashboard()
 		d.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
+		d.ShowPriority()
 		d.focus = FocusNotifications
 		typeDecisionText(d, input)
 		if got := d.decisionReplyMut("dec_1", "d1").editor.SingleLinePromptText(); got != input {
@@ -396,6 +400,7 @@ func TestDecisionLiteralAndShortcuts(t *testing.T) {
 	}
 	d := decisionFixtureDashboard()
 	d.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
+	d.ShowPriority()
 	d.focus = FocusNotifications
 	typeDecisionText(d, "note")
 	d.HandleKey(altKey('2'))
@@ -453,8 +458,8 @@ func TestGoldenDecisionCards(t *testing.T) {
 	suspended := decisionFixtureCard("dec_2", "d2")
 	suspended.Suspended = true
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), suspended, failed})
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
-	dashboard.SetPaneSize(SupportPaneNotifications, core.PaneSizeMaximized)
 
 	var output strings.Builder
 	renderAppendDashboardGolden(&output, "decision card above existing notifications", 120, 60, dashboard)
@@ -539,6 +544,7 @@ func TestDecisionEvidenceTableScrollRevealsValues(t *testing.T) {
 	card := decisionFixtureCard("dec_1", "d1")
 	card.Evidence = []core.DecisionEvidenceBlock{core.DecisionEvidenceTable{Title: "Wide evidence", Headers: []string{"First", "Second", "Third", "Fourth", "Fifth"}, Rows: [][]string{{"alphaunique", "bravounique", "charlieunique", "deltaunique", "echounique"}}}}
 	d.SetDecisionCards([]core.DecisionCard{card})
+	d.ShowPriority()
 	d.focus = FocusNotifications
 	initial := strings.Join(drawn(d, 80, 24), "\n")
 	if strings.Contains(initial, "echounique") {
@@ -564,6 +570,7 @@ func TestDecisionEvidenceTableScrollRevealsValues(t *testing.T) {
 func TestDecisionQuickReplySendNeverConfirmsAHighlightedOption(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1")})
+	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 	send := SurfaceControlNotification(CommandIdNotificationSend)
 	click := func() DashboardAction {

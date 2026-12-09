@@ -51,7 +51,7 @@ function actionCalls(calls: { url: string; init?: RequestInit }[]) {
 }
 
 beforeEach(() => {
-  useUiStore.setState({ layers: [], route: { name: 'notifications' } });
+  useUiStore.setState({ layers: [], route: { name: 'priority' } });
 });
 
 afterEach(() => {

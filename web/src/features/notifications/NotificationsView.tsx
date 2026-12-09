@@ -1,19 +1,21 @@
-// The Notifications Inbox: every session that needs the person, highest
-// priority first, with AFK and this device's push controls in the header.
+// Priority: Decision Cards and every session that needs the person in one
+// newest-first feed, with AFK and this device's push controls in the header.
 
 import { CheckCircle2 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { SessionRow } from '../../api/types';
 import { PushBanner } from '../push/PushBanner';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { useUiStore } from '../../stores/useUiStore';
+import { useUiStore, type PriorityFilter } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
 import { NotificationItem } from './NotificationItem';
 import {
   dismissalTarget,
   inboxItems,
   notificationsIgnored,
+  priorityEntries,
   publishedDismissal,
+  visibleDecisionCards,
   type AcceptedDismissal,
 } from './notificationsLogic';
 
@@ -81,18 +83,39 @@ function useOperatorActivity(enabled: boolean): void {
   }, [enabled]);
 }
 
+/**
+ * Keep the shell's scrollport offset across leaving Priority and coming Back.
+ * The view owns this, not the route, so it covers `#priority`, the
+ * `#notifications` alias and the implicit default route alike. The listener is
+ * removed on unmount, before the next screen resets the scrollport.
+ */
+function useRememberedScroll(ref: RefObject<HTMLElement | null>): void {
+  useLayoutEffect(() => {
+    const main = ref.current?.closest('main');
+    if (!main) return;
+    main.scrollTop = useUiStore.getState().priorityScrollTop;
+    const onScroll = () => useUiStore.getState().setPriorityScrollTop(main.scrollTop);
+    main.addEventListener('scroll', onScroll, { passive: true });
+    return () => main.removeEventListener('scroll', onScroll);
+  }, [ref]);
+}
+
 export default function NotificationsView(_props: NotificationsViewProps) {
   const meta = useSessionStore(state => state.meta);
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
+  const filter = useUiStore(state => state.priorityFilter);
+  const setFilter = useUiStore(state => state.setPriorityFilter);
 
   const [accepted, setAccepted] = useState<Record<string, AcceptedDismissal>>({});
   const [muted, setMuted] = useState<Record<string, boolean>>({});
   const [afkPending, setAfkPending] = useState<boolean | null>(null);
   const [afkError, setAfkError] = useState<string | null>(null);
   const mounted = useRef(true);
+  const rootRef = useRef<HTMLDivElement>(null);
+  useRememberedScroll(rootRef);
 
   useEffect(() => {
     mounted.current = true;
@@ -116,11 +139,13 @@ export default function NotificationsView(_props: NotificationsViewProps) {
   );
 
   const items = useMemo(() => inboxItems(rows, accepted), [accepted, rows]);
-  const rowMap = new Map(rows.map(row => [row.id, row]));
-  const cards = decisionCards.filter(card => {
-    const row = rowMap.get(card.session_id);
-    return card.status === 'open' && row && !notificationsIgnored(row);
-  });
+  const rowMap = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
+  const entries = useMemo(
+    () => priorityEntries(items, visibleDecisionCards(decisionCards, rowMap)),
+    [decisionCards, items, rowMap],
+  );
+  const decisionCount = entries.filter(entry => entry.kind === 'decision').length;
+  const shownEntries = filter === 'decisions' ? entries.filter(entry => entry.kind === 'decision') : entries;
   const now = meta?.server_time_ms ?? Date.now();
   const workspaceNames = useMemo(() => {
     const names: Record<string, string> = {};
@@ -178,15 +203,15 @@ export default function NotificationsView(_props: NotificationsViewProps) {
   );
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4 p-4 pb-8">
+    <div ref={rootRef} className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4 p-4 pb-8">
       <header className="flex min-w-0 flex-col gap-3">
         <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
-            <h1 className="text-xl font-semibold text-fg">Notifications</h1>
+            <h1 className="text-xl font-semibold text-fg">Priority</h1>
             <p className="mt-0.5 text-sm text-muted">
-              {items.length + cards.length === 0
+              {entries.length === 0
                 ? 'Nothing needs you right now.'
-                : `${items.length + cards.length} awaiting you`}
+                : `${entries.length} awaiting you`}
             </p>
           </div>
           <button
@@ -221,9 +246,29 @@ export default function NotificationsView(_props: NotificationsViewProps) {
           </p>
         )}
         <PushBanner />
+        <div role="group" aria-label="Priority filter" className="flex flex-wrap gap-2">
+          {(
+            [
+              ['all', `All (${entries.length})`],
+              ['decisions', `Decisions only (${decisionCount})`],
+            ] as [PriorityFilter, string][]
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={filter === value}
+              onClick={() => setFilter(value)}
+              className={`min-h-10 rounded-full border px-4 text-sm font-medium ${
+                filter === value ? 'border-accent bg-accent/15 text-accent' : 'border-line bg-raised text-fg'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </header>
 
-      {items.length + cards.length === 0 ? (
+      {entries.length === 0 ? (
         <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
           <CheckCircle2 className="size-9 text-ok" aria-hidden />
           <h2 className="text-lg font-semibold text-fg">All caught up</h2>
@@ -238,23 +283,44 @@ export default function NotificationsView(_props: NotificationsViewProps) {
             Open Workspaces
           </button>
         </section>
+      ) : shownEntries.length === 0 ? (
+        <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
+          <h2 className="text-lg font-semibold text-fg">No decisions waiting</h2>
+          <p className="max-w-sm text-sm text-muted">
+            {entries.length} other {entries.length === 1 ? 'item needs' : 'items need'} you.
+          </p>
+          <button
+            type="button"
+            onClick={() => setFilter('all')}
+            className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg"
+          >
+            Show all ({entries.length})
+          </button>
+        </section>
       ) : (
         <ul role="list" className="flex min-w-0 flex-col gap-3">
-          {cards.map(card => {
-            const row = rowMap.get(card.session_id)!;
-            return <li key={card.decision_id} role="listitem"><DecisionCardItem card={card} row={row} workspaceName={row.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} /></li>;
+          {shownEntries.map(entry => {
+            if (entry.kind === 'decision') {
+              const row = rowMap.get(entry.card.session_id)!;
+              return (
+                <li key={`decision:${entry.id}`} role="listitem">
+                  <DecisionCardItem card={entry.card} row={row} workspaceName={row.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} />
+                </li>
+              );
+            }
+            const { item } = entry;
+            return (
+              <li key={`notification:${entry.id}`} role="listitem" className="min-w-0">
+                <NotificationItem
+                  item={item}
+                  workspaceName={item.row.workspace_id ? workspaceNames[item.row.workspace_id] : undefined}
+                  now={now}
+                  onDismiss={onDismiss}
+                  onMute={onMute}
+                />
+              </li>
+            );
           })}
-          {items.map(item => (
-            <li key={item.row.id} role="listitem" className="min-w-0">
-              <NotificationItem
-                item={item}
-                workspaceName={item.row.workspace_id ? workspaceNames[item.row.workspace_id] : undefined}
-                now={now}
-                onDismiss={onDismiss}
-                onMute={onMute}
-              />
-            </li>
-          ))}
         </ul>
       )}
     </div>

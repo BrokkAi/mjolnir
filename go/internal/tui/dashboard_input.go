@@ -270,7 +270,6 @@ func inputMouseWheel(mouse tea.MouseMsg, direction tea.MouseButton) bool {
 func (d *DashboardState) beginPointerPress() {
 	d.notices.Dismiss(time.Now())
 	d.prefixPending = false
-	d.resizeMode = false
 }
 
 func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
@@ -314,11 +313,6 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 				}
 			}
 			break
-		}
-		if pane, ok := d.ChatRegionContains(column, row); ok {
-			d.beginPaneMenu(pane)
-			d.recordEventHandled()
-			return DashboardActionNone{}
 		}
 	}
 	if d.componentModalOpen() {
@@ -373,6 +367,10 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 				d.recordEventHandled()
 				return DashboardActionNone{}
 			}
+		}
+		if d.priorityRowArea != nil && rectContains(*d.priorityRowArea, column, row) {
+			d.recordEventHandled()
+			return d.handlePriorityRowClick()
 		}
 		for _, area := range d.sessionRowAreas {
 			if rectContains(area.Second, column, row) {
@@ -527,6 +525,28 @@ func (d *DashboardState) handleRowClick(focus Focus, index int) DashboardAction 
 	return DashboardActionNone{}
 }
 
+// priorityRowClickIndex stands for the Priority row in a double click's
+// bookkeeping; no session row has a negative index.
+const priorityRowClickIndex = -1
+
+// handlePriorityRowClick shows Priority, and a second click on the row within
+// the double-click interval hands the keyboard to the deck, as Enter does.
+func (d *DashboardState) handlePriorityRowClick() DashboardAction {
+	d.recenterOnSelection = nil
+	d.focus = FocusSessions
+	d.setSessionActionFocus(nil)
+	d.ShowPriority()
+	now := time.Now()
+	last := d.lastRowClick
+	if last != nil && last.focus == FocusSessions && last.index == priorityRowClickIndex &&
+		max(now.Sub(last.at), 0) <= doubleClickInterval {
+		d.lastRowClick = nil
+		return d.openSelectedSession()
+	}
+	d.lastRowClick = &rowClick{focus: FocusSessions, index: priorityRowClickIndex, at: now}
+	return DashboardActionNone{}
+}
+
 // handleDashboardKey handles keys for the combined surface's panes.
 //
 // The composer is a separate focus and never reaches here, so the pane
@@ -635,6 +655,12 @@ func (d *DashboardState) handleDashboardKey(key tea.KeyMsg) DashboardAction {
 			d.moveSelection(8)
 			d.recordEventHandled()
 			return DashboardActionNone{}
+		case code == tea.KeyHome && d.focus == FocusSessions:
+			// The first row of Sessions is Priority.
+			d.setSessionActionFocus(nil)
+			d.ShowPriority()
+			d.recordEventHandled()
+			return DashboardActionNone{}
 		case code == tea.KeyHome:
 			d.setSelectionFor(d.focus, 0)
 			d.recordEventHandled()
@@ -673,7 +699,7 @@ func (d *DashboardState) handleDashboardKey(key tea.KeyMsg) DashboardAction {
 
 // handleSessionActionKey handles the small action row at the top of
 // Sessions. The row is a second selection target within the pane: Up from
-// its first session enters it, Down returns to the first session, and
+// the Priority row enters it, Down returns to the Priority row, and
 // Left/Right skip any disabled action. nil means the regular dashboard key
 // handling still owns the key; an action (DashboardActionNone included)
 // means the key was consumed, including a no-op.
@@ -695,11 +721,9 @@ func (d *DashboardState) handleSessionActionKey(key tea.KeyMsg) DashboardAction 
 			return DashboardActionNone{}
 		case code == tea.KeyUp:
 			return DashboardActionNone{}
-		case code == tea.KeyDown && sessionCount > 0:
-			d.setSessionActionFocus(nil)
-			d.setSelectionFor(FocusSessions, 0)
-			return DashboardActionNone{}
 		case code == tea.KeyDown:
+			d.setSessionActionFocus(nil)
+			d.ShowPriority()
 			return DashboardActionNone{}
 		case code == tea.KeyEnter:
 			d.setSessionActionFocus(nil)
@@ -713,13 +737,12 @@ func (d *DashboardState) handleSessionActionKey(key tea.KeyMsg) DashboardAction 
 		}
 		return nil
 	}
-	selected, hasSelected := d.selectedVisibleIndex()
 	switch {
-	case code == tea.KeyUp && (sessionCount == 0 || (hasSelected && selected == 0)):
+	case code == tea.KeyUp && d.ViewingPriority():
 		d.sessionActionFocus = firstEnabled()
 		return DashboardActionNone{}
-	case code == tea.KeyDown && sessionCount == 0:
-		d.sessionActionFocus = firstEnabled()
+	case code == tea.KeyUp && sessionCount == 0:
+		d.ShowPriority()
 		return DashboardActionNone{}
 	case (code == tea.KeyLeft || code == tea.KeyRight) && sessionCount == 0:
 		first := firstEnabled()
@@ -745,6 +768,11 @@ func (d *DashboardState) handleSessionActionKey(key tea.KeyMsg) DashboardAction 
 // is a prompt rather than the silent diversion into the resume wizard this
 // used to do - the row is red, and the dialog says what failed.
 func (d *DashboardState) openSelectedSession() DashboardAction {
+	// Opening the Priority row hands the keyboard to the deck.
+	if d.ViewingPriority() {
+		d.focus = FocusNotifications
+		return DashboardActionNone{}
+	}
 	session := d.selectedSession()
 	if session == nil {
 		return DashboardActionNone{}

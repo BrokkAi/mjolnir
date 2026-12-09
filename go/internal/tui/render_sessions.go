@@ -28,7 +28,12 @@ import (
 type SessionRowsRendered struct {
 	sessionRowAreas     []wiretypes.DaemonPair[int, uv.Rectangle]
 	projectHeadingAreas []wiretypes.DaemonPair[string, uv.Rectangle]
+	priorityRowArea     *uv.Rectangle
 }
+
+// priorityRowHeight is the rows the pinned Priority row takes below the
+// action row.
+const priorityRowHeight = 1
 
 // paneSizeControlsWidthWithMaximum is the width of the three size controls.
 // Rust's PANE_SIZE_CONTROLS_WIDTH; renamed because its camelCase form is the
@@ -204,6 +209,8 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 	position := 0
 	for _, row := range order.rows() {
 		switch row := row.(type) {
+		case SessionsRowPriority:
+			// Drawn pinned above the table, not as one of its rows.
 		case SessionsRowProjectHeading:
 			if !inRange(position) {
 				continue
@@ -290,7 +297,7 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 			// The selection drives which conversation is on screen, so the
 			// caret marks it in both forms.
 			selectedID, hasSelection := dashboard.SelectedSessionID()
-			selected := options.showSelection && hasSelection && selectedID == session.ID
+			selected := options.showSelection && hasSelection && selectedID == session.ID && !dashboard.ViewingPriority()
 			glyphs := chat.ThemeGlyphs()
 			var symbol string
 			if form, ok := presentation.form.(SessionRowFormTransition); ok && !form.Failed {
@@ -330,11 +337,7 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 					cpu = &share
 				}
 			}
-			var pin *uint32
-			if id, ok := dashboard.PinID(session.ID); ok {
-				pin = &id
-			}
-			titleWidth := sessionTitleWidth(width, pin)
+			titleWidth := sessionTitleWidth(width)
 			var waitingChild *core.SubagentKind
 			if kind, ok := dashboard.waitingChildKind(session.ID); ok {
 				waitingChild = &kind
@@ -1160,6 +1163,7 @@ func newSessionsLayout(dashboard *DashboardState, width int) SessionsLayout {
 	heading := false
 	for _, row := range dashboard.sessionOrder().rows() {
 		switch row := row.(type) {
+		case SessionsRowPriority:
 		case SessionsRowProjectHeading:
 			if len(shapes) > 0 {
 				last := &shapes[len(shapes)-1]
@@ -1208,7 +1212,7 @@ func (l *SessionsLayout) minimizedContentHeight() int {
 // contentHeight is the content rows the full form wants, including actions
 // and excluding its border.
 func (l *SessionsLayout) contentHeight() int {
-	total := sessionActionsHeight
+	total := sessionActionsHeight + priorityRowHeight
 	for _, height := range l.fullHeights {
 		total = min(total+min(height, math.MaxUint16), math.MaxUint16)
 	}
@@ -1467,6 +1471,8 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if hasSyncLine {
 		headerHeight++
 	}
+	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRowHeight))
+	headerHeight += priorityRowHeight
 	rowsArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), max(content.Dy()-headerHeight, 0))
 	// Rust debug-asserts here that layout.width == content.Dx(): the
 	// Sessions layout must be made for this width.
@@ -1573,6 +1579,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 
 	rowY := rowsArea.Min.Y
 	var rendered SessionRowsRendered
+	rendered.priorityRowArea = renderPriorityRow(frame, priorityArea, dashboard)
 	for i := range drawn {
 		row := &drawn[i]
 		headingRows := 0
@@ -1603,6 +1610,34 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	}
 	renderSessionScrollbar(frame, area, len(rowHeights), offset, len(drawn))
 	return rendered
+}
+
+// renderPriorityRow draws the Priority row pinned above the session rows,
+// and returns its hitbox. It is not a session: it names the view the main
+// area shows, with how many cards are waiting.
+func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState) *uv.Rectangle {
+	if area.Dx() == 0 || area.Dy() == 0 {
+		return nil
+	}
+	glyphs := chat.ThemeGlyphs()
+	waiting := dashboard.PriorityWaiting()
+	selected := dashboard.ViewingPriority()
+	caret := "  "
+	if selected {
+		caret = glyphs.Selected
+	}
+	symbol, style := glyphs.Idle, chat.Style{}.Foreground(attentionColor(AttentionLevelIdle))
+	badge := ""
+	if waiting > 0 {
+		symbol, style = glyphs.Waiting, chat.Style{}.Foreground(attentionColor(AttentionLevelWaiting)).Bold()
+		badge = fmt.Sprintf(" (%d)", waiting)
+	}
+	if selected && dashboard.Focus() == FocusSessions {
+		style = style.Add(chat.ModifierBold)
+	}
+	text := truncateToCells(caret+symbol+" Priority"+badge, area.Dx(), TruncateSummary)
+	frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(text, style))), area)
+	return &area
 }
 
 // sessionTransitionLine is the single row used while a lifecycle owns a
