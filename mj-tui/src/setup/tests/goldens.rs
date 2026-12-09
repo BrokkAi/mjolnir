@@ -55,7 +55,14 @@ fn golden_settings_root() {
 
     // The same modal body is used by the root, nested pages, popups, editors,
     // and the Code Review child.
-    let mut size_journey = setup_at(&[]);
+    //
+    // A stored build preference shows on every platform, so it can be cleared
+    // where only one build is published; unset, Advanced offers it only where
+    // both are. Store one so this journey renders alike on Linux, macOS and
+    // Windows.
+    let mut size_journey = dashboard_with_session(stopped_session());
+    size_journey.config.advanced.implementation = Some(mj_core::config::Implementation::Rust);
+    size_journey.begin_setup();
     append_setup_state(&mut output, "compact root body", &mut size_journey, 100, 30);
     append_setup_body_size(&mut output, &size_journey);
     choose_by_keyboard(&mut size_journey, "interface");

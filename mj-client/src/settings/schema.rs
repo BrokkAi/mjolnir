@@ -16,10 +16,16 @@ pub fn defaults(path: &[String], value: &Value) -> Value {
             json!({"enabled":true,"bind":mj_core::config::PhoneConfig::default().bind,"tailscale_detect":true,"tls_cert":null,"tls_key":null})
         }
         "advanced" => {
-            json!({"detailed_activity_clocks":false,"session_order":"project","symbols":null,
+            let mut fields = json!({"detailed_activity_clocks":false,"session_order":"project","symbols":null,
                    "tool_output":"grouped",
                    "tool_output_lines":mj_core::config::DEFAULT_TOOL_OUTPUT_LINES,
-                   "auto_afk_minutes":0,"implementation":null})
+                   "auto_afk_minutes":0});
+            // Only where both builds are published is there a build to pick.
+            // A value the file already has still shows, so it can be cleared.
+            if mj_core::config::Implementation::choice_available_here() {
+                fields["implementation"] = Value::Null;
+            }
+            fields
         }
         "notify" => {
             json!({"mode":"terminal","bell":true,"delay_seconds":2,"title":true})
@@ -1081,7 +1087,7 @@ pub fn specific_help(path: &[String]) -> Option<&'static str> {
             "Web access changes take effect when the background server next starts. Remote access requires a certificate and key."
         }
         "advanced" => {
-            "Display options, activity clocks, session order, symbols, tool calls, automatic AFK, and which build runs."
+            "Display options, activity clocks, session order, symbols, tool calls, and automatic AFK."
         }
         "notify" => {
             "How to be told when a session you are not looking at asks a question, fails, or finishes."

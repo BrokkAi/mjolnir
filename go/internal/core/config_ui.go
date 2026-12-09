@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"runtime"
 	"strings"
 )
 
@@ -382,6 +383,35 @@ func (i Implementation) Label() string {
 		return "Go"
 	}
 	return string(i)
+}
+
+// PublishedFor reports whether releases publish this build for a platform,
+// named as Rust's `std::env::consts::OS` and `ARCH` name it. The Go build is
+// published for Linux on x86_64 and arm64 only; the Rust build everywhere.
+func (i Implementation) PublishedFor(os, arch string) bool {
+	switch i {
+	case ImplementationRust:
+		return true
+	case ImplementationGo:
+		return os == "linux" && (arch == "x86_64" || arch == "aarch64")
+	}
+	return false
+}
+
+// ImplementationChoiceAvailableHere reports whether this computer can run
+// either build: only then is there a choice of build for Settings to offer.
+func ImplementationChoiceAvailableHere() bool {
+	os, arch := runtime.GOOS, runtime.GOARCH
+	if os == "darwin" {
+		os = "macos"
+	}
+	switch arch {
+	case "amd64":
+		arch = "x86_64"
+	case "arm64":
+		arch = "aarch64"
+	}
+	return ImplementationRust.PublishedFor(os, arch) && ImplementationGo.PublishedFor(os, arch)
 }
 
 // ImplementationLoadPreference is the build the configuration at path asks

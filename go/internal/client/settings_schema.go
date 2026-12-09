@@ -81,15 +81,20 @@ func Defaults(path []string, value any) any {
 			{Key: "tls_key", Value: nil},
 		}
 	case first == "advanced":
-		return jsonvalue.Object{
+		fields := jsonvalue.Object{
 			{Key: "detailed_activity_clocks", Value: false},
 			{Key: "session_order", Value: "project"},
 			{Key: "symbols", Value: nil},
 			{Key: "tool_output", Value: "grouped"},
 			{Key: "tool_output_lines", Value: uint64(core.DefaultToolOutputLines)},
 			{Key: "auto_afk_minutes", Value: uint64(0)},
-			{Key: "implementation", Value: nil},
 		}
+		// Only where both builds are published is there a build to pick.
+		// A value the file already has still shows, so it can be cleared.
+		if core.ImplementationChoiceAvailableHere() {
+			fields = append(fields, jsonvalue.Member{Key: "implementation", Value: nil})
+		}
+		return fields
 	case first == "notify":
 		return jsonvalue.Object{
 			{Key: "mode", Value: "terminal"},
@@ -1201,7 +1206,7 @@ func SpecificHelp(path []string) (string, bool) {
 	case last == "phone":
 		return "Web access changes take effect when the background server next starts. Remote access requires a certificate and key.", true
 	case last == "advanced":
-		return "Display options, activity clocks, session order, symbols, tool calls, automatic AFK, and which build runs.", true
+		return "Display options, activity clocks, session order, symbols, tool calls, and automatic AFK.", true
 	case last == "notify":
 		return "How to be told when a session you are not looking at asks a question, fails, or finishes.", true
 	case last == "mode" && first == "notify":

@@ -154,6 +154,10 @@ Release asset names: Rust `brokk-mjolnir-vX.Y.Z-<rust triple>.tar.gz|.zip` (unch
   Rationale: a fresh install must not dead-end because the latest release left the Go build out, so the installer asks for the newest release that has it (one page of the release list, newest first). An installed Go build that finds no Go archive in the latest release has nothing to do yet and keeps running; it updates when a release carries the Go build again.
   Date/Author: 2026-12-09, Claude.
 
+- Decision: Settings offers Advanced > Implementation only where both builds are published (Linux x86_64 and arm64), decided by `Implementation::published_for` in mj-core, which the updater's archive naming also asks.
+  Rationale: elsewhere a choice of `go` could only ever produce a "not published" notice, a dead end the surface should not offer. A value the file already holds still shows on every platform so it can be cleared, and the startup notice still explains it. The Settings goldens render with a stored value, which looks the same on every platform, because the macOS and Windows lanes run the same shared goldens; the Advanced page description went back to its earlier text for the same reason.
+  Date/Author: 2026-12-09, Claude (at the owner's request).
+
 - Decision: the daemon image stays Rust.
   Rationale: out of scope; a Go client with `daemon.runtime = "container"` uses the image's Rust daemon of the same version and revision, which the build order already treats as the same build.
 

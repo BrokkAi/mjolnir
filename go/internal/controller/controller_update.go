@@ -903,17 +903,12 @@ func releaseArchiveName(implementation core.Implementation, tag string, platform
 	case core.ImplementationRust:
 		return "brokk-mjolnir-" + tag + "-" + platform.rustTarget + platformArchiveExt(platform), true
 	case core.ImplementationGo:
-		var arch string
-		switch platform.arch {
-		case "x86_64":
-			arch = "amd64"
-		case "aarch64":
-			arch = "arm64"
-		default:
+		if !implementation.PublishedFor(platform.osFamily, platform.arch) {
 			return "", false
 		}
-		if platform.osFamily != "linux" {
-			return "", false
+		arch := "amd64"
+		if platform.arch == "aarch64" {
+			arch = "arm64"
 		}
 		return "brokk-mjolnir-go-" + tag + "-linux-" + arch + ".tar.gz", true
 	}
