@@ -566,7 +566,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/core/mailbox.go:400 per-variant MinimumRelayProtocol",
+      "go_location": "go/internal/core/mailbox.go:415 per-variant MinimumRelayProtocol",
+      "reason": "Re-read on 2026-12-09 at Rust 42f0d04f4 after the Go body changed. Rust mailbox.rs:356-401 is one match; Go has one MinimumRelayProtocol method per variant (mailbox.go:415-493), and each returns the protocol the Rust arm returns, with the same conditions on SubagentFinished and on the Interested recipient. The one addition is Go-only by decision (Decision Cards, #1889): OperatorAway and OperatorBack ask for RelayOperatorAwayOpenCardsProtocol (112) when they carry open_cards, a field Rust does not have, and for RELAY_OPERATOR_AWAY_PROTOCOL as Rust does otherwise.",
       "evidence": {
         "rust_hash": "77d17fa0398a0539fe27744b44e4ae478a376295d499ceaf285201af63291b7b",
         "rust_count": 1,
@@ -574,8 +575,8 @@
           "file": "go/internal/core/mailbox.go",
           "name": "MinimumRelayProtocol",
           "owner": "MailboxEventBodyOperatorAway",
-          "hash": "ba285412146686f2db2a4f25d6bd446429d66029184e9701caa3d93f6f6b7246",
-          "lines": 3
+          "hash": "12e9bc5ed3f2476712e0774ae6398b433d0d7d2ca8bb0865c5dea5324ab134e8",
+          "lines": 6
         }
       }
     },
@@ -8676,8 +8677,8 @@
         0
       ],
       "verdict": "moved",
-      "go_location": "go/internal/cli/dashboard_run.go:1092 openDashboardContext",
-      "reason": "Re-read on 2026-12-09 at Rust b788a94f9 after 932bd7979 changed the Rust body: open now takes DaemonReports and keeps its two watches as daemon_presence and daemon_build (dashboard.rs:1921-1930, :2101-2102). Go takes the two watches as two arguments (no argument-count lint to satisfy) and stores both (dashboard_run.go, daemonPresence and daemonBuild fields). The rest is unchanged: both seed the dashboard state from the bootstrap in the same order, start the remote worker poller, apply the first runtime state, start after queued notices and UI requests, start the three setting persistences, and build the context with the same feeds.",
+      "go_location": "go/internal/cli/dashboard_run.go:1093 openDashboardContext",
+      "reason": "Re-read on 2026-12-09 at Rust 42f0d04f4 after the Go body changed again. Rust dashboard.rs:1921 onwards takes DaemonReports and keeps its two watches as daemon_presence and daemon_build; Go takes the two watches as two arguments (no argument-count lint to satisfy) and stores both. Both seed the dashboard state from the bootstrap in the same order, start the remote worker poller, apply the first runtime state, start after queued notices and UI requests, start the three setting persistences, and build the context with the same feeds. The one addition is Go-only by decision (Decision Cards, #1889): Go also seeds the open cards (SetDecisionCards) and keeps a runtimeDecisionCards feed, which Rust does not have.",
       "evidence": {
         "rust_hash": "b9d2f0f419ba703ee9971f96e7856ddadf2fa18f7a129f5f16b29a487237e9b2",
         "rust_count": 1,
@@ -8685,8 +8686,8 @@
           "file": "go/internal/cli/dashboard_run.go",
           "name": "openDashboardContext",
           "owner": "",
-          "hash": "a1380637b4cfa7362d2e7d3f2e0bad93c78e5defb01a6e10b09ee02d4eceeb08",
-          "lines": 169
+          "hash": "768292b9811075ae320fee3c8f4db662c195ecff05c563b1a67d9696e455995a",
+          "lines": 171
         }
       }
     },
