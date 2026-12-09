@@ -833,15 +833,27 @@ func checkRecipients(recipients []string) error {
 	if len(recipients) == 0 {
 		return errors.New("`session_ids` cannot be empty")
 	}
+	type key struct {
+		folded string
+		index  int
+	}
+	keys := make([]key, len(recipients))
 	for i, recipient := range recipients {
 		if recipient == "" {
 			return errors.New("`session_ids` cannot contain an empty ID")
 		}
-		for _, earlier := range recipients[:i] {
-			a, b := strings.ToLower(earlier), strings.ToLower(recipient)
-			if strings.HasPrefix(a, b) || strings.HasPrefix(b, a) {
-				return fmt.Errorf("`session_ids` entries %s and %s overlap: one is a prefix of the other, so they name the same session or the shorter one is ambiguous. Nothing was sent; drop one or lengthen the shorter prefix", strconv.Quote(earlier), strconv.Quote(recipient))
-			}
+		keys[i] = key{strings.ToLower(recipient), i}
+	}
+	// In sorted order an entry that is a prefix of a later one is also a
+	// prefix of every entry between them, so checking neighbours finds
+	// every overlap.
+	slices.SortFunc(keys, func(a, b key) int {
+		return cmp.Or(strings.Compare(a.folded, b.folded), cmp.Compare(a.index, b.index))
+	})
+	for i := 1; i < len(keys); i++ {
+		if strings.HasPrefix(keys[i].folded, keys[i-1].folded) {
+			first, second := min(keys[i-1].index, keys[i].index), max(keys[i-1].index, keys[i].index)
+			return fmt.Errorf("`session_ids` entries %s and %s overlap: one is a prefix of the other, so they name the same session or the shorter one is ambiguous. Nothing was sent; drop one or lengthen the shorter prefix", strconv.Quote(recipients[first]), strconv.Quote(recipients[second]))
 		}
 	}
 	return nil

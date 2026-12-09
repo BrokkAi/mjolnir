@@ -728,6 +728,7 @@ func TestSendMessageRejectsInvalidRecipientSelections(t *testing.T) {
 		{"empty entry", `"session_ids":[""],"message":"hello"`, "`session_ids` cannot contain an empty ID"},
 		{"case insensitive prefix duplicate", `"session_ids":["ABCDEF12","abcdef1234"],"message":"hello"`, "`session_ids` entries \"ABCDEF12\" and \"abcdef1234\" overlap: one is a prefix of the other, so they name the same session or the shorter one is ambiguous. Nothing was sent; drop one or lengthen the shorter prefix"},
 		{"exact duplicate", `"session_ids":["ABCDEF12","ABCDEF12"],"message":"hello"`, "`session_ids` entries \"ABCDEF12\" and \"ABCDEF12\" overlap: one is a prefix of the other, so they name the same session or the shorter one is ambiguous. Nothing was sent; drop one or lengthen the shorter prefix"},
+		{"overlap between distant entries", `"session_ids":["abcdef1234","99999999","abcdef1299","ABCDEF12"],"message":"hello"`, "`session_ids` entries \"abcdef1234\" and \"ABCDEF12\" overlap: one is a prefix of the other, so they name the same session or the shorter one is ambiguous. Nothing was sent; drop one or lengthen the shorter prefix"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
