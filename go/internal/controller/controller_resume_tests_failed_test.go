@@ -1,0 +1,762 @@
+// Port of the failed-resume tests of
+// mj-controller/src/controller/resume/tests.rs: the worker-binary preflight,
+// the lost-bundle refusal, the rollback after a failed provisioning and the
+// projection fence a failed resume leaves behind.
+//
+// The durable store, the data directory and MJ_WORKER_BINARY are
+// process-global, so each test that reaches them runs alone in a child of
+// this test binary, as the Rust tests do.
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+)
+
+const (
+	failedResumeRollbackChild        = "MJ_RESUME_ROLLBACK_TEST_CHILD"
+	failedRetiredWorktreeResumeChild = "MJ_RETIRED_WORKTREE_RESUME_TEST_CHILD"
+	failedWorkerPreflightChild       = "MJ_WORKER_PREFLIGHT_TEST_CHILD"
+	failedLostBundleResumeChild      = "MJ_TEST_LOST_BUNDLE_RESUME_CHILD"
+	failedMatchingFenceChild         = "MJ_TEST_FAILED_RESUME_MATCHING_FENCE"
+
+	failedSessionID = "0123456789abcdef0123456789abcdef"
+)
+
+// failedRequireSameJSON is Rust's `assert_eq!` on a projection value. A
+// projection built in memory from a canonical snapshot holds a queued
+// prompt's content as raw JSON where the one read back from the store holds
+// decoded values, and an empty list is nil on one side and empty on the
+// other, so Go's structural equality would tell equal values apart. Both
+// sides are compared as the serde bytes that describe them, in full.
+func failedRequireSameJSON(t *testing.T, what string, got any, want any) {
+	t.Helper()
+	gotJSON, err := core.SerdeJSON(got)
+	requireNoError(t, err)
+	wantJSON, err := core.SerdeJSON(want)
+	requireNoError(t, err)
+	if string(gotJSON) != string(wantJSON) {
+		t.Fatalf("%s:\n got %s\nwant %s", what, gotJSON, wantJSON)
+	}
+}
+
+// failedIsolatedTest is `IsolatedTest::new(test_name)` for the running test.
+func failedIsolatedTest(t *testing.T) *targets.IsolatedTest {
+	t.Helper()
+	return targets.NewIsolatedTest(targets.TestName("controller::resume::tests", t.Name()))
+}
+
+// Compaction costs minutes and paid model requests; resolving the worker
+// binary is local and costs microseconds. A cross-harness resume that
+// cannot produce a worker must say so before it compacts anything.
+// Hard-won: 721bea6b94f2: a missing worker binary was discovered only after minutes of paid transcript compaction.
+func TestAResumePreflightsTheWorkerBinaryBeforeCompacting(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("#1292: a local managed checkout runs mkdir and requires POSIX paths")
+	}
+	// MJ_WORKER_BINARY, MJ_DATA_DIR, and MJ_CONFIG_DIR are process-global,
+	// so run the half that sets them in an exact child test.
+	if _, ok := os.LookupEnv(failedWorkerPreflightChild); !ok {
+		directory := t.TempDir()
+		runIsolatedChild(t, failedIsolatedTest(t).
+			Env(failedWorkerPreflightChild, "1").
+			Env("MJ_DATA_DIR", filepath.Join(directory, "data")).
+			Env("MJ_CONFIG_DIR", filepath.Join(directory, "config")).
+			// Names a worker binary that is not there, which is how a
+			// machine without an installed worker fails the same lookup.
+			Env("MJ_WORKER_BINARY", filepath.Join(directory, "absent-worker")))
+		return
+	}
+	// Alone in this child process, so it installs the one writer.
+	installIsolatedWriter(t)
+
+	dataDirectory, ok := os.LookupEnv("MJ_DATA_DIR")
+	if !ok {
+		t.Fatal("the child has no MJ_DATA_DIR")
+	}
+	archiveDirectory := filepath.Join(dataDirectory, "archives")
+	requireNoError(t, os.MkdirAll(archiveDirectory, 0o777))
+	sessionID := failedSessionID
+	checkpointMetadata := WriteCheckpointGateArchive(archiveDirectory, sessionID, 7)
+	repository := CommittedRepository(t)
+	session := ManagedWorktreeSession(repository, sessionID)
+	session.Checkpoint = &checkpointMetadata
+
+	profileHome := filepath.Join(dataDirectory, "profile")
+	requireNoError(t, os.MkdirAll(profileHome, 0o777))
+	config := ResumeCompatibilityConfig()
+	// The archive was written by Codex, so resuming onto Claude is a
+	// cross-harness resume and would compact the transcript.
+	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, profileHome)
+	controller := preflightController(config, session)
+	requireNoError(t, store.SaveState(&controller.State))
+
+	err := store.WorkerTestScopeAsync(context.Background(), sessionID, func(ctx context.Context) error {
+		_, err := controller.ResumeSessionControlled(
+			ctx,
+			sessionID,
+			"claude",
+			"local-bare",
+			store.SessionResumeOptions{},
+			core.ProcessExecutor{},
+		)
+		return err
+	})
+	if err == nil {
+		t.Fatal("a resume without a worker binary succeeded")
+	}
+
+	detail := alternateErrorText(err)
+	if !strings.Contains(detail, "preflight the worker binary before provisioning") {
+		t.Fatalf("%s", detail)
+	}
+	if !strings.Contains(detail, "absent-worker") {
+		t.Fatalf("%s", detail)
+	}
+	if strings.Contains(detail, "compact the cross-harness handoff transcript") {
+		t.Fatalf("compaction must not run for a resume that cannot install a worker: %s", detail)
+	}
+	if got := controller.State.Sessions.GetShared(sessionID).State; got != core.SessionStateStopped {
+		t.Fatalf("state = %q, want stopped", got)
+	}
+}
+
+func TestLostBundleSessionsReachResumeCompatibilityBeforeTheRecordChanges(t *testing.T) {
+	// Resume reads the session's saved record, so the test needs its own store.
+	directory := t.TempDir()
+	if _, ok := os.LookupEnv(failedLostBundleResumeChild); !ok {
+		runIsolatedChild(t, failedIsolatedTest(t).
+			Env(failedLostBundleResumeChild, "1").
+			IsolatedStore(directory))
+		return
+	}
+	sessionID := failedSessionID
+	checkpointMetadata := WriteCheckpointGateArchive(directory, sessionID, 3)
+	// Each call builds a record of its own, so the comparison against the
+	// previous record cannot be satisfied by memory the resume shares.
+	lostSession := func() core.SessionRecord {
+		session := store.CheckpointTestSession(sessionID)
+		session.State = core.SessionStateLost
+		archive := checkpointMetadata
+		session.Checkpoint = &archive
+		return session
+	}
+	session := lostSession()
+	previous := lostSession()
+	profileHome := filepath.Join(directory, "profile")
+	requireNoError(t, os.MkdirAll(profileHome, 0o777))
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
+	if config.Targets == nil {
+		config.Targets = map[string]core.TargetTemplate{}
+	}
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	controller := preflightController(config, session)
+
+	resume := func(target string, executor core.CommandExecutor) error {
+		return store.WorkerTestScopeAsync(context.Background(), sessionID, func(ctx context.Context) error {
+			_, err := controller.ResumeSessionControlled(
+				ctx,
+				sessionID,
+				"codex",
+				target,
+				store.SessionResumeOptions{},
+				executor,
+			)
+			return err
+		})
+	}
+
+	err := resume("localhost", &RefusingExecutor{Value: "resume before rejecting the target"})
+	if err == nil {
+		t.Fatal("resuming a lost bundle session onto a local bare target succeeded")
+	}
+	detail := alternateErrorText(err)
+	if !strings.Contains(detail, "created from a project bundle") {
+		t.Fatalf("%s", detail)
+	}
+	if !strings.Contains(detail, "resume it on a container, SSH, or EC2 target") {
+		t.Fatalf("%s", detail)
+	}
+	if got := *controller.State.Sessions.GetShared(sessionID); !reflect.DeepEqual(got, previous) {
+		t.Fatalf("the refused resume changed the record:\n got %#v\nwant %#v", got, previous)
+	}
+
+	retired, err := core.UnmarshalTargetTemplateJSON([]byte(
+		`{"kind": "aws-ec2", "region": "us-east-1", "launch_template": "lt-old", "ssh_user": "ubuntu"}`))
+	requireNoError(t, err)
+	controller.Config.Targets["retired-ec2"] = retired
+	err = resume("retired-ec2", &RefusingExecutor{Value: "retired EC2 resume must not execute a command"})
+	if err == nil {
+		t.Fatal("resuming onto a retired EC2 target succeeded")
+	}
+	if !strings.Contains(alternateErrorText(err), core.LegacyEC2TargetNotice) {
+		t.Fatalf("%s", alternateErrorText(err))
+	}
+	if got := *controller.State.Sessions.GetShared(sessionID); !reflect.DeepEqual(got, previous) {
+		t.Fatalf("the refused resume changed the record:\n got %#v\nwant %#v", got, previous)
+	}
+}
+
+// failedRollbackPreviousSession is the stopped record a failed resume
+// returns to. Every call builds a new one, as `previous.clone()` does.
+func failedRollbackPreviousSession() core.SessionRecord {
+	runtimeSettings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	nativeSessionID := "native-session"
+	return core.SessionRecord{
+		PublishedMirrorAtMs:       nil,
+		LifecycleGenerationPinned: false,
+		OracleChoice:              nil,
+		Oracle:                    true,
+		NotificationsIgnored:      false,
+		Project:                   nil,
+		TargetRuntime:             &runtimeSettings,
+		MachineID:                 nil,
+		LaunchBase:                nil,
+		LaunchBranch:              nil,
+		Checkout:                  nil,
+		Publication:               nil,
+		BuildCache:                nil,
+		ContainerWorkspace:        nil,
+		Subagents:                 nil,
+		CreateManagedWorktree:     nil,
+		WorkspaceID:               core.DefaultWorkspaceID,
+		Archived:                  false,
+		ID:                        failedSessionID,
+		Title:                     "imported session",
+		HarnessKind:               core.HarnessKindCodex,
+		LastProfile:               "codex-old",
+		StagedAwsProfile:          nil,
+		BundleID:                  "project",
+		ProjectDirectory:          nil,
+		ManagedWorktree:           nil,
+		Review:                    nil,
+		NoProjectMemory:           false,
+		NoGithubEvents:            false,
+		NoGithubCredentials:       false,
+		TargetTemplateID:          "podman-old",
+		AdditionalMounts:          []core.AdditionalMount{},
+		State:                     core.SessionStateStopped,
+		Target:                    nil,
+		NativeSessionID:           &nativeSessionID,
+		ACPSessionTitle:           nil,
+		SessionTitleOverride:      nil,
+		CreatedAt:                 "2026-08-12T00:00:00Z",
+		UpdatedAt:                 "2026-08-12T00:00:00Z",
+		ViewedThroughEventOrdinal: 0,
+		DraftInput:                "",
+		LastError:                 nil,
+		DismissedFailure:          nil,
+		FailureGeneration:         0,
+		LastCheckpointError:       nil,
+		Checkpoint:                nil,
+	}
+}
+
+func TestFailedResumeRollsBackOnlyAfterTargetCleanup(t *testing.T) {
+	previous := failedRollbackPreviousSession()
+	partialTarget := func() core.TargetLocator {
+		return core.TargetLocatorLocalPodman{
+			BorrowedFrom:     nil,
+			ContainerID:      "partial-container",
+			WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
+		}
+	}
+	destination, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"local-podman","image":"test"}`))
+	requireNoError(t, err)
+	destinationRuntime := func() *core.TargetRuntimeSettings {
+		settings := core.TargetRuntimeSettingsFromTemplate(destination)
+		return &settings
+	}
+
+	cleaned := failedRollbackPreviousSession()
+	cleaned.State = core.SessionStateError
+	cleaned.LastProfile = "codex-new"
+	cleaned.Target = partialTarget()
+	cleaned.TargetRuntime = destinationRuntime()
+
+	failure := wtcApplyFailedResumeRollback(&cleaned, &previous, "worker upload failed", nil)
+
+	if cleaned.State != core.SessionStateStopped {
+		t.Fatalf("state = %q, want stopped", cleaned.State)
+	}
+	if cleaned.LastProfile != "codex-old" {
+		t.Fatalf("last profile = %q, want codex-old", cleaned.LastProfile)
+	}
+	if cleaned.Target != nil {
+		t.Fatalf("target = %#v, want none", cleaned.Target)
+	}
+	if !reflect.DeepEqual(cleaned.TargetRuntime, previous.TargetRuntime) {
+		t.Fatalf("target runtime = %#v, want %#v", cleaned.TargetRuntime, previous.TargetRuntime)
+	}
+	if failure.Error() != "worker upload failed" {
+		t.Fatalf("failure = %q", failure.Error())
+	}
+	if cleaned.LastError == nil || *cleaned.LastError != "resume failed: worker upload failed" {
+		t.Fatalf("last error = %v", cleaned.LastError)
+	}
+
+	cleanupFailed := failedRollbackPreviousSession()
+	cleanupFailed.State = core.SessionStateError
+	cleanupFailed.LastProfile = "codex-new"
+	cleanupFailed.Target = partialTarget()
+	cleanupFailed.TargetRuntime = destinationRuntime()
+	partialCheckout := ManagedRawSession(core.ManagedWorktreeTargetLocal{})
+	cleanupFailed.ProjectDirectory = cloneOptionalString(partialCheckout.ProjectDirectory)
+	if partialCheckout.ManagedWorktree != nil {
+		worktree := *partialCheckout.ManagedWorktree
+		cleanupFailed.ManagedWorktree = &worktree
+	}
+
+	cleanupError := "podman rm failed"
+	failure = wtcApplyFailedResumeRollback(&cleanupFailed, &previous, "worker upload failed", &cleanupError)
+
+	if cleanupFailed.State != core.SessionStateError {
+		t.Fatalf("state = %q, want error", cleanupFailed.State)
+	}
+	if cleanupFailed.LastProfile != "codex-new" {
+		t.Fatalf("last profile = %q, want codex-new", cleanupFailed.LastProfile)
+	}
+	if !reflect.DeepEqual(cleanupFailed.Target, partialTarget()) {
+		t.Fatalf("target = %#v, want %#v", cleanupFailed.Target, partialTarget())
+	}
+	if !reflect.DeepEqual(cleanupFailed.TargetRuntime, destinationRuntime()) {
+		t.Fatalf("target runtime = %#v, want %#v", cleanupFailed.TargetRuntime, destinationRuntime())
+	}
+	if !reflect.DeepEqual(cleanupFailed.ProjectDirectory, partialCheckout.ProjectDirectory) {
+		t.Fatalf("project directory = %v, want %v", cleanupFailed.ProjectDirectory, partialCheckout.ProjectDirectory)
+	}
+	if !reflect.DeepEqual(cleanupFailed.ManagedWorktree, partialCheckout.ManagedWorktree) {
+		t.Fatalf("managed worktree = %#v, want %#v", cleanupFailed.ManagedWorktree, partialCheckout.ManagedWorktree)
+	}
+	if !strings.Contains(failure.Error(), "cleanup") {
+		t.Fatalf("failure = %q", failure.Error())
+	}
+}
+
+// Provisioning runs after the resumed record is persisted, so the durable
+// mounts the executor reads are the ones resume just committed
+// (`FailingPreflightExecutor`).
+type failedPreflightObservation struct {
+	mu                       sync.Mutex
+	mountsDuringProvisioning *[]core.AdditionalMount
+	admissionNotified        atomic.Bool
+}
+
+func (o *failedPreflightObservation) executor(t *testing.T) *ctlTestExecutor {
+	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		// Provisioning probes the mount source's filesystem before it
+		// builds the run arguments; a local disk keeps the overlay.
+		if command.Purpose == "probe mount source filesystem" {
+			return core.CommandOutput{Status: 0, Stdout: []byte("ext4\n"), Stderr: []byte{}}, nil
+		}
+		if command.Program != "podman" {
+			t.Errorf("provisioning ran %q, want podman", command.Program)
+		}
+		if !o.admissionNotified.Load() {
+			t.Error("provisioning preceded durable acceptance")
+		}
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if o.mountsDuringProvisioning == nil {
+			durable, err := store.LoadState()
+			if err != nil {
+				t.Errorf("load the durable state: %v", err)
+				return core.CommandOutput{}, err
+			}
+			record := durable.Sessions.GetShared(failedSessionID)
+			if record == nil {
+				t.Errorf("the durable state has no session %s", failedSessionID)
+				return core.CommandOutput{}, fmt.Errorf("unknown session %s", failedSessionID)
+			}
+			if record.TargetRuntime == nil || record.TargetRuntime.Kind != "local-podman" {
+				t.Errorf("resume persists destination settings before provisioning: %#v", record.TargetRuntime)
+			}
+			mounts := slices.Clone(record.AdditionalMounts)
+			o.mountsDuringProvisioning = &mounts
+		}
+		return core.CommandOutput{
+			Status: 1,
+			Stdout: []byte{},
+			Stderr: []byte("podman is temporarily unavailable"),
+		}, nil
+	}}
+}
+
+func TestFailedResumeProvisioningPreservesCheckpointAndProjectionLineage(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("local Podman is unavailable on macOS; Linux provides the target proof")
+	}
+	// MJ_DATA_DIR is process-global, so run the database-backed half in an
+	// exact child test instead of racing unrelated tests in this process.
+	if _, ok := os.LookupEnv(failedResumeRollbackChild); !ok {
+		runIsolatedChild(t, failedIsolatedTest(t).
+			Env(failedResumeRollbackChild, "1").
+			// A remote target needs a portable worker; any existing file
+			// satisfies the preflight so the test reaches provisioning.
+			Env("MJ_WORKER_BINARY", core.TestWorkerExecutable()).
+			Env("MJ_DATA_DIR", t.TempDir()).
+			Env("GH_TOKEN", "test-token"))
+		return
+	}
+	// Alone in this child process, so it installs the one writer.
+	installIsolatedWriter(t)
+
+	dataDirectory, ok := os.LookupEnv("MJ_DATA_DIR")
+	if !ok {
+		t.Fatal("the child has no MJ_DATA_DIR")
+	}
+	archiveDirectory := filepath.Join(dataDirectory, "archives")
+	requireNoError(t, os.MkdirAll(archiveDirectory, 0o777))
+	sessionID := failedSessionID
+	checkpointMetadata := WriteNetworkCheckpointArchive(archiveDirectory, sessionID, 7)
+	archive, err := checkpoint.VerifyArchiveStreaming(checkpointMetadata.ArchivePath)
+	requireNoError(t, err)
+	expectedProjection, err := transcript.MaterializedSessionFromCanonical(sessionID, &archive.CanonicalSession)
+	requireNoError(t, err)
+
+	newSession := func() core.SessionRecord {
+		session := store.CheckpointTestSession(sessionID)
+		session.State = core.SessionStateStopped
+		archived := checkpointMetadata
+		session.Checkpoint = &archived
+		session.AdditionalMounts = []core.AdditionalMount{{
+			Source:      "/host/old",
+			Destination: "/mnt/old",
+			Access:      core.MountAccessCow,
+		}}
+		return session
+	}
+	session := newSession()
+	previous := newSession()
+	resumedMounts := []core.AdditionalMount{{
+		Source:      "/host/new",
+		Destination: "/mnt/new",
+		Access:      core.MountAccessCow,
+	}}
+	profileHome := filepath.Join(dataDirectory, "profile")
+	requireNoError(t, os.MkdirAll(profileHome, 0o777))
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
+	hostClone := filepath.Join(dataDirectory, "host-clone-that-no-longer-exists")
+	config.Bundles["project"] = core.ProjectBundle{
+		PrimaryRepo: "project",
+		Repositories: []core.ProjectRepository{{
+			ID:          "project",
+			Github:      nil,
+			Local:       &hostClone,
+			Destination: "project",
+			GitRef:      nil,
+		}},
+	}
+	if config.Targets == nil {
+		config.Targets = map[string]core.TargetTemplate{}
+	}
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{
+		ContainerTemplate: core.ContainerTemplate{
+			Gpus:             nil,
+			ShmSize:          nil,
+			MemoryHardLimit:  nil,
+			BuildCache:       nil,
+			Image:            "example.invalid/hel-test:latest",
+			PullPolicy:       core.ImagePullPolicyAuto,
+			Platform:         nil,
+			CPUs:             nil,
+			Memory:           nil,
+			Environment:      core.NewEnvironment(),
+			WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{},
+		},
+	}
+	controller := preflightController(config, session)
+	requireNoError(t, store.SaveState(&controller.State))
+	requireNoError(t, store.SaveMaterializedSession(&expectedProjection))
+
+	requestedMounts := slices.Clone(resumedMounts)
+	observation := &failedPreflightObservation{}
+	executor := observation.executor(t)
+	err = store.WorkerTestScopeAsync(context.Background(), sessionID, func(ctx context.Context) error {
+		_, err := controller.ResumeSessionControlledWithRepositoryPreflightAndAdmission(
+			ctx,
+			sessionID,
+			"codex",
+			"podman",
+			store.SessionResumeOptions{AdditionalMounts: &requestedMounts},
+			nil,
+			executor,
+			func() {
+				durable, err := store.LoadState()
+				if err != nil {
+					t.Errorf("load the durable state: %v", err)
+					return
+				}
+				accepted := durable.Sessions.GetShared(sessionID)
+				if accepted == nil {
+					t.Errorf("the durable state has no session %s", sessionID)
+					return
+				}
+				if accepted.State != core.SessionStateProvisioning {
+					t.Errorf("accepted state = %q, want provisioning", accepted.State)
+				}
+				if accepted.LastProfile != "codex" {
+					t.Errorf("accepted profile = %q, want codex", accepted.LastProfile)
+				}
+				if accepted.TargetTemplateID != "podman" {
+					t.Errorf("accepted target = %q, want podman", accepted.TargetTemplateID)
+				}
+				if !reflect.DeepEqual(accepted.AdditionalMounts, resumedMounts) {
+					t.Errorf("accepted mounts = %#v, want %#v", accepted.AdditionalMounts, resumedMounts)
+				}
+				observation.mu.Lock()
+				observed := observation.mountsDuringProvisioning
+				observation.mu.Unlock()
+				if observed != nil {
+					t.Errorf("provisioning began before acceptance: %#v", *observed)
+				}
+				if observation.admissionNotified.Swap(true) {
+					t.Error("the admission callback ran twice")
+				}
+			},
+		)
+		return err
+	})
+	if err == nil {
+		t.Fatal("a resume whose provisioning failed succeeded")
+	}
+	if !observation.admissionNotified.Load() {
+		t.Fatal("the resume was never accepted")
+	}
+	detail := alternateErrorText(err)
+	if !strings.Contains(detail, "podman is temporarily unavailable") {
+		t.Fatalf("%s", detail)
+	}
+	if strings.Contains(detail, "returned to stopped") {
+		t.Fatalf("%s", detail)
+	}
+	if strings.Contains(detail, "unknown session") {
+		t.Fatalf("%s", detail)
+	}
+	if observation.mountsDuringProvisioning == nil || !reflect.DeepEqual(*observation.mountsDuringProvisioning, resumedMounts) {
+		t.Fatalf("mounts during provisioning = %v, want %#v", observation.mountsDuringProvisioning, resumedMounts)
+	}
+
+	retained := controller.State.Sessions.GetShared(sessionID)
+	if retained == nil {
+		t.Fatal("the resume dropped the session")
+	}
+	if retained.State != core.SessionStateStopped {
+		t.Fatalf("state = %q, want stopped", retained.State)
+	}
+	if !reflect.DeepEqual(retained.Checkpoint, previous.Checkpoint) {
+		t.Fatalf("checkpoint = %#v, want %#v", retained.Checkpoint, previous.Checkpoint)
+	}
+	if !reflect.DeepEqual(retained.ManagedWorktree, previous.ManagedWorktree) {
+		t.Fatalf("managed worktree = %#v, want %#v", retained.ManagedWorktree, previous.ManagedWorktree)
+	}
+	if info, err := os.Stat(checkpointMetadata.ArchivePath); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the checkpoint archive is gone: %v", err)
+	}
+
+	durable, err := store.LoadState()
+	requireNoError(t, err)
+	durableSession := durable.Sessions.GetShared(sessionID)
+	if durableSession == nil {
+		t.Fatal("the durable state dropped the session")
+	}
+	if durableSession.State != core.SessionStateStopped {
+		t.Fatalf("durable state = %q, want stopped", durableSession.State)
+	}
+	if !reflect.DeepEqual(durableSession.Checkpoint, previous.Checkpoint) {
+		t.Fatalf("durable checkpoint = %#v, want %#v", durableSession.Checkpoint, previous.Checkpoint)
+	}
+	if !reflect.DeepEqual(durableSession.AdditionalMounts, resumedMounts) {
+		t.Fatalf("durable mounts = %#v, want %#v", durableSession.AdditionalMounts, resumedMounts)
+	}
+	loaded, err := store.LoadMaterializedSession(sessionID)
+	requireNoError(t, err)
+	if loaded == nil {
+		t.Fatal("the durable projection is gone")
+	}
+	failedRequireSameJSON(t, "durable projection", *loaded, expectedProjection)
+}
+
+func TestFailedResumeRetiresACheckoutItRecreated(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("#1292: a local managed checkout runs mkdir and requires POSIX paths")
+	}
+	mirrorCase, inChild := os.LookupEnv(failedRetiredWorktreeResumeChild)
+	if !inChild {
+		for _, mirrorCase := range []string{"missing", "invalid"} {
+			directory := t.TempDir()
+			runIsolatedChild(t, failedIsolatedTest(t).
+				Env(failedRetiredWorktreeResumeChild, mirrorCase).
+				// A remote target needs a portable worker; any existing file
+				// satisfies the preflight so the test reaches provisioning.
+				Env("MJ_WORKER_BINARY", core.TestWorkerExecutable()).
+				Env("MJ_DATA_DIR", filepath.Join(directory, "data")).
+				Env("MJ_CONFIG_DIR", filepath.Join(directory, "config")))
+		}
+		return
+	}
+	// Alone in this child process, so it installs the one writer.
+	installIsolatedWriter(t)
+
+	// FailAfterWorktreeRestore: Git and mkdir restore the checkout, and
+	// everything after it fails.
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program == "git" || command.Program == "mkdir" {
+			return core.ProcessExecutor{}.Execute(command)
+		}
+		return core.CommandOutput{
+			Status: 1,
+			Stdout: []byte{},
+			Stderr: []byte("stop after recreating the checkout"),
+		}, nil
+	}}
+
+	dataDirectory, ok := os.LookupEnv("MJ_DATA_DIR")
+	if !ok {
+		t.Fatal("the child has no MJ_DATA_DIR")
+	}
+	archiveDirectory := filepath.Join(dataDirectory, "archives")
+	requireNoError(t, os.MkdirAll(archiveDirectory, 0o777))
+	sessionID := failedSessionID
+	checkpointMetadata := WriteCheckpointGateArchive(archiveDirectory, sessionID, 7)
+	repository := CommittedRepository(t)
+	session := ManagedWorktreeSession(repository, sessionID)
+	session.Checkpoint = &checkpointMetadata
+	worktree := *session.ManagedWorktree
+	requireNoError(t, cleanupUnstartedCheckout(core.ProcessExecutor{}, &worktree, BranchDispositionKeep))
+	if _, err := os.Stat(worktree.WorktreeRoot); err == nil {
+		t.Fatal("the cleanup left the worktree behind")
+	}
+
+	profileHome := filepath.Join(dataDirectory, "profile")
+	requireNoError(t, os.MkdirAll(profileHome, 0o777))
+	config := ResumeCompatibilityConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
+	controller := preflightController(config, session)
+	requireNoError(t, store.SaveState(&controller.State))
+	mirrorJSON := "{"
+	if mirrorCase != "invalid" {
+		encoded, err := json.Marshal(map[string]any{
+			"files": []any{map[string]any{
+				"path": "missing", "sync_type": "whole_file", "inode": nil,
+				"storage": "missing", "len": 1, "sha256": nil, "chunk_hashes": []any{},
+				"tail_sha256": nil, "page_size": nil, "page_hashes": []any{}, "patches": []any{},
+			}},
+			"repositories_covered": []any{"project"}, "primary_repository": "project",
+			"worker_fields_ordinal": 0, "trigger": "test", "git": map[string]any{"type": "borrowed"},
+			"git_ordinal": nil, "git_notices": []any{},
+		})
+		requireNoError(t, err)
+		mirrorJSON = string(encoded)
+	}
+	_, err := store.PublishGeneration(sessionID, 1, 0, "bad", mirrorJSON, false)
+	requireNoError(t, err)
+
+	err = store.WorkerTestScopeAsync(context.Background(), sessionID, func(ctx context.Context) error {
+		_, err := controller.ResumeSessionControlled(
+			ctx,
+			sessionID,
+			"codex",
+			"local-bare",
+			store.SessionResumeOptions{},
+			executor,
+		)
+		return err
+	})
+	if err == nil {
+		t.Fatal("a resume that stopped after recreating the checkout succeeded")
+	}
+
+	if !strings.Contains(alternateErrorText(err), "stop after recreating the checkout") {
+		t.Fatalf("%s", alternateErrorText(err))
+	}
+	if _, err := os.Stat(worktree.WorktreeRoot); err == nil {
+		t.Fatal("the failed resume left the recreated checkout behind")
+	}
+	if got := controller.State.Sessions.GetShared(sessionID).State; got != core.SessionStateStopped {
+		t.Fatalf("state = %q, want stopped", got)
+	}
+	output, err := core.Capture(context.Background(), exec.Command(
+		"git", "-C", repository, "show-ref", "--verify", "refs/heads/"+worktree.Branch))
+	requireNoError(t, err)
+	if !output.Status.Success() {
+		t.Fatalf("resume rollback must retain the branch: %s", core.LossyUTF8(output.Stderr))
+	}
+}
+
+func TestFailedResumeMatchingFrontierFencesDelayedPages(t *testing.T) {
+	if _, ok := os.LookupEnv(failedMatchingFenceChild); !ok {
+		runIsolatedChild(t, failedIsolatedTest(t).
+			Env(failedMatchingFenceChild, "1").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	sessionID := failedSessionID
+	session, _ := resumeOriginMissingNativeHistorySession(t, directory, sessionID)
+	requireNoError(t, store.SaveSession(&session))
+	canonical := resumeOriginClaudePriorSnapshot()
+	canonical.QueuedPrompts = []core.CanonicalQueuedPrompt{{
+		CommandID:  "held",
+		Content:    []json.RawMessage{json.RawMessage(`{"text":"held","type":"text"}`)},
+		QueuedAtMs: 1,
+	}}
+	projection, err := transcript.MaterializedSessionFromCanonical(sessionID, &canonical)
+	requireNoError(t, err)
+	for _, discard := range []bool{false, true} {
+		requireNoError(t, store.SaveMaterializedSession(&projection))
+		if discard {
+			requireNoError(t, store.ReplaceMaterializedQueuedPrompts(sessionID, []core.MaterializedQueuedPrompt{}))
+		}
+		generation, err := store.ReadProjectionGeneration(sessionID)
+		requireNoError(t, err)
+		restoreProjectionAfterFailedResume(sessionID, &canonical, discard)
+		advanced, err := store.ReadProjectionGeneration(sessionID)
+		requireNoError(t, err)
+		if advanced != generation+1 {
+			t.Fatalf("discard=%v: generation = %d, want %d", discard, advanced, generation+1)
+		}
+		before, err := store.LoadMaterializedSession(sessionID)
+		requireNoError(t, err)
+		if before == nil {
+			t.Fatalf("discard=%v: the projection is gone", discard)
+		}
+		failedRequireSameJSON(t, fmt.Sprintf("discard=%v: queued prompts", discard), before.QueuedPrompts, projection.QueuedPrompts)
+		ordinal := canonical.EventFrontier + 1
+		digest := canonical.EventFrontierDigest
+		_, err = store.ApplyProjectionPage(sessionID, generation, func(page *store.ProjectionPage) (core.ProjectionApplyOutcome, error) {
+			return page.Apply(ordinal, digest, strings.Repeat("f", 64), &core.MaterializedSessionMutation{})
+		})
+		var superseded *store.ProjectionSupersededError
+		if !errors.As(err, &superseded) {
+			t.Fatalf("discard=%v: a page from the old generation was not fenced: %v", discard, err)
+		}
+		after, err := store.LoadMaterializedSession(sessionID)
+		requireNoError(t, err)
+		if after == nil || !reflect.DeepEqual(after, before) {
+			t.Fatalf("discard=%v: a fenced page changed the projection:\n got %#v\nwant %#v", discard, after, before)
+		}
+	}
+}
