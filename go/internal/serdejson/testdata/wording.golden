@@ -27,6 +27,8 @@ RequireFields [a] on {"b":1}: missing field `a`
 RequireFields [a b] on {"b":1}: missing field `a`
 RequireFields on null: invalid type: unit value, expected a map
 required names without a struct, null refused: invalid type: null for field `a`
+NonNull b beside required a on {"a":1,"b":null}: invalid type: null for field `b`
+NonNull b beside required a on {"a":1}: <nil>
 Unexpected null: unit value
 Expected []: there are no fields
 Expected [a]: expected `a`

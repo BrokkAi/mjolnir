@@ -77,6 +77,10 @@ func TestCheckWording(t *testing.T) {
 			_, err := Check([]byte(`{"a":null}`), nil, Options{Required: []string{"a"}, RejectNull: true})
 			return err
 		}())
+	for _, object := range []string{`{"a":1,"b":null}`, `{"a":1}`} {
+		_, err := Check([]byte(object), nil, Options{Required: []string{"a"}, NonNull: []string{"b"}, RejectNull: true})
+		fmt.Fprintf(&out, "NonNull b beside required a on %s: %v\n", object, err)
+	}
 	fmt.Fprintf(&out, "Unexpected null: %s\n", Unexpected([]byte(`null`)))
 	for _, names := range [][]string{nil, {"a"}, {"a", "b"}, {"a", "b", "c"}} {
 		fmt.Fprintf(&out, "Expected %v: %s\n", names, Expected(names))

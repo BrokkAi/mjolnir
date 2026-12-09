@@ -1364,6 +1364,9 @@ func workerLaunchDecodeStrict(data []byte, v any, required ...string) error {
 // refuses it; serde also refuses a null element of a `Vec<String>`, which Go
 // reads as "". stringLists names the members that are string lists.
 func workerLaunchRequireKeys(data []byte, structType reflect.Type, names []string, stringLists ...string) error {
+	if names == nil {
+		names = []string{} // nil would mean the struct's own required fields
+	}
 	_, err := serdejson.Check(data, structType, serdejson.Options{
 		Deny: true, Required: names, RejectNull: true, StringLists: stringLists, Noun: "struct",
 	})

@@ -1251,6 +1251,9 @@ func relayRequireVariantContent(body json.RawMessage, structType reflect.Type, c
 // object that lacks a required field. Give the names in the Rust
 // declaration order, so the first missing one is the one serde names.
 func relayRequireKeys(data []byte, structType reflect.Type, names ...string) error {
+	if names == nil {
+		names = []string{} // nil would mean the struct's own required fields
+	}
 	_, err := serdejson.Check(data, structType, serdejson.Options{Required: names, RejectNull: true, Noun: "struct"})
 	return err
 }
@@ -1295,16 +1298,16 @@ func relayInternalVariant[T any, I any](tag string, strict bool) func(json.RawMe
 }
 
 // relayRejectUnknownFields refuses object keys that the struct type does not
-// declare in its json tags (serde deny_unknown_fields). extra is one more
-// permitted key, such as an internal tag; empty for none. A value that is not
-// an object is left to the decode that follows.
+// declare in its json tags (serde deny_unknown_fields), and a value that is
+// not an object. extra is one more permitted key, such as an internal tag;
+// empty for none. It checks no field for absence.
 func relayRejectUnknownFields(data []byte, structType reflect.Type, extra string) error {
-	known := serdejson.Of(structType).Known
-	_, _, err := serdejson.ReadObject(data, func(name string) error {
-		if name != extra && !slices.Contains(known, name) {
-			return serdejson.Unknown(name, known)
-		}
-		return nil
+	var extras []string
+	if extra != "" {
+		extras = []string{extra}
+	}
+	_, err := serdejson.Check(data, structType, serdejson.Options{
+		Deny: true, Extra: extras, Required: []string{}, Noun: "struct",
 	})
 	return err
 }
