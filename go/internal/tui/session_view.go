@@ -544,7 +544,7 @@ func (d *DashboardState) sessionOrderKey() OrderKey {
 			d.collapsedProjectKeys.Revision(),
 		},
 	}
-	if selected, ok := d.SelectedSessionID(); ok {
+	if selected, ok := d.AttachedSessionID(); ok {
 		key.selected = &selected
 	}
 	return key

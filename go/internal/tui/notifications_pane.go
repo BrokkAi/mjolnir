@@ -1369,8 +1369,15 @@ func (d *DashboardState) NotificationHasRecoverableReply() bool {
 	return ok
 }
 
+// HasNotificationForSession is whether an ordinary card of the session can
+// keep an unsent reply: it asks the whole deck, not the filtered view, so a
+// failed reply stays recoverable in its card whichever filter is on. A
+// Decision Card keeps its own note, and a failure has no reply at all.
 func (d *DashboardState) HasNotificationForSession(sessionID string) bool {
-	for _, entry := range d.notificationEntries() {
+	for _, entry := range d.priorityEntries(PriorityFilterAll) {
+		if entry.decision != nil || !entry.allowsQuickReply() {
+			continue
+		}
 		if card := entry.published; card != nil {
 			if (len(card.Entries) > 0 && entry.sessionID == sessionID) ||
 				(card.Form != nil && card.ItemDestination(entry.sessionID, len(card.Entries)) == sessionID) {

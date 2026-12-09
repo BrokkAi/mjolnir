@@ -117,16 +117,6 @@ const (
 
 func (SurfaceControlPriority) isSurfaceControl() {}
 
-// VisibleConversationSessionID is the session whose conversation the person
-// is looking at: none while Priority fills the viewport, whatever session the
-// list remembers behind it. Alerts, read receipts and visibility all ask here.
-func (d *DashboardState) VisibleConversationSessionID() (string, bool) {
-	if d.ViewingPriority() {
-		return "", false
-	}
-	return d.CurrentSessionID()
-}
-
 // ViewingPriority is whether the main viewport shows Priority.
 func (d *DashboardState) ViewingPriority() bool {
 	return d.mainView == MainViewPriority

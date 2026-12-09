@@ -192,8 +192,8 @@ func TestThePriorityRowIsPinnedFirstAndSwitchesTheViewport(t *testing.T) {
 	if !dashboard.ViewingPriority() {
 		t.Fatal("Up from the first session shows Priority")
 	}
-	if selected, _ := dashboard.SelectedSessionID(); selected != "session-1" {
-		t.Fatalf("the remembered session is %q", selected)
+	if attached, _ := dashboard.AttachedSessionID(); attached != "session-1" {
+		t.Fatalf("the remembered session is %q", attached)
 	}
 	lines = rowsOf()
 	if !strings.Contains(strings.Join(lines, "\n"), "Priority (1) · ") && !slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "╭ Priority") }) {
@@ -1057,5 +1057,76 @@ func TestFallbackTimestampsKeepTheirMilliseconds(t *testing.T) {
 	// Only these two are at a comparable time; the legacy fixtures are far older.
 	if got := entryIDs(dashboard); len(got) < 2 || got[0] != "broken" || got[1] != "dec_half" {
 		t.Fatalf("deck %q: the failure at .900 must sort before the decision at .500", got)
+	}
+}
+
+// A native agent selected before Priority was chosen stays attached behind
+// it, but no key on the Priority row acts on it: `s` does not stop it and
+// Enter hands the keyboard to the deck instead of reopening it.
+func TestKeysOnThePriorityRowNeverActOnTheHiddenNativeAgent(t *testing.T) {
+	parent := runningSession()
+	dashboard := dashboardWithSession(parent)
+	agent := core.NativeAgent{
+		OwnerSessionID: parent.ID,
+		SessionID:      "native-child",
+		Name:           "Inspect parser",
+		Task:           "Find parser errors",
+		Capabilities:   core.NativeAgentCapabilities{Cancel: true},
+		State:          core.NativeAgentStateRunning,
+	}
+	serveAttention(dashboard, []string{agent.ViewID()}, core.SessionAttentionWorking)
+	dashboard.SetNativeAgents([]core.NativeAgentView{nativeAgentView(agent)})
+	dashboard.OpenSubagentWorkspace(parent.ID)
+	if !selectedSessionIs(dashboard, agent.ViewID()) {
+		t.Fatal("the native child is selected")
+	}
+	// Choosing the Priority row hides the agent without forgetting it.
+	dashboard.FocusSessions()
+	dashboard.ShowPriority()
+	if attached, ok := dashboard.AttachedSessionID(); !ok || attached != agent.ViewID() {
+		t.Fatalf("the agent is no longer attached: %q", attached)
+	}
+	if _, ok := dashboard.CurrentSessionID(); ok {
+		t.Fatal("a hidden session is the current one")
+	}
+	requireDashboardAction(t, dashboard.HandleKey(key('s')), DashboardActionNone{})
+	if action := dashboard.HandleKey(key(tea.KeyEnter)); action != (DashboardActionNone{}) {
+		t.Fatalf("Enter on the Priority row did %#v", action)
+	}
+	if dashboard.focus != FocusNotifications || !dashboard.ViewingPriority() {
+		t.Fatalf("Enter did not hand the keyboard to the deck: focus %v", dashboard.focus)
+	}
+	// Shown again, the same key stops it.
+	dashboard.ShowSession()
+	dashboard.FocusSessions()
+	if _, ok := dashboard.HandleKey(key('s')).(DashboardActionStopNativeAgent); !ok {
+		t.Fatal("s no longer stops the agent once it is shown")
+	}
+}
+
+// A failed ordinary reply stays recoverable in its card whichever filter is
+// on, so the host does not also restore it into the composer. A failure card
+// has no reply to keep.
+func TestAReplyStaysRecoverableInItsCardUnderDecisionsOnly(t *testing.T) {
+	dashboard := priorityDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", 50)})
+	if !dashboard.HasNotificationForSession("q1") {
+		t.Fatal("q1's card can keep a reply")
+	}
+	dashboard.SetPriorityFilter(PriorityFilterDecisions)
+	if !dashboard.HasNotificationForSession("q1") {
+		t.Fatal("Decisions only hides the card, not its recoverable reply")
+	}
+	if dashboard.HasNotificationForSession("d1") {
+		t.Fatal("a Decision Card is not an ordinary reply target")
+	}
+	session := runningSession()
+	session.ID = "broken"
+	session.UpdatedAt = "2099-01-01T00:00:00Z"
+	dashboard.state.Mut().Sessions.Insert("broken", session)
+	serveAttention(dashboard, []string{"broken"}, core.SessionAttentionFailed)
+	dashboard.SetPriorityFilter(PriorityFilterAll)
+	if dashboard.HasNotificationForSession("broken") {
+		t.Fatal("a failure card has no reply to keep")
 	}
 }

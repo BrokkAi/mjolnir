@@ -263,14 +263,10 @@ type profilePrediction struct {
 }
 
 // commandSessionID is the session a session command acts on: the one a menu
-// named, else the selected one. While Priority is the main viewport no
-// session is selected, whatever the list remembers for the way back.
+// named, else the selected one (none while Priority is shown).
 func (d *DashboardState) commandSessionID() (string, bool) {
 	if d.commandSessionOverride != nil {
 		return *d.commandSessionOverride, true
-	}
-	if d.ViewingPriority() {
-		return "", false
 	}
 	return d.SelectedSessionID()
 }
@@ -401,7 +397,9 @@ func (d *DashboardState) orderedSessionPosition(sessionID string) (int, bool) {
 // how many sessions the filter holds back, for sessionOrder to keep.
 func (d *DashboardState) deriveOrderedSessions() ([]*core.SessionRecord, int) {
 	sessions := d.orderedSessionsUnfiltered()
-	selected, hasSelected := d.SelectedSessionID()
+	// The list keeps the attached session listed even outside the filter,
+	// shown or not, so choosing Priority does not make its row vanish.
+	selected, hasSelected := d.AttachedSessionID()
 	if hasSelected {
 		if active := d.state.Get().Sessions.GetShared(selected); active != nil &&
 			!slices.ContainsFunc(sessions, func(session *core.SessionRecord) bool { return session.ID == active.ID }) {
@@ -435,7 +433,9 @@ func (d *DashboardState) deriveOrderedSessions() ([]*core.SessionRecord, int) {
 }
 
 func (d *DashboardState) sessionOutsideFilter(session *core.SessionRecord) bool {
-	selected, ok := d.SelectedSessionID()
+	// The list keeps the attached session listed outside the filter (see
+	// deriveOrderedSessions), so it is the one to label.
+	selected, ok := d.AttachedSessionID()
 	if !ok || selected != session.ID {
 		return false
 	}

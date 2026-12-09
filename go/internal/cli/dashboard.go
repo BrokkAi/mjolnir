@@ -733,7 +733,7 @@ func (c *dashboardContext) cancelSessionPreflight() {
 // visibleChat, which also answers for the standby composers that stand in
 // front of a session.
 func (c *dashboardContext) focusedChat() *chat.ActiveChat {
-	sessionID, ok := c.dashboard.CurrentSessionID()
+	sessionID, ok := c.dashboard.AttachedSessionID()
 	if !ok {
 		return nil
 	}
