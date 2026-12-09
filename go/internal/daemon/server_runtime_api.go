@@ -1494,13 +1494,11 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 			return nil, err
 		}
 		if action.DryRun {
-			// A dry-run close changes nothing and admits no lifecycle.
-			// The preview is decided by the same routing a real close
-			// takes (daemonCloseRoute on the durable record): only the
-			// graceful route checkpoints, so only it inventories the
-			// workspace for a suspend preflight. The other routes have
-			// no checkpoint left to preview — a stopped child's checkout
-			// may already be gone — and report their route instead.
+			// A dry-run close changes nothing and admits no lifecycle. It
+			// reports the route a real close takes (daemonCloseRoute on
+			// the durable record) and, for every route that may still
+			// capture, the suspend preflight. It does not describe the
+			// routes in prose: what each one does is the close's to say.
 			record, err := apiBlocking(ctx, "read child for close preview", func() (*core.SessionRecord, error) {
 				return store.ReadDurableSessionRecord(childSessionID)
 			})
@@ -1518,22 +1516,15 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 				{Key: "route", Value: route.String()},
 			}
 			switch route {
-			case closeRouteGraceful:
+			case closeRouteGraceful, closeRouteRecoverInterrupted:
+				// Recovery resumes or restarts the final capture when
+				// the interrupted close had not verified a checkpoint.
 				preflight, err := a.exports.SuspendPreflight(ctx, childSessionID, true, false, false)
 				if err != nil {
 					return nil, err
 				}
 				response.Set("preflight", *apiValueObject(preflight))
-			case closeRouteBorrower:
-				response.Set("note", "Closing this child stops it and keeps the shared workspace; no checkpoint is taken and no environment is torn down.")
-			case closeRouteRecoverInterrupted:
-				response.Set("note", "Closing this child finishes its interrupted close from the checkpoint the first close verified; no new checkpoint is taken.")
-			case closeRouteSettleWithoutCheckpoint:
-				response.Set("note", "Closing this child takes no checkpoint, because there is nothing to archive; it tears down what is left and settles the session stopped.")
-			case closeRouteDeferredCleanup:
-				response.Set("note", "This child is already stopped; closing it only tears down its remaining target. No checkpoint is taken.")
-			case closeRouteDone:
-				response.Set("note", "This child is already stopped with nothing left to tear down; closing it changes nothing.")
+			case closeRouteBorrower, closeRouteSettleWithoutCheckpoint, closeRouteDeferredCleanup, closeRouteDone:
 			}
 			return response, nil
 		}

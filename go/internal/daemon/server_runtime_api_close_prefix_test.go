@@ -96,9 +96,6 @@ func TestCloseDryRunOnBorrowedChildReportsRouteAndClosesNothing(t *testing.T) {
 	if response["route"] != "borrowed" {
 		t.Fatalf("route = %v, want borrowed", response["route"])
 	}
-	if note, _ := response["note"].(string); !strings.Contains(note, "keeps the shared workspace") {
-		t.Fatalf("note = %q, want it to say the shared workspace is kept", note)
-	}
 	if _, present := response["preflight"]; present {
 		t.Fatalf("a borrowed dry-run carries no preflight: %v", response)
 	}
@@ -182,52 +179,62 @@ func TestCloseDryRunOnOwningChildReturnsPreflightAndClosesNothing(t *testing.T) 
 	}
 }
 
-// A stopped owning child with its target still attached takes the
-// deferred-cleanup route: a real close only tears the target down, so the
-// preview must not inventory a checkout that may already be gone.
-func TestCloseDryRunOnStoppedOwningChildReportsDeferredCleanupWithoutPreflight(t *testing.T) {
-	if !isolatedTestStore(t, apiTestsModule) {
-		return
-	}
-	const (
-		parent = "parent-1"
-		child  = "84296e42d46364080fb92a03e559d111"
-	)
-	parentRecord := runtimeTestSession(parent, core.DefaultWorkspaceID, core.SessionStateRunning)
-	resumeSaveSession(t, &parentRecord)
-	childRecord := runtimeTestSession(child, core.DefaultWorkspaceID, core.SessionStateStopped)
-	workerRoot := filepath.Join(core.ShortTempDir(t), child)
-	if err := os.Mkdir(workerRoot, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	childRecord.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
-	relation := runtimeTestSubagent(child, parent)
-	relation.Orchestrator = true
-	resumeRegisterSubagent(t, &childRecord, relation, true)
+// An owning child with its target still attached previews the route a
+// real close takes. Stopped only has cleanup left, so the preview must not
+// inventory a checkout that may already be gone. Closing (an interrupted
+// close) may still resume or restart its final capture, so the preview
+// carries the preflight.
+func TestCloseDryRunOnOwningChildWithTargetFollowsTheCloseRoute(t *testing.T) {
+	for _, tc := range []struct {
+		state     core.SessionState
+		route     string
+		preflight bool
+	}{
+		{core.SessionStateStopped, "deferred_cleanup", false},
+		{core.SessionStateClosing, "recover_interrupted", true},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			if !isolatedTestStore(t, apiTestsModule) {
+				return
+			}
+			const (
+				parent = "parent-1"
+				child  = "84296e42d46364080fb92a03e559d111"
+			)
+			parentRecord := runtimeTestSession(parent, core.DefaultWorkspaceID, core.SessionStateRunning)
+			resumeSaveSession(t, &parentRecord)
+			childRecord := runtimeTestSession(child, core.DefaultWorkspaceID, tc.state)
+			workerRoot := filepath.Join(core.ShortTempDir(t), child)
+			if err := os.Mkdir(workerRoot, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			childRecord.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+			relation := runtimeTestSubagent(child, parent)
+			relation.Orchestrator = true
+			resumeRegisterSubagent(t, &childRecord, relation, true)
 
-	exports := &closeDryRunExports{parkingTestExports: newParkingTestExports(core.SessionStateRunning, nil, false)}
-	response := closeDryRunResponse(t, closeDryRunBackend(exports), child, "close-dry-run-stopped")
-	if response["child_session_id"] != child || response["dry_run"] != true || response["closed"] != false {
-		t.Fatalf("response = %v", response)
-	}
-	if response["route"] != "deferred_cleanup" {
-		t.Fatalf("route = %v, want deferred_cleanup", response["route"])
-	}
-	if _, present := response["preflight"]; present {
-		t.Fatalf("a deferred-cleanup dry run carries no preflight: %v", response)
-	}
-	if exports.preflightCalls != 0 {
-		t.Fatalf("the preflight was inventoried %d times for a route that takes no checkpoint", exports.preflightCalls)
-	}
-	if note, _ := response["note"].(string); !strings.Contains(note, "already stopped") {
-		t.Fatalf("note = %q, want it to say the child is already stopped", note)
-	}
-	if len(exports.orchestratorCloses) != 0 {
-		t.Fatalf("a dry-run close was executed: %v", exports.orchestratorCloses)
-	}
-	state, found, err := store.LoadSessionState(child)
-	if err != nil || !found || state != core.SessionStateStopped {
-		t.Fatalf("child state = %v, found=%v, %v; want Stopped", state, found, err)
+			exports := &closeDryRunExports{parkingTestExports: newParkingTestExports(core.SessionStateRunning, nil, false)}
+			response := closeDryRunResponse(t, closeDryRunBackend(exports), child, "close-dry-run-"+tc.route)
+			if response["child_session_id"] != child || response["dry_run"] != true || response["closed"] != false {
+				t.Fatalf("response = %v", response)
+			}
+			if response["route"] != tc.route {
+				t.Fatalf("route = %v, want %s", response["route"], tc.route)
+			}
+			if _, present := response["preflight"]; present != tc.preflight {
+				t.Fatalf("preflight present = %v, want %v: %v", present, tc.preflight, response)
+			}
+			if wantCalls := map[bool]int{false: 0, true: 1}[tc.preflight]; exports.preflightCalls != wantCalls {
+				t.Fatalf("the preflight was inventoried %d times, want %d", exports.preflightCalls, wantCalls)
+			}
+			if len(exports.orchestratorCloses) != 0 {
+				t.Fatalf("a dry-run close was executed: %v", exports.orchestratorCloses)
+			}
+			state, found, err := store.LoadSessionState(child)
+			if err != nil || !found || state != tc.state {
+				t.Fatalf("child state = %v, found=%v, %v; want %v", state, found, err, tc.state)
+			}
+		})
 	}
 }
 
