@@ -1,0 +1,186 @@
+=== worker
+Internal target-side worker commands
+
+Usage: mj-worker worker <COMMAND>
+
+Commands:
+  inspect-root              Inspect a stopped worker root without modifying it
+  discover-config           Discover profile model choices without submitting a prompt
+  run                       Own an ACP bridge and durable session event log
+  prepare-harness           Prepare an exact managed harness without starting a session worker
+  proxy                     Proxy JSON-lines between stdio and a detached worker
+  acp-supervisor            Supervise the ACP bridge process tree for a worker daemon
+  export-checkpoint         Build a target-side archive for verified controller transfer
+  resolve-suspend-blockers  Clear hidden index flags and move eligible external worktrees inside the clone
+  suspend-preflight         Run read-only workspace inventory and optional dry-run size estimate on the target
+  restore-checkpoint        Restore a verified archive into a freshly cloned target
+  install-resource          Install one streamed resource directory on a remote target
+  util-mcp                  Serve selective worker utility tools over MCP stdio
+  memory-mcp                Serve project history tools over MCP stdio
+  mailbox-hook              Drain mailbox events for one harness tool hook
+  mailbox-request           Exchange one mailbox lease request for a durable harness inbox
+  subagent-mcp              Serve Mjolnir-owned delegation tools over MCP stdio
+  diff                      Summarize changes or print a patch for selected paths in a session checkout
+  bundle                    Write the session's committed history as a Git bundle to standard output
+  read-file                 Write one file from the session workspace to standard output
+  fetch                     Write a file, a zip archive of a directory, or a JSON listing of either to standard output, after one JSON line naming which it is and where it resolved
+  store-fetch               Save fetched bytes in this target's temporary directory
+  write-file                Atomically publish stdin as a file in the session workspace
+  push-branch               Push the repository's current HEAD to a branch on its push remote
+  help                      Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+exit=2
+=== worker zzz
+error: unrecognized subcommand 'zzz'
+
+Usage: mj-worker worker <COMMAND>
+
+For more information, try '--help'.
+exit=2
+=== worker sto
+error: unrecognized subcommand 'sto'
+
+  tip: some similar subcommands exist: 'restore-checkpoint', 'store-fetch', 'stop'
+
+Usage: mj-worker worker <COMMAND>
+
+For more information, try '--help'.
+exit=2
+=== worker stop
+error: the following required arguments were not provided:
+  --root <ROOT>
+
+Usage: mj-worker worker stop --root <ROOT>
+
+For more information, try '--help'.
+exit=2
+=== worker stop --rot x
+error: unexpected argument '--rot' found
+
+  tip: a similar argument exists: '--root'
+
+Usage: mj-worker worker stop --root <ROOT>
+
+For more information, try '--help'.
+exit=2
+=== worker stop --root a --root b
+error: the argument '--root <ROOT>' cannot be used multiple times
+
+Usage: mj-worker worker stop [OPTIONS] --root <ROOT>
+
+For more information, try '--help'.
+exit=2
+=== worker stop --root a --root b --zzz
+error: unexpected argument '--zzz' found
+
+Usage: mj-worker worker stop [OPTIONS] --root <ROOT>
+
+For more information, try '--help'.
+exit=2
+=== worker stop --root
+error: a value is required for '--root <ROOT>' but none was supplied
+
+For more information, try '--help'.
+exit=2
+=== worker stop --root --help
+error: a value is required for '--root <ROOT>' but none was supplied
+
+For more information, try '--help'.
+exit=2
+=== worker identity-alive --pid x --start-time 1
+error: unexpected argument '--start-time' found
+
+  tip: a similar argument exists: '--start'
+
+Usage: mj-worker worker identity-alive --pid <PID> --start <START>
+
+For more information, try '--help'.
+exit=2
+=== worker authorized-keys
+Locked `~/.ssh/authorized_keys` editor for direct Move transfers
+
+Usage: mj-worker worker authorized-keys <COMMAND>
+
+Commands:
+  install    Install a restricted temporary Move key under an exclusive flock
+  remove     Remove a temporary Move key by its operation ID
+  reconcile  Remove stale `mj-move-*` keys not listed in `--keep-operation`
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+exit=2
+=== worker authorized-keys help install zzz
+error: unrecognized subcommand 'zzz'
+
+Usage: mj-worker worker authorized-keys install --path <PATH> --operation-id <OPERATION_ID> --from <FROM> --command <COMMAND> --public-key <PUBLIC_KEY>
+
+For more information, try '--help'.
+exit=2
+=== worker help stop
+Stop the worker that owns a root and every process it started, and return only when its lock is free and none of them is left
+
+Usage: mj-worker worker stop [OPTIONS] --root <ROOT>
+
+Options:
+      --root <ROOT>  
+      --kill         Kill at once instead of allowing the TERM grace
+  -h, --help         Print help
+exit=0
+=== help worker
+Internal target-side worker commands
+
+Usage: mj-worker worker <COMMAND>
+
+Commands:
+  inspect-root              Inspect a stopped worker root without modifying it
+  discover-config           Discover profile model choices without submitting a prompt
+  run                       Own an ACP bridge and durable session event log
+  prepare-harness           Prepare an exact managed harness without starting a session worker
+  proxy                     Proxy JSON-lines between stdio and a detached worker
+  acp-supervisor            Supervise the ACP bridge process tree for a worker daemon
+  export-checkpoint         Build a target-side archive for verified controller transfer
+  resolve-suspend-blockers  Clear hidden index flags and move eligible external worktrees inside the clone
+  suspend-preflight         Run read-only workspace inventory and optional dry-run size estimate on the target
+  restore-checkpoint        Restore a verified archive into a freshly cloned target
+  install-resource          Install one streamed resource directory on a remote target
+  util-mcp                  Serve selective worker utility tools over MCP stdio
+  memory-mcp                Serve project history tools over MCP stdio
+  mailbox-hook              Drain mailbox events for one harness tool hook
+  mailbox-request           Exchange one mailbox lease request for a durable harness inbox
+  subagent-mcp              Serve Mjolnir-owned delegation tools over MCP stdio
+  diff                      Summarize changes or print a patch for selected paths in a session checkout
+  bundle                    Write the session's committed history as a Git bundle to standard output
+  read-file                 Write one file from the session workspace to standard output
+  fetch                     Write a file, a zip archive of a directory, or a JSON listing of either to standard output, after one JSON line naming which it is and where it resolved
+  store-fetch               Save fetched bytes in this target's temporary directory
+  write-file                Atomically publish stdin as a file in the session workspace
+  push-branch               Push the repository's current HEAD to a branch on its push remote
+  help                      Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+exit=0
+=== --login-environment-ready=1 worker
+error: unexpected value '1' for '--login-environment-ready' found; no more were expected
+
+Usage: mj-worker --login-environment-ready <COMMAND>
+
+For more information, try '--help'.
+exit=2
+=== --worker-root-lock-fd x worker build-id
+error: invalid value 'x' for '--worker-root-lock-fd <WORKER_ROOT_LOCK_FD>': invalid digit found in string
+
+For more information, try '--help'.
+exit=2
+=== -- worker
+error: unexpected argument 'worker' found
+
+  tip: subcommand 'worker' exists; to use it, remove the '--' before it
+
+Usage: mj-worker
+
+For more information, try '--help'.
+exit=2

@@ -1,0 +1,52 @@
+//go:build linux
+
+// Golden test of the worker's command line (mj-worker-bin/src/main.rs).
+//
+// testdata/cli-parse.txt was captured from the Rust `mj-worker` (clap 4.6):
+// for each case, the words given, what clap printed (help on standard
+// output, usage errors on standard error) and the exit status. No case
+// parses successfully, so none of them runs a worker command. The capture is
+// the Linux build's, whose commands the help lists. Version
+// output is left out: it names the build's version.
+
+package workerbin
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+)
+
+// Hard-won: #1885: a repeated option stayed in the matcher, so the usage of a later error named it
+func TestWorkerCommandLineHelpAndErrorsMatchClap(t *testing.T) {
+	expected, err := os.ReadFile("testdata/cli-parse.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actual strings.Builder
+	for _, line := range strings.Split(string(expected), "\n") {
+		header, ok := strings.CutPrefix(line, "=== ")
+		if !ok {
+			continue
+		}
+		fmt.Fprintf(&actual, "=== %s\n", header)
+		_, err := parseCli(append([]string{cliBinaryName}, strings.Fields(header)...))
+		var clapErr *clapError
+		if !errors.As(err, &clapErr) {
+			t.Fatalf("%q parsed: %v", header, err)
+		}
+		fmt.Fprintf(&actual, "%sexit=%d\n", clapErr.text, clapErr.exitCode())
+	}
+	if actual.String() != string(expected) {
+		expectedCases := strings.Split(string(expected), "=== ")
+		actualCases := strings.Split(actual.String(), "=== ")
+		for i := range min(len(expectedCases), len(actualCases)) {
+			if expectedCases[i] != actualCases[i] {
+				t.Fatalf("case differs\n--- Rust:\n%s\n--- Go:\n%s", expectedCases[i], actualCases[i])
+			}
+		}
+		t.Fatalf("output differs in length: %d cases expected, %d produced", len(expectedCases), len(actualCases))
+	}
+}
