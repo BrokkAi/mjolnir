@@ -118,6 +118,9 @@ type bridgeDriver struct {
 	// respond writes a guardian verdict; nil is respondToRequest. Only tests
 	// set it, to stop a verdict between its settlement and its write.
 	respond func(ctx context.Context, value any) error
+	// afterVerdictWritten runs once a guardian verdict's write has returned,
+	// before the review is recorded. Only tests set it.
+	afterVerdictWritten func()
 }
 
 // isChild says whether id is one of the native child sessions this bridge
@@ -701,6 +704,10 @@ func trimmedTitle(title *string) string {
 // escalated is set when that form asks about a request the guardian flagged.
 func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.RequestPermissionRequest, input any) (answer any, preface string, escalated *guardianEscalation, answered bool, err error) {
 	nativeChild := d.isChild(string(request.SessionID))
+	// The request this verdict counts on. Read before anything is written to
+	// the harness: one that reads the allow can finish the turn and start the
+	// next before this handler records the verdict.
+	breakerEpoch := d.spec.TurnContext.GuardianBreakerEpoch()
 	// Registered like an open form, so withdrawing the turn reaches the
 	// review too; a turn already withdrawn answers `cancelled` without one.
 	ticket := d.pending.beginReview()
@@ -816,11 +823,13 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 	// written after it is released: acp-go's Respond waits for the harness to
 	// drain its stdin, and a harness that stopped reading would otherwise
 	// hold the lock and stall every cancel and permission operation of the
-	// session. A verdict that won settlement stays registered until its write
-	// ends, and the turn's `session/cancel` waits for it (finishPromptCancel),
-	// so the cancel never overtakes the verdict on the wire. The review is
-	// recorded only if the write succeeded: a peer that never received the
-	// allow must not have it remembered. A failed write leaves the slot unused.
+	// session. A verdict that won settlement stays registered until it is
+	// written and recorded, and the turn's `session/cancel` waits for that
+	// (finishPromptCancel): the cancel never overtakes the verdict on the
+	// wire, and a cancel that has returned finds the verdict in the history.
+	// The review is recorded only if the write succeeded: a peer that never
+	// received the allow must not have it remembered. A failed write leaves
+	// the slot unused.
 	withdrawnBeforeSettle, finishWrite := ticket.settleAllow(ctx)
 	defer finishWrite()
 	result := response
@@ -832,12 +841,14 @@ func (d *bridgeDriver) guardianReview(ctx context.Context, request *schema.Reque
 		respond = respondToRequest
 	}
 	writeErr := respond(ctx, result)
-	finishWrite()
+	if d.afterVerdictWritten != nil {
+		d.afterVerdictWritten()
+	}
 	if withdrawnBeforeSettle || writeErr != nil {
 		journal.Release()
 		return result, "", nil, true, nil
 	}
-	d.guardian.recordSettledReview(review, journal)
+	d.guardian.recordSettledReviewForEpoch(breakerEpoch, review, journal)
 	return result, "", nil, true, nil
 }
 

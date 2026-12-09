@@ -455,3 +455,65 @@ func TestClosingTheConnectionEndsAStalledGuardianAnswerAndTheCancelWaitingOnIt(t
 		t.Fatalf("the journal slot was not released: %d free", free)
 	}
 }
+
+// A cancel returns only once the verdict it waited for is in the history, not
+// merely on the wire, and a verdict written to a harness that then ended the
+// turn does not touch the next request's denial breaker (the epoch is read
+// before the write).
+func TestAGuardianVerdictIsRecordedBeforeTheCancelReturnsAndSparesTheNextRequestsBreaker(t *testing.T) {
+	endpoint := &GuardianEndpoint{}
+	events := newRuntimeEventQueue(1)
+	d, spec := guardianReservationDriver(t, endpoint, events)
+	written := make(chan struct{})
+	proceed := make(chan struct{})
+	var proceedOnce sync.Once
+	d.afterVerdictWritten = func() {
+		// A fast harness read the allow, finished the turn and began the
+		// next one, whose guardian already denied twice.
+		spec.TurnContext.Reset(nil, "the next request")
+		spec.TurnContext.RecordGuardianReview(true)
+		spec.TurnContext.RecordGuardianReview(true)
+		close(written)
+		<-proceed
+	}
+	returned := make(chan struct{})
+	connection := serveRequest(t, guardianHandler(d, returned), &recordingOutput{}, "session/request_permission", guardianReservationRequest())
+	t.Cleanup(func() { proceedOnce.Do(func() { close(proceed) }) })
+	allowGuardianReview(t, endpoint)
+	select {
+	case <-written:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the guardian's verdict was never written")
+	}
+	terminals, err := NewTerminalRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled := make(chan error, 1)
+	go func() {
+		cancelled <- cancelPromptTurn(context.Background(), connection, "session", terminals, d.pending)
+	}()
+	select {
+	case <-cancelled:
+		t.Fatal("the cancel returned before the written verdict was recorded")
+	case <-time.After(100 * time.Millisecond):
+	}
+	proceedOnce.Do(func() { close(proceed) })
+	select {
+	case err := <-cancelled:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the cancel did not return once the verdict was recorded")
+	}
+	if reviews := spec.TurnContext.PriorGuardianReviews(); len(reviews) != 1 {
+		t.Fatalf("the cancel returned before the verdict was recorded: %#v", reviews)
+	}
+	<-returned
+	// The stale allow neither reset the new request's streak nor entered its
+	// window: one more denial is its third in a row.
+	if !spec.TurnContext.RecordGuardianReview(true) {
+		t.Fatal("the stale allow cleared the next request's denial streak")
+	}
+}
