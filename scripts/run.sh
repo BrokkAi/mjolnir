@@ -1,31 +1,30 @@
 #!/usr/bin/env bash
 #
-# Rebuild native and portable workers and the dictation helper, then run `mj`.
-# Local sessions prefer the native worker, so rebuilding only the portable
-# worker can leave localhost running old code even with a fresh controller.
-# mj, the voice worker, and native worker share target/; the portable Linux
-# worker builds in parallel in target/worker, under the same profile.
-# macOS uses its local container engine to build the portable Linux worker.
+# Rebuild `mj`, its workers and the dictation helper into go/bin, then run
+# `mj` from there. Local sessions use this machine's worker and container and
+# remote (SSH) sessions the static Linux workers, so all of them are rebuilt:
+# a fresh controller beside an old worker would run old code.
 #
-# Cargo arguments precede `--`; application arguments follow it, e.g.
+# Application arguments follow `--`, e.g.
 #   scripts/run.sh -- login
-#   scripts/run.sh --profile dev -- daemon status
-# The profile applies to every binary, so the profiles the daemon compares
-# still match. Release is the default, because these workers are uploaded to
-# remote and container targets; `--profile dev` trades that for link speed.
+#   scripts/run.sh -- daemon status
+# Nothing may precede `--`; build options are environment variables
+# (scripts/lib/build.sh lists them). The build is optimized by default,
+# because these workers are uploaded to remote and container targets;
+# `MJ_GO_OPTIMIZE=0 scripts/run.sh -- ...` trades that for build speed.
 #
 # scripts/install.sh builds the same binaries the same way through
-# scripts/lib/build.sh, with the same default, so the two scripts reuse each
-# other's Cargo artifacts as long as their profiles match.
+# scripts/lib/build.sh, with the same default, so the two scripts share Go's
+# build cache.
 #
-# The binaries run from the Cargo target directory, so they refuse to start,
-# replace, stop, or migrate the default instance. Select an isolated one:
+# go/bin is a development build directory (go/scripts/build.sh marks it), so
+# the binaries refuse to start, replace, stop, or migrate the default
+# instance. Select an isolated one:
 #   scripts/run.sh -- --instance dev
 #
-# On Linux and macOS, a daemon running this host build stays attached.
-# If Cargo replaced the executable since the daemon started, the first daemon
-# connection gracefully replaces it; detached session workers remain active and
-# reconnect.
+# A daemon running this build stays attached. If the build replaced the
+# executable since the daemon started, the first daemon connection gracefully
+# replaces it; detached session workers remain active and reconnect.
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -43,13 +42,14 @@ while [ "$#" -gt 0 ]; do
   build_args+=("$1")
   shift
 done
-# Match the run's profile so the daemon finds a current sibling: it looks for
-# the musl worker beside the controller under the same profile directory.
 # Empty-array expansions here also support macOS Bash 3.2 with nounset.
-mj_parse_cargo_args ${build_args[@]+"${build_args[@]}"}
+mj_reject_build_arguments scripts/run.sh ${build_args[@]+"${build_args[@]}"}
 
-mj_build_all
+mj_lock_builds
+mj_build_all "$repo_root/go/bin"
+# `mj` and the daemon it starts outlive this script and must not hold the lock.
+mj_unlock_builds
 
 export MJ_DEV_RESTART_STALE_DAEMON=1
-export MJ_VOICE_WORKER="$built_voice_worker"
-exec "$built_mj" ${app_args[@]+"${app_args[@]}"}
+export MJ_VOICE_WORKER="$repo_root/go/bin/mj-voice-worker"
+exec "$repo_root/go/bin/mj" ${app_args[@]+"${app_args[@]}"}

@@ -3,6 +3,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -30,6 +31,15 @@ func (v ContainerSettingsRequest) MarshalJSON() ([]byte, error) {
 
 func (v *ContainerSettingsRequest) UnmarshalJSON(data []byte) error {
 	type plain ContainerSettingsRequest
+	// mounts and mount_history are Vecs: serde refuses a present null, and
+	// the decoder below would read it as an empty list.
+	if members, err := wiretypes.DaemonObject(data); err == nil {
+		for _, name := range []string{"mounts", "mount_history"} {
+			if raw, ok := members[name]; ok && string(bytes.TrimSpace(raw)) == "null" {
+				return errors.New("invalid type: null, expected a sequence")
+			}
+		}
+	}
 	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), true)
 }
 

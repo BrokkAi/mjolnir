@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Suspend and resume an independent clone using real mj, daemon and worker.
 
-Build mj with test-hooks for the interruption cases. Build the worker
-separately from the same checkout using its normal features.
+Build mj with the test hooks for the interruption cases and the worker
+without them, from the same checkout: `GOFLAGS=-tags=mjtesthooks
+go/scripts/build.sh` builds both (go/bin/mj and go/bin/mj-worker).
 """
 import argparse
 import hashlib

@@ -327,7 +327,8 @@ def main():
     if args.instance == "default":
         parser.error("use a separate named test instance")
     if args.top_level_quota_only:
-        # The worker consumes this endpoint variable only in test-hooks builds.
+        # The worker consumes this endpoint variable only in a build with the
+        # `testhooks` tag.
         # Check the executable before starting anything that could call GLiDE.
         try:
             with args.worker.open("rb") as executable, mmap.mmap(
@@ -337,7 +338,8 @@ def main():
         except (OSError, ValueError) as error:
             parser.error(f"cannot inspect the worker executable: {error}")
         if not supports_glide_override:
-            parser.error("--top-level-quota-only requires mj-worker built with --features test-hooks")
+            parser.error("--top-level-quota-only requires mj-worker built with the testhooks tag "
+                         "(GOFLAGS=-tags=mjtesthooks,testhooks go/scripts/build.sh)")
     lab = reliability_lab.Lab(args.mj, "delegation", 1171)
     quota_only = args.child_quota_only or args.top_level_quota_only
     catalog_proxy = None

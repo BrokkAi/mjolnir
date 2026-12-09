@@ -5,7 +5,7 @@ description: Install the Mjolnir 2 controller and its bundled workers on Linux, 
 
 Mjolnir's controller runs on Linux and macOS. On Windows, use a Linux distribution under WSL2; a native Windows build is also published as a preview (see [Native Windows](#native-windows-preview)).
 
-The release installer is the simplest route. The npm package installs the same native release bundle. Cargo and source builds are useful when you want only the headless controller or are developing Mjolnir itself, but they do not automatically install the portable Linux workers required by managed and remote targets.
+The release installer is the simplest route. The npm package and the Homebrew formula install the same release bundle. Mjolnir is written in Go, and a release is one build of it for each platform; to work on Mjolnir itself, see [Build from source](#build-from-source). If your `mj` is version 3.1.0 or older, see [Moving from a Rust release](#moving-from-a-rust-release).
 
 ## Release installer
 
@@ -20,8 +20,9 @@ The installer selects the release for the current Linux or macOS architecture, v
 - static x86_64 and ARM64 Linux session workers for remote and container targets
 - on macOS, a native `mj-worker` for local bare sessions
 
-The Linux controller requires glibc 2.28 or newer; only the portable workers
-are static musl binaries. Alpine is not a controller release target.
+On Linux, `mj` and `mj-voice-worker` load the system's glibc through the
+standard GNU loader; only the session workers are static binaries. Alpine and
+other musl distributions are not controller release targets.
 
 Install Git 2.39.5 or later on the controller. Mjolnir uses Git on the host
 and on SSH targets; `mj doctor` checks the local Git version and configured
@@ -45,26 +46,25 @@ curl -fsSL https://raw.githubusercontent.com/BrokkAi/mjolnir/master/install.sh |
 
 Re-run the installer to update or repair an installation. Its checksum cache avoids downloading an unchanged archive again.
 
-## The Go build (Linux)
+## Moving from a Rust release
 
-Mjolnir also has a Go build: the same `mj`, daemon and workers, written in Go, reading the same configuration and store and speaking the same protocols, so either build can take over from the other. Releases publish it for Linux on x86_64 and ARM64 as `brokk-mjolnir-go-<tag>-linux-amd64.tar.gz` and `brokk-mjolnir-go-<tag>-linux-arm64.tar.gz`, beside the Rust archives. Install it with the release installer:
+Releases up to v3.1.0 were built from Mjolnir's original Rust source. Every later release is the Go build: the same `mj`, daemon and workers, reading the same configuration and data, published under the same archive and package names for Linux, macOS and Windows. `mj --version` says which one you have; a Go build prints `mj X.Y.Z (go)`.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/BrokkAi/mjolnir/master/install.sh | MJOLNIR_IMPLEMENTATION=go bash
-```
+An installed Rust `mj` needs nothing done to it. Its ordinary update check (see [Keeping Mjolnir current](#keeping-mjolnir-current)) finds the next release and asks `Upgrade now? [Y/n]` as for any other release; answering `y` installs the Go build in place and restarts into it. This holds for release-installer, npm and Homebrew installs alike. The new `mj` replaces the running daemon, sessions keep running, and each session's worker moves to the new build once the session is idle.
 
-Without `MJOLNIR_VERSION`, the installer takes the newest release that carries the Go build. The bundle has the same files as the Rust one: `mj`, `mj-voice-worker`, and the static Linux and macOS session workers. A Go install's update check follows the Go build: it offers the next release's Go archive, never a Rust one. A release ships the Go build only when it passed its release checks; until a release carries it again, a Go install keeps its version.
+**The move is one way.** The Go build upgrades the store when its daemon first opens it, and a Rust `mj` cannot open that store afterwards. One that meets it, whether left open in another terminal or installed again on top, refuses it (`Mjolnir database schema 189 requires at least build schema 189 ...; this build supports 188`) and exits; the Go daemon and its sessions keep running. Back up the data directory before upgrading if you may want to return to a Rust release.
 
-To move an existing Rust release install to the Go build, set **Settings → Advanced → Implementation** to `go` (`advanced.implementation` in `config.toml`). Settings offers it only on Linux x86_64 and ARM64, where both builds are published; on other platforms it appears only if the file already sets it, so you can clear it. The next time `mj` starts in a terminal, it installs the Go build of the newest release in place of the running one, without asking, and restarts into it. Both builds of a release share a version and commit, so the build installed last is the newer one: it replaces the running daemon, sessions keep running, and each session's worker moves to the new build once the session is idle. Leaving the setting unset keeps whichever build is installed, including one you installed with `MJOLNIR_IMPLEMENTATION`.
+Two things that existed for the Rust build are gone:
 
-**The move is one way.** The Go build upgrades the store when its daemon first opens it, and the Rust build cannot open that store afterwards. A Go install therefore does not offer the choice, and if `config.toml` still asks for `rust` it stays on the Go build and says so. A Rust `mj` that meets the store afterwards, whether left open in another terminal or installed again on top, refuses it (`Mjolnir database schema 189 requires at least build schema 189 ...; this build supports 188`) and exits; the Go daemon and its sessions keep running. Back up the data directory first if you may want to return to the Rust build.
+- **Cargo is no longer an install channel.** No further version is published to crates.io, so an `mj` installed with Cargo stays on its last version and is never offered an update. Install with the release installer, npm or Homebrew instead, and remove the old `mj`, `mj-worker` and `mj-voice-worker` from Cargo's binary directory (normally `~/.cargo/bin`) so that they do not shadow the new ones on `PATH`.
+- **There is no choice of build.** v3.1.0 offered the Go build for Linux beside the Rust one, chosen with **Settings → Advanced → Implementation** (`advanced.implementation` in `config.toml`) or with `MJOLNIR_IMPLEMENTATION=go` for the installer. Neither is needed any more. Settings shows Implementation only while `config.toml` still sets it, so that you can clear it; `"rust"` there is ignored, with a notice that says why, and the installer refuses `MJOLNIR_IMPLEMENTATION=rust`. A v3.1.0 Go install upgrades like any other.
 
-A switch never installs an older release, and it needs a release that carries the build you asked for. When it cannot happen, the dashboard says why and keeps the running build, for example when `config.toml` asks for the Go build on macOS, or for an npm or Homebrew install, whose package managers own their files: install the Go build with the release installer instead. In daemon-container mode (`daemon.runtime = "podman"` or `"docker"`) the daemon still runs the release's container image, which is the Rust build.
+In daemon-container mode (`daemon.runtime = "podman"` or `"docker"`) the daemon runs the release's container image, which is the Go build of the same release as the `mj` that starts it.
 
 ## Native Windows (preview)
 
 Every release also publishes `brokk-mjolnir-<tag>-x86_64-pc-windows-msvc.zip`,
-with `mj.exe` and the same static x86_64 and ARM64 Linux
+with `mj.exe`, `mj-voice-worker.exe` and the same static x86_64 and ARM64 Linux
 session workers. The x64 build also runs on Windows on ARM through emulation.
 Install it from PowerShell:
 
@@ -99,13 +99,12 @@ On every interactive startup, before starting the daemon, `mj` asks the channel 
 - Release installer installs on Linux, macOS, and Windows download the release archive, verify its SHA-256 sidecar, update the CLI and bundled helper binaries, and restart mj.
 - npm installs: mj runs `npm install -g @brokkai/mjolnir@latest` so npm keeps ownership of `node_modules`. `npx` runs are ephemeral, so mj only prints the command.
 - Homebrew installs: mj runs `brew update` (so the local formula index learns about the release) and then `brew upgrade --formula brokkai/tap/mjolnir` (the bare name `mjolnir` is an unrelated Homebrew cask).
-- Cargo installs: mj prints `cargo install --locked brokk-mjolnir` and leaves the rebuild to you.
 
-The check follows the build that is installed: a Rust install upgrades to the next Rust build and a Go install to the next Go build, unless Settings ask to switch (see [The Go build](#the-go-build-linux)).
+An `mj` from a Rust release (v3.1.0 or older) reaches the Go build through this same check; see [Moving from a Rust release](#moving-from-a-rust-release). A newer release that lacks the archive for your platform is reported as a failed update check, and `mj` starts as it is.
 
 When `mj` finds the daemon running a different build, it replaces the daemon only if its own build is newer: a later release or, within one release, a build from a later commit, or of the same commit, the one whose executable was installed last. An older `mj`, such as a stale copy earlier on `PATH`, uses the newer daemon and says so. When `mj` cannot tell which build is newer, it also keeps the running daemon and says so; `mj daemon restart` then replaces it.
 
-The check contacts the channel's own endpoint — GitHub Releases, the npm registry, or the Homebrew tap on GitHub — and it is skipped entirely for non-interactive commands, debug builds, or when `MJOLNIR_NO_UPDATE_CHECK` is set. Set that variable to disable automatic update checks altogether.
+The check contacts the channel's own endpoint — GitHub Releases, the npm registry, or the Homebrew tap on GitHub — and it is skipped entirely for non-interactive commands, development builds, or when `MJOLNIR_NO_UPDATE_CHECK` is set. Set that variable to disable automatic update checks altogether.
 
 ## npm or npx
 
@@ -125,79 +124,41 @@ npx -y @brokkai/mjolnir
 
 The package includes the native bundle for the selected platform; it does not download a binary on first launch. Native Windows is not an npm target.
 
-## Cargo
-
-Mjolnir requires Rust 1.99 or newer. Install the headless controller from crates.io with:
-
-```sh
-cargo install --locked brokk-mjolnir
-```
-
-This installs only `mj`. Install `brokk-mj-worker` beside it to run a bare runtime on this machine; on macOS that worker is native. Container and remote targets need a target-compatible static Linux worker: install an architecture-named worker beside `mj`, point `MJ_WORKER_DIR` or `MJ_WORKER_BINARY` at one, or configure the verified `MJ_WORKER_URL` and `MJ_WORKER_SHA256` fallback. The release installer and npm package supply both supported portable worker architectures automatically, so use one of those complete bundles unless you intend to build and manage workers yourself.
-
-```sh
-cargo install --locked brokk-mjolnir brokk-mj-worker
-```
-
-Add the local dictation sidecar when voice input is wanted:
-
-```sh
-cargo install --locked brokk-mjolnir brokk-mj-voice-worker
-```
-
-Cargo places the executables in its configured binary directory, normally `~/.cargo/bin`. Ensure that directory is on `PATH`.
-
 ## Build from source
 
-Clone the repository, enter it, and build the native headless controller for development:
+Mjolnir is written in Go. Building it needs Git, Python 3 and Go; `go/go.mod` names the Go version, and an older Go downloads that toolchain by itself. Clone the repository and build `mj` and the session worker for this machine:
 
 ```sh
 git clone https://github.com/BrokkAi/mjolnir.git
 cd mjolnir
-cargo build --release -p brokk-mjolnir
-./target/release/mj --version
+go/scripts/build.sh
+go/bin/mj --version
 ```
 
-The development wrapper builds the correct pair for the host:
+Use the script rather than a plain `go build`: it stamps the build's identity into both programs, and `mj` refuses a worker without that stamp. The result in `go/bin` is a development build. It refuses to start, replace, stop or migrate the daemon and store of your installed Mjolnir, so give it an instance of its own:
 
 ```sh
-scripts/run.sh --release -- --version
+go/bin/mj --instance dev
 ```
 
-On Linux this builds the controller natively and cross-compiles only
-`brokk-mj-worker` for the matching musl target. On macOS both binaries are
-native, enabling a local bare runtime without a Linux cross toolchain. Managed Linux
-targets from macOS still need a packaged worker or an explicit override.
-
-To install `mj` from a checkout together with the worker that container and remote targets need, run:
+`go/bin/mj-worker` runs local bare sessions. Container and remote targets need a Linux worker for the target's architecture beside `mj`, named `mj-worker-<target-triple>`. The Go module is pure Go, so it cross-compiles from any host:
 
 ```sh
-scripts/install.sh
+GOOS=linux GOARCH=arm64 MJ_GO_PACKAGES=./cmd/mj-worker MJ_GO_OUTPUT=go/bin/linux-arm64 go/scripts/build.sh
+cp go/bin/linux-arm64/mj-worker go/bin/mj-worker-aarch64-unknown-linux-musl
 ```
 
-The script builds the static Linux worker for the host architecture, builds `mj` and the dictation helper with the same `cargo build` invocations as `scripts/run.sh` so the two scripts share build caches, and places the worker beside the installed `mj` as `mj-worker-<target-triple>`. It builds the release profile unless you pass another, for example `scripts/install.sh --profile dev`. On macOS it also installs the native worker for a local bare runtime and builds the Linux worker through Docker or Podman when one is running. It installs into `~/.cargo/bin` unless `CARGO_INSTALL_ROOT` or `CARGO_HOME` names another root. Targets on another architecture still need the release installer or a manually built worker.
+For x86_64 targets use `GOARCH=amd64` and the name `mj-worker-x86_64-unknown-linux-musl`. The [configuration reference](/configuration/#process-and-path-overrides) covers the worker path and verified-download overrides.
 
-To build a portable worker manually, use:
+The dictation helper is a separate module and the one part that needs a C compiler:
 
 ```sh
-rustup target add x86_64-unknown-linux-musl
-cargo build --release --target x86_64-unknown-linux-musl \
-  -p brokk-mj-worker --bin mj-worker
+go -C go/voice-worker build -o ../bin/mj-voice-worker .
 ```
 
-On ARM64 Linux, substitute `aarch64-unknown-linux-musl`. Place a worker for
-another target architecture beside the controller as `mj-worker-<target-triple>`,
-for example `mj-worker-aarch64-unknown-linux-musl`. The [configuration
-reference](/configuration/#process-and-path-overrides) covers the worker path
-and verified-download overrides.
+It loads the system's audio library at run time, so no audio development headers are needed to build it.
 
-To work only on controller commands without launching sessions, use:
-
-```sh
-cargo run -p brokk-mjolnir -- --instance docs-dev --help
-```
-
-Building the optional voice worker on Linux requires ALSA development headers.
+Release archives are built by `go/scripts/package-release.sh`, which packages the programs above for the operating system it runs on.
 
 ## Verify the installation
 

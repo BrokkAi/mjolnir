@@ -1046,6 +1046,38 @@ type ViewerQueuedPrompt struct {
 	CreatedAt string                 `json:"created_at"`
 }
 
+// MarshalJSON omits the default prompt kind, matching serde's is_prompt predicate.
+func (p ViewerQueuedPrompt) MarshalJSON() ([]byte, error) {
+	type plain ViewerQueuedPrompt
+	if p.Kind != nil && p.Kind.IsPrompt() {
+		p.Kind = nil
+	}
+	return json.Marshal(plain(p))
+}
+
+// UnmarshalJSON decodes the externally tagged kind and defaults it to prompt.
+func (p *ViewerQueuedPrompt) UnmarshalJSON(data []byte) error {
+	var decoded struct {
+		ID        string          `json:"id"`
+		Kind      json.RawMessage `json:"kind" serde:"default"`
+		Text      string          `json:"text"`
+		CreatedAt string          `json:"created_at"`
+	}
+	if err := core.SerdeDecodeStruct(data, &decoded, true); err != nil {
+		return err
+	}
+	kind := core.QueuedCommandKind(core.QueuedCommandKindPrompt{})
+	if decoded.Kind != nil {
+		var err error
+		kind, err = core.UnmarshalQueuedCommandKindJSON(decoded.Kind)
+		if err != nil {
+			return err
+		}
+	}
+	*p = ViewerQueuedPrompt{ID: decoded.ID, Kind: kind, Text: decoded.Text, CreatedAt: decoded.CreatedAt}
+	return nil
+}
+
 // ViewerUserShell is one running user shell. Rust: deny_unknown_fields.
 type ViewerUserShell struct {
 	ID          string `json:"id"`

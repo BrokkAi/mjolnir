@@ -102,7 +102,7 @@ func TestControllerActionsRoundTripEveryWireVariantAndRefuseTheRest(t *testing.T
 		`{"action":"refresh-quota","profile_id":"p"}`,
 		`{"action":"check-availability"}`,
 		`{"action":"refresh-capacity","target_id":"t"}`,
-		`{"action":"resume","session_id":"s","workspace_id":"w","profile_id":"p","target_id":"t","queue":"keep","additional_mounts":null,"resource_allocation":null}`,
+		`{"action":"resume","session_id":"s","workspace_id":"w","profile_id":"p","target_id":"t","queue":"start","additional_mounts":null,"resource_allocation":null}`,
 		`{"action":"open","session_id":"s"}`,
 		`{"action":"prompt","session_id":"s","text":"hello"}`,
 		`{"action":"run-shell","session_id":"s","command":"ls"}`,

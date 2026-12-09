@@ -854,8 +854,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--hel",
         type=pathlib.Path,
-        default=REPO_ROOT / "target" / "debug" / "mj",
-        help="actual mj executable (default: target/debug/mj)",
+        default=REPO_ROOT / "go" / "bin" / "mj",
+        help="actual mj executable (default: go/bin/mj)",
     )
     parser.add_argument(
         "--worker-binary",

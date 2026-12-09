@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Adopt real container workers through the CLI across controller state loss.
 
-Build the dev mj and mj-worker with --features test-hooks. Every daemon, CLI
+Build mj and mj-worker with the test hooks
+(`GOFLAGS=-tags=mjtesthooks,testhooks go/scripts/build.sh`). Every daemon, CLI
 and worker belongs to this driver's private named instance. The ACP peer is the
 recorded reliability harness; turns are held by explicit release files.
 Ignored until brokkai/mjolnir#1603 fixes conflicting test-hooks worker stamps.

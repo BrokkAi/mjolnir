@@ -2,7 +2,11 @@
 
 package core
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
+)
 
 // ContainerUpgradePreview is an engine inspection, never an inference from
 // the daemon's own version.
@@ -19,6 +23,13 @@ type ContainerUpgradePreview struct {
 	// Settings is the container settings change this upgrade applies, if
 	// any.
 	Settings *ContainerSettingsChange `json:"settings,omitempty"`
+}
+
+// UnmarshalJSON refuses a missing or null required member as serde does;
+// target_image_id and settings are the Options.
+func (p *ContainerUpgradePreview) UnmarshalJSON(data []byte) error {
+	type plain ContainerUpgradePreview
+	return serdejson.Decode(data, (*plain)(p), serdejson.Options{RejectNull: true})
 }
 
 type ContainerSettingsChange struct {
@@ -40,6 +51,10 @@ func (c *ContainerSettingsChange) UnmarshalJSON(data []byte) error {
 	if err := requireFields(data, "mounts"); err != nil {
 		return err
 	}
+	// mounts is a Vec: serde refuses a present null.
+	if err := stateRefuseNullMembers(data, [][2]string{{"mounts", "a sequence"}}); err != nil {
+		return err
+	}
 	type plain ContainerSettingsChange
 	aux := struct {
 		*plain
@@ -57,4 +72,9 @@ const ContainerUpgradeWarning = "The existing workspace and build cache mounts w
 type ContainerUpgradeRequest struct {
 	Selection                    ContainerUpgradePreview `json:"selection"`
 	AcknowledgeWritableLayerLoss bool                    `json:"acknowledge_writable_layer_loss"`
+}
+
+func (r *ContainerUpgradeRequest) UnmarshalJSON(data []byte) error {
+	type plain ContainerUpgradeRequest
+	return serdejson.Decode(data, (*plain)(r), serdejson.Options{RejectNull: true})
 }

@@ -57,11 +57,19 @@ fi
 
 buildid=github.com/BrokkAi/mjolnir/go/internal/buildid
 core=github.com/BrokkAi/mjolnir/go/internal/core
+# The worker identity helper, relative to go/.
+worker_inputs_helper=../mj-core/worker_build_inputs.py
 
 fail() {
 	echo "build.sh: $*" >&2
 	exit 1
 }
+
+# Git Bash, MSYS and Cygwin name files as /d/a/..., which the shell turns
+# into a Windows path in a program's arguments but not inside a file the
+# program reads.
+windows_shell=false
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) windows_shell=true ;; esac
 
 trim() { # trim <text>: without leading and trailing whitespace, as Rust's str::trim
 	local text="$1"
@@ -122,8 +130,10 @@ if [[ -n "${MJ_WORKER_INPUTS_ID+set}" ]]; then
 	worker_inputs="$(full_digest "$(trim "$MJ_WORKER_INPUTS_ID")" "worker input identity must be a full 40-character digest")"
 elif $in_git; then
 	python=python3
-	case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) python=python ;; esac
-	worker_inputs="$("$python" ../mj-core/worker_build_inputs.py --package-root . \
+	if $windows_shell; then
+		python=python
+	fi
+	worker_inputs="$("$python" "$worker_inputs_helper" --package-root . \
 		--fallback-revision "${revision:-$(git rev-parse --verify 'HEAD^{commit}')}")" ||
 		fail "cannot compute the worker input identity"
 	worker_inputs="$(full_digest "$(trim "$worker_inputs")" "worker input identity must be a full 40-character digest")"
@@ -161,9 +171,16 @@ package main
 
 const workerBuildStampLiteral = "\\x00MJ-WORKER-BUILD:$version+$worker_inputs\\x00"
 EOF
+# Go reads the overlay's paths itself, so on Windows they must be Windows
+# paths (D:/a/...): written as /d/a/..., Go takes them for paths on the
+# current drive, matches no source file and builds a worker without its stamp.
+here="$PWD"
+if $windows_shell; then
+	here="$(cygpath -m "$PWD")"
+fi
 printf '{"Replace":{%s:%s}}\n' \
-	"$(json_string "$PWD/cmd/mj-worker/stamp.go")" \
-	"$(json_string "$PWD/$stamp/stamp.go")" >"$stamp/overlay.json"
+	"$(json_string "$here/cmd/mj-worker/stamp.go")" \
+	"$(json_string "$here/$stamp/stamp.go")" >"$stamp/overlay.json"
 
 # mj and mj-worker are pure Go. The optional mj-voice-worker sidecar needs cgo
 # (malgo) and lives in its own module, go/voice-worker; build it separately with
