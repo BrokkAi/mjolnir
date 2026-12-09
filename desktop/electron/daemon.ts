@@ -27,6 +27,9 @@ export interface LocalDaemon {
 /** A failure the person can act on; `message` is shown to them as written. */
 export class DaemonError extends Error {}
 
+/** No `mj` command exists on this computer, which the app can fix by installing it. */
+export class NotInstalledError extends DaemonError {}
+
 const EXECUTABLE = process.platform === 'win32' ? 'mj.exe' : 'mj';
 
 /**
@@ -67,10 +70,7 @@ export async function findMj(env: NodeJS.ProcessEnv = process.env): Promise<stri
     const candidate = join(directory, EXECUTABLE);
     if (await isExecutable(candidate)) return candidate;
   }
-  throw new DaemonError(
-    'Mjolnir is not installed on this computer: no `mj` command was found.\n' +
-      'Install it from https://github.com/BrokkAi/mjolnir, or connect to a daemon on another machine.',
-  );
+  throw new NotInstalledError('Mjolnir is not installed on this computer: no `mj` command was found.');
 }
 
 function run(command: MjCommand, args: string[], env: NodeJS.ProcessEnv): Promise<string> {

@@ -5,7 +5,7 @@
 // daemon refuses the session or stops answering, so a restarted local daemon
 // (new port, new viewer code) is found again in one place.
 
-import { cookiesFrom, DaemonError, discoverLocal, signIn, type Fetch, type MjCommand } from './daemon.ts';
+import { cookiesFrom, DaemonError, discoverLocal, NotInstalledError, signIn, type Fetch, type MjCommand } from './daemon.ts';
 
 export interface StoredConnection {
   id: string;
@@ -31,6 +31,8 @@ export interface ConnectionState {
   connections: ConnectionView[];
   activeId: string | null;
   error: string | null;
+  /** The error is that Mjolnir is not installed here, which the app offers to fix. */
+  notInstalled: boolean;
 }
 
 export interface Target {
@@ -55,6 +57,7 @@ export class Connections {
   private remotes: StoredConnection[] = [];
   private local: Target | null = null;
   private localError: string | null = null;
+  private localMissing = false;
   /** The discovery in flight, shared by every caller that needs it. */
   private discovering: Promise<void> | null = null;
   private started: Promise<void> | null = null;
@@ -97,6 +100,7 @@ export class Connections {
       connections,
       activeId: this.activeId === LOCAL_ID && !this.local ? null : this.activeId,
       error: this.activeId === LOCAL_ID ? this.localError : null,
+      notInstalled: this.activeId === LOCAL_ID && this.localMissing,
     };
   }
 
@@ -124,8 +128,10 @@ export class Connections {
           const cookie = await signIn(this.options.fetch, daemon.origin, daemon.viewerCode);
           this.local = { origin: daemon.origin, cookie };
           this.localError = null;
+          this.localMissing = false;
         } catch (error) {
           this.local = null;
+          this.localMissing = error instanceof NotInstalledError;
           this.localError = error instanceof DaemonError ? error.message : `Could not reach the local daemon: ${String(error)}`;
         } finally {
           this.discovering = null;

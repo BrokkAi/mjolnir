@@ -8,6 +8,7 @@ import { extname, join, normalize, sep } from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import { Connections, type Persisted, type StoredConnection } from './connections.ts';
 import { findMj, type Fetch } from './daemon.ts';
+import { installerFor, installMjolnir } from './installer.ts';
 import { forward, isDaemonPath } from './proxy.ts';
 
 const SCHEME = 'mj';
@@ -272,6 +273,19 @@ function registerIpc(): void {
     const wasActive = connections.state().activeId === id;
     await connections.remove(id);
     if (wasActive) window?.webContents.reload();
+  });
+  // One installation at a time: a second click joins the one that is running.
+  let installing: Promise<string | null> | null = null;
+  ipcMain.handle('mj:install', async () => {
+    installing ??= installMjolnir(daemonFetch, installerFor(process.platform), process.env, line => send('mj:install-output', line)).finally(() => {
+      installing = null;
+    });
+    const failure = await installing;
+    if (failure === null) {
+      await connections.select('local');
+      window?.webContents.reload();
+    }
+    return failure;
   });
   ipcMain.handle('mj:retry-local', async () => {
     await connections.select('local');

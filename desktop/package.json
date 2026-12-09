@@ -37,7 +37,7 @@
     "vite": "^6.3.0",
     "zustand": "^5.0.5"
   },
-  "productName": "Mjolnir",
+  "productName": "Mjolnir Desktop",
   "description": "Desktop client for Mjolnir, the control plane for coding-agent sessions.",
   "main": "dist-electron/main.cjs",
   "author": "Brokk, Inc.",
@@ -50,7 +50,7 @@
   },
   "build": {
     "appId": "ai.brokk.mjolnir.desktop",
-    "productName": "Mjolnir",
+    "productName": "Mjolnir Desktop",
     "copyright": "Copyright Brokk, Inc.",
     "directories": {
       "output": "release",

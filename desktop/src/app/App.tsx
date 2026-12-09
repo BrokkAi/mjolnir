@@ -150,6 +150,57 @@ function Welcome() {
 }
 
 /**
+ * First run for someone who installed only this app: offer to install Mjolnir
+ * with the project's own installer, and show what it prints while it runs.
+ */
+function InstallMjolnir({ onConnections }: { onConnections: () => void }) {
+  const [running, setRunning] = useState(false);
+  const [lines, setLines] = useState<string[]>([]);
+  const [failure, setFailure] = useState<string | null>(null);
+  const log = useRef<HTMLPreElement>(null);
+  useEffect(() => bridge?.onInstallOutput(line => setLines(current => [...current.slice(-200), line])), []);
+  useEffect(() => {
+    log.current?.scrollTo({ top: log.current.scrollHeight });
+  }, [lines.length]);
+  const install = async () => {
+    setRunning(true);
+    setFailure(null);
+    setLines([]);
+    const result = (await bridge?.install()) ?? null;
+    // On success the main process reloads the window, connected.
+    if (result !== null) {
+      setFailure(result);
+      setRunning(false);
+    }
+  };
+  return (
+    <main className="drag-region grid h-full place-items-center bg-bg p-6">
+      <div className="flex w-full max-w-lg flex-col items-center gap-3 text-center">
+        <p className="text-[17px] font-semibold">Install Mjolnir</p>
+        <p className="text-muted">
+          This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet.
+          Installing downloads the latest release from GitHub and places the <code className="rounded bg-raised px-1">mj</code> command in your user account. It does not need administrator rights.
+        </p>
+        <div className="no-drag flex gap-2">
+          <Button primary disabled={running} onClick={() => void install()}>
+            {running && <LoaderCircle size={13} className="animate-spin" aria-hidden />}
+            {running ? 'Installing…' : failure ? 'Try again' : 'Install Mjolnir'}
+          </Button>
+          <Button disabled={running} onClick={() => void bridge?.retryLocal()}>I installed it myself</Button>
+          <Button disabled={running} onClick={onConnections}>Use another machine…</Button>
+        </div>
+        {failure && <p role="alert" className="select-text whitespace-pre-wrap text-left text-[12px] text-danger">{failure}</p>}
+        {lines.length > 0 && (
+          <pre ref={log} aria-label="Installer output" className="no-drag max-h-48 w-full select-text overflow-y-auto whitespace-pre-wrap break-all rounded border border-line bg-surface p-2 text-left font-mono text-[11px] text-muted">
+            {lines.join('\n')}
+          </pre>
+        )}
+      </div>
+    </main>
+  );
+}
+
+/**
  * Shown until the first snapshot arrives. A local daemon is signed in to by
  * the main process; any other daemon asks for its viewer code here, with the
  * same form the browser viewer uses.
@@ -175,6 +226,7 @@ function Boot({ onConnections }: { onConnections: () => void }) {
       </div>
     );
   }
+  if (bridge && connection?.notInstalled) return <InstallMjolnir onConnections={onConnections} />;
   const message = noDaemon ?? (error ? `Could not reach the Mjolnir daemon: ${error}` : null);
   return (
     <main className="drag-region grid h-full place-items-center bg-bg p-6">

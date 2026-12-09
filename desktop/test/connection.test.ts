@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { Connections, type Persisted } from '../electron/connections.ts';
 import { parseApiInfo, parseViewerCode, DaemonError } from '../electron/daemon.ts';
 import { forward } from '../electron/proxy.ts';
+import { installMjolnir } from '../electron/installer.ts';
 import { fakeMj, startFakeDaemon } from './fake-daemon.ts';
 
 async function setup(code = '111111') {
@@ -159,4 +160,22 @@ test('a remote daemon is never rediscovered or signed in to behind the person\'s
     await daemon.close();
     await remote.close();
   }
+});
+
+test('the installer script is fed on standard input while its output is read, and a failure carries its last lines', { skip: process.platform === 'win32' }, async () => {
+  // Prints more than a pipe holds before it reads the rest of its own text,
+  // which deadlocks a runner that writes the whole script before reading.
+  const script = `head -c 200000 /dev/zero | tr '\\0' 'x' | fold -w 100\necho\necho "installed to $MJOLNIR_INSTALL_DIR"\n${'# padding\n'.repeat(20000)}echo done\n`;
+  const lines: string[] = [];
+  const served = async () => new Response(script);
+  const command = { url: 'https://example.invalid/install.sh', program: 'bash', args: ['-s'] };
+  assert.equal(await installMjolnir(served, command, { ...process.env, MJOLNIR_INSTALL_DIR: '/somewhere' }, line => lines.push(line)), null);
+  // 2000 lines of 100, the line that ends them, and the two echoes.
+  assert.equal(lines.filter(line => line.length === 100).length, 2000);
+  assert.deepEqual(lines.slice(-2), ['installed to /somewhere', 'done']);
+
+  const failing = async () => new Response('echo "release v9 is missing the checksum" >&2\nexit 3\n');
+  const failure = await installMjolnir(failing, command, process.env, () => undefined);
+  assert.match(failure ?? '', /exit 3\)\.\nrelease v9 is missing the checksum$/);
+  assert.match((await installMjolnir(async () => new Response('gone', { status: 404 }), command, process.env, () => undefined)) ?? '', /HTTP 404/);
 });

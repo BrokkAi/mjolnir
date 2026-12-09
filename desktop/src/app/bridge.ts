@@ -15,6 +15,8 @@ export interface ConnectionState {
   activeId: string | null;
   /** Why no daemon is connected, when none is. */
   error: string | null;
+  /** The error is that Mjolnir is not installed on this computer. */
+  notInstalled: boolean;
 }
 
 export interface DesktopBridge {
@@ -28,6 +30,9 @@ export interface DesktopBridge {
   remove(id: string): Promise<void>;
   /** Look for the local daemon again, starting it if needed. */
   retryLocal(): Promise<void>;
+  /** Install Mjolnir with the project's installer. Resolves with what went wrong, or null; on success the window reloads connected. */
+  install(): Promise<string | null>;
+  onInstallOutput(handler: (line: string) => void): () => void;
   openExternal(url: string): Promise<void>;
   setAttention(count: number): void;
   notify(input: { title: string; body: string; sessionId: string }): void;

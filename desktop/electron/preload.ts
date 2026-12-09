@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld('mjDesktop', {
   add: (input: { name: string; url: string }) => ipcRenderer.invoke('mj:add', input),
   remove: (id: string) => ipcRenderer.invoke('mj:remove', id),
   retryLocal: () => ipcRenderer.invoke('mj:retry-local'),
+  install: () => ipcRenderer.invoke('mj:install'),
+  onInstallOutput: (handler: (line: string) => void) => listen('mj:install-output', handler),
   openExternal: (url: string) => ipcRenderer.invoke('mj:open-external', url),
   setAttention: (count: number) => ipcRenderer.send('mj:attention', count),
   notify: (input: { title: string; body: string; sessionId: string }) => ipcRenderer.send('mj:notify', input),
