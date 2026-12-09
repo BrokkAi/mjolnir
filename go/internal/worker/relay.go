@@ -326,11 +326,15 @@ func (r *RelayReleases) Changed(ctx context.Context) error {
 	for {
 		// Subscribe before reading, so a release after the read wakes the wait.
 		changed, stop := r.watch.Subscribe()
-		_, version, _ := r.watch.Read()
+		_, version, closed := r.watch.Read()
 		if version != r.seen {
 			stop()
 			r.seen = version
 			return nil
+		}
+		if closed {
+			stop()
+			return async.ErrChannelClosed
 		}
 		select {
 		case <-changed:
