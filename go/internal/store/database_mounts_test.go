@@ -42,6 +42,9 @@ func TestRememberWindowsProjectHistoryKeepsDistinctPrefixes(t *testing.T) {
 	if !core.HostPathEqual(`C:\work\repo`, `C:/work/repo`) {
 		t.Fatal("Windows root separators should compare equal")
 	}
+	if !core.HostPathEqual(`\\server\share\repo`, `//server/share/repo`) {
+		t.Fatal("Windows UNC separators should compare equal")
+	}
 	path := dtDatabase(t, "windows-history.sqlite3")
 	dtOK(t, rememberSources(path, "project:local", []string{`\\server\share\repo`, `\server\share\repo`}))
 	connection := dtOpen(t, path)

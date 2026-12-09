@@ -384,6 +384,26 @@ func pathFileName(path string) (string, bool) {
 	return components[len(components)-1].text, true
 }
 
+// canonicalWindowsPrefix preserves verbatim spelling while normalizing
+// separators in other Windows prefixes. Disk letters compare case-insensitively.
+func canonicalWindowsPrefix(prefix string) (bool, string) {
+	verbatim := strings.HasPrefix(prefix, `\\?\`)
+	if !verbatim {
+		prefix = strings.ReplaceAll(prefix, "/", `\`)
+	}
+	drive := 0
+	if verbatim {
+		drive = 4
+	}
+	if len(prefix) == drive+2 && prefix[drive+1] == ':' {
+		letter := prefix[drive]
+		if letter >= 'a' && letter <= 'z' {
+			prefix = prefix[:drive] + string(letter-'a'+'A') + prefix[drive+1:]
+		}
+	}
+	return verbatim, prefix
+}
+
 // comparePaths is Rust's `Path` ordering, which compares by component.
 // Paths that compare 0 are what Rust's `Path ==` calls equal: a trailing or
 // repeated separator, or an inner `.`, does not make two paths differ.
@@ -396,7 +416,19 @@ func comparePaths(a, b string) int {
 		if left[i].kind == pathComponentRootDir {
 			continue
 		}
-		if order := strings.Compare(left[i].text, right[i].text); order != 0 {
+		a, b := left[i].text, right[i].text
+		if runtime.GOOS == "windows" && left[i].kind == pathComponentPrefix {
+			av, an := canonicalWindowsPrefix(a)
+			bv, bn := canonicalWindowsPrefix(b)
+			if av != bv {
+				if av {
+					return -1
+				}
+				return 1
+			}
+			a, b = an, bn
+		}
+		if order := strings.Compare(a, b); order != 0 {
 			return order
 		}
 	}
