@@ -1476,3 +1476,12 @@ Usage: mj-worker microvm <COMMAND>
 
 For more information, try '--help'.
 exit=125
+=== run --name a --name b --zzz
+error: unexpected argument '--zzz' found
+
+  tip: to pass '--zzz' as a value, use '-- --zzz'
+
+Usage: mj-worker microvm run [OPTIONS] --name <NAME> <IMAGE> [COMMAND]...
+
+For more information, try '--help'.
+exit=125

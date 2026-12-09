@@ -121,6 +121,75 @@ func TestGoldenMissingValueListsThePossibleValues(t *testing.T) {
 	assertParseErrorGolden(t, "missing-value-of-enumerated-option", "", []string{"--instance", "go-port-golden", "new", "--oracle"})
 }
 
+// The command line is read word by word as clap reads it, and a mistake
+// prints clap's tips and the usage of the arguments given. The files were
+// captured from the Rust mj built at the same commit, with the same command
+// lines and variables. Until the Go build read the command line itself, an
+// option took a following option as its value (`mj daemon fence --to --help`
+// fenced the store as moved to "--help"), `--help` lost to a later mistake,
+// no error carried a tip, and MJ_NO_SPLASH=1 was accepted.
+//
+// Hard-won: #1885: the first black-box comparison of the two builds found 3501 of 6075 command lines answered differently
+func TestGoldenUsageErrorsReadTheCommandLineAsClapDoes(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		environment map[string]string
+		args        []string
+	}{
+		{"option-then-option", nil, []string{"daemon", "fence", "--to", "--help"}},
+		{"option-then-unknown-short", nil, []string{"--instance", "-1", "sessions"}},
+		{"repeated-option-before-unknown", nil, []string{"--instance", "a", "--instance", "b", "--zzz"}},
+		{"similar-argument", nil, []string{"sessions", "--jsonx", "--all"}},
+		{"similar-subcommands", nil, []string{"imag"}},
+		{"argument-of-a-later-subcommand", nil, []string{"--json", "sessions"}},
+		{"similar-value", nil, []string{"new", "--oracle", "enable"}},
+		{"missing-subcommand", nil, []string{"daemon", "--no-splash"}},
+		{"help-of-unknown-subcommand", nil, []string{"help", "daemon", "zzz"}},
+		{"help-of-help-subcommand", nil, []string{"help", "help", "zzz"}},
+		{"flag-given-a-value-names-the-argument-group", nil, []string{"--no-splash", "--instance=a", "--no-splash=zzz"}},
+		{"empty-path", nil, []string{"go", "--path="}},
+		{"subcommand-after-escape", nil, []string{"--", "sessions"}},
+		{"unknown-short-names-the-escape", nil, []string{"prompt", "-Z"}},
+		{"conflict-with-a-group", nil, []string{"move", "--session", "s", "--cancel", "--target", "t"}},
+		{"required-when-another-has-a-value", nil, []string{"export", "--session", "s", "--kind", "branch"}},
+		{"hyphen-value-of-an-option", nil, []string{"migrate", "--ssh-arg", "-oPort=1", "--zzz"}},
+		{"trailing-command-missing-its-option", nil, []string{"daemon-wait-exit", "prog", "--exit-dir", "d"}},
+		{"environment-flag-value", map[string]string{"MJ_NO_SPLASH": "1"}, []string{"sessions"}},
+		{"environment-flag-counts-as-given", map[string]string{"MJ_NO_SPLASH": "true"}, []string{"daemon"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assertParseErrorGoldenIn(t, test.name, test.environment, test.args)
+		})
+	}
+}
+
+// Help and the version answer where they stand on the command line: a
+// mistake after them is never read, and one before them wins.
+func TestHelpAndVersionAnswerWhereTheyStand(t *testing.T) {
+	unsetHelpEnvironment(t)
+	for _, test := range []struct {
+		args   []string
+		golden string
+	}{
+		{[]string{"--help", "--zzz"}, "root-help.golden"},
+		{[]string{"-hZ"}, "root-help-short.golden"},
+		{[]string{"--help", "--version"}, "root-help.golden"},
+		{[]string{"sessions", "--json", "--help", "--zzz"}, filepath.Join("help", "sessions.txt")},
+		{[]string{"help", "sessions"}, filepath.Join("help", "sessions.txt")},
+		{[]string{"daemon", "help", "stop"}, filepath.Join("help", "daemon_stop.txt")},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := Main(test.args, &stdout, &stderr, DaemonHooks{}); code != 0 {
+			t.Fatalf("%q: exit %d: %s", test.args, code, stderr.String())
+		}
+		assertGolden(t, test.golden, stdout.String())
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Main([]string{"--version", "--help", "--zzz"}, &stdout, &stderr, DaemonHooks{}); code != 0 || stdout.String() != "mj "+Version+"\n" {
+		t.Fatalf("--version --help --zzz: exit %d, printed %q, %q", code, stdout.String(), stderr.String())
+	}
+}
+
 // The files in testdata/error-report were captured from the Rust mj at the
 // pinned commit, run from this directory with its own MJ_DATA_DIR and
 // MJ_CONFIG_DIR and the same command lines. A failed command prints anyhow's
@@ -165,9 +234,20 @@ func TestGoldenFailedCommandsReportTheirErrorsAsTheRustBuild(t *testing.T) {
 // prints for the failure with testdata/usage-errors/<name>.txt.
 func assertParseErrorGolden(t *testing.T, name, instance string, args []string) {
 	t.Helper()
-	unsetHelpEnvironment(t)
+	environment := map[string]string{}
 	if instance != "" {
-		t.Setenv("MJ_INSTANCE", instance)
+		environment["MJ_INSTANCE"] = instance
+	}
+	assertParseErrorGoldenIn(t, name, environment, args)
+}
+
+// assertParseErrorGoldenIn is assertParseErrorGolden with the variables the
+// command line reads set as environment gives them.
+func assertParseErrorGoldenIn(t *testing.T, name string, environment map[string]string, args []string) {
+	t.Helper()
+	unsetHelpEnvironment(t)
+	for variable, value := range environment {
+		t.Setenv(variable, value)
 	}
 	_, err := parseCommandLine(args)
 	if err == nil {

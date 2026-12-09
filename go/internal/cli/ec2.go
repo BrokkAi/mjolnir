@@ -10,7 +10,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -39,8 +38,10 @@ type ec2AwsArgs struct {
 
 // bind declares the flattened AWS options on meta.
 func (args *ec2AwsArgs) bind(meta *clapCommand) {
-	meta.option("region", "AWS region. Omitted uses the saved host's region or the AWS default", storeOptional(&args.region))
-	meta.option("aws_profile", "AWS CLI credential profile (independent of an mj harness profile)", storeOptional(&args.awsProfile))
+	meta.flatten("AwsArgs", func() {
+		meta.option("region", "AWS region. Omitted uses the saved host's region or the AWS default", storeOptional(&args.region))
+		meta.option("aws_profile", "AWS CLI credential profile (independent of an mj harness profile)", storeOptional(&args.awsProfile))
+	})
 }
 
 // ec2Runtime is the host runtime `mj ec2 create` installs.
@@ -151,15 +152,6 @@ func (ec2CommandList) isEc2Command()    {}
 func (ec2CommandDestroy) isEc2Command() {}
 func (ec2CommandTune) isEc2Command()    {}
 
-// appendDelimited is clap's `value_delimiter = ','`: each value given is
-// split at commas into several.
-func appendDelimited(target *[]string) func(string) error {
-	return func(raw string) error {
-		*target = append(*target, strings.Split(raw, ",")...)
-		return nil
-	}
-}
-
 // bind declares the ec2 subcommands on cmd; run runs the parsed command.
 func (args *ec2Args) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
@@ -169,10 +161,10 @@ func (args *ec2Args) bind(cmd *cobra.Command, run func() error) {
 	createCmd := subcommand("create", "Launch a host (Ubuntu with rootless Podman, or Amazon Linux with Nitro Sandboxes) and add an SSH machine/target. Charges continue until you stop or destroy the VM")
 	meta.subcommand(createCmd)
 	createClap := clapOf(createCmd)
-	createClap.positional("instance_type", "Instance types in preference order (comma-separated). Also accepts --type", appendDelimited(&create.instanceType),
-		multiple(), requiredUnlessPresent("types"), conflictsWith("types"))
-	createClap.option("types", "Instance types in preference order; repeat or separate with commas", appendDelimited(&create.types),
-		withLong("type"), multiple(), requiredUnlessPresent("instance_type"))
+	createClap.positional("instance_type", "Instance types in preference order (comma-separated). Also accepts --type", appendString(&create.instanceType),
+		multiple(), valueDelimiter(","), requiredUnlessPresent("types"), conflictsWith("types"))
+	createClap.option("types", "Instance types in preference order; repeat or separate with commas", appendString(&create.types),
+		withLong("type"), multiple(), valueDelimiter(","), requiredUnlessPresent("instance_type"))
 	createClap.option("runtime", "Host runtime to install. Nitro hosts run workloads in isolated microVMs", func(raw string) error {
 		create.runtime = ec2Runtime(raw)
 		return nil
@@ -181,10 +173,10 @@ func (args *ec2Args) bind(cmd *cobra.Command, run func() error) {
 	createClap.option("memory_gib", "Default memory in GiB for each session container", storeU32(&create.memoryGiB, 1), required())
 	createClap.option("mbx_remote", "Read-only S3 build cache for Nitro sandboxes, as s3://bucket/prefix", storeOptional(&create.mbxRemote))
 	createClap.option("mbx_remote_region", "Region of the S3 bucket. Defaults to the Nitro host's region", storeOptional(&create.mbxRemoteRegion))
-	createClap.option("zone", "Zones in preference order; repeat or separate with commas. Listed regions without explicit zones try all available ordinary zones", appendDelimited(&create.zone),
-		multiple(), requiredUnlessPresent("region"))
-	createClap.option("region", "Regions in preference order; repeat or separate with commas. Omitted infers regions from --zone. Tries regions, then types, then zones", appendDelimited(&create.region),
-		multiple())
+	createClap.option("zone", "Zones in preference order; repeat or separate with commas. Listed regions without explicit zones try all available ordinary zones", appendString(&create.zone),
+		multiple(), valueDelimiter(","), requiredUnlessPresent("region"))
+	createClap.option("region", "Regions in preference order; repeat or separate with commas. Omitted infers regions from --zone. Tries regions, then types, then zones", appendString(&create.region),
+		multiple(), valueDelimiter(","))
 	createClap.option("aws_profile", "AWS CLI credential profile (independent of an mj harness profile)", storeOptional(&create.awsProfile))
 	createClap.option("name", "Machine and target name. Omitted generates a unique name", storeOptional(&create.name))
 	createClap.option("subnet", "Public subnet in the selected zone. Omitted uses its default subnet", storeOptional(&create.subnet))

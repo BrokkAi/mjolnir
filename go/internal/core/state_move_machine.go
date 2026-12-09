@@ -813,16 +813,16 @@ func DestinationTeardownConfirmed(preparedCleaned bool, current *SessionRecord, 
 		reflect.DeepEqual(current.Target, previous.Target)
 }
 
-// moveSelectionEqual is Rust's derived PartialEq on MoveSelection: two
+// MoveSelectionEqual is Rust's derived PartialEq on MoveSelection: two
 // selections are equal when they serialize the same.
-func moveSelectionEqual(a, b *MoveSelection) bool {
+func MoveSelectionEqual(a, b *MoveSelection) bool {
 	left, leftErr := SerdeJSON(a)
 	right, rightErr := SerdeJSON(b)
 	return leftErr == nil && rightErr == nil && bytes.Equal(left, right)
 }
 
 func MatchesMoveRetrySelection(operation *MoveOperation, requested *MoveSelection) bool {
-	if moveSelectionEqual(&operation.Selection, requested) {
+	if MoveSelectionEqual(&operation.Selection, requested) {
 		return true
 	}
 	if !FailedMoveHasOnlyItsSource(operation) {
@@ -831,7 +831,7 @@ func MatchesMoveRetrySelection(operation *MoveOperation, requested *MoveSelectio
 	// The requested selection with the Move's own delegation policy.
 	adjusted := *requested
 	adjusted.Subagents = operation.Selection.Subagents
-	return moveSelectionEqual(&operation.Selection, &adjusted)
+	return MoveSelectionEqual(&operation.Selection, &adjusted)
 }
 
 func RetryMoveOperation(operation *MoveOperation, source *SessionRecord, requested *MoveSelection) bool {

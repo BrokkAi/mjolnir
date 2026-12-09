@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -189,6 +190,60 @@ func TestForbiddenImportBoundaries(t *testing.T) {
 			if !slices.Contains(allowed, dep) {
 				t.Errorf("%s directly imports %s, outside its allowed workspace imports %v", pkg, dep, allowed)
 			}
+		}
+	}
+}
+
+// workerBuildInputs is the path list go/scripts/build.sh hashes into the
+// worker's build identity, as written: paths relative to the repository root.
+func workerBuildInputs(t *testing.T) []string {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join("..", "..", "worker-build-inputs.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for line := range strings.SplitSeq(string(text), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") {
+			paths = append(paths, line)
+		}
+	}
+	return paths
+}
+
+// The Go form of mj-core's
+// worker_input_paths_cover_the_normal_and_build_dependency_closure: a package
+// the worker is built from but the list omits could change without the
+// worker's identity changing, and the daemon would keep running the old
+// worker as if it were current. The graph ignores build tags, so a package
+// only the Windows or macOS worker imports must be listed too: every
+// platform's build stamps the same identity.
+func TestWorkerBuildInputsCoverEveryPackageTheWorkerImports(t *testing.T) {
+	inputs := workerBuildInputs(t)
+	for _, required := range []string{"go/go.mod", "go/go.sum"} {
+		if !slices.Contains(inputs, required) {
+			t.Errorf("%s is missing from worker-build-inputs.txt", required)
+		}
+	}
+	graph := workspaceImports(t)
+	const worker = "cmd/mj-worker"
+	if len(graph[worker]) == 0 {
+		t.Fatalf("the import graph has no imports for %s; the walk is not reaching it", worker)
+	}
+	visited := map[string]bool{}
+	pending := []string{worker}
+	for len(pending) > 0 {
+		pkg := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if visited[pkg] {
+			continue
+		}
+		visited[pkg] = true
+		pending = append(pending, graph[pkg]...)
+		if !slices.Contains(inputs, "go/"+pkg) {
+			t.Errorf("worker dependency %s is missing from worker-build-inputs.txt\n\t%s",
+				pkg, strings.Join(shortestImportChain(graph, worker, pkg), " -> "))
 		}
 	}
 }

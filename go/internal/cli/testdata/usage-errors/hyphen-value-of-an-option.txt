@@ -1,0 +1,7 @@
+error: unexpected argument '--zzz' found
+
+  tip: to pass '--zzz' as a value, use '-- --zzz'
+
+Usage: mj migrate --ssh-arg <SSH_ARG> <DESTINATION>
+
+For more information, try '--help'.

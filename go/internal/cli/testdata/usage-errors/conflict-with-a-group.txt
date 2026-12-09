@@ -1,0 +1,8 @@
+error: the argument '--cancel' cannot be used with:
+  --target <TARGET>
+  --profile <PROFILE>
+  --cpus <CPUS>
+
+Usage: mj move --session <SESSION> --cancel
+
+For more information, try '--help'.

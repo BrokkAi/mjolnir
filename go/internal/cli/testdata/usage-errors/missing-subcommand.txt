@@ -1,0 +1,6 @@
+error: 'mj daemon' requires a subcommand but one was not provided
+  [subcommands: endpoint, afk, status, stop, restart, fence, unfence, help]
+
+Usage: mj daemon [OPTIONS] <COMMAND>
+
+For more information, try '--help'.

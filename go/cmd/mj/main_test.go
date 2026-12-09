@@ -113,12 +113,20 @@ func buildMJ(into *mjBuild) error {
 	if err != nil {
 		return err
 	}
-	// The worker input digest is the Git tree of this Go module, as in
-	// go/scripts/build.sh.
-	inputs, err := git("rev-parse", "HEAD:./")
-	if err != nil {
-		return err
+	// The worker input digest comes from the helper go/scripts/build.sh
+	// runs, over the paths in go/worker-build-inputs.txt.
+	python := "python3"
+	if runtime.GOOS == "windows" {
+		python = "python"
 	}
+	helper := exec.Command(python, filepath.Join(module, "..", "mj-core", "worker_build_inputs.py"),
+		"--package-root", module, "--fallback-revision", revision)
+	helper.Stderr = os.Stderr
+	digest, err := helper.Output()
+	if err != nil {
+		return fmt.Errorf("worker input identity helper: %w", err)
+	}
+	inputs := strings.TrimSpace(string(digest))
 	bin := filepath.Join(module, "bin")
 	if err := os.MkdirAll(bin, 0o777); err != nil {
 		return err

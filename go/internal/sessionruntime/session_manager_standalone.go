@@ -262,10 +262,12 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 		}
 	}
 	protocol := client.ProtocolVersion()
+	// Rust's `.await.context(..)??` names only a failed task; the store's own
+	// error passes through as it is. relayBlocking does the same.
 	if _, err := relayBlocking(ctx, "record negotiated worker protocol", func() (struct{}, error) {
 		return struct{}{}, store.RecordOperatorAwayWorkerProtocol(sessionID, projectionGeneration, protocol)
 	}); err != nil {
-		return nil, fmt.Errorf("record negotiated worker protocol: %w", err)
+		return nil, err
 	}
 	attach := "attach"
 	lifetime, cancelLifetime := context.WithCancel(context.Background())
@@ -332,7 +334,7 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 		if _, err := relayBlocking(ctx, "backfill relay title task failed", func() (struct{}, error) {
 			return struct{}{}, store.SetSessionACPTitleAtProjection(session, generation, loadedOrdinal, digest, title)
 		}); err != nil {
-			return nil, fmt.Errorf("backfill relay title task failed: %w", err)
+			return nil, err
 		}
 	}
 	status, err := connection.Client.CommandRetentionStatus(ctx)
@@ -342,7 +344,7 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 	if status != nil && (status.Active || len(status.CommandIDs) != 0) {
 		reconciled, err := reconcileCommandRetentionOwners(ctx, target.SessionID, status)
 		if err != nil {
-			return nil, fmt.Errorf("reconcile command retention owners: %w", err)
+			return nil, err
 		}
 		// Catch-up has validated this store against the worker before any
 		// receipt protection changes. Existing pins and the legacy hold
@@ -381,7 +383,7 @@ type legacyRetention struct {
 // cleared by this read.
 func reconcileCommandRetentionOwners(ctx context.Context, sessionID string, status *CommandRetentionStatus) (retentionReconciliation, error) {
 	legacyPending := status.Active
-	return relayBlocking(ctx, "reconcile command retention owners task failed", func() (retentionReconciliation, error) {
+	return relayBlocking(ctx, "reconcile command retention owners", func() (retentionReconciliation, error) {
 		operation, err := store.LoadMoveOperation(sessionID)
 		if err != nil {
 			return retentionReconciliation{}, err

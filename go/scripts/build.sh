@@ -111,13 +111,22 @@ elif [[ -n "${MJ_BUILD_REVISION+set}" ]] && $in_git; then
 	fi
 fi
 
-# The worker input digest: the Git tree of this Go module at HEAD, which
-# holds every input of the Go worker, so uncommitted changes are not
-# reflected, matching the revision. Without Git the commit stands in.
+# The worker input digest: a digest of the committed Git objects of the paths
+# in worker-build-inputs.txt, which are what the Go worker is built from, so
+# a commit that changes only the CLI, the dashboard or the daemon leaves the
+# worker's identity alone and the daemon keeps its running workers.
+# Uncommitted changes are not reflected, matching the revision. The helper
+# is the Rust build's (mj-build-id/build.rs runs it for mj-core's list), so
+# one program decides both identities. Without Git the commit stands in.
 if [[ -n "${MJ_WORKER_INPUTS_ID+set}" ]]; then
 	worker_inputs="$(full_digest "$(trim "$MJ_WORKER_INPUTS_ID")" "worker input identity must be a full 40-character digest")"
 elif $in_git; then
-	worker_inputs="$(full_digest "$(git rev-parse --verify 'HEAD:./')" "worker input identity must be a full 40-character digest")"
+	python=python3
+	case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) python=python ;; esac
+	worker_inputs="$("$python" ../mj-core/worker_build_inputs.py --package-root . \
+		--fallback-revision "${revision:-$(git rev-parse --verify 'HEAD^{commit}')}")" ||
+		fail "cannot compute the worker input identity"
+	worker_inputs="$(full_digest "$(trim "$worker_inputs")" "worker input identity must be a full 40-character digest")"
 else
 	worker_inputs="$revision"
 fi

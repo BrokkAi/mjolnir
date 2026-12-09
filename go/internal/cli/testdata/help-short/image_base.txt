@@ -1,0 +1,12 @@
+Print a Containerfile baking every pinned harness into a base image
+
+Usage: mj image base [OPTIONS] --base <BASE> --platform <PLATFORM>
+
+Options:
+      --base <BASE>          Base image reference pinned by SHA-256 digest
+  -i, --instance <NAME>      Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
+      --no-splash            Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
+      --platform <PLATFORM>  Target platform, such as linux/amd64 or linux/arm64
+      --user <USER>          User restored after installation; defaults to root [default: ""]
+      --workdir <WORKDIR>    Working directory for the resulting image; defaults to / [default: /]
+  -h, --help                 Print help

@@ -28,7 +28,7 @@ type migratePinArgs struct {
 
 func (args *migratePinArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
-	meta.option("db", "", storeString(&args.db), required())
+	meta.option("db", "", storeString(&args.db), required(), pathValue())
 	leaf(cmd, run)
 }
 
@@ -40,8 +40,8 @@ type migrateReceiveArgs struct {
 
 func (args *migrateReceiveArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
-	meta.option("data_dir", "", storeOptional(&args.dataDir))
-	meta.option("config_dir", "", storeOptional(&args.configDir))
+	meta.option("data_dir", "", storeOptional(&args.dataDir), pathValue())
+	meta.option("config_dir", "", storeOptional(&args.configDir), pathValue())
 	leaf(cmd, run)
 }
 
@@ -99,11 +99,11 @@ func (args *migrateArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.positional("destination", "Configured SSH machine ID or OpenSSH destination for the new host", storeString(&args.destination), required())
 	meta.option("source_host", "Stable SSH destination that the new host can use to reach this host", storeOptional(&args.sourceHost))
 	meta.option("source_machine_id", "Machine ID to assign to this host in the migrated configuration", storeOptional(&args.sourceMachineID))
-	meta.option("source_ssh_arg", "OpenSSH argument used from the destination to reach this host (repeatable)", appendString(&args.sourceSSHArg), multiple())
-	meta.option("ssh_arg", "OpenSSH argument used to reach the destination (repeatable)", appendString(&args.sshArg), multiple())
+	meta.option("source_ssh_arg", "OpenSSH argument used from the destination to reach this host (repeatable)", appendString(&args.sourceSSHArg), multiple(), allowHyphenValues())
+	meta.option("ssh_arg", "OpenSSH argument used to reach the destination (repeatable)", appendString(&args.sshArg), multiple(), allowHyphenValues())
 	meta.option("dest_instance", "Destination instance name", storeOptional(&args.destInstance))
-	meta.option("dest_data_dir", "Override the destination data directory", storeOptional(&args.destDataDir))
-	meta.option("dest_config_dir", "Override the destination configuration directory", storeOptional(&args.destConfigDir))
+	meta.option("dest_data_dir", "Override the destination data directory", storeOptional(&args.destDataDir), pathValue())
+	meta.option("dest_config_dir", "Override the destination configuration directory", storeOptional(&args.destConfigDir), pathValue())
 	meta.option("remote_command", "Path to the mj executable on the destination", storeString(&args.remoteCommand), defaultValue("mj"))
 	meta.flag(&args.dryRun, "dry_run", "Inspect and report the migration without changing either host")
 	meta.flag(&args.includeLogs, "include_logs", "Copy logs, diagnostics, backups, and other optional data")

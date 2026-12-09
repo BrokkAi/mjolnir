@@ -533,15 +533,6 @@ func (c *Controller) validateMoveDestinationPaths(source *core.SessionRecord, ta
 	return rawToWorkspaceConversion{}, false, nil
 }
 
-// moveSelectionSerializesEqual is Rust's derived PartialEq on MoveSelection:
-// two selections are equal when they serialize the same (core keeps the same
-// comparison unexported).
-func moveSelectionSerializesEqual(a *core.MoveSelection, b *core.MoveSelection) bool {
-	left, leftErr := core.SerdeJSON(a)
-	right, rightErr := core.SerdeJSON(b)
-	return leftErr == nil && rightErr == nil && string(left) == string(right)
-}
-
 func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion *core.RawConversionPreview) (bool, []core.MaterializedQueuedPrompt, string, error) {
 	source := c.State.Sessions.GetShared(selection.SessionID)
 	if source == nil {
@@ -556,7 +547,7 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 		return false, nil, "", err
 	}
 	if operation != nil && operation.QueueAdmissionStarted && !operation.QueueAdmissionFinished {
-		if !moveSelectionSerializesEqual(&operation.Selection, selection) {
+		if !core.MoveSelectionEqual(&operation.Selection, selection) {
 			return false, nil, "", errors.New("queue admission is incomplete on the live destination; retry that move before selecting another destination")
 		}
 		var capturedPrompts []core.CanonicalQueuedPrompt

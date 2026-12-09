@@ -25,7 +25,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -100,12 +99,13 @@ func readKimiManagedProvider(path string) (kimiManagedProviderConfig, error) {
 	if err != nil {
 		return kimiManagedProviderConfig{}, fmt.Errorf("read %s: %w", path, err)
 	}
-	if !utf8.Valid(contents) {
-		return kimiManagedProviderConfig{}, fmt.Errorf("decode Kimi Code configuration %s: invalid utf-8 sequence", path)
+	text, err := loginFromUTF8(contents)
+	if err != nil {
+		return kimiManagedProviderConfig{}, fmt.Errorf("decode Kimi Code configuration %s: %w", path, err)
 	}
 	var document map[string]any
-	if _, err := core.DecodeTOML(string(contents), &document); err != nil {
-		return kimiManagedProviderConfig{}, fmt.Errorf("parse Kimi Code configuration %s: %w", path, err)
+	if _, err := core.DecodeTOML(text, &document); err != nil {
+		return kimiManagedProviderConfig{}, fmt.Errorf("parse Kimi Code configuration %s: %w", path, core.TOMLDocumentError(text, err))
 	}
 	providers, _ := document["providers"].(map[string]any)
 	provider, ok := providers["managed:kimi-code"].(map[string]any)

@@ -72,28 +72,6 @@ func admissionOutcome(status string) core.MoveOutcome {
 	}
 }
 
-// admissionSkipIfUnported skips the test when err says a stub of a unit that
-// has not landed yet ran inside a task: such a panic reaches the caller as an
-// error, not as a panic skipWhenUnported could catch.
-func admissionSkipIfUnported(t *testing.T, err error) {
-	t.Helper()
-	if err == nil {
-		return
-	}
-	if _, stub, found := strings.Cut(errorChainText(err), "unported: "); found {
-		t.Skipf("needs %s (not yet ported)", stub)
-	}
-}
-
-// admissionUnwrap is `Result::unwrap`.
-func admissionUnwrap(t *testing.T, err error) {
-	t.Helper()
-	admissionSkipIfUnported(t, err)
-	if err != nil {
-		t.Fatalf("unwrap: %s", errorChainText(err))
-	}
-}
-
 // admissionRuntimeLoadingTheStore is `RuntimeState::new_with_controller_loader`
 // over a remote manager, with `Controller::load` as the loader; the caller
 // shuts the worker upgrade coordinator down.
