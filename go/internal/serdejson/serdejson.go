@@ -129,6 +129,10 @@ func Check(data []byte, t reflect.Type, o Options) (map[string]json.RawMessage, 
 		if o.LenientNonObject {
 			return nil, nil
 		}
+		if !json.Valid(data) {
+			var ignored any
+			return nil, json.Unmarshal(data, &ignored)
+		}
 		return nil, o.notObject(data)
 	}
 	members := map[string]json.RawMessage{}
@@ -189,9 +193,6 @@ func (o Options) notObject(data []byte) error {
 	noun := o.Noun
 	if noun == "" {
 		noun = "map"
-	}
-	if isNull(data) { // serde_json words null so, not as a unit value
-		return fmt.Errorf("invalid type: null, expected a %s", noun)
 	}
 	return fmt.Errorf("invalid type: %s, expected a %s", Unexpected(data), noun)
 }
