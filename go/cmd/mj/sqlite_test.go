@@ -5,16 +5,27 @@ package main
 
 import (
 	"database/sql"
+	"fmt"
+	"net/url"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
 
+// busyTimeout is rusqlite's default busy timeout: a connection that finds the
+// database locked by a running daemon waits for it rather than failing at once.
+const busyTimeout = 5 * time.Second
+
 // openSQLite opens the SQLite database at path on a single connection, so
-// that pragmas and open transactions of one test step reach the next.
+// that pragmas and open transactions of one test step reach the next. Like
+// rusqlite's Connection::open it waits up to busyTimeout for a lock held by
+// another process, such as the daemon indexing session history in the same
+// store.
 func openSQLite(t testing.TB, path string) *sql.DB {
 	t.Helper()
-	database, err := sql.Open("sqlite", path)
+	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: url.Values{"_pragma": {fmt.Sprintf("busy_timeout(%d)", busyTimeout.Milliseconds())}}.Encode()}).String()
+	database, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}

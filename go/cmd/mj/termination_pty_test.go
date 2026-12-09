@@ -415,11 +415,7 @@ func spawnDashboardPtyWithSetup(t *testing.T, exitWhenIdle, pendingSession, loca
 
 func spawnDashboardPtyWithSetupAndArgs(t *testing.T, exitWhenIdle, pendingSession, localTarget bool, prefix *string, theme core.ThemeChoice, mode setup, args []string) *dashboardPty {
 	t.Helper()
-	root, err := os.MkdirTemp("", "mj-pty-")
-	if err != nil {
-		t.Fatalf("create Hel test storage: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := newTempRoot(t, "mj-pty-")
 	configDirectory := filepath.Join(root, "config/hel")
 	dataDirectory := filepath.Join(root, "data/hel")
 	storage := newDaemonStorage(t, root, configDirectory, dataDirectory)

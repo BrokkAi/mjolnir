@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -160,10 +161,33 @@ type daemonStorage struct {
 	closed bool
 }
 
+// claimedRoots are the roots a daemonStorage owns.
+var claimedRoots sync.Map
+
+// newTempRoot is a directory for a fixture's storage. A daemonStorage built
+// on it removes it, and only after it has stopped the daemon that owns the
+// store: one that could not stop the daemon keeps the directory and its logs,
+// and removing it under a live writer would erase both. A test that fails
+// before it hands the root to a daemonStorage still has it removed.
+func newTempRoot(t testing.TB, prefix string) string {
+	t.Helper()
+	root, err := os.MkdirTemp("", prefix)
+	if err != nil {
+		t.Fatalf("create test storage: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, owned := claimedRoots.LoadAndDelete(root); !owned {
+			_ = os.RemoveAll(root)
+		}
+	})
+	return root
+}
+
 // newDaemonStorage tears root down when the test ends: it stops whichever
 // daemon owns data first.
 func newDaemonStorage(t testing.TB, root, config, data string) *daemonStorage {
 	t.Helper()
+	claimedRoots.Store(root, struct{}{})
 	storage := &daemonStorage{t: t, root: root, config: config, data: data}
 	t.Cleanup(storage.close)
 	return storage

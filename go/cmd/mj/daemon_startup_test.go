@@ -30,11 +30,7 @@ import (
 
 func upgradeStorage(t *testing.T) *daemonStorage {
 	t.Helper()
-	root, err := os.MkdirTemp("", "mj-upgrade-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := newTempRoot(t, "mj-upgrade-")
 	data := filepath.Join(root, "data")
 	config := filepath.Join(root, "config")
 	if err := os.MkdirAll(config, 0o777); err != nil {
@@ -123,11 +119,7 @@ func runCaptured(t testing.TB, command *exec.Cmd) core.ProcessOutput {
 
 // Hard-won: a06334f2e2: redirected bare mj started the daemon and consumed first-launch placement.
 func TestRedirectedBareMjLeavesFirstLaunchPlacementUnset(t *testing.T) {
-	root, err := os.MkdirTemp("", "mj-bare-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := newTempRoot(t, "mj-bare-")
 	config := filepath.Join(root, "config")
 	data := filepath.Join(root, "data")
 	for _, directory := range []string{config, data} {

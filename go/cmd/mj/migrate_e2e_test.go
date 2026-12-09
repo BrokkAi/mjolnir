@@ -168,16 +168,10 @@ type world struct {
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	server := startSshd(t)
-	makeRoot := func() string {
-		root, err := os.MkdirTemp("", "mj-migrate-")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.RemoveAll(root) })
-		return root
-	}
-	aroot := makeRoot()
-	broot := makeRoot()
+	// Each side's storage owns its own root, so one that cannot stop its
+	// daemon keeps its directory without holding back the other's removal.
+	aroot := newTempRoot(t, "mj-migrate-")
+	broot := newTempRoot(t, "mj-migrate-")
 	mustMkdirAll(t, filepath.Join(aroot, "config"))
 	mustWrite(t, filepath.Join(aroot, "config/config.toml"), []byte("version = 1\n[phone]\nenabled = false\n"), 0o666)
 	adata := filepath.Join(aroot, "data")
@@ -635,12 +629,33 @@ func TestFullMigrationAndDryRunOverRealSshd(t *testing.T) {
 	}
 }
 
-// waitForFile waits for path to exist while child runs, failing with the
-// log of a child that exits first.
+// parseHookPid is the process a test hook's marker names: the hook creates
+// the marker before it writes its `pid=<n>\n` record, so a marker that is
+// empty, partial or not newline-terminated is not yet a record.
+func parseHookPid(body []byte) (int, bool) {
+	text, ok := strings.CutSuffix(string(body), "\n")
+	if !ok {
+		return 0, false
+	}
+	digits, ok := strings.CutPrefix(text, "pid=")
+	if !ok {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(digits)
+	return pid, err == nil && pid > 0
+}
+
+// waitForHook waits until the hook's marker holds its complete record while
+// migration runs, failing with the log of a migration that exits first.
 func waitForHook(t testing.TB, migration *groupChild, marker, log, exited, timeout string) {
 	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
-	for !exists(marker) {
+	for {
+		if body, err := os.ReadFile(marker); err == nil {
+			if _, complete := parseHookPid(body); complete {
+				return
+			}
+		}
 		if status := migration.tryWait(); status != nil {
 			logged, _ := os.ReadFile(log)
 			t.Fatalf("%s: %s: %s", exited, status, logged)
@@ -674,13 +689,9 @@ func hookPid(t testing.TB, marker string) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text, ok := strings.CutPrefix(strings.TrimSpace(string(body)), "pid=")
+	pid, ok := parseHookPid(body)
 	if !ok {
-		t.Fatalf("hook marker %q has no pid", body)
-	}
-	pid, err := strconv.Atoi(text)
-	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("hook marker %q is not a complete pid record", body)
 	}
 	return pid
 }

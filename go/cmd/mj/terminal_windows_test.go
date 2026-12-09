@@ -105,11 +105,7 @@ func shows(output *ptyOutput, text string) bool {
 }
 
 func TestDashboardStartsItsDaemonRendersAndQuitsUnderConpty(t *testing.T) {
-	directory, err := os.MkdirTemp("", "mj-conpty-")
-	if err != nil {
-		t.Fatalf("create test storage: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(directory) })
+	directory := newTempRoot(t, "mj-conpty-")
 	configDirectory := filepath.Join(directory, "config")
 	dataDirectory := filepath.Join(directory, "data")
 	storage := newDaemonStorage(t, directory, configDirectory, dataDirectory)

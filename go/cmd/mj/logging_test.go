@@ -42,7 +42,7 @@ func assertDaemonGone(t testing.TB, pid uint32) {
 }
 
 func TestTopLevelFailureIsWrittenToAPrivatePerRunLog(t *testing.T) {
-	root := t.TempDir()
+	root := newTempRoot(t, "mj-logging-")
 	data := filepath.Join(root, "data")
 	config := filepath.Join(root, "config")
 	storage := newDaemonStorage(t, root, config, data)
@@ -130,7 +130,7 @@ func TestTopLevelFailureIsWrittenToAPrivatePerRunLog(t *testing.T) {
 }
 
 func TestAPanickingClientFixtureStopsItsDaemonBeforeRemovingStorage(t *testing.T) {
-	root := t.TempDir()
+	root := newTempRoot(t, "mj-logging-")
 	data := filepath.Join(root, "data")
 	config := filepath.Join(root, "config")
 	storage := newDaemonStorage(t, root, config, data)
