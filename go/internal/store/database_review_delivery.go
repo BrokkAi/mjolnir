@@ -147,6 +147,15 @@ func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, stat
 		if err != nil {
 			return result, err
 		}
+		// An older daemon may have queued this verdict before closing the review.
+		// Keep its immutable payload: a delivery may already hold a copy.
+		var existing bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1 AND target_session_id=?2)", event.Key, sessionID).Scan(&existing); err != nil {
+			return result, err
+		}
+		if existing {
+			continue
+		}
 		if _, err := EnqueueMailboxEventWith(tx, event.Key, sessionID, string(encoded), event.Wake, subagent != nil); err != nil {
 			return result, err
 		}

@@ -1259,7 +1259,7 @@ func PersistenceLoop(ctx context.Context, environment ReviewEnvironment, events 
 			var admission *core.UpgradeWork
 			var err error
 			if len(request.BaselineRoots) > 0 {
-				admission, err = core.UpgradeActivityUnlessDraining("push review baseline state")
+				admission, err = core.UpgradeActivity("push review baseline state")
 			} else {
 				admission, err = core.UpgradeActivity("review-checkin-unlock")
 			}

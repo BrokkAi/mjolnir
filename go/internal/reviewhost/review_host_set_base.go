@@ -59,6 +59,11 @@ func runSetBase(ctx context.Context, control sessionruntime.SessionManagerContro
 	if target == nil {
 		target = path
 	}
+	admission, err := core.UpgradeActivityUnlessDraining("push review baseline")
+	if err != nil {
+		return nil, StartRefusal(err.Error())
+	}
+	admission.Release()
 	outcome, err := PushAction(ctx, control, sessionID, client.ReviewerActionSetReviewBase{Path: target, Commit: commit})
 	if err != nil {
 		return nil, StartRefusal(err.Error())

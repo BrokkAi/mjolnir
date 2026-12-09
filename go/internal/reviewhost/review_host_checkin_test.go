@@ -1,6 +1,7 @@
 package reviewhost
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -329,4 +330,87 @@ func TestBaselineSaveCompletesBeforeShutdown(t *testing.T) {
 	if len(roots) != 1 || roots[0] != "/workspace/app" {
 		t.Fatalf("withdrawals %v", roots)
 	}
+}
+
+func TestBaselineDrainAdmission(t *testing.T) {
+	t.Run("drain before ref update", func(t *testing.T) {
+		session := testSessionID("baseline-drain-before")
+		manager := newFakeManager(t, session)
+		environment := newFakeEnvironment()
+		host := SpawnIn(manager.control, pushConfig(), environment)
+		waitUntilPersistenceCatchesUp(t, host, environment)
+		gate := core.UpgradeGate()
+		gate.BeginDraining()
+		defer gate.ExpireDrainForTest()
+		request := groupCSetBase(t, host, session, "abc1234", nil)
+		_, action, reply := manager.nextReviewer(func(_ *string, a client.ReviewerAction) bool {
+			_, ok := a.(client.ReviewerActionResolveRepositories)
+			return ok
+		})
+		groupCMustSend(t, reply, answerFor(action))
+		if outcome := awaitPush(t, request); outcome.err == nil {
+			t.Fatal("baseline admitted during drain")
+		}
+		if extra := manager.tryNext(50 * time.Millisecond); extra != nil {
+			t.Fatalf("worker received ref update during drain: %T", extra)
+		}
+		gate.ExpireDrainForTest()
+		gaShutdown(t, host)
+	})
+	t.Run("drain after admission", func(t *testing.T) {
+		session := testSessionID("baseline-drain-after")
+		manager := newFakeManager(t, session)
+		environment := newFakeEnvironment()
+		var state core.TurnReviewState
+		for _, id := range []string{"one", "two", "three"} {
+			state.RecordFindingsRound([]string{"/workspace/app"}, id)
+		}
+		card, target := "dec_review_card", core.ReviewCheckinTargetUser
+		chain := state.ReviewChains["/workspace/app"]
+		chain.CheckinDecisionID = &card
+		chain.CheckinTarget = &target
+		state.ReviewChains["/workspace/app"] = chain
+		environment.setState(state)
+		host := SpawnIn(manager.control, pushConfig(), environment)
+		waitUntilPersistenceCatchesUp(t, host, environment)
+		request := groupCSetBase(t, host, session, "abc1234", nil)
+		_, _, reply := manager.nextReviewer(func(_ *string, a client.ReviewerAction) bool {
+			_, ok := a.(client.ReviewerActionSetReviewBase)
+			return ok
+		})
+		gate := core.UpgradeGate()
+		hold, err := core.UpgradeActivity("test handoff hold")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hold.Release()
+		gate.BeginDraining()
+		defer gate.ExpireDrainForTest()
+		if slices.Contains(gate.ActiveLabels(), "push review baseline") {
+			t.Fatalf("worker queue held admission: %v", gate.ActiveLabels())
+		}
+		saveGate := environment.blockSaves()
+		defer saveGate.release()
+		groupCMustSend(t, reply, accepted(client.ReviewerOutcomeReviewBaseSet{Changed: true, Root: "/workspace/app", Commit: "abc1234", Tree: "tree"}))
+		saveGate.awaitEntered(t)
+		if !slices.Contains(gate.ActiveLabels(), "push review baseline state") {
+			t.Fatalf("missing local save admission: %v", gate.ActiveLabels())
+		}
+		saveGate.release()
+		if outcome := awaitPush(t, request); outcome.err != nil {
+			t.Fatalf("admitted baseline failed during drain: %v", outcome.err)
+		}
+		saved := environment.storedState()
+		if len(saved.ArmedRoots([]string{"/workspace/app"})) != 0 {
+			t.Fatal("gate remained armed")
+		}
+		environment.mu.Lock()
+		roots := append([]string(nil), environment.withdrawnRoots...)
+		environment.mu.Unlock()
+		if !slices.Equal(roots, []string{"/workspace/app"}) {
+			t.Fatalf("withdrawals %v", roots)
+		}
+		gate.ExpireDrainForTest()
+		gaShutdown(t, host)
+	})
 }

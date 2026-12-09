@@ -203,3 +203,77 @@ func TestSaveTurnReviewStateAndWithdrawAtomic(t *testing.T) {
 		t.Fatalf("card not withdrawn: %#v %v", got, err)
 	}
 }
+
+func TestDeliverReviewVerdictReconcilesLegacyOutbox(t *testing.T) {
+	for _, mode := range []string{"pending", "accepted", "leased", "projected"} {
+		t.Run(mode, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "db.sqlite")
+			r := session("lead", "project")
+			if err := SaveSessionTo(path, &r); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
+				t.Fatal(err)
+			}
+			reviewID := "three"
+			prior := core.TurnReviewState{OpenReviews: []core.OpenReview{{Active: &reviewID}}}
+			for _, id := range []string{"one", "two"} {
+				prior.RecordFindingsRound([]string{"/repo"}, id)
+			}
+			if err = saveTurnReviewStateWith(conn, "lead", &prior); err != nil {
+				t.Fatal(err)
+			}
+			candidate := prior
+			candidate.OpenReviews = nil
+			candidate.RecordFindingsRound([]string{"/repo"}, reviewID)
+			round, target := uint32(3), core.ReviewCheckinTargetUser
+			verdict := core.ReviewVerdictFindings{Synthesis: "finding", Evidence: core.ReviewPassEvidence{ChainRound: &round, Checkin: &target}}
+			event := core.MailboxEvent{Key: "push-review:lead:three:/repo", Source: "review", Wake: true, Body: core.MailboxEventBodyReviewVerdict{ReviewID: reviewID, Repository: "/repo", Verdict: verdict}}
+			encoded, err := core.SerdeJSON(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = EnqueueMailboxEventWith(conn, event.Key, "lead", string(encoded), true, false); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "accepted":
+				_, err = conn.Exec("UPDATE mailbox_outbox SET accepted_at='2026-01-01T00:00:00Z' WHERE event_key=?1", event.Key)
+			case "leased":
+				_, err = conn.Exec("INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id) VALUES (?1,'attempt','command')", event.Key)
+			case "projected":
+				_, err = conn.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,carrier_command_id,updated_at_ms) VALUES ('lead',?1,'command',1)", event.Key)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = deliverReviewVerdictWith(conn, "lead", reviewID, &candidate, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, nil); err != nil {
+				t.Fatal(err)
+			}
+			var stored string
+			if err = conn.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=?1", event.Key).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored != string(encoded) {
+				t.Fatalf("%s payload changed: %s", mode, stored)
+			}
+			saved, err := turnReviewStateIn(path, "lead")
+			if err != nil {
+				t.Fatal(err)
+			}
+			chain := saved.ReviewChains["/repo"]
+			if !chain.IsArmed() || chain.CheckinDecisionID == nil || len(saved.OpenReviews) != 0 {
+				t.Fatalf("review not closed with card gate: %#v", saved)
+			}
+			card, err := readDecision(conn, "lead", *chain.CheckinDecisionID)
+			if err != nil || card.Status != core.DecisionCardStatusOpen {
+				t.Fatalf("card %#v %v", card, err)
+			}
+		})
+	}
+}
