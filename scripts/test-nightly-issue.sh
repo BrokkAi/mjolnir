@@ -129,15 +129,15 @@ export MJ_TEST_GH_JOBS
 MJ_TEST_GH_JOBS="$(
     jq -cn '{
         jobs: [
-            {name: "macOS / macOS (x86_64-apple-darwin)", conclusion: "success",
+            {name: "macOS / Go on macOS (x86_64-apple-darwin)", conclusion: "success",
              html_url: "https://example.test/job/1", steps: [{name: "Run tests", conclusion: "success"}]},
-            {name: "macOS / macOS (aarch64-apple-darwin)", conclusion: "failure",
+            {name: "macOS / Go on macOS (aarch64-apple-darwin)", conclusion: "failure",
              html_url: "https://example.test/job/2", steps: [
                  {name: "Checkout", conclusion: "success"},
                  {name: "Run tests", conclusion: "failure"},
                  {name: "Upload logs", conclusion: "skipped"}
              ]},
-            {name: "Windows / Windows (x86_64-pc-windows-msvc)", conclusion: "failure",
+            {name: "Windows / Go on Windows (x86_64-pc-windows-msvc)", conclusion: "failure",
              html_url: "https://example.test/job/4", steps: [
                  {name: "Run tests on Windows", conclusion: "failure"}
              ]},
@@ -245,9 +245,10 @@ issue_body="$(issue_field "$issue" body)"
 assert_text_contains "$issue_body" '<!-- mjolnir-macos-nightly-tracking -->' 'the new issue body'
 assert_text_contains "$issue_body" 'https://github.com/BrokkAi/mjolnir/actions/runs/2002' 'the new issue body'
 assert_text_contains "$issue_body" '222222222222' 'the new issue body'
-assert_text_contains "$issue_body" 'macOS / macOS (aarch64-apple-darwin)' 'the new issue body'
+assert_text_contains "$issue_body" 'macOS / Go on macOS (aarch64-apple-darwin)' 'the new issue body'
+assert_text_contains "$issue_body" '.github/workflows/go-macos.yml' 'the new issue body'
 assert_text_contains "$issue_body" 'Run tests' 'the new issue body'
-if [[ "$issue_body" == *'Windows / Windows'* ]]; then
+if [[ "$issue_body" == *'Windows / Go on Windows'* ]]; then
     printf '%s\n' 'the macOS issue body lists a job from the Windows lane' >&2
     exit 1
 fi
@@ -283,9 +284,10 @@ windows_issue="$(tracking_issue windows)"
 [[ "$windows_issue" != "$issue" ]]
 [[ "$(issue_field "$windows_issue" state)" == open ]]
 windows_body="$(issue_field "$windows_issue" body)"
-assert_text_contains "$windows_body" 'Windows / Windows (x86_64-pc-windows-msvc)' 'the Windows issue body'
+assert_text_contains "$windows_body" 'Windows / Go on Windows (x86_64-pc-windows-msvc)' 'the Windows issue body'
 assert_text_contains "$windows_body" '.github/workflows/nightly.yml' 'the Windows issue body'
-if [[ "$windows_body" == *'macOS / macOS'* ]]; then
+assert_text_contains "$windows_body" '.github/workflows/go-windows.yml' 'the Windows issue body'
+if [[ "$windows_body" == *'macOS / Go on macOS'* ]]; then
     printf '%s\n' 'the Windows issue body lists a job from the macOS lane' >&2
     exit 1
 fi

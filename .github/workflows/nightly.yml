@@ -1,13 +1,14 @@
 name: Nightly
 
-# Nightly and manual runs of the shared macOS and Windows lanes. Check-ins run
-# Linux only; release tags also run both lanes through ci.yml. A failing lane
-# opens or reopens its own tracking issue ("Nightly macOS CI is failing" or
-# "Nightly Windows CI is failing"), and that lane's next passing run closes
-# it. Only the report jobs can write issues. When both lanes pass on a
-# scheduled run, the release job releases the tested commit. A manual run can
-# test one lane alone (`gh workflow run nightly.yml -f lanes=windows`); the
-# other lane is skipped and its tracking issue left as it is.
+# Nightly and manual runs of the Go build's macOS and Windows lanes
+# (go-macos.yml and go-windows.yml). Check-ins run Linux only; release.yml
+# also runs both lanes for the commit it releases. A failing lane opens or
+# reopens its own tracking issue ("Nightly macOS CI is failing" or "Nightly
+# Windows CI is failing"), and that lane's next passing run closes it. Only
+# the report jobs can write issues. When both lanes pass on a scheduled run,
+# the release job releases the tested commit. A manual run can test one lane
+# alone (`gh workflow run nightly.yml -f lanes=windows`); the other lane is
+# skipped and its tracking issue left as it is.
 
 on:
   schedule:
@@ -31,16 +32,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # A scheduled run has no inputs, so it runs both lanes.
+  # A scheduled run has no inputs, so it runs both lanes. The report script
+  # finds a lane's failed jobs by these two job names ("macOS / ...",
+  # "Windows / ...").
   macos:
     name: macOS
     if: ${{ inputs.lanes != 'windows' }}
-    uses: ./.github/workflows/macos.yml
+    uses: ./.github/workflows/go-macos.yml
 
   windows:
     name: Windows
     if: ${{ inputs.lanes != 'macos' }}
-    uses: ./.github/workflows/windows.yml
+    uses: ./.github/workflows/go-windows.yml
 
   # Scheduled runs test the default branch. A manual dispatch updates the
   # issues only when it tests master, so a branch dispatch cannot open or close
@@ -85,9 +88,9 @@ jobs:
       run: bash scripts/nightly-issue.sh
 
   # Every scheduled run whose macOS and Windows lanes both pass releases the
-  # commit they tested, as long as master's own CI passed on it and it holds a
-  # change the latest release does not. It is an ordinary release: the minor
-  # version goes up by one with cargo-release, as in RELEASING.md, and
+  # commit they tested, as long as master's own check-in workflows passed on
+  # it and it holds a change the latest release does not. It is an ordinary
+  # release: the minor version goes up by one, as in RELEASING.md, and
   # release.yml publishes the tag on every channel. A tag pushed with
   # GITHUB_TOKEN starts no workflow, so the explicit dispatch runs release.yml
   # once. A manual dispatch never releases.
@@ -98,7 +101,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      # Read master's CI run and dispatch release.yml.
+      # Read master's check-in runs and dispatch release.yml.
       actions: write
       # Push the version commit and the tag.
       contents: write
@@ -107,16 +110,30 @@ jobs:
       with:
         fetch-depth: 0
 
-    # The version commits and merges this job pushes get no CI run of their
-    # own, so the newest commit on master's first-parent line that a person
-    # made is the one whose CI decides, and whether a release already holds
-    # it decides whether there is anything to release. awk reads the whole
-    # log: exiting at the first match kills git log with SIGPIPE once the
-    # history outgrows the pipe buffer, and pipefail fails the step on it.
+    # The version commits and merges this job pushes start no workflow, so the
+    # newest commit on master's first-parent line that a person made is the
+    # one whose check-in runs decide, and whether a release already holds it
+    # decides whether there is anything to release. awk reads the whole log:
+    # exiting at the first match kills git log with SIGPIPE once the history
+    # outgrows the pipe buffer, and pipefail fails the step on it.
+    #
+    # A check-in workflow with a path filter (go.yml) starts only for a push
+    # that changes one of its paths, so that commit may have no run of its
+    # own. The newest push run on master whose commit it contains then speaks
+    # for it, provided nothing on the workflow's paths changed in between.
+    # This job's own version commits are the one exception: they change the
+    # version constant and start no workflow, and release.yml runs the same
+    # checks on the tag before it publishes anything. The paths are read from
+    # the workflow file, so the filter has one owner; a workflow without a
+    # filter runs for every push, and then only the commit's own run counts.
     - name: Check that there is a green change to release
       id: check
       env:
         GH_TOKEN: ${{ github.token }}
+        # Every check-in workflow that must have passed, by file name: the Go
+        # build's own checks, and the checks of everything else a release
+        # uses (scripts, workflows, npm packaging, the web viewer).
+        GATES: go.yml checks.yml
       run: |
         set -euo pipefail
         if git log -1 --format=%B HEAD | grep -Fq '[release-preflight]'; then
@@ -130,24 +147,65 @@ jobs:
           printf 'Not releasing: %s already contains %s.\n' "$latest" "$source" | tee -a "$GITHUB_STEP_SUMMARY"
           exit 0
         fi
-        result="$(gh run list --workflow ci.yml --commit "$source" --event push --limit 1 \
-          --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"')"
-        if [[ "$result" != 'completed success' ]]; then
-          printf 'Not releasing: CI for %s is "%s".\n' "$source" "${result:-not run}" | tee -a "$GITHUB_STEP_SUMMARY"
-          exit 0
-        fi
+
+        # Sets `blocked` to the reason $1's result does not allow a release,
+        # or leaves it empty.
+        blocked=''
+        gate() {
+          local workflow="$1" file=".github/workflows/$1"
+          local patterns pattern runs sha status conclusion tested='' result='' untested
+          local -a pathspec=()
+          patterns="$(yq '.on.push.paths // [] | .[]' "$file")"
+          while IFS= read -r pattern; do
+            if [[ "$pattern" == '!'* ]]; then
+              printf '%s excludes a path (%s); this check only reads included paths.\n' "$file" "$pattern" >&2
+              exit 1
+            fi
+            if [[ -n "$pattern" ]]; then
+              pathspec+=(":(glob)$pattern")
+            fi
+          done <<< "$patterns"
+          # Newest first. A push to master contains every earlier push, so the
+          # first run whose commit $source contains is the nearest one.
+          runs="$(gh run list --workflow "$workflow" --branch master --event push --limit 50 \
+            --json headSha,status,conclusion --jq '.[] | "\(.headSha) \(.status) \(.conclusion)"')"
+          while read -r sha status conclusion; do
+            if [[ -n "$sha" ]] && git merge-base --is-ancestor "$sha" "$source" 2>/dev/null; then
+              tested="$sha"
+              result="$status${conclusion:+ $conclusion}"
+              break
+            fi
+          done <<< "$runs"
+          if [[ -z "$tested" ]]; then
+            blocked="no $workflow run on master covers $source"
+            return 0
+          fi
+          if [[ "$tested" != "$source" ]]; then
+            untested="$(git log --format='%H%x09%an' "$tested..$source" -- "${pathspec[@]}" |
+              awk -F '\t' '!found && $2 != "github-actions[bot]" { print $1; found = 1 }')"
+            if [[ -n "$untested" ]]; then
+              blocked="$workflow has not run on $untested, which changes what it checks (its newest run is on $tested)"
+              return 0
+            fi
+          fi
+          if [[ "$result" != 'completed success' ]]; then
+            blocked="$workflow for $tested is \"$result\""
+          fi
+        }
+        for workflow in $GATES; do
+          gate "$workflow"
+          if [[ -n "$blocked" ]]; then
+            printf 'Not releasing: %s.\n' "$blocked" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+        done
         echo "release=true" >> "$GITHUB_OUTPUT"
-
-    - uses: dtolnay/rust-toolchain@1.99.1
-      if: ${{ steps.check.outputs.release == 'true' }}
-
-    - name: Install cargo-release
-      if: ${{ steps.check.outputs.release == 'true' }}
-      run: cargo install --locked cargo-release --version 1.1.5
 
     # The tag is the version commit on top of exactly what the lanes tested.
     # Master gets that commit directly when it has not moved, or a merge of it
     # when it has; the master update and the tag land together or not at all.
+    # scripts/bump-version.sh rewrites the version in the tree and prints the
+    # new one; it makes no commit, so everything it changed is committed here.
     - name: Tag the release and update master
       if: ${{ steps.check.outputs.release == 'true' }}
       env:
@@ -156,9 +214,12 @@ jobs:
         set -euo pipefail
         git config user.name 'github-actions[bot]'
         git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-        cargo release minor --workspace --execute --no-confirm
-        version="$(sed -n '/^\[workspace\.package\]$/,/^\[/s/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
-        test -n "$version"
+        version="$(bash scripts/bump-version.sh minor)"
+        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          printf 'scripts/bump-version.sh printed "%s", not a version\n' "$version" >&2
+          exit 1
+        fi
+        git commit --quiet --all -m "Release $version"
         tag="v$version"
         release_commit="$(git rev-parse HEAD)"
         git tag "$tag" "$release_commit"
