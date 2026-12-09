@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -288,5 +290,120 @@ func TestAWithdrawnRetryIntentDoesNotHoldTheChild(t *testing.T) {
 	report := loginMailboxReport(t)
 	if report.Promptable == nil || !*report.Promptable || report.Failure != nil {
 		t.Fatalf("report = %#v", report)
+	}
+}
+
+func TestPendingChildLoginReconciliationBlocksReportingUntilCurrentLoginIsRefused(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	f := newChildLoginFixture(t, "same", "same")
+	cause := f.result.Trigger
+	syncHandle := core.CredentialSyncHandle{Targets: core.NewWatch([]core.CredentialSyncTarget{}), Triggers: core.NewUnbounded[core.SyncTrigger]()}
+	tracker := CredentialSyncSignalTracker{}
+	tracker.Observe(cause.SessionID, "helper", core.CredentialSyncSignal{Ordinal: cause.Ordinal, Reason: cause.Reason, LoginFingerprint: cause.LoginFingerprint})
+	ScheduleDueCredentialSyncs(&tracker, &syncHandle, f.rejected, time.Now())
+	queued, ok, _ := syncHandle.Triggers.TryRecv()
+	if !ok || queued.Cause == nil || !reflect.DeepEqual(*queued.Cause, *cause) {
+		t.Fatalf("queued = %#v", queued)
+	}
+	backend := f.backend(t)
+	_, children, err := backend.notificationChildren(t.Context(), "parent-1")
+	if err != nil || len(children) == 0 || children[0].state != "running" {
+		t.Fatalf("children = %#v, %v", children, err)
+	}
+	if result := loginReconcile(t, backend); !isNotFinished(result) {
+		t.Fatalf("result = %#v", result)
+	}
+	pending, err := store.PendingMailboxEvents(10)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("pending = %#v, %v", pending, err)
+	}
+	r := f.rejected.Lock()
+	r.Observe(&f.result, &f.profile)
+	f.rejected.Unlock()
+	if result := loginReconcile(t, backend); !isTold(result) {
+		t.Fatalf("result = %#v", result)
+	}
+	report := loginMailboxReport(t)
+	var failure map[string]any
+	if err := json.Unmarshal(report.Failure, &failure); err != nil {
+		t.Fatal(err)
+	}
+	if failure["kind"] != "login_invalid" || report.Promptable != nil {
+		t.Fatalf("report = %#v", report)
+	}
+}
+func TestChildLoginFailureWithoutARegistryRecordIsPromptableAfterRestart(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	f := newChildLoginFixture(t, "same", "same")
+	backend := f.backendView(client.ManagedSessionView{})
+	if err := backend.reconcileParentReports(t.Context(), "parent-1"); err != nil {
+		t.Fatal(err)
+	}
+	report := loginMailboxReport(t)
+	if report.State != "failed" || report.Failure != nil || report.Promptable == nil || !*report.Promptable || report.Output == nil || !strings.Contains(*report.Output, "no result for this turn") {
+		t.Fatalf("report = %#v", report)
+	}
+}
+
+// Hard-won: #1581: text from a failed wake was treated as proof the current login was refused.
+func TestFailedWakeRequiresTypedEvidenceForTheCurrentLogin(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	f := newChildLoginFixture(t, "current", "older")
+	f.exports.setChildState(core.SessionStateParked)
+	backend := f.backend(t)
+	detail := "login_invalid: workspace routing discovery unauthorized (401)"
+	current, err := core.LoginFingerprintReadFile(core.HarnessKindClaude, f.profile.AuthenticationMarker())
+	if err != nil || current == nil {
+		t.Fatalf("current = %#v, %v", current, err)
+	}
+	stale := core.LoginFingerprintAccessToken{Value: f.failedToken()}
+	for _, spec := range []struct {
+		login   core.LoginFingerprint
+		refused bool
+	}{{current, true}, {stale, false}, {nil, false}} {
+		text := detail
+		if spec.login != nil {
+			evidence := core.WakeFailure{Kind: core.WakeFailureAuthentication, ProfileID: "helper", StagedLogin: spec.login}
+			text, err = evidence.Encode(detail)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.exports.mu.Lock()
+		record := f.exports.records["child-1"]
+		record.LastError = &text
+		f.exports.records["child-1"] = record
+		f.exports.mu.Unlock()
+		if err := store.SaveSession(&record); err != nil {
+			t.Fatal(err)
+		}
+		_, children, err := backend.notificationChildren(t.Context(), "parent-1")
+		if err != nil || len(children) == 0 {
+			t.Fatalf("children = %#v, %v", children, err)
+		}
+		child := children[0]
+		entry := waitAgentEntry("child-1", child.state, child.output, child.finished, &child.progress, false)
+		markPromptable(entry, child.state, &child.progress, child.record)
+		encoded, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var value map[string]any
+		if err := json.Unmarshal(encoded, &value); err != nil {
+			t.Fatal(err)
+		}
+		failure, _ := value["failure"].(map[string]any)
+		kind := failure["kind"] == "login_invalid"
+		promptable := value["promptable"] == true
+		output, ok := value["output"].(string)
+		if value["state"] != "failed" || kind != spec.refused || promptable == spec.refused || !ok || strings.Contains(output, "wake evidence") {
+			t.Fatalf("entry = %v", value)
+		}
 	}
 }
