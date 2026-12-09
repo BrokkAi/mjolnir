@@ -262,6 +262,8 @@ type profilePrediction struct {
 	id          string
 }
 
+// commandSessionID is the session a session command acts on: the one a menu
+// named, else the selected one (none while Priority is shown).
 func (d *DashboardState) commandSessionID() (string, bool) {
 	if d.commandSessionOverride != nil {
 		return *d.commandSessionOverride, true
@@ -317,7 +319,9 @@ func (d *DashboardState) deriveSessionsRows(sessions []*core.SessionRecord, numb
 	}
 	grouped := d.config.Get().Advanced.SessionOrder == core.SessionOrderProject && !d.sessionsRankedByMatch()
 	collapsed := *d.collapsedProjectKeys.Get()
-	rows := []SessionsRow{}
+	// Priority is pinned above every project and session, whatever the
+	// filter or the workspace.
+	rows := []SessionsRow{SessionsRowPriority{}}
 	var previous *string
 	number := 0
 	for index, session := range sessions {
@@ -393,7 +397,9 @@ func (d *DashboardState) orderedSessionPosition(sessionID string) (int, bool) {
 // how many sessions the filter holds back, for sessionOrder to keep.
 func (d *DashboardState) deriveOrderedSessions() ([]*core.SessionRecord, int) {
 	sessions := d.orderedSessionsUnfiltered()
-	selected, hasSelected := d.SelectedSessionID()
+	// The list keeps the attached session listed even outside the filter,
+	// shown or not, so choosing Priority does not make its row vanish.
+	selected, hasSelected := d.AttachedSessionID()
 	if hasSelected {
 		if active := d.state.Get().Sessions.GetShared(selected); active != nil &&
 			!slices.ContainsFunc(sessions, func(session *core.SessionRecord) bool { return session.ID == active.ID }) {
@@ -427,7 +433,9 @@ func (d *DashboardState) deriveOrderedSessions() ([]*core.SessionRecord, int) {
 }
 
 func (d *DashboardState) sessionOutsideFilter(session *core.SessionRecord) bool {
-	selected, ok := d.SelectedSessionID()
+	// The list keeps the attached session listed outside the filter (see
+	// deriveOrderedSessions), so it is the one to label.
+	selected, ok := d.AttachedSessionID()
 	if !ok || selected != session.ID {
 		return false
 	}
@@ -2075,6 +2083,8 @@ func (d *DashboardState) setSelectionFor(focus Focus, index int) bool {
 		if index < 0 || index >= len(visible) || visible[index] >= len(sessions) {
 			return false
 		}
+		// Choosing a row, even the current one, shows its conversation.
+		d.ShowSession()
 		next := sessions[visible[index]].ID
 		if selected, ok := d.SelectedSessionID(); ok && selected == next {
 			return false
@@ -2166,18 +2176,44 @@ func (d *DashboardState) scrollSessionsView(delta int) {
 	d.sessionsScroll = max(d.sessionsScroll+delta, 0)
 }
 
+// moveSessionsSelection moves the Sessions cursor, whose first stop is the
+// Priority row, by delta rows. The cursor stops at both ends.
+func (d *DashboardState) moveSessionsSelection(delta int) {
+	length := d.focusLenFor(FocusSessions)
+	index, visible := d.selectedVisibleIndex()
+	switch {
+	case d.ViewingPriority():
+		index = -1
+	case !visible && length > 0:
+		if delta < 0 {
+			d.setSelectionFor(FocusSessions, length-1)
+		} else {
+			d.setSelectionFor(FocusSessions, 0)
+		}
+		return
+	case !visible:
+		index = -1
+	}
+	next := min(max(index+delta, -1), length-1)
+	if next < 0 {
+		d.ShowPriority()
+		return
+	}
+	d.setSelectionFor(FocusSessions, next)
+	if next != index {
+		focus := FocusSessions
+		d.recenterOnSelection = &focus
+	}
+}
+
 func (d *DashboardState) scrollSelectionFor(focus Focus, delta int) {
+	if focus == FocusSessions {
+		d.moveSessionsSelection(delta)
+		return
+	}
 	length := d.focusLenFor(focus)
 	if length == 0 {
 		d.setSelectionFor(focus, 0)
-		return
-	}
-	if _, visible := d.selectedVisibleIndex(); focus == FocusSessions && !visible {
-		if delta < 0 {
-			d.setSelectionFor(focus, length-1)
-		} else {
-			d.setSelectionFor(focus, 0)
-		}
 		return
 	}
 	index := min(d.selectionFor(focus), max(length-1, 0))

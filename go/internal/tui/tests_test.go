@@ -400,7 +400,6 @@ func TestEscapeNeverQuitsTheCombinedSurface(t *testing.T) {
 	for _, expected := range []Focus{
 		FocusSessions,
 		FocusTranscript,
-		FocusNotifications,
 		FocusPrompt,
 		FocusTargets,
 		FocusQuota,
@@ -439,15 +438,9 @@ func TestTabAfterSessionsReachesTheTranscriptWithoutTakingTheComposerAway(t *tes
 		t.Fatal("the transcript has no rows to show")
 	}
 
-	// The rest of today's ring is unchanged.
+	// The conversation's ring has no Priority stop.
 	if !dashboard.CycleFocus(false) {
 		t.Fatal("Tab moves on from the transcript")
-	}
-	if dashboard.focus != FocusNotifications {
-		t.Fatalf("focus %v", dashboard.focus)
-	}
-	if !dashboard.CycleFocus(false) {
-		t.Fatal("Tab moves on from Notifications")
 	}
 	if dashboard.focus != FocusPrompt {
 		t.Fatalf("focus %v", dashboard.focus)
@@ -524,48 +517,6 @@ func TestCancelWithNothingInFlightShowsANotice(t *testing.T) {
 	requireDashboardAction(t, chord(dashboard, CommandIdCancelOperation), DashboardActionNone{})
 	if notice, ok := dashboard.Notice(); !ok || notice != "Nothing to cancel" {
 		t.Fatalf("notice %q", notice)
-	}
-}
-
-// TestAPinnedPaneReleasesASuspendedSessionAndNamesIt: launch campaign
-// finding A-10: a pinned pane restored for a suspended session kept trying to
-// attach and failed after 15 seconds with a notice that named no session. The
-// pane is emptied instead, with a notice that names the session; a failure
-// to open names it too.
-// Hard-won: 945a2da: suspended pinned panes retried an impossible attach.
-func TestAPinnedPaneReleasesASuspendedSessionAndNamesIt(t *testing.T) {
-	session := stoppedSession()
-	title := "Pinned B"
-	session.SessionTitleOverride = &title
-	dashboard := dashboardWithSession(session)
-	pane := dashboard.BrowsePane()
-	if _, ok := dashboard.SplitFocusedPane(chat.DirectionHorizontal, nil); !ok {
-		t.Fatal("the split has room")
-	}
-	sessionID := "session-1"
-	dashboard.SetPaneSession(pane, &sessionID)
-	if !dashboard.PaneSessionIsSuspended("session-1") {
-		t.Fatal("the stopped session is suspended")
-	}
-	dashboard.ReleaseSuspendedPane(pane, "session-1")
-	if _, ok := dashboard.PaneSession(pane); ok {
-		t.Fatal("the pane is emptied")
-	}
-	notice, _ := dashboard.Notice()
-	if !strings.Contains(notice, "Session Pinned B is suspended") {
-		t.Fatal(notice)
-	}
-
-	dashboard.ReportOpenFailure("session-1", "Session opening did not respond within 15 seconds")
-	notice, _ = dashboard.Notice()
-	if !strings.HasPrefix(notice, "Could not open Session Pinned B: ") {
-		t.Fatal(notice)
-	}
-
-	// A session being resumed is on its way back and is not released.
-	dashboard.BeginSessionOperation("session-1", SessionOperationKindResuming, nil)
-	if dashboard.PaneSessionIsSuspended("session-1") {
-		t.Fatal("a resuming session is not suspended")
 	}
 }
 
@@ -1148,7 +1099,7 @@ func TestAStoppedSubagentOpensAsItsStoredReadOnlyTranscript(t *testing.T) {
 			area := frame.Area()
 			transcript := uv.Rect(0, 0, area.Dx(), 12)
 			prompt := uv.Rect(0, 12, area.Dx(), 4)
-			pane := dashboard.BrowsePane()
+			pane := dashboard.ConversationPane()
 			dashboard.renderStoppedSubagent(frame, pane, "child-session", transcript, prompt)
 		})
 		return strings.Join(chat.BufferLines(terminal.buffer), "\n")
@@ -1940,54 +1891,6 @@ func paneSessionIs(dashboard *DashboardState, pane PaneId, want string) bool {
 	return ok && session == want
 }
 
-func requireSplit(t *testing.T, dashboard *DashboardState, session *string) PaneId {
-	t.Helper()
-	pane, ok := dashboard.SplitFocusedPane(chat.DirectionHorizontal, session)
-	if !ok {
-		t.Fatal("the test conversation area has room for two panes")
-	}
-	return pane
-}
-
-// TestLifecycleUpdatesLeaveTheUsersPaneSelectionFocusAndDraftUnchanged:
-// lifecycle updates can complete after focus moved to another pane. The old
-// pane keeps its session and draft; completion only changes readiness.
-// Hard-won: 4d523f1: launch completion replaced the user’s newer selection and focus.
-func TestLifecycleUpdatesLeaveTheUsersPaneSelectionFocusAndDraftUnchanged(t *testing.T) {
-	for _, kind := range []SessionOperationKind{SessionOperationKindLaunching, SessionOperationKindMoving} {
-		dashboard := dashboardWithTwoSessions()
-		dashboard.SetCurrentSession(optionalText("session-1"))
-		operated := dashboard.FocusedPane()
-		focused := requireSplit(t, dashboard, optionalText("session-2"))
-		dashboard.FocusSessions()
-		dashboard.SeedStandbyPrompt("session-1", "draft for the operated session")
-		dashboard.BeginSessionOperation("session-1", kind, nil)
-		// The runtime may temporarily omit the operated session before its
-		// completed record arrives. Its operation owns the placeholder.
-		refreshed := *dashboard.state.Get()
-		session, _ := refreshed.Sessions.Remove("session-1")
-		dashboard.SetState(refreshed)
-		refreshed.Sessions.Insert(session.ID, session)
-		dashboard.SetState(refreshed)
-		dashboard.FinishSessionOperation("session-1")
-		if dashboard.FocusedPane() != focused {
-			t.Fatalf("%v: focused pane moved", kind)
-		}
-		if !selectedSessionIs(dashboard, "session-2") {
-			t.Fatalf("%v: selection moved", kind)
-		}
-		if !paneSessionIs(dashboard, operated, "session-1") {
-			t.Fatalf("%v: the operated pane lost its session", kind)
-		}
-		if dashboard.Focus() != FocusSessions {
-			t.Fatalf("%v: focus %v", kind, dashboard.Focus())
-		}
-		if draft, ok := dashboard.TakeStandbyPromptDraft("session-1"); !ok || draft != "draft for the operated session" {
-			t.Fatalf("%v: draft %q", kind, draft)
-		}
-	}
-}
-
 // TestASuspendedSessionIsNotAttachedTo: R4-11: after a suspend, the
 // dashboard reported "Could not open Session claude-b: Session opening did
 // not respond within 15 seconds" although nothing asked to open it. The pane
@@ -2002,205 +1905,6 @@ func TestASuspendedSessionIsNotAttachedTo(t *testing.T) {
 	mutableSession(dashboard, "session-1").State = core.SessionStateStopped
 	if dashboard.PaneSessionCanAttach("session-1") {
 		t.Fatal("a stopped session cannot attach")
-	}
-}
-
-func TestSettingTheCurrentSessionWritesOnlyTheFocusedPane(t *testing.T) {
-	dashboard := dashboardWithTwoSessions()
-	dashboard.SetCurrentSession(optionalText("session-1"))
-	first := dashboard.FocusedPane()
-	second := requireSplit(t, dashboard, optionalText("session-2"))
-
-	dashboard.SetCurrentSession(optionalText("session-1"))
-
-	if dashboard.FocusedPane() != second {
-		t.Fatal("the split has focus")
-	}
-	if !paneSessionIs(dashboard, second, "session-1") {
-		t.Fatal("the focused pane shows session-1")
-	}
-	// A session belongs to one pane, so showing it here took it out of the
-	// pane it was in; no other pane's entry is touched.
-	if !paneSessionIs(dashboard, first, "") {
-		t.Fatal("the first pane is empty")
-	}
-	dashboard.SetCurrentSession(optionalText("session-2"))
-	if !paneSessionIs(dashboard, second, "session-2") || !paneSessionIs(dashboard, first, "") {
-		t.Fatal("only the focused pane changes")
-	}
-	dashboard.SetCurrentSession(nil)
-	if !paneSessionIs(dashboard, second, "") {
-		t.Fatal("the focused pane is emptied")
-	}
-}
-
-func TestARestoredPaneWhoseSessionIsGoneOpensEmpty(t *testing.T) {
-	dashboard := dashboardWithTwoSessions()
-	dashboard.SetCurrentSession(optionalText("session-1"))
-	first := dashboard.FocusedPane()
-	second := requireSplit(t, dashboard, optionalText("session-2"))
-	saved := dashboard.ConversationLayoutFor(core.DefaultWorkspaceID)
-
-	// The second session was closed and removed while this client was away.
-	restored := dashboardWithSession(runningSession())
-	restored.CacheWorkspaceLayout(core.DefaultWorkspaceID, saved)
-
-	if !paneSessionIs(restored, first, "session-1") {
-		t.Fatal("the first pane keeps session-1")
-	}
-	if !paneSessionIs(restored, second, "") {
-		t.Fatal("the second pane opens empty")
-	}
-}
-
-// TestOpeningASessionShownElsewhereIsAnsweredByThePaneThatHasIt: opening a
-// session already on screen is a move, not a copy: the same conversation must
-// never be drawn in two panes.
-func TestOpeningASessionShownElsewhereIsAnsweredByThePaneThatHasIt(t *testing.T) {
-	dashboard := dashboardWithTwoSessions()
-	dashboard.SetCurrentSession(optionalText("session-1"))
-	first := dashboard.FocusedPane()
-	second := requireSplit(t, dashboard, optionalText("session-2"))
-	dashboard.FocusSessions()
-	dashboard.SelectActiveSession("session-1")
-
-	action := dashboard.DispatchCommand(CommandIdOpenSession)
-
-	// The controller answers `Open` by moving the focus to the pane that
-	// already shows it rather than attaching a second copy.
-	if open, ok := action.(DashboardActionOpen); !ok || open.SessionID != "session-1" {
-		t.Fatalf("%#v", action)
-	}
-	if pane, ok := dashboard.PaneForSession("session-1"); !ok || pane != first {
-		t.Fatal("session-1 stays in the first pane")
-	}
-	if !paneSessionIs(dashboard, second, "session-2") {
-		t.Fatal("the second pane keeps session-2")
-	}
-}
-
-// TestASplitWithNoRoomIsRefusedAndChangesNothing: a split that would leave
-// either half too small to use is refused, leaves the layout unchanged, and
-// says why on the notice bar.
-func TestASplitWithNoRoomIsRefusedAndChangesNothing(t *testing.T) {
-	dashboard := dashboardWithTwoSessions()
-	dashboard.SetCurrentSession(optionalText("session-1"))
-	// A narrow frame leaves a conversation band too slim for two panes.
-	drawn(dashboard, 80, 30)
-	before := dashboard.FocusedPane()
-
-	_, split := dashboard.SplitFocusedPane(chat.DirectionHorizontal, nil)
-
-	if split {
-		t.Fatal("the split is refused")
-	}
-	if dashboard.FocusedPane() != before {
-		t.Fatal("focus is unchanged")
-	}
-	if count := dashboard.navigation.layout().PaneCount(); count != 1 {
-		t.Fatalf("%d panes", count)
-	}
-	if notice, _ := dashboard.Notice(); notice != SplitRefusedNotice {
-		t.Fatalf("notice %q", notice)
-	}
-}
-
-// TestASuccessfulSplitClearsTheEarlierNoRoomNotice: launch finding D-2: the
-// refusal notice describes a failed split, so a later split that succeeds
-// must take it off the bar.
-// Hard-won: 34e23bc: a successful split left an obsolete refusal notice visible.
-func TestASuccessfulSplitClearsTheEarlierNoRoomNotice(t *testing.T) {
-	dashboard := dashboardWithTwoSessions()
-	dashboard.SetCurrentSession(optionalText("session-1"))
-	drawn(dashboard, 80, 30)
-	if _, ok := dashboard.SplitFocusedPane(chat.DirectionHorizontal, nil); ok {
-		t.Fatal("the narrow split is refused")
-	}
-	if _, ok := dashboard.Notice(); !ok {
-		t.Fatal("the refusal is noticed")
-	}
-
-	drawn(dashboard, 200, 60)
-	if _, ok := dashboard.SplitFocusedPane(chat.DirectionHorizontal, nil); !ok {
-		t.Fatal("a wide frame has room for two panes")
-	}
-
-	if notice, ok := dashboard.Notice(); ok {
-		t.Fatalf("notice %q", notice)
-	}
-}
-
-// TestASessionInstallsIntoThePaneThatAskedAndLeavesAnyOther: an attach lands
-// in the pane that asked for it, whichever pane has the keyboard by the time
-// it arrives, and a session is never in two panes.
-func TestASessionInstallsIntoThePaneThatAskedAndLeavesAnyOther(t *testing.T) {
-	dashboard := dashboardWithTwoSessions()
-	dashboard.SetCurrentSession(optionalText("session-1"))
-	first := dashboard.FocusedPane()
-	second := requireSplit(t, dashboard, optionalText("session-2"))
-
-	// The attach the first pane started arrives while the second has focus.
-	dashboard.SetPaneSession(first, optionalText("session-1"))
-
-	if dashboard.FocusedPane() != second {
-		t.Fatal("focus stays on the second pane")
-	}
-	if !paneSessionIs(dashboard, first, "session-1") || !paneSessionIs(dashboard, second, "session-2") {
-		t.Fatal("each pane keeps its session")
-	}
-
-	// Moving a session into another pane takes it out of the one it was in.
-	dashboard.SetPaneSession(second, optionalText("session-1"))
-	if !paneSessionIs(dashboard, first, "") {
-		t.Fatal("the first pane let session-1 go")
-	}
-	if pane, ok := dashboard.PaneForSession("session-1"); !ok || pane != second {
-		t.Fatal("session-1 is in the second pane")
-	}
-}
-
-// TestARestoredLayoutNeverShowsOneSessionInTwoPanes: a stored arrangement
-// that names one session in two panes is not a layout this surface can draw:
-// the conversation would appear twice.
-func TestARestoredLayoutNeverShowsOneSessionInTwoPanes(t *testing.T) {
-	dashboard := dashboardWithTwoSessions()
-	dashboard.SetCurrentSession(optionalText("session-1"))
-	first := dashboard.FocusedPane()
-	second := requireSplit(t, dashboard, optionalText("session-2"))
-	saved := dashboard.ConversationLayoutFor(core.DefaultWorkspaceID)
-	saved.Sessions[second.Raw()] = "session-1"
-
-	restored := dashboardWithTwoSessions()
-	restored.CacheWorkspaceLayout(core.DefaultWorkspaceID, saved)
-
-	if !paneSessionIs(restored, first, "session-1") {
-		t.Fatal("the first pane keeps session-1")
-	}
-	if !paneSessionIs(restored, second, "") {
-		t.Fatal("the duplicate is dropped")
-	}
-}
-
-// TestClosingAPaneLeavesNoPreviousPaneToReturnTo: closing a pane forgets it
-// as the place to go back to, so the key never moves the keyboard into a
-// pane that is gone.
-func TestClosingAPaneLeavesNoPreviousPaneToReturnTo(t *testing.T) {
-	dashboard := dashboardWithTwoSessions()
-	dashboard.SetCurrentSession(optionalText("session-1"))
-	first := dashboard.FocusedPane()
-	second := requireSplit(t, dashboard, optionalText("session-2"))
-	dashboard.FocusPane(first)
-	dashboard.FocusPane(second)
-	dashboard.FocusPrompt()
-
-	dashboard.ClosePane(first)
-
-	requireDashboardAction(t, chord(dashboard, CommandIdFocusLastPane), DashboardActionNone{})
-	if notice, _ := dashboard.Notice(); notice != "No previous pane" {
-		t.Fatalf("notice %q", notice)
-	}
-	if dashboard.FocusedPane() != second {
-		t.Fatal("focus stays on the second pane")
 	}
 }
 
@@ -3592,7 +3296,7 @@ func TestAFinishedNativeChildShowsItsStoredTranscriptAndOpensOnEnter(t *testing.
 	}
 
 	// Browse follows the selection onto the child.
-	browse := dashboard.BrowsePane()
+	browse := dashboard.ConversationPane()
 	dashboard.SetPaneSession(browse, &id)
 	lines := drawn(dashboard, 140, 40)
 	screen := strings.Join(lines, "\n")
@@ -3601,7 +3305,7 @@ func TestAFinishedNativeChildShowsItsStoredTranscriptAndOpensOnEnter(t *testing.
 	}
 	// The pane's title row names the child too; the row is in Sessions.
 	row := slices.IndexFunc(lines, func(line string) bool {
-		return strings.Contains(line, "Review calc · completed") && !strings.Contains(line, "Conversation")
+		return strings.Contains(line, "Review calc · completed") && !strings.Contains(line, "┌ Review calc")
 	})
 	if row < 0 {
 		t.Fatal("the child's row")
@@ -3621,36 +3325,32 @@ func TestAFinishedNativeChildShowsItsStoredTranscriptAndOpensOnEnter(t *testing.
 
 // TestANativeChildPaneHeaderNamesTheChildFirst: launch finding R12-3 (also
 // R11 tmux/012): a native child's pane header read "Browse | Conversation d ·
-// availability unknown". The pane chrome draws its label over the left of the
-// title row and its chips over the right, and the native pane's own title
-// started under the label, which covered " Review calc · complete". The title
-// starts after the label, names the child first, and drops status words from
-// the end when the row is short. At 80 columns the pane is 42 wide and the
-// chrome leaves 7 columns, so the name itself is cut.
+// availability unknown", the label covering most of the title. The title
+// names the child first and drops status words from the end when the row is
+// short.
 // Hard-won: 90ef5fd: pane chrome obscured most of a native child’s title.
 func TestANativeChildPaneHeaderNamesTheChildFirst(t *testing.T) {
 	dashboard, parentID, id := dashboardWithFinishedNativeChild()
 	dashboard.OpenSubagentWorkspace(parentID)
 	dashboard.FocusSessions()
 	dashboard.HandleKey(key('a'))
-	browse := dashboard.BrowsePane()
+	browse := dashboard.ConversationPane()
 	dashboard.SetPaneSession(browse, &id)
 	for _, expected := range []struct {
 		width int
 		title string
 	}{
 		{140, "Review calc · completed · availability unknown "},
-		{100, "Review calc · completed "},
-		{90, "Review calc "},
-		{80, "Rev…"},
+		{100, "Review calc · completed · availability unknown "},
+		{80, "Review calc · completed ─"},
 	} {
 		lines := drawn(dashboard, expected.width, 40)
-		index := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "Browse | Conversation") })
+		index := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "┌ Review") })
 		if index < 0 {
 			t.Fatal("the pane's title row")
 		}
 		header := lines[index]
-		if !strings.Contains(header, fmt.Sprintf("Browse | Conversation  %s─", expected.title)) {
+		if !strings.Contains(header, "┌ "+expected.title) {
 			t.Fatalf("%d columns: %s", expected.width, header)
 		}
 	}
@@ -3836,82 +3536,6 @@ func TestNativeNestedScopeKeysPreserveFiltersAndFilterEditing(t *testing.T) {
 	}
 	if state := sessionsFilterState(dashboard); state != nil {
 		t.Fatalf("filter state %v", *state)
-	}
-}
-
-func TestResizeModeRoutesRepeatedMotionsConsumesTextAndExits(t *testing.T) {
-	dashboard := dashboardWithTwoSessions()
-	requireSplit(t, dashboard, optionalText("session-2"))
-	dashboard.focus = FocusPrompt
-	chord(dashboard, CommandIdResizeMode)
-	if !dashboard.ResizeModeActive() {
-		t.Fatal("resize mode is on")
-	}
-	before := reflectSnapshot(dashboard.ConversationLayoutFor("default"))
-	repeat := key('h')
-	repeat.IsRepeat = true
-	route(dashboard, []tea.KeyMsg{repeat, repeat})
-	if !dashboard.ResizeModeActive() {
-		t.Fatal("repeats stay in resize mode")
-	}
-	if reflectSnapshot(dashboard.ConversationLayoutFor("default")) == before {
-		t.Fatal("the repeats resized the panes")
-	}
-	if route := dashboard.RouteBoundKey(key('q')); !reflect.DeepEqual(route, KeyRouteConsumed{}) {
-		t.Fatalf("q is consumed: %#v", route)
-	}
-	if route := dashboard.RouteBoundKeyEvent(tea.PasteMsg{Content: "do not submit"}); !reflect.DeepEqual(route, KeyRouteConsumed{}) {
-		t.Fatalf("a paste is consumed: %#v", route)
-	}
-	lines := drawn(dashboard, 120, 40)
-	if !strings.Contains(lines[len(lines)-1], "Resize panes:") {
-		t.Fatal(lines[len(lines)-1])
-	}
-	route(dashboard, []tea.KeyMsg{key(tea.KeyEscape)})
-	if dashboard.ResizeModeActive() {
-		t.Fatal("Esc leaves resize mode")
-	}
-	if route := dashboard.RouteBoundKey(key('h')); !reflect.DeepEqual(route, KeyRouteForward{}) {
-		t.Fatalf("h is forwarded: %#v", route)
-	}
-	chord(dashboard, CommandIdResizeMode)
-	dashboard.DispatchCommand(CommandIdPalette)
-	if dashboard.ResizeModeActive() {
-		t.Fatal("the palette leaves resize mode")
-	}
-	dashboard.CancelModal()
-	if dashboard.ResizeModeActive() {
-		t.Fatal("cancelling stays out of resize mode")
-	}
-}
-
-func TestResizeModeRespectsCustomCommandsAndWorkspaceChanges(t *testing.T) {
-	dashboard := dashboardWithTwoSessions()
-	configured := config()
-	configured.Keys.ResizeMode = core.BindingConfigFrom("prefix+e")
-	configured.Keys.Refresh = core.BindingConfigFrom("f5")
-	dashboard.SetConfig(configured)
-	requireDashboardAction(t, chord(dashboard, CommandIdResizeMode), DashboardActionNone{})
-	if dashboard.ResizeModeActive() {
-		t.Fatal("a single pane cannot resize")
-	}
-	requireSplit(t, dashboard, optionalText("session-2"))
-	chord(dashboard, CommandIdZoomPane)
-	if !dashboard.ConversationZoomed() {
-		t.Fatal("the pane is zoomed")
-	}
-	chord(dashboard, CommandIdResizeMode)
-	if dashboard.ConversationZoomed() {
-		t.Fatal("resize mode unzooms")
-	}
-	requireDashboardAction(t, route(dashboard, []tea.KeyMsg{key(tea.KeyF5)}), DashboardActionRefreshAll{})
-	if dashboard.ResizeModeActive() {
-		t.Fatal("a command leaves resize mode")
-	}
-	chord(dashboard, CommandIdResizeMode)
-	dashboard.SetActiveWorkspace(nil)
-	if dashboard.ResizeModeActive() {
-		t.Fatal("a workspace change leaves resize mode")
 	}
 }
 
@@ -4308,39 +3932,6 @@ func TestAParentAndSubAgentLeavingTogetherAfterASuspendIsStillReported(t *testin
 		Reopen:   nil,
 	})
 	if notice, ok := dashboard.Notice(); !ok || !strings.Contains(notice, "was stopped by the suspend") {
-		t.Fatalf("notice %q", notice)
-	}
-}
-
-// TestAPinnedSessionThatLeavesTheFeedBySuspendingSaysWhyItsPaneEmptied: a
-// suspended session leaves the feed instead of staying as a stopped record.
-// A pinned pane that showed it still says why it emptied.
-func TestAPinnedSessionThatLeavesTheFeedBySuspendingSaysWhyItsPaneEmptied(t *testing.T) {
-	dashboard := dashboardWithSession(runningSession())
-	pinned := runningSession()
-	pinned.ID = "session-2"
-	state := *dashboard.state.Get()
-	state.Sessions.Insert(pinned.ID, pinned)
-	dashboard.SetState(state)
-	pane := dashboard.BrowsePane()
-	if _, ok := dashboard.SplitFocusedPane(chat.DirectionHorizontal, nil); !ok {
-		t.Fatal("the split has room")
-	}
-	dashboard.SetPaneSession(pane, optionalText("session-2"))
-	if pane == dashboard.BrowsePane() {
-		t.Fatal("the pinned pane is not Browse")
-	}
-	dashboard.BeginSessionOperationAtWithID("session-2", SessionOperationKindSuspending, nil, 0, nil, false)
-
-	next := *dashboard.state.Get()
-	next.Sessions.Remove("session-2")
-	dashboard.SetState(next)
-	dashboard.FinishSessionOperation("session-2")
-
-	if !paneSessionIs(dashboard, pane, "") {
-		t.Fatal("the pane emptied")
-	}
-	if notice, ok := dashboard.Notice(); !ok || !strings.Contains(notice, "is suspended, so it was unpinned from its pane") {
 		t.Fatalf("notice %q", notice)
 	}
 }

@@ -55,7 +55,7 @@ func agyConversationOf(t testing.TB, log string) string {
 }
 
 func TestNativeCaptureParsesMessagesAndPairedTools(t *testing.T) {
-	home := t.TempDir()
+	home := onDiskTempDir(t)
 	path := agyTranscript(t, home, "antigravity-cli", "cli-session", "transcript.jsonl", agyLive(t))
 	a := AntigravityCLIInHome(home)
 	store := a.Store()
@@ -127,7 +127,7 @@ func TestRootsAreIndependentAndIdsDoNotCollide(t *testing.T) {
 }
 
 func TestFullAndCompactShareAKeyAndMetadataFingerprint(t *testing.T) {
-	h := t.TempDir()
+	h := onDiskTempDir(t)
 	compact := agyTranscript(t, h, "antigravity-cli", "s", "transcript.jsonl", agyLive(t))
 	a := AntigravityCLIInHome(h)
 	old := a.Store()

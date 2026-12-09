@@ -51,7 +51,7 @@ function actionCalls(calls: { url: string; init?: RequestInit }[]) {
 }
 
 beforeEach(() => {
-  useUiStore.setState({ layers: [], route: { name: 'notifications' } });
+  useUiStore.setState({ layers: [], route: { name: 'priority' } });
 });
 
 afterEach(() => {
@@ -60,7 +60,7 @@ afterEach(() => {
 });
 
 describe('Notifications inbox', () => {
-  it('lists only sessions needing attention, ordered newest first with priority breaking ties', () => {
+  it('lists only sessions needing attention, ordered newest first with id breaking ties', () => {
     hydrate([
       liveRow('s1', {
         title: 'Needs a decision',
@@ -90,8 +90,8 @@ describe('Notifications inbox', () => {
 
     const items = screen.getAllByTestId(/^notification-/);
     expect(items.map(item => item.getAttribute('data-testid'))).toEqual([
-      'notification-s6',
       'notification-s2',
+      'notification-s6',
       'notification-s1',
       'notification-s3',
     ]);

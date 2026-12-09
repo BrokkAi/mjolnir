@@ -369,14 +369,6 @@ func sessionMenuLabel(dashboard *DashboardState, palette *CommandPalette, id Com
 			}
 		}
 		return "Ignore"
-	// One row that flips with the pin state, like Ignore's.
-	case CommandIdPinSession:
-		if palette.sessionID != nil {
-			if _, pinned := dashboard.PinID(*palette.sessionID); pinned {
-				return "Unpin"
-			}
-		}
-		return "Pin…"
 	// Names the child the row's own status line names.
 	case CommandIdOpenWaitingQuestion:
 		if palette.sessionID != nil {

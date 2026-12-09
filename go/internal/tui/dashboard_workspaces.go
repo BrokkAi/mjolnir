@@ -368,7 +368,6 @@ func (d *DashboardState) workspaceDisplayName(workspaceID string) string {
 // caller should save any open chat draft before invoking this setter; the
 // setter itself performs no external work.
 func (d *DashboardState) SetActiveWorkspace(workspaceID *string) {
-	d.resizeMode = false
 	if manager, ok := d.mode.(ModeWorkspaceManager); ok {
 		manager.activeWorkspaceID = workspaceCopyID(workspaceID)
 	}
@@ -474,6 +473,9 @@ func (d *DashboardState) SetActiveWorkspace(workspaceID *string) {
 	if workspaceFocused {
 		d.focus = FocusWorkspaces
 	}
+	// A workspace remembers where its keyboard was; the main viewport may
+	// have changed since.
+	d.normalizeFocus()
 	d.attentionNavigation = attentionNavigation
 }
 
@@ -543,14 +545,11 @@ func (d *DashboardState) SelectActiveSession(sessionID string) {
 		return
 	}
 	d.attentionNavigation = nil
-	pane, ok := d.PaneForSession(sessionID)
-	if !ok {
-		pane = d.BrowsePane()
-	}
-	d.RevealPane(pane)
 	id := sessionID
-	d.SetPaneSession(pane, &id)
-	d.FocusPane(pane)
+	d.SetPaneSession(d.ConversationPane(), &id)
+	d.FocusPane(d.ConversationPane())
+	// Choosing a session, by any route, shows its conversation.
+	d.ShowSession()
 }
 
 // StartupSessions: global visibility must not change which workspace opens
@@ -621,7 +620,7 @@ func (d *DashboardState) FocusSessions() bool {
 // Pane sizes are the user's setting, so Tab never changes them.
 func (d *DashboardState) CycleFocus(reverse bool) bool {
 	previous := d.focus
-	d.focus = cycleControl(d.focus, focusOrder[:], reverse)
+	d.focus = cycleControl(d.focus, d.focusRing(), reverse)
 	if d.focus != FocusNotifications {
 		d.notifications.decisions.qaArmed = false
 	}

@@ -1,10 +1,10 @@
 === no agent found (100x24) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│                     ✦  M J O L N I R                     │
-│ Create   Open   Filter: _____________││                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                     ✦  M J O L N I R                     │
+│○ Priority                            ││                                                          │
 │No sess                                                                                           │
 │Create                                                                                            │
 │         ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮         │
@@ -24,12 +24,12 @@
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then g sessions · a read · b panes · : / ? palette
 === agents found (100x24) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │
-╭ Sessions ───────────────── ▁   ▄   □ ╮│                     ✦  M J O L N I R                     │
-│ Create   Open   Filter: _____________││                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
+│ Create   Open   Filter: _____________││                     ✦  M J O L N I R                     │
+│○ Priority                            ││                                                          │
 │No sess                                                                                           │
 │Create                                                                                            │
 │         ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮         │

@@ -118,8 +118,7 @@ func TestDelayedAttachmentCannotLandAfterAToBToAOrLayoutRestore(t *testing.T) {
 	}
 	requireSelected(t, dashboard, "session-1")
 
-	// A new attempt for the current assignment can complete, even if another
-	// pane became active while it was loading.
+	// A new attempt for the current assignment can complete.
 	current := requirePaneAssignment(t, dashboard, pane)
 	attachment.bind(pane, current)
 	generations := make(chan uint64, 1)
@@ -127,20 +126,13 @@ func TestDelayedAttachmentCannotLandAfterAToBToAOrLayoutRestore(t *testing.T) {
 		func(generation uint64, _ struct{}, _ error) { generations <- generation })
 	generation = <-generations
 	session2 := "session-2"
-	other, ok := dashboard.SplitFocusedPane(chat.DirectionHorizontal, &session2)
-	if !ok {
-		t.Fatal("the focused pane did not split")
-	}
 	if !attachment.acceptsPaneResult(generation, current, dashboard, pane, "session-1") {
 		t.Fatal("the new attempt's result was not accepted for its pane")
 	}
 	if !attachment.acceptsSurfaceResult(generation, dashboard, "session-1") {
 		t.Fatal("the new attempt's result was not accepted for its surface")
 	}
-	requireSelected(t, dashboard, "session-2")
-	if dashboard.FocusedPane() != other {
-		t.Fatalf("focused pane = %d, want %d", dashboard.FocusedPane(), other)
-	}
+	requireSelected(t, dashboard, "session-1")
 
 	saved := dashboard.ExportConversationLayout()
 	anotherWorkspace, defaultWorkspace := "another-workspace", "default"
@@ -153,31 +145,31 @@ func TestDelayedAttachmentCannotLandAfterAToBToAOrLayoutRestore(t *testing.T) {
 		t.Fatal("a result was accepted for a restored pane")
 	}
 	restored := requirePaneAssignment(t, dashboard, pane)
-	dashboard.ClosePane(pane)
+	dashboard.SetPaneSession(pane, nil)
 	if attachment.acceptsPaneResult(generation, restored, dashboard, pane, "session-1") {
-		t.Fatal("a result was accepted for a closed pane")
+		t.Fatal("a result was accepted for an emptied pane")
 	}
 	// Hard-won: 9739e9996: a queued result joined a restored pane that had never bound an interest.
 	session1 := "session-1"
-	dashboard.SetPaneSession(other, &session1)
+	dashboard.SetPaneSession(pane, &session1)
 	if attachment.acceptsSurfaceResult(generation, dashboard, "session-1") {
 		t.Fatal("a queued result joined a pane that never bound an interest")
 	}
-	attachment.observePane(dashboard, other, "session-1")
+	attachment.observePane(dashboard, pane, "session-1")
 	if attachment.acceptsSurfaceResult(generation, dashboard, "session-1") {
 		t.Fatal("a queued result joined a pane that had only just been observed")
 	}
 	// Hard-won: e1b4abc81: departed session records accumulated; retiring them must not revive queued old results.
 	attachments := map[string]*sessionAttachment{"session-1": attachment}
-	dashboard.SetPaneSession(other, &session2)
+	dashboard.SetPaneSession(pane, &session2)
 	retireUnusedAttachments(dashboard, attachments)
 	if len(attachments) != 0 {
 		t.Fatalf("attachments after retiring = %d records, want none", len(attachments))
 	}
-	dashboard.SetPaneSession(other, &session1)
+	dashboard.SetPaneSession(pane, &session1)
 	fresh := newSessionAttachment()
 	attachments["session-1"] = fresh
-	fresh.observePane(dashboard, other, "session-1")
+	fresh.observePane(dashboard, pane, "session-1")
 	newGenerations := make(chan uint64, 1)
 	sessionAttachmentSpawn(fresh, "session-1", 5*time.Second, immediateAttachWork,
 		func(generation uint64, _ struct{}, _ error) { newGenerations <- generation })
@@ -210,6 +202,7 @@ func TestCancellingAPaneAttachmentPreservesTheNotificationLease(t *testing.T) {
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	cards.Insert("session-1", card)
 	dashboard.SetNotificationCards(&cards)
+	dashboard.ShowPriority()
 	if form, ok := dashboard.NotificationFormSession(); !ok || form != "session-1" {
 		t.Fatalf("notification form session = %q (present %v), want Some(%q)", form, ok, "session-1")
 	}
@@ -268,17 +261,15 @@ func TestCancellingAPaneAttachmentPreservesTheNotificationLease(t *testing.T) {
 			t.Fatalf("drew conversations %v for a cancelled pane", drawn)
 		}
 	})
-	// The notification still owns this chat after its pane closes. Retirement
-	// consults this same owner instead of removing the session unconditionally.
+	// The notification still owns this chat after the conversation moves to
+	// another session. Retirement consults this same owner instead of
+	// removing the session unconditionally.
 	attachment.requestPane(pane, assignment)
 	session2 := "session-2"
-	if _, ok := dashboard.SplitFocusedPane(chat.DirectionHorizontal, &session2); !ok {
-		t.Fatal("the focused pane did not split")
-	}
-	dashboard.ClosePane(pane)
+	dashboard.SetPaneSession(pane, &session2)
 	attachments := map[string]*sessionAttachment{"session-1": attachment}
 	if _, wanted := wantedChatSessions(dashboard, attachments, chats)["session-1"]; !wanted {
-		t.Fatal("the notification's chat was not wanted after its pane closed")
+		t.Fatal("the notification's chat was not wanted after its pane left it")
 	}
 	attachment = attachments["session-1"]
 	// Restore the original assignment to continue the cancellation transitions.

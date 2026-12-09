@@ -936,6 +936,8 @@ export interface DecisionCard {
   response_kind?: DecisionResponseKind; chosen_option_id?: string; response_note?: string;
   headline: string; recommendation?: string; summary?: string; options: DecisionOption[];
   evidence?: DecisionEvidenceBlock[]; context_qa?: DecisionQA[]; suspended?: boolean;
+  /** A review check-in cannot be dismissed. */
+  kind?: 'review_checkin'; review_root?: string; review_round?: number;
 }
 
 /** Everything in `GET /api/v1/snapshot` except `sessions`, `cursor`, `interned`. */

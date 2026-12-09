@@ -278,6 +278,9 @@ func (c *dashboardContext) captureComposerDrafts() {
 // chatWasOnScreen is whether a conversation was on screen, which decides
 // whether its read frontier may move forward when it detaches.
 func (c *dashboardContext) chatWasOnScreen(sessionID string) bool {
+	if c.dashboard.ViewingPriority() {
+		return false
+	}
 	if slices.Contains(c.drawnChatSessions, sessionID) {
 		return true
 	}

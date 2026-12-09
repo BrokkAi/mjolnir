@@ -9,9 +9,6 @@ import (
 	"math"
 	"slices"
 
-	uv "github.com/charmbracelet/ultraviolet"
-
-	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -20,8 +17,8 @@ import (
 // different identity even before I/O runs.
 type PaneAssignment uint64
 
-// ConversationNavigation owns the tiled conversation layout and the session
-// each pane shows.
+// ConversationNavigation owns the conversation's one pane and the session it
+// shows.
 //
 // The layout and sessions fields carry the suffix Field because Go cannot
 // give a field and a method the same name.
@@ -120,38 +117,30 @@ func (n *ConversationNavigation) focusPane(pane PaneId) {
 	n.layoutField.FocusPane(pane)
 }
 
-func (n *ConversationNavigation) splitPane(pane PaneId, direction chat.Direction, ratio float32, area uv.Rectangle) (PaneId, bool) {
-	return n.layoutField.SplitPane(pane, direction, ratio, area)
-}
-
-func (n *ConversationNavigation) closePane(pane PaneId) (string, bool) {
-	if !n.layoutField.ClosePane(pane) {
-		return "", false
-	}
-	delete(n.assignments, pane)
-	session, ok := n.sessionsField[pane]
-	delete(n.sessionsField, pane)
-	return session, ok
-}
-
-func (n *ConversationNavigation) swapPanes(first, second PaneId) bool {
-	return n.layoutField.SwapPanes(first, second)
-}
-
-func (n *ConversationNavigation) resizeFocused(nav NavDirection, delta float32, area uv.Rectangle) {
-	n.layoutField.ResizeFocused(nav, delta, area)
-}
-
+// restore adopts a stored arrangement as one pane. The main area shows a
+// single conversation, so a layout saved with several panes (by a release
+// that tiled them) keeps the session the keyboard was in: the focused pane's,
+// else the browse pane's, else the lowest-numbered pane that still shows a
+// session this surface may keep. Nothing is lost that was on screen alone.
 func (n *ConversationNavigation) restore(saved *core.ConversationLayout, keep func(string) bool) {
 	layout, sessions := TileLayoutFromConversationLayout(saved)
-	n.layoutField = layout
+	candidates := []PaneId{layout.Focused()}
+	if saved.Browse != nil {
+		candidates = append(candidates, PaneIdFromRaw(*saved.Browse))
+	}
+	candidates = append(candidates, slices.Sorted(maps.Keys(sessions))...)
+	pane := layout.Focused()
+	for _, candidate := range candidates {
+		if session, shown := sessions[candidate]; shown && keep(session) {
+			pane = candidate
+			break
+		}
+	}
+	n.layoutField = TileLayoutFromSaved(NodePane{ID: pane}, pane)
 	n.sessionsField = map[PaneId]string{}
 	n.assignments = map[PaneId]PaneAssignment{}
-	for _, pane := range slices.Sorted(maps.Keys(sessions)) {
-		session := sessions[pane]
-		if keep(session) && !slices.Contains(slices.Collect(maps.Values(n.sessionsField)), session) {
-			n.assign(pane, &session)
-		}
+	if session, shown := sessions[pane]; shown && keep(session) {
+		n.assign(pane, &session)
 	}
 }
 

@@ -210,8 +210,8 @@ remembered rule.
 When the guardian does not allow a request, it escalates to you instead of
 refusing the call outright. The standard permission approval form opens with
 the guardian's risk level and rationale on the first line and fires Mjolnir's
-existing notifications (the TUI Notifications pane, bell and terminal title,
-desktop notifications, the Web Inbox, and Web Push). On a guardian-flagged
+existing notifications (terminal Priority, bell and terminal title,
+desktop notifications, Web UI Priority, and Web Push). On a guardian-flagged
 form, standing "allow always" options are hidden whenever the harness offers a
 one-time allow so later matching calls still pass through the guardian.
 Approving runs the call once and records your approval as trusted input for

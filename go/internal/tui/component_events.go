@@ -31,7 +31,7 @@ func (d *DashboardState) RouteQuestionPress(selection *chat.SelectionState, chat
 				switch surface.ID.(type) {
 				// A boolean question's title and description lie inside its
 				// checkbox hitbox.
-				case chat.SurfaceIdNotificationFormBody, chat.SurfaceIdNotificationText, chat.SurfaceIdElicitationMessage:
+				case chat.SurfaceIdNotificationFormBody, chat.SurfaceIdNotificationFormText, chat.SurfaceIdNotificationText, chat.SurfaceIdElicitationMessage:
 					answerRow = true
 				case chat.SurfaceIdModalBody:
 					answerRow = surfaces.Surface(chat.SurfaceIdElicitationMessage{}) != nil

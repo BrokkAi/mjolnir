@@ -1,12 +1,12 @@
 === search hits on each tab (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
-│No sess                                                                                                               │
-│Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│         │                                                                                                  │         │
+│○ Prior                                                                                                               │
+│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│Create   │                                                                                                  │         │
 │         │  Live · 0   Suspended · 1   Import · 2   Archived · 1                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: the phrase                                                                               │         │
@@ -41,14 +41,14 @@
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 tab hit counts: [0, 1, 2, 1]
 === search result on another tab (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
-│No sess                                                                                                               │
-│Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│         │                                                                                                  │         │
+│○ Prior                                                                                                               │
+│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│Create   │                                                                                                  │         │
 │         │  Live · 0   Suspended · 0   Import · 1   Archived · 0                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: the phrase                                                                               │         │
@@ -84,14 +84,14 @@ tab hit counts: [0, 1, 2, 1]
 tab hit counts after refresh: [0, 0, 1, 0]
 empty tab message: "No matches here · 1 on Import"
 === preview opens at first matching passage (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
-│No sess                                                                                                               │
-│Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│         │                                                                                                  │         │
+│○ Prior                                                                                                               │
+│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│Create   │                                                                                                  │         │
 │         │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
@@ -125,14 +125,14 @@ empty tab message: "No matches here · 1 on Import"
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === n selects and scrolls to second match (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
-│No sess                                                                                                               │
-│Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│         │                                                                                                  │         │
+│○ Prior                                                                                                               │
+│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│Create   │                                                                                                  │         │
 │         │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
@@ -166,14 +166,14 @@ empty tab message: "No matches here · 1 on Import"
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === previous-hit arrow (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
-│No sess                                                                                                               │
-│Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│         │                                                                                                  │         │
+│○ Prior                                                                                                               │
+│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│Create   │                                                                                                  │         │
 │         │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
@@ -207,14 +207,14 @@ empty tab message: "No matches here · 1 on Import"
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === next-hit arrow (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
-│No sess                                                                                                               │
-│Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│         │                                                                                                  │         │
+│○ Prior                                                                                                               │
+│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│Create   │                                                                                                  │         │
 │         │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
@@ -248,14 +248,14 @@ empty tab message: "No matches here · 1 on Import"
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === archived briefing without a query (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
-│No sess                                                                                                               │
-│Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│         │                                                                                                  │         │
+│○ Prior                                                                                                               │
+│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│Create   │                                                                                                  │         │
 │         │  Live   Suspended   Import   Archived                                                            │         │
 │         │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
@@ -290,14 +290,14 @@ empty tab message: "No matches here · 1 on Import"
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 briefing request action: None
 === archived hit query (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
-│No sess                                                                                                               │
-│Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│         │                                                                                                  │         │
+│○ Prior                                                                                                               │
+│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│Create   │                                                                                                  │         │
 │         │  Live · 0   Suspended · 0   Import · 0   Archived · 1                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
@@ -335,14 +335,14 @@ duplicate hit request: None
 cached hit request: None
 new query request action: LoadArchivedHits { wiki_id: "archive-0", query: "other" }
 === new archived hit query (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
-│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
-│No sess                                                                                                               │
-│Create   ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│         │                                                                                                  │         │
+│○ Prior                                                                                                               │
+│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│Create   │                                                                                                  │         │
 │         │  Live · 0   Suspended · 0   Import · 0   Archived · 1                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: other                                                                                    │         │

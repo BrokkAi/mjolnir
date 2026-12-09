@@ -94,6 +94,12 @@ type SurfaceIdTranscript struct{}
 // gets a new identity.
 type SurfaceIdNotificationText uint64
 
+// SurfaceIdNotificationFormText is the message of the notification's inline
+// form. It is the form's own row space, apart from the stream's
+// [SurfaceIdNotificationText], so the cards beside the form stay selectable and
+// a selection in one is never read from the other.
+type SurfaceIdNotificationFormText uint64
+
 // SurfaceIdNotificationFormBody is the rendered answer body of the
 // notification's chat-owned form.
 type SurfaceIdNotificationFormBody uint64
@@ -129,6 +135,7 @@ type SurfaceIdModalBody struct{}
 func (SurfaceIdTranscript) isSurfaceId()           {}
 func (SurfaceIdNotificationText) isSurfaceId()     {}
 func (SurfaceIdNotificationFormBody) isSurfaceId() {}
+func (SurfaceIdNotificationFormText) isSurfaceId() {}
 func (SurfaceIdElicitationMessage) isSurfaceId()   {}
 func (SurfaceIdPromptInput) isSurfaceId()          {}
 func (SurfaceIdDashboardPane) isSurfaceId()        {}
@@ -142,6 +149,9 @@ func (SurfaceIdModalBody) isSurfaceId()            {}
 func (SurfaceIdTranscript) GoString() string { return "Transcript" }
 func (id SurfaceIdNotificationText) GoString() string {
 	return fmt.Sprintf("NotificationText(%d)", uint64(id))
+}
+func (id SurfaceIdNotificationFormText) GoString() string {
+	return fmt.Sprintf("NotificationFormText(%d)", uint64(id))
 }
 func (id SurfaceIdNotificationFormBody) GoString() string {
 	return fmt.Sprintf("NotificationFormBody(%d)", uint64(id))

@@ -13,7 +13,7 @@ import (
 )
 
 func TestBridgeMessagesToolsMetadataAndRedaction(t *testing.T) {
-	home := t.TempDir()
+	home := onDiskTempDir(t)
 	root := filepath.Join(home, "sessions")
 	path := filepath.Join(root, "sample.json")
 	cdaWriteFile(t, path, cdaJSON(t, cdaObject{

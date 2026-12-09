@@ -247,6 +247,11 @@ func (d *DashboardState) notificationMessage(sessionID string, level AttentionLe
 				if text, ok := notifyAgentMessageText(detail.projection.transcript, source.Value); ok {
 					return text
 				}
+				// A message read for a card that is no longer the one being
+				// read is kept by where it was read from.
+				if read, done := d.notifications.messages[messageKey(holder, NotificationReadSourceItem{Value: source.Value})]; done && read.text != nil {
+					return *read.text
+				}
 				if locatedRead != nil {
 					if locatedRead.status == TranscriptHydrationLoading {
 						return "loading…"
@@ -268,6 +273,8 @@ func (d *DashboardState) notificationMessage(sessionID string, level AttentionLe
 			return *session.LastError
 		}
 		return "Session failed"
+	case AttentionLevelUnreachable:
+		return "The session's worker cannot be reached."
 	case AttentionLevelUnread:
 		if detail != nil && detail.unreadInterruptions > 0 {
 			return "Work was interrupted"
@@ -395,32 +402,18 @@ func (d *DashboardState) PaneSessionCanAttach(sessionID string) bool {
 		!d.PaneSessionIsSuspended(sessionID)
 }
 
-// ReleaseSuspendedPane lets a pane go of a suspended session instead of
-// attaching to a session with no worker. The host cancels the attach and
-// saves the layout.
+// ReleaseSuspendedPane lets the conversation go of a suspended session
+// instead of attaching to a session with no worker. The host cancels the
+// attach and saves the layout.
 //
-// Browse shows the selection, so it keeps a stopped row that is still
-// listed because its failure needs a person: emptying it would clear the
-// selection the row's keys act on. Any other suspended session has left the
-// list, and Browse just empties. A pinned pane empties and says so.
+// The conversation keeps a stopped row that is still listed because its
+// failure needs a person: emptying it would clear the selection the row's
+// keys act on. Any other suspended session has left the list, and the
+// conversation just empties.
 func (d *DashboardState) ReleaseSuspendedPane(pane PaneId, sessionID string) {
-	if pane == d.BrowsePane() {
-		if !d.stoppedNotificationRow(sessionID) {
-			d.SetPaneSession(pane, nil)
-		}
-		return
+	if !d.stoppedNotificationRow(sessionID) {
+		d.SetPaneSession(pane, nil)
 	}
-	d.SetPaneSession(pane, nil)
-	name := d.sessionNoticeName(sessionID)
-	d.saySuspendedSessionWasUnpinned(name)
-}
-
-func (d *DashboardState) saySuspendedSessionWasUnpinned(name string) {
-	resume := ""
-	if key, ok := d.FirstKeyLabel(CommandIdResumeDialog); ok {
-		resume = " " + key + " finds it to resume."
-	}
-	d.SetNotice(name + " is suspended, so it was unpinned from its pane." + resume)
 }
 
 // sessionNoticeName is "Session" and the shared notice name, cut to fit a

@@ -122,6 +122,10 @@ const (
 	CommandIdSessionActions
 	CommandIdInterruptTurn
 	CommandIdInterruptAll
+	CommandIdShowPriority
+	CommandIdPriorityFilter
+	CommandIdPriorityPreviousCard
+	CommandIdPriorityNextCard
 )
 
 var commandIdNames = [...]string{
@@ -215,6 +219,10 @@ var commandIdNames = [...]string{
 	"SessionActions",
 	"InterruptTurn",
 	"InterruptAll",
+	"ShowPriority",
+	"PriorityFilter",
+	"PriorityPreviousCard",
+	"PriorityNextCard",
 }
 
 // String is the variant name, as Rust's derived Debug prints it.
@@ -249,7 +257,7 @@ const (
 func (s Scope) heading() string {
 	switch s {
 	case ScopeNotifications:
-		return "Notifications pane"
+		return "Priority"
 	case ScopeGlobal:
 		return "Anywhere"
 	case ScopeSettings:
@@ -459,15 +467,22 @@ func activeWorkspaceReady(dashboard *DashboardState) Availability {
 	return AvailabilityBlocked{Reason: "No active workspace"}
 }
 
-// conversationPaneReady is the gate the conversation-pane commands share.
-// They act on the pane the conversation is in, so they apply where a
-// conversation is what the keyboard is near: the composer itself, or the
-// Sessions list beside it.
-func conversationPaneReady(dashboard *DashboardState) Availability {
-	if dashboard.focus == FocusPrompt || dashboard.focus == FocusTranscript || dashboard.focus == FocusSessions {
-		return AvailabilityReady{}
-	}
+// retiredPaneCommand is the availability of the commands that split, pin,
+// swap, zoom or resize conversation panes. The main area is one viewport
+// now, so none of them is offered; the commands stay in the table so a
+// `[keys]` entry that names them still resolves, and running one says why
+// nothing happened.
+func retiredPaneCommand(*DashboardState) Availability {
 	return AvailabilityHidden{}
+}
+
+// showPriorityAvailable: Priority can be shown from anywhere it is not
+// already on screen.
+func showPriorityAvailable(dashboard *DashboardState) Availability {
+	if dashboard.ViewingPriority() {
+		return AvailabilityHidden{}
+	}
+	return AvailabilityReady{}
 }
 
 func selectedSessionReady(dashboard *DashboardState) Availability {
@@ -517,14 +532,6 @@ func openWaitingQuestionAvailable(dashboard *DashboardState) Availability {
 
 func ignoreNotificationsAvailable(dashboard *DashboardState) Availability {
 	// Always applies to a session: the row's label says which way it flips.
-	if dashboard.commandSession() != nil {
-		return AvailabilityReady{}
-	}
-	return AvailabilityHidden{}
-}
-
-func pinSessionAvailable(dashboard *DashboardState) Availability {
-	// The row flips with the pin state: it pins, or it unpins.
 	if dashboard.commandSession() != nil {
 		return AvailabilityReady{}
 	}
@@ -797,7 +804,7 @@ func commandTable() []CommandSpec {
 			footer:      footerWord("send"),
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   notificationReplyAvailable,
+			available:   notificationSendAvailable,
 		},
 		{
 			id:          CommandIdNotificationRestore,
@@ -824,7 +831,7 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdNotificationClear,
 			label:       "Clear & Next",
-			description: "Clear & Next in the Notifications pane.",
+			description: "Clear & Next in the Priority view.",
 			scope:       ScopeNotifications,
 			paneKeys:    []KeyHint{keyHintAlt('n', "Alt+n")},
 			footer:      footerWord("next"),
@@ -835,13 +842,13 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdNotificationSkip,
 			label:       "Skip",
-			description: "Skip in the Notifications pane.",
+			description: "Move this decision behind the others on the Priority Decisions tab.",
 			scope:       ScopeNotifications,
 			paneKeys:    []KeyHint{keyHintAlt('s', "Alt+s")},
 			footer:      footerWord("skip"),
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   notificationAvailable,
+			available:   notificationSkipAvailable,
 		},
 		{
 			id:          CommandIdNotificationIgnoreSession,
@@ -883,7 +890,7 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdNotificationScrollUp,
 			label:       "Scroll notification up",
-			description: "Scroll notification up in the Notifications pane.",
+			description: "Scroll the selected card up.",
 			scope:       ScopeNotifications,
 			paneKeys:    []KeyHint{keyHintAlt(tea.KeyUp, "Alt+↑")},
 			footer:      footerWord("scroll"),
@@ -899,7 +906,7 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdNotificationScrollDown,
 			label:       "Scroll notification down",
-			description: "Scroll notification down in the Notifications pane.",
+			description: "Scroll the selected card down.",
 			scope:       ScopeNotifications,
 			paneKeys:    []KeyHint{keyHintAlt(tea.KeyDown, "Alt+↓")},
 			footer:      noFooter,
@@ -911,6 +918,54 @@ func commandTable() []CommandSpec {
 				}
 				return notificationAvailable(dashboard)
 			},
+		},
+		{
+			id:          CommandIdPriorityPreviousCard,
+			label:       "Previous card",
+			description: "Select the card above the selected one in Priority.",
+			scope:       ScopeNotifications,
+			paneKeys:    []KeyHint{keyHintAlt('[', "Alt+[")},
+			footer:      noFooter,
+			footerGroup: FooterGroupPane,
+			footerRank:  0,
+			available: func(dashboard *DashboardState) Availability {
+				return dashboard.priorityNavigationAvailable(-1)
+			},
+		},
+		{
+			id:          CommandIdPriorityNextCard,
+			label:       "Next card",
+			description: "Select the card below the selected one in Priority.",
+			scope:       ScopeNotifications,
+			paneKeys:    []KeyHint{keyHintAlt(']', "Alt+]")},
+			footer:      noFooter,
+			footerGroup: FooterGroupPane,
+			footerRank:  0,
+			available: func(dashboard *DashboardState) Availability {
+				return dashboard.priorityNavigationAvailable(1)
+			},
+		},
+		{
+			id:          CommandIdPriorityFilter,
+			label:       "Priority: Activity / Decisions",
+			description: "Switch Priority between the Activity tab, every waiting card, and the Decisions tab, Decision Cards grouped by session.",
+			scope:       ScopeNotifications,
+			paneKeys:    []KeyHint{keyHintAlt('a', "Alt+a")},
+			footer:      footerWord("view"),
+			footerGroup: FooterGroupPane,
+			footerRank:  0,
+			available:   alwaysReady,
+		},
+		{
+			id:          CommandIdShowPriority,
+			label:       "Show Priority",
+			description: "Show everything waiting for you in the main view.",
+			scope:       ScopeGlobal,
+			paneKeys:    nil,
+			footer:      noFooter,
+			footerGroup: FooterGroupPane,
+			footerRank:  0,
+			available:   showPriorityAvailable,
 		},
 		{
 			id:          CommandIdChangeGoSetup,
@@ -945,181 +1000,181 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdPinSession,
 			label:       "Pin session…",
-			description: "Keep a session visible while browsing others; when pinned, leaves this pane without stopping the session.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopeSession,
 			paneKeys:    nil,
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   pinSessionAvailable,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdOpenSessionSplitRight,
 			label:       "Split right",
-			description: "Split this pane right; keep the old Browse session pinned and browse in the new pane.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionSplitVertical),
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdOpenSessionSplitBelow,
 			label:       "Split down",
-			description: "Split this pane down; keep the old Browse session pinned and browse in the new pane.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionSplitHorizontal),
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdClosePane,
 			label:       "Close pane",
-			description: "Remove the conversation pane you are in; the last one is emptied instead. The Browse pane cannot be closed; move it with Swap pane.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionClosePane),
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdFocusPaneLeft,
 			label:       "Focus pane left",
-			description: "Move the keyboard to the conversation pane left of this one.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionFocusPaneLeft),
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdFocusPaneDown,
 			label:       "Focus pane down",
-			description: "Move the keyboard to the conversation pane below this one.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionFocusPaneDown),
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdFocusPaneUp,
 			label:       "Focus pane up",
-			description: "Move the keyboard to the conversation pane above this one.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionFocusPaneUp),
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdFocusPaneRight,
 			label:       "Focus pane right",
-			description: "Move the keyboard to the conversation pane right of this one.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionFocusPaneRight),
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdFocusLastPane,
 			label:       "Focus last pane",
-			description: "Move the keyboard back to the conversation pane it was in before.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionLastPane),
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdZoomPane,
 			label:       "Zoom pane",
-			description: "Fill the conversation area with the pane you are in, or put the others back.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionZoom),
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdResizeMode,
 			label:       "Resize panes",
-			description: "Resize conversation panes with h/j/k/l or arrows until Escape.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionResizeMode),
 			footer:      noFooter,
 			footerGroup: FooterGroupChord,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdSwapPaneLeft,
 			label:       "Swap pane left",
-			description: "Move the focused conversation pane left, exchanging places with its neighbor.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionSwapPaneLeft),
 			footer:      noFooter,
 			footerGroup: FooterGroupChord,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdSwapPaneDown,
 			label:       "Swap pane down",
-			description: "Move the focused conversation pane down, exchanging places with its neighbor.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionSwapPaneDown),
 			footer:      noFooter,
 			footerGroup: FooterGroupChord,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdSwapPaneUp,
 			label:       "Swap pane up",
-			description: "Move the focused conversation pane up, exchanging places with its neighbor.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionSwapPaneUp),
 			footer:      noFooter,
 			footerGroup: FooterGroupChord,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdSwapPaneRight,
 			label:       "Swap pane right",
-			description: "Move the focused conversation pane right, exchanging places with its neighbor.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionSwapPaneRight),
 			footer:      noFooter,
 			footerGroup: FooterGroupChord,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdSuspendSession,
@@ -1171,50 +1226,50 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdResizePaneLeft,
 			label:       "Resize pane left",
-			description: "Move the border of the conversation pane you are in left one step.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionResizePaneLeft),
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdResizePaneDown,
 			label:       "Resize pane down",
-			description: "Move the border of the conversation pane you are in down one step.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionResizePaneDown),
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdResizePaneUp,
 			label:       "Resize pane up",
-			description: "Move the border of the conversation pane you are in up one step.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionResizePaneUp),
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdResizePaneRight,
 			label:       "Resize pane right",
-			description: "Move the border of the conversation pane you are in right one step.",
+			description: "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionResizePaneRight),
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   conversationPaneReady,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdNewSessionWizard,
@@ -1914,6 +1969,15 @@ func notificationAvailable(dashboard *DashboardState) Availability {
 	return AvailabilityReady{}
 }
 
+// notificationSkipAvailable: Skip defers a card within the Decisions inbox;
+// Activity keeps the order things happened in, so it offers none.
+func notificationSkipAvailable(dashboard *DashboardState) Availability {
+	if dashboard.PriorityTab() != PriorityTabDecisions {
+		return AvailabilityHidden{}
+	}
+	return notificationAvailable(dashboard)
+}
+
 func focusCycleFooter(dashboard *DashboardState) (string, bool) {
 	if dashboard.NotificationFormOwnsKeyboard() {
 		return "", false
@@ -1928,7 +1992,19 @@ func notificationReplyAvailable(dashboard *DashboardState) Availability {
 	return notificationAvailable(dashboard)
 }
 
+// notificationSendAvailable is notificationReplyAvailable for the commands
+// that submit text. A failure card has nothing to submit it to.
+func notificationSendAvailable(dashboard *DashboardState) Availability {
+	if entries := dashboard.notificationEntries(); len(entries) > 0 && !entries[0].allowsQuickReply() {
+		return AvailabilityHidden{}
+	}
+	return notificationReplyAvailable(dashboard)
+}
+
 func notificationRestoreAvailable(dashboard *DashboardState) Availability {
+	if entries := dashboard.notificationEntries(); len(entries) > 0 && !entries[0].allowsQuickReply() {
+		return AvailabilityHidden{}
+	}
 	if _, ok := dashboard.NotificationFormSession(); !ok && dashboard.NotificationHasRecoverableReply() {
 		return AvailabilityReady{}
 	}
@@ -1948,6 +2024,10 @@ func notificationClearAvailable(dashboard *DashboardState) Availability {
 	case len(entries) == 0:
 		return AvailabilityHidden{}
 	case entries[0].decision != nil:
+		// A review check-in has no dismissal.
+		if entries[0].decision.IsReviewCheckin() {
+			return AvailabilityHidden{}
+		}
 		// On a Decision Card, Clear dismisses it: the agent is told to go
 		// on by its own judgment.
 		if entries[0].decision.Suspended {
@@ -2121,11 +2201,6 @@ func (d *DashboardState) rememberCommand(id CommandId) {
 }
 
 func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
-	switch id {
-	case CommandIdResizePaneLeft, CommandIdResizePaneDown, CommandIdResizePaneUp, CommandIdResizePaneRight:
-	default:
-		d.resizeMode = false
-	}
 	if selected, ok := d.commandSessionID(); ok && d.IsNativeAgent(selected) {
 		switch id {
 		case CommandIdRestartSession, CommandIdRenameSession, CommandIdContainerSettings,
@@ -2156,44 +2231,15 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 	default:
 	}
 	switch id {
-	case CommandIdPinSession:
-		if sessionID, ok := d.commandSessionID(); ok {
-			if _, pinned := d.PinID(sessionID); pinned {
-				return DashboardActionUnpinSession{SessionID: sessionID}
-			}
-			d.beginPinMenu(sessionID)
-		}
+	case CommandIdPinSession, CommandIdOpenSessionSplitRight, CommandIdOpenSessionSplitBelow,
+		CommandIdClosePane, CommandIdFocusPaneLeft, CommandIdFocusPaneDown, CommandIdFocusPaneUp,
+		CommandIdFocusPaneRight, CommandIdFocusLastPane, CommandIdZoomPane, CommandIdResizeMode,
+		CommandIdSwapPaneLeft, CommandIdSwapPaneDown, CommandIdSwapPaneUp, CommandIdSwapPaneRight,
+		CommandIdResizePaneLeft, CommandIdResizePaneDown, CommandIdResizePaneUp, CommandIdResizePaneRight:
+		d.SetNotice(spec(id).label + " is retired: the main area shows one view at a time.")
 		return DashboardActionNone{}
 	case CommandIdOpenSession:
 		return d.openSelectedSession()
-	case CommandIdOpenSessionSplitRight:
-		return d.splitCommand(chat.DirectionHorizontal)
-	case CommandIdOpenSessionSplitBelow:
-		return d.splitCommand(chat.DirectionVertical)
-	case CommandIdClosePane:
-		return DashboardActionClosePane{Pane: d.FocusedPane()}
-	case CommandIdFocusPaneLeft:
-		return d.focusPaneCommand(NavDirectionLeft)
-	case CommandIdFocusPaneDown:
-		return d.focusPaneCommand(NavDirectionDown)
-	case CommandIdFocusPaneUp:
-		return d.focusPaneCommand(NavDirectionUp)
-	case CommandIdFocusPaneRight:
-		return d.focusPaneCommand(NavDirectionRight)
-	case CommandIdFocusLastPane:
-		return d.focusLastPaneCommand()
-	case CommandIdZoomPane:
-		return d.zoomPaneCommand()
-	case CommandIdResizeMode:
-		return d.beginResizeMode()
-	case CommandIdSwapPaneLeft:
-		return d.swapPaneCommand(NavDirectionLeft)
-	case CommandIdSwapPaneDown:
-		return d.swapPaneCommand(NavDirectionDown)
-	case CommandIdSwapPaneUp:
-		return d.swapPaneCommand(NavDirectionUp)
-	case CommandIdSwapPaneRight:
-		return d.swapPaneCommand(NavDirectionRight)
 	case CommandIdRenameWorkspace:
 		return d.beginWorkspaceCommand(false)
 	case CommandIdCloseWorkspace:
@@ -2217,14 +2263,6 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		d.mode = ModeConfirm{&dialog}
 		d.nextSuspendPreflightRequestID = requestID
 		return DashboardActionSuspendPreflight{SessionID: sessionID, RequestID: requestID}
-	case CommandIdResizePaneLeft:
-		return d.resizePaneCommand(NavDirectionLeft)
-	case CommandIdResizePaneDown:
-		return d.resizePaneCommand(NavDirectionDown)
-	case CommandIdResizePaneUp:
-		return d.resizePaneCommand(NavDirectionUp)
-	case CommandIdResizePaneRight:
-		return d.resizePaneCommand(NavDirectionRight)
 	case CommandIdNewSessionWizard:
 		return d.beginNew()
 	case CommandIdChangeGoSetup:
@@ -2307,6 +2345,17 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		return d.notificationSkip()
 	case CommandIdNotificationIgnoreSession:
 		return d.notificationAction(CommandIdNotificationIgnoreSession)
+	case CommandIdShowPriority:
+		d.ShowPriority()
+		return DashboardActionNone{}
+	case CommandIdPriorityFilter:
+		return d.togglePriorityTab()
+	case CommandIdPriorityPreviousCard:
+		d.movePriorityCard(-1)
+		return DashboardActionNone{}
+	case CommandIdPriorityNextCard:
+		d.movePriorityCard(1)
+		return DashboardActionNone{}
 	case CommandIdNotificationScrollUp:
 		d.scrollNotification(-1)
 		return DashboardActionNone{}

@@ -1,0 +1,484 @@
+// The cards of the Priority stream: how a Decision Card and an ordinary
+// notification card lay out as rows. Every card is drawn in full; only the
+// active card draws a cursor.
+
+package tui
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
+)
+
+// addDecisionCard lays out a Decision Card: header, everything it says, a
+// status row, its own quick reply and its buttons. It returns the quick reply's
+// row.
+func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry *NotificationEntry, active bool) int {
+	dashboard := c.dashboard
+	state := &dashboard.notifications.decisions
+	state.ensure()
+	card := entry.decision
+	blocked := dashboard.decisionBlocked(card)
+	cardControl := c.cardControl(entry)
+
+	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		palette := chat.ThemePalette()
+		// Header: badge, where it is from, how old it is, and the live state.
+		workspace := entry.project
+		if session := dashboard.state.Get().Sessions.GetShared(card.SessionID); session != nil {
+			workspace = dashboard.workspaceDisplayName(session.WorkspaceID)
+		}
+		status, statusStyle := "", chat.Style{}
+		switch {
+		case card.Suspended:
+			status, statusStyle = decisionSuspendedTag, chat.Style{}.Foreground(palette.Warning)
+		case dashboard.sessionIsWorking(card.SessionID):
+			status, statusStyle = chat.ThemeGlyphs().Bullet+" working", chat.Style{}.Foreground(palette.SessionActivity)
+		}
+		statusWidth := cellWidth(status)
+		if statusWidth > 0 {
+			statusWidth = min(statusWidth+1, row.Dx())
+		}
+		badge := " DECISION "
+		where := workspace
+		if card.IsReviewCheckin() {
+			badge = fmt.Sprintf(" Review check-in (round %d) ", card.ReviewRound)
+			if card.ReviewRoot != "" {
+				where = filepath.Base(card.ReviewRoot) + " · " + workspace
+			}
+		}
+		left := chat.LineFrom(
+			chat.StyledSpan(badge, chat.FocusControl()),
+			chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", where, entry.title, decisionAge(c.now.UnixMilli(), card.CreatedAtMs)),
+				chat.Style{}.Foreground(palette.Secondary).Add(chat.ModifierBold)),
+		)
+		leftWidth := max(row.Dx()-statusWidth, 0)
+		area := uv.Rect(row.Min.X, row.Min.Y, leftWidth, 1)
+		c.dashboard.surfaceForm.Register(cardControl, chat.ControlKindButton{}, area, true)
+		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.TruncateLineToWidth(left, leftWidth))), area)
+		if statusWidth > 0 {
+			frame.RenderWidget(
+				chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(status, statusWidth-1, TruncatePlain), statusStyle))),
+				uv.Rect(row.Max.X-statusWidth+1, row.Min.Y, statusWidth-1, 1),
+			)
+		}
+	})
+
+	for _, body := range dashboard.decisionBody(card, c.width) {
+		stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+			frame.RenderWidget(chat.NewParagraph(chat.TextFrom(body.line)), row)
+			if body.control != nil {
+				enabled := body.control.Kind == decisionControlQA || !blocked
+				dashboard.surfaceForm.Register(*body.control, chat.ControlKindButton{}, row, enabled)
+			}
+		})
+	}
+
+	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		flight, inFlight := state.inFlight[card.DecisionID]
+		_, _, hasChoice := dashboard.selectedDecisionOption(card)
+		text, style := decisionStatusText(dashboard, card, flight, inFlight, hasChoice, active)
+		frame.RenderWidget(
+			chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(text, row.Dx(), TruncatePlain), style))),
+			row,
+		)
+	})
+
+	// Quick reply: this card's own draft, answered through RespondDecision.
+	replyRow := len(stream.rows)
+	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		flight, inFlight := state.inFlight[card.DecisionID]
+		reply := dashboard.decisionReplyMut(card.DecisionID, card.SessionID)
+		canSend := !blocked && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""
+		sendLabel := " Send "
+		switch {
+		case inFlight && flight.done:
+			sendLabel = " Sent "
+		case inFlight:
+			sendLabel = " Sending… "
+		}
+		sendWidth := min(chat.RawLine(sendLabel).Width(), row.Dx())
+		sendArea := uv.Rect(max(row.Max.X-sendWidth, 0), row.Min.Y, sendWidth, 1)
+		frame.RenderWidget(
+			chat.NewParagraph(chat.RawText("Quick reply: ")).WithStyle(chat.Muted()),
+			uv.Rect(row.Min.X, row.Min.Y, min(13, row.Dx()), 1),
+		)
+		input := uv.Rect(row.Min.X+13, row.Min.Y, max(sendArea.Min.X-(row.Min.X+14), 0), 1)
+		reply.editor.DrawSingleLinePrompt(frame, input, active && c.focused && !dashboard.ModalOpen())
+		if input.Dx() > 0 && (!active || !c.focused) {
+			dashboard.surfaceForm.Register(c.cardReplyControl(entry), chat.ControlKindButton{}, input, true)
+		}
+		c.registerControl(c.notificationControl(entry, CommandIdNotificationSend), entry, sendArea, canSend)
+		sendStyle := chat.Muted()
+		if canSend {
+			sendStyle = chat.Actionable().Patch(chat.Raised())
+		}
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(sendLabel)).WithStyle(sendStyle), sendArea)
+	})
+
+	// Buttons: confirm a highlighted option, resume or open the session,
+	// dismiss, skip.
+	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		var buttons []streamButton
+		if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice {
+			buttons = append(buttons, streamButton{
+				SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlConfirm},
+				fmt.Sprintf("Confirm option %d", choice+1), !blocked,
+			})
+		}
+		if card.Suspended {
+			buttons = append(buttons, streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlResume}, "Resume", true})
+		}
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), "Go to Session", true})
+		if !card.IsReviewCheckin() {
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), "Dismiss", !blocked})
+		}
+		// Only the Decisions inbox defers; Activity keeps the order.
+		if dashboard.PriorityTab() == PriorityTabDecisions {
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), "Skip", true})
+		}
+		c.drawButtons(frame, row, entry, buttons)
+	})
+	return replyRow
+}
+
+// notificationCardText is everything a notification card says above its
+// buttons: unsent replies and errors, then the message, then why a form is not
+// drawn here.
+func (c *streamContext) notificationCardText(entry *NotificationEntry, active, inlineForm, formOpen bool) string {
+	dashboard := c.dashboard
+	pane := &dashboard.notifications
+	text := dashboard.selectedNotificationText(entry)
+	sessionID := dashboard.notificationDestination(entry)
+	replyError := ""
+	// Unsent-reply notes are for a card that can be replied to.
+	if reply, ok := pane.replies[sessionID]; ok && entry.allowsQuickReply() {
+		var messages []string
+		if reply.error != nil {
+			messages = append(messages, *reply.error)
+		}
+		for _, unsent := range reply.recoverable {
+			shown := strings.ReplaceAll(unsent.text, "\n", "⏎")
+			restore := "Alt+Enter restores; Enter sends restored text"
+			if unsent.text == reply.editor.SingleLinePromptText() {
+				restore = "Enter sends this text"
+			}
+			if unsent.error != nil {
+				messages = append(messages, fmt.Sprintf("Not sent: %s — %s; %s.", shown, *unsent.error, restore))
+			} else {
+				messages = append(messages, fmt.Sprintf("Saved draft: %s; %s.", shown, restore))
+			}
+		}
+		replyError = strings.Join(messages, "\n")
+	}
+	if errorText, ok := pane.errors[entry.sessionID]; ok {
+		text = fmt.Sprintf("Could not clear: %s\n%s", errorText, text)
+	}
+	if replyError != "" {
+		text = fmt.Sprintf("%s\n%s", replyError, text)
+	}
+	if !dashboard.cardFormRequested(entry) || inlineForm {
+		return text
+	}
+	switch {
+	case !active:
+		text = fmt.Sprintf("%s\nClick this card, or move to it with Alt+[ and Alt+], to answer the form here; or use Go to Session.", text)
+	case pane.formErrors[sessionID] != "":
+		text = fmt.Sprintf("Could not load form: %s. Use Go to Session to answer it there.\n%s", pane.formErrors[sessionID], text)
+	case c.activeChat == nil && dashboard.SessionFailed(sessionID):
+		// No attach will run for a failed session, so no attach error will
+		// arrive either; say why instead of loading forever.
+		text = fmt.Sprintf("Could not load form: %s\n%s", dashboard.sessionFailureText(sessionID), text)
+	case c.activeChat == nil && dashboard.PaneSessionIsSuspended(sessionID):
+		text = fmt.Sprintf("Could not load form: the session is suspended.\n%s", text)
+	case formOpen:
+		// The question comes first: it is what a cramped card must keep.
+		text = fmt.Sprintf("%s\nEnlarge this pane to answer here, or use Go to Session.", text)
+	case c.activeChat == nil:
+		text = fmt.Sprintf("Loading form…\n%s", text)
+	default:
+		text = fmt.Sprintf("Waiting for the session's form update…\n%s", text)
+	}
+	return text
+}
+
+// addNotificationCard lays out an ordinary card: header, message (or the form
+// when it is the active card's and fits), quick reply and buttons. It returns
+// the quick reply's row, or -1.
+func (c *streamContext) addNotificationCard(stream *priorityStream, index int, entry *NotificationEntry, active bool) int {
+	dashboard := c.dashboard
+	cardControl := c.cardControl(entry)
+	sessionID := dashboard.notificationDestination(entry)
+	formRequested := dashboard.cardFormRequested(entry)
+
+	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		now := uint64(max(c.now.Unix(), 0))
+		recencySeconds := entry.recency / 1_000
+		age := "age unknown"
+		if recencySeconds != 0 {
+			var elapsed uint64
+			if now > recencySeconds {
+				elapsed = now - recencySeconds
+			}
+			age = fmt.Sprintf("%ds ago", elapsed)
+		}
+		header := chat.RawLine(fmt.Sprintf("%s %s · %s · %s", entry.marker(), entry.title, entry.project, age))
+		headerWidth := c.drawMessageNavigation(frame, row, entry, active && c.focused, header.Width())
+		area := uv.Rect(row.Min.X, row.Min.Y, headerWidth, 1)
+		if headerWidth > 0 {
+			dashboard.surfaceForm.Register(cardControl, chat.ControlKindButton{}, area, true)
+		}
+		frame.RenderWidget(
+			chat.NewParagraph(chat.TextFrom(header)).WithStyle(
+				chat.Style{}.Foreground(chat.ThemePalette().Secondary).Add(chat.ModifierBold),
+			),
+			area,
+		)
+	})
+
+	// The form is answered inline only on the active card, and only when it
+	// fits the viewport.
+	formOpen, inlineForm := false, false
+	formHeight := 0
+	if active && formRequested && c.activeChat != nil {
+		var natural int
+		natural, formOpen = c.activeChat.ElicitationHeight(c.width)
+		if formOpen && c.height >= priorityFormChrome+priorityFormMinimum {
+			inlineForm = true
+			formHeight = min(max(natural, priorityFormMinimum), max(c.height-priorityFormChrome-2, priorityFormMinimum))
+		}
+	}
+	if inlineForm {
+		c.addFormBlock(stream, index, entry, sessionID, formHeight)
+	} else {
+		stream.addText(index, c.notificationCardText(entry, active, false, formOpen), c.width)
+	}
+
+	replyRow := -1
+	if !formRequested && entry.allowsQuickReply() {
+		replyRow = len(stream.rows)
+		stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+			c.drawNotificationReply(frame, row, entry, sessionID, active)
+		})
+	}
+	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
+		c.drawButtons(frame, row, entry, []streamButton{
+			{c.notificationControl(entry, CommandIdNotificationOpen), "Go to Session", true},
+			{
+				c.notificationControl(entry, CommandIdNotificationClear), "Clear & Next",
+				entry.target != nil && !dashboard.notificationDismissalPending(entry.sessionID),
+			},
+			{c.notificationControl(entry, CommandIdNotificationIgnoreSession), "Ignore Session", true},
+		})
+	})
+	return replyRow
+}
+
+// addFormBlock reserves height rows for the active card's inline form. Drawn
+// live when the whole block is in view; otherwise its rows say so, since a form
+// cut by the window cannot be answered.
+func (c *streamContext) addFormBlock(stream *priorityStream, index int, entry *NotificationEntry, sessionID string, height int) {
+	dashboard := c.dashboard
+	pane := &dashboard.notifications
+	start := len(stream.rows)
+	message := ""
+	if card := entry.published; card != nil && card.Form != nil {
+		message = card.Form.Message
+	}
+	lines := wrappedRows(message, c.width)
+	hint := chat.StyledLine("Scroll the form into view to answer it here, or use Go to Session.", chat.Muted())
+	for offset := range height {
+		switch {
+		case offset == height-1:
+			stream.addLine(index, hint)
+		case offset < len(lines):
+			stream.addLine(index, lines[offset])
+		default:
+			stream.addLine(index, chat.Line{})
+		}
+	}
+	activeChat := c.activeChat
+	stream.block = &streamBlock{start: start, height: height, live: func(frame *chat.Frame, body uv.Rectangle) {
+		if !dashboard.ChatInputAvailable(sessionID) {
+			activeChat.CancelComponentPointer()
+		}
+		surfaces := activeChat.DrawElicitationIn(frame, body, c.focused && !dashboard.ModalOpen())
+		var formText *notificationFormText
+		if message, ok := activeChat.ElicitationMessageText(); ok {
+			width := 0
+			if surface := surfaces.Surface(chat.SurfaceIdElicitationMessage{}); surface != nil {
+				width = surface.Rect.Dx()
+			}
+			formText = &notificationFormText{text: message, width: width}
+		}
+		sameText := (pane.formText == nil) == (formText == nil) && (formText == nil || *pane.formText == *formText)
+		if !sameText {
+			pane.formTextGeneration++
+			pane.formText = formText
+		}
+		// Claim input exactly when HandleNotificationFormEvent accepts it.
+		if dashboard.ChatInputAvailable(sessionID) &&
+			activeChat.HasLiveComposer() &&
+			activeChat.ElicitationInputAvailableIn(chat.ElicitationSurfaceNotification) {
+			formArea := body
+			pane.formArea = &formArea
+		} else {
+			pane.formArea = nil
+		}
+		for _, mapping := range [...]struct{ source, target chat.SurfaceId }{
+			{chat.SurfaceIdElicitationMessage{}, chat.SurfaceIdNotificationFormText(pane.formTextGeneration)},
+			{chat.SurfaceIdModalBody{}, chat.SurfaceIdNotificationFormBody(pane.formTextGeneration)},
+		} {
+			if surface := surfaces.Surface(mapping.source); surface != nil {
+				copied := *surface
+				copied.ID = mapping.target
+				dashboard.frameSurfaces.Push(copied)
+			}
+		}
+	}}
+}
+
+// drawNotificationReply draws a card's Quick reply row. Only the active card
+// has a cursor, so a stream of cards has one.
+func (c *streamContext) drawNotificationReply(
+	frame *chat.Frame,
+	row uv.Rectangle,
+	entry *NotificationEntry,
+	sessionID string,
+	active bool,
+) {
+	dashboard := c.dashboard
+	currentCard := entry.identity()
+	// Only the active card makes an editor; the others show the draft they
+	// already have.
+	var reply *QuickReply
+	if active {
+		reply = dashboard.quickReplyMut(sessionID)
+	} else if existing, ok := dashboard.notifications.replies[sessionID]; ok {
+		reply = existing
+	}
+	text := ""
+	restoring := false
+	var pending *ReplySubmission
+	pendingCount := 0
+	if reply != nil {
+		text = reply.editor.SingleLinePromptText()
+		_, restoring = reply.restoreCandidate()
+		pendingCount = len(reply.pending)
+		for index := range reply.pending {
+			if reply.pending[index].text == text {
+				pending = &reply.pending[index]
+				break
+			}
+		}
+	}
+	var sendLabel string
+	switch {
+	case pending != nil && !pending.card.equal(&currentCard):
+		sendLabel = " Sending earlier reply… "
+	case pending != nil:
+		sendLabel = " Sending… "
+	case pendingCount > 0:
+		sendLabel = " Send (reply in flight) "
+	default:
+		sendLabel = " Send "
+	}
+	canSend := pending == nil && strings.TrimSpace(text) != ""
+	sendWidth := min(chat.RawLine(sendLabel).Width(), row.Dx())
+	sendArea := uv.Rect(max(row.Max.X-sendWidth, 0), row.Min.Y, sendWidth, 1)
+	const restoreLabel = " Restore unsent "
+	restoreWidth := 0
+	if restoring {
+		restoreWidth = min(chat.RawLine(restoreLabel).Width(), max(sendArea.Min.X-row.Min.X, 0))
+	}
+	restoreArea := uv.Rect(max(sendArea.Min.X-restoreWidth, 0), row.Min.Y, restoreWidth, 1)
+	if restoring && restoreWidth > 0 {
+		c.registerControl(c.notificationControl(entry, CommandIdNotificationRestore), entry, restoreArea, true)
+		frame.RenderWidget(
+			chat.NewParagraph(chat.RawText(restoreLabel)).WithStyle(chat.Actionable().Patch(chat.Raised())),
+			restoreArea,
+		)
+	}
+	frame.RenderWidget(
+		chat.NewParagraph(chat.RawText("Quick reply: ")).WithStyle(chat.Muted()),
+		uv.Rect(row.Min.X, row.Min.Y, min(13, row.Dx()), 1),
+	)
+	input := uv.Rect(
+		min(row.Min.X+13, restoreArea.Min.X),
+		row.Min.Y,
+		max(restoreArea.Min.X-(row.Min.X+14), 0),
+		1,
+	)
+	if reply != nil {
+		reply.editor.DrawSingleLinePrompt(frame, input, active && c.focused && !dashboard.ModalOpen())
+	}
+	if input.Dx() > 0 && (!active || !c.focused) {
+		dashboard.surfaceForm.Register(c.cardReplyControl(entry), chat.ControlKindButton{}, input, true)
+	}
+	c.registerControl(c.notificationControl(entry, CommandIdNotificationSend), entry, sendArea, canSend)
+	sendStyle := chat.Muted()
+	if canSend {
+		sendStyle = chat.Actionable().Patch(chat.Raised())
+	}
+	frame.RenderWidget(chat.NewParagraph(chat.RawText(sendLabel)).WithStyle(sendStyle), sendArea)
+}
+
+// drawMessageNavigation draws a stacked card's `n of M` position and its Next
+// and Previous buttons at the right of its header row, and returns how many
+// columns the header text may keep.
+func (c *streamContext) drawMessageNavigation(
+	frame *chat.Frame,
+	row uv.Rectangle,
+	entry *NotificationEntry,
+	focused bool,
+	headerWidth int,
+) int {
+	dashboard := c.dashboard
+	if entry.published == nil || entry.itemCount() == 0 {
+		return row.Dx()
+	}
+	index := dashboard.selectedNotificationItem(entry)
+	position := fmt.Sprintf("%d of %d", index+1, entry.itemCount())
+	right := row.Max.X
+	fullLabels := [2]string{" Next Alt+PgDn ", " Previous Alt+PgUp "}
+	fullWidth := len(fullLabels[0]) + len(fullLabels[1]) + len(position) + 1
+	labels := [2]string{" Next ", " Previous "}
+	if focused && row.Dx() >= headerWidth+fullWidth {
+		labels = fullLabels
+	}
+	// One message has nowhere to go, so the buttons would only be noise.
+	var buttons []CommandId
+	if entry.itemCount() > 1 {
+		buttons = []CommandId{CommandIdNotificationNextMessage, CommandIdNotificationPreviousMessage}
+	}
+	for index, command := range buttons {
+		label := labels[index]
+		width := len(label)
+		if max(right-row.Min.X, 0) < width+len(position)+1 {
+			continue
+		}
+		right -= width
+		area := uv.Rect(right, row.Min.Y, width, 1)
+		_, enabled := dashboard.notificationItemInDirection(entry, command)
+		c.registerControl(c.notificationControl(entry, command), entry, area, enabled)
+		style := chat.Muted()
+		if enabled {
+			style = chat.Actionable().Patch(chat.Raised())
+		}
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(label)).WithStyle(style), area)
+	}
+	width := min(len(position), right-row.Min.X)
+	right -= width
+	frame.RenderWidget(chat.NewParagraph(chat.RawText(position)).WithStyle(chat.Muted()), uv.Rect(right, row.Min.Y, width, 1))
+	return max(right-row.Min.X-1, 0)
+}
+
+// wrappedRows is text as the rows a selection copies from, wrapped to width.
+func wrappedRows(text string, width int) []chat.Line {
+	rows := chat.NewSelectableText(text, width)
+	return rows.Rows()
+}

@@ -61,11 +61,11 @@ export function MobileHeader() {
           {routeTitle(shown, rowById)}
         </h1>
         <div id={HEADER_ACTIONS_ID} className="flex items-center gap-1" />
-        {shown.name !== 'notifications' && attention > 0 && (
+        {shown.name !== 'priority' && attention > 0 && (
           <button
             type="button"
-            aria-label={`Notifications, ${attention} need attention`}
-            onClick={() => navigate({ name: 'notifications' })}
+            aria-label={`Priority, ${attention} need attention`}
+            onClick={() => navigate({ name: 'priority' })}
             className="flex h-11 items-center px-2"
           >
             <AttentionBadge count={attention} />

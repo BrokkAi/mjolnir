@@ -1873,6 +1873,46 @@ func classifyMouse(event tea.Msg) (kind mouseEventKind, button tea.MouseButton, 
 	return mouseKindNone, tea.MouseNone, 0, 0
 }
 
+// wheelScrolls is whether a wheel notch up or down at (x, y) would move
+// something in the form: the list or open popup under the pointer, or else the
+// form's own scrolling body. A notch already at the end of what it scrolls
+// moves nothing. It mirrors the wheel branch of [formCore.handlePointer].
+func (f *formCore) wheelScrolls(up bool, x, y int) bool {
+	if f.pointerOwner != nil {
+		return false
+	}
+	if hit, ok := f.hit(x, y); ok && hit.kind == pointerHitControl {
+		if control := f.control(hit.id); control != nil && control.enabled {
+			length, selected, scrolls := 0, 0, false
+			switch kind := control.kind.(type) {
+			case ControlKindChoiceList:
+				length, selected, scrolls = kind.Len, kind.Selected, true
+			case ControlKindComboBox:
+				length, selected, scrolls = kind.Len, kind.Selected, kind.Expanded
+			case ControlKindPathField:
+				length, selected, scrolls = kind.Len, kind.Selected, kind.Expanded
+			default:
+			}
+			if scrolls {
+				code := tea.KeyDown
+				if up {
+					code = tea.KeyUp
+				}
+				_, moved := f.listSelection(hit.id, code, 0, selected, length)
+				return moved
+			}
+		}
+	}
+	if f.viewport == nil || !f.viewportActive || !pointIn(x, y, f.viewport.viewport.areaRect()) {
+		return false
+	}
+	viewport := f.viewport.viewport
+	if up {
+		return viewport.Offset() > 0
+	}
+	return viewport.Offset() < max(f.viewport.contentHeight-viewport.areaRect().Dy(), 0)
+}
+
 func (f *formCore) handlePointer(event tea.Msg) (formResult, bool) {
 	if _, ok := event.(tea.MouseMsg); !ok {
 		return formResult{}, false

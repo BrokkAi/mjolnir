@@ -975,30 +975,6 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		spawnDecisionResponse(action, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionOpen:
 		c.openChatSession(action.SessionID)
-	case tui.DashboardActionPinSession:
-		if _, occupied := c.dashboard.PaneSession(action.Pane); !occupied {
-			c.pinSessionIn(action.SessionID, action.Pane)
-		} else {
-			c.dashboard.SetNotice("That pane is no longer empty.")
-		}
-	case tui.DashboardActionUnpinSession:
-		c.unpinSession(action.SessionID)
-	case tui.DashboardActionSplitConversation:
-		c.splitConversationPane(action.Pane, action.Direction)
-	case tui.DashboardActionOpenSessionInSplit:
-		c.openSessionInSplit(action.SessionID, action.Direction)
-	case tui.DashboardActionSplitPane:
-		c.splitEmptyPane(action.Direction)
-	case tui.DashboardActionClosePane:
-		c.closePane(action.Pane)
-	case tui.DashboardActionConversationPanesChanged:
-		if action.FocusMoved {
-			// The keyboard is in a different conversation now, so the
-			// in-flight-attach report and any selection follow it.
-			c.syncOpeningSession()
-			c.selection.Clear()
-		}
-		c.saveActiveWorkspaceLayout()
 	case tui.DashboardActionResumeSession:
 		startSessionLaunch(c, action)
 	case tui.DashboardActionMoveSession:

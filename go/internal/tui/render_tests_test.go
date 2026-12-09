@@ -369,12 +369,6 @@ func TestPaneSizeControlsAreStyledRegisteredAndClickableWithoutMovingFocus(t *te
 	terminal := newRenderTerminal(120, 40)
 	terminal.draw(func(frame *chat.Frame) { renderRender(frame, dashboard) })
 
-	// With no cards Notifications is minimized and offers no size controls.
-	for _, control := range dashboard.paneSizeControlAreas {
-		if control.pane == SupportPaneNotifications {
-			t.Fatalf("Notifications registered a size control %+v with no cards", control)
-		}
-	}
 	panes := []SupportPane{SupportPaneSessions, SupportPaneTargets, SupportPaneQuota}
 	expectedControlCount := 0
 	for _, pane := range panes {
@@ -1061,8 +1055,9 @@ func TestSessionsRowsClipAtThePaneBottomWithoutFloatingActions(t *testing.T) {
 	dashboard.SelectActiveSession("session-00")
 
 	// A compact session takes two lines; its project heading makes the first
-	// row three lines tall. The heading and title fit in two rows.
-	terminal := newRenderTerminal(50, 5)
+	// row three lines tall. The heading and title fit in two rows, below the
+	// pinned Priority row.
+	terminal := newRenderTerminal(50, 6)
 	render := func(frame *chat.Frame, dashboard *DashboardState) SessionRowsRendered {
 		layout := newSessionsLayout(dashboard, frame.Area().Dx()-2)
 		return renderSessions(frame, frame.Area(), dashboard, &layout)
@@ -1083,7 +1078,7 @@ func TestSessionsRowsClipAtThePaneBottomWithoutFloatingActions(t *testing.T) {
 	terminal.draw(func(frame *chat.Frame) { renderSessionRowActions(frame, dashboard) })
 	dashboard.endSurfaceFrame()
 	lines = strings.Join(bufferLines(terminal.buffer), "\n")
-	if !strings.Contains(lines, "◇") || !strings.Contains(lines, "⋯") {
+	if !strings.Contains(lines, "⋯") {
 		t.Fatal(lines)
 	}
 	firstIndex := slices.IndexFunc(dashboard.orderedSessions(), func(session *core.SessionRecord) bool { return session.ID == "session-00" })
@@ -1092,9 +1087,6 @@ func TestSessionsRowsClipAtThePaneBottomWithoutFloatingActions(t *testing.T) {
 	}
 	if _, ok := dashboard.surfaceForm.ControlArea(SurfaceControlSession(firstIndex)); !ok {
 		t.Fatal("the visible title has no session control")
-	}
-	if _, ok := dashboard.surfaceForm.ControlArea(SurfaceControlSessionPin(firstIndex)); !ok {
-		t.Fatal("the visible title has no pin control")
 	}
 
 	// With only the heading line available, the session title and its controls
@@ -1105,7 +1097,7 @@ func TestSessionsRowsClipAtThePaneBottomWithoutFloatingActions(t *testing.T) {
 	session.ACPSessionTitle = nil
 	shortDashboard.FocusSessions()
 	shortDashboard.SelectActiveSession("session-00")
-	shortTerminal := newRenderTerminal(50, 4)
+	shortTerminal := newRenderTerminal(50, 5)
 	var short SessionRowsRendered
 	shortTerminal.draw(func(frame *chat.Frame) { short = render(frame, shortDashboard) })
 	if len(short.sessionRowAreas) != 0 || len(short.projectHeadingAreas) != 1 {
@@ -1121,11 +1113,11 @@ func TestSessionsRowsClipAtThePaneBottomWithoutFloatingActions(t *testing.T) {
 	shortTerminal.draw(func(frame *chat.Frame) { renderSessionRowActions(frame, shortDashboard) })
 	shortDashboard.endSurfaceFrame()
 	lines = strings.Join(bufferLines(shortTerminal.buffer), "\n")
-	if strings.Contains(lines, "◇") || strings.Contains(lines, "⋯") {
+	if strings.Contains(lines, "⋯") {
 		t.Fatal(lines)
 	}
-	renderRequireAction(t, shortDashboard.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseLeft}, uv.Pos(2, 2))), DashboardActionNone{})
-	renderRequireAction(t, shortDashboard.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseRight}, uv.Pos(2, 2))), DashboardActionNone{})
+	renderRequireAction(t, shortDashboard.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseLeft}, uv.Pos(2, 3))), DashboardActionNone{})
+	renderRequireAction(t, shortDashboard.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseRight}, uv.Pos(2, 3))), DashboardActionNone{})
 	if shortDashboard.paneMenu != nil {
 		t.Fatal("a click on the clipped row opened a menu")
 	}
@@ -1141,7 +1133,7 @@ func TestSessionsRowsClipAtThePaneBottomWithoutFloatingActions(t *testing.T) {
 	secondSession.ACPSessionTitle = nil
 	spacedDashboard.FocusSessions()
 	spacedDashboard.SelectActiveSession("session-00")
-	terminal = newRenderTerminal(50, 6)
+	terminal = newRenderTerminal(50, 7)
 	var withSpacing SessionRowsRendered
 	terminal.draw(func(frame *chat.Frame) { withSpacing = render(frame, spacedDashboard) })
 	firstIndex = slices.IndexFunc(spacedDashboard.orderedSessions(), func(session *core.SessionRecord) bool { return session.ID == "session-00" })
@@ -1167,9 +1159,6 @@ func TestSessionsRowsClipAtThePaneBottomWithoutFloatingActions(t *testing.T) {
 	spacedDashboard.endSurfaceFrame()
 	if _, ok := spacedDashboard.surfaceForm.ControlArea(SurfaceControlSession(firstIndex)); !ok {
 		t.Fatal("the fitting row has no session control")
-	}
-	if _, ok := spacedDashboard.surfaceForm.ControlArea(SurfaceControlSessionPin(firstIndex)); !ok {
-		t.Fatal("the fitting row has no pin control")
 	}
 }
 
@@ -1200,7 +1189,7 @@ func TestAStartingSessionKeepsOnePreviewAcrossIncompleteStatePublications(t *tes
 	dashboard.config.Mut().Advanced.SessionOrder = core.SessionOrderPriority
 	dashboard.SelectActiveSession(id)
 	dashboard.BeginSessionOperation(id, SessionOperationKindLaunching, nil)
-	pane := dashboard.BrowsePane()
+	pane := dashboard.ConversationPane()
 	dashboard.SetPaneSession(pane, &id)
 	for _, omit := range []bool{false, true} {
 		if omit {
@@ -2481,7 +2470,7 @@ func TestANarrowSessionRowTruncatesTheNameBeforeDroppingCpu(t *testing.T) {
 	}
 	// Too narrow for even a minimal name beside the figure: the figure
 	// goes.
-	tiny := nameAndFollowing(dashboard, 16, false)
+	tiny := nameAndFollowing(dashboard, 13, false)
 	if slices.ContainsFunc(tiny, func(line string) bool { return strings.Contains(line, "%") }) || !strings.Contains(tiny[0], "Refac") {
 		t.Fatalf("%#v", tiny)
 	}
@@ -3579,7 +3568,7 @@ func TestSessionsWheelDrawsClippedRowsWithVisibleHitAreas(t *testing.T) {
 	dashboard.SelectActiveSession("worker-a")
 	dashboard.focus = FocusSessions
 	// The pane has room for two lines, shorter than an expanded child row.
-	terminal := newRenderTerminal(60, 5)
+	terminal := newRenderTerminal(60, 6)
 	drawSessions := func() SessionRowsRendered {
 		var rendered SessionRowsRendered
 		terminal.draw(func(frame *chat.Frame) {

@@ -1014,21 +1014,6 @@ func (d *DashboardState) SetState(state core.StateState) {
 		}
 		changed = append(changed, ingestChangedRecord{id: id, record: record})
 	}
-	// A suspended session leaves the feed, which carries only live sessions.
-	// A pinned pane that showed it says why it emptied, named while the
-	// record is still here to name it.
-	unpinnedBySuspend := []string{}
-	for _, entry := range changed {
-		if entry.record != nil {
-			continue
-		}
-		if kind, ok := d.SessionOperationKind(entry.id); !ok || kind != SessionOperationKindSuspending {
-			continue
-		}
-		if pane, ok := d.PaneForSession(entry.id); ok && pane != d.BrowsePane() {
-			unpinnedBySuspend = append(unpinnedBySuspend, d.sessionNoticeName(entry.id))
-		}
-	}
 	d.durableRecords = state.Sessions
 	for id := range d.state.Get().EnvironmentOwners.Changes(state.EnvironmentOwners, func(a, b *string) bool { return *a == *b }) {
 		d.projectSources.Mut().Remove(id)
@@ -1055,11 +1040,7 @@ func (d *DashboardState) SetState(state core.StateState) {
 	if d.navigation.retainSessions(func(id string) bool {
 		return sessionBelongsInLayout(d.state.Get(), *d.nativeAgents.Get(), activeWorkspaceID, id)
 	}) {
-		d.reconcilePins()
 		d.markLayoutModified()
-	}
-	for _, name := range unpinnedBySuspend {
-		d.saySuspendedSessionWasUnpinned(name)
 	}
 	for _, entry := range changed {
 		if entry.record == nil || !entry.record.State.HasLiveWorker() {
@@ -1261,11 +1242,7 @@ func (d *DashboardState) releaseFinishedConversation(sessionID string) {
 	if !ok {
 		return
 	}
-	if pane != d.BrowsePane() && d.state.Get().Sessions.ContainsKey(sessionID) {
-		d.ReleaseSuspendedPane(pane, sessionID)
-	} else {
-		d.SetPaneSession(pane, nil)
-	}
+	d.SetPaneSession(pane, nil)
 }
 
 func (d *DashboardState) SessionOperationKind(sessionID string) (SessionOperationKind, bool) {
