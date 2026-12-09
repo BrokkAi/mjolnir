@@ -577,7 +577,20 @@ def run(args: argparse.Namespace) -> int:
             time.sleep(0.2 * TIMEOUT_SCALE)
         else:
             raise ScenarioFailure("workspace manager did not close on × clicks")
-        reopened.wait_for(quitting, "recovered prompt in reopened conversation")
+        def recovered_in_composer() -> bool:
+            screen = reopened.capture()
+            if COMPOSER_BORDER not in screen:
+                return False
+            _, border_y = locate_text(screen, COMPOSER_BORDER, last=True)
+            lines = screen.splitlines()
+            above = "\n".join(lines[:border_y])
+            below = "\n".join(lines[border_y + 1 :])
+            return quitting in below and quitting not in above
+
+        reopened.wait_until(
+            recovered_in_composer,
+            "recovered prompt in reopened composer without submitting it",
+        )
         assert_retired(lab, first_id, first_pid, pending["id"])
         remaining = wait_for_draft(lab, second, first_id, second_pid, marker_two, expected_id=row_two["id"])
         if remaining["text"] != marker_two:
