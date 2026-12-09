@@ -255,6 +255,7 @@ func (d *DashboardState) applyWizardFieldEdit(wizard WizardDraft, id WizardContr
 			input = &editor.cpu
 		}
 		if chat.TextFieldApply(input, edit) == chat.EditOutcomeChanged {
+			editor.edited = true
 			d.validateWizardResources(wizard)
 			d.recordEventHandled()
 		}

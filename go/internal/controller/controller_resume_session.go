@@ -772,7 +772,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// one. The daemon reserves capacity with the same rule.
 	inheritedSize := previous.ResourceAllocation
 	if inheritedSize == nil {
-		inheritedSize = DefaultContainerAllocation(&c.State, targetTemplate)
+		inheritedSize = DefaultContainerAllocation(&c.State, targetTemplate, c.Config.BundleContainerSize(previous.BundleID))
 	}
 	destinationResourceAllocation, destinationMounts, destinationNotice := destinationSettings(
 		targetTemplate, inheritedSize, previous.AdditionalMounts, resourceAllocation, additionalMounts,

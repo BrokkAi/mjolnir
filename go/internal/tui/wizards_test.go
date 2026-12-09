@@ -3947,6 +3947,118 @@ func TestNewContainerSizeCheckboxIsExplicitAndReachesTheCreateAction(t *testing.
 	}
 }
 
+// A size configured on the bundle (or the target) outranks the remembered
+// host row, and saving as default would do nothing there: the checkbox is
+// replaced by a line naming the config that decides.
+func TestConfiguredSizeBeatsRememberedRowAndHidesTheCheckbox(t *testing.T) {
+	const gib = uint64(1024 * 1024 * 1024)
+	for _, scenario := range []struct {
+		name      string
+		configure func(*core.Config)
+		note      string
+		want      core.SessionResourceAllocationContainer
+	}{
+		{
+			name: "bundle",
+			configure: func(configuration *core.Config) {
+				bundle := configuration.Bundles["hel"]
+				bundle.CPUs = wzPtr("8")
+				bundle.Memory = wzPtr("16g")
+				configuration.Bundles["hel"] = bundle
+			},
+			note: "Default size from [bundles.hel] config.",
+			want: core.SessionResourceAllocationContainer{Cpus: 8, MemoryBytes: 16 * gib},
+		},
+		{
+			name: "target",
+			configure: func(configuration *core.Config) {
+				container := *configuration.Targets["podman"].Container()
+				container.CPUs = wzPtr("6")
+				container.Memory = wzPtr("12g")
+				configuration.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: container}
+			},
+			note: "Default size from [targets.podman] config.",
+			want: core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 * gib},
+		},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			configuration := config()
+			scenario.configure(&configuration)
+			state := core.NewStateState()
+			state.ContainerSizes.Insert("local", core.HostContainerSize{Cpus: 24, MemoryBytes: 36 * gib})
+			dashboard := wzNewDashboard(configuration, state)
+			readyOpenNewWizard(dashboard)
+			readyKey(dashboard, key(tea.KeyEnter))
+			if allocation := newWizard(dashboard).resourceAllocation; !wzEqual(allocation,
+				core.SessionResourceAllocation(scenario.want)) {
+				t.Fatalf("allocation %s, want the configured size", wzDebugAllocation(allocation))
+			}
+			screen := strings.Join(capturedDrawn(dashboard, 100, 30), "\n")
+			wzContains(t, screen, scenario.note)
+			wzNotContains(t, screen, "Save as default sizing")
+
+			// A tick left over from an unconfigured bundle must not ride
+			// along invisibly.
+			newWizard(dashboard).rememberContainerSize = true
+			action := dashboard.createSessionActionWithoutClosing(newWizard(dashboard))
+			if create, ok := action.(DashboardActionCreateSession); !ok || create.RememberContainerSize {
+				t.Fatalf("action %s, want a creation that does not remember", wzDebug(action))
+			}
+		})
+	}
+}
+
+// The bundle step runs after the target step, so changing the bundle
+// re-prepares the size for the new bundle — unless the user already
+// edited the size fields.
+func TestChangingTheBundleRepreparesTheSizeUnlessEdited(t *testing.T) {
+	const gib = uint64(1024 * 1024 * 1024)
+	remembered := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 6 * gib})
+	sized := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 8, MemoryBytes: 16 * gib})
+	open := func(t *testing.T, edit bool) *DashboardState {
+		t.Helper()
+		configuration := config()
+		configuration.Bundles["aaa-plain"] = configuration.Bundles["hel"]
+		sizedBundle := configuration.Bundles["hel"]
+		sizedBundle.CPUs = wzPtr("8")
+		sizedBundle.Memory = wzPtr("16g")
+		configuration.Bundles["zzz-sized"] = sizedBundle
+		state := core.NewStateState()
+		state.ContainerSizes.Insert("local", core.HostContainerSize{Cpus: 3, MemoryBytes: 6 * gib})
+		dashboard := wzNewDashboard(configuration, state)
+		readyOpenNewWizard(dashboard)
+		readyKey(dashboard, key(tea.KeyEnter))
+		if allocation := newWizard(dashboard).resourceAllocation; !wzEqual(allocation, remembered) {
+			t.Fatalf("allocation %s, want the remembered size", wzDebugAllocation(allocation))
+		}
+		if edit {
+			readyKey(dashboard, key(tea.KeyTab))
+			replaceResourceText(dashboard, "5")
+		}
+		readyKey(dashboard, key(tea.KeyEnter))
+		if step := newWizard(dashboard).step; step != WizardStepBundle {
+			t.Fatalf("step %v, want Bundle", step)
+		}
+		terminal := newWizardsTerminal(120, 30)
+		clickProjectText(t, dashboard, terminal, "zzz-sized")
+		if bundleID, ok := newWizard(dashboard).selectedBundleID(dashboard); !ok || bundleID != "zzz-sized" {
+			t.Fatalf("bundle %q, want zzz-sized", bundleID)
+		}
+		return dashboard
+	}
+
+	dashboard := open(t, false)
+	if allocation := newWizard(dashboard).resourceAllocation; !wzEqual(allocation, sized) {
+		t.Fatalf("allocation %s, want the bundle's configured size", wzDebugAllocation(allocation))
+	}
+
+	edited := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 5, MemoryBytes: 6 * gib})
+	dashboard = open(t, true)
+	if allocation := newWizard(dashboard).resourceAllocation; !wzEqual(allocation, edited) {
+		t.Fatalf("allocation %s, want the edited size to survive the bundle change", wzDebugAllocation(allocation))
+	}
+}
+
 func TestUnknownLiveContainerCapacityWarnsInsteadOfBlockingNonAppleTargets(t *testing.T) {
 	session := runningSession()
 	session.Target = core.TargetLocatorLocalPodman{ContainerID: "unknown-size"}
@@ -4012,7 +4124,14 @@ func TestResumeKeepsTheSessionsSizeInsteadOfTheHostsLatestSize(t *testing.T) {
 	state := core.NewStateState()
 	state.Sessions.Insert(session.ID, session)
 	state.ContainerSizes.Insert("local", core.HostContainerSize{Cpus: 12, MemoryBytes: 48 * gib})
-	dashboard := wzNewDashboard(config(), state)
+	// The session's own previous size is explicit for it: it beats even
+	// bundle config, which outranks every default tier.
+	configuration := config()
+	bundle := configuration.Bundles["hel"]
+	bundle.CPUs = wzPtr("16")
+	bundle.Memory = wzPtr("32g")
+	configuration.Bundles["hel"] = bundle
+	dashboard := wzNewDashboard(configuration, state)
 
 	publishFixtureVerdicts(dashboard)
 	dashboard.BeginResumeFor("session-1")

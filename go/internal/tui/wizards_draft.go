@@ -113,6 +113,10 @@ type WizardDraft interface {
 	// selected: the session's stored allocation for a resume, nothing for a
 	// new session.
 	PreviousAllocation(dashboard *DashboardState) core.SessionResourceAllocation
+	// BundleContainerSize is this draft's bundle's configured default size,
+	// read from live config: the selected bundle for a new session, the
+	// session's bundle for a resume. Nil when it configures none.
+	BundleContainerSize(dashboard *DashboardState) *core.HostContainerSize
 	// ReenterReview puts the draft back on the review step. A move
 	// re-requests its preparation, because the draft it was prepared for has
 	// changed.
@@ -296,6 +300,27 @@ func (w *NewWizard) IntoMode() Mode {
 // PreviousAllocation: a new session has no earlier size to restore.
 func (w *NewWizard) PreviousAllocation(dashboard *DashboardState) core.SessionResourceAllocation {
 	return nil
+}
+
+// selectedBundleID is the id of the bundle row the wizard has chosen; a
+// reload can leave the row past the end of the list.
+func (w *NewWizard) selectedBundleID(dashboard *DashboardState) (string, bool) {
+	ids := bundleIDsByRecentCreation(dashboard.config.Get(), dashboard.launchRecency)
+	if w.bundle < 0 || w.bundle >= len(ids) {
+		return "", false
+	}
+	return ids[w.bundle], true
+}
+
+// BundleContainerSize: the selected bundle's configured default size. The
+// bundle step runs after the target step, so this is re-read whenever the
+// size is prepared or re-prepared.
+func (w *NewWizard) BundleContainerSize(dashboard *DashboardState) *core.HostContainerSize {
+	bundleID, ok := w.selectedBundleID(dashboard)
+	if !ok {
+		return nil
+	}
+	return dashboard.config.Get().BundleContainerSize(bundleID)
 }
 
 // ReenterReview: creation asks nothing of the daemon before Create, so
@@ -490,8 +515,12 @@ func (w *NewWizard) ApplyExtraInteraction(dashboard *DashboardState, interaction
 		case WizardControlBundleList:
 			if w.bundle != interaction.Index {
 				w.NoteDraftChange(dashboard, DraftChangeBundleSelected)
+				w.bundle = interaction.Index
+				// The size was prepared on the target step, before this
+				// bundle choice; prepare it again for the new bundle
+				// unless the user edited the size fields.
+				dashboard.reprepareNewWizardSizeForBundle(w)
 			}
-			w.bundle = interaction.Index
 		case WizardControlProjectResults:
 			w.projectPicker.selected = interaction.Index
 		case WizardControlNewBundleRepositories:
@@ -810,6 +839,17 @@ func (w *ResumeWizard) PreviousAllocation(dashboard *DashboardState) core.Sessio
 		return session.ResourceAllocation
 	}
 	return nil
+}
+
+// BundleContainerSize: the session's bundle's configured default size,
+// read from live config by bundle id — never from the accepted snapshot.
+// An archived session has no record here, so it configures none.
+func (w *ResumeWizard) BundleContainerSize(dashboard *DashboardState) *core.HostContainerSize {
+	session := dashboard.SessionRecord(w.sessionID)
+	if session == nil {
+		return nil
+	}
+	return dashboard.config.Get().BundleContainerSize(session.BundleID)
 }
 
 func (w *ResumeWizard) ReenterReview(dashboard *DashboardState) DashboardAction {

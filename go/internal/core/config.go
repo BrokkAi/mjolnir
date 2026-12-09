@@ -1158,6 +1158,18 @@ func (c Config) ProfilesDiscoveryKey() string {
 // OrchestratorsConfigured is whether the orchestrator pool is configured.
 func (c Config) OrchestratorsConfigured() bool { return len(c.Subagents.Primary) > 0 }
 
+// BundleContainerSize is the default container size `[bundles.<id>]`
+// configures, read from live config so an edit applies to the next session
+// sized from it. Nil for an unknown bundle (a raw or ad-hoc project) or one
+// without a size.
+func (c Config) BundleContainerSize(bundleID string) *HostContainerSize {
+	bundle, ok := c.Bundles[bundleID]
+	if !ok {
+		return nil
+	}
+	return bundle.DefaultHostContainerSize()
+}
+
 // sha256JSONHex is the lowercase hex SHA-256 of value's serde_json bytes.
 func sha256JSONHex(value any, what string) string {
 	data, err := serdeJSON(value)

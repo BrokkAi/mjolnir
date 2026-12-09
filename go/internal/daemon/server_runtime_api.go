@@ -3418,6 +3418,7 @@ func listTargets(projection *wiretypes.RuntimeProjection, parentID string, now u
 		}
 	}
 	gib := func(bytes uint64) float64 { return float64(bytes) / float64(uint64(1)<<30) }
+	bundleSize := config.BundleContainerSize(parent.BundleID)
 	targets := []any{}
 	for id, template := range config.EnabledTargets() {
 		host := hostCapacityForTarget(metadata, id)
@@ -3431,14 +3432,16 @@ func listTargets(projection *wiretypes.RuntimeProjection, parentID string, now u
 				memory = &usage
 			}
 		}
-		sizing, hasSizing := snapshotTargetContainerSizing(template, metadata, host)
+		sizing, hasSizing := snapshotTargetContainerSizing(template, metadata, host, bundleSize)
 		var defaultContainerSize any
+		var defaultContainerSizeSource any
 		var capacity any
 		if hasSizing {
 			defaultContainerSize = jsonvalue.Object{
 				{Key: "cpus", Value: sizing.def.Cpus},
 				{Key: "memory_gib", Value: gib(sizing.def.MemoryBytes)},
 			}
+			defaultContainerSizeSource = string(sizing.source)
 			if sizing.capacity != nil {
 				var remainingMemory any
 				if sizing.capacity.Complete {
@@ -3530,6 +3533,7 @@ func listTargets(projection *wiretypes.RuntimeProjection, parentID string, now u
 				{Key: "total_memory_gib", Value: totalMemory},
 			}},
 			{Key: "default_container_size", Value: defaultContainerSize},
+			{Key: "default_container_size_source", Value: defaultContainerSizeSource},
 			{Key: "active_sessions", Value: activeSessions[id]},
 			{Key: "capacity", Value: capacity},
 			{Key: "usage", Value: jsonvalue.Object{

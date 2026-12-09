@@ -27,9 +27,12 @@ type ResourcePicker interface {
 
 // ResourcePickerContainer sizes a container session. SaveAsDefault is nil
 // when the wizard cannot remember the size, otherwise whether it will.
+// DefaultNote is the one line shown instead of the checkbox when a
+// configured size (bundle, then target) makes remembering pointless.
 type ResourcePickerContainer struct {
 	Editor        *ResourceEditor
 	SaveAsDefault *bool
+	DefaultNote   *string
 }
 
 func (ResourcePickerContainer) isResourcePicker() {}
@@ -56,7 +59,21 @@ func targetResources(dashboard *DashboardState, wizard WizardDraft) ResourcePick
 	}
 	picker := ResourcePickerContainer{Editor: wizard.ResourceEditor()}
 	if remember, ok := wizard.RememberContainerSize(); ok {
-		picker.SaveAsDefault = &remember
+		switch dashboard.wizardDefaultSizeSource(wizard) {
+		case core.ContainerSizeSourceBundle:
+			note := "Default size from bundle config."
+			if bundle, ok := wizard.(*NewWizard); ok {
+				if bundleID, found := bundle.selectedBundleID(dashboard); found {
+					note = fmt.Sprintf("Default size from [bundles.%s] config.", bundleID)
+				}
+			}
+			picker.DefaultNote = &note
+		case core.ContainerSizeSourceTarget:
+			note := fmt.Sprintf("Default size from [targets.%s] config.", id)
+			picker.DefaultNote = &note
+		default:
+			picker.SaveAsDefault = &remember
+		}
 	}
 	return picker
 }
@@ -79,6 +96,10 @@ type ResourceEditor struct {
 	targetID *string
 	cpu      chat.TextInput
 	memory   chat.TextInput
+	// edited is whether the user typed in the fields since they were last
+	// reset from a prepared allocation. A bundle change re-prepares the
+	// size only while this is false.
+	edited bool
 }
 
 // Equal is Rust's derived PartialEq.
@@ -87,7 +108,7 @@ func (e *ResourceEditor) Equal(other *ResourceEditor) bool {
 		(e.targetID != nil && *e.targetID != *other.targetID) {
 		return false
 	}
-	return e.cpu.Equal(&other.cpu) && e.memory.Equal(&other.memory)
+	return e.edited == other.edited && e.cpu.Equal(&other.cpu) && e.memory.Equal(&other.memory)
 }
 
 func (e *ResourceEditor) draftValues() []string {
@@ -95,7 +116,9 @@ func (e *ResourceEditor) draftValues() []string {
 }
 
 // reset fills the fields from allocation; a nil allocation clears them.
+// The fields hold a prepared size again, so they are unedited.
 func (e *ResourceEditor) reset(allocation core.SessionResourceAllocation) {
+	e.edited = false
 	if container, ok := allocation.(core.SessionResourceAllocationContainer); ok {
 		e.cpu = chat.TextInputFromValue(strconv.FormatUint(container.Cpus, 10))
 		e.memory = chat.TextInputFromValue(memoryGibText(container.MemoryBytes))

@@ -240,6 +240,44 @@ type ProjectBundle struct {
 	// PrimaryRepo is the repository id used as the ACP session cwd.
 	PrimaryRepo  string              `json:"primary_repo" toml:"primary_repo"`
 	Repositories []ProjectRepository `json:"repositories" toml:"repositories"`
+	// CPUs and Memory are the default container size for this bundle's
+	// sessions, in the same syntax as a container target's `cpus` and
+	// `memory`. Both or neither; validation enforces it. Sizing reads them
+	// from live config by bundle id, never from a session's accepted
+	// snapshot (`ResolveDefaultContainerSize`).
+	CPUs   *string `json:"cpus,omitempty" toml:"cpus,omitempty"`
+	Memory *string `json:"memory,omitempty" toml:"memory,omitempty"`
+}
+
+// DefaultHostContainerSize is the size this bundle's `cpus` and `memory`
+// configure; nil when unset. Validation refuses a half-set or unreadable
+// pair, so a loaded config never reaches the nil fallback for those.
+func (p ProjectBundle) DefaultHostContainerSize() *HostContainerSize {
+	size, _ := parseConfiguredContainerSize(p.CPUs, p.Memory)
+	return size
+}
+
+// parseConfiguredContainerSize reads a `cpus`/`memory` pair. Nil without
+// error when both are unset.
+func parseConfiguredContainerSize(cpusText, memoryText *string) (*HostContainerSize, error) {
+	if cpusText == nil && memoryText == nil {
+		return nil, nil
+	}
+	if cpusText == nil || memoryText == nil {
+		return nil, errors.New("set both `cpus` and `memory`, or neither")
+	}
+	cpus, ok := parseRustUnsigned(strings.TrimSpace(*cpusText))
+	if !ok || cpus == 0 {
+		return nil, fmt.Errorf("`cpus` %s is not a positive whole number", debugString(*cpusText))
+	}
+	memory, err := ParseContainerMemory(*memoryText)
+	if err != nil {
+		return nil, fmt.Errorf("`memory` %s: %w", debugString(*memoryText), err)
+	}
+	if memory == 0 {
+		return nil, fmt.Errorf("`memory` %s must be positive", debugString(*memoryText))
+	}
+	return &HostContainerSize{Cpus: cpus, MemoryBytes: memory}, nil
 }
 
 // UnmarshalJSON requires both fields, as serde does.
@@ -262,6 +300,9 @@ func (p ProjectBundle) validate(bundleID string) error {
 	}
 	if len(p.Repositories) == 0 {
 		return fmt.Errorf("bundle %s must contain at least one repository", debugString(bundleID))
+	}
+	if _, err := parseConfiguredContainerSize(p.CPUs, p.Memory); err != nil {
+		return fmt.Errorf("bundle %s default container size: %w", debugString(bundleID), err)
 	}
 
 	ids := map[string]bool{}
@@ -809,18 +850,8 @@ type ContainerTemplate struct {
 // DefaultHostContainerSize is the size this template's `cpus` and `memory`
 // configure, when both are set, readable and positive.
 func (c ContainerTemplate) DefaultHostContainerSize() *HostContainerSize {
-	if c.CPUs == nil || c.Memory == nil {
-		return nil
-	}
-	cpus, ok := parseRustUnsigned(strings.TrimSpace(*c.CPUs))
-	if !ok {
-		return nil
-	}
-	memory, err := ParseContainerMemory(*c.Memory)
-	if err != nil || cpus == 0 || memory == 0 {
-		return nil
-	}
-	return &HostContainerSize{Cpus: cpus, MemoryBytes: memory}
+	size, _ := parseConfiguredContainerSize(c.CPUs, c.Memory)
+	return size
 }
 
 func (c ContainerTemplate) MarshalJSON() ([]byte, error) {

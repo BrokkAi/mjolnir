@@ -395,10 +395,13 @@ func moveRequestedAllocation(source *core.SessionRecord, selection *core.MoveSel
 
 // DefaultContainerAllocation is the size a session gets on a container
 // target when it has none of its own, as a Move destination or a resumed
-// imported session: the host's remembered size, configured target size or
-// baseline. Capacity admission checks the result against current host
-// totals. Nil for a target that is not a container.
-func DefaultContainerAllocation(state *core.StateState, target core.TargetTemplate) core.SessionResourceAllocation {
+// imported session: its bundle's configured size, the destination target's
+// configured size, the host's remembered size, or the baseline. Capacity
+// admission checks the result against current host totals. Nil for a
+// target that is not a container. Bundle is the session's bundle default
+// from live config (`Config.BundleContainerSize`), so a config edit applies
+// to the next Move or resume.
+func DefaultContainerAllocation(state *core.StateState, target core.TargetTemplate, bundle *core.HostContainerSize) core.SessionResourceAllocation {
 	host, ok := core.ContainerSizeHost(target)
 	if !ok {
 		return nil
@@ -411,8 +414,12 @@ func DefaultContainerAllocation(state *core.StateState, target core.TargetTempla
 	if size, found := state.ContainerSizes.Get(host); found {
 		remembered = &size
 	}
-	size := core.ResolveDefaultContainerSize(templateDefault, remembered, nil)
-	return core.SessionResourceAllocationContainer{Cpus: size.Cpus, MemoryBytes: size.MemoryBytes}
+	resolved := core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
+		Bundle:     bundle,
+		Target:     templateDefault,
+		Remembered: remembered,
+	})
+	return core.SessionResourceAllocationContainer{Cpus: resolved.Size.Cpus, MemoryBytes: resolved.Size.MemoryBytes}
 }
 
 // Decide a Move's environment and, when it provisions, the size it will
@@ -432,7 +439,7 @@ func DefaultContainerAllocation(state *core.StateState, target core.TargetTempla
 //
 // Returns whether the environment is kept, and whether the applied size is
 // the destination's default.
-func resolveMoveSizeForEnvironment(source *core.SessionRecord, selection *core.MoveSelection, state *core.StateState, targetsArg map[string]core.TargetTemplate, target core.TargetTemplate, previous *core.MoveOperation) (bool, bool, error) {
+func resolveMoveSizeForEnvironment(source *core.SessionRecord, selection *core.MoveSelection, state *core.StateState, targetsArg map[string]core.TargetTemplate, target core.TargetTemplate, previous *core.MoveOperation, bundle *core.HostContainerSize) (bool, bool, error) {
 	sealed := previous != nil && previous.HoldsRetryState()
 	// An explicit clear means "the destination's default" and is always
 	// resolved: the person asked for a size, so an unknown current size is no
@@ -445,7 +452,7 @@ func resolveMoveSizeForEnvironment(source *core.SessionRecord, selection *core.M
 	comparable := core.AppliedContainerSettingsOf(source).ResourceAllocation != nil
 	sizedByDestinationDefault := !sealed &&
 		(selection.ClearResourceAllocation || comparable) &&
-		resolveMoveDestinationSize(source, selection, state, target)
+		resolveMoveDestinationSize(source, selection, state, target, bundle)
 	inPlace, err := MoveInPlaceForRecord(source, selection, targetsArg, previous)
 	if err != nil {
 		return false, false, err
@@ -455,7 +462,7 @@ func resolveMoveSizeForEnvironment(source *core.SessionRecord, selection *core.M
 	// also settle the decision: a container whose environment the resolution
 	// made identical to its own is kept, not rebuilt.
 	if !inPlace && !sealed && selection.ResourceAllocation == nil {
-		if resolveMoveDestinationSize(source, selection, state, target) {
+		if resolveMoveDestinationSize(source, selection, state, target, bundle) {
 			sizedByDestinationDefault = true
 		}
 		inPlace, err = MoveInPlaceForRecord(source, selection, targetsArg, previous)
@@ -479,8 +486,8 @@ func resolveMoveSizeForEnvironment(source *core.SessionRecord, selection *core.M
 // The caller decides when this applies: never to a retained Move, whose
 // sealed selection is its own record of what was decided and is re-prepared
 // and compared by execution.
-func resolveMoveDestinationSize(source *core.SessionRecord, selection *core.MoveSelection, state *core.StateState, target core.TargetTemplate) bool {
-	defaultSize := DefaultContainerAllocation(state, target)
+func resolveMoveDestinationSize(source *core.SessionRecord, selection *core.MoveSelection, state *core.StateState, target core.TargetTemplate, bundle *core.HostContainerSize) bool {
+	defaultSize := DefaultContainerAllocation(state, target, bundle)
 	if defaultSize == nil {
 		return false
 	}

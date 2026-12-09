@@ -111,12 +111,21 @@ func hostCapacityForTarget(metadata *wiretypes.RuntimeMetadata, targetID string)
 }
 
 type targetContainerSizing struct {
+	// remembered is the host's saved size, reported only when it is the
+	// tier that governs this target's default (neither the bundle nor the
+	// target configures a size). Reporting it otherwise would let a
+	// remembered-first reader re-apply the stale row over config.
 	remembered *core.HostContainerSize
 	capacity   *core.HostContainerCapacity
 	def        core.HostContainerSize
+	source     core.ContainerSizeSource
 }
 
-func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiretypes.RuntimeMetadata, host *wiretypes.RuntimeHostCapacity) (targetContainerSizing, bool) {
+// snapshotTargetContainerSizing resolves a target's default container size
+// from the bundle default (nil when there is no session or bundle), the
+// target's configured size, the host's remembered size and the host's
+// latest totals, through the one resolver.
+func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiretypes.RuntimeMetadata, host *wiretypes.RuntimeHostCapacity, bundle *core.HostContainerSize) (targetContainerSizing, bool) {
 	container := template.Container()
 	if container == nil {
 		return targetContainerSizing{}, false
@@ -140,10 +149,20 @@ func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiret
 		total := capacity.Total
 		limits = &total
 	}
+	resolved := core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
+		Bundle:     bundle,
+		Target:     container.DefaultHostContainerSize(),
+		Remembered: remembered,
+		Limits:     limits,
+	})
+	if resolved.Source != core.ContainerSizeSourceRemembered {
+		remembered = nil
+	}
 	return targetContainerSizing{
 		remembered: remembered,
 		capacity:   capacity,
-		def:        core.ResolveDefaultContainerSize(container.DefaultHostContainerSize(), remembered, limits),
+		def:        resolved.Size,
+		source:     resolved.Source,
 	}, true
 }
 
@@ -408,7 +427,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		}
 		target.ResourceAllocationKind = core.ResourceAllocationKindFrom(template)
 		host := hostCapacityForTarget(metadata, target.ID)
-		if sizing, ok := snapshotTargetContainerSizing(template, metadata, host); ok {
+		if sizing, ok := snapshotTargetContainerSizing(template, metadata, host, nil); ok {
 			target.RememberedContainerSize = sizing.remembered
 			target.ContainerHostLimits = nil
 			if sizing.capacity != nil {

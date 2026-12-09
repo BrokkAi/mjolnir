@@ -276,7 +276,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		bundleID, project = parent.BundleID, inherited
 	}
 	var allocation core.SessionResourceAllocation
-	if sizing, sized := snapshotTargetContainerSizing(template, &projection.Metadata, hostCapacityForTarget(&projection.Metadata, targetID)); sized {
+	if sizing, sized := snapshotTargetContainerSizing(template, &projection.Metadata, hostCapacityForTarget(&projection.Metadata, targetID), config.BundleContainerSize(bundleID)); sized {
 		allocation = core.SessionResourceAllocationContainer{Cpus: sizing.def.Cpus, MemoryBytes: sizing.def.MemoryBytes}
 	}
 	if allocation != nil {

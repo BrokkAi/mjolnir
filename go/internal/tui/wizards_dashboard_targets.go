@@ -293,7 +293,7 @@ func (d *DashboardState) initializeWizardResources(wizard WizardDraft) Dashboard
 func (d *DashboardState) prepareWizardTarget(wizard WizardDraft) DashboardAction {
 	previous := wizard.PreviousAllocation(d)
 	targetIndex := wizard.Target(d)
-	prepared, sizingError, action := d.prepareTarget(targetIndex, previous)
+	prepared, sizingError, action := d.prepareTarget(targetIndex, previous, wizard.BundleContainerSize(d))
 	allocation, failure := wizard.SizingMut()
 	*allocation = prepared
 	*failure = sizingError
@@ -304,11 +304,15 @@ func (d *DashboardState) prepareWizardTarget(wizard WizardDraft) DashboardAction
 	return action
 }
 
-// prepareTarget is the default sizing for the target at targetIndex, seeded
-// from previous when it is a container size. Rust writes the allocation and
-// sizing error through `&mut Option` parameters; Go returns them (nil for
-// None) with the action.
-func (d *DashboardState) prepareTarget(targetIndex int, previous core.SessionResourceAllocation) (allocation core.SessionResourceAllocation, sizingError *string, action DashboardAction) {
+// prepareTarget is the sizing for the target at targetIndex. A container
+// previous allocation — the size a session being resumed or moved already
+// ran with — is explicit for that session and wins outright, clamped to
+// the host. Otherwise the resolver picks among bundleSize (the selected
+// bundle's configured size), the target's configured size, the remembered
+// host size, and the baseline. Rust writes the allocation and sizing error
+// through `&mut Option` parameters; Go returns them (nil for None) with
+// the action.
+func (d *DashboardState) prepareTarget(targetIndex int, previous core.SessionResourceAllocation, bundleSize *core.HostContainerSize) (allocation core.SessionResourceAllocation, sizingError *string, action DashboardAction) {
 	targets := d.config.Get().Targets
 	targetID := nthKey(targets, targetIndex)
 	target := targets[targetID]
@@ -324,22 +328,21 @@ func (d *DashboardState) prepareTarget(targetIndex int, previous core.SessionRes
 		if host := d.hostLimits(targetID); host != nil {
 			limits = &core.HostContainerSize{Cpus: host.Cpus, MemoryBytes: host.MemoryBytes}
 		}
-		var remembered *core.HostContainerSize
-		if host, ok := core.ContainerSizeHost(target); ok {
-			if size, ok := d.state.Get().ContainerSizes.Get(host); ok {
-				remembered = &size
-			}
-		}
-		previousSize := remembered
 		if container, ok := previous.(core.SessionResourceAllocationContainer); ok {
-			previousSize = &core.HostContainerSize{Cpus: container.Cpus, MemoryBytes: container.MemoryBytes}
+			size := core.ClampContainerSize(core.HostContainerSize(container), limits)
+			return core.SessionResourceAllocationContainer(size), nil, DashboardActionNone{}
 		}
 		var templateDefault *core.HostContainerSize
 		if container := target.Container(); container != nil {
 			templateDefault = container.DefaultHostContainerSize()
 		}
-		size := core.ResolveDefaultContainerSize(templateDefault, previousSize, limits)
-		return core.SessionResourceAllocationContainer{Cpus: size.Cpus, MemoryBytes: size.MemoryBytes}, nil, DashboardActionNone{}
+		resolved := core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
+			Bundle:     bundleSize,
+			Target:     templateDefault,
+			Remembered: d.rememberedContainerSize(target),
+			Limits:     limits,
+		})
+		return core.SessionResourceAllocationContainer(resolved.Size), nil, DashboardActionNone{}
 	case core.TargetTemplateAwsEc2:
 		notice := core.LegacyEC2TargetNotice
 		return nil, &notice, DashboardActionNone{}
@@ -347,6 +350,62 @@ func (d *DashboardState) prepareTarget(targetIndex int, previous core.SessionRes
 	}
 	// A bare target, local or over SSH, has no size to set.
 	return nil, nil, DashboardActionNone{}
+}
+
+// rememberedContainerSize is the size remembered for target's host, or nil
+// when the host has none (or the target takes no sized host).
+func (d *DashboardState) rememberedContainerSize(target core.TargetTemplate) *core.HostContainerSize {
+	if host, ok := core.ContainerSizeHost(target); ok {
+		if size, ok := d.state.Get().ContainerSizes.Get(host); ok {
+			return &size
+		}
+	}
+	return nil
+}
+
+// wizardDefaultSizeSource is the tier wizard's current default size comes
+// from: bundle config, target config, the remembered host size, or the
+// baseline. It asks the resolver without limits — clamping never changes
+// the tier — so precedence keeps one owner.
+func (d *DashboardState) wizardDefaultSizeSource(wizard WizardDraft) core.ContainerSizeSource {
+	target, ok := d.config.Get().Targets[wizard.TargetID(d)]
+	if !ok {
+		return core.ContainerSizeSourceBaseline
+	}
+	var templateDefault *core.HostContainerSize
+	if container := target.Container(); container != nil {
+		templateDefault = container.DefaultHostContainerSize()
+	}
+	return core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
+		Bundle:     wizard.BundleContainerSize(d),
+		Target:     templateDefault,
+		Remembered: d.rememberedContainerSize(target),
+	}).Source
+}
+
+// rememberSizeTakesEffect reports whether saving wizard's size as the
+// host's remembered default can ever apply. Config ranks above the
+// remembered row, so with a bundle or target size configured the
+// save-as-default choice would do nothing.
+func (d *DashboardState) rememberSizeTakesEffect(wizard WizardDraft) bool {
+	switch d.wizardDefaultSizeSource(wizard) {
+	case core.ContainerSizeSourceBundle, core.ContainerSizeSourceTarget:
+		return false
+	case core.ContainerSizeSourceRemembered, core.ContainerSizeSourceBaseline:
+		return true
+	}
+	return true
+}
+
+// reprepareNewWizardSizeForBundle re-prepares the new-session wizard's
+// size after its bundle changed. The target step runs before the bundle
+// step, so the size was prepared against the previously selected bundle;
+// a size the user edited on the target step is theirs and stays.
+func (d *DashboardState) reprepareNewWizardSizeForBundle(wizard *NewWizard) {
+	if wizard.resourceEditor.edited {
+		return
+	}
+	d.prepareWizardTarget(wizard)
 }
 
 // hostLimits is the logical cores and total memory of the host that runs

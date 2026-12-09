@@ -287,6 +287,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		c.Config.Targets,
 		target,
 		previous,
+		c.Config.BundleContainerSize(source.BundleID),
 	)
 	if err != nil {
 		return none, err

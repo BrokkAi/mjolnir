@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
@@ -845,6 +846,94 @@ func TestSpawnOrchestratorChecksDestinationAndPersistsOnlyExplicitRepositoryBund
 	}
 	if len(catalog.Projects) != 1 {
 		t.Fatalf("project catalog = %+v, want exactly one project", catalog.Projects)
+	}
+}
+
+// The orchestrator a parent spawns is sized from the bundle it is created
+// with, ahead of the destination target's default and the host's remembered
+// row -- the same resolution list_targets reports for that target. The
+// bundle here configures a size below the useful minimum, so a spawn sized
+// from anything else (baseline 4/8, target default, remembered row) would
+// pass the minimum check and fail later at placement instead.
+func TestSpawnOrchestratorSizesTheChildFromTheParentBundleDefault(t *testing.T) {
+	suspendSkipUnlessUnix(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), suspendTestBound)
+	defer cancel()
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
+	template, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind": "local-podman"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Targets["container"] = template
+	bundleCPUs, bundleMemory := "1", "2g"
+	github := "https://github.com/example/p1.git"
+	config.Bundles["sized"] = core.ProjectBundle{
+		PrimaryRepo:  "app",
+		Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}},
+		CPUs:         &bundleCPUs,
+		Memory:       &bundleMemory,
+	}
+	config = config.WithLocalTargets()
+	for id := range config.DefaultTargets {
+		config.DisabledTargets[id] = struct{}{}
+	}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("Sized orchestrator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const parentID = "11111111111111111111111111111111"
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
+	parent.Subagents = &policy
+	parent.BundleID = "sized"
+	parent.Project = &core.ProjectBundleSnapshot{
+		Bundle: core.ProjectBundle{
+			PrimaryRepo:  "app",
+			Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}},
+		},
+		Identities:     map[string]core.RepositoryIdentity{"app": core.RepositoryIdentityFromRemote(github)},
+		NetworkSources: map[string]core.NetworkGitSource{},
+	}
+	resumeSaveSession(t, &parent)
+	runtime := testRuntimeStateLoadingTheStore(t)
+
+	// The sizing the spawn uses for this target resolves to the bundle
+	// default even with a remembered row on the host.
+	metadata := wiretypes.RuntimeMetadata{}
+	metadata.ContainerSizes.Insert("local", core.HostContainerSize{Cpus: 6, MemoryBytes: 64 << 30})
+	sizing, sized := snapshotTargetContainerSizing(template, &metadata, nil, config.BundleContainerSize("sized"))
+	if !sized {
+		t.Fatal("the container target has no sizing")
+	}
+	if want := (core.HostContainerSize{Cpus: 1, MemoryBytes: 2 << 30}); sizing.def != want || sizing.source != core.ContainerSizeSourceBundle {
+		t.Fatalf("sizing = %+v (%s), want the bundle default %+v (bundle)", sizing.def, sizing.source, want)
+	}
+
+	target := "container"
+	request := core.SubagentToolRequest{
+		RequestID:            "spawn-orchestrator-sized",
+		OriginatingCommandID: nil,
+		CreatedAtMs:          0,
+		Action: core.SubagentToolActionSpawnOrchestrator{
+			TaskName:     "orchestrate",
+			Instructions: "coordinate",
+			Target:       &target,
+		},
+	}
+	_, failure := runtime.startOrchestratorSession(ctx, parentID, request, nil)
+	if failure == nil {
+		t.Fatal("the spawn was accepted, want the bundle-sized minimum refusal")
+	}
+	if text := errorChainText(failure); !strings.Contains(text, "at least 2 CPUs") || strings.Contains(text, "placement backend") {
+		t.Fatalf("the spawn failed with %q, want the minimum-size refusal from the bundle default", text)
 	}
 }
 

@@ -67,7 +67,7 @@ func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, reque
 			return session.ResourceAllocation, nil
 		}
 		if target, found := loaded.Config.Targets[targetTemplateID]; found {
-			return controller.DefaultContainerAllocation(&loaded.State, target), nil
+			return controller.DefaultContainerAllocation(&loaded.State, target, loaded.Config.BundleContainerSize(session.BundleID)), nil
 		}
 		return nil, nil
 	})

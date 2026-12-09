@@ -462,7 +462,10 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 		mounts = slices.Clone(wizard.mounts.mounts)
 	}
 	return DashboardActionCreateSession{
-		RememberContainerSize: wizard.rememberContainerSize,
+		// The checkbox is hidden when config (bundle, then target) already
+		// decides the default; a tick from before the bundle changed must
+		// not ride along invisibly.
+		RememberContainerSize: wizard.rememberContainerSize && d.rememberSizeTakesEffect(wizard),
 		Subagents:             wizard.subagents.createSelection(),
 		Oracle:                wizard.subagents.createOracle(),
 		OracleChoice:          wizardClonedChoice(wizard.subagents.oracleChoice),
@@ -761,6 +764,7 @@ func (d *DashboardState) ApplyCreatedBundle(config core.Config, bundleID string)
 	}
 	d.invalidateNewRemotePreflight(wizard)
 	wizard.bundle = index
+	d.reprepareNewWizardSizeForBundle(wizard)
 	wizard.step = WizardStepReview
 	d.notices.Set(fmt.Sprintf("Selected project %s.", bundleID))
 	d.mode = ModeNew{wizard}
@@ -798,6 +802,7 @@ func (d *DashboardState) ApplyRemovedBundle(config core.Config, bundleID string)
 		wizard.bundleRemovalOutcome = nil
 		bundles := len(d.config.Get().Bundles)
 		wizard.bundle = min(wizard.bundle, max(bundles-1, 0))
+		d.reprepareNewWizardSizeForBundle(wizard)
 		d.invalidateNewRemotePreflight(wizard)
 		if bundles == 0 {
 			wizard.form.Focus(WizardControlAdd)
