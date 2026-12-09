@@ -59,8 +59,8 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 	if _, err := tx.Exec(
 		`INSERT OR REPLACE INTO files
          (path, mtime, size, session_id, tool, project, title, started, ended, msg_count, kind,
-          reader)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)`,
+          reader, indexed_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)`,
 		key,
 		mtime,
 		size,
@@ -73,6 +73,7 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 		int64(len(session.Messages)),
 		kind,
 		Reader,
+		indexRFC3339(time.Now()),
 	); err != nil {
 		return err
 	}

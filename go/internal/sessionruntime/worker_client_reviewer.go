@@ -14,32 +14,41 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// ReviewCapture is what a worker captured: the changed repositories and the
+// roots whose tracked head commit it found on the remote default branch.
+type ReviewCapture struct {
+	Repositories []core.RepoDelta
+	LandedRoots  []string
+}
+
 // CaptureReviewDelta captures committed work against the worker's push-review
-// base.
-func (c *RelayClient) CaptureReviewDelta(ctx context.Context, role *string, repositories *[]string, defaultBase bool) ([]core.RepoDelta, error) {
+// base. chainHeads names the commit each tracked review chain last reported,
+// and is nil for a worker that cannot check whether it landed.
+func (c *RelayClient) CaptureReviewDelta(ctx context.Context, role *string, repositories *[]string, defaultBase bool, chainHeads map[string]string) (ReviewCapture, error) {
 	if c.protocolVersion < core.RelayPushReviewProtocol {
-		return nil, errors.New("the session's worker predates push review; restart the session")
+		return ReviewCapture{}, errors.New("the session's worker predates push review; restart the session")
 	}
 	if repositories != nil && c.protocolVersion < core.RelayWorktreeReviewProtocol {
-		return nil, errors.New("the session's worker predates worktree review; restart the session")
+		return ReviewCapture{}, errors.New("the session's worker predates worktree review; restart the session")
 	}
 	request, err := c.reviewerRequest(role, core.ReviewerRequestCaptureDelta{
 		Baselines:    map[string]string{},
 		Scope:        core.CaptureScopePushableCommits,
 		Repositories: repositories,
 		DefaultBase:  defaultBase,
+		ChainHeads:   chainHeads,
 	})
 	if err != nil {
-		return nil, err
+		return ReviewCapture{}, err
 	}
 	payload, err := c.CallWithTimeout(ctx, request, reviewCaptureTimeout)
 	if err != nil {
-		return nil, err
+		return ReviewCapture{}, err
 	}
 	if delta, ok := payload.(core.RelayResponsePayloadReviewDelta); ok {
-		return delta.Repositories, nil
+		return ReviewCapture{Repositories: delta.Repositories, LandedRoots: delta.LandedRoots}, nil
 	}
-	return nil, errors.New("relay returned an unexpected review capture response")
+	return ReviewCapture{}, errors.New("relay returned an unexpected review capture response")
 }
 
 // reviewedTrees is trees as the wire holds them: a (tree, commit) pair per

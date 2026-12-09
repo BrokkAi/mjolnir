@@ -36,6 +36,13 @@ func readerFixOpen(t *testing.T) *store.Connection {
 	return conn
 }
 
+func readerFixClose(t *testing.T, conn *store.Connection) {
+	t.Helper()
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRowsOfAFixedReaderAreReparsedOnceAfterUpgrading(t *testing.T) {
 	// SESSIONWIKI_DATA is process-global; t.Setenv holds it for this test.
 	t.Setenv("SESSIONWIKI_DATA", filepath.Join(t.TempDir(), "sessionwiki-test-reader-fix-reparse"))
@@ -222,5 +229,73 @@ func TestARowThisVersionParsedIsNotMarkedAgain(t *testing.T) {
 	defer conn.Close()
 	if got := readerFixMtime(t, conn, chat); got == -1 {
 		t.Fatalf("mtime = %d", got)
+	}
+}
+
+// The one-shot envelope fix-up: only live rows storing a compact
+// error line whose snippet is a bare "{" or "[" re-parse, so the
+// unwrapped envelope message becomes searchable; other error lines
+// render as before, and the mark is never repeated.
+func TestErrorSnippetReparseFixupMarksOnlyBraceRowsOnce(t *testing.T) {
+	t.Setenv("SESSIONWIKI_DATA", filepath.Join(t.TempDir(), "sessionwiki-test-error-snippet-fixup"))
+	if err := os.MkdirAll(os.Getenv("SESSIONWIKI_DATA"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	conn := readerFixOpen(t)
+	brace := "/a/brace.jsonl"
+	array := "/a/array.jsonl"
+	boom := "/a/boom.jsonl"
+	gone := "/a/gone.jsonl"
+	for _, row := range []struct {
+		path, tool, text string
+		archived         bool
+	}{
+		{brace, "antigravity", "→ other(Run mcp_mj-agents_fetch) ⇒ error · 6 lines — {", false},
+		{array, "antigravity", "→ other(x) ⇒ error · 2 lines — [", false},
+		{boom, "antigravity", "→ other(x) ⇒ error · 1 line — boom", false},
+		{gone, "antigravity", "→ other(x) ⇒ error · 6 lines — {", true},
+	} {
+		var archivedAt any
+		if row.archived {
+			archivedAt = "2026-10-02T00:00:00+00:00"
+		}
+		mustExec(t, conn,
+			`INSERT INTO files(path, mtime, size, session_id, tool, project, title, started, ended, msg_count, kind, archived_at)
+             VALUES (?1, 5, 5, ?1, ?2, '/p', 't', '2026-10-01T00:00:00+00:00', NULL, 1, 'main', ?3)`,
+			row.path, row.tool, archivedAt)
+		mustExec(t, conn,
+			"INSERT INTO messages(session_id, role, text) VALUES (?1, 'tool', ?2)", row.path, row.text)
+	}
+	// Simulate an index written before the fix-up existed: the first
+	// open above already recorded it against the then-empty index.
+	mustExec(t, conn, "DELETE FROM meta WHERE key = 'error_snippet_reparsed'")
+	readerFixClose(t, conn)
+
+	conn = readerFixOpen(t)
+	for _, want := range []struct {
+		path   string
+		mtime  int64
+		reason string
+	}{
+		{brace, -1, "a bare { error snippet re-reads"},
+		{array, -1, "a bare [ error snippet re-reads"},
+		{boom, 5, "an unwrapped error line is unchanged"},
+		{gone, 5, "archived rows stay"},
+	} {
+		if got := readerFixMtime(t, conn, want.path); got != want.mtime {
+			t.Fatalf("%s: mtime %d, want %d (%s)", want.path, got, want.mtime, want.reason)
+		}
+	}
+
+	mustExec(t, conn,
+		"UPDATE files SET mtime = 7 WHERE path IN (?1, ?2)", brace, array)
+	readerFixClose(t, conn)
+	conn = readerFixOpen(t)
+	defer readerFixClose(t, conn)
+	for _, path := range []string{brace, array} {
+		if got := readerFixMtime(t, conn, path); got != 7 {
+			t.Fatalf("only once (%s): %d", path, got)
+		}
 	}
 }
