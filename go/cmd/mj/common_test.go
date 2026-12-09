@@ -142,7 +142,16 @@ func agentIsolationUnder(t testing.TB, root string) agentIsolation {
 			{"CODEX_HOME", filepath.Join(root, ".codex")},
 			{"CLAUDE_CONFIG_DIR", filepath.Join(root, ".claude")},
 		},
-		remove: []string{"MJ_BIFROST_BIN", "KIMI_CODE_HOME", "GROK_HOME", "MUSE_HOME"},
+		// Setup discovers a profile from each harness's home variable
+		// (HarnessKind.HomeEnv) and, for a harness with no login of its own,
+		// from its API key (HarnessKind.APIKeyVariable). The ones not set
+		// above are removed, so a host that exports DEEPSEEK_API_KEY does
+		// not give every fixture a DSH profile.
+		remove: []string{
+			"MJ_BIFROST_BIN", "KIMI_CODE_HOME", "GROK_HOME", "MUSE_HOME",
+			"DSH_ACP_DATA_DIR", "MJ_ANTIGRAVITY_HOME", "MINIMAX_DATA_DIR",
+			"DEEPSEEK_API_KEY", "MINIMAX_API_KEY",
+		},
 	}
 }
 
