@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -36,7 +37,14 @@ type mjBuild struct {
 	revision string
 	// commitTime is that commit's Unix time in seconds.
 	commitTime string
+	// workerInputs is the digest of the worker's committed inputs the build
+	// carries: the Git tree of this Go module.
+	workerInputs string
 }
+
+// workerBuildID is mj_build_id::WORKER_BUILD_ID: the identity a worker must
+// carry for this `mj` to accept it.
+func (b *mjBuild) workerBuildID() string { return core.PackageVersion + "+" + b.workerInputs }
 
 // buildID is mj_build_id::BUILD_ID: the identity a daemon of this build
 // publishes before the commit time and executable time.
@@ -117,6 +125,9 @@ func buildMJ(into *mjBuild) error {
 	}
 	const buildid = "github.com/BrokkAi/mjolnir/go/internal/buildid"
 	executable := filepath.Join(directory, "mj")
+	if runtime.GOOS == "windows" {
+		executable += ".exe"
+	}
 	ldflags := fmt.Sprintf("-X '%s.buildRevision=%s' -X '%s.buildCommitTime=%s' -X '%s.workerInputsID=%s'",
 		buildid, revision, buildid, commitTime, buildid, inputs)
 	args := []string{"build", "-buildvcs=false", "-tags", "mjtesthooks"}
@@ -138,5 +149,6 @@ func buildMJ(into *mjBuild) error {
 	into.executable = executable
 	into.revision = revision
 	into.commitTime = commitTime
+	into.workerInputs = inputs
 	return nil
 }

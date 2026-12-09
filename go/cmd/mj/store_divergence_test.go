@@ -31,11 +31,7 @@ const (
 
 func configuredStorage(t *testing.T) (root, configDirectory, dataDirectory string) {
 	t.Helper()
-	root, err := os.MkdirTemp("", "mj-store-divergence-")
-	if err != nil {
-		t.Fatalf("create Mjolnir test storage: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root = newTempRoot(t, "mj-store-divergence-")
 	configDirectory = filepath.Join(root, "config/mjolnir")
 	dataDirectory = filepath.Join(root, "data/mjolnir")
 	if err := os.MkdirAll(configDirectory, 0o777); err != nil {
