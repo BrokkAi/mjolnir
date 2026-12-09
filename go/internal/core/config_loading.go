@@ -862,7 +862,7 @@ func atomicWriteWithParent(path string, body []byte, createParent bool) error {
 		if err := file.Close(); err != nil {
 			return fmt.Errorf("write %s: %w", temporary, err)
 		}
-		if err := os.Rename(temporary, path); err != nil {
+		if err := replaceFile(temporary, path); err != nil {
 			return fmt.Errorf("replace %s with %s: %w", path, temporary, err)
 		}
 		return SyncDirectory(parent)
