@@ -3,7 +3,6 @@
 package store
 
 import (
-	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"log/slog"
 	"maps"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -880,7 +878,12 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 			if err != nil {
 				return err
 			}
-			if storedBody == string(body) || compactTranscriptBodyEqual([]byte(storedBody), body) {
+			if storedBody == string(body) {
+				matchedSpills[item.StableID] = struct{}{}
+			} else if legacyBody, err := json.Marshal(item.Body); err == nil && storedBody == string(legacyBody) {
+				// Preserve spill rows written by a baseline build whose
+				// encoding/json escaped HTML characters or U+2028/U+2029,
+				// without relaxing byte equality for damaged rows.
 				matchedSpills[item.StableID] = struct{}{}
 			}
 		}
@@ -905,28 +908,6 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 		return replaceMaterializedQueue(tx, materialized.SessionID, materialized.QueuedPrompts)
 	}
 	return nil
-}
-
-// compactTranscriptBodyEqual compares two compact transcript bodies by JSON
-// value rather than raw bytes so a stored row written with legacy Go escaping
-// (such as \u2028, \u2029, or \u003c) still preserves its spill reference when
-// re-encoded by core.SerdeJSON.
-func compactTranscriptBodyEqual(stored, current []byte) bool {
-	if !json.Valid(stored) || !json.Valid(current) {
-		return false
-	}
-	var left, right any
-	leftDec := json.NewDecoder(bytes.NewReader(stored))
-	leftDec.UseNumber()
-	if err := leftDec.Decode(&left); err != nil {
-		return false
-	}
-	rightDec := json.NewDecoder(bytes.NewReader(current))
-	rightDec.UseNumber()
-	if err := rightDec.Decode(&right); err != nil {
-		return false
-	}
-	return reflect.DeepEqual(left, right)
 }
 
 // transcriptStorageMetadata is the item kind, settled flag and update

@@ -5091,3 +5091,43 @@ func TestDiscardIdleReadersClosesPooledHandles(t *testing.T) {
 		t.Fatalf("discardIdleReaders left %d pooled readers, want 0", remaining)
 	}
 }
+
+func TestIdleReaderPoolSweepsDeletedTempStores(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows holds open SQLite files until closed")
+	}
+	deletedPath := filepath.Join(t.TempDir(), "deleted.sqlite3")
+	writer, err := openWriter(deletedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	reader, err := openReaderStrict(deletedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(deletedPath + suffix)
+	}
+
+	freshPath := filepath.Join(t.TempDir(), "fresh.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(freshPath) })
+	writer, err = openWriter(freshPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	reader, err = openReaderStrict(freshPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader.Close()
+
+	idleReaders.Lock()
+	_, stillPresent := idleReaders.byPath[deletedPath]
+	idleReaders.Unlock()
+	if stillPresent {
+		t.Fatalf("idleReaders still retained deleted store %s after a newer store closed", deletedPath)
+	}
+}

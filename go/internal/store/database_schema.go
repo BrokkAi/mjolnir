@@ -623,17 +623,44 @@ func (r *reader) Close() {
 		_ = connection.Close()
 		return
 	}
+	var stale []*Connection
 	idleReaders.Lock()
-	defer idleReaders.Unlock()
-	readers := idleReaders.byPath[home.path]
-	if len(readers) >= idleReadersPerStore {
-		_ = connection.Close()
-		return
-	}
 	if idleReaders.byPath == nil {
 		idleReaders.byPath = map[string][]idleReader{}
 	}
-	idleReaders.byPath[home.path] = append(readers, idleReader{connection: connection, identity: home.identity})
+	readers, existed := idleReaders.byPath[home.path]
+	if !existed {
+		// Sweep idle handles for store paths that have been removed or
+		// replaced (e.g. temporary test stores deleted by t.TempDir()) so
+		// closed-out paths never accumulate SQLite handles or database/sql
+		// opener goroutines across a process's lifetime.
+		for otherPath, otherReaders := range idleReaders.byPath {
+			current, ok := storeIdentityOf(otherPath)
+			kept := otherReaders[:0]
+			for _, idle := range otherReaders {
+				if ok && idle.identity == current {
+					kept = append(kept, idle)
+				} else {
+					stale = append(stale, idle.connection)
+				}
+			}
+			if len(kept) == 0 {
+				delete(idleReaders.byPath, otherPath)
+			} else {
+				idleReaders.byPath[otherPath] = kept
+			}
+		}
+	}
+	if len(readers) >= idleReadersPerStore {
+		idleReaders.Unlock()
+		_ = connection.Close()
+	} else {
+		idleReaders.byPath[home.path] = append(readers, idleReader{connection: connection, identity: home.identity})
+		idleReaders.Unlock()
+	}
+	for _, conn := range stale {
+		_ = conn.Close()
+	}
 }
 
 // reuseIdleReader takes an idle connection to the file path names now, and

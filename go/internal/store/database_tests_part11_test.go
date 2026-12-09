@@ -1177,17 +1177,20 @@ func TestSaveMaterializedSessionPreservesSpillAcrossLegacyJSONEscaping(t *testin
 	detail := dtMust(LoadToolCallDetailFrom(path, sessionID, tool.StableID))
 	dtTrue(t, detail != nil)
 
-	// A stored row with trailing garbage after a valid JSON prefix must NOT
-	// match: repair must replace the malformed row instead of keeping it.
-	dtExec(t, connection,
-		"UPDATE materialized_transcript_items SET body_json = ?3 WHERE session_id = ?1 AND stable_id = ?2",
-		sessionID, tool.StableID, string(legacyBody)+" trailing")
-	dtOK(t, SaveMaterializedSessionTo(path, reinstalled))
-	var repairedBody string
-	dtOK(t, connection.QueryRow(
-		"SELECT body_json FROM materialized_transcript_items WHERE session_id = ?1 AND stable_id = ?2",
-		sessionID, tool.StableID).Scan(&repairedBody))
-	dtTrue(t, json.Valid([]byte(repairedBody)))
+	// A stored row with trailing garbage or a duplicate top-level member must
+	// NOT match: repair must replace the damaged row instead of keeping it.
+	duplicateBody := `{"kind":"tool",` + strings.TrimPrefix(string(legacyBody), `{`)
+	for _, damaged := range []string{string(legacyBody) + " trailing", duplicateBody} {
+		dtExec(t, connection,
+			"UPDATE materialized_transcript_items SET body_json = ?3 WHERE session_id = ?1 AND stable_id = ?2",
+			sessionID, tool.StableID, damaged)
+		dtOK(t, SaveMaterializedSessionTo(path, reinstalled))
+		var repairedBody string
+		dtOK(t, connection.QueryRow(
+			"SELECT body_json FROM materialized_transcript_items WHERE session_id = ?1 AND stable_id = ?2",
+			sessionID, tool.StableID).Scan(&repairedBody))
+		dtTrue(t, repairedBody != damaged && json.Valid([]byte(repairedBody)))
+	}
 }
 
 func TestLoadToolCallDetailJoinsSpilledReferencedStandaloneTerminal(t *testing.T) {
