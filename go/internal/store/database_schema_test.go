@@ -4533,6 +4533,9 @@ func schemaTestReader(t testing.TB, path string) *reader {
 func TestStrictReadersAreReusedAndSeeLaterCommits(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
+	// openReaderStrict pools on every OS; discard the idle handles so the
+	// temp directory can be removed (Windows holds pooled files open).
+	t.Cleanup(func() { discardIdleReaders(path) })
 	schemaTestMust(t, schemaTestWriter(t, path).Close())
 	before := openedReaders.Load()
 	reader := schemaTestReader(t, path)
@@ -4589,6 +4592,7 @@ func TestIdleReadersFollowStoreReplacementAndSchemaChanges(t *testing.T) {
 	}
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(path) })
 	schemaTestMust(t, schemaTestWriter(t, path).Close())
 	addWorkspace(t, path, "old store")
 	schemaTestReader(t, path).Close()
