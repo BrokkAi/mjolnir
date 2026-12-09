@@ -4580,7 +4580,7 @@ func hostPIDOf(pid uint32) hostPID {
 		return hostPIDNotDaemon
 	}
 	// The command line is read only when the refresh asks for it.
-	if command, ok := processCommandLine(pid); ok && len(command) > 0 {
+	if command, ok := ProcessCommandLine(pid); ok && len(command) > 0 {
 		if len(command) > 1 && command[1] == "daemon-run" {
 			return hostPIDDaemon
 		}
