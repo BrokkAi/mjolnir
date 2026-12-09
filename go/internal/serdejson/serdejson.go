@@ -111,21 +111,31 @@ func Decode(data []byte, v any, o Options) error {
 	if err != nil {
 		return err
 	}
-	if o.ExactCase && !o.Deny && members != nil {
-		known := Of(t).Known
-		exact := make(map[string]json.RawMessage, len(members))
-		for name, value := range members {
-			if slices.Contains(known, name) {
-				exact[name] = value
-			}
-		}
-		if len(exact) != len(members) {
-			if data, err = json.Marshal(exact); err != nil {
-				return err
-			}
+	if o.ExactCase && !o.Deny {
+		if data, err = withoutFoldedMembers(data, members, Of(t).Known, o.Extra); err != nil {
+			return err
 		}
 	}
 	return json.Unmarshal(data, v)
+}
+
+// withoutFoldedMembers is data without the members that match a field only
+// by case, which encoding/json would fill and serde ignores. Members that
+// are fields or enum tags (extra) stay. data is returned as it is when there
+// is no such member.
+func withoutFoldedMembers(data []byte, members map[string]json.RawMessage, known, extra []string) ([]byte, error) {
+	kept := make(map[string]json.RawMessage, len(members))
+	for name, value := range members {
+		if !slices.Contains(known, name) && !slices.Contains(extra, name) &&
+			slices.ContainsFunc(known, func(field string) bool { return strings.EqualFold(name, field) }) {
+			continue
+		}
+		kept[name] = value
+	}
+	if len(kept) == len(members) {
+		return data, nil
+	}
+	return json.Marshal(kept)
 }
 
 // Check reports the first thing serde's derived Deserialize would refuse

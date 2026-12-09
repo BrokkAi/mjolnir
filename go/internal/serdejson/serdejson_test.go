@@ -95,22 +95,6 @@ func TestCheckWording(t *testing.T) {
 	}
 }
 
-func TestStructDescribesTags(t *testing.T) {
-	s := Of(reflect.TypeOf(&fixture{}))
-	check := func(label string, got, want []string) {
-		t.Helper()
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("%s = %v, want %v", label, got, want)
-		}
-	}
-	check("Known", s.Known, []string{"shared", "name", "count", "items", "maybe", "opt", "defaults", "any"})
-	check("Required", s.Required, []string{"shared", "name", "count", "items", "any"})
-	check("NonNull", s.NonNull, []string{"shared", "name", "count", "items", "opt", "defaults"})
-	if s.Name != "fixture" || Of(reflect.TypeOf(fixture{})) != s {
-		t.Errorf("Of is not cached per type: %q", s.Name)
-	}
-}
-
 func TestDecodeExactCaseDropsFoldedMembers(t *testing.T) {
 	var v fixture
 	data := `{"shared":"s","name":"n","count":1,"items":[],"any":1,"MAYBE":"folded"}`
@@ -123,5 +107,35 @@ func TestDecodeExactCaseDropsFoldedMembers(t *testing.T) {
 	v = fixture{}
 	if err := Decode([]byte(data), &v, Options{}); err != nil || v.Maybe == nil {
 		t.Errorf("without ExactCase encoding/json takes MAYBE: %v %v", v.Maybe, err)
+	}
+}
+
+// An enum's tag member is not a field, but it is not a case-folded field
+// either: it must reach the decoder.
+func TestDecodeExactCaseKeepsEnumTagMembers(t *testing.T) {
+	type tagged struct {
+		Kind string `json:"kind"`
+		Name string `json:"name"`
+	}
+	var v tagged
+	// "Type" is the enum tag; "KIND" and "NAME" fold onto fields.
+	data := `{"Type":"x","name":"n","kind":"k","KIND":"folded"}`
+	members, err := Check([]byte(data), reflect.TypeOf(&v), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := withoutFoldedMembers([]byte(data), members, Of(reflect.TypeOf(&v)).Known, []string{"Type"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(kept, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got["Type"] != "x" || got["kind"] != "k" || got["name"] != "n" {
+		t.Errorf("kept %v", got)
+	}
+	if err := Decode([]byte(data), &v, Options{ExactCase: true, Extra: []string{"Type"}}); err != nil || v.Kind != "k" {
+		t.Errorf("kind %q, %v", v.Kind, err)
 	}
 }

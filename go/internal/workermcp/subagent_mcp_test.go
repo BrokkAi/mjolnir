@@ -361,6 +361,11 @@ func TestReviewToolArgumentsAreValidatedWithClearErrors(t *testing.T) {
 		{"set_baseline", `{"commit":"abc","path":" "}`, "path cannot be empty"},
 		{"set_baseline", `{}`, "missing field `commit`"},
 		{"set_baseline", `{"commit":"abc","extra":true}`, "unknown field `extra`"},
+		// serde meets the unknown member while reading, before it notices
+		// the absent one.
+		{"set_baseline", `{"extra":true}`, "unknown field `extra`"},
+		{"set_baseline", `[]`, "invalid type: sequence, expected a map"},
+		{"set_baseline", `null`, "invalid type: null, expected a map"},
 		{"request_review", `{"extra":true}`, "unknown field"},
 		{"request_review", `{"path":"/workspace"}`, "now takes `paths`"},
 		{"spawn_worker", `{}`, "unknown review tool"},
