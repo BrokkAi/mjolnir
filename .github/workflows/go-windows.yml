@@ -1,0 +1,96 @@
+name: Go Windows
+
+# The Go build's one Windows job: the only place its code runs on Windows
+# before a release (go.yml, the check-in lane, is Linux only and cross-compiles
+# and vets for Windows). nightly.yml calls it every night and on manual
+# dispatch, release.yml calls it for the commit it releases, and it can be
+# dispatched alone (`gh workflow run go-windows.yml --ref master`).
+#
+# The tests run without the race detector: go.yml runs every package under it
+# on Linux.
+#
+# Do not add workflow-level concurrency here: in a called workflow,
+# github.workflow is the caller's name, so the group would collide with the
+# caller's own.
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: Exact commit to validate; empty uses the caller's commit
+        required: false
+        type: string
+        default: ''
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Exact commit to validate; empty uses the dispatched ref
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  CI_COMMIT: ${{ inputs.commit || github.sha }}
+
+defaults:
+  run:
+    working-directory: go
+
+jobs:
+  windows:
+    name: Go on Windows (x86_64-pc-windows-msvc)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        ref: ${{ env.CI_COMMIT }}
+        persist-credentials: false
+    - uses: actions/setup-go@v7
+      with:
+        go-version-file: go/go.mod
+        cache-dependency-path: |
+          go/go.sum
+          go/voice-worker/go.sum
+
+    # The main module is pure Go and ships built with CGO_ENABLED=0
+    # (go/scripts/build.sh), so it is built, vetted and tested that way here.
+    - name: go build
+      env:
+        CGO_ENABLED: "0"
+      run: go build ./...
+    - name: go vet
+      env:
+        CGO_ENABLED: "0"
+      run: go vet ./...
+
+    # The dictation helper is its own module and needs cgo: malgo links WASAPI
+    # here, through the runner's MinGW gcc, which is what a release builds
+    # mj-voice-worker.exe with.
+    - name: voice-worker build, vet and test
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        CGO_ENABLED: "1"
+        CC: gcc
+      run: |
+        gcc --version
+        go -C voice-worker build -o "$RUNNER_TEMP/mj-voice-worker.exe" .
+        go -C voice-worker vet ./...
+        go -C voice-worker test -count=1 ./...
+
+    # A failing package does not stop the others, and a failing step above
+    # does not stop this one, so one run reports every failure.
+    - name: go test
+      if: ${{ !cancelled() }}
+      env:
+        CGO_ENABLED: "0"
+      run: go test -count=1 -timeout 45m ./...
+
+    - name: Test the Windows installer
+      if: ${{ !cancelled() }}
+      working-directory: .
+      run: node --test scripts/install-ps1.test.mjs
