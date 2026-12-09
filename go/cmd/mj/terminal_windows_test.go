@@ -127,6 +127,14 @@ func TestDashboardStartsItsDaemonRendersAndQuitsUnderConpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open a ConPTY pseudo console: %v", err)
 	}
+	// Until the forwarder exists, a failing setup closes the console here;
+	// the cleanup below takes it over once the forwarder runs.
+	forwarderRuns := false
+	t.Cleanup(func() {
+		if !forwarderRuns {
+			_ = pty.Close()
+		}
+	})
 	command := mjCommand(t, "--instance", "windows-terminal")
 	command.Dir = storage.path()
 	setEnv(command, daemonOwnerEnv, fmt.Sprint(os.Getpid()))
@@ -200,6 +208,7 @@ func TestDashboardStartsItsDaemonRendersAndQuitsUnderConpty(t *testing.T) {
 		})
 		return closeErr
 	}
+	forwarderRuns = true
 	t.Cleanup(func() {
 		_ = closeConsole()
 		<-forwarded

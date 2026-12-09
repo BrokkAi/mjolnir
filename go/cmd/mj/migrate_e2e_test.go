@@ -168,14 +168,20 @@ func startSshd(t *testing.T) *sshd {
 }
 
 type world struct {
-	t    *testing.T
-	a    *daemonStorage
-	b    *daemonStorage
-	sshd *sshd
+	t *testing.T
+	a *daemonStorage
+	b *daemonStorage
+	// hooksDir holds the hooks' markers and the receiver supervisor's files.
+	// It is created before everything else in the world, so it is removed after
+	// all of it: a supervisor that is still starting must find its `.kill`
+	// request even once the destination storage is gone.
+	hooksDir string
+	sshd     *sshd
 }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
+	hooksDir := t.TempDir()
 	server := startSshd(t)
 	// Each side's storage owns its own root, so one that cannot stop its
 	// daemon keeps its directory without holding back the other's removal.
@@ -207,7 +213,7 @@ func newWorld(t *testing.T) *world {
 			quote(broot), receiverSupervisorEnv, receiverMJEnv, mj, quote(testBinary), mj)), 0o666)
 	a := newDaemonStorage(t, aroot, aconfig, adata)
 	b := newDaemonStorage(t, broot, bconfig, bdata)
-	return &world{t: t, a: a, b: b, sshd: server}
+	return &world{t: t, a: a, b: b, hooksDir: hooksDir, sshd: server}
 }
 
 func (w *world) wikiDir(destination bool) string {
@@ -275,7 +281,7 @@ func (w *world) migrationWithPaths(destination string, extra []string, hook stri
 		"--dest-config-dir", configDir)
 	hookEnv := ""
 	if hook != "" {
-		hookEnv = fmt.Sprintf(" MJ_CHAOS_ISOLATED=1 MJ_TEST_HOOK=%s MJ_TEST_HOOK_DIR=%s", hook, filepath.Join(w.b.path(), "hooks"))
+		hookEnv = fmt.Sprintf(" MJ_CHAOS_ISOLATED=1 MJ_TEST_HOOK=%s MJ_TEST_HOOK_DIR=%s", hook, w.hooksDir)
 	}
 	for _, arg := range append(slices.Clone(noSSHConfig), []string{
 		"-i", w.sshd.key,
@@ -827,10 +833,7 @@ func TestEmptyDestinationResumesOnlyMatchingMigrationFence(t *testing.T) {
 	}
 	success(t, run(t, w.command(false, "daemon", "unfence")))
 	success(t, w.endpoint(false))
-	hooks := filepath.Join(w.a.path(), "hooks")
-	if err := os.Mkdir(hooks, 0o777); err != nil {
-		t.Fatal(err)
-	}
+	hooks := w.hooksDir
 	log := filepath.Join(w.a.path(), "fenced-migration.log")
 	migration := startMigration(t, withHook(w.migrationCommand(nil, ""), "migrate_after_fence", hooks), log)
 	marker := filepath.Join(hooks, "migrate_after_fence.reached")
@@ -924,10 +927,7 @@ func TestActivatedPublicationWithFreshSessionwikiResumesWithoutOverwrite(t *test
 		t.Fatal(err)
 	}
 
-	hooks := filepath.Join(w.b.path(), "hooks")
-	if err := os.Mkdir(hooks, 0o777); err != nil {
-		t.Fatal(err)
-	}
+	hooks := w.hooksDir
 	log := filepath.Join(w.a.path(), "wiki-migration-test.log")
 	receiver := hookedReceiverAt(t, w.b, hooks, "migrate_before_unfence")
 	migration := startMigration(t, w.migrationCommand([]string{"--include-history"}, "migrate_before_unfence"), log)
@@ -974,10 +974,7 @@ func TestCrashWindowsAndCompetingBAutostarter(t *testing.T) {
 		func() {
 			w := newWorld(t)
 			success(t, w.endpoint(false))
-			hooks := filepath.Join(w.b.path(), "hooks")
-			if err := os.Mkdir(hooks, 0o777); err != nil {
-				t.Fatal(err)
-			}
+			hooks := w.hooksDir
 			log := filepath.Join(w.a.path(), "migration-test.log")
 			receiver := hookedReceiverAt(t, w.b, hooks, hook)
 			migration := startMigration(t, w.migrationCommand(nil, hook), log)
@@ -1236,10 +1233,7 @@ func TestConfigChangeDuringPresyncRollsBackSource(t *testing.T) {
 	w := newWorld(t)
 	seedLocalSessions(t, w)
 	success(t, w.endpoint(false))
-	hooks := filepath.Join(w.a.path(), "hooks")
-	if err := os.Mkdir(hooks, 0o777); err != nil {
-		t.Fatal(err)
-	}
+	hooks := w.hooksDir
 	logPath := filepath.Join(w.a.path(), "config-change.log")
 	migration := startMigration(t, withHook(w.migrationCommand(nil, ""), "migrate_after_phase1", hooks), logPath)
 	reached := filepath.Join(hooks, "migrate_after_phase1.reached")
@@ -1281,10 +1275,7 @@ func TestLocalSessionAppearingDuringPresyncRequiresSourceProbe(t *testing.T) {
 	}
 	mustWrite(t, filepath.Join(w.a.path(), "config/config.toml"), []byte(config), 0o666)
 	success(t, w.endpoint(false))
-	hooks := filepath.Join(w.a.path(), "hooks")
-	if err := os.Mkdir(hooks, 0o777); err != nil {
-		t.Fatal(err)
-	}
+	hooks := w.hooksDir
 	logPath := filepath.Join(w.a.path(), "new-placement.log")
 	migration := startMigration(t, withHook(w.migrationWithSource("127.0.0.1", nil, "", false), "migrate_after_phase1", hooks), logPath)
 	reached := filepath.Join(hooks, "migrate_after_phase1.reached")
@@ -1330,10 +1321,7 @@ func TestLocalSessionAppearingDuringPresyncRequiresSourceProbe(t *testing.T) {
 func TestLocalEngineAppearingDuringPresyncRequiresEngineProbe(t *testing.T) {
 	w := newWorld(t)
 	success(t, w.endpoint(false))
-	hooks := filepath.Join(w.a.path(), "hooks")
-	if err := os.Mkdir(hooks, 0o777); err != nil {
-		t.Fatal(err)
-	}
+	hooks := w.hooksDir
 	logPath := filepath.Join(w.a.path(), "new-engine.log")
 	command := w.migrationWithSource("127.0.0.1", nil, "", false)
 	command.Args = append(command.Args, "--source-host", "127.0.0.1")

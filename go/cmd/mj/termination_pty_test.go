@@ -562,6 +562,14 @@ image = "ubuntu:24.04"
 	if err != nil {
 		t.Fatalf("create PTY: %v", err)
 	}
+	// Until the fixture owns the PTY, a failing setup closes both descriptors
+	// here; the fixture's own cleanup closes them afterwards.
+	handedOff := false
+	t.Cleanup(func() {
+		if !handedOff {
+			_ = pty.Close()
+		}
+	})
 	master, slave := pty.Master(), pty.Slave()
 	originalTermios := readTermios(t, slave)
 
@@ -627,6 +635,7 @@ image = "ubuntu:24.04"
 	}
 	// Dropped first: the dashboard goes before its storage does.
 	t.Cleanup(fixture.drop)
+	handedOff = true
 	// The dashboard starts its daemon in the background. Handing this fixture
 	// over before that daemon owns the store would let teardown finish first,
 	// and the daemon would then recreate the storage that teardown removed.

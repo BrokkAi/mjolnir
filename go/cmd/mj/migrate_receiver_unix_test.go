@@ -41,7 +41,10 @@ func runReceiverSupervisor() int {
 	hookDir := os.Getenv("MJ_TEST_HOOK_DIR")
 	hook := os.Getenv("MJ_TEST_HOOK")
 	file := func(suffix string) string { return filepath.Join(hookDir, hook+suffix) }
-	_ = os.WriteFile(file(receiverStartedSuffix), nil, 0o666)
+	if err := os.WriteFile(file(receiverStartedSuffix), nil, 0o666); err != nil {
+		_, _ = os.Stderr.WriteString("receiver supervisor: " + err.Error() + "\n")
+		return 1
+	}
 	defer func() { _ = os.WriteFile(file(receiverExitedSuffix), nil, 0o666) }()
 	if exists(file(receiverKillSuffix)) {
 		return 1
