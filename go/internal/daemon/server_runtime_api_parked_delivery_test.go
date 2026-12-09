@@ -17,6 +17,8 @@ import (
 func parkedScriptedBackend(exports *parkingTestExports, id string) (*ApiBackend, *parkingScript) {
 	view := continuationTestView(id, false)
 	op := view.Snapshot.Operational.Mut()
+	native := "native-1"
+	op.NativeSessionID = &native
 	op.RelayProtocolVersion = &exports.protocol
 	mode := core.MailboxDeliveryModeTurnBoundary
 	op.MailboxDelivery = &mode
