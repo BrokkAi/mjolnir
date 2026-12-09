@@ -1049,10 +1049,18 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		}
 		// The child's report comes first so the parent reads it before
 		// Mjolnir's record of the finish; a long delivery history must not
-		// push it out of view.
+		// push it out of view. Every report line carries its own "> "
+		// prefix, so the child's text cannot pose as Mjolnir's record.
 		var lines []string
 		if report.Output != nil {
-			lines = append(lines, *report.Output)
+			lines = append(lines, "Child's report:")
+			reportLines := mailboxLines(*report.Output)
+			if len(reportLines) == 0 {
+				reportLines = []string{"(empty)"}
+			}
+			for _, line := range reportLines {
+				lines = append(lines, "> "+line)
+			}
 			if report.Truncated {
 				lines = append(lines, "Report truncated; see the report directory for details.")
 			}
