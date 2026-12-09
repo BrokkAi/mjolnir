@@ -225,3 +225,41 @@ func TestWindowsVerbatimPathComponentsAndParent(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsPathPrefixComparisonAndStrip(t *testing.T) {
+	for _, tc := range []struct {
+		path, base, rest string
+		ok               bool
+	}{
+		{`//server/share/keys/id`, `//server/share`, `keys/id`, true},
+		{`c:\repo\sub`, `C:/repo`, `sub`, true},
+		{`\\server\share\repo`, `\server\share`, ``, false},
+	} {
+		if got := pathStartsWithForOS(tc.path, tc.base, true); got != tc.ok {
+			t.Errorf("starts_with(%q, %q) = %v", tc.path, tc.base, got)
+		}
+		if rest, ok := pathStripPrefixForOS(tc.path, tc.base, true); ok != tc.ok || rest != tc.rest {
+			t.Errorf("strip(%q, %q) = %q, %v; want %q, %v", tc.path, tc.base, rest, ok, tc.rest, tc.ok)
+		}
+	}
+}
+
+func TestWindowsVerbatimPathNormalization(t *testing.T) {
+	for _, path := range []string{`\\?\C:\cache/sub`, `\\?\C:/cache/sub`} {
+		if got := normalizeForOS(path, true); got != `\\?\C:\cache\sub` {
+			t.Errorf("normalize(%q) = %q", path, got)
+		}
+	}
+	for _, tc := range []struct {
+		path, base string
+		want       bool
+	}{
+		{`\\?\C:\cache/sub`, `\\?\C:\cache`, true},
+		{`\\?\C:\cache\.\sub`, `\\?\C:\cache`, true},
+		{`\\?\C:\other`, `\\?\C:\cache`, false},
+	} {
+		if got := isWithinForOS(tc.path, tc.base, true); got != tc.want {
+			t.Errorf("within(%q, %q) = %v, want %v", tc.path, tc.base, got, tc.want)
+		}
+	}
+}
