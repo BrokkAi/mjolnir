@@ -61,7 +61,7 @@ const mjolnirTool = "mjolnir"
 // sessionParseFormatVersion: the low token slot identifies the Session
 // projection format. Raising it makes rows indexed by older parse rules
 // stale exactly once.
-const sessionParseFormatVersion int64 = 3
+const sessionParseFormatVersion int64 = 4
 const changeTokenSlotBits uint32 = 10
 
 // sessionChangeToken packs a session's change token with the summary and

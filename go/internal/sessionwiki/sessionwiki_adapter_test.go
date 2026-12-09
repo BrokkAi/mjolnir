@@ -1080,10 +1080,10 @@ func TestARowFromThePreviousParseFormatIsReparsedOnce(t *testing.T) {
 	adapterTestWriteArchive(t, directory, sessionID, 1)
 	record := adapterTestBundleRecord(sessionID)
 	record.UpdatedAt = "2099-01-01T00:00:00Z"
-	// The token a build with parse format 2 wrote for the same timestamp.
+	// The token a build with parse format 3 wrote for the same timestamp.
 	// Pinning it here makes a revert of sessionParseFormatVersion stop the
 	// reparse this test expects.
-	const previousParseFormatVersion int64 = 2
+	const previousParseFormatVersion int64 = 3
 	updated, ok := parseTime(record.UpdatedAt)
 	if !ok {
 		t.Fatal("the timestamp does not parse")
