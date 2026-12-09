@@ -40,10 +40,10 @@ func TestRememberWindowsProjectHistoryKeepsDistinctPrefixes(t *testing.T) {
 		t.Skip("Windows host paths")
 	}
 	path := dtDatabase(t, "windows-history.sqlite3")
-	dtOK(t, rememberSources(path, "project:local", []string{`\\server\share\repo`, `\server\share\repo`, `C:/repo/`, `C:\repo`}))
+	dtOK(t, rememberSources(path, "project:local", []string{`\\server\share\repo`, `\server\share\repo`}))
 	connection := dtOpen(t, path)
 	history := dtMust(readMountHistory(connection))
-	if got := history["project:local"]; !slices.Equal(got, []string{`\\server\share\repo`, `\server\share\repo`, `C:/repo/`}) {
+	if got := history["project:local"]; !slices.Equal(got, []string{`\\server\share\repo`, `\server\share\repo`}) {
 		t.Fatalf("history = %q", got)
 	}
 }

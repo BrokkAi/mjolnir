@@ -187,30 +187,26 @@ func JoinForSSH(os SshHostOs, base, relative string) string {
 // leading `..` of a relative path is kept. Use it before comparing target
 // paths, so that `/cache/../outside` is not taken for a path under `/cache`.
 func Normalize(path string) string {
-	return normalizeForOS(path, runtime.GOOS == "windows")
-}
-
-func normalizeForOS(path string, windows bool) string {
-	normalized := ""
-	for _, component := range pathComponentsForOS(path, windows) {
+	var kept []pathComponent
+	for _, component := range pathComponents(path) {
 		switch component.kind {
 		case pathComponentCurDir:
 		case pathComponentParentDir:
-			existing := pathComponentsForOS(normalized, windows)
-			if len(existing) == 0 {
-				normalized = rustPathPushForOS(normalized, "..", windows)
-				continue
-			}
-			switch existing[len(existing)-1].kind {
-			case pathComponentNormal:
-				normalized, _ = pathParentForOS(normalized, windows)
-			case pathComponentRootDir, pathComponentPrefix:
+			last := len(kept) - 1
+			switch {
+			case last >= 0 && kept[last].kind == pathComponentNormal:
+				kept = kept[:last]
+			case last >= 0 && (kept[last].kind == pathComponentRootDir || kept[last].kind == pathComponentPrefix):
 			default:
-				normalized = rustPathPushForOS(normalized, "..", windows)
+				kept = append(kept, component)
 			}
 		default:
-			normalized = rustPathPushForOS(normalized, component.text, windows)
+			kept = append(kept, component)
 		}
+	}
+	normalized := ""
+	for _, component := range kept {
+		normalized = rustPathPush(normalized, component.text)
 	}
 	return normalized
 }
@@ -218,11 +214,7 @@ func normalizeForOS(path string, windows bool) string {
 // IsWithin is whether `path` lies at or below `base`, compared lexically
 // after Normalize.
 func IsWithin(path, base string) bool {
-	return isWithinForOS(path, base, runtime.GOOS == "windows")
-}
-
-func isWithinForOS(path, base string, windows bool) bool {
-	return pathStartsWithForOS(normalizeForOS(path, windows), normalizeForOS(base, windows), windows)
+	return pathStartsWith(Normalize(path), Normalize(base))
 }
 
 // Join joins `relative` onto `base`. When `base` is a target path, absolute
@@ -300,105 +292,33 @@ func isPathSeparator(b byte) bool {
 // pathComponents is Rust's `Path::components`: repeated separators and `.`
 // after the first component are dropped, a leading `.` of a relative path is
 // kept as CurDir, and `..` is ParentDir. On Windows a drive or UNC prefix
-// comes first; verbatim bodies preserve dots and treat only backslash as a separator.
+// comes first and both separators count.
 func pathComponents(path string) []pathComponent {
-	return pathComponentsForOS(path, runtime.GOOS == "windows")
-}
-
-// windowsPrefix describes Rust's Windows Prefix variants in their derived order.
-// Parsing is independent of the host OS so the same rules can be tested on Unix.
-type windowsPathPrefix struct {
-	length, kind  int
-	first, second string
-}
-
-func windowsPrefix(path string) windowsPathPrefix {
-	sep := func(b byte) bool { return b == '/' || b == '\\' }
-	drive := func(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
-	disk := func(b byte) string {
-		if b >= 'a' && b <= 'z' {
-			b -= 'a' - 'A'
-		}
-		return string(b)
-	}
-	part := func(start int, verbatim bool) (string, int) {
-		end := start
-		for end < len(path) && !(path[end] == '\\' || (!verbatim && path[end] == '/')) {
-			end++
-		}
-		return path[start:end], end
-	}
-	if len(path) >= 2 && drive(path[0]) && path[1] == ':' {
-		return windowsPathPrefix{2, 5, disk(path[0]), ""}
-	}
-	if len(path) < 2 || !sep(path[0]) || !sep(path[1]) {
-		return windowsPathPrefix{}
-	}
-	if strings.HasPrefix(path, `\\?\`) {
-		if len(path) >= 8 && path[4:7] == "UNC" && sep(path[7]) {
-			server, end := part(8, true)
-			share := ""
-			if end < len(path) {
-				share, _ = part(end+1, true)
-			}
-			n := 8 + len(server)
-			if share != "" {
-				n += 1 + len(share)
-			}
-			return windowsPathPrefix{n, 1, server, share}
-		}
-		if len(path) >= 6 && drive(path[4]) && path[5] == ':' && (len(path) == 6 || sep(path[6])) {
-			return windowsPathPrefix{6, 2, disk(path[4]), ""}
-		}
-		name, end := part(4, true)
-		return windowsPathPrefix{end, 0, name, ""}
-	}
-	if len(path) >= 4 && path[2] == '.' && sep(path[3]) {
-		name, end := part(4, false)
-		return windowsPathPrefix{end, 3, name, ""}
-	}
-	server, end := part(2, false)
-	if server == "" || end == len(path) {
-		return windowsPathPrefix{}
-	}
-	share, end := part(end+1, false)
-	if share == "" {
-		return windowsPathPrefix{}
-	}
-	return windowsPathPrefix{end, 4, server, share}
-}
-
-func pathComponentsForOS(path string, windows bool) []pathComponent {
-	verbatim := windows && strings.HasPrefix(path, `\\?\`)
-	separator := func(b byte) bool { return b == '/' && !verbatim || windows && b == '\\' }
 	var components []pathComponent
 	position := 0
-	if windows {
-		if n := windowsPrefix(path).length; n != 0 {
-			components = append(components, pathComponent{kind: pathComponentPrefix, text: path[:n], start: 0, end: n})
-			position = n
+	if runtime.GOOS == "windows" {
+		if volume := filepath.VolumeName(path); volume != "" {
+			components = append(components, pathComponent{kind: pathComponentPrefix, text: volume, start: 0, end: len(volume)})
+			position = len(volume)
 		}
 	}
-	hasRoot := position < len(path) && (path[position] == '/' || windows && path[position] == '\\')
+	hasRoot := position < len(path) && isPathSeparator(path[position])
 	if hasRoot {
 		components = append(components, pathComponent{kind: pathComponentRootDir, text: path[position : position+1], start: position, end: position + 1})
 		position++
-	} else if windows && position > 2 && !verbatim {
-		// Non-verbatim UNC and device prefixes have an implicit root.
-		components = append(components, pathComponent{kind: pathComponentRootDir, text: `\`, start: position, end: position})
 	}
 	first := true
 	for position <= len(path) {
 		end := position
-		for end < len(path) && !separator(path[end]) {
+		for end < len(path) && !isPathSeparator(path[end]) {
 			end++
 		}
 		part := path[position:end]
 		switch {
 		case part == "":
 		case part == ".":
-			// Verbatim paths retain every dot; other paths retain only a leading dot.
-			if verbatim || (first && len(components) == 0) {
+			// Only a relative path without a prefix keeps a leading `.`.
+			if first && len(components) == 0 {
 				components = append(components, pathComponent{kind: pathComponentCurDir, text: part, start: position, end: end})
 			}
 		case part == "..":
@@ -416,55 +336,14 @@ func pathComponentsForOS(path string, windows bool) []pathComponent {
 // part replaces the base, otherwise a separator is added unless the base is
 // empty or already ends in one. It does not clean the result.
 func rustPathPush(base, part string) string {
-	return rustPathPushForOS(base, part, runtime.GOOS == "windows")
-}
-
-func rustPathPushForOS(base, part string, windows bool) string {
-	if windows {
-		if windowsPrefix(part).length != 0 {
+	if runtime.GOOS == "windows" {
+		if filepath.IsAbs(part) || filepath.VolumeName(part) != "" {
 			return part
 		}
-		if strings.HasPrefix(base, `\\?\`) && part != "" {
-			buf := pathComponentsForOS(base, true)
-			for _, c := range pathComponentsForOS(part, true) {
-				switch c.kind {
-				case pathComponentRootDir:
-					buf = append(buf[:1], c)
-				case pathComponentCurDir:
-				case pathComponentParentDir:
-					if len(buf) > 0 && buf[len(buf)-1].kind == pathComponentNormal {
-						buf = buf[:len(buf)-1]
-					}
-				default:
-					buf = append(buf, c)
-				}
-			}
-			var res strings.Builder
-			needSep := false
-			for _, c := range buf {
-				if needSep && c.kind != pathComponentRootDir {
-					res.WriteByte('\\')
-				}
-				if c.kind == pathComponentRootDir {
-					res.WriteByte('\\')
-				} else {
-					res.WriteString(c.text)
-				}
-				switch c.kind {
-				case pathComponentRootDir:
-					needSep = false
-				case pathComponentPrefix:
-					needSep = windowsPrefix(c.text).kind != 5 && len(c.text) > 0
-				default:
-					needSep = true
-				}
-			}
-			return res.String()
+		if part != "" && isPathSeparator(part[0]) {
+			return filepath.VolumeName(base) + part
 		}
-		if part != "" && (part[0] == '/' || part[0] == '\\') {
-			return base[:windowsPrefix(base).length] + part
-		}
-		if base != "" && base[len(base)-1] != '/' && base[len(base)-1] != '\\' {
+		if base != "" && !isPathSeparator(base[len(base)-1]) {
 			base += `\`
 		}
 		return base + part
@@ -481,11 +360,7 @@ func rustPathPushForOS(base, part string, windows bool) string {
 // pathParent is Rust's `Path::parent`: the text before the last component,
 // or false for a path that ends in its root or prefix, or is empty.
 func pathParent(path string) (string, bool) {
-	return pathParentForOS(path, runtime.GOOS == "windows")
-}
-
-func pathParentForOS(path string, windows bool) (string, bool) {
-	components := pathComponentsForOS(path, windows)
+	components := pathComponents(path)
 	if len(components) == 0 {
 		return "", false
 	}
@@ -513,33 +388,12 @@ func pathFileName(path string) (string, bool) {
 // Paths that compare 0 are what Rust's `Path ==` calls equal: a trailing or
 // repeated separator, or an inner `.`, does not make two paths differ.
 func comparePaths(a, b string) int {
-	return comparePathsForOS(a, b, runtime.GOOS == "windows")
-}
-
-func comparePathComponent(left, right pathComponent, windows bool) int {
-	if left.kind != right.kind {
-		return int(left.kind) - int(right.kind)
-	}
-	if left.kind == pathComponentRootDir {
-		return 0
-	}
-	if windows && left.kind == pathComponentPrefix {
-		a, b := windowsPrefix(left.text), windowsPrefix(right.text)
-		if a.kind != b.kind {
-			return a.kind - b.kind
-		}
-		if order := strings.Compare(a.first, b.first); order != 0 {
-			return order
-		}
-		return strings.Compare(a.second, b.second)
-	}
-	return strings.Compare(left.text, right.text)
-}
-
-func comparePathsForOS(a, b string, windows bool) int {
-	left, right := pathComponentsForOS(a, windows), pathComponentsForOS(b, windows)
+	left, right := pathComponents(a), pathComponents(b)
 	for i := 0; i < len(left) && i < len(right); i++ {
-		if order := comparePathComponent(left[i], right[i], windows); order != 0 {
+		if left[i].kind != right[i].kind {
+			return int(left[i].kind) - int(right[i].kind)
+		}
+		if order := strings.Compare(left[i].text, right[i].text); order != 0 {
 			return order
 		}
 	}
@@ -555,14 +409,10 @@ func ComparePaths(a, b string) int { return comparePaths(a, b) }
 // is spelled there, after the components of `base`; false when `base` is not
 // a component prefix of `path`.
 func pathStripPrefix(path, base string) (string, bool) {
-	return pathStripPrefixForOS(path, base, runtime.GOOS == "windows")
-}
-
-func pathStripPrefixForOS(path, base string, windows bool) (string, bool) {
-	if !pathStartsWithForOS(path, base, windows) {
+	if !pathStartsWith(path, base) {
 		return "", false
 	}
-	left, prefix := pathComponentsForOS(path, windows), len(pathComponentsForOS(base, windows))
+	left, prefix := pathComponents(path), len(pathComponents(base))
 	if prefix == len(left) {
 		return "", true
 	}
@@ -572,16 +422,12 @@ func pathStripPrefixForOS(path, base string, windows bool) (string, bool) {
 // pathStartsWith is Rust's `Path::starts_with`: whether `base` is a
 // component prefix of `path`.
 func pathStartsWith(path, base string) bool {
-	return pathStartsWithForOS(path, base, runtime.GOOS == "windows")
-}
-
-func pathStartsWithForOS(path, base string, windows bool) bool {
-	left, right := pathComponentsForOS(path, windows), pathComponentsForOS(base, windows)
+	left, right := pathComponents(path), pathComponents(base)
 	if len(right) > len(left) {
 		return false
 	}
 	for i := range right {
-		if comparePathComponent(left[i], right[i], windows) != 0 {
+		if left[i].kind != right[i].kind || left[i].text != right[i].text {
 			return false
 		}
 	}
