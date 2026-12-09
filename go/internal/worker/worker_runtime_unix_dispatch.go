@@ -198,8 +198,12 @@ func startRefMonitor(root string, relay *RelayCell) *refMonitor {
 			}
 			seen = monitor.trigger.Borrow()
 			requested := seen
-			current, err := gitRefs(root)
-			if err != nil {
+			current, err, stopped := probeGitRefs(root)
+			if stopped != nil {
+				// Rust runs the probe on a blocking task, so a panic in it
+				// ends that task and not the monitor.
+				slog.Warn("git ref observation task stopped", "error", stopped)
+			} else if err != nil {
 				slog.Warn("git ref observation failed", "error", err)
 			} else {
 				// The initial probe can overlap the first tool call. Report
@@ -219,6 +223,14 @@ func startRefMonitor(root string, relay *RelayCell) *refMonitor {
 		}
 	}()
 	return monitor
+}
+
+// probeGitRefs is one gitRefs probe as Rust's spawn_blocking runs it: a
+// panic inside the probe is returned as stopped and the monitor loops on.
+func probeGitRefs(root string) (refs []gitRefProbe, err error, stopped any) {
+	defer func() { stopped = recover() }()
+	refs, err = gitRefs(root)
+	return refs, err, nil
 }
 
 // toolFinished reports a completed tool call.
