@@ -86,11 +86,13 @@ func (r CapacityRetry) Status(nowMs int64) string {
 }
 
 // Notice is the conversation's lasting record of a scheduled retry, timed
-// from when it is written. Status is only the live countdown, and it
-// disappears once the retry is sent or replaced.
+// from when it is written. The deadline is the earliest send: dispatch also
+// waits for the session to be quiet (`.agents/docs/jev.md`). Status is only
+// the live countdown, and it disappears once the retry is sent or replaced.
 func (r CapacityRetry) Notice(nowMs int64) string {
 	seconds := r.remainingSeconds(nowMs)
-	return fmt.Sprintf("The provider is unavailable. Mjolnir will send \"Continue\" in %dm%02ds (retry %d). A message from you replaces this retry.",
+	return fmt.Sprintf("The provider is unavailable. Mjolnir will send \"Continue\" in %dm%02ds at the earliest, "+
+		"once no background work is running (retry %d). A message from you replaces this retry.",
 		seconds/60, seconds%60, r.Attempt)
 }
 

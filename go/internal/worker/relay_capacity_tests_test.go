@@ -221,14 +221,14 @@ func TestAScheduledProviderRetryLeavesARecordInTheConversation(t *testing.T) {
 	capacityFinish(t, relay, "user-turn", "\u26a0 Our servers are experiencing high traffic right now, please try again in a minute. "+
 		"(UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-xhigh on the server)", "EndTurn")
 	verdictPrepare(t, relay)
+	before := core.EpochMillis()
 	if reason := verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glideAnswer("retry_provider", nil)); reason != "server_retry_armed" {
 		t.Fatalf("reason %q", reason)
 	}
 	if _, armed := relay.CapacityRetryDeadline(); !armed {
 		t.Fatal("no retry armed")
 	}
-	want := `The provider is unavailable. Mjolnir will send "Continue" in 1m00s (retry 1). A message from you replaces this retry.`
-	capacityRequireOneRetryNotice(t, relay, want)
+	capacityRequireOneRetryNotice(t, relay, before)
 	// The notice is a second journal event; a worker that stopped between
 	// the two writes leaves the retry armed with no notice. The restarted
 	// worker writes it, and a retry already announced keeps one line.
@@ -238,6 +238,7 @@ func TestAScheduledProviderRetryLeavesARecordInTheConversation(t *testing.T) {
 		capacityStart(t, relay, "user-turn")
 		capacityFinish(t, relay, "user-turn", "Provider temporarily unavailable", "EndTurn")
 		verdictPrepare(t, relay)
+		before := core.EpochMillis()
 		if announced {
 			verdictApplyGlide(t, relay, verdictPending(t, relay).Generation, glideAnswer("retry_provider", nil))
 		} else {
@@ -245,31 +246,47 @@ func TestAScheduledProviderRetryLeavesARecordInTheConversation(t *testing.T) {
 		}
 		relay.Shutdown()
 		relay = capacityOpen(t, root)
-		recovered := want
 		if !announced {
 			// Most of the wait passed while the worker was down; the
 			// notice states the time left, not the full backoff.
-			relay.snapshot.CapacityRetry.RetryAtMs = core.EpochMillis() + 10_000
-			recovered = strings.Replace(want, "1m00s", "0m10s", 1)
+			before = core.EpochMillis()
+			relay.snapshot.CapacityRetry.RetryAtMs = before + 10_000
 		}
 		verdictPrepare(t, relay)
 		verdictPrepare(t, relay)
-		capacityRequireOneRetryNotice(t, relay, recovered)
+		capacityRequireOneRetryNotice(t, relay, before)
 	}
 }
 
-func capacityRequireOneRetryNotice(t *testing.T, relay *DurableRelay, want string) {
+// capacityRequireOneRetryNotice requires exactly one retry notice, stating
+// the time left until the armed deadline as read at some moment between
+// beforeMs and the notice's own recording.
+func capacityRequireOneRetryNotice(t *testing.T, relay *DurableRelay, beforeMs int64) {
 	t.Helper()
+	retry := relay.snapshot.CapacityRetry
+	if retry == nil {
+		t.Fatal("no retry armed")
+	}
 	materialized := reportingProjected(t, retainedEvents(relay))
-	var system []string
+	var notices []*core.TranscriptItem
 	for _, item := range materialized.Transcript {
-		if body, ok := item.Body.(core.TranscriptBodySystem); ok {
-			system = append(system, body.Text)
+		if body, ok := item.Body.(core.TranscriptBodySystem); ok && strings.HasPrefix(body.Text, "The provider is unavailable.") {
+			notices = append(notices, item)
 		}
 	}
-	if count := len(slices.DeleteFunc(slices.Clone(system), func(text string) bool { return text != want })); count != 1 {
-		t.Fatalf("system lines %q, want %q once", system, want)
+	if len(notices) != 1 {
+		t.Fatalf("retry notices %+v, want one", notices)
 	}
+	text := notices[0].Body.(core.TranscriptBodySystem).Text
+	ceilSeconds := func(ms int64) int64 { return (max(ms, 0) + 999) / 1000 }
+	for seconds := ceilSeconds(retry.RetryAtMs - notices[0].CreatedAtMs); seconds <= ceilSeconds(retry.RetryAtMs-beforeMs); seconds++ {
+		want := fmt.Sprintf(`The provider is unavailable. Mjolnir will send "Continue" in %dm%02ds at the earliest, `+
+			`once no background work is running (retry %d). A message from you replaces this retry.`, seconds/60, seconds%60, retry.Attempt)
+		if text == want {
+			return
+		}
+	}
+	t.Fatalf("retry notice %q does not state the time left until %d between %d and %d", text, retry.RetryAtMs, beforeMs, notices[0].CreatedAtMs)
 }
 
 func TestRetryDispatchesForEachHarnessAfterJevApproval(t *testing.T) {
