@@ -213,6 +213,7 @@ type SyncRepository struct {
 	Checkout       string         `json:"checkout"`
 	Primary        bool           `json:"primary"`
 	Managed        bool           `json:"managed,omitempty"`
+	Borrowed       bool           `json:"borrowed,omitempty"`
 	OriginOverride *string        `json:"origin_override"`
 	AcceptedOrigin AcceptedOrigin `json:"accepted_origin,omitzero" serde:"default"`
 	Cutoff         *[]string      `json:"cutoff"`
@@ -1338,6 +1339,13 @@ func (e RelayRequestEnvelope) MarshalJSON() ([]byte, error) {
 	if e.ProtocolVersion < RelayManagedWorktreeSyncProtocol && relayJSONString(relayMustPath(request, "method")) == "prepare_sync" {
 		if request, err = relayRewriteRepositories(request, func(repository json.RawMessage) (json.RawMessage, error) {
 			return relaySwapRemove(repository, "managed")
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if e.ProtocolVersion < RelaySyncRepositoryBorrowedProtocol && relayJSONString(relayMustPath(request, "method")) == "prepare_sync" {
+		if request, err = relayRewriteRepositories(request, func(repository json.RawMessage) (json.RawMessage, error) {
+			return relaySwapRemove(repository, "borrowed")
 		}); err != nil {
 			return nil, err
 		}

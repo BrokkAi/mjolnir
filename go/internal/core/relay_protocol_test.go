@@ -575,6 +575,70 @@ func TestPrepareSyncReportDirectoriesAreBackwardCompatible(t *testing.T) {
 	}
 }
 
+// Borrowed (#1873) follows managed: the envelope strips it below the
+// protocol that carries it, an unborrowed repository omits it, and a
+// worker from before it reads the omitted form as false.
+func TestBorrowedSyncRepositoryIsVersioned(t *testing.T) {
+	unborrowed := SyncRepository{ID: "raw", Checkout: "/raw"}
+	wire := relayTestObject(t, unborrowed)
+	if _, present := wire["borrowed"]; present {
+		t.Fatalf("an unborrowed repository wrote borrowed: %#v", wire)
+	}
+	borrowedRepo := unborrowed
+	borrowedRepo.Borrowed = true
+	encoded, err := json.Marshal(borrowedRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wire := relayTestObject(t, borrowedRepo); wire["borrowed"] != true {
+		t.Fatalf("borrowed = %v", wire["borrowed"])
+	}
+	var roundTripped SyncRepository
+	if err := json.Unmarshal(encoded, &roundTripped); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(roundTripped, borrowedRepo) {
+		t.Fatalf("decoded %#v, want %#v", roundTripped, borrowedRepo)
+	}
+	for _, version := range []uint32{RelaySyncRepositoryBorrowedProtocol - 1, RelaySyncRepositoryBorrowedProtocol} {
+		envelope := RelayRequestEnvelope{
+			RequestID:       "test",
+			ProtocolVersion: version,
+			Request: RelayRequestPrepareSync{
+				Known:        []KnownFile{},
+				Repositories: []SyncRepository{{ID: "repo", Checkout: "/repo", Primary: true, Borrowed: true}},
+			},
+		}
+		encoded, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire struct {
+			Request struct {
+				Params struct {
+					Repositories []map[string]json.RawMessage `json:"repositories"`
+				} `json:"params"`
+			} `json:"request"`
+		}
+		if err := json.Unmarshal(encoded, &wire); err != nil {
+			t.Fatal(err)
+		}
+		_, present := wire.Request.Params.Repositories[0]["borrowed"]
+		if present != (version >= RelaySyncRepositoryBorrowedProtocol) {
+			t.Fatalf("protocol %d wrote borrowed = %v: %s", version, present, encoded)
+		}
+	}
+	old := `{"method":"prepare_sync","params":{"known":[],"repositories":[{"id":"repo","checkout":"/repo","primary":true,"cutoff":null,"origin_override":null}]}}`
+	decoded, err := UnmarshalRelayRequestJSON([]byte(old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepare, ok := decoded.(RelayRequestPrepareSync)
+	if !ok || len(prepare.Repositories) != 1 || prepare.Repositories[0].Borrowed {
+		t.Fatalf("decoded %#v", decoded)
+	}
+}
+
 func TestManagedSyncRepositoryIsVersioned(t *testing.T) {
 	for _, version := range []uint32{RelayManagedWorktreeSyncProtocol - 1, RelayManagedWorktreeSyncProtocol} {
 		envelope := RelayRequestEnvelope{

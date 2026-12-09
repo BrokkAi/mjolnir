@@ -338,7 +338,10 @@ const (
 	// instead of whole trees.
 	RelayProjectMemoryDeltaProtocol    uint32 = 111
 	RelayOperatorAwayOpenCardsProtocol uint32 = 112
-	RelayProtocolVersion               uint32 = RelayOperatorAwayOpenCardsProtocol
+	// RelaySyncRepositoryBorrowedProtocol: SyncRepository.borrowed carries
+	// the daemon's owns-environment decision per repository (#1873).
+	RelaySyncRepositoryBorrowedProtocol uint32 = 113
+	RelayProtocolVersion                uint32 = RelaySyncRepositoryBorrowedProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 
