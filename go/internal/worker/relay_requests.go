@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -1004,16 +1005,13 @@ func checkpointNativeUsePage(envelope *core.RelayRequestEnvelope, requested *uin
 	}
 	// The response, including JSON escaping, the request ID and newline,
 	// must fit the transport's actual frame limit.
-	fits := func(answer core.RelayResponsePayloadCheckpointNativeUse) (bool, error) {
+	frameLen := func(answer core.RelayResponsePayloadCheckpointNativeUse) (int, error) {
 		encoded, err := core.SerdeJSON(core.RelayResponseEnvelope{
 			RequestID:       envelope.RequestID,
 			ProtocolVersion: envelope.ProtocolVersion,
 			Body:            core.RelayResponseBodyOk{Payload: answer},
 		})
-		if err != nil {
-			return false, err
-		}
-		return len(encoded)+1 <= core.MaxFrameBytes, nil
+		return len(encoded) + 1, err
 	}
 	end := 0
 	if text != nil {
@@ -1021,11 +1019,11 @@ func checkpointNativeUsePage(envelope *core.RelayRequestEnvelope, requested *uin
 	}
 	if end-offset <= core.MaxFrameBytes {
 		whole := page(end, nil)
-		fit, err := fits(whole)
+		size, err := frameLen(whole)
 		if err != nil {
 			return core.RelayResponsePayloadCheckpointNativeUse{}, nil, err
 		}
-		if fit {
+		if size <= core.MaxFrameBytes {
 			return whole, nil, nil
 		}
 	}
@@ -1033,31 +1031,91 @@ func checkpointNativeUsePage(envelope *core.RelayRequestEnvelope, requested *uin
 		return core.RelayResponsePayloadCheckpointNativeUse{}, core.RelayError(core.RelayErrorCodeInvalidState,
 			"checkpoint native-use evidence cannot fit in a relay response frame", false, nil), nil
 	}
-	low, high, best := offset, min(offset+core.MaxFrameBytes, end), offset
-	for low < high {
-		mid := low + (high-low+1)/2
-		boundary := mid
-		for !relayIsCharBoundary(*text, boundary) {
-			boundary--
+	// The page is the longest prefix, ending at a character boundary, whose
+	// frame fits. A frame is a fixed part, the digits of the next offset and
+	// the escaped prefix, and escaping one character does not depend on the
+	// others, so the escaped prefix is measured in chunks: one pass over the
+	// page instead of a serialization of the whole page per probe.
+	zero := uint64(0)
+	fixedLen, err := frameLen(page(offset, &zero))
+	if err != nil {
+		return core.RelayResponsePayloadCheckpointNativeUse{}, nil, err
+	}
+	fixedLen-- // the digit of the zero offset
+	high := min(offset+core.MaxFrameBytes, end)
+	boundaryAtOrBefore := func(index int) int {
+		for !relayIsCharBoundary(*text, index) {
+			index--
 		}
-		next := uint64(boundary)
-		fit, err := fits(page(boundary, &next))
+		return index
+	}
+	// fitsAt is whether a page ending at boundary, whose text escapes to
+	// escaped bytes, fits.
+	fitsAt := func(boundary, escaped int) bool {
+		return fixedLen+len(strconv.FormatUint(uint64(boundary), 10))+escaped <= core.MaxFrameBytes
+	}
+	best, escapedBest := offset, 0
+	for best < high {
+		chunkEnd := boundaryAtOrBefore(min(best+checkpointPageChunkBytes, high))
+		if chunkEnd == best {
+			break
+		}
+		chunk, err := serdeEscapedLen((*text)[best:chunkEnd])
 		if err != nil {
 			return core.RelayResponsePayloadCheckpointNativeUse{}, nil, err
 		}
-		if fit {
-			low = mid
-			best = boundary
-		} else {
-			high = mid - 1
+		if fitsAt(chunkEnd, escapedBest+chunk) {
+			best, escapedBest = chunkEnd, escapedBest+chunk
+			continue
 		}
+		// The limit falls inside this chunk.
+		low, upper := best, chunkEnd-1
+		for low < upper {
+			mid := low + (upper-low+1)/2
+			boundary := boundaryAtOrBefore(mid)
+			if boundary == low {
+				upper = mid - 1
+				continue
+			}
+			escaped, err := serdeEscapedLen((*text)[best:boundary])
+			if err != nil {
+				return core.RelayResponsePayloadCheckpointNativeUse{}, nil, err
+			}
+			if fitsAt(boundary, escapedBest+escaped) {
+				low = boundary
+			} else {
+				upper = mid - 1
+			}
+		}
+		best = low
+		break
 	}
 	if best == offset {
 		return core.RelayResponsePayloadCheckpointNativeUse{}, core.RelayError(core.RelayErrorCodeInvalidState,
 			"checkpoint prompt context cannot fit in a relay response frame", false, nil), nil
 	}
 	next := uint64(best)
-	return page(best, &next), nil, nil
+	answer := page(best, &next)
+	size, err := frameLen(answer)
+	if err != nil {
+		return core.RelayResponsePayloadCheckpointNativeUse{}, nil, err
+	}
+	if size > core.MaxFrameBytes {
+		return core.RelayResponsePayloadCheckpointNativeUse{}, nil,
+			fmt.Errorf("checkpoint page of %d bytes exceeds the %d-byte frame it was sized for", size, core.MaxFrameBytes)
+	}
+	return answer, nil, nil
+}
+
+// checkpointPageChunkBytes is how much prompt context a checkpoint page
+// measures at a time; it only sets the granularity of the measurement.
+const checkpointPageChunkBytes = 64 * 1024
+
+// serdeEscapedLen is the length of text as SerdeJSON writes it inside a
+// string, without the quotes.
+func serdeEscapedLen(text string) (int, error) {
+	encoded, err := core.SerdeJSON(text)
+	return len(encoded) - 2, err
 }
 
 // relayIsCharBoundary is Rust's str::is_char_boundary: index starts a
