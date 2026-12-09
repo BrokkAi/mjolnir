@@ -104,6 +104,23 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 					return false
 				}
 			}
+			waitOwnerPending := func() {
+				t.Helper()
+				if !nextPrepared() {
+					t.Fatal("expected pending owner report")
+				}
+				ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+				defer stop()
+				for {
+					update, ok := updates.Recv(ctx)
+					if !ok {
+						t.Fatal("owner wait state was not published")
+					}
+					if update.SessionID == "one" && update.View.Snapshot != nil && update.View.Snapshot.Operational.Get().Activity.Kind == core.ActivityStateCheckingQuota && len(gate.ActiveLabels()) == 0 {
+						return
+					}
+				}
+			}
 			publish := func(view client.ManagedSessionView) {
 				t.Helper()
 				publishAndAwaitView(t, remote, "one", view, func(actual client.ManagedSessionView) bool {
@@ -122,11 +139,8 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 				noPrepared()
 			}
 			publish(core.DeepClone(blocked))
-			continuationReceive(t, &updates)
-			if tc != "complete" {
-				continuationReceive(t, &updates)
-			}
 			if tc == "complete" {
+				continuationReceive(t, &updates)
 				noPrepared()
 				noRequest()
 				same := core.DeepClone(blocked)
@@ -137,9 +151,7 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 				continuationFinish(t, remote, cancel, task)
 				return
 			}
-			if !nextPrepared() {
-				t.Fatal("expected pending owner report")
-			}
+			waitOwnerPending()
 			if labels := gate.ActiveLabels(); len(labels) != 0 {
 				t.Fatalf("owner wait holds admission: %v", labels)
 			}
@@ -154,13 +166,17 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 			}
 			if tc == "permission-reenabled" {
 				permitted.Store(false)
-				continuationReceive(t, &updates)
+				// A checking update may still be queued from entering the wait.
+				// Wait for the service to publish that it dropped the wait.
+				for {
+					update := continuationReceive(t, &updates)
+					if update.View.Snapshot != nil && update.View.Snapshot.Operational.Get().Activity.Kind != core.ActivityStateCheckingQuota {
+						break
+					}
+				}
 				noPrepared()
 				permitted.Store(true)
-				if !nextPrepared() {
-					t.Fatal("restored permission did not reconsider pending report")
-				}
-				continuationReceive(t, &updates)
+				waitOwnerPending()
 			}
 			now := core.EpochMillis() / 1000
 			reset := now + 3600
@@ -179,8 +195,38 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 				command := "new-user-request"
 				input.Snapshot.Operational.Mut().Continuation.UserCommandID = &command
 				publish(input)
-				continuationReceive(t, &updates)
+				for {
+					update := continuationReceive(t, &updates)
+					if update.SessionID != "one" || update.View.Snapshot == nil {
+						continue
+					}
+					op := update.View.Snapshot.Operational.Get()
+					if op.Continuation.UserCommandID != nil && *op.Continuation.UserCommandID == command && op.Activity.Kind != core.ActivityStateCheckingQuota {
+						break
+					}
+				}
+				// Observe the report publication, then a later input-view update
+				// processed by the still-running continuation loop.
+				reportObserver := feed.Clone()
+				defer reportObserver.Close()
 				publishReport(identity, report)
+				observedCtx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+				if err := reportObserver.Changed(observedCtx); err != nil {
+					stop()
+					t.Fatal(err)
+				}
+				stop()
+				probe := core.DeepClone(input)
+				probe.Snapshot.Operational.Mut().LatestOrdinal++
+				expectedOrdinal := probe.Snapshot.Operational.Get().LatestOrdinal
+				publish(probe)
+				for {
+					update := continuationReceive(t, &updates)
+					if update.SessionID == "one" && update.View.Snapshot != nil && update.View.Snapshot.Operational.Get().LatestOrdinal == expectedOrdinal {
+						break
+					}
+				}
+				noRequest()
 				cancel()
 				if _, err := task.Join(t.Context()); err != nil {
 					t.Fatal(err)
@@ -243,13 +289,10 @@ func TestQuotaOwnerWaitRechecksIdentityAndTurnWithoutHoldingHandoff(t *testing.T
 				remote = continuationRemote(t)
 				environment.control = remote.Control
 				cancellation, cancel = context.WithCancel(t.Context())
-				updates, task = spawnWithGate(environment, *remote.Updates, cancellation, core.NewGate())
+				gate = core.NewGate()
+				updates, task = spawnWithGate(environment, *remote.Updates, cancellation, gate)
 				publish(blocked)
-				continuationReceive(t, &updates)
-				continuationReceive(t, &updates)
-				if !nextPrepared() {
-					t.Fatal("new daemon did not recover pending check")
-				}
+				waitOwnerPending()
 			}
 			if tc == "failure" {
 				report.Windows = nil
