@@ -167,9 +167,8 @@ type HostFilesystemRow struct {
 
 // HostCapacityRow is one row of the Targets capacity table.
 type HostCapacityRow struct {
-	StorageWarning *string `json:"storage_warning,omitempty"`
-	ID             string  `json:"id"`
-	Host           string  `json:"host"`
+	ID   string `json:"id"`
+	Host string `json:"host"`
 	// TargetIDs are the configured targets that deploy to this host or fleet.
 	TargetIDs []string               `json:"target_ids"`
 	Kind      DeploymentCapacityKind `json:"kind"`
@@ -187,6 +186,7 @@ type HostCapacityRow struct {
 	MemoryTotalBytes      uint64              `json:"memory_total_bytes"`
 	LogicalCores          uint64              `json:"logical_cores"`
 	Filesystems           []HostFilesystemRow `json:"filesystems"`
+	StorageWarning        *string             `json:"storage_warning,omitempty"`
 	SampledAtEpochSeconds *uint64             `json:"sampled_at_epoch_seconds"`
 	ProbeError            *string             `json:"probe_error"`
 	OnDemand              bool                `json:"on_demand"`

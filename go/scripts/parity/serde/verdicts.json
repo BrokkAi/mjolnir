@@ -97,10 +97,6 @@
    "verdict": "false-positive",
    "note": "Go legacyFlaggedObservationSessionOpened (relay_snapshot_digest.go:34-60), used at :288."
   },
-  "mj-core/src/targets/capacity_report.rs::HostCapacityRow::key-order::rust_order=id,host,target_ids,kind,fleet_instances,has_reading,cpu_percent,ec2_instance_type,physical_memory,memory_used_bytes,memory_total_bytes,logical_cores,filesystems,storage_warning,sampled_at_epoch_seconds,probe_error,on_demand; go_order=storage_warning,id,host,target_ids,kind,fleet_instances,has_reading,cpu_percent,ec2_instance_type,physical_memory,memory_used_bytes,memory_total_bytes,logical_cores,filesystems,sampled_at_epoch_seconds,probe_error,on_demand": {
-   "verdict": "confirmed",
-   "note": "Minor. Rust writes storage_warning after filesystems (capacity_report.rs:135-155); Go declares StorageWarning first (targets_capacity_report.go:170), so the Go row prints it first. Same members, different byte order in the Targets capacity JSON."
-  },
   "mj-import/src/handoff/antigravity.rs::RawStep::missing-type": {
    "verdict": "false-positive",
    "note": "Decode-only external format; Go reads the same four keys with nativeStructFields (handoff_antigravity.go:155)."
