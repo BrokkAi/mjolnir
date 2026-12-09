@@ -1235,6 +1235,8 @@ func (a *ApiBackend) canonicalizeSubagentTarget(ctx context.Context, parentSessi
 		requestedID = action.ChildSessionID
 	case core.SubagentToolActionFetch:
 		requestedID = action.SessionID
+	case core.SubagentToolActionReadRemote:
+		requestedID = action.SessionID
 	default:
 		return nil
 	}
@@ -1266,6 +1268,9 @@ func (a *ApiBackend) canonicalizeSubagentTarget(ctx context.Context, parentSessi
 		action.ChildSessionID = resolved
 		request.Action = action
 	case core.SubagentToolActionFetch:
+		action.SessionID = resolved
+		request.Action = action
+	case core.SubagentToolActionReadRemote:
 		action.SessionID = resolved
 		request.Action = action
 	case core.SubagentToolActionListProfiles, core.SubagentToolActionSubscribeGithub, core.SubagentToolActionRequestReview,
@@ -1416,6 +1421,8 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 		return a.exports.ListGithubSubscriptions(ctx, parentSessionID)
 	case core.SubagentToolActionFetch:
 		return a.executeFetch(ctx, parentSessionID, &action)
+	case core.SubagentToolActionReadRemote:
+		return a.executeReadRemote(ctx, &action)
 	case core.SubagentToolActionRequestReview:
 		return a.exports.RequestReview(ctx, parentSessionID, action.Paths, action.DefaultBase)
 	case core.SubagentToolActionAskOracle:
@@ -3914,23 +3921,9 @@ func exportRootAndPath(layout *controller.SessionExportLayout, relative string) 
 // only inside the export root, the session's sub-agent report root, or the
 // target's temporary directory (#1327): the places a session's evidence lives.
 func fetchArguments(layout *controller.SessionExportLayout, path string, mode checkpoint.FetchMode) ([]string, error) {
-	// The path is target-side POSIX text whatever host the daemon runs on, so
-	// classify it by its root component: on a Windows daemon a Linux target's
-	// `/tmp/x` has no prefix and `is_absolute` would misfire, treating it as
-	// relative and refusing it as a climb out of the boundary.
-	var root, targetPath string
-	if pathHasRoot(path) {
-		exportRoot, _, err := exportRootAndPath(layout, ".")
-		if err != nil {
-			return nil, err
-		}
-		root, targetPath = exportRoot, path
-	} else {
-		exportRoot, relative, err := exportRootAndPath(layout, path)
-		if err != nil {
-			return nil, err
-		}
-		root, targetPath = exportRoot, targets.TargetJoin(exportRoot, relative)
+	root, targetPath, err := fetchTargetPath(layout, path)
+	if err != nil {
+		return nil, err
 	}
 	arguments := []string{
 		"fetch",
@@ -3946,6 +3939,60 @@ func fetchArguments(layout *controller.SessionExportLayout, path string, mode ch
 		arguments = append(arguments, "--list")
 	}
 	return arguments, nil
+}
+
+// The worker `read-lines` invocation for a path a caller asked to read:
+// fetch's roots, plus the line range the caller asked for. Only the slice
+// crosses back, so the result may be read from standard output directly.
+func readLinesArguments(layout *controller.SessionExportLayout, path string, action *core.SubagentToolActionReadRemote) ([]string, error) {
+	root, targetPath, err := fetchTargetPath(layout, path)
+	if err != nil {
+		return nil, err
+	}
+	arguments := []string{
+		"read-lines",
+		"--path",
+		targetPath,
+		"--root",
+		root,
+		"--root",
+		layout.ReportRoot,
+		"--temp",
+	}
+	if action.StartLine != nil {
+		arguments = append(arguments, "--start-line", strconv.FormatUint(*action.StartLine, 10))
+	}
+	if action.EndLine != nil {
+		arguments = append(arguments, "--end-line", strconv.FormatUint(*action.EndLine, 10))
+	}
+	if action.ByteOffset != nil {
+		arguments = append(arguments, "--byte-offset", strconv.FormatUint(*action.ByteOffset, 10))
+	}
+	return arguments, nil
+}
+
+// fetchTargetPath resolves a caller path to the export root it resolves
+// under and the target-side path the worker receives.
+func fetchTargetPath(layout *controller.SessionExportLayout, path string) (string, string, error) {
+	// The path is target-side POSIX text whatever host the daemon runs on, so
+	// classify it by its root component: on a Windows daemon a Linux target's
+	// `/tmp/x` has no prefix and `is_absolute` would misfire, treating it as
+	// relative and refusing it as a climb out of the boundary.
+	var root, targetPath string
+	if pathHasRoot(path) {
+		exportRoot, _, err := exportRootAndPath(layout, ".")
+		if err != nil {
+			return "", "", err
+		}
+		root, targetPath = exportRoot, path
+	} else {
+		exportRoot, relative, err := exportRootAndPath(layout, path)
+		if err != nil {
+			return "", "", err
+		}
+		root, targetPath = exportRoot, targets.TargetJoin(exportRoot, relative)
+	}
+	return root, targetPath, nil
 }
 
 type countingReader struct {

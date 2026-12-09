@@ -73,6 +73,8 @@ func unansweredAdvice(action core.SubagentToolAction) string {
 		return handbackUnansweredAdvice
 	case core.SubagentToolActionFetch:
 		return "The fetch is safe to repeat; call fetch again for its result."
+	case core.SubagentToolActionReadRemote:
+		return "The read is safe to repeat; call read_remote again for its result."
 	case core.SubagentToolActionRequestReview:
 		return reviewUnansweredAdvice
 	default:
@@ -513,6 +515,19 @@ func (a *fetchArgs) UnmarshalJSON(data []byte) error {
 	return serdejson.Decode(data, (*plain)(a), serdejson.Options{Deny: true})
 }
 
+type readRemoteArgs struct {
+	SessionID  string  `json:"session_id"`
+	Path       string  `json:"path"`
+	StartLine  *uint64 `json:"start_line,omitempty"`
+	EndLine    *uint64 `json:"end_line,omitempty"`
+	ByteOffset *uint64 `json:"byte_offset,omitempty"`
+}
+
+func (a *readRemoteArgs) UnmarshalJSON(data []byte) error {
+	type plain readRemoteArgs
+	return serdejson.Decode(data, (*plain)(a), serdejson.Options{Deny: true})
+}
+
 type handbackArgs struct {
 	Message string `json:"message"`
 }
@@ -572,6 +587,12 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 			return nil, false, err
 		}
 		action = core.SubagentToolActionFetch{SessionID: args.SessionID, Path: args.Path, Ls: args.Ls}
+	case "read_remote":
+		var args readRemoteArgs
+		if err := json.Unmarshal(arguments, &args); err != nil {
+			return nil, false, err
+		}
+		action = core.SubagentToolActionReadRemote{SessionID: args.SessionID, Path: args.Path, StartLine: args.StartLine, EndLine: args.EndLine, ByteOffset: args.ByteOffset}
 	case "spawn_worker":
 		for _, key := range []string{"files", "context"} {
 			if subagentMCPHasMember(arguments, key) {
@@ -915,6 +936,8 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 			)
 		case "fetch":
 			definition = fetchTool()
+		case "read_remote":
+			definition = readRemoteTool()
 		case "send_message":
 			definition = sendMessageTool()
 		case "handback":
@@ -1230,6 +1253,25 @@ func sendMessageTool() jsonvalue.Object {
 			"additionalProperties", false,
 		),
 	)
+}
+
+func readRemoteTool() jsonvalue.Object {
+	return readOnly(tool(
+		"read_remote",
+		"Read a bounded slice of a text file from a Mjolnir session's target, sliced on that target so only the slice crosses. Returns the resolved path, total_lines, the first and last line with returned bytes, content, and truncated; when truncated, next_start_line and next_byte_offset continue the requested range exactly — call again with start_line=next_start_line, byte_offset=next_byte_offset and the same end_line. Each call returns at most 800 lines and 46,080 bytes of content. Prefer read_remote for reading text files, especially a line range of a large file; use fetch to copy a file or directory into your target, for zip archives of directories, and for listings (ls=true). Relative paths resolve in the source session's working directory; absolute paths must lie in its workspace, sub-agent reports or temporary directory. Symlinks cannot escape those boundaries. Directories and binary files are refused; use fetch for those.",
+		subagentObject(
+			"type", "object",
+			"properties", subagentObject(
+				"session_id", subagentObject("type", "string", "description", "Full ID or unique case-insensitive hexadecimal prefix (at least 8 characters) of the source Mjolnir session."),
+				"path", subagentObject("type", "string", "description", "Text file on the source session's target."),
+				"start_line", subagentObject("type", "integer", "minimum", 1, "description", "First line to return, 1-based inclusive. Defaults to 1."),
+				"end_line", subagentObject("type", "integer", "minimum", 1, "description", "Last line to return, 1-based inclusive. Defaults to the end of the file."),
+				"byte_offset", subagentObject("type", "integer", "minimum", 0, "description", "Bytes to skip from the start of start_line, for continuing a truncated read with next_byte_offset. Defaults to 0."),
+			),
+			"required", []any{"session_id", "path"},
+			"additionalProperties", false,
+		),
+	))
 }
 
 func fetchTool() jsonvalue.Object {

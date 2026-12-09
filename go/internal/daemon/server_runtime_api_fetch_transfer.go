@@ -177,6 +177,22 @@ func fetchExecutor(ctx context.Context) core.CancellableProcessExecutor {
 	return core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
 }
 
+// readLinesRemote runs `worker read-lines` on the source and returns its
+// standard output: one bounded JSON slice, small enough to read directly
+// rather than through a spool. The staging retry is workerCommandStaging's,
+// fetch's: an older `hel` without the subcommand answers clap's usage
+// failure, the control worker is staged beside the root, and the command
+// retries through it.
+func readLinesRemote(ctx context.Context, layout controller.SessionExportLayout, session string, arguments []string) ([]byte, error) {
+	return readLinesRemoteStaged(ctx, layout, session, arguments, workerstaging.ControlWorker{})
+}
+
+// [`readLinesRemote`] with an explicit stager, so the missing-`hel` fallback
+// is testable without installing a worker build.
+func readLinesRemoteStaged(ctx context.Context, layout controller.SessionExportLayout, session string, arguments []string, stager targets.ControlWorkerStager) ([]byte, error) {
+	return workerCommandStaging(ctx, layout, session, arguments, "session file read", nil, stager)
+}
+
 func read(ctx context.Context, session string, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
 	return readWithStager(ctx, session, path, mode, workerstaging.ControlWorker{})
 }

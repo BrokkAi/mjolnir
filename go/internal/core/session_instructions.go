@@ -118,7 +118,7 @@ func Compose(facts *InstructionContext, index string, indexFailed bool) string {
 		}
 		sections = append(sections, StandingInstructions(agentSocket.Role, facts.Harness, reviewRole))
 		if agentSocket.Role == SubagentMcpRoleParent && agentSocket.OrchestratorsEnabled {
-			sections = append(sections, "Use `list_targets` to choose a target for `spawn_orchestrator`. Omit repos to inherit your project bundle, or supply repository URLs to use a different bundle on a container target. Use `fetch` for remote files and reports. `close` checkpoints tracked commits, discards untracked files, and tears down the orchestrator's container and report directory.")
+			sections = append(sections, "Use `list_targets` to choose a target for `spawn_orchestrator`. Omit repos to inherit your project bundle, or supply repository URLs to use a different bundle on a container target. Use `fetch` to copy remote files and reports, and `read_remote` to read text files on a child's target without copying them. `close` checkpoints tracked commits, discards untracked files, and tears down the orchestrator's container and report directory.")
 		}
 		if agentSocket.ReviewTools {
 			sections = append(sections, reviewServerInstructions)

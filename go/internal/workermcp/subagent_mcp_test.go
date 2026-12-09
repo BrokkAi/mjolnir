@@ -293,7 +293,7 @@ func TestObservationsAreReadOnly(t *testing.T) {
 			readOnly = append(readOnly, subagentText(tool, "name"))
 		}
 	}
-	if !slices.Equal(readOnly, []string{"list_agents", "fetch", "propose_decision", "append_decision_context", "withdraw_decision"}) {
+	if !slices.Equal(readOnly, []string{"list_agents", "fetch", "read_remote", "propose_decision", "append_decision_context", "withdraw_decision"}) {
 		t.Fatal(readOnly)
 	}
 }
@@ -518,7 +518,7 @@ func TestDelegationServersNoLongerCarryReviewToolsOrGuidance(t *testing.T) {
 			t.Fatal(initialize)
 		}
 		names := subagentListedNames(tools)
-		for _, name := range []string{"send_message", "fetch"} {
+		for _, name := range []string{"send_message", "fetch", "read_remote"} {
 			if !slices.Contains(names, name) {
 				t.Fatalf("%s lacks %s", role, name)
 			}
@@ -620,18 +620,22 @@ func TestInitializeAndToolListDeliverConciseParentAndChildContracts(t *testing.T
 			if !subagentEqualJSON(subagentValue(fetch, "inputSchema", "required"), `["session_id","path"]`) || subagentValue(fetch, "annotations", "readOnlyHint") != true {
 				t.Fatal(fetch)
 			}
+			readRemote := subagentListedTool(tools, "read_remote")
+			if !subagentEqualJSON(subagentValue(readRemote, "inputSchema", "required"), `["session_id","path"]`) || subagentValue(readRemote, "annotations", "readOnlyHint") != true {
+				t.Fatal(readRemote)
+			}
 			names := subagentListedNames(tools)
 			switch role {
 			case core.SubagentMcpRoleFetchOnly:
-				if !slices.Equal(names, []string{"fetch", "send_message"}) {
+				if !slices.Equal(names, []string{"fetch", "read_remote", "send_message"}) {
 					t.Fatal(names)
 				}
 			case core.SubagentMcpRoleChild:
-				if !slices.Equal(names, []string{"handback", "fetch", "send_message"}) {
+				if !slices.Equal(names, []string{"handback", "fetch", "read_remote", "send_message"}) {
 					t.Fatal(names)
 				}
 			case core.SubagentMcpRoleMessageOnly:
-				if !slices.Equal(names, []string{"send_message", "fetch", "propose_decision", "append_decision_context", "withdraw_decision"}) {
+				if !slices.Equal(names, []string{"send_message", "fetch", "read_remote", "propose_decision", "append_decision_context", "withdraw_decision"}) {
 					t.Fatal(names)
 				}
 				sendMessage := tools[0]
@@ -853,7 +857,7 @@ func TestTheModelsAnswerIsThePayloadItselfNotTheResultEnvelope(t *testing.T) {
 
 func TestAChildGetsHandbackAndCommonToolsWithoutDelegation(t *testing.T) {
 	tools := childToolDefinitions()
-	if names := subagentToolNames(tools); !slices.Equal(names, []string{"handback", "fetch", "send_message"}) {
+	if names := subagentToolNames(tools); !slices.Equal(names, []string{"handback", "fetch", "read_remote", "send_message"}) {
 		t.Fatal(names)
 	}
 	if !subagentEqualJSON(subagentValue(tools[0], "inputSchema", "required"), `["message"]`) {
