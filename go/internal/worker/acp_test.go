@@ -1841,12 +1841,15 @@ func waitForBridgePrompt(t *testing.T, observed <-chan string, methods *[]string
 // `session/prompt` at once, reporting each prompt's text so a test can tell
 // which prompts reached it.
 func promptEchoingBridge(t *testing.T, stream io.ReadWriteCloser, observed chan<- string) {
-	promptEchoingBridgeReporting(t, stream, observed, nil)
+	promptEchoingBridgeReporting(t, stream, observed, nil, nil)
 }
 
 // promptEchoingBridgeReporting is promptEchoingBridge that names itself
-// agentVersion in `initialize`; nil names no version.
-func promptEchoingBridgeReporting(t *testing.T, stream io.ReadWriteCloser, observed chan<- string, agentVersion *string) {
+// agentVersion in `initialize`; nil names no version. A non-nil readAt is
+// called with each request's method as the bridge reads it, before it
+// answers, for a test that times the worker by when the bridge saw it rather
+// than by when the test got round to the report.
+func promptEchoingBridgeReporting(t *testing.T, stream io.ReadWriteCloser, observed chan<- string, agentVersion *string, readAt func(string)) {
 	bridge := acpTestsBridge(stream)
 	for {
 		request, ok := bridge.next(t)
@@ -1857,22 +1860,28 @@ func promptEchoingBridgeReporting(t *testing.T, stream io.ReadWriteCloser, obser
 		if !ok {
 			continue
 		}
+		report := func(label string) {
+			if readAt != nil {
+				readAt(label)
+			}
+			observed <- label
+		}
 		id := request["id"]
 		var response any
 		switch method {
 		case "initialize":
-			observed <- method
+			report(method)
 			result := map[string]any{"protocolVersion": 1}
 			if agentVersion != nil {
 				result["agentInfo"] = map[string]any{"name": "opencode", "version": *agentVersion}
 			}
 			response = acpTestsResult(id, result)
 		case "session/new", "session/load":
-			observed <- method
+			report(method)
 			response = acpTestsResult(id, map[string]any{"sessionId": "scripted"})
 		case "session/prompt":
 			text, _ := acpTestsString(acpTestsGet(request, "params", "prompt", 0, "text"))
-			observed <- "session/prompt:" + text
+			report("session/prompt:" + text)
 			response = acpTestsResult(id, map[string]any{"stopReason": "end_turn"})
 		default:
 			continue
