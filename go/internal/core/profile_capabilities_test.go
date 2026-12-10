@@ -330,8 +330,8 @@ func TestAliasEffortsUseProfileLaunchKeysAndExcludeStaleVersions(t *testing.T) {
 	if err := options.Validate(&SubagentChoice{Model: "sonnet", Effort: &high}); err != nil {
 		t.Fatal(err)
 	}
-	if got := snapshot.EffortBlockers(&config, "sonnet"); !slices.Equal(got, []string{"claude: effort discovery pending"}) {
-		t.Fatalf("blockers %q", got)
+	if got := snapshot.EffortBlockers(&config, "sonnet"); !slices.Equal(got, []DiscoveryBlocker{{Profile: "claude", Kind: DiscoveryBlockerEffortPending}}) {
+		t.Fatalf("blockers %+v", got)
 	}
 	setEnabled := func(id string, enabled bool) {
 		profile := config.Profiles[id]
@@ -428,13 +428,14 @@ func TestCompletedProfileRemainsUsableWhileAnotherProfileIsPending(t *testing.T)
 	if !slices.ContainsFunc(models.Models, func(choice SessionConfigChoice) bool { return choice.Value == "a" }) {
 		t.Fatalf("models %+v", models.Models)
 	}
-	pending := func(reason string) bool { return strings.Contains(reason, "other: discovery pending") }
-	if !slices.ContainsFunc(models.Unavailable, pending) {
-		t.Fatalf("unavailable %q", models.Unavailable)
+	// The English sentence stays on the wire for older readers; the typed
+	// lists are what current readers use.
+	if !slices.Contains(models.Unavailable, "other: discovery pending") || !slices.Equal(models.Pending, []string{"other"}) || len(models.Failed) != 0 {
+		t.Fatalf("unavailable %q, pending %q, failed %q", models.Unavailable, models.Pending, models.Failed)
 	}
 	a := "a"
 	efforts := snapshot.Options(&config, &a)
-	if efforts == nil || !slices.ContainsFunc(efforts.Unavailable, pending) {
+	if efforts == nil || !slices.Equal(efforts.Pending, []string{"other"}) {
 		t.Fatalf("efforts %+v", efforts)
 	}
 }

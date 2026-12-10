@@ -323,6 +323,7 @@ func (p *originDeltaProbe) EndResumableWork(string) error {
 func (p *originDeltaProbe) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
 
 func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_CUT_HANDOFF_CHILD"
 	if !originDeltaChild(t, child, []string{"rpc", "confirm", "invalid", "readmission", "user_empty", "user_recorded"}, nil) {
 		return

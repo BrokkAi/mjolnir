@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DecisionCard, NotificationCard, SessionRow, ViewerSession } from '../../../api/types';
 import { RouteOutlet } from '../../../components/shell/RouteOutlet';
 import { AppShell } from '../../../components/shell/AppShell';
@@ -9,7 +9,7 @@ import { attentionCount } from '../../../stores/selectors';
 import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, inboxItems, priorityEntries } from '../notificationsLogic';
 import { pruneElicitationSubmissionsForSessions, useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore, type Route } from '../../../stores/useUiStore';
-import { jsonResponse, liveRow, metadata, mockFetch } from '../../../test-utils';
+import { jsonResponse, liveRow, loadScreens, metadata, mockFetch } from '../../../test-utils';
 import { ElicitationHost } from '../../elicitation/ElicitationHost';
 import NotificationsView from '../NotificationsView';
 
@@ -100,6 +100,8 @@ function fakeLayout(options: { stack?: boolean; bar?: number } = {}): () => void
 }
 
 const originalDispatch = useSessionStore.getState().dispatchAction;
+
+beforeAll(loadScreens, 60_000);
 
 beforeEach(() => {
   useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {}, elicitationSubmissions: {} });

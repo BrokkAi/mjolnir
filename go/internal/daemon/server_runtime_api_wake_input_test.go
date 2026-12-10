@@ -45,6 +45,13 @@ func TestSendInputStartsAParkedChildAgainAndResendsOnlyAPromptAParkTurnedAway(t 
 	if err := json.Unmarshal([]byte(answer.Message), &result); err != nil {
 		t.Fatal(err)
 	}
+	// The routing hold covers wake and is released before input returns.
+	exports.mu.Lock()
+	remaining := exports.holds["child-1"]
+	exports.mu.Unlock()
+	if exports.unparkWithoutHold.Load() || remaining != 0 {
+		t.Fatalf("wake without hold = %v, remaining holds = %d", exports.unparkWithoutHold.Load(), remaining)
+	}
 	record, _ := exports.SessionRecord("child-1")
 	if result["turn_id"] != float64(9) || exports.unparks.Load() != 1 || record.State != core.SessionStateRunning || !reflect.DeepEqual(deliveredPromptFixture(delivered), []string{"check the tests too"}) {
 		t.Fatalf("result = %v, state = %v", result, record.State)

@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"io"
 	"os"
 	"path/filepath"
@@ -96,7 +95,7 @@ func (l *localSSH) shellCommand(command *core.CommandSpec) core.CommandSpec {
 	line := command.Args[len(command.Args)-1]
 	// A login starts in `$HOME`; the shims directory comes first on PATH.
 	// PATH is set in the script, where `$HOME` is already spelled as the
-	// shell spells it (on Windows, Git's MSYS shell; sessionruntime.POSIXShell).
+	// shell spells it (on Windows, Git's MSYS shell; core.POSIXShell).
 	shell := core.NewCommandSpec(hostCacheShell(), []string{"-c",
 		"export PATH=\"$HOME/shims:/usr/bin:/bin\" && cd \"$HOME\" && " + line})
 	shell.Env = map[string]string{"HOME": l.home}
@@ -105,28 +104,20 @@ func (l *localSSH) shellCommand(command *core.CommandSpec) core.CommandSpec {
 
 // hostCacheShell is the stand-in host's POSIX shell.
 func hostCacheShell() string {
-	shell, err := sessionruntime.POSIXShell()
+	shell, err := core.POSIXShell()
 	if err != nil {
 		panic(err)
 	}
 	return shell
 }
 
-// hostPath is where a path the stand-in host reports lies on this machine.
-// On Unix the host is this machine. On Windows it is Git's MSYS shell, which
-// spells paths its own way (`%TEMP%` is its `/tmp`), so the shell says.
+// hostPath is where a path the stand-in host reports lies on this machine
+// (core.POSIXShellPathOnHost).
 func (l *localSSH) hostPath(t *testing.T, path string) string {
 	t.Helper()
-	if runtime.GOOS != "windows" {
-		return path
-	}
-	command := core.NewCommandSpec(hostCacheShell(), []string{"-c", `cygpath -w -- "$1"`, "host-path", path})
-	output, err := core.ProcessExecutor{}.Execute(&command)
+	local, err := core.POSIXShellPathOnHost(path)
 	requireNoError(t, err)
-	if output.Status != 0 {
-		t.Fatalf("cygpath %q: %s", path, output.Stderr)
-	}
-	return strings.TrimSpace(string(output.Stdout))
+	return local
 }
 
 // hostModeChecked is whether the stand-in host keeps POSIX file modes. A real

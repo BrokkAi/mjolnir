@@ -608,9 +608,11 @@ func legacyStartupWithPrunedReceipt(t *testing.T, clear, omitWatermark, removed 
 	finishPrompt(relay, "later-prompt")
 	// Emulate legacy retention, before startup owners were registered.
 	relay.snapshot.InitialCommandIDs = nil
-	for index := 0; index <= core.RelayRetryIDRetention; index++ {
-		submitRelay(relay, fmt.Sprintf("later-command-%d", index), core.RelayCommandRecordNotice{Text: "later"})
-	}
+	withoutRelayCommitVerify(relay.db, func() {
+		for index := 0; index <= core.RelayRetryIDRetention; index++ {
+			submitRelay(relay, fmt.Sprintf("later-command-%d", index), core.RelayCommandRecordNotice{Text: "later"})
+		}
+	})
 	acknowledged := relay.LatestOrdinal()
 	acknowledgeRelay(relay, "prune-old-startup", acknowledged)
 	rtNoErr(relay.flushForCleanShutdown())
@@ -729,9 +731,11 @@ func TestInitialBriefIsNotReseededAfterClearAndAckPruning(t *testing.T) {
 	if relay.snapshot.NativeSessionUsed {
 		t.Fatal("a cleared native session is unused")
 	}
-	for index := 0; index <= core.RelayRetryIDRetention; index++ {
-		submitRelay(relay, fmt.Sprintf("later-command-%d", index), core.RelayCommandRecordNotice{Text: "later"})
-	}
+	withoutRelayCommitVerify(relay.db, func() {
+		for index := 0; index <= core.RelayRetryIDRetention; index++ {
+			submitRelay(relay, fmt.Sprintf("later-command-%d", index), core.RelayCommandRecordNotice{Text: "later"})
+		}
+	})
 	latest := relay.LatestOrdinal()
 	acknowledgeRelay(relay, "ack-after-clear", latest)
 	rtNoErr(relay.flushForCleanShutdown())
@@ -883,6 +887,22 @@ func rtIsIdle(state core.RelayOperationalState) bool {
 
 func rtPromptOutcome(stopReason string) core.RelayCommandOutcomePrompt {
 	return core.RelayCommandOutcomePrompt{StopReason: stopReason, Diagnostic: nil, Usage: nil, WorkFacts: nil}
+}
+
+func TestIdleReservationWaitsForAcceptedWakingMail(t *testing.T) {
+	for _, wake := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wake=%t", wake), func(t *testing.T) {
+			relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+			setVerdictHarness(t, relay, core.HarnessKindClaude)
+			rtMust(relay.RecordObservation(rtSessionConfigured()))
+			submitRelay(relay, "mail-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("mail", wake)})
+			response := relay.Handle(relayRequest("reserve", core.RelayRequestReserveIdle{CommandID: "reservation"}))
+			reservation, ok := rtOkPayload(t, response).(core.RelayResponsePayloadIdleReservation)
+			if !ok || (reservation.Ordinal == nil) != wake {
+				t.Fatalf("reservation for wake=%t: %#v", wake, response.Body)
+			}
+		})
+	}
 }
 
 func TestIdleUpgradeReservationIsIdempotentAndDisconnectReleasesQueuedWork(t *testing.T) {
@@ -5611,9 +5631,11 @@ func TestRestartContinuationPreservesConfirmedSteeringContext(t *testing.T) {
 	// The latest user entry governs it, regardless of its executing command ID.
 	for generation := range 3 {
 		if generation == 0 {
-			for index := 0; index <= core.RelayRetryIDRetention; index++ {
-				submitRelay(relay, fmt.Sprintf("post-correction-control-%d", index), core.RelayCommandRecordNotice{Text: "later control"})
-			}
+			withoutRelayCommitVerify(relay.db, func() {
+				for index := 0; index <= core.RelayRetryIDRetention; index++ {
+					submitRelay(relay, fmt.Sprintf("post-correction-control-%d", index), core.RelayCommandRecordNotice{Text: "later control"})
+				}
+			})
 		}
 		through := relay.LatestOrdinal()
 		acknowledgeRelay(relay, fmt.Sprintf("collect-recovery-%d", generation), through)
@@ -6808,15 +6830,17 @@ func rtDispatchesMailboxWake(relay *DurableRelay) bool {
 func TestDeliveredMailboxKeysAreBoundedAndPrunedDeterministicallyOnReplay(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(openRelay(t, temp, session, "test"))
-	for index := 0; index <= core.RelayRetryIDRetention; index++ {
-		event := mailboxFixtureEvent(fmt.Sprintf("retained-event-%04d", index), false)
-		submitRelay(relay, fmt.Sprintf("retained-command-%04d", index), core.RelayCommandDeliverMailboxEvent{Event: event})
-		if index == 0 {
-			if _, count := drainMailboxForTest(t, relay, "retained-drain-first"); count != 1 {
-				t.Fatalf("drained %d", count)
+	withoutRelayCommitVerify(relay.db, func() {
+		for index := 0; index <= core.RelayRetryIDRetention; index++ {
+			event := mailboxFixtureEvent(fmt.Sprintf("retained-event-%04d", index), false)
+			submitRelay(relay, fmt.Sprintf("retained-command-%04d", index), core.RelayCommandDeliverMailboxEvent{Event: event})
+			if index == 0 {
+				if _, count := drainMailboxForTest(t, relay, "retained-drain-first"); count != 1 {
+					t.Fatalf("drained %d", count)
+				}
 			}
 		}
-	}
+	})
 	rtEqual(t, len(relay.snapshot.PendingMailboxEvents), core.RelayRetryIDRetention)
 	if _, count := drainMailboxForTest(t, relay, "retained-drain-batch"); count != core.RelayRetryIDRetention {
 		t.Fatalf("drained %d", count)
@@ -7656,9 +7680,11 @@ func TestInterruptedMoveReceiptsSurviveAckPruningAndWorkerRestart(t *testing.T) 
 	accepted := submitRelay(relay, "move-queued-config", command)
 	rtMust(relay.ClaimPendingCommands(true))
 	rtMust(relay.RecordCommandCompleted("move-queued-config", core.RelayCommandOutcomeConfigured{}))
-	for i := 0; i <= core.RelayRetryIDRetention; i++ {
-		submitRelay(relay, fmt.Sprintf("later-command-%d", i), core.RelayCommandRecordNotice{Text: fmt.Sprintf("completed %d", i)})
-	}
+	withoutRelayCommitVerify(relay.db, func() {
+		for i := 0; i <= core.RelayRetryIDRetention; i++ {
+			submitRelay(relay, fmt.Sprintf("later-command-%d", i), core.RelayCommandRecordNotice{Text: fmt.Sprintf("completed %d", i)})
+		}
+	})
 	// Model an old worker's acknowledged snapshot: its floor still retains
 	// the journal, and its Move has not registered pins with this new protocol.
 	relay.snapshot.AcknowledgedThrough = relay.LatestOrdinal()
@@ -7769,9 +7795,11 @@ func TestUncertainNativeUseSurvivesTerminalReceiptPruning(t *testing.T) {
 	submitRelay(relay, "uncertain-prompt", prompt("possibly transmitted"))
 	rtMust(relay.ClaimPendingCommands(true))
 	rtMust(relay.RecordCommandRejected("uncertain-prompt", core.OutcomeReasonCommandFailed, "lost ACP reply"))
-	for i := 0; i <= core.RelayRetryIDRetention; i++ {
-		submitRelay(relay, fmt.Sprintf("after-uncertain-%d", i), core.RelayCommandRecordNotice{Text: fmt.Sprintf("later %d", i)})
-	}
+	withoutRelayCommitVerify(relay.db, func() {
+		for i := 0; i <= core.RelayRetryIDRetention; i++ {
+			submitRelay(relay, fmt.Sprintf("after-uncertain-%d", i), core.RelayCommandRecordNotice{Text: fmt.Sprintf("later %d", i)})
+		}
+	})
 	throughOrdinal := relay.LatestOrdinal()
 	throughDigest := relay.LatestDigest()
 	relay.Handle(relayRequest("ack-uncertain", core.RelayRequestAcknowledge{ThroughOrdinal: throughOrdinal, ThroughDigest: throughDigest}))

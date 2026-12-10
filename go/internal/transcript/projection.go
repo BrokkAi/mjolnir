@@ -638,6 +638,9 @@ func applyCommittedProjectionEventInner(current *core.MaterializedSession, event
 	if mutation.LastCommandResult != nil {
 		current.LastCommandResult = mutation.LastCommandResult
 	}
+	if text := mutation.LastAgentTextAtMs; text != nil && (current.LastAgentTextAtMs == nil || *text > *current.LastAgentTextAtMs) {
+		current.LastAgentTextAtMs = text
+	}
 	if mutation.LastActivityAtMs != nil {
 		activity := *mutation.LastActivityAtMs
 		if current.LastActivityAtMs != nil {

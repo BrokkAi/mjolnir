@@ -1261,6 +1261,26 @@ func (t *TranscriptItem) IsNonemptyAgentMessage() bool {
 	return false
 }
 
+// HasAgentText reports whether the item contains non-blank agent text.
+func (t *TranscriptItem) HasAgentText() bool {
+	agent, ok := t.Body.(TranscriptBodyAgent)
+	if !ok {
+		return false
+	}
+	for _, chunk := range agent.Chunks {
+		content, ok := transcriptGet(transcriptParse(chunk), "content")
+		if !ok {
+			continue
+		}
+		kind, _ := transcriptGetStr(content, "type")
+		text, _ := transcriptGetStr(content, "text")
+		if kind == "text" && strings.TrimSpace(text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *TranscriptItem) Validate(through uint64) error {
 	if strings.TrimSpace(t.StableID) == "" {
 		return errors.New("materialized transcript item has an empty stable id")
