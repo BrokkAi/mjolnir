@@ -1111,7 +1111,7 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 		}
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       entry.IncomingMessage.MessageLabel(),
+			label:       entry.IncomingMessage.DisplayMessageLabel(),
 			headerStyle: style,
 			bodyStyle:   Style{},
 			railStyle:   style,

@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // UnreadableIdentityPrefix marks fallback metadata identities for unreadable
@@ -510,6 +512,38 @@ func (b *SuspendBlocker) Title() string {
 		return "Tracked .mj/keep files"
 	case SuspendBlockerUnsealedMoveSource:
 		return "Cancelled Move without a sealed checkpoint"
+	default:
+		return kind
+	}
+}
+
+// DisplayTitle is Title in the interface's language, for the terminal.
+// Title stays English: it goes into the prompt that asks the agent to clear
+// the blockers and into the daemon's refusal.
+func (b *SuspendBlocker) DisplayTitle() string {
+	switch kind := b.NormalizedKind(); kind {
+	case "untracked":
+		return l10n.T("Untracked items")
+	case "operation_in_progress":
+		return l10n.T("Git operation in progress")
+	case "dirty_submodule":
+		return l10n.T("Dirty submodule")
+	case "missing_managed_origin":
+		return l10n.T("Missing Git origin")
+	case "origin_removed_by_teardown":
+		return l10n.T("Origin depends on clone")
+	case "unrepresented_git_state":
+		return l10n.T("External worktrees & Git state")
+	case "hidden_tracked_edits":
+		return l10n.T("Hidden tracked edits")
+	case "intent_to_add":
+		return l10n.T("Intent-to-add files")
+	case "untracked_submodule_registration":
+		return l10n.T("Untracked submodule registration")
+	case "tracked_keep_files":
+		return l10n.T("Tracked .mj/keep files")
+	case SuspendBlockerUnsealedMoveSource:
+		return l10n.T("Cancelled Move without a sealed checkpoint")
 	default:
 		return kind
 	}

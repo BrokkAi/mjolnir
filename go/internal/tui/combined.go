@@ -1187,7 +1187,7 @@ func renderTransitionSurface(frame *chat.Frame, transcriptArea uv.Rectangle, pro
 	if operation != nil && len(operation.activeStages) > 0 {
 		labels := make([]string, 0, len(operation.activeStages))
 		for _, stage := range operation.activeStages {
-			labels = append(labels, stage.Stage.Label())
+			labels = append(labels, stage.Stage.DisplayLabel())
 		}
 		stages = strings.Join(labels, ", ")
 	}

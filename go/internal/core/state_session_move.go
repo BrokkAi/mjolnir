@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
@@ -99,11 +100,13 @@ const (
 	RoutePreviewDirectOrDaemonStream RoutePreview = "direct_or_daemon_stream"
 )
 
+// Label is the route in the interface's language; only `mj move --dry-run`
+// prints it.
 func (r RoutePreview) Label() string {
 	if r == RoutePreviewSameHost {
-		return "same-host pipe"
+		return l10n.T("same-host pipe")
 	}
-	return "direct host-to-host (or daemon stream fallback)"
+	return l10n.T("direct host-to-host (or daemon stream fallback)")
 }
 
 func (r *RoutePreview) UnmarshalText(text []byte) error {

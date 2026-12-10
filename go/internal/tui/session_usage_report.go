@@ -1725,7 +1725,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 	default:
 		ms := (*hours)[0]
 		zone := func(ms int64) time.Time { return time.UnixMilli(ms).In(displayZone()) }
-		window = fmt.Sprintf("%s–%s", zone(ms).Format("Mon Jan 2 15:04"), zone(ms+core.HourMs).Format("15:04"))
+		window = fmt.Sprintf("%s–%s", core.FormatDisplayTime(zone(ms), "Mon Jan 2 15:04"), zone(ms+core.HourMs).Format("15:04"))
 	}
 	// A short terminal keeps the rows and drops the graph.
 	barRows := 2

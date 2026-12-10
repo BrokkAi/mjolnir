@@ -1785,7 +1785,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 				lines = append(lines, chat.RawLine(""))
 			}
 			lines = append(lines, chat.StyledLine(
-				fmt.Sprintf("%d. %s (%d items)", index+1, blocker.Title(), len(blocker.Paths)),
+				fmt.Sprintf("%d. %s (%d items)", index+1, blocker.DisplayTitle(), len(blocker.Paths)),
 				chat.Style{}.Foreground(chat.ThemePalette().Warning),
 			))
 			limit := 5

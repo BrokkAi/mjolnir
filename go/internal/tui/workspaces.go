@@ -65,7 +65,7 @@ func (e *WorkspaceDraftEntry) compactTime() string {
 	if err != nil {
 		return e.SavedAt
 	}
-	return saved.In(time.Local).Format("Jan 2 15:04")
+	return core.FormatDisplayTime(saved.In(time.Local), "Jan 2 15:04")
 }
 
 // WorkspaceManagementEntry is the workspace and its detached drafts returned

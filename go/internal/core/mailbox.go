@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // MailboxHookRequestTimeoutSecs is the per-request deadline for a hook's
@@ -145,6 +147,27 @@ func (e *MailboxEvent) MessageLabel() string {
 	}
 	sender = strings.Join(mailboxLines(SanitizeTerminalText(sender)), " ")
 	return "Message from " + sender
+}
+
+// DisplayMessageLabel is MessageLabel in the interface's language, for the
+// terminal's conversation view. MessageLabel stays English: the API, the web
+// viewer's history and the session wiki carry it.
+func (e *MailboxEvent) DisplayMessageLabel() string {
+	switch body := e.Body.(type) {
+	case MailboxEventBodyParentMessage:
+		return l10n.T("Message from your parent agent")
+	case MailboxEventBodySessionMessage:
+		if body.From.Type != SenderSession {
+			return l10n.T("Message from the user")
+		}
+		sender := body.From.Title
+		if strings.TrimSpace(body.From.Title) == "" {
+			sender = body.From.ID
+		}
+		return l10n.F("Message from %s", strings.Join(mailboxLines(SanitizeTerminalText(sender)), " "))
+	default:
+		return l10n.T("Message from external source")
+	}
 }
 
 func (e *MailboxEvent) legacyRepresentation() legacyMailboxEvent {

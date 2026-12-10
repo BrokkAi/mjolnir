@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // DelegationQueueConnecting: the delegation queue has not yet been read; its
@@ -91,20 +92,22 @@ const (
 	SessionTransitionKindStopping SessionTransitionKind = "stopping"
 )
 
+// Label is the transition's name in the interface's language; only the
+// terminal shows it.
 func (k SessionTransitionKind) Label() string {
 	switch k {
 	case SessionTransitionKindStarting:
-		return "Starting"
+		return l10n.Tc("session operation", "Starting")
 	case SessionTransitionKindResuming:
-		return "Resuming"
+		return l10n.Tc("session operation", "Resuming")
 	case SessionTransitionKindMoving:
-		return "Moving"
+		return l10n.Tc("session operation", "Moving")
 	case SessionTransitionKindSuspending:
-		return "Suspending"
+		return l10n.Tc("session operation", "Suspending")
 	case SessionTransitionKindDestroying:
-		return "Destroying"
+		return l10n.Tc("session operation", "Destroying")
 	case SessionTransitionKindStopping:
-		return "Stopping"
+		return l10n.Tc("session operation", "Stopping")
 	}
 	return string(k)
 }
@@ -1157,6 +1160,39 @@ func (s SessionState) GoString() string {
 		return "Error"
 	case SessionStateDestroyedWithDataLoss:
 		return "DestroyedWithDataLoss"
+	}
+	return string(s)
+}
+
+// DisplayLabel is the state as the dashboard names it, in the interface's
+// language. Its English is GoString's, which the dashboard showed before it
+// was translated; GoString stays the debug form.
+func (s SessionState) DisplayLabel() string {
+	switch s {
+	case SessionStateProvisioning:
+		return l10n.T("Provisioning")
+	case SessionStateStartupCleanup:
+		return l10n.T("StartupCleanup")
+	case SessionStateRunning:
+		return l10n.T("Running")
+	case SessionStateDisconnected:
+		return l10n.T("Disconnected")
+	case SessionStateCheckpointing:
+		return l10n.T("Checkpointing")
+	case SessionStateClosing:
+		return l10n.T("Closing")
+	case SessionStateDestroying:
+		return l10n.T("Destroying")
+	case SessionStateStopped:
+		return l10n.T("Stopped")
+	case SessionStateParked:
+		return l10n.T("Parked")
+	case SessionStateLost:
+		return l10n.T("Lost")
+	case SessionStateError:
+		return l10n.T("Error")
+	case SessionStateDestroyedWithDataLoss:
+		return l10n.T("DestroyedWithDataLoss")
 	}
 	return string(s)
 }

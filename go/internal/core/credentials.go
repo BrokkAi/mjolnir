@@ -47,6 +47,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // MaxCredentialBytes bounds a credential file. Credential files are small
@@ -631,9 +632,9 @@ func (LoginStatusSignedOut) isLoginStatus()   {}
 func (LoginStatusNotRequired) isLoginStatus() {}
 func (LoginStatusUnknown) isLoginStatus()     {}
 
-func (LoginStatusSignedIn) Label() string      { return "signed in" }
-func (LoginStatusExpired) Label() string       { return "credential expired" }
-func (LoginStatusSignedOut) Label() string     { return "signed out" }
+func (LoginStatusSignedIn) Label() string      { return l10n.T("signed in") }
+func (LoginStatusExpired) Label() string       { return l10n.T("credential expired") }
+func (LoginStatusSignedOut) Label() string     { return l10n.T("signed out") }
 func (s LoginStatusNotRequired) Label() string { return s.Detail }
 func (s LoginStatusUnknown) Label() string     { return s.Detail }
 
