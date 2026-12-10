@@ -1,0 +1,62 @@
+{
+  "contexts": {
+    "navigation": {
+      "Primary": "Principal"
+    },
+    "theme": {
+      "Dark": "Escuro",
+      "Light": "Claro",
+      "System": "Sistema"
+    }
+  },
+  "language": "pt-BR",
+  "messages": {
+    "%d needs attention": {
+      "one": "%d precisa de atenção",
+      "other": "%d precisam de atenção"
+    },
+    "Back": "Voltar",
+    "Connection connecting": "Conectando",
+    "Connection idle": "Conexão inativa",
+    "Connection live": "Conexão ativa",
+    "Connection offline": "Sem conexão",
+    "Connection paused": "Conexão pausada",
+    "Connection reconnecting": "Reconectando",
+    "Connection upgrading": "Upgrade em andamento",
+    "Conversation": "Conversa",
+    "Could not load Mjolnir: %s": "Não foi possível carregar o Mjolnir: %s",
+    "Could not load the translation: %s": "Não foi possível carregar a tradução: %s",
+    "Dismiss": "Dispensar",
+    "Loading": "Carregando",
+    "Loading Mjolnir…": "Carregando o Mjolnir…",
+    "Mjolnir is upgrading. Your requests will go through when it is back.": "O Mjolnir está fazendo upgrade. Suas solicitações serão enviadas quando ele voltar.",
+    "Mjolnir may have been upgraded since this page opened. Reloading loads the new version.": "O Mjolnir pode ter passado por um upgrade desde que esta página foi aberta. Recarregar a página carrega a nova versão.",
+    "Move session": "Mover a sessão",
+    "Navigation": "Navegação",
+    "New session": "Nova sessão",
+    "Notices": "Avisos",
+    "Offline. Showing the last state received.": "Sem conexão. Mostrando o último estado recebido.",
+    "Open menu": "Abrir o menu",
+    "Priority": "Prioridade",
+    "Priority, %d needs attention": {
+      "one": "Prioridade, %d precisa de atenção",
+      "other": "Prioridade, %d precisam de atenção"
+    },
+    "Quota": "Cota",
+    "Reconnecting…": "Reconectando…",
+    "Reload Mjolnir": "Recarregar o Mjolnir",
+    "Resume": "Retomar",
+    "Reviewers": "Revisores",
+    "Sessions": "Sessões",
+    "Settings": "Configurações",
+    "Sign out": "Sair",
+    "Sub-agents": "Subagentes",
+    "Targets": "Destinos",
+    "Theme": "Tema",
+    "This screen could not load.": "Não foi possível carregar esta tela.",
+    "Try again": "Tentar novamente",
+    "Usage Dashboard": "Dashboard de uso",
+    "Workspaces": "Espaços de trabalho"
+  },
+  "name": "Português (Brasil)"
+}
