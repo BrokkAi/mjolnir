@@ -7,6 +7,13 @@
         ]
       }
     },
+    "prompt history scope": {
+      "All": {
+        "in": [
+          "web/src/features/conversation/PromptHistoryModal.tsx"
+        ]
+      }
+    },
     "theme": {
       "Dark": {
         "in": [
@@ -32,9 +39,129 @@
       ],
       "other": "%d need attention"
     },
+    "%dm": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%dm %ds": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s B": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s GB": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s KB": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s MB": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s TB": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s runs a shell command in this session": {
+      "in": [
+        "web/src/features/conversation/CommandPalette.tsx"
+      ]
+    },
+    "%ss": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "Apply queued": {
+      "in": [
+        "web/src/features/conversation/turnControls.ts"
+      ]
+    },
+    "Attach file": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Attach image": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Attachments": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Back": {
       "in": [
         "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Cancel checkpoint": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel cleanup": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel create": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel destroy": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel move": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel operation": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel resume": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel stop": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel suspend": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Close": {
+      "in": [
+        "web/src/features/conversation/OverlaySheet.tsx"
+      ]
+    },
+    "Commands": {
+      "in": [
+        "web/src/features/conversation/CommandPalette.tsx"
       ]
     },
     "Connection connecting": {
@@ -82,14 +209,101 @@
         "web/src/App.tsx"
       ]
     },
+    "Could not load prompt history: %s": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
     "Could not load the translation: %s": {
       "in": [
         "web/src/App.tsx"
       ]
     },
+    "Could not start recording: %s": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "Could not transcribe the recording: %s": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "Delivery may already have occurred; retrying can deliver it twice.": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Dictate": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Dictation is unavailable: %s.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "Disable plan mode": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Discard recording": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Dismiss": {
       "in": [
         "web/src/components/shell/ToastContainer.tsx"
+      ]
+    },
+    "Dismiss error": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Draft not saved — will retry when online": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Effort": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Enable plan mode": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "History": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Interrupt": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx",
+        "web/src/features/conversation/SteeringNotice.tsx",
+        "web/src/features/conversation/turnControls.ts"
+      ]
+    },
+    "Interrupt all": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Interrupt this turn; queued input stays ordered.": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Keep queued": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
       ]
     },
     "Loading": {
@@ -103,6 +317,26 @@
         "web/src/App.tsx"
       ]
     },
+    "Managed by policy: %s": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Message": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Message the agent…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Microphone access was refused. Allow it for this app in your system or browser settings, then try again.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
     "Mjolnir is upgrading. Your requests will go through when it is back.": {
       "in": [
         "web/src/components/shell/UpgradeBanner.tsx"
@@ -111,6 +345,16 @@
     "Mjolnir may have been upgraded since this page opened. Reloading loads the new version.": {
       "in": [
         "web/src/components/shell/RouteOutlet.tsx"
+      ]
+    },
+    "Model": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "More configuration": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Move session": {
@@ -129,6 +373,16 @@
         "web/src/components/shell/routeMeta.ts"
       ]
     },
+    "No microphone was found.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "No prompts found.": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
     "Notices": {
       "in": [
         "web/src/components/shell/ToastContainer.tsx"
@@ -139,9 +393,24 @@
         "web/src/components/shell/UpgradeBanner.tsx"
       ]
     },
+    "Older prompts are not shown.": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
     "Open menu": {
       "in": [
         "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Pick a prompt to put back in the composer": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Plan mode": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Priority": {
@@ -155,6 +424,21 @@
         "web/src/components/shell/MobileHeader.tsx"
       ],
       "other": "Priority, %d need attention"
+    },
+    "Project": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Prompt history": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Prompt history scope": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
     },
     "Quota": {
       "in": [
@@ -172,14 +456,49 @@
         "web/src/components/shell/RouteOutlet.tsx"
       ]
     },
+    "Remove %s": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Remove queued prompt": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Remove the failed attachment before sending.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Resume": {
       "in": [
         "web/src/components/shell/routeMeta.ts"
       ]
     },
+    "Retry queued prompt": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
     "Reviewers": {
       "in": [
         "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Search prompts": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Send": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Session": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
       ]
     },
     "Sessions": {
@@ -193,9 +512,59 @@
         "web/src/components/shell/routeMeta.ts"
       ]
     },
+    "Shell command (!command)…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Shell command · runs in this session": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Shell commands are not available in this session right now.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Shell commands are unavailable": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Shell commands cannot carry attachments.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Sign out": {
       "in": [
         "web/src/components/shell/NavContent.tsx"
+      ]
+    },
+    "Starting dictation…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Steer": {
+      "in": [
+        "web/src/features/conversation/turnControls.ts"
+      ]
+    },
+    "Steering failed; the prompt remains queued.": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Steering…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Stop dictation and insert the text": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Sub-agents": {
@@ -209,9 +578,29 @@
         "web/src/components/shell/routeMeta.ts"
       ]
     },
+    "The daemon is downloading its speech model (about %d MB). This dictation is transcribed when that finishes.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "The first dictation downloads a speech model to the daemon's machine (about %d MB, once). This one is transcribed when that finishes.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "The recording failed.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
     "Theme": {
       "in": [
         "web/src/components/shell/NavContent.tsx"
+      ]
+    },
+    "This daemon is too old for dictation. Update Mjolnir on its machine.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
       ]
     },
     "This screen could not load.": {
@@ -219,9 +608,49 @@
         "web/src/components/shell/RouteOutlet.tsx"
       ]
     },
+    "This session cannot take messages.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "This session cannot take prompts right now.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "This session is not live.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "This session is transitioning…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Transcribing…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Try again": {
       "in": [
         "web/src/App.tsx"
+      ]
+    },
+    "Type the command after “!”.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Unconfirmed": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Uploading": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Usage Dashboard": {
@@ -230,9 +659,24 @@
         "web/src/components/shell/routeMeta.ts"
       ]
     },
+    "Wait for every attachment to finish uploading.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Workspaces": {
       "in": [
         "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "failed": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "unauthorized": {
+      "in": [
+        "web/src/api/client.ts"
       ]
     }
   }
