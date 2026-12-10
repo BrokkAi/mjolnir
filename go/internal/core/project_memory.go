@@ -2924,8 +2924,14 @@ func (r *renderReconciler) publish(relative string) error {
 	// earlier in this render under a name differing only in case, must
 	// accept the replacement (Windows refuses to replace a read-only file).
 	existing, err := lstatAt(directory.dir, name)
+	var replaced renderedFileStamp
+	var replacedIdentified bool
 	switch {
 	case err == nil && existing.IsRegular():
+		replaced, replacedIdentified, err = renderedFileStampAt(directory, name)
+		if err != nil {
+			return err
+		}
 		if err := setRenderFileWritable(directory, name); err != nil {
 			return err
 		}
@@ -2945,6 +2951,13 @@ func (r *renderReconciler) publish(relative string) error {
 	})
 	if err != nil {
 		return err
+	}
+	if replacedIdentified {
+		for path, file := range r.rendered {
+			if file.Stamp.Device == replaced.Device && file.Stamp.Inode == replaced.Inode {
+				delete(r.rendered, path)
+			}
+		}
 	}
 	r.changed = true
 	if err := finishRenderedFile(directory, name, r.readOnly); err != nil {

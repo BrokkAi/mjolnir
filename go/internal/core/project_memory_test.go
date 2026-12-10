@@ -1043,6 +1043,63 @@ func TestCanonicalRenderRepairsPlantedLinkAndExtraFile(t *testing.T) {
 // earlier render made read-only: publishing into it must succeed, and the
 // walk must recognize notes/b.md listed under "Notes". On a case-sensitive
 // one, a case variant is a different, stale file.
+func TestCanonicalRenderEvictsReplacedAliasesInSortedOrder(t *testing.T) {
+	if !executableMemoSupported {
+		t.Skip("file identities are unsupported")
+	}
+	root := filepath.Join(memoryRenderTempDir(t), "memory")
+	lower := filepath.Join(root, "a.md")
+	upper := filepath.Join(root, "A.md")
+	writeMemoryFixture(t, lower, "lower")
+	if err := os.Link(lower, upper); err != nil {
+		t.Skipf("hard links unavailable or names alias already: %v", err)
+	}
+	dir := mustMemory(ConfinedDirOpenRoot(root))
+	defer closeConfinedDir(dir)
+	stamp, ok, err := renderedFileStampAt(dir, "a.md")
+	if err != nil || !ok {
+		t.Fatalf("initial stamp: %v, %v", ok, err)
+	}
+	prepared := mustMemory(PrepareMemoryTree(&ProjectMemorySnapshot{Files: map[string]string{"/A.md": "upper", "/a.md": "lower"}}))
+	r := renderReconciler{prepared: &prepared, root: dir, readOnly: true,
+		writable: map[string]struct{}{}, finish: map[string]struct{}{},
+		rendered: map[string]renderedFile{"/a.md": {Stamp: stamp}}}
+	var published []string
+	for _, relative := range prepared.sortedPaths() {
+		if _, ok := r.rendered[prepared.paths[relative]]; ok {
+			continue
+		}
+		if err := r.publish(relative); err != nil {
+			t.Fatal(err)
+		}
+		published = append(published, relative)
+		if relative == "A.md" {
+			if _, ok := r.rendered["/a.md"]; ok {
+				t.Fatal("replacement did not evict the trusted alias")
+			}
+			// Simulate both names resolving to the newly published inode too.
+			if err := os.Remove(lower); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(upper, lower); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(published) != 2 || published[0] != "A.md" || published[1] != "a.md" {
+		t.Fatalf("publish order = %v", published)
+	}
+	if _, ok := r.rendered["/A.md"]; ok {
+		t.Fatal("second replacement did not evict the first alias")
+	}
+	if _, ok := r.rendered["/a.md"]; !ok {
+		t.Fatal("final document missing from manifest")
+	}
+	if got := readMemoryFixture(t, lower); got != "lower" {
+		t.Fatalf("final document = %q", got)
+	}
+}
+
 func TestCanonicalRenderSealsNewIntermediateDirectories(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows does not use Unix directory modes")
