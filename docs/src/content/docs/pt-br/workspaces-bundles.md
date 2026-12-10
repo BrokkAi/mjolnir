@@ -364,7 +364,7 @@ por documento Markdown, com frontmatter para `name`, `description` e
 `metadata.type`. Adicione em `MEMORY.md` uma linha que aponte para cada arquivo.
 Atualize uma nota existente em vez de duplicá-la e exclua as notas que estiverem
 erradas. O Claude Code mantém as convenções nativas de memória dele. Consulte
-[Limitações dos harness](/pt-br/profiles/#harness-limitations).
+[Limitações dos harness](/pt-br/profiles/#limitações-dos-harness).
 
 Uma sessão pode começar sem nada disso. `mj new --no-project-memory` (ou
 `"no_project_memory": true` na API de criação de sessões) não adiciona nenhum

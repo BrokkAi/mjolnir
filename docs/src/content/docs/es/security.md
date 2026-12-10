@@ -73,7 +73,7 @@ digest SHA-256 fijado en la compilación de Mjolnir. La solicitud de descarga no
 lleva audio ni contenido de las sesiones. Los archivos se quedan en el
 directorio de caché de Mjolnir, en `speech/`; borrar ese directorio hace que el
 siguiente dictado los vuelva a descargar. Consulta
-[Dictado por voz](/es/terminal-surface/#voice-dictation).
+[Dictado por voz](/es/terminal-surface/#dictado-por-voz).
 
 [GitHub Watch](/es/github-watch/) describe el sondeo de la API de GitHub para las issues y pull requests vigiladas.
 

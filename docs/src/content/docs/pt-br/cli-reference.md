@@ -570,7 +570,7 @@ mj new --workspace eval --bundle product --target builder \
   credencial em `secrets.toml`. As novas sessões recebem uma alteração
   automaticamente; aplique-a a uma sessão em execução com `mj restart` ou a uma
   parada com `mj resume`. Um servidor precisa estar instalado no destino da
-  sessão. Consulte [servidores MCP](/pt-br/profiles/#mcp-servers).
+  sessão. Consulte [servidores MCP](/pt-br/profiles/#servidores-mcp).
 - O `mj ui` altera o que um dashboard aberto mostra, como se você tivesse
   pressionado as teclas, para que um agente a quem você pede para "maximize the
   Profiles pane" ou "turn the bell off" possa fazer isso por você. `pane` define
