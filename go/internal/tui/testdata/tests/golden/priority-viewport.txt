@@ -58,7 +58,7 @@
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
+Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === the third card active: the rail moves, the others stay drawn (120x30) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (5) ────────────────────────────────── Activity (5)   Decisions (2) ╮
 │ default ?4                         ≡ │││      No new service; p99 is 4 ms slower.                                    ▲
@@ -78,7 +78,7 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view �
 │  Question  podman [2]  codex-1       ││┃ Which approach should we take?                                              │
 │  │ No messages yet                   ││┃ The question stays here until you answer or clear it.                       │
 │  │                                   ││┃ Quick reply:                                                          Send  │
-│                                      ││┃  Go to Session   Clear & Next   Ignore Session                              ▼
+│                                      ││┃  Go to Session                                                              ▼
 │  ? Older question                  ⋯ │╰──────────────────────────────────────────────────────────────────────────────╯
 │  Question  podman [3]  codex-1       │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  │ No messages yet                   ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
@@ -89,7 +89,7 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view �
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
+Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === Decisions: one header per session, cards in full (120x44) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (5) · ‹ 1/2 › ──────────────────────── Activity (5)   Decisions (2) ╮
 │ default ?4                         ≡ ││  Decider d2 · hel (1)                                                        │
@@ -134,10 +134,10 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view �
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+n next · Alt+s skip · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
+Alt+g session · Ctrl+Enter send · Alt+s skip · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
 === Decisions with nothing decided, other cards waiting (120x20) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (3) ────────────────────────────────── Activity (3)   Decisions (0) ╮
-│ default ?2                         ≡ ││No decisions are waiting                                                      │
+│ default ?2                         ≡ ││No decisions or questions are waiting                                         │
 ╰──────────────────────────────────────╯│Other updates need you; choose Activity (Alt+a) to see them.                  │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________▐│                                                                              │
@@ -177,13 +177,13 @@ Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q
 │  │                                   │││ Which approach should we take?                                              │
 │                                      │││ The question stays here until you answer or clear it.                       │
 │  ? Older question                  ⋯ │││ Quick reply:                                                          Send  │
-│  Question  podman [3]  codex-1       │││  Go to Session   Clear & Next   Ignore Session                              │
+│  Question  podman [3]  codex-1       │││  Go to Session                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   │││ ? Older question · hel · age unknown                                        │
 │                                      │││ Which approach should we take?                                              │
 │                                      │││ The question stays here until you answer or clear it.                       │
 │                                      │││ Quick reply:                                                          Send  │
-│                                      │││  Go to Session   Clear & Next   Ignore Session                              │
+│                                      │││  Go to Session                                                              │
 │                                      ││                                                                              │
 │                                      │││ ! Important update · hel · age unknown                                      ▼
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯

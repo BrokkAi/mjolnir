@@ -670,19 +670,22 @@ func TestAButtonOnAnyCardInTheStreamActsOnThatCard(t *testing.T) {
 		t.Fatalf("the clicked card is not active: %q", head)
 	}
 
-	// Ignore Session on a card that is not active ignores that card's session.
+	// Ordinary Activity cards offer no inbox triage: neither Ignore
+	// Session nor Clear & Next is drawn on any card.
 	drawn(dashboard, 140, 60)
-	ignore := SurfaceControlNotification{Command: CommandIdNotificationIgnoreSession, SessionID: "i1"}
-	area, ok = dashboard.surfaceForm.ControlArea(ignore)
-	if !ok {
-		t.Fatal("i1's Ignore Session is not drawn")
+	for _, sessionID := range []string{"q1", "q2", "i1"} {
+		for _, command := range []CommandId{CommandIdNotificationIgnoreSession, CommandIdNotificationClear} {
+			control := SurfaceControlNotification{Command: command, SessionID: sessionID}
+			if _, drawn := dashboard.surfaceForm.ControlArea(control); drawn {
+				t.Fatalf("%s on %s is drawn", spec(command).label, sessionID)
+			}
+		}
 	}
-	action = paneControlsClick(dashboard, uv.Pos(area.Min.X+1, area.Min.Y))
-	if muted, ok := action.(DashboardActionSetSessionNotificationsIgnored); !ok || muted.SessionID != "i1" || !muted.Ignored {
-		t.Fatalf("Ignore Session on the third card did %#v", action)
+	if spec(CommandIdNotificationIgnoreSession).available(dashboard) != (AvailabilityHidden{}) {
+		t.Fatal("Ignore Session is offered")
 	}
-	// Activity does not reorder for it.
-	if got, want := entryIDs(dashboard), []string{"q1", "q2", "i1"}; !slices.Equal(got, want) {
+	if got, want := entryIDs(dashboard), []string{"q2", "q1", "i1"}; !slices.Equal(got, want) {
+		// q2 leads: the Send click above made it the active card.
 		t.Fatalf("deck %q, want %q", got, want)
 	}
 }
@@ -747,7 +750,7 @@ func TestFailedAndUnreachableSessionsJoinPriorityBesidePublishedCards(t *testing
 	dashboard.focusPriorityCard(priorityCardKey{sessionID: "broken"})
 	dashboard.focus = FocusNotifications
 	text := strings.Join(drawn(dashboard, 140, 70), "\n")
-	for _, want := range []string{"× Session broken", "target exploded during launch", "× Session gone", "cannot be reached", "Go to Session", "Ignore Session"} {
+	for _, want := range []string{"× Session broken", "target exploded during launch", "× Session gone", "cannot be reached", "Go to Session"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("%q missing:\n%s", want, text)
 		}
@@ -771,8 +774,10 @@ func TestFailedAndUnreachableSessionsJoinPriorityBesidePublishedCards(t *testing
 		}
 	}
 	dashboard.SetPriorityTab(PriorityTabDecisions)
-	if len(entryIDs(dashboard)) != 0 {
-		t.Fatalf("the Decisions tab shows %q", entryIDs(dashboard))
+	// q1's published card carries a vanilla elicitation, which belongs on
+	// Decisions beside the Decision Cards; the failures do not.
+	if got, want := entryIDs(dashboard), []string{"q1"}; !slices.Equal(got, want) {
+		t.Fatalf("the Decisions tab shows %q, want %q", got, want)
 	}
 	if dashboard.PriorityWaiting() != waiting {
 		t.Fatal("the count follows the tab")
@@ -1877,12 +1882,14 @@ func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 	})
 	cards.Insert("i1", i1)
 	stacked.SetNotificationCards(&cards)
+	// q1's card carries a vanilla elicitation (raised at 60ms), which
+	// counts as the waiting decision: one session, one open, its preview.
 	stackedSummary := stacked.prioritySidebarSummary(true)
-	if stackedSummary.sessions != 2 || stackedSummary.open != 0 || stackedSummary.recencyMs != 120 || stackedSummary.title != "Important update" {
-		t.Fatalf("stacked summary = %+v, want i1 at 120ms", stackedSummary)
+	if stackedSummary.sessions != 1 || stackedSummary.open != 1 || stackedSummary.recencyMs != 60 || stackedSummary.title != "Newest question" {
+		t.Fatalf("stacked summary = %+v, want q1's elicitation at 60ms", stackedSummary)
 	}
 	stackedCountOnly := stacked.prioritySidebarSummary(false)
-	if stackedCountOnly.sessions != 2 || stackedCountOnly.title != "" || stackedCountOnly.recencyMs != 0 {
+	if stackedCountOnly.sessions != 1 || stackedCountOnly.title != "" || stackedCountOnly.recencyMs != 0 {
 		t.Fatalf("stacked count-only summary = %+v", stackedCountOnly)
 	}
 
@@ -2071,7 +2078,9 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	narrow.draw(func(frame *chat.Frame) {
 		renderPriorityRow(frame, uv.Rect(0, 0, 18, 1), dashboard)
 	})
-	if line := bufferLines(narrow.buffer)[0]; !strings.Contains(line, "Priority") || !strings.HasSuffix(strings.TrimSpace(line), "1") {
+	// d1's Decision Card and q1's vanilla elicitation are two waiting
+	// decision sessions; the bare numeric form is all that fits.
+	if line := bufferLines(narrow.buffer)[0]; !strings.Contains(line, "Priority") || !strings.HasSuffix(strings.TrimSpace(line), "2") {
 		t.Fatalf("narrow Priority row dropped count: %q", line)
 	}
 	// At narrow width right on the stacked hard minimum (without the optional
@@ -2402,10 +2411,11 @@ func TestPriorityCountsEqualTheDeckAcrossEveryKindOfCard(t *testing.T) {
 	if want := len(dashboard.priorityEntries(PriorityTabDecisions)); decisions != want {
 		t.Fatalf("decisions %d, the deck has %d", decisions, want)
 	}
-	// Two decisions (d1's and the muted session's check-in), the two published
-	// cards, and the failure and the unreachable session; nothing for the
+	// Two decisions (d1's and the muted session's check-in) plus q1's
+	// vanilla elicitation on the Decisions tab, the two published cards,
+	// and the failure and the unreachable session; nothing for the
 	// muted failure, the pending dismissal or the card with no session.
-	if all != 6 || decisions != 2 {
+	if all != 6 || decisions != 3 {
 		t.Fatalf("counts %d and %d: %q", all, decisions, entryIDs(dashboard))
 	}
 	if dashboard.PriorityWaiting() != all {
@@ -2430,4 +2440,612 @@ func TestARowMenuOpenReachesItsSessionWhilePriorityIsShown(t *testing.T) {
 		t.Fatal("Open from a row menu left Priority on screen")
 	}
 	pinRequireSelected(t, dashboard, "session-3")
+}
+
+func TestActivityDropsTriageChromeWhileDecisionsKeepsDismiss(t *testing.T) {
+	dashboard := publishedDashboard()
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	dashboard.SetPriorityTab(PriorityTabActivity)
+	lines := drawn(dashboard, 120, 40)
+	rendered := strings.Join(lines, "\n")
+	if strings.Contains(rendered, "Clear & Next") || strings.Contains(rendered, "Ignore Session") {
+		t.Fatalf("ordinary Activity cards must not render inbox triage buttons:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Go to Session") {
+		t.Fatalf("ordinary Activity cards must keep Go to Session:\n%s", rendered)
+	}
+	if avail := spec(CommandIdNotificationClear).available(dashboard); avail != Availability(AvailabilityHidden{}) {
+		t.Fatalf("CommandIdNotificationClear on ordinary card = %#v, want Hidden", avail)
+	}
+	if avail := spec(CommandIdNotificationIgnoreSession).available(dashboard); avail != Availability(AvailabilityHidden{}) {
+		t.Fatalf("CommandIdNotificationIgnoreSession = %#v, want Hidden", avail)
+	}
+
+	// Decision Cards keep Dismiss; review check-ins do not.
+	plain := decisionAt("dec_plain", "q1", 200)
+	checkin := reviewCheckinCard()
+	checkin.SessionID = "i1"
+	checkin.CreatedAtMs = 150
+	dashboard.SetDecisionCards([]core.DecisionCard{plain, checkin})
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	decLines := drawn(dashboard, 120, 50)
+	decRendered := strings.Join(decLines, "\n")
+	if !strings.Contains(decRendered, "Dismiss") {
+		t.Fatalf("Decision Card must keep Dismiss button:\n%s", decRendered)
+	}
+	if avail := spec(CommandIdNotificationClear).available(dashboard); avail != Availability(AvailabilityReady{}) {
+		t.Fatalf("CommandIdNotificationClear on plain Decision Card = %#v, want Ready", avail)
+	}
+}
+
+func TestVanillaElicitationInDecisionsTabAndRequestScopedSkip(t *testing.T) {
+	dashboard := publishedDashboard()
+	// Add a Decision Card on q1 at the same timestamp as q1's elicitation (60ms)
+	// plus a second elicitation on i1 so grouping, tie-breaking, and Skip are exercised.
+	cards := *dashboard.notificationCards
+	q1Card := *cards.GetShared("q1")
+	q1Card.Entries = []core.NotificationStackEntry{{
+		CompletedOrdinal: 1,
+		CompletedAtMs:    50,
+		Kind:             core.NotificationKindNeedsInput,
+		Message:          core.EntryMessageNone{},
+	}}
+	q1Card.Form = &wiretypes.CardForm{
+		Source:     wiretypes.CardFormSourceElicitation,
+		RequestID:  "req-1",
+		RaisedAtMs: 60,
+		Message:    "Choose deployment target",
+	}
+	cards.Insert("q1", q1Card)
+	i1Card := *cards.GetShared("i1")
+	i1Card.Badge = core.NotificationKindNeedsInput
+	i1Card.Form = &wiretypes.CardForm{
+		Source:     wiretypes.CardFormSourceElicitation,
+		RequestID:  "req-i1",
+		RaisedAtMs: 40,
+		Message:    "Approve migration",
+	}
+	cards.Insert("i1", i1Card)
+	dashboard.SetNotificationCards(&cards)
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_q1", "q1", 60)})
+
+	// On Activity, step q1 back to stack item 0 (prose entry) and verify Decisions
+	// still pins to the elicitation item without stack 1-of-2 nav and without clobbering Activity.
+	dashboard.ShowPriority()
+	dashboard.focus = FocusNotifications
+	dashboard.SetPriorityTab(PriorityTabActivity)
+	actDeck := dashboard.priorityEntries(PriorityTabActivity)
+	var q1Entry *NotificationEntry
+	for i := range actDeck {
+		if actDeck[i].sessionID == "q1" && actDeck[i].decision == nil {
+			q1Entry = &actDeck[i]
+			break
+		}
+	}
+	if q1Entry == nil {
+		t.Fatal("expected q1 elicitation entry in Activity")
+	}
+	dashboard.showNotificationItem(q1Entry, 0)
+
+	// Switch to Decisions: q1's Decision Card + q1's elicitation + i1's elicitation = 3.
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	decDeck := dashboard.priorityEntries(PriorityTabDecisions)
+	if len(decDeck) != 3 {
+		t.Fatalf("Decisions deck len = %d, want 3", len(decDeck))
+	}
+	// Decision Card precedes elicitation on equal recency (60ms) in both deck and sidebar summary.
+	if decDeck[0].decision == nil || decDeck[0].decision.DecisionID != "dec_q1" {
+		t.Fatalf("expected Decision Card first on tie, got %+v", decDeck[0])
+	}
+	if decDeck[1].sessionID != "q1" || decDeck[1].decision != nil {
+		t.Fatalf("expected q1 elicitation grouped second, got %+v", decDeck[1])
+	}
+	summary := dashboard.prioritySidebarSummary(true)
+	if summary.sessions != 2 || summary.open != 2 || summary.title != "Newest question" {
+		t.Fatalf("sidebar summary = %+v, want sessions=2 open=2 title=Newest question", summary)
+	}
+	decLines := strings.Join(drawn(dashboard, 120, 60), "\n")
+	if strings.Contains(decLines, "1 of 2") || strings.Contains(decLines, "2 of 2") {
+		t.Fatalf("Decisions elicitation card must not render stack navigation:\n%s", decLines)
+	}
+	if !strings.Contains(decLines, "Choose deployment target") {
+		t.Fatalf("Decisions elicitation card must show elicitation message:\n%s", decLines)
+	}
+
+	// Switching back to Activity preserves the retained stack item index 0 on q1.
+	dashboard.SetPriorityTab(PriorityTabActivity)
+	if got := dashboard.selectedNotificationItem(q1Entry); got != 0 {
+		t.Fatalf("Activity retained stack index = %d, want 0", got)
+	}
+
+	// A newer unrelated stack completion on q1 (at 500ms) must NOT move q1's
+	// older elicitation (raised at 60ms) ahead of a newer Decision Card (at 200ms)
+	// in the Decisions tab or in the sidebar preview.
+	q1WithNewerCompletion := *cards.GetShared("q1")
+	q1WithNewerCompletion.Entries = append(slices.Clone(q1WithNewerCompletion.Entries), core.NotificationStackEntry{
+		CompletedOrdinal: 9,
+		CompletedAtMs:    500,
+		Kind:             core.NotificationKindImportant,
+		Message:          core.EntryMessageNone{},
+	})
+	cards.Insert("q1", q1WithNewerCompletion)
+	dashboard.SetNotificationCards(&cards)
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_i1_new", "i1", 200)})
+	decByFormTime := dashboard.priorityEntries(PriorityTabDecisions)
+	if len(decByFormTime) != 3 || decByFormTime[0].sessionID != "i1" || decByFormTime[0].decision == nil || decByFormTime[0].decision.DecisionID != "dec_i1_new" {
+		t.Fatalf("Decisions order with newer stack completion = %+v, want i1 dec_i1_new (200ms) ahead of q1 elicitation (60ms)", decByFormTime)
+	}
+	if sum := dashboard.prioritySidebarSummary(true); sum.title != "Important update" || sum.recencyMs != 200 {
+		t.Fatalf("sidebar summary with newer stack completion = %+v, want i1 at 200ms", sum)
+	}
+	// Restore q1's original card before testing Skip.
+	cards.Insert("q1", q1Card)
+	dashboard.SetNotificationCards(&cards)
+
+	// Skip defers q1's req-1 specifically; replacing it with req-2 clears the skip.
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.SetDecisionCards(nil)
+	drawn(dashboard, 120, 40)
+	if _, ok := dashboard.DispatchCommand(CommandIdNotificationSkip).(DashboardActionNotificationSkip); !ok {
+		t.Fatal("expected DashboardActionNotificationSkip on Decisions elicitation")
+	}
+	afterSkip := dashboard.priorityEntries(PriorityTabDecisions)
+	if len(afterSkip) != 2 || afterSkip[0].sessionID != "i1" || afterSkip[1].sessionID != "q1" {
+		t.Fatalf("after skipping q1 req-1, order = %v, want [i1 q1]", afterSkip)
+	}
+	q1Card.Form = &wiretypes.CardForm{
+		Source:     wiretypes.CardFormSourceElicitation,
+		RequestID:  "req-2",
+		RaisedAtMs: 80,
+		Message:    "New question",
+	}
+	cards.Insert("q1", q1Card)
+	dashboard.publishedCards = &cards
+	dashboard.pruneSkippedCards()
+	dashboard.SetNotificationCards(&cards)
+	afterNewReq := dashboard.priorityEntries(PriorityTabDecisions)
+	if len(afterNewReq) != 2 || afterNewReq[0].sessionID != "q1" {
+		t.Fatalf("after new request_id req-2, q1 must not stay skipped: %v", afterNewReq)
+	}
+}
+
+func TestSubagentVirtualWorkspaceHidesPriorityRow(t *testing.T) {
+	parent := runningSession()
+	parent.ID = "parent-1"
+	parent.Title = "Parent session"
+	parent.ACPSessionTitle = nil
+	child := runningSession()
+	child.ID = "child-1"
+	child.Title = "Worker child"
+	child.ACPSessionTitle = nil
+	dashboard := dashboardWithSession(parent)
+	dashboard.state.Mut().Sessions.Insert(child.ID, child)
+	dashboard.state.Mut().Subagents.Insert(child.ID, core.SubagentMetadata{
+		ChildSessionID:  child.ID,
+		ParentSessionID: parent.ID,
+		Kind:            core.SubagentKindWorker,
+		TaskName:        "worker",
+		ProfileID:       child.LastProfile,
+		RequestKey:      "req-child",
+		CreatedAt:       child.CreatedAt,
+	})
+	serveAttention(dashboard, []string{parent.ID}, core.SessionAttentionNeedsInput)
+
+	dashboard.ShowPriority()
+	if !dashboard.ViewingPriority() || dashboard.prioritySidebarHeight() == 0 {
+		t.Fatalf("top-level workspace must show Priority")
+	}
+
+	dashboard.openChildWorkspace(parent.ID, core.SubagentKindWorker)
+	if dashboard.ViewingPriority() {
+		t.Fatal("entering a subagent virtual workspace must leave Priority view")
+	}
+	if rows := dashboard.prioritySidebarHeight(); rows != 0 {
+		t.Fatalf("child workspace prioritySidebarHeight = %d, want 0", rows)
+	}
+	lines := drawn(dashboard, 120, 30)
+	if dashboard.priorityRowArea != nil {
+		t.Fatalf("child workspace rendered priorityRowArea = %v, want nil", dashboard.priorityRowArea)
+	}
+	for _, line := range lines {
+		if strings.Contains(line, "Priority") {
+			t.Fatalf("child workspace sidebar must not render Priority row:\n%s", strings.Join(lines, "\n"))
+		}
+	}
+
+	// Arrow Up / Home inside Sessions stays on child-1 and never enters Priority.
+	dashboard.FocusSessions()
+	dashboard.HandleEventResult(tea.KeyPressMsg{Code: tea.KeyUp})
+	dashboard.HandleEventResult(tea.KeyPressMsg{Code: tea.KeyHome})
+	if dashboard.ViewingPriority() {
+		t.Fatal("Up/Home in child workspace Sessions must not open Priority")
+	}
+}
+
+func TestPriorityLayoutAndTextCachesInvalidateOnChanges(t *testing.T) {
+	dashboard := priorityDashboard()
+	card := decisionAt("dec_cache", "d1", 100)
+	card.ContextQA = []core.DecisionQA{{ID: "q1", Question: "Why?", Answer: "Because."}}
+	dashboard.SetDecisionCards([]core.DecisionCard{card})
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(PriorityTabActivity)
+
+	rows1 := dashboard.decisionBody(&card, 60)
+	rows2 := dashboard.decisionBody(&card, 60)
+	if len(rows1) == 0 || &rows1[0] != &rows2[0] {
+		t.Fatal("unchanged decisionBody call should reuse cached rows")
+	}
+	var asciiRows []decisionRow
+	chat.WithSymbols(core.SymbolSetAscii, func() {
+		asciiRows = dashboard.decisionBody(&card, 60)
+	})
+	if &rows1[0] == &asciiRows[0] {
+		t.Fatal("changing symbol set must invalidate decisionBody cache")
+	}
+
+	// Scrolling Priority keeps textGeneration stable (no rebuild of selectable text).
+	drawn(dashboard, 100, 14)
+	gen1 := dashboard.notifications.textGeneration
+	dashboard.scrollNotification(2)
+	drawn(dashboard, 100, 14)
+	if dashboard.notifications.textGeneration != gen1 {
+		t.Fatalf("scrolling Priority rebuilt selectable text: gen %d -> %d", gen1, dashboard.notifications.textGeneration)
+	}
+}
+
+func TestDecisionsInlineFormBindsToPublishedRequestID(t *testing.T) {
+	dashboard := priorityDashboard()
+	reqFirst := booleanQuestion("req-first", false)
+	reqFirst.Message = "First older question"
+	reqSecond := booleanQuestion("req-second", false)
+	reqSecond.Message = "Second published question"
+
+	// Warm chat receives BOTH pending requests; ActiveChat opens req-first by default.
+	activeChat, _ := formChatRequests("q1", reqFirst, reqSecond)
+	if msg, ok := activeChat.ElicitationMessageText(); !ok || !strings.Contains(msg, "First older question") {
+		t.Fatalf("expected chat to start on req-first, got %q (%v)", msg, ok)
+	}
+
+	// Daemon publishes the newest request (req-second) in notification_card.Form.
+	formSecond := wiretypes.CardFormElicitation(&reqSecond, 200)
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	cards.Insert("q1", wiretypes.NotificationCard{
+		SinceMs: 100,
+		Badge:   core.NotificationKindNeedsInput,
+		Form:    &formSecond,
+	})
+	dashboard.SetNotificationCards(&cards)
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.focus = FocusNotifications
+
+	chats := map[string]*chat.ActiveChat{"q1": activeChat}
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("expected inline form to render for matching published request")
+	}
+	if msg, ok := activeChat.ElicitationMessageText(); !ok || !strings.Contains(msg, "Second published question") {
+		t.Fatalf("Decisions inline form did not switch to published request: got %q (%v)", msg, ok)
+	}
+	if !anyLineContains(lines, "Second published question") || anyLineContains(lines, "First older question") {
+		t.Fatalf("expected only published request inline:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// When the daemon publishes a request ID not yet present in the chat,
+	// do not draw the mismatched open form inline.
+	reqThird := booleanQuestion("req-third", false)
+	reqThird.Message = "Unseen third question"
+	formThird := wiretypes.CardFormElicitation(&reqThird, 300)
+	cards.Insert("q1", wiretypes.NotificationCard{
+		SinceMs: 100,
+		Badge:   core.NotificationKindNeedsInput,
+		Form:    &formThird,
+	})
+	dashboard.SetNotificationCards(&cards)
+	lines = terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea != nil {
+		t.Fatal("mismatched open form must not claim inline formArea")
+	}
+	if !anyLineContains(lines, "Waiting for the session's form update") {
+		t.Fatalf("expected waiting hint for unseen published request:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// Submitting an answer closes the dialog while the answer is in flight;
+	// redrawing Priority must NOT reopen the dialog from pendingElicitations.
+	submitChat, _ := formChat("q1", reqSecond)
+	cards.Insert("q1", wiretypes.NotificationCard{
+		SinceMs: 100,
+		Badge:   core.NotificationKindNeedsInput,
+		Form:    &formSecond,
+	})
+	dashboard.SetNotificationCards(&cards)
+	submitChats := map[string]*chat.ActiveChat{"q1": submitChat}
+	terminal.drawCombined(dashboard, submitChats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("expected inline form live before submit")
+	}
+	if _, routed := dashboard.HandleNotificationFormEvent(submitChats, key(tea.KeyEnter)); !routed {
+		t.Fatal("expected Enter to submit inline form")
+	}
+	if submitChat.HasElicitation() {
+		t.Fatal("submitting inline form must close dialog while answer is in flight")
+	}
+	// Redrawing while the answer operation is still in flight keeps it closed.
+	terminal.drawCombined(dashboard, submitChats)
+	if submitChat.HasElicitation() || dashboard.notifications.formArea != nil {
+		t.Fatal("in-flight primary elicitation answer must not reopen the dialog on redraw")
+	}
+
+	// Daemon-prefixed reviewer permission IDs (`review.<role>.<inner>`) match
+	// the reviewer child's own raw pending request ID (`<inner>`).
+	reviewerPerm := booleanQuestion("perm-raw", false)
+	reviewerPerm.Message = "Allow reviewer command?"
+	reviewerChat, _ := formChat("q1", reviewerPerm)
+	prefixed := reviewerPerm
+	prefixed.ID = "review.q1." + reviewerPerm.ID
+	formReviewer := wiretypes.CardFormElicitation(&prefixed, 400)
+	cards.Insert("q1", wiretypes.NotificationCard{
+		SinceMs: 100,
+		Badge:   core.NotificationKindNeedsInput,
+		Form:    &formReviewer,
+	})
+	dashboard.SetNotificationCards(&cards)
+	reviewerChats := map[string]*chat.ActiveChat{"q1": reviewerChat}
+	lines = terminal.drawCombined(dashboard, reviewerChats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("expected reviewer prefixed request ID to bind to reviewer child's raw pending request")
+	}
+	if !anyLineContains(lines, "Allow reviewer command?") {
+		t.Fatalf("expected reviewer permission form inline:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// When the daemon publishes `review.<role>.<inner>` from review metadata
+	// with a reviewer holder whose transcript lacks the raw request, Decisions
+	// must route the inline form to the reviewed parent that holds the review
+	// projection so the operator can answer immediately.
+	reviewerChild := "q2"
+	metaPerm := booleanQuestion("meta-perm", false)
+	metaPerm.Message = "Allow reviewer metadata permission?"
+	prefixedMeta := metaPerm
+	prefixedMeta.ID = "review." + reviewerChild + "." + metaPerm.ID
+	formMeta := wiretypes.CardFormElicitation(&prefixedMeta, 500)
+	var metaCards core.SnapshotMap[string, wiretypes.NotificationCard]
+	metaCards.Insert("q1", wiretypes.NotificationCard{
+		SinceMs: 100,
+		Badge:   core.NotificationKindNeedsInput,
+		Holder:  &reviewerChild,
+		Form:    &formMeta,
+	})
+	dashboard.SetNotificationCards(&metaCards)
+	reviewView := wiretypes.RuntimeReviewView{
+		ChildSessionID: &reviewerChild,
+		SessionID:      "q1",
+		ReviewID:       "rev-1",
+		Phase:          core.TurnReviewPhaseRunning{},
+		Roles: []core.RoleStatus{{
+			Role:           "reviewer",
+			ChildSessionID: &reviewerChild,
+		}},
+		Questions: []wiretypes.ReviewerQuestion{{
+			Role:    reviewerChild,
+			Request: metaPerm,
+		}},
+	}
+	(*dashboard.sessionReviewsField.Mut())["q1"] = []wiretypes.RuntimeReviewView{reviewView}
+	parentChat, _ := formChat("q1", booleanQuestion("unrelated", false))
+	parentChat.ApplyReviewViews([]wiretypes.RuntimeReviewView{reviewView})
+	childChat, _ := formChat("q2", booleanQuestion("child-other", false))
+	if session, ok := dashboard.NotificationFormSession(); !ok || session != "q1" {
+		t.Fatalf("NotificationFormSession() = (%q, %v), want (q1, true)", session, ok)
+	}
+	if gesture := dashboard.notificationGesture(CommandIdNotificationOpen); gesture == nil || gesture.sessionID != "q1" {
+		t.Fatalf("Go to Session gesture on metadata-only reviewer permission = %#v, want sessionID q1", gesture)
+	}
+	lines = terminal.drawCombined(dashboard, map[string]*chat.ActiveChat{
+		"q1": parentChat,
+		"q2": childChat,
+	})
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("expected reviewed parent's inline reviewer permission form to render")
+	}
+	if !anyLineContains(lines, "Allow reviewer metadata permission?") {
+		t.Fatalf("expected parent-projected reviewer permission form inline:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// Nested 3-level case: unmuted grandparent (q1) publishes a metadata-only
+	// reviewer permission for a muted reviewer (q3) whose muted orchestrator
+	// parent (q2) owns the review projection. Both inline form and Go to Session
+	// must route through q2 (the reviewed parent), not q1 (the grandparent).
+	grandparent := "q1"
+	orchestrator := "q2"
+	nestedReviewer := "i1"
+	nestedPerm := booleanQuestion("nested-perm", false)
+	nestedPerm.Message = "Allow nested reviewer permission?"
+	prefixedNested := nestedPerm
+	prefixedNested.ID = "review." + nestedReviewer + "." + nestedPerm.ID
+	formNested := wiretypes.CardFormElicitation(&prefixedNested, 600)
+	dashboard.state.Mut().Subagents.Insert(nestedReviewer, core.SubagentMetadata{
+		ParentSessionID: orchestrator,
+		ChildSessionID:  nestedReviewer,
+		Kind:            core.SubagentKindReviewer,
+	})
+	var nestedCards core.SnapshotMap[string, wiretypes.NotificationCard]
+	nestedCards.Insert(grandparent, wiretypes.NotificationCard{
+		SinceMs: 100,
+		Badge:   core.NotificationKindNeedsInput,
+		Holder:  &nestedReviewer,
+		Form:    &formNested,
+	})
+	dashboard.SetNotificationCards(&nestedCards)
+	nestedReviewView := wiretypes.RuntimeReviewView{
+		ChildSessionID: &nestedReviewer,
+		SessionID:      orchestrator,
+		ReviewID:       "rev-nested",
+		Phase:          core.TurnReviewPhaseRunning{},
+		Roles:          []core.RoleStatus{{Role: "reviewer", ChildSessionID: &nestedReviewer}},
+		Questions:      []wiretypes.ReviewerQuestion{{Role: nestedReviewer, Request: nestedPerm}},
+	}
+	(*dashboard.sessionReviewsField.Mut())[grandparent] = nil
+	(*dashboard.sessionReviewsField.Mut())[orchestrator] = []wiretypes.RuntimeReviewView{nestedReviewView}
+	orchChat, _ := formChat(orchestrator, booleanQuestion("orch-unrelated", false))
+	orchChat.ApplyReviewViews([]wiretypes.RuntimeReviewView{nestedReviewView})
+	nestedReviewerChat, _ := formChat(nestedReviewer, booleanQuestion("rev-other", false))
+	if session, ok := dashboard.NotificationFormSession(); !ok || session != orchestrator {
+		t.Fatalf("nested NotificationFormSession() = (%q, %v), want (%q, true)", session, ok, orchestrator)
+	}
+	if gesture := dashboard.notificationGesture(CommandIdNotificationOpen); gesture == nil || gesture.sessionID != orchestrator {
+		t.Fatalf("nested Go to Session gesture = %#v, want sessionID %q", gesture, orchestrator)
+	}
+	lines = terminal.drawCombined(dashboard, map[string]*chat.ActiveChat{
+		orchestrator:   orchChat,
+		nestedReviewer: nestedReviewerChat,
+	})
+	if dashboard.notifications.formArea == nil || !anyLineContains(lines, "Allow nested reviewer permission?") {
+		t.Fatalf("expected nested orchestrator-projected reviewer permission inline:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestLegacyElicitationSkipExpiresWhenRequestChanges(t *testing.T) {
+	dashboard := priorityDashboard()
+	// Legacy feed: no published cards, driven by served attention + pending elicitations.
+	serveAttention(dashboard, []string{"q1", "q2"}, core.SessionAttentionNeedsInput)
+
+	rec1 := uint64(200)
+	rec2 := uint64(100)
+	mutableSessionDetail(dashboard, "q1").lastActivityAtMs = &rec1
+	mutableSessionDetail(dashboard, "q2").lastActivityAtMs = &rec2
+
+	applyPending := func(sessionID string, ordinal uint64, req core.ElicitationRequest) {
+		session := core.MaterializedSession{
+			SessionID:           sessionID,
+			AppliedEventOrdinal: ordinal,
+			PendingElicitations: []core.ElicitationRequest{req},
+		}
+		prepared := PreparedMaterializedSessionDetailFromMaterialized(session, 0, MaterializedProjectionCache{})
+		dashboard.ApplyPreparedMaterializedSession(prepared)
+	}
+	applyPending("q1", 1, booleanQuestion("legacy-req-1", false))
+	applyPending("q2", 1, booleanQuestion("legacy-req-q2", false))
+
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.focus = FocusNotifications
+	before := dashboard.priorityEntries(PriorityTabDecisions)
+	if len(before) != 2 || before[0].sessionID != "q1" || before[1].sessionID != "q2" {
+		t.Fatalf("expected q1 before q2 initially, got %v", before)
+	}
+
+	// Skip q1's legacy-req-1 -> q1 sorts behind q2.
+	dashboard.runAvailableCommand(CommandIdNotificationSkip)
+	afterSkip := dashboard.priorityEntries(PriorityTabDecisions)
+	if len(afterSkip) != 2 || afterSkip[0].sessionID != "q2" || afterSkip[1].sessionID != "q1" {
+		t.Fatalf("expected q1 skipped behind q2, got %v", afterSkip)
+	}
+
+	// A new permission arrives on q1 -> old skip for legacy-req-1 expires and
+	// q1 returns ahead of q2.
+	applyPending("q1", 2, booleanQuestion("legacy-req-2", false))
+	if len(dashboard.notifications.skipped) != 0 {
+		t.Fatalf("expected stale legacy elicitation skip to be pruned, remaining=%#v", dashboard.notifications.skipped)
+	}
+	afterNewReq := dashboard.priorityEntries(PriorityTabDecisions)
+	if len(afterNewReq) != 2 || afterNewReq[0].sessionID != "q1" {
+		t.Fatalf("expected q1 with new legacy-req-2 to return ahead of q2, got %v", afterNewReq)
+	}
+}
+
+func TestPriorityReviewerSubmissionStaysClosedAcrossProjectionSwitch(t *testing.T) {
+	dashboard := priorityDashboard()
+	reviewerID := "q2"
+	perm := booleanQuestion("rev-perm-shared", false)
+	perm.Message = "Allow reviewer command?"
+	prefixed := perm
+	prefixed.ID = "review." + reviewerID + "." + perm.ID
+	form := wiretypes.CardFormElicitation(&prefixed, 500)
+
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	cards.Insert("q1", wiretypes.NotificationCard{
+		SinceMs: 100,
+		Badge:   core.NotificationKindNeedsInput,
+		Holder:  &reviewerID,
+		Form:    &form,
+	})
+	dashboard.SetNotificationCards(&cards)
+
+	reviewView := wiretypes.RuntimeReviewView{
+		ChildSessionID: &reviewerID,
+		SessionID:      "q1",
+		ReviewID:       "rev-shared",
+		Phase:          core.TurnReviewPhaseRunning{},
+		Roles:          []core.RoleStatus{{Role: "reviewer", ChildSessionID: &reviewerID}},
+		Questions:      []wiretypes.ReviewerQuestion{{Role: reviewerID, Request: perm}},
+	}
+	(*dashboard.sessionReviewsField.Mut())["q1"] = []wiretypes.RuntimeReviewView{reviewView}
+
+	parentChat, _ := formChat("q1", booleanQuestion("parent-other", false))
+	parentChat.ApplyReviewViews([]wiretypes.RuntimeReviewView{reviewView})
+	childChat, _ := formChat(reviewerID, perm)
+
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.focus = FocusNotifications
+	terminal := newRatatuiTestTerminal(100, 32)
+	chats := map[string]*chat.ActiveChat{"q1": parentChat, reviewerID: childChat}
+
+	// Initially child detail hasn't reported pending elicitations in dashboard.state,
+	// so Priority renders the permission via parentChat.
+	lines := terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil || !anyLineContains(lines, "Allow reviewer command?") {
+		t.Fatalf("expected parent-projected reviewer permission inline:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// Simulate submitting through parentChat (in-flight in shared submissions),
+	// then child's raw pending projection arrives so NotificationFormSession switches to reviewerID.
+	canonical := chat.CanonicalElicitationKey("q1", prefixed.ID)
+	dashboard.ElicitationSubmissions().MarkPending(canonical, parentChat.ChatState)
+	childSession := core.MaterializedSession{
+		SessionID:           reviewerID,
+		AppliedEventOrdinal: 1,
+		PendingElicitations: []core.ElicitationRequest{perm},
+	}
+	dashboard.ApplyPreparedMaterializedSession(PreparedMaterializedSessionDetailFromMaterialized(childSession, 0, MaterializedProjectionCache{}))
+	if session, ok := dashboard.NotificationFormSession(); !ok || session != reviewerID {
+		t.Fatalf("NotificationFormSession() = (%q, %v), want (%q, true)", session, ok, reviewerID)
+	}
+
+	lines = terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea != nil {
+		t.Fatalf("in-flight parent submission must keep switched child form closed:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// Now parent submission completes and parent review metadata clears, while child lags.
+	dashboard.ElicitationSubmissions().ClearPending(canonical, parentChat.ChatState)
+	dashboard.ElicitationSubmissions().MarkAnswered(canonical)
+	(*dashboard.sessionReviewsField.Mut())["q1"] = nil
+	parentChat.ApplyReviewViews(nil)
+
+	lines = terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea != nil {
+		t.Fatalf("acknowledged parent submission must keep lagging child form closed:\n%s", strings.Join(lines, "\n"))
+	}
+	if !dashboard.ElicitationSubmissions().HasAnswered() {
+		t.Fatal("answered marker must remain while child projection still lists permission")
+	}
+
+	// Once child and notification card also clear, the shared answered marker is pruned.
+	emptyChild := core.MaterializedSession{
+		SessionID:           reviewerID,
+		AppliedEventOrdinal: 2,
+	}
+	dashboard.ApplyPreparedMaterializedSession(PreparedMaterializedSessionDetailFromMaterialized(emptyChild, 0, MaterializedProjectionCache{}))
+	var emptyCards core.SnapshotMap[string, wiretypes.NotificationCard]
+	dashboard.SetNotificationCards(&emptyCards)
+	childCleared, _ := formChatRequests(reviewerID)
+	chats[reviewerID] = childCleared
+	terminal.drawCombined(dashboard, chats)
+	if dashboard.ElicitationSubmissions().HasAnswered() {
+		t.Fatal("answered marker should be pruned once every projection clears")
+	}
 }

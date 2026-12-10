@@ -55,14 +55,20 @@ type settingsDocument struct {
 type settingsPageRequest struct {
 	Draft json.RawMessage `json:"draft"`
 	Path  []string        `json:"path"`
+	// Language is the language the browser shows, which the page is drawn
+	// in; empty from a browser older than the member.
+	Language string `json:"language,omitempty"`
 }
 
 func (r *settingsPageRequest) UnmarshalJSON(data []byte) error {
-	members, err := settingsRequestMembers(data, "settingsPageRequest", []string{"draft", "path"}, []string{"draft", "path"})
+	members, err := settingsRequestMembers(data, "settingsPageRequest", []string{"draft", "path", "language"}, []string{"draft", "path"})
 	if err != nil {
 		return err
 	}
 	r.Draft = members["draft"]
+	if r.Language, err = settingsLanguage(members["language"]); err != nil {
+		return err
+	}
 	r.Path, err = settingsPath(members["path"])
 	return err
 }
@@ -83,14 +89,19 @@ type settingsEditRequest struct {
 	// Page is the page the edit was made on.
 	Page []string            `json:"page"`
 	Edit client.SettingsEdit `json:"edit"`
+	// Language is the language the browser shows (settingsPageRequest).
+	Language string `json:"language,omitempty"`
 }
 
 func (r *settingsEditRequest) UnmarshalJSON(data []byte) error {
-	members, err := settingsRequestMembers(data, "settingsEditRequest", []string{"draft", "page", "edit"}, []string{"draft", "page", "edit"})
+	members, err := settingsRequestMembers(data, "settingsEditRequest", []string{"draft", "page", "edit", "language"}, []string{"draft", "page", "edit"})
 	if err != nil {
 		return err
 	}
 	r.Draft = members["draft"]
+	if r.Language, err = settingsLanguage(members["language"]); err != nil {
+		return err
+	}
 	if r.Page, err = settingsPath(members["page"]); err != nil {
 		return err
 	}
@@ -114,15 +125,20 @@ type settingsSaveRequest struct {
 	Draft    json.RawMessage `json:"draft"`
 	// Page is the page to show once saved, when it still exists.
 	Page []string `json:"page" serde:"default"`
+	// Language is the language the browser shows (settingsPageRequest).
+	Language string `json:"language,omitempty"`
 }
 
 func (r *settingsSaveRequest) UnmarshalJSON(data []byte) error {
-	members, err := settingsRequestMembers(data, "settingsSaveRequest", []string{"original", "draft", "page"}, []string{"original", "draft"})
+	members, err := settingsRequestMembers(data, "settingsSaveRequest", []string{"original", "draft", "page", "language"}, []string{"original", "draft"})
 	if err != nil {
 		return err
 	}
 	r.Original = members["original"]
 	r.Draft = members["draft"]
+	if r.Language, err = settingsLanguage(members["language"]); err != nil {
+		return err
+	}
 	r.Page = []string{}
 	if page, ok := members["page"]; ok {
 		r.Page, err = settingsPath(page)
@@ -186,6 +202,19 @@ func settingsTokenKind(token json.Token) string {
 		return "sequence"
 	}
 	return "number"
+}
+
+// settingsLanguage reads the optional `language` member: a string, or
+// nothing when the member is absent.
+func settingsLanguage(raw json.RawMessage) (string, error) {
+	if raw == nil {
+		return "", nil
+	}
+	var language string
+	if err := json.Unmarshal(raw, &language); err != nil {
+		return "", fmt.Errorf("language: %w", err)
+	}
+	return language, nil
 }
 
 // settingsPath reads a `Vec<String>`: a JSON array of strings (serde refuses
@@ -532,10 +561,15 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 	gpus := guardianGPUs(ctx, state, request.Page)
 	capabilities := capabilities(state)
 	if action, ok := request.Edit.(client.SettingsEditAction); ok {
-		if action.ID != "review.autoconfigure" || !slices.Equal(request.Page, []string{"review"}) {
+		var response settingsEditResponse
+		switch {
+		case action.ID == "review.autoconfigure" && slices.Equal(request.Page, []string{"review"}):
+			response, err = autoconfigureSettings(ctx, state, incoming)
+		case action.ID == client.MachineTestAction:
+			response, err = testMachineSettings(ctx, state, incoming, request.Page, &capabilities)
+		default:
 			return nil, apiErrorBadRequest("This action is unavailable here.")
 		}
-		response, err := autoconfigureSettings(ctx, state, incoming)
 		if err != nil {
 			return nil, err
 		}
@@ -585,6 +619,81 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	text := refusal.Error()
 	return JSONResponse(http.StatusOK, settingsEditResponse{Draft: draftRaw, Page: page, Error: &text}), nil
+}
+
+// testMachineSettings asks the machine whose page is open what it can run,
+// as the terminal's Test does, and adds what it found to the draft. The
+// draft is the browser's, with its secrets hidden: only runtimes are added,
+// and they hold none. What the machine answered comes back as the notice,
+// or as the error when it did not answer or runs nothing, so the page shows
+// it beside the machine's settings.
+func testMachineSettings(ctx context.Context, state *serverState, incoming any, page []string, capabilities *core.ProfileCapabilitiesSnapshot) (settingsEditResponse, error) {
+	machineID, machine, ok := client.MachineOfPage(incoming, page)
+	if !ok {
+		return settingsEditResponse{}, apiErrorBadRequest("Enter the machine's SSH host before testing it.")
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return settingsEditResponse{}, err
+	}
+	detection, err := untilShutdown(ctx, state, shutdownFailure(state), func(ctx context.Context) (client.SetupDetection, error) {
+		return backend.MachineDiscoverSetup(ctx, client.DiscoverSetupRequest{
+			Scope:    client.DetectScopeRuntimes,
+			Machines: []wiretypes.DaemonPair[core.MachineID, core.Machine]{{First: machineID, Second: machine}},
+		})
+	})
+	if err != nil {
+		return settingsEditResponse{}, err
+	}
+	index := slices.IndexFunc(detection.Machines, func(probe wiretypes.MachineRuntimeProbe) bool {
+		return probe.MachineID == machineID
+	})
+	if index < 0 {
+		return settingsEditResponse{}, newApiError(http.StatusInternalServerError, "the machine check returned no answer for "+string(machineID))
+	}
+	probe := detection.Machines[index]
+	draft := cloneValue(incoming)
+	var added []string
+	if _, answered := probe.Finding.(wiretypes.MachineFindingAnswered); answered {
+		// The runtimes are decided against the whole configuration, whose
+		// hidden values the stored file supplies.
+		restored := cloneValue(incoming)
+		if stored, ok := storedConfigValue(); ok {
+			if _, err := client.Restore(&restored, stored); err != nil {
+				return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+			}
+		}
+		current, err := client.ConfigFromDraft(restored)
+		if err != nil {
+			return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+		}
+		if added, err = client.AddProbedRuntimes(&draft, &current, &probe); err != nil {
+			return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+		}
+	}
+	answer := client.DescribeMachineAnswer(
+		client.MachineLabel(string(machineID), machine),
+		probe.Finding,
+		client.MachineRuntimeIDs(draft, string(machineID)),
+		len(added) > 0,
+	)
+	unreachable := discover(&draft, capabilities, nil)
+	rendered, err := renderSettingsDraft(draft, page, unreachable)
+	if err != nil {
+		return settingsEditResponse{}, settingsRenderError(err)
+	}
+	draftRaw, err := settingsRaw(draft)
+	if err != nil {
+		return settingsEditResponse{}, newApiError(http.StatusInternalServerError, err.Error())
+	}
+	text := answer.Text()
+	response := settingsEditResponse{Draft: draftRaw, Page: rendered}
+	if answer.Warning {
+		response.Error = &text
+	} else {
+		response.Notice = &text
+	}
+	return response, nil
 }
 
 func autoconfigureSettings(ctx context.Context, state *serverState, incomingDraft any) (settingsEditResponse, error) {

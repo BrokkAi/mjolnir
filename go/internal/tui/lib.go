@@ -1481,8 +1481,12 @@ type DashboardState struct {
 	gitIdentityFollowup DashboardAction
 	// awaitedMachines are machines Settings just added whose first check
 	// has not answered yet, each with whether the configuration has been
-	// seen to hold it (awaitAddedMachines, reportAwaitedMachines).
+	// seen to hold it (awaitAddedMachines, reportAwaitedMachines). They only
+	// decide a notice: nothing waits on them.
 	awaitedMachines map[string]bool
+	// reopeningWizard is true only while TakeWizardReturn opens the wizard
+	// again, so the wizard keeps the target step it was left from.
+	reopeningWizard bool
 	// wizardReturn is the session wizard to open again when Settings
 	// closes, set by the wizard's own Add machine… (TakeWizardReturn).
 	wizardReturn *wizardReturn
@@ -1534,6 +1538,10 @@ type DashboardState struct {
 	// and Quota.
 	paneSizes     PaneSizes
 	notifications NotificationsPane
+	// frameSnapshot shares one frame's Priority candidates, entries and
+	// counts between every reader that frame; nil outside a frame, where
+	// each reader computes its own. See prioritySnapshot.
+	frameSnapshot *prioritySnapshot
 	// navigation is the active pane and its assignment, the sole session
 	// selection.
 	navigation        ConversationNavigation

@@ -906,7 +906,7 @@ func (d *DashboardState) applySetupInteraction(dialog *SetupDialog, interaction 
 			Key:            offer.key,
 			MachineID:      offer.machineID,
 			Machine:        offer.machine,
-			Host:           machineHostLabel(offer.machineID, offer.machine),
+			Host:           client.MachineLabel(offer.machineID, offer.machine),
 			Upgrading:      offer.upgrading,
 			ProfileFile:    offer.profileFile,
 			ProfileWarning: offer.profileWarning,

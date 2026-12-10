@@ -1,4 +1,5 @@
 import { LoaderCircle, WifiOff } from 'lucide-react';
+import { t } from '../../l10n';
 import { selectConnection, useSessionStore } from '../../stores/useSessionStore';
 
 /**
@@ -11,7 +12,7 @@ export function UpgradeBanner() {
     return (
       <p role="status" className="flex shrink-0 items-center gap-2 bg-warn/15 px-4 py-2 text-sm text-warn">
         <LoaderCircle className="size-4 animate-spin" aria-hidden />
-        Mjolnir is upgrading. Your requests will go through when it is back.
+        {t('Mjolnir is upgrading. Your requests will go through when it is back.')}
       </p>
     );
   }
@@ -19,7 +20,7 @@ export function UpgradeBanner() {
     return (
       <p role="status" className="flex shrink-0 items-center gap-2 bg-danger/15 px-4 py-2 text-sm text-danger">
         <WifiOff className="size-4" aria-hidden />
-        Offline. Showing the last state received.
+        {t('Offline. Showing the last state received.')}
       </p>
     );
   }
@@ -27,7 +28,7 @@ export function UpgradeBanner() {
     return (
       <p role="status" className="flex shrink-0 items-center gap-2 bg-warn/15 px-4 py-2 text-sm text-warn">
         <LoaderCircle className="size-4 animate-spin" aria-hidden />
-        Reconnecting…
+        {t('Reconnecting…')}
       </p>
     );
   }

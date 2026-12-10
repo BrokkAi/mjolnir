@@ -16,6 +16,7 @@ import type {
   ViewerQuotaWindow,
 } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
+import { activeLocale } from '../../l10n';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type QuotaViewProps = Record<string, never>;
@@ -49,7 +50,7 @@ export function formatResetCountdown(style: ResetCountdownStyle, seconds: number
 
 function formatTimestamp(epochSeconds: number | undefined): string | undefined {
   if (epochSeconds === undefined) return undefined;
-  return new Date(epochSeconds * 1000).toLocaleString();
+  return new Date(epochSeconds * 1000).toLocaleString(activeLocale());
 }
 
 function AvailabilityBadge({ verdict }: { verdict: AvailabilityVerdict }) {

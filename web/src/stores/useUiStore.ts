@@ -54,6 +54,38 @@ export interface DecisionDraft {
 
 const EMPTY_DRAFT: DecisionDraft = { selected: null, draft: '', pending: false, error: null };
 
+/**
+ * Parse a daemon-prefixed reviewer question id (`review.<role>.<inner>`),
+ * mirroring `wiretypes.ParseReviewerQuestionID`.
+ */
+export function parseReviewerQuestionId(id: string | undefined): { role: string; inner: string } | null {
+  if (!id || !id.startsWith('review.')) return null;
+  const rest = id.slice('review.'.length);
+  const dot = rest.indexOf('.');
+  if (dot <= 0 || dot === rest.length - 1) return null;
+  return { role: rest.slice(0, dot), inner: rest.slice(dot + 1) };
+}
+
+/**
+ * Shared submission state for one pending elicitation/permission request,
+ * keyed canonically so switching between Activity, Decisions, Conversation,
+ * or between a reviewed parent's `review.<child>.<inner>` projection and the
+ * reviewer child's raw `<inner>` projection neither loses in-flight state nor
+ * offers an already-answered permission a second time.
+ */
+export interface ElicitationSubmission {
+  status: 'submitting' | 'answered' | 'error';
+  error?: string;
+}
+
+export function elicitationSubmissionKey(sessionId: string, requestId: string): string {
+  const reviewer = parseReviewerQuestionId(requestId);
+  if (reviewer) {
+    return `${reviewer.role}:${reviewer.inner}`;
+  }
+  return `${sessionId}:${requestId}`;
+}
+
 export interface PriorityAnchor {
   key: string;
   offset: number;
@@ -231,6 +263,15 @@ interface UiState {
   decisionDrafts: Record<string, DecisionDraft>;
   setDecisionDraft: (decisionId: string, patch: Partial<DecisionDraft>) => void;
   clearDecisionDraft: (decisionId: string) => void;
+  /** Elicitation/permission submission state by canonical `${holderSessionId}:${requestId}`. */
+  elicitationSubmissions: Record<string, ElicitationSubmission>;
+  setElicitationSubmission: (
+    sessionId: string,
+    requestId: string,
+    submission: ElicitationSubmission | null,
+  ) => void;
+  pruneElicitationSubmissions: (isLive: (key: string) => boolean) => void;
+  clearElicitationSubmissions: () => void;
   /** Per tab: the Priority entry in view, and its distance below the top of the scrollport. */
   priorityAnchor: Record<PriorityTab, PriorityAnchor | null>;
   setPriorityAnchor: (tab: PriorityTab, anchor: PriorityAnchor | null) => void;
@@ -239,8 +280,15 @@ interface UiState {
   drawerOpen: boolean;
   layers: BackLayer[];
   toasts: Toast[];
+  /**
+   * The screen Add machine was chosen from, which Settings offers to go back
+   * to once the machine is there. Leaving Settings by any route clears it.
+   */
+  addMachineReturn: Route | null;
 
   navigate: (route: Route) => void;
+  /** Open Settings on the prompt for a new machine, remembering `from`. */
+  addMachine: (from: Route) => void;
   /** Go to an app URL (from a notification) by its hash. */
   navigateToUrl: (url: string) => void;
   setTheme: (theme: Theme) => void;
@@ -299,6 +347,39 @@ export const useUiStore = create<UiState>((set, get) => ({
       const { [decisionId]: _removed, ...rest } = state.decisionDrafts;
       return { decisionDrafts: rest };
     }),
+  elicitationSubmissions: {},
+  setElicitationSubmission: (sessionId, requestId, submission) =>
+    set(state => {
+      const key = elicitationSubmissionKey(sessionId, requestId);
+      if (submission === null) {
+        if (!(key in state.elicitationSubmissions)) return state;
+        const { [key]: _removed, ...rest } = state.elicitationSubmissions;
+        return { elicitationSubmissions: rest };
+      }
+      return {
+        elicitationSubmissions: {
+          ...state.elicitationSubmissions,
+          [key]: submission,
+        },
+      };
+    }),
+  pruneElicitationSubmissions: isLive =>
+    set(state => {
+      let changed = false;
+      const next: Record<string, ElicitationSubmission> = {};
+      for (const [key, entry] of Object.entries(state.elicitationSubmissions)) {
+        if (entry.status !== 'submitting' && !isLive(key)) {
+          changed = true;
+          continue;
+        }
+        next[key] = entry;
+      }
+      return changed ? { elicitationSubmissions: next } : state;
+    }),
+  clearElicitationSubmissions: () =>
+    set(state =>
+      Object.keys(state.elicitationSubmissions).length === 0 ? state : { elicitationSubmissions: {} },
+    ),
   priorityAnchor: { activity: null, decisions: null },
   setPriorityAnchor: (tab, anchor) =>
     set(state => ({ priorityAnchor: { ...state.priorityAnchor, [tab]: anchor } })),
@@ -308,6 +389,12 @@ export const useUiStore = create<UiState>((set, get) => ({
   drawerOpen: false,
   layers: [],
   toasts: [],
+  addMachineReturn: null,
+
+  addMachine: from => {
+    get().navigate({ name: 'settings', path: ['machines'] });
+    set({ addMachineReturn: from });
+  },
 
   navigate: route => {
     const hash = routeHash(route);
@@ -318,7 +405,13 @@ export const useUiStore = create<UiState>((set, get) => ({
       // still look open and `history.back()` over the new route.
       for (const layer of get().layers) consumedLayers.add(layer.id);
     }
-    set({ route, implicitRoute: false, drawerOpen: false, ...(changesHash ? { layers: [] } : {}) });
+    set({
+      route,
+      implicitRoute: false,
+      drawerOpen: false,
+      ...(changesHash ? { layers: [] } : {}),
+      ...(route.name === 'settings' ? {} : { addMachineReturn: null }),
+    });
     if (changesHash) {
       pendingNavigationHash = hash;
       location.hash = hash;
@@ -387,7 +480,12 @@ export function syncRouteFromLocation(): void {
   const implicit = isImplicitRoute(location.hash);
   const current = useUiStore.getState();
   if (routeHash(current.route) === routeHash(route) && current.implicitRoute === implicit) return;
-  useUiStore.setState({ route, implicitRoute: implicit, drawerOpen: false });
+  useUiStore.setState({
+    route,
+    implicitRoute: implicit,
+    drawerOpen: false,
+    ...(route.name === 'settings' ? {} : { addMachineReturn: null }),
+  });
 }
 
 /**
