@@ -52,6 +52,7 @@ type primarySelection struct {
 func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, request client.CreateSessionRequest, defaults createDefaults) (client.RegisteredSession, error) {
 	var primary *primarySelection
 	var providerReservation server.ReservationSlot
+	var copiedIdentity *server.CopiedPlacementIdentity
 	var placementNotices []string
 	if request.ProviderOfProfile != nil && (request.ProfileID != "" || request.Provider != nil) {
 		return client.RegisteredSession{}, errors.New("provider_of_profile cannot be combined with profile_id or provider")
@@ -115,6 +116,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 				return client.RegisteredSession{}, err
 			}
 			providerReservation = selected.Reservation
+			copiedIdentity = selected.CopiedIdentity
 			if notice != nil {
 				placementNotices = append(placementNotices, *notice)
 			}
@@ -152,7 +154,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			applyChosenProfile(&request, selected.ProfileID)
 		}
 	}
-	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults)
+	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, copiedIdentity)
 	if err != nil {
 		return client.RegisteredSession{}, err
 	}
@@ -645,7 +647,22 @@ func (r *RuntimeState) startReviewerChild(ctx context.Context, child string) err
 }
 
 func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]]) (client.RegisteredSession, *string, *string, error) {
-	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsWeb)
+	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsWeb, nil)
+}
+
+// copiedPlacementChanged compares the configuration used by discovery and the
+// provider draw with the configuration that will register the session.
+func copiedPlacementChanged(id string, profile core.HarnessProfile, identity *server.CopiedPlacementIdentity) bool {
+	return identity != nil && (profile.CapabilitiesKey(id) != identity.Profile.CapabilitiesKey(id) ||
+		!reflect.DeepEqual(profile.QuotaProvider(), identity.Provider) ||
+		!reflect.DeepEqual(profile.Models, identity.Profile.Models) ||
+		profile.ThirdPartyModels != identity.Profile.ThirdPartyModels ||
+		profile.LoadBalancingMayConsumeCredits != identity.Profile.LoadBalancingMayConsumeCredits ||
+		!reflect.DeepEqual(profile.AWS, identity.Profile.AWS))
+}
+
+func copiedPlacementRefusal(id string) error {
+	return core.RefusalPrecondition(l10n.F("Profile %s changed while this session was being placed. Start the copy again to choose another profile.", id))
 }
 
 // What the registration step read before the session exists: the
@@ -666,7 +683,7 @@ type createRegistration struct {
 	oracleNotice *string
 }
 
-func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults) (client.RegisteredSession, *string, *string, error) {
+func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, copiedIdentity *server.CopiedPlacementIdentity) (client.RegisteredSession, *string, *string, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
 	// Rust drops it with the failed future.
@@ -692,6 +709,13 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		profile, err := loaded.Config.NamedProfile(parent)
 		if err != nil {
 			return createLaunchInputs{}, err
+		}
+		if copiedIdentity != nil && !profile.Enabled {
+			return createLaunchInputs{}, core.RefusalPrecondition(l10n.F(
+				"Profile %s was disabled or removed while this session was being placed. Start the copy again to choose another profile.", parent))
+		}
+		if copiedPlacementChanged(parent, profile, copiedIdentity) {
+			return createLaunchInputs{}, copiedPlacementRefusal(parent)
 		}
 		kind := profile.Kind
 		var providerKey *string
@@ -791,14 +815,15 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		if err != nil {
 			return createRegistration{}, err
 		}
-		// A copy was placed from the profile catalog's configuration; an
-		// edit saved since then that disabled or removed the drawn profile is
-		// refused here, against the configuration this registration uses.
+		// A copy was placed from the profile catalog's configuration. Check
+		// the profile again against the configuration registration uses.
 		if request.ProviderOfProfile != nil {
-			if _, enabled := loaded.Config.EnabledProfile(request.ProfileID); !enabled {
+			if profile, enabled := loaded.Config.EnabledProfile(request.ProfileID); !enabled {
 				return createRegistration{}, core.RefusalPrecondition(l10n.F(
 					"Profile %s was disabled or removed while this session was being placed. Start the copy again to choose another profile.",
 					request.ProfileID))
+			} else if copiedPlacementChanged(request.ProfileID, profile, copiedIdentity) {
+				return createRegistration{}, copiedPlacementRefusal(request.ProfileID)
 			}
 		}
 		pathExecutor := control.executor().WithDeadline(30 * time.Second)

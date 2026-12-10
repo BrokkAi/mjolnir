@@ -301,7 +301,7 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 	}
 	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 	control := NewLifecycleControl()
-	registered, _, notice, err := state.startCreateSessionInner(t.Context(), request("codex", nil, false), control, publication, createDefaultsHarness)
+	registered, _, notice, err := state.startCreateSessionInner(t.Context(), request("codex", nil, false), control, publication, createDefaultsHarness, nil)
 	if err != nil {
 		publisher.Drop()
 		t.Fatal(err)
@@ -535,5 +535,90 @@ func TestCopiedCreatePreservesUnavailableProfilesConflict(t *testing.T) {
 	var httpFailure *client.HttpApiError
 	if !errors.As(err, &httpFailure) || httpFailure.Status != http.StatusConflict {
 		t.Fatalf("HTTP create: expected conflict, got %v", err)
+	}
+}
+
+func TestCopiedPlacementRejectsChangedProfile(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{"source": core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(t.TempDir(), "original"))}
+	home := config.Profiles["source"].Home
+	if err := os.MkdirAll(home, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"auth_mode":"apikey","OPENAI_API_KEY":"fixture"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	if !state.profileCatalog.Set(catalog) {
+		t.Fatal("catalog already set")
+	}
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	backend = backend.WithProfileCatalog(catalog)
+	state.installReportBackend(&backend)
+	api := startTestDashboardHTTPAPI(t, state)
+	defer api.Stop(t)
+	for _, tc := range []struct {
+		name   string
+		change func(*core.HarnessProfile)
+	}{
+		{"harness", func(p *core.HarnessProfile) { p.Kind = core.HarnessKindKimi }},
+		{"provider", func(p *core.HarnessProfile) {
+			p.Home = filepath.Join(t.TempDir(), "proxy")
+			if err := os.MkdirAll(p.Home, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(p.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nbase_url = 'https://proxy.example.invalid/v1'\nenv_key = 'TEST_PROXY_API_KEY'\nwire_api = 'responses'\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edited := config
+			edited.Profiles = map[string]core.HarnessProfile{}
+			profile := config.Profiles["source"]
+			tc.change(&profile)
+			edited.Profiles["source"] = profile
+			if err := edited.Save(); err != nil {
+				t.Fatal(err)
+			}
+			source := "source"
+			policy := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+			_, err := api.HTTP.StartCreateSession(t.Context(), client.CreateSessionRequest{ProviderOfProfile: &source, Subagents: &policy, TargetTemplateID: "localhost", AdditionalMounts: []core.AdditionalMount{}})
+			var failure *client.HttpApiError
+			if !errors.As(err, &failure) || failure.Status != http.StatusConflict || !strings.Contains(failure.Message, "changed while") {
+				t.Fatalf("expected changed-profile conflict, got %v", err)
+			}
+		})
+	}
+}
+
+func TestCopiedPlacementDetectsProviderFileEdit(t *testing.T) {
+	home := t.TempDir()
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	identity := &server.CopiedPlacementIdentity{Profile: profile, Provider: profile.QuotaProvider()}
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nbase_url = 'https://proxy.example.invalid/v1'\nenv_key = 'TEST_PROXY_API_KEY'\nwire_api = 'responses'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !copiedPlacementChanged("source", profile, identity) {
+		t.Fatal("provider edit went undetected")
 	}
 }

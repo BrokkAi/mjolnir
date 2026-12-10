@@ -1657,6 +1657,7 @@
     "Process %d of %d: %s (PID %d)": "Processo %d de %d: %s (PID %d)",
     "Profile": "Perfil",
     "Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.": "O perfil %s (%s) não oferece suporte à delegação do Mjolnir. Usando o modo de subagente %s para esta sessão.",
+    "Profile %s changed while this session was being placed. Start the copy again to choose another profile.": "O perfil %s mudou durante a alocação desta sessão. Inicie a cópia novamente para escolher outro perfil.",
     "Profile %s is no longer configured, so this session uses profile %s.": "O perfil %s não está mais configurado, então esta sessão usa o perfil %s.",
     "Profile %s was disabled or removed while this session was being placed. Start the copy again to choose another profile.": "O perfil %s foi desativado ou removido durante a alocação desta sessão. Inicie a cópia novamente para escolher outro perfil.",
     "Profile %s's provider %s cannot start a session now (%s), so this session uses profile %s.": "O provedor %[2]s do perfil %[1]s não pode iniciar uma sessão agora (%[3]s), então esta sessão usa o perfil %[4]s.",

@@ -16,7 +16,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -210,11 +209,18 @@ type SubagentSelection struct {
 	Reservation ReservationSlot
 }
 
+// CopiedPlacementIdentity records the profile and provider used for a copy draw.
+type CopiedPlacementIdentity struct {
+	Profile  core.HarnessProfile
+	Provider core.QuotaProvider
+}
+
 // ProviderSessionSelection is a profile chosen by load-balancing across a
 // single quota provider.
 type ProviderSessionSelection struct {
-	ProfileID   string
-	Reservation ReservationSlot
+	CopiedIdentity *CopiedPlacementIdentity
+	ProfileID      string
+	Reservation    ReservationSlot
 }
 
 // modelCandidate is a candidate offering a model, with its schedule. It reads
@@ -518,7 +524,7 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 	return resolveCopiedSessionPlacement(ctx, backend, config, sourceProfile, subagents, targetID, nil)
 }
 
-// ResolveCopiedSessionPlacementValidated checks each drawn Mjolnir profile before downgrading.
+// ResolveCopiedSessionPlacementValidated checks a drawn Mjolnir profile before downgrading.
 func ResolveCopiedSessionPlacementValidated(ctx context.Context, backend SubagentBackend, config *core.Config, sourceProfile string, subagents *core.SubagentPolicy, targetID string, validate func(string) error) (ProviderSessionSelection, *string, error) {
 	return resolveCopiedSessionPlacement(ctx, backend, config, sourceProfile, subagents, targetID, validate)
 }
@@ -528,17 +534,20 @@ func resolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 	type pools struct {
 		provider      core.QuotaProvider
 		configured    bool
+		identities    map[string]CopiedPlacementIdentity
 		matching, all map[string]struct{}
 	}
 	resolved, err := core.SpawnBlockingIn(ctx, func() pools {
-		p := pools{matching: map[string]struct{}{}, all: map[string]struct{}{}}
+		p := pools{matching: map[string]struct{}{}, all: map[string]struct{}{}, identities: map[string]CopiedPlacementIdentity{}}
 		if source, ok := config.Profiles[sourceProfile]; ok {
 			p.configured = true
 			p.provider = source.QuotaProvider()
 		}
 		for id, profile := range config.EnabledProfiles() {
 			p.all[id] = struct{}{}
-			if p.configured && profile.QuotaProvider() == p.provider {
+			provider := profile.QuotaProvider()
+			p.identities[id] = CopiedPlacementIdentity{Profile: profile, Provider: provider}
+			if p.configured && provider == p.provider {
 				p.matching[id] = struct{}{}
 			}
 		}
@@ -564,30 +573,30 @@ func resolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 		var selected ProviderSessionSelection
 		var err error
 		for _, policy := range attempts {
-			remaining := maps.Clone(pool)
-			for {
-				selected, err = drawSessionProfilePool(ctx, backend, remaining, name, policy, target)
-				if err != nil || validate == nil || policy == nil || !policy.UsesMjolnir() {
-					break
+			selected, err = drawSessionProfilePool(ctx, backend, pool, name, policy, target)
+			if err == nil && validate != nil && policy != nil && policy.UsesMjolnir() {
+				// profilecatalog.SubagentOptionsWith checks that the parent exists,
+				// then computes the same catalog-wide options for every parent.
+				if validation := validate(selected.ProfileID); validation != nil {
+					selected.Reservation.Release()
+					refusal, refused := core.RefusalOf(validation)
+					if !refused {
+						return ProviderSessionSelection{}, validation
+					}
+					code, coded := refusal.Code()
+					if !coded || code != core.ChoiceUnavailableCode {
+						return ProviderSessionSelection{}, validation
+					}
+					err = poolRefusal{ApiFailureConflict(refusal.Message())}
 				}
-				validation := validate(selected.ProfileID)
-				if validation == nil {
-					break
-				}
-				selected.Reservation.Release()
-				refusal, refused := core.RefusalOf(validation)
-				if !refused {
-					return ProviderSessionSelection{}, validation
-				}
-				code, coded := refusal.Code()
-				if !coded || code != core.ChoiceUnavailableCode {
-					return ProviderSessionSelection{}, validation
-				}
-				delete(remaining, selected.ProfileID)
 			}
 			if _, refused := err.(poolRefusal); !refused {
 				break
 			}
+		}
+		if err == nil {
+			identity := resolved.identities[selected.ProfileID]
+			selected.CopiedIdentity = &identity
 		}
 		return selected, err
 	}
