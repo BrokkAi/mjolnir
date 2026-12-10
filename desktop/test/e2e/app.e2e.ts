@@ -1,13 +1,15 @@
 // End to end: the packaged main process and renderer against a real `mj` and
 // a real daemon in its own configuration and data directories:
 //
-//     MJ_BIN=/path/to/mj npm run test:e2e        (under xvfb-run on Linux)
+//     MJ_BIN=/path/to/mj npm run test:e2e        (under xvfb-run on Linux, or
+//                                                with MJ_DESKTOP_HEADLESS=1)
 //
 // Without MJ_BIN the test is skipped, because it needs a built Mjolnir.
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -24,7 +26,25 @@ test('the app signs in to the local daemon and follows it across a restart', { s
   const config = join(root, 'config');
   const data = join(root, 'data');
   await mkdir(config, { recursive: true });
-  await writeFile(join(config, 'config.toml'), 'version = 23\n\n[targets.localhost]\nkind = "bare"\n');
+  // The Web UI on a loopback port of its own: the default port may belong to
+  // the person's own daemon, and a test daemon has no business on a tailnet.
+  const port = await new Promise<number>((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port: free } = probe.address() as AddressInfo;
+      probe.close(() => resolve(free));
+    });
+  });
+  // The standard container targets exist whether or not the file names them,
+  // and a daemon refreshes their image when it starts: on a machine with an
+  // engine that is a registry pull. This test runs no container, so it names
+  // them only to say never to pull.
+  const never = (engine: string) => `[targets.${engine}]\nkind = "${engine}"\nimage = "ghcr.io/brokkai/mjolnir/session-base:latest"\npull_policy = "never"\n`;
+  await writeFile(
+    join(config, 'config.toml'),
+    `version = 23\n\n[phone]\nbind = "127.0.0.1:${port}"\ntailscale_detect = false\n\n[targets.localhost]\nkind = "bare"\n\n${never('podman')}\n${never('docker')}`,
+  );
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
   // An isolated store: never the session's or the person's own instance.
@@ -39,7 +59,8 @@ test('the app signs in to the local daemon and follows it across a restart', { s
   const packaged = process.env.MJ_DESKTOP_EXECUTABLE;
   const app = await electron.launch({
     executablePath: packaged,
-    args: ['--no-sandbox', ...(packaged ? [] : [appRoot]), `--user-data-dir=${join(root, 'electron')}`],
+    // MJ_DESKTOP_HEADLESS=1 runs without a display, where there is no xvfb.
+    args: ['--no-sandbox', ...(process.env.MJ_DESKTOP_HEADLESS ? ['--ozone-platform=headless'] : []), ...(packaged ? [] : [appRoot]), `--user-data-dir=${join(root, 'electron')}`],
     env,
   });
   try {
@@ -58,6 +79,25 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     await page.getByTitle('Targets').click();
     await page.getByText('localhost').first().waitFor();
 
+    // The phone sign-in the daemon reports, read through its viewer-only
+    // route. This daemon serves loopback only, so there is no QR code to
+    // scan: the window says so and lists the address and code that
+    // `mj daemon status` prints.
+    const [, address, code] = /web viewer (http:\S+?); viewer code (\d+)/.exec(await mj('daemon', 'status')) ?? [];
+    assert.ok(address && code);
+    await page.getByText('Open on phone', { exact: true }).click();
+    const phone = page.getByRole('dialog', { name: 'Open on your phone' });
+    await phone.getByText('only this computer can reach it').waitFor();
+    await phone.getByText(address, { exact: true }).waitFor();
+    await phone.getByText(code, { exact: true }).waitFor();
+    await phone.getByRole('button', { name: 'Close' }).click();
+
+    // The terminal drawer opens from the keyboard and, with no session to
+    // run a shell in, says what it needs.
+    await page.keyboard.press('Control+`');
+    await page.getByRole('region', { name: 'Terminal' }).getByText('Select a session').waitFor();
+    await page.keyboard.press('Control+`');
+    await page.getByRole('region', { name: 'Terminal' }).waitFor({ state: 'hidden' });
     // Settings and the list of shortcuts each have a button, so neither needs
     // a shortcut the person has not been shown yet.
     const settings = page.getByText('Agent Profiles', { exact: true });
@@ -74,6 +114,40 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     await page.getByText('No sessions yet', { exact: true }).waitFor();
     await page.keyboard.press('ControlOrMeta+,');
     await settings.waitFor();
+
+    // AFK is one click from the title bar. While the person is away a screen
+    // covers the window, whoever turned AFK on, and one key brings them back.
+    const afk = page.getByRole('dialog', { name: 'AFK' });
+    const awayBecomes = async (state: 'on' | 'off') => {
+      const deadline = Date.now() + 30_000;
+      while ((await mj('daemon', 'afk', 'status')).trim() !== `Operator away: ${state}`) {
+        assert.ok(Date.now() < deadline, `the daemon never reported Operator away: ${state}`);
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    };
+    await page.getByRole('button', { name: 'Go AFK', exact: true }).click();
+    await afk.waitFor();
+    await awayBecomes('on');
+    await page.keyboard.press('Escape');
+    await afk.waitFor({ state: 'detached' });
+    await awayBecomes('off');
+    // The settings page under the screen kept its place.
+    assert.equal(await settings.isVisible(), true);
+    await mj('daemon', 'afk', 'on');
+    await afk.waitFor();
+    // A menu item or its accelerator reaches the window from the main
+    // process, past the screen's key handler, and waits too.
+    const menu = (command: string) => app.evaluate(({ BrowserWindow }, name) => BrowserWindow.getAllWindows()[0]?.webContents.send('mj:command', name), command);
+    await menu('shortcuts');
+    await page.waitForTimeout(500);
+    assert.equal(await help.count(), 0);
+    await afk.getByRole('button', { name: "I'm back" }).click();
+    await afk.waitFor({ state: 'detached' });
+    await awayBecomes('off');
+    await menu('shortcuts');
+    await help.waitFor();
+    await page.keyboard.press('Escape');
+    await help.waitFor({ state: 'detached' });
 
     const first = await daemonPid();
     assert.ok(first);

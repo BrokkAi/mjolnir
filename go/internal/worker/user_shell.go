@@ -13,7 +13,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -206,21 +205,18 @@ func spawnUserShell(
 	stopped context.Context,
 	lifetimes *sync.WaitGroup,
 ) (*core.JoinHandle[struct{}], error) {
-	shell, err := userShellProgram(spec.Environment)
-	if err != nil {
-		return nil, err
-	}
 	environment := maps.Clone(spec.Environment)
 	delete(environment, "GH_TOKEN")
 	delete(environment, "GITHUB_TOKEN")
-	command := childCommand(shell, []string{"-c", githubCLILoginShellCommand(spec.Command)}, environment)
+	command, shell, err := userShellCommand(environment, spec.Command)
+	if err != nil {
+		return nil, err
+	}
 	command.Dir = spec.Cwd
-	setOwnProcessGroup(command)
-	stdout, stderr, err := startWithOutputPipes(command)
+	stdout, stderr, group, err := startUserShell(command)
 	if err != nil {
 		return nil, fmt.Errorf("start shell %s: %w", shell, err)
 	}
-	group := core.NewProcessGroupGuard(command.Process.Pid)
 	lifetimes.Add(1)
 	return core.Spawn(func() struct{} {
 		defer lifetimes.Done()
@@ -237,7 +233,7 @@ func superviseUserShell(
 	requestID string,
 	commandText string,
 	child *exec.Cmd,
-	group *core.ProcessGroupGuard,
+	group userShellTree,
 	stdoutPipe *os.File,
 	stderrPipe *os.File,
 	cancelled <-chan struct{},
@@ -475,21 +471,12 @@ func (b *headTailBuffer) finalText() (string, bool) {
 	return fromUTF8Lossy(text), truncated
 }
 
-// userShellProgram is the shell that runs a `!` command: the session's
-// `$SHELL` when it names a POSIX-compatible shell by absolute path,
-// otherwise `/bin/sh`. The path is absolute so the child's own `PATH` (which
-// a profile may point anywhere) is never searched for it.
-func userShellProgram(environment map[string]string) (string, error) {
-	posixShells := []string{"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash"}
-	shell := "/bin/sh"
-	if candidate, ok := environment["SHELL"]; ok && filepath.IsAbs(candidate) &&
-		slices.Contains(posixShells, filepath.Base(candidate)) {
-		shell = candidate
-	}
-	if info, err := os.Stat(shell); err != nil || !info.Mode().IsRegular() {
-		return "", fmt.Errorf("shell %s not found", shell)
-	}
-	return shell, nil
+// userShellTree is the shell and everything it started: a process group on
+// Unix, a job object on Windows. Kill stops them all while the supervisor
+// still waits for the shell; Close stops whatever is left once it is done.
+type userShellTree interface {
+	Kill()
+	Close()
 }
 
 // userShellStatusParts is the exit code, the signal name and a wait error of

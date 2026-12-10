@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "dependencies": {
-    "@brokkai/dsh-acp": "0.8.2"
+    "@brokkai/dsh-acp": "0.8.4"
   },
   "allowScripts": {
     "@deepseek-ai/dsh-subprocess-local@0.2.2-rc.5": true,

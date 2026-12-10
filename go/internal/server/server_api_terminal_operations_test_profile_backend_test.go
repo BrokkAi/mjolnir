@@ -57,7 +57,7 @@ func (b *profileBackend) recordedPreferredProfiles() []profileBackendPreferredPr
 	return append([]profileBackendPreferredProfile(nil), b.preferredProfiles...)
 }
 
-func (b *profileBackend) TerminalTranscriptionAvailable(ctx context.Context, preferredProfile string) (bool, error) {
+func (b *profileBackend) TerminalTranscriptionStatus(ctx context.Context, preferredProfile string) (client.TranscriptionStatus, error) {
 	panic("not implemented")
 }
 
@@ -335,6 +335,18 @@ func (b *profileBackend) TerminalAdoptRecovery(request client.RecoveryAdoptionRe
 }
 
 func (b *profileBackend) TerminalOpenLogin(request client.LoginTerminalRequest, shutdown context.Context) (string, TerminalStream, error) {
+	panic("not implemented")
+}
+
+func (b *profileBackend) ViewerAttachSessionTerminal(ctx context.Context, sessionID string, attach SessionTerminalAttach, shutdown context.Context) (string, TerminalStream, error) {
+	panic("not implemented")
+}
+
+func (b *profileBackend) ViewerSessionTerminalInput(ctx context.Context, sessionID, terminalID string, input client.TerminalInput) error {
+	panic("not implemented")
+}
+
+func (b *profileBackend) ViewerEndSessionTerminal(ctx context.Context, sessionID, terminalID string) error {
 	panic("not implemented")
 }
 

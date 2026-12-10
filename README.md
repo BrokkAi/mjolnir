@@ -97,8 +97,9 @@ mj
 
 On first launch Mjolnir finds the agents you have installed and shows what it
 found. If you have none, choose **Set up a managed agent** and sign in. Press
-`ctrl+b c` to create a session, pick an agent and where it runs. Settings is
-`ctrl+b s`.
+`ctrl+b c` to create a session, pick an agent and where it runs. To run
+sessions on another computer, choose **Add machine** on the Targets pane and
+enter its SSH destination, such as `user@host`. Settings is `ctrl+b s`.
 
 - `mj doctor` checks prerequisites and says how to fix anything missing.
 - `mj --version` and the first line of `mj daemon status` say which build the

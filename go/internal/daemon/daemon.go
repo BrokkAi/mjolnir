@@ -289,6 +289,11 @@ type RuntimeState struct {
 	// Archive refusals for unchanged session records, reset on daemon restart.
 	workspaceCloses async.Mutex[map[string]*atomic.Bool]
 	loginTerminals  async.Mutex[map[string]loginInput]
+	// sessionTerminals is the input connections of the session terminals
+	// viewers are attached to (daemon_session_terminal.go).
+	sessionTerminals async.Mutex[map[string]*sessionTerminalLink]
+	// The local speech engine installation dictation may be waiting on.
+	speech speechInstaller
 	// Resume ownership can precede its durable workspace assignment.
 	workspaceResumeAdmission async.Mutex[map[string]*async.RwLock[struct{}]]
 	// Work waiting for one session's harness to become ready: the prompts a

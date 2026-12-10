@@ -937,7 +937,8 @@ func (a *ApiBackend) submitChildInput(ctx context.Context, child string, message
 	// decide whether this request still needs a relay submission.
 	if err := handle.SyncNow(ctx); err != nil {
 		if failed := handle.View().Error; failed != nil &&
-			(failed.Kind == wiretypes.ViewErrorKindProjectionIntegrity || failed.Kind == wiretypes.ViewErrorKindTargetMissing) {
+			(failed.Kind == wiretypes.ViewErrorKindProjectionIntegrity || failed.Kind == wiretypes.ViewErrorKindTargetMissing ||
+				failed.Kind == wiretypes.ViewErrorKindUnverifiedEvents) {
 			return nil, false, err
 		}
 		// Sync has no delivery side effect. A park may reserve the

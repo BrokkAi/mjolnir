@@ -650,8 +650,21 @@ func cronResolve(c cronCursor, loc *time.Location) cronResolution {
 	for {
 		_, before := period.Zone()
 		_, end := period.ZoneBounds()
-		if end.IsZero() {
+		// A period that begins two days after the wall time has no transition
+		// left to test: each one before it was wholly past.
+		if end.IsZero() || period.Unix() > wall+2*cronSecondsPerDay {
 			return cronResolution{[]time.Time{at(before)}}
+		}
+		// Past a zone file's listed transitions Go computes the bounds from
+		// the file's footer rule with a 365-day year, so on the last day of a
+		// leap year the period "ends" at that day's start. Files in the slim
+		// format (Go's own zoneinfo.zip, which a Windows host reads) list
+		// transitions only to 2007 and reach this from 2008; without this
+		// step the walk never left that day. No zone changes its clock on
+		// 31 December, so the next day is the same period.
+		if !end.After(period) {
+			period = period.Add(cronSecondsPerDay * time.Second)
+			continue
 		}
 		next := end.In(loc)
 		_, after := next.Zone()

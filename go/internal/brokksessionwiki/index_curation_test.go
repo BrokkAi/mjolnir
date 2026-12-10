@@ -300,6 +300,7 @@ func TestArchiveOnPruneServesAndForgets(t *testing.T) {
 			`{"type":"assistant","cwd":"/home/dev/app","timestamp":"2026-06-10T10:00:10.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Guarded the empty-password case."}]}}`+"\n"), 0o644))
 
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("SESSIONWIKI_DATA", filepath.Join(t.TempDir(), "sessionwiki-test-arc-data"))
 	if err := os.MkdirAll(os.Getenv("SESSIONWIKI_DATA"), 0o755); err != nil {
 		t.Fatal(err)

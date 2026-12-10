@@ -130,7 +130,26 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 		}
 		help = append(help, chat.StyledLine(line.Text, style))
 	}
+	// A standard runtime whose engine was never installed is left out
+	// without a line of its own, which is right for one of two engines and
+	// wrong for all of them: then nothing here says a container is possible.
+	if dashboard.noContainerEngineHere() {
+		help = append(help, chat.StyledLine(
+			"No container engine was found on this computer. "+installEngineHint+"; its runtime is then listed.",
+			chat.Muted(),
+		))
+	}
 	return targetTable(rows), help, selectedRow
+}
+
+// targetStepActions is the actions before Next on the target step, in New
+// session and in Resume and Move alike, and on the step that stands in for
+// a skipped one (addMachineNote). The table lists only where a session can
+// run today; Add machine… is how another computer gets onto it.
+func targetStepActions() []chat.ButtonSpec[WizardControl] {
+	return []chat.ButtonSpec[WizardControl]{
+		{ID: WizardControlAddMachine, Label: "Add machine…", Enabled: true},
+	}
 }
 
 // wizardsSortedTargetIDs is the configured target ids in BTreeMap order.
@@ -477,13 +496,14 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		help = append(help, missingProfileHelp(dashboard)...)
 	}
 	nextEnabled := true
-	var sideActions []chat.ButtonSpec[WizardControl]
+	var sideActions, moreActions []chat.ButtonSpec[WizardControl]
 	var emptyHint *string
 	switch wizard.step {
 	case WizardStepProfile:
 		nextEnabled = wizard.ProfileAdvanceEnabled(dashboard)
 	case WizardStepTarget:
 		nextEnabled = targetAdvanceEnabled(dashboard, wizard)
+		moreActions = targetStepActions()
 	case WizardStepBundle:
 		// Without a bundle there is nothing to review; the pinned action is
 		// the only way forward.
@@ -511,6 +531,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 			control:     control,
 			nextEnabled: nextEnabled,
 			sideActions: sideActions,
+			moreActions: moreActions,
 			emptyHint:   emptyHint,
 		},
 		form,
@@ -580,6 +601,15 @@ func renderNewWizardProjectDirectory(
 			details = append(details, rows...)
 		}
 	}
+	// The target step was skipped, so this is where the draft says where it
+	// runs and that it could run somewhere else.
+	addMachineNote, addMachine := dashboard.addMachineNote(wizard)
+	if addMachine {
+		if len(details) > 0 && details[len(details)-1].Width() != 0 {
+			details = append(details, chat.RawLine(""))
+		}
+		details = append(details, chat.WrapLines([]chat.Line{chat.StyledLine(addMachineNote, chat.Muted())}, width)...)
+	}
 	for len(details) > 0 && details[len(details)-1].Width() == 0 {
 		details = details[:len(details)-1]
 	}
@@ -632,6 +662,9 @@ func renderNewWizardProjectDirectory(
 	buttons := []chat.ButtonSpec[WizardControl]{{ID: WizardControlCancel, Label: "Cancel", Enabled: true}}
 	if wizard.HasBack() {
 		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlBack, Label: "Back", Enabled: true})
+	}
+	if addMachine {
+		buttons = append(buttons, targetStepActions()...)
 	}
 	next := "Next"
 	if wizard.SkipsReview() {
@@ -800,6 +833,9 @@ type ReviewWizardView struct {
 	// reviewNotice is why creating this session turns its review off, when
 	// it will.
 	reviewNotice *string
+	// addMachineNote is addMachineNote's note for this review, empty for
+	// none; with it the review offers Add machine….
+	addMachineNote string
 	// conversion is present only when a move converts a local checkout into
 	// an isolated workspace, so the review can say what travels before the
 	// confirmation.
@@ -861,6 +897,9 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			chat.StyledSpan("Compute: ", muted),
 			chat.RawSpan(resourceAllocationDescription(view.allocation)),
 		),
+	}
+	if view.addMachineNote != "" {
+		lines = append(lines, blank, chat.StyledLine(view.addMachineNote, muted))
 	}
 	if moving && view.sourceRecovery != nil {
 		kind := "checkpoint archive"
@@ -1243,6 +1282,9 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if canAttach {
 		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlAdd, Label: "Add directory…", Enabled: true})
 	}
+	if view.addMachineNote != "" {
+		buttons = append(buttons, targetStepActions()...)
+	}
 	buttons = append(buttons, chat.ButtonSpec[WizardControl]{
 		ID:    WizardControlSubmit,
 		Label: view.submitLabel,
@@ -1558,6 +1600,10 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		// title the index kept is shown beside the choices.
 		help = append([]chat.Line{pickerHelp("Restoring: " + wizard.title)}, help...)
 	}
+	var moreActions []chat.ButtonSpec[WizardControl]
+	if wizard.step == WizardStepTarget {
+		moreActions = targetStepActions()
+	}
 	renderPicker(
 		frame,
 		area,
@@ -1570,6 +1616,7 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			selected:    selected,
 			control:     control,
 			nextEnabled: wizard.step != WizardStepTarget || targetAdvanceEnabled(dashboard, wizard),
+			moreActions: moreActions,
 		},
 		form,
 		surfaces,
@@ -1667,6 +1714,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		}
 		queuedEntries = detail.queuedPrompts
 	}
+	addMachineNote, _ := dashboard.addMachineNote(wizard)
 	renderReviewWizard(
 		frame,
 		area,
@@ -1677,6 +1725,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			project:          project,
 			projectNote:      projectNote,
 			targetID:         targetID,
+			addMachineNote:   addMachineNote,
 			allocation:       wizard.resourceAllocation,
 			mounts:           &wizard.mounts,
 			title:            reviewTitle,

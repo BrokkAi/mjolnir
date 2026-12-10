@@ -31,5 +31,17 @@ export default defineConfig({
     proxy: forward ? { '/api': forward, '/auth': forward } : undefined,
   },
   preview: { proxy: forward ? { '/api': forward, '/auth': forward } : undefined },
-  build: { outDir: 'dist', target: 'es2022', assetsInlineLimit: 0 },
+  build: {
+    outDir: 'dist',
+    target: 'es2022',
+    assetsInlineLimit: 0,
+    // Two documents: the window, and the terminal frame it embeds (see
+    // src/terminal/main.ts for why that is a document of its own).
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL('index.html', import.meta.url)),
+        terminal: fileURLToPath(new URL('terminal.html', import.meta.url)),
+      },
+    },
+  },
 });

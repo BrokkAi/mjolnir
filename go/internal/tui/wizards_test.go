@@ -4404,6 +4404,326 @@ func aMachineWithoutARuntimeKeepsTheTargetStepAndSaysWhy(t *testing.T) {
 	}
 }
 
+// wzPressAddMachine presses the open wizard's Add machine… from the
+// keyboard, as a person who tabbed to it would.
+func wzPressAddMachine(t testing.TB, dashboard *DashboardState) DashboardAction {
+	t.Helper()
+	switch mode := dashboard.mode.(type) {
+	case ModeNew:
+		mode.form.Focus(WizardControlAddMachine)
+	case ModeResume:
+		mode.form.Focus(WizardControlAddMachine)
+	default:
+		t.Fatalf("expected a wizard, got %T", mode)
+	}
+	return dashboard.HandleKey(key(tea.KeyEnter))
+}
+
+// wzNoWizardReturn fails t when the dashboard would open a wizard again now.
+func wzNoWizardReturn(t testing.TB, dashboard *DashboardState, context string) {
+	t.Helper()
+	if action, ok := dashboard.TakeWizardReturn(); ok {
+		t.Fatalf("%s: the wizard came back (%s) over %T", context, wzDebug(action), dashboard.mode)
+	}
+}
+
+// addMachineLeavesTheTargetStepForSettingsAndReturnsToIt: the target step
+// lists only where a session can run today, so it carries the way to add
+// somewhere else. Add machine… opens Settings on the prompt for the
+// machine's SSH destination; the destination names the machine and fills in
+// its host and user; and once Settings is saved the same wizard opens on its
+// target step again, with the check for what the machine runs asked for.
+func addMachineLeavesTheTargetStepForSettingsAndReturnsToIt(t *testing.T) {
+	dashboard := wzNewDashboard(standardLocalTargetsConfig(), core.NewStateState())
+	openNewSessionWizard(dashboard)
+	answerTargetChecks(dashboard, nil)
+	dashboard.HandleKey(key(tea.KeyEnter))
+	target := strings.Join(capturedDrawn(dashboard, 140, 40), "\n")
+	wzContains(t, target, "Add machine…     Next")
+
+	wzAction(t, wzPressAddMachine(t, dashboard), DashboardActionNone{})
+	prompt := strings.Join(capturedDrawn(dashboard, 140, 40), "\n")
+	wzContains(t, prompt, "SSH destination: user@host, or a Host from your SSH config")
+	wzNoWizardReturn(t, dashboard, "Settings is open")
+
+	dashboard.HandlePaste("dev@builder.example.test")
+	dashboard.HandleKey(key(tea.KeyEnter))
+	capturedDrawn(dashboard, 140, 40)
+	dialog := setupDialog(t, dashboard)
+	machine := setupValuePath(dialog.draft, "machines", "builder")
+	if !setupValueEqual(setupValueGet(machine, "host"), "builder.example.test") || !setupValueEqual(setupValueGet(machine, "user"), "dev") {
+		t.Fatalf("builder = %s", setupValueDisplay(machine))
+	}
+
+	// The check a picker asks for when it opens was answered above; the
+	// save asks again, for the machine it added.
+	if check := dashboard.TakeAvailabilityCheck(); check != nil {
+		t.Fatalf("a check was wanted before the save: %s", wzDebug(check))
+	}
+	save, ok := dashboard.HandleKey(setupCtrl('s')).(DashboardActionSaveSetup)
+	if !ok {
+		t.Fatal("Ctrl-S saves the draft")
+	}
+	wzNoWizardReturn(t, dashboard, "the save is in flight")
+	// The acknowledgement carries the controller's configuration, which the
+	// runtime feed has not brought up to the save yet.
+	dashboard.SetupSaved(save.Generation, *dashboard.config.Get(), nil)
+	wzNotice(t, dashboard, "Saved. Checking what builder can run…")
+	reopened, ok := dashboard.TakeWizardReturn()
+	if !ok {
+		t.Fatal("the wizard opens again once Settings has closed")
+	}
+	captureAction(reopened)
+	if _, check := dashboard.TakeAvailabilityCheck().(DashboardActionCheckAvailability); !check {
+		t.Fatal("the save asks what the new machine runs")
+	}
+	dashboard.HandleKey(key(tea.KeyEnter))
+	if step := newWizard(dashboard).step; step != WizardStepTarget {
+		t.Fatalf("step %v, want Target", step)
+	}
+	capturedDrawn(dashboard, 140, 40)
+	wzNoWizardReturn(t, dashboard, "the wizard has come back once")
+}
+
+// aSkippedTargetStepStillOffersAddMachineAndComesBackToTheStep: with one
+// runtime and nothing to size, the wizard skips its target step, which is
+// the only place it lists runtimes. The step it lands on then says where
+// the session runs and carries Add machine… itself.
+//
+// The save is acknowledged before the runtime feed delivers what it wrote,
+// so the wizard opens again against the configuration from before the
+// save, which still has one runtime. It must not skip the target step a
+// second time on that stale answer: the step is shown, and gains the
+// machine's runtimes when the configuration arrives.
+func aSkippedTargetStepStillOffersAddMachineAndComesBackToTheStep(t *testing.T) {
+	dashboard := wzNewDashboard(singleRawConfig(), core.NewStateState())
+	dashboard.beginNew()
+	if step := newWizard(dashboard).step; step != WizardStepProjectDirectory {
+		t.Fatalf("step %v, want ProjectDirectory", step)
+	}
+	project := strings.Join(capturedDrawn(dashboard, 100, 30), "\n")
+	wzContains(t, project, "the only runtime available")
+	wzContains(t, project, "Add machine…     Create")
+
+	wzAction(t, wzPressAddMachine(t, dashboard), DashboardActionNone{})
+	dashboard.HandlePaste("dev@builder.example.test")
+	check, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionDiscoverSetup)
+	if !ok || len(check.Machines) != 1 {
+		t.Fatalf("adding a machine asks it what it runs, got %#v", check)
+	}
+	builder, ok := check.Machines[0].Second.(core.MachineSsh)
+	if !ok {
+		t.Fatal("builder is an SSH machine")
+	}
+	runtime := core.TargetTemplateSshBare{
+		SSH:             builder.SSH,
+		Permissions:     core.PermissionModeGuardian,
+		WorkspacePrefix: core.DefaultWorkspacePrefix,
+	}
+	dashboard.SetupDiscovered(check.Generation, SetupDetection{
+		ProfileReadiness: map[string]*string{},
+		Scope:            DetectScopeRuntimes,
+		Config:           core.DefaultConfig(),
+		Machines: []wiretypes.MachineRuntimeProbe{{
+			MachineID: "builder",
+			Machine:   builder,
+			Finding: wiretypes.MachineFindingAnswered{
+				Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{{First: "builder", Second: runtime}},
+			},
+		}},
+	}, nil)
+	capturedDrawn(dashboard, 100, 30)
+
+	save, ok := dashboard.HandleKey(setupCtrl('s')).(DashboardActionSaveSetup)
+	if !ok {
+		t.Fatal("Ctrl-S saves the draft")
+	}
+	// Acknowledged with the controller's configuration, from before the save.
+	dashboard.SetupSaved(save.Generation, *dashboard.config.Get(), nil)
+	wzNotice(t, dashboard, "Saved. builder runs builder.")
+	reopened, ok := dashboard.TakeWizardReturn()
+	if !ok {
+		t.Fatal("the wizard opens again once Settings has closed")
+	}
+	captureAction(reopened)
+	wizard := newWizard(dashboard)
+	if wizard.step != WizardStepTarget || wizard.targetStepSkipped {
+		t.Fatalf("came back to step %v (target step skipped %t); the saved machine is on its way, so the target step is shown", wizard.step, wizard.targetStepSkipped)
+	}
+	capturedDrawn(dashboard, 100, 30)
+
+	// The runtime feed delivers what the save wrote.
+	configuration := singleRawConfig()
+	wzAddMachine(&configuration, "builder", builder)
+	configuration.Targets["builder"] = runtime
+	answer := availabilityAnswer(wzNewDashboard(configuration, core.NewStateState()), nil, nil)
+	dashboard.SetRuntimeConfig(configuration, core.NewSharedSnapshot(answer))
+	target := strings.Join(capturedDrawn(dashboard, 100, 30), "\n")
+	wzContains(t, target, "builder")
+	if dashboard.savedMachinePending() {
+		t.Fatal("the machine has arrived and is still awaited")
+	}
+}
+
+// Add machine… leaves the wizard for Settings, and Settings can close three
+// ways: saved, cancelled clean, or discarded through its own confirmation.
+// The wizard that was left opens again after each of them, and never while
+// Settings or that confirmation is still up. A Move comes back as a Move of
+// the same session, and a Resume as a Resume of it.
+func TestAddMachineReturnsToTheWizardHoweverSettingsCloses(t *testing.T) {
+	session := runningSession()
+	session.TargetTemplateID = "localhost"
+	session.ProjectDirectory = wzPtr("/work/project")
+	dashboard := dashboardWithSession(session)
+	dashboard.config.Set(standardLocalTargetsConfig())
+	dashboard.FocusSessions()
+	wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+	answerTargetChecks(dashboard, []string{"docker"})
+	dashboard.HandleKey(key(tea.KeyEnter))
+	if wizard := resumeWizard(dashboard); wizard.step != WizardStepTarget || !wizard.moving {
+		t.Fatalf("step %v (moving %t), want Move's target step", wizard.step, wizard.moving)
+	}
+
+	// Cancelled clean: Esc closes the prompt, then the page, then Settings.
+	wzPressAddMachine(t, dashboard)
+	for range 3 {
+		wzNoWizardReturn(t, dashboard, "Settings is open")
+		dashboard.HandleKey(key(tea.KeyEscape))
+	}
+	if _, ok := dashboard.TakeWizardReturn(); !ok {
+		t.Fatalf("the wizard does not come back from a cancelled Settings; the dashboard shows %T", dashboard.mode)
+	}
+	dashboard.HandleKey(key(tea.KeyEnter))
+	wizard := resumeWizard(dashboard)
+	if wizard.step != WizardStepTarget || !wizard.moving || wizard.sessionID != session.ID {
+		t.Fatalf("came back to step %v (moving %t) of %s, want Move's target step of %s", wizard.step, wizard.moving, wizard.sessionID, session.ID)
+	}
+
+	// Discarded: the draft holds a machine, so leaving asks first, and the
+	// wizard waits behind that question too.
+	wzPressAddMachine(t, dashboard)
+	dashboard.HandlePaste("builder")
+	dashboard.HandleKey(key(tea.KeyEnter))
+	// Esc leaves the machine's page, then Machines, then Settings.
+	for range 3 {
+		dashboard.HandleKey(key(tea.KeyEscape))
+	}
+	confirm, ok := dashboard.mode.(ModeConfirm)
+	if !ok {
+		t.Fatalf("leaving a changed draft asks first; the dashboard shows %T", dashboard.mode)
+	}
+	wzNoWizardReturn(t, dashboard, "the discard question is open")
+	dashboard.activateConfirmationButton(confirm.confirmation, 1)
+	if _, ok := dashboard.TakeWizardReturn(); !ok {
+		t.Fatalf("the wizard does not come back from a discarded Settings; the dashboard shows %T", dashboard.mode)
+	}
+	if wizard := resumeWizard(dashboard); !wizard.moving || wizard.sessionID != session.ID {
+		t.Fatalf("came back to moving %t of %s, want a Move of %s", wizard.moving, wizard.sessionID, session.ID)
+	}
+	if _, known := dashboard.config.Get().Machines["builder"]; known {
+		t.Fatal("a discarded draft added its machine")
+	}
+}
+
+// A machine saved from Settings is only useful through its runtimes, which
+// the next check adds, so the dashboard waits for that check's answer and
+// says why a machine that answered with none runs nothing. The save's
+// acknowledgement, the configuration and the check's answer reach the
+// dashboard on separate paths, so the reason must be reported whichever
+// arrives first, once, and not at all for a machine that gained a runtime.
+func TestASavedMachineReportsWhyItRunsNothingInEitherArrivalOrder(t *testing.T) {
+	builder := core.MachineSsh{
+		SSH:             core.SshConnection{Host: "builder.example.test", ExtraArgs: []string{}},
+		WorkspacePrefix: core.DefaultWorkspacePrefix,
+	}
+	// saveBuilder adds builder in Settings and saves, up to the save's
+	// acknowledgement, which the caller delivers.
+	saveBuilder := func(t *testing.T) (*DashboardState, uint64) {
+		dashboard := wzNewDashboard(standardLocalTargetsConfig(), core.NewStateState())
+		answerTargetChecks(dashboard, nil)
+		dashboard.TakeAvailabilityCheck()
+		dashboard.beginAddMachine()
+		dashboard.HandlePaste("builder.example.test")
+		dashboard.HandleKey(key(tea.KeyEnter))
+		save, ok := dashboard.HandleKey(setupCtrl('s')).(DashboardActionSaveSetup)
+		if !ok {
+			t.Fatal("Ctrl-S saves the draft")
+		}
+		return dashboard, save.Generation
+	}
+	// feed is one runtime feed frame: the configuration with builder and
+	// runtimes in it, and a check's answer in which builder did not answer
+	// when unreachable, and docker was never installed when withoutDocker.
+	feed := func(dashboard *DashboardState, unreachable, withoutDocker bool, runtimes map[string]core.TargetTemplate) {
+		configuration := standardLocalTargetsConfig()
+		wzAddMachine(&configuration, "builder", builder)
+		maps.Copy(configuration.Targets, runtimes)
+		var uninstalled, machines []string
+		if withoutDocker {
+			uninstalled = []string{"docker"}
+		}
+		if unreachable {
+			machines = []string{"builder"}
+		}
+		// The fixture answers for the configuration it is asked about.
+		answer := availabilityAnswer(wzNewDashboard(configuration, core.NewStateState()), uninstalled, machines)
+		dashboard.SetRuntimeConfig(configuration, core.NewSharedSnapshot(answer))
+	}
+	const reason = "Machine builder has no runtime: it did not answer."
+	const checking = "Saved. Checking what builder can run…"
+
+	t.Run("acknowledgement, then configuration, then answer", func(t *testing.T) {
+		dashboard, generation := saveBuilder(t)
+		dashboard.SetupSaved(generation, *dashboard.config.Get(), nil)
+		wzNotice(t, dashboard, checking)
+		if _, check := dashboard.TakeAvailabilityCheck().(DashboardActionCheckAvailability); !check {
+			t.Fatal("the save asks what the new machine runs")
+		}
+		feed(dashboard, false, false, nil)
+		wzNotice(t, dashboard, checking)
+		feed(dashboard, true, false, nil)
+		notice, _ := dashboard.Notice()
+		wzContains(t, notice, reason)
+		// Said once: a later frame that still has no runtime for it does
+		// not say it again.
+		feed(dashboard, true, true, nil)
+		said := 0
+		for _, record := range dashboard.notices.History() {
+			if strings.Contains(record.Text, reason) {
+				said++
+			}
+		}
+		if said != 1 {
+			t.Fatalf("the reason was reported %d times, want once", said)
+		}
+	})
+
+	t.Run("configuration and answer, then acknowledgement", func(t *testing.T) {
+		dashboard, generation := saveBuilder(t)
+		feed(dashboard, true, false, nil)
+		if notice, _ := dashboard.Notice(); strings.Contains(notice, "no runtime") {
+			t.Fatalf("the reason was reported before the save was acknowledged: %s", notice)
+		}
+		dashboard.SetupSaved(generation, *dashboard.config.Get(), nil)
+		notice, _ := dashboard.Notice()
+		wzContains(t, notice, reason)
+	})
+
+	t.Run("a machine that gained a runtime is not reported", func(t *testing.T) {
+		dashboard, generation := saveBuilder(t)
+		dashboard.SetupSaved(generation, *dashboard.config.Get(), nil)
+		feed(dashboard, false, false, map[string]core.TargetTemplate{"builder": core.TargetTemplateSshBare{
+			SSH:             builder.SSH,
+			Permissions:     core.PermissionModeGuardian,
+			WorkspacePrefix: builder.WorkspacePrefix,
+		}})
+		wzNotice(t, dashboard, checking)
+		if len(dashboard.awaitedMachines) != 0 {
+			t.Fatalf("still waiting for %v", dashboard.awaitedMachines)
+		}
+	})
+}
+
 // Hard-won: 2c467ecc9: shortened picker reasons dropped the recovery steps from blocking notices
 func TestUnreachableOnlyTargetBlockingNoticeKeepsRemediation(t *testing.T) {
 	configuration := config()
@@ -5926,6 +6246,7 @@ func TestGoldenWizardTargetStep(t *testing.T) {
 		{"new_session_prefers_interactive_choices_over_newer_unattended_sessions", newSessionPrefersInteractiveChoicesOverNewerUnattendedSessions},
 		{"new_session_skips_the_target_step_when_only_one_target_is_offered", newSessionSkipsTheTargetStepWhenOnlyOneTargetIsOffered},
 		{"a_machine_without_a_runtime_keeps_the_target_step_and_says_why", aMachineWithoutARuntimeKeepsTheTargetStepAndSaysWhy},
+		{"add_machine_leaves_the_target_step_for_settings_and_returns_to_it", addMachineLeavesTheTargetStepForSettingsAndReturnsToIt},
 		{"new_session_shows_the_target_step_when_a_second_target_may_be_chosen", newSessionShowsTheTargetStepWhenASecondTargetMayBeChosen},
 		{"a_lone_container_target_keeps_its_step_for_sizing", aLoneContainerTargetKeepsItsStepForSizing},
 		{"resume_raw_legacy_offers_daemon_decision", resumeRawLegacyOffersDaemonDecision},
@@ -5943,6 +6264,7 @@ func TestGoldenSingleChoiceFastPaths(t *testing.T) {
 		{"single_profile_and_raw_target_create_from_project_without_confirm", singleProfileAndRawTargetCreateFromProjectWithoutConfirm},
 		{"single_profile_keeps_container_sizing_and_confirm", singleProfileKeepsContainerSizingAndConfirm},
 		{"single_profile_raw_resume_starts_checks_without_confirm", singleProfileRawResumeStartsChecksWithoutConfirm},
+		{"a_skipped_target_step_still_offers_add_machine_and_comes_back_to_the_step", aSkippedTargetStepStillOffersAddMachineAndComesBackToTheStep},
 	})
 }
 

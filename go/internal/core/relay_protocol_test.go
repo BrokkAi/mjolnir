@@ -1145,3 +1145,120 @@ func TestBusyReasonDetailsAreCompatibleBothWays(t *testing.T) {
 		}
 	}
 }
+
+// The session terminal is spoken from protocol 115 on, and what a daemon
+// sends an older worker is unchanged by it: an idle reservation that is not
+// marked as unrequested is the same bytes as before, which a worker
+// that refuses unknown fields still accepts.
+func TestSessionTerminalRequiresProtocol115AndLeavesOlderReservationsUnchanged(t *testing.T) {
+	request := RelayRequestSessionTerminal{Operation: RelaySessionTerminalRead, TerminalID: "t", After: 7}
+	if got := RelayRequestMethodName(request); got != "session_terminal" {
+		t.Fatalf("method %q", got)
+	}
+	if RelayRequestSupportedAt(request, RelaySessionTerminalProtocol-1) || !RelayRequestSupportedAt(request, RelaySessionTerminalProtocol) {
+		t.Fatalf("a session terminal request must need protocol %d exactly", RelaySessionTerminalProtocol)
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := UnmarshalRelayRequestJSON(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := decoded.(RelayRequestSessionTerminal); !ok || got != request {
+		t.Fatalf("decoded %#v", decoded)
+	}
+	failure := "no pseudo-terminal"
+	payload := RelayResponsePayloadSessionTerminal{TerminalID: "t", Offset: 7, Data: "aGk=", Reset: true, Exited: true, ExitCode: 3, Failure: &failure}
+	encoded, err = json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedPayload, err := UnmarshalRelayResponsePayloadJSON(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := decodedPayload.(RelayResponsePayloadSessionTerminal); !ok || got.TerminalID != "t" || got.Offset != 7 || got.Data != "aGk=" || !got.Reset || !got.Exited || got.ExitCode != 3 || got.Failure == nil || *got.Failure != failure {
+		t.Fatalf("decoded %#v", decodedPayload)
+	}
+
+	plain, err := json.Marshal(RelayRequestReserveIdle{CommandID: "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(plain) != `{"method":"reserve_idle","params":{"command_id":"c"}}` {
+		t.Fatalf("a reservation an older worker must still accept changed: %s", plain)
+	}
+	marked, err := json.Marshal(RelayRequestReserveIdle{CommandID: "c", Unrequested: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := UnmarshalRelayRequestJSON(marked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := reservation.(RelayRequestReserveIdle); !ok || !got.Unrequested || got.CommandID != "c" {
+		t.Fatalf("decoded %#v", reservation)
+	}
+}
+
+// The unreadable-history flag rides the Desynchronized detail: present it
+// decodes true, absent (an older worker) it decodes false, and an older
+// build without the field still decodes the flagged detail.
+func TestDesynchronizedDetailUnreadableHistoryFlag(t *testing.T) {
+	base := `"kind":"desynchronized","requested_after":2,"requested_digest":"prev","earliest_available":3,"earliest_digest":"next","latest":3,"latest_digest":"next"`
+	for _, row := range []struct {
+		json string
+		want bool
+	}{
+		{`{` + base + `,"unreadable_history":true}`, true},
+		{`{` + base + `}`, false},
+	} {
+		decoded, err := UnmarshalRelayErrorDetailJSON([]byte(row.json))
+		if err != nil {
+			t.Fatal(err)
+		}
+		detail, ok := decoded.(RelayErrorDetailDesynchronized)
+		if !ok {
+			t.Fatalf("wrong detail %#v", decoded)
+		}
+		if detail.UnreadableHistory != row.want {
+			t.Fatalf("%s: UnreadableHistory = %v, want %v", row.json, detail.UnreadableHistory, row.want)
+		}
+	}
+	// An older build's struct has no such field; the flagged detail must
+	// still decode there (unknown keys ignored), or this field could not
+	// ship in the detail.
+	type legacyDesynchronized struct {
+		RequestedAfter    uint64 `json:"requested_after"`
+		RequestedDigest   string `json:"requested_digest"`
+		EarliestAvailable uint64 `json:"earliest_available"`
+		EarliestDigest    string `json:"earliest_digest"`
+		Latest            uint64 `json:"latest"`
+		LatestDigest      string `json:"latest_digest"`
+	}
+	var legacy legacyDesynchronized
+	if err := json.Unmarshal([]byte(`{`+base+`,"unreadable_history":true}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.EarliestAvailable != 3 {
+		t.Fatalf("legacy decode = %+v", legacy)
+	}
+	// Encoding omits the flag when false, as omitempty promises, so an
+	// ordinary desynchronization stays byte-identical to older builds.
+	encoded, err := relayMarshalJSON(RelayErrorDetailDesynchronized{RequestedAfter: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "unreadable_history") {
+		t.Fatalf("unflagged detail carries the flag: %s", encoded)
+	}
+	flagged, err := relayMarshalJSON(RelayErrorDetailDesynchronized{UnreadableHistory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(flagged), `"unreadable_history":true`) {
+		t.Fatalf("flagged detail missing the flag: %s", flagged)
+	}
+}

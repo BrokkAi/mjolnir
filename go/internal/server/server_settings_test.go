@@ -229,6 +229,11 @@ func TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel(t *testing
 		{editURI, `{"page": ["subagents", "straightforward", "1"], "edit": {"kind": "set", "path": ["subagents", "straightforward", "1", "model"], "choice": "sonnet"}}`},
 		{saveURI, `{"page": ["subagents", "straightforward", "1"]}`},
 		{editURI, `{"page": ["subagents", "straightforward", "1"], "edit": {"kind": "remove", "path": ["subagents", "straightforward", "1"]}}`},
+		// Machines asks for an SSH destination where other collections ask
+		// for a name: the page says so, and the destination names the
+		// machine after its host and fills in the host and the user.
+		{pageURI, `{"path": ["machines"]}`},
+		{editURI, `{"page": ["machines"], "edit": {"kind": "add", "path": ["machines"], "name": "ops@builder.example.test"}}`},
 		{saveURI, `{"page": ["subagents", "straightforward"]}`},
 	}
 	saves := 0

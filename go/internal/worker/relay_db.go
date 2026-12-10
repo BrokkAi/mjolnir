@@ -247,45 +247,68 @@ type relayRawOutboxPage struct {
 
 // unreadableRelayOutbox is an outbox that cannot be served as it stands:
 // recoverAfter is the ordinal after which a controller can resume past the
-// damage (see recoveryCursorAfter).
+// damage (see recoveryCursorAfter). When unreadableOrdinal is set instead,
+// the event there unmarshals and matches its row but fails its own digest
+// check: unreadableDigest is the row's stored digest, and a controller can
+// resume after that ordinal with it (validateCursor reads the same stored
+// digest; v1 successors link to it).
 type unreadableRelayOutbox struct {
-	recoverAfter uint64
-	detail       string
+	recoverAfter      uint64
+	unreadableOrdinal uint64
+	unreadableDigest  string
+	detail            string
 }
 
 func (e *unreadableRelayOutbox) Error() string { return e.detail }
 
+// skipsSelfInvalidEvent reports whether the damage is one self-invalid
+// event a controller can tombstone and resume after.
+func (e *unreadableRelayOutbox) skipsSelfInvalidEvent() bool { return e.unreadableOrdinal != 0 }
+
 // decode parses each row and validates it: its own digest, the ordinal and
 // digest the row carries, and the link to the event before it, starting from
 // the cursor the page was read after. A row that fails is an
-// unreadableRelayOutbox that names where to resume.
+// unreadableRelayOutbox that names where to resume; the page returned with
+// it is the readable prefix before the damage, ending at the last good
+// event (the attach path serves that prefix when the damage is one
+// self-invalid event; other callers see only the error).
 func (p relayRawOutboxPage) decode(afterOrdinal uint64, afterDigest string) (relayOutboxPage, error) {
 	ordinal := afterOrdinal
 	digest := afterDigest
 	events := make([]core.RelayEvent, 0, len(p.payloads))
 	for _, row := range p.payloads {
-		decoded := func() (core.RelayEvent, error) {
-			var event core.RelayEvent
-			if err := json.Unmarshal(row.payload, &event); err != nil {
-				return event, err
-			}
-			if err := core.ValidateRelayEventSelf(&event); err != nil {
-				return event, err
-			}
+		var event core.RelayEvent
+		err := json.Unmarshal(row.payload, &event)
+		// Every check but the event's own digest runs first, and only a
+		// digest mismatch (not an unsupported format or other structural
+		// error) sets selfInvalid, so it means the row's bytes are damaged
+		// and nothing else is wrong with it.
+		selfInvalid := false
+		if err == nil {
 			if event.Ordinal != row.ordinal || event.Digest != row.digest {
-				return event, errors.New("outbox row metadata mismatch")
+				err = errors.New("outbox row metadata mismatch")
+			} else if err = core.ValidateRelayEventLink(ordinal, digest, &event); err == nil {
+				if err = core.ValidateRelayEventSelf(&event); err != nil {
+					var mismatch *core.RelayEventDigestMismatch
+					selfInvalid = errors.As(err, &mismatch)
+				}
 			}
-			if err := core.ValidateRelayEvent(ordinal, digest, &event); err != nil {
-				return event, err
-			}
-			return event, nil
 		}
-		event, err := decoded()
 		if err != nil {
-			return relayOutboxPage{}, &unreadableRelayOutbox{
+			corrupt := &unreadableRelayOutbox{
 				recoverAfter: row.ordinal,
 				detail:       fmt.Sprintf("unreadable outbox event: %v", err),
 			}
+			// Only a row that is in place in the chain and fails nothing
+			// but its own digest check (the Rust-written float case) can
+			// be tombstoned by ordinal and stored digest; other damage
+			// keeps the recovery-cursor refusal.
+			if selfInvalid {
+				corrupt.unreadableOrdinal = row.ordinal
+				corrupt.unreadableDigest = row.digest
+			}
+			prefix := relayOutboxPage{events: events, throughOrdinal: ordinal, throughDigest: digest}
+			return prefix, corrupt
 		}
 		ordinal = event.Ordinal
 		digest = event.Digest

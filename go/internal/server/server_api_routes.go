@@ -33,6 +33,12 @@ import (
 //	/settings/page => POST render_settings_page [named_body_limit(MAX_SETTINGS_BODY_BYTES)]
 //	/settings/edit => POST edit_settings [named_body_limit(MAX_SETTINGS_BODY_BYTES)]
 //	/settings/save => POST save_settings [named_body_limit(MAX_SETTINGS_BODY_BYTES)]
+//	/viewer/web-access => GET web_access [require_session]
+//	/viewer/sessions/{session_id}/terminal => POST attach_session_terminal [require_session]
+//	/viewer/sessions/{session_id}/terminal/{terminal_id}/input => POST session_terminal_input [require_session]
+//	/viewer/sessions/{session_id}/terminal/{terminal_id} => DELETE end_session_terminal [require_session]
+//	/viewer/audio/transcription-status => GET transcription_status [require_session]
+//	/viewer/audio/transcribe => POST transcribe_audio [require_session, named_body_limit(25 * 1024 * 1024)]
 //	/push/key => GET push_key
 //	/push/status => GET push_device_status
 //	/snapshot => GET viewer::snapshot
@@ -136,6 +142,20 @@ func router(state *serverState) *Router {
 		Route(post, "/settings/page", renderSettingsPage, namedBodyLimit(maxSettingsBodyBytes)).
 		Route(post, "/settings/edit", editSettings, namedBodyLimit(maxSettingsBodyBytes)).
 		Route(post, "/settings/save", saveSettings, namedBodyLimit(maxSettingsBodyBytes)).
+		RouteLayer(requireSession)
+	// What only the person at a signed-in viewer may do: read the phone
+	// sign-in details (the viewer code and the QR login URL are credentials),
+	// dictate through the daemon's transcription, and hold a shell in a
+	// session's working directory. The terminal `mj` reaches the first two
+	// backends on its loopback routes; an API token reaches none of them.
+	viewerOnly := NewRouter().
+		Route(get, "/viewer/web-access", webAccess).
+		Route(post, "/viewer/sessions/{session_id}/terminal", attachSessionTerminal).
+		Route(post, "/viewer/sessions/{session_id}/terminal/{terminal_id}/input", sessionTerminalInput).
+		Route(delete, "/viewer/sessions/{session_id}/terminal/{terminal_id}", endSessionTerminal).
+		Route(get, "/viewer/audio/transcription-status", transcriptionStatus).
+		// The same documented upload limit as the terminal's route.
+		Route(post, "/viewer/audio/transcribe", transcribeAudio, namedBodyLimit(25*1024*1024)).
 		RouteLayer(requireSession)
 
 	promptBody := namedBodyLimit(maxPromptTextBodyBytes)
@@ -243,6 +263,7 @@ func router(state *serverState) *Router {
 		Route(post, "/wiki/sessions/{wiki_id}/restore", wikiRestore).
 		RouteLayer(requireAPIAuth).
 		Merge(settings).
+		Merge(viewerOnly).
 		Route(get, "/prove", proveHTTPIdentity).
 		// Outside the auth layers so a 401 carries the version header too: a
 		// client must be able to tell "wrong token" from "wrong server".

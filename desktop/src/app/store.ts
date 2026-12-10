@@ -14,10 +14,12 @@ interface Saved {
   panel: PanelMode | null;
   sidebarWidth: number;
   panelWidth: number;
+  /** Height of the terminal drawer, in pixels. */
+  terminalHeight: number;
 }
 
 const KEY = 'mj-desktop-layout';
-const DEFAULTS: Saved = { groupBy: 'attention', sidebarOpen: true, panel: null, sidebarWidth: 320, panelWidth: 520 };
+const DEFAULTS: Saved = { groupBy: 'attention', sidebarOpen: true, panel: null, sidebarWidth: 320, panelWidth: 520, terminalHeight: 280 };
 
 function load(): Saved {
   try {
@@ -27,6 +29,17 @@ function load(): Saved {
   }
 }
 
+/** An open session actions menu: whose it is, what opened it, and where it hangs. */
+export interface SessionMenuAnchor {
+  sessionId: string;
+  /** A row's menu also offers what the conversation header shows as buttons. */
+  from: 'row' | 'header';
+  x: number;
+  y: number;
+  /** `end` hangs the menu's right edge from x (under a button); `start` its left edge (at the pointer). */
+  align: 'start' | 'end';
+}
+
 interface DesktopState extends Saved {
   /** The session in the second pane, when the view is split. */
   splitId: string | null;
@@ -34,15 +47,27 @@ interface DesktopState extends Saved {
   filter: string;
   /** Explicit fold choices; absent means "use the default for this row". */
   collapsed: Record<string, boolean>;
-  shellOpen: boolean;
+  /** The terminal drawer is showing. Closing it hides the terminals; their shells run on. */
+  terminalOpen: boolean;
+  /** Sessions whose terminal was opened in this window, each in its own frame. */
+  terminals: string[];
   paletteOpen: boolean;
+  phoneOpen: boolean;
   shortcutsOpen: boolean;
+  /** The one open session actions menu, whichever control opened it. */
+  sessionMenu: SessionMenuAnchor | null;
+  /** The session whose Push branch dialog is open. It outlives the menu that opened it. */
+  pushBranchFor: string | null;
 
   open: (id: string, inSplit?: boolean) => void;
   closeSplit: () => void;
   focus: (pane: 'main' | 'split') => void;
   set: (patch: Partial<DesktopState>) => void;
   setCollapsed: (key: string, value: boolean) => void;
+  /** Start a shell for the session unless it has one. */
+  openTerminal: (id: string) => void;
+  /** Remove the session's terminal frame, once its shell has been ended or its session has stopped. */
+  endTerminal: (id: string) => void;
 }
 
 export const useDesktop = create<DesktopState>((set, get) => ({
@@ -51,9 +76,13 @@ export const useDesktop = create<DesktopState>((set, get) => ({
   focused: 'main',
   filter: '',
   collapsed: {},
-  shellOpen: false,
+  terminalOpen: false,
+  terminals: [],
   paletteOpen: false,
+  phoneOpen: false,
   shortcutsOpen: false,
+  sessionMenu: null,
+  pushBranchFor: null,
 
   open(id, inSplit) {
     const { focused, splitId } = get();
@@ -79,9 +108,9 @@ export const useDesktop = create<DesktopState>((set, get) => ({
   },
   set(patch) {
     set(patch);
-    const { groupBy, sidebarOpen, panel, sidebarWidth, panelWidth } = get();
+    const { groupBy, sidebarOpen, panel, sidebarWidth, panelWidth, terminalHeight } = get();
     try {
-      localStorage.setItem(KEY, JSON.stringify({ groupBy, sidebarOpen, panel, sidebarWidth, panelWidth } satisfies Saved));
+      localStorage.setItem(KEY, JSON.stringify({ groupBy, sidebarOpen, panel, sidebarWidth, panelWidth, terminalHeight } satisfies Saved));
     } catch {
       // Layout is a convenience; a full or disabled store only loses it.
     }
@@ -89,9 +118,15 @@ export const useDesktop = create<DesktopState>((set, get) => ({
   setCollapsed(key, value) {
     set({ collapsed: { ...get().collapsed, [key]: value } });
   },
+  openTerminal(id) {
+    if (!get().terminals.includes(id)) set({ terminals: [...get().terminals, id] });
+  },
+  endTerminal(id) {
+    set({ terminals: get().terminals.filter(item => item !== id) });
+  },
 }));
 
-/** The session the side panel and shell drawer describe: the focused pane's. */
+/** The session the side panel and the terminal drawer describe: the focused pane's. */
 export function useFocusedSessionId(): string | null {
   const mainId = useUiStore(state => (state.route.name === 'conversation' ? state.route.sessionId : null));
   const splitId = useDesktop(state => state.splitId);

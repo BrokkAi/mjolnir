@@ -788,7 +788,18 @@ const (
 	// WorkerReplacementOther is an explicit replacement or another operation
 	// that needs idle admission.
 	WorkerReplacementOther
+	// WorkerReplacementIdlePark is the parking of a sub-agent that has gone
+	// idle. It is decided as WorkerReplacementOther is, except that, like an
+	// automatic upgrade, nobody asked for it (see Unrequested).
+	WorkerReplacementIdlePark
 )
+
+// Unrequested reports whether nobody asked for the replacement: Mjolnir
+// decided on it by itself. Such a replacement waits for work a person holds
+// open that cannot be started again, a session terminal's shell.
+func (r WorkerReplacement) Unrequested() bool {
+	return r != WorkerReplacementOther
+}
 
 // IdleContext is what an idle verdict is asked for: which harness, which
 // replacement, and what the caller already knows or tolerates. Every question

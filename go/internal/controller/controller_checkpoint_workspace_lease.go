@@ -32,6 +32,10 @@ type IdleWorkspaceLease struct {
 	replacement core.WorkerReplacement
 	readyCursor core.RelayCursor
 	workerOwner *store.WorkerPermit
+	// unverified: the lease's connection is the actor's bare client holding
+	// ReserveIdle without any sync. No snapshot verification is possible
+	// or needed; the lease is only stopped under, replaced, or dropped.
+	unverified bool
 }
 
 // withTimeout is `tokio::time::timeout(limit, work).await.context(message)?`:
@@ -121,6 +125,69 @@ func idleWorkspaceLeaseAcquireForReplacement(ctx context.Context, admission *cor
 	return *acquired, true, nil
 }
 
+// IdleWorkspaceLeaseAcquireUnverified reserves an idle worker whose events
+// failed verification, without syncing them. The actor takes the ReserveIdle
+// hold itself on a bare connection (hello and Status only); this keeps that
+// connection open as the lease until the stop is confirmed, and never syncs.
+func IdleWorkspaceLeaseAcquireUnverified(ctx context.Context, admission *core.SessionAdmission, handle *sessionruntime.ManagedSessionHandle, harness core.HarnessKind) (IdleWorkspaceLease, bool, error) {
+	workerOwner, err := store.WorkerPermitAcquire(ctx, handle.ID(), admission)
+	if err != nil {
+		return IdleWorkspaceLease{}, false, err
+	}
+	handedOn := false
+	defer func() {
+		if !handedOn {
+			workerOwner.Release()
+		}
+	}()
+	acquired, err := withTimeout(ctx, idleWorkerReservationTimeout, "idle worker reservation timed out; worker was left running",
+		func(ctx context.Context) (*IdleWorkspaceLease, error) {
+			lease, err := handle.LeaseIdleConnectionUnverified(ctx, harness, core.WorkerReplacementAutomaticUpgrade, admission)
+			if err != nil {
+				return nil, err
+			}
+			if lease == nil {
+				return nil, nil
+			}
+			if lease.Unverified {
+				return &IdleWorkspaceLease{
+					lease:       lease,
+					commandID:   lease.BarrierCommandID,
+					harness:     harness,
+					replacement: core.WorkerReplacementAutomaticUpgrade,
+					readyCursor: lease.BarrierReadyCursor,
+					workerOwner: workerOwner,
+					unverified:  true,
+				}, nil
+			}
+			commandID, readyCursor, reserved, err := idleWorkspaceLeaseReserveConnectionForUpgrade(ctx, lease.ConnectionMut(), harness, core.WorkerReplacementAutomaticUpgrade)
+			if err != nil {
+				lease.Close()
+				return nil, err
+			}
+			if !reserved {
+				lease.Close()
+				return nil, nil
+			}
+			return &IdleWorkspaceLease{
+				lease:       lease,
+				commandID:   commandID,
+				harness:     harness,
+				replacement: core.WorkerReplacementAutomaticUpgrade,
+				readyCursor: readyCursor,
+				workerOwner: workerOwner,
+			}, nil
+		})
+	if err != nil {
+		return IdleWorkspaceLease{}, false, err
+	}
+	if acquired == nil {
+		return IdleWorkspaceLease{}, false, nil
+	}
+	handedOn = true
+	return *acquired, true, nil
+}
+
 // The same atomic idle/barrier handshake for managed and recovery connections.
 // Rust: `IdleWorkspaceLease::reserve_connection_for_upgrade`.
 func idleWorkspaceLeaseReserveConnectionForUpgrade(ctx context.Context, connection *sessionruntime.StandaloneSession, harness core.HarnessKind, replacement core.WorkerReplacement) (string, core.RelayCursor, bool, error) {
@@ -144,8 +211,12 @@ func idleWorkspaceLeaseReserveConnectionForUpgrade(ctx context.Context, connecti
 			preparationFailed := operational.HarnessPreparationFailed()
 			facts := operational.Facts()
 			legacyGoal := protocol >= 21 && protocol < core.RelayIdleGoalIntentProtocol && facts.GoalActive
+			// A replacement nobody asked for must not end a shell a person
+			// holds open in the session terminal. The worker decides that
+			// with the reservation, so the reservation says which kind it is.
+			unrequested := replacement.Unrequested()
 			if !preparationFailed && protocol >= 21 && !legacyGoal {
-				reserved, err := connection.ReserveIdle(ctx, commandID)
+				reserved, err := connection.ReserveIdle(ctx, commandID, unrequested)
 				if err != nil {
 					return reservation{}, err
 				}
@@ -196,8 +267,12 @@ func idleWorkspaceLeaseReserveConnectionForUpgrade(ctx context.Context, connecti
 					// ReserveIdle's barrier. Confirm it without the old goal
 					// predicate, while still checking private reviewer work.
 					// The pending/active barrier prevents new reviewer admission.
-					if legacyGoal && !preparationFailed {
-						confirmed, err := connection.ReserveIdle(ctx, commandID)
+					// A worker whose harness preparation failed still hosts the
+					// session terminal, and took the bootstrap path above,
+					// which did not ask it about one.
+					terminalUnasked := preparationFailed && unrequested && protocol >= core.RelaySessionTerminalProtocol
+					if (legacyGoal && !preparationFailed) || terminalUnasked {
+						confirmed, err := connection.ReserveIdle(ctx, commandID, unrequested)
 						if err != nil {
 							return reservation{}, err
 						}
@@ -244,24 +319,41 @@ func idleWorkspaceLeaseVerifyReservedSnapshot(ctx context.Context, connection *s
 	if err != nil {
 		return core.ManagedSessionSnapshot{}, false, err
 	}
-	published := snapshot.Operational.Get().CheckpointReady
-	if !checkpointBarrierIsReady(&snapshot, commandID) || published == nil || *published != *readyCursor {
-		return core.ManagedSessionSnapshot{}, false, nil
-	}
-	if err := validateCheckpointBarrierSnapshot(&snapshot, commandID, readyCursor); err != nil {
-		if CheckpointWasDeferred(err) {
-			return core.ManagedSessionSnapshot{}, false, nil
-		}
+	verified, err := reservedBarrierValid(snapshot.Operational.Get(), harness, replacement, commandID, readyCursor)
+	if err != nil {
 		return core.ManagedSessionSnapshot{}, false, err
 	}
-	holdingBarrier := core.NewIdleContext(harness, replacement).HoldingBarrier()
-	idle := snapshot.Operational.Get().IdleFor(&holdingBarrier, core.EpochMillis()).IsIdle()
-	// The caller reads the worker's facts, not the barrier that holds them.
-	snapshot.Operational.Mut().CheckpointBarrier = nil
-	if !idle {
+	if !verified {
 		return core.ManagedSessionSnapshot{}, false, nil
 	}
+	// The caller reads the worker's facts, not the barrier that holds them.
+	snapshot.Operational.Mut().CheckpointBarrier = nil
 	return snapshot, true, nil
+}
+
+// reservedBarrierValid is the final check before a reserved worker is
+// stopped, over one operational state: the barrier still publishes its
+// ready cursor for commandID, no harness turn started after that cursor,
+// and the worker is idle behind the holding barrier. The synced verifier
+// feeds it a synced snapshot's state; the unverified swap feeds it a
+// fresh Status from the lease's bare connection. A false result with no
+// error means defer (the worker started work, or its barrier moved); a
+// non-deferred validation error propagates, as it always has here.
+func reservedBarrierValid(operational *core.RelayOperationalState, harness core.HarnessKind, replacement core.WorkerReplacement, commandID string, readyCursor *core.RelayCursor) (bool, error) {
+	if !sessionruntime.CheckpointBarrierReadyOn(operational, commandID) || operational.CheckpointReady == nil || *operational.CheckpointReady != *readyCursor {
+		return false, nil
+	}
+	if err := validateCheckpointBarrierOn(operational, commandID, readyCursor); err != nil {
+		if CheckpointWasDeferred(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	holdingBarrier := core.NewIdleContext(harness, replacement).HoldingBarrier()
+	if !operational.IdleFor(&holdingBarrier, core.EpochMillis()).IsIdle() {
+		return false, nil
+	}
+	return true, nil
 }
 
 // The replacement worker's connection takes the lease's place, the lease goes
@@ -415,7 +507,5 @@ func (i *IdleWorkspaceLease) Release(ctx context.Context) error {
 }
 
 func checkpointBarrierIsReady(snapshot *core.ManagedSessionSnapshot, commandID string) bool {
-	operational := snapshot.Operational.Get()
-	return operational.CheckpointBarrier != nil && *operational.CheckpointBarrier == commandID &&
-		operational.CheckpointReady != nil
+	return sessionruntime.CheckpointBarrierReadyOn(snapshot.Operational.Get(), commandID)
 }

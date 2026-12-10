@@ -219,6 +219,15 @@ func (j *OwnedJob) captureProcesses(processes map[uint32]windows.Handle) error {
 	}
 }
 
+// Terminate terminates every process in the job without waiting for them to
+// exit, for an owner that waits on the process it started.
+func (j *OwnedJob) Terminate(exitCode uint32) error {
+	if err := windows.TerminateJobObject(windows.Handle(j.handle), exitCode); err != nil {
+		return fmt.Errorf("terminate job: %w", err)
+	}
+	return nil
+}
+
 // TerminateAndWait terminates every process in the job and waits, up to
 // timeout, for the job to empty and for each process that was ever seen in it
 // to exit.

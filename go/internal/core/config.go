@@ -1587,6 +1587,8 @@ func (i ImagesConfig) isDefault() bool { return i.Repository == nil && len(i.Bun
 // actually look like. Machines is carried through from the file so the
 // Settings screen can edit hosts directly.
 type Config struct {
+	// Language is the language the interface is shown in.
+	Language     LanguageChoice
 	SessionsSide SessionsSide
 	// SidebarSize is the shared Sessions sidebar size, independent of the
 	// selected workspace.
@@ -1673,6 +1675,7 @@ type storedConfig struct {
 	// ShowStoppedSessions is a retired session filter. Files written before
 	// version 7 may still carry it, so it is accepted and dropped.
 	ShowStoppedSessions bool           `json:"show_stopped_sessions" toml:"show_stopped_sessions"`
+	Language            LanguageChoice `json:"language" toml:"language"`
 	SessionsSide        SessionsSide   `json:"sessions_side" toml:"sessions_side"`
 	SidebarSize         PaneSize       `json:"sidebar_size" toml:"sidebar_size"`
 	Advanced            AdvancedConfig `json:"advanced" toml:"advanced"`
@@ -1709,6 +1712,7 @@ type storedConfig struct {
 // order.
 func (s storedConfig) MarshalJSON() ([]byte, error) {
 	var object serdeObject
+	object.fieldUnless(s.Language.isDefault(), "language", s.Language)
 	object.fieldUnless(s.SessionsSide.isDefault(), "sessions_side", s.SessionsSide)
 	object.fieldUnless(s.SidebarSize.IsDefault(), "sidebar_size", s.SidebarSize)
 	object.fieldUnless(s.Advanced.isDefault(), "advanced", s.Advanced)
@@ -1743,6 +1747,7 @@ func (s *storedConfig) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	value := storedConfig{
+		Language:     DefaultLanguageChoice(),
 		SessionsSide: DefaultSessionsSide(),
 		SidebarSize:  PaneSizeStandard,
 		Advanced:     DefaultAdvancedConfig(),
@@ -1768,6 +1773,7 @@ func (s *storedConfig) UnmarshalJSON(data []byte) error {
 	}
 	plain := map[string]any{
 		"show_stopped_sessions": &value.ShowStoppedSessions,
+		"language":              &value.Language,
 		"sessions_side":         &value.SessionsSide,
 		"sidebar_size":          &value.SidebarSize,
 		"advanced":              &value.Advanced,
@@ -2148,6 +2154,7 @@ func configFromStored(stored storedConfig) (Config, error) {
 		bundles = map[string]ProjectBundle{}
 	}
 	return Config{
+		Language:        stored.Language,
 		SessionsSide:    stored.SessionsSide,
 		SidebarSize:     stored.SidebarSize,
 		Advanced:        stored.Advanced,
@@ -2223,6 +2230,7 @@ func storedConfigFrom(config Config) storedConfig {
 		delete(machines, LocalMachineID)
 	}
 	return storedConfig{
+		Language:     config.Language,
 		SessionsSide: config.SessionsSide,
 		SidebarSize:  config.SidebarSize,
 		Advanced:     config.Advanced,
@@ -2254,6 +2262,7 @@ func storedConfigFrom(config Config) storedConfig {
 // DefaultConfig is Config's Default.
 func DefaultConfig() Config {
 	return Config{
+		Language:        DefaultLanguageChoice(),
 		SessionsSide:    DefaultSessionsSide(),
 		SidebarSize:     PaneSizeStandard,
 		Advanced:        DefaultAdvancedConfig(),

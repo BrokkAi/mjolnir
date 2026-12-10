@@ -9,9 +9,11 @@ package client
 
 import (
 	"fmt"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -373,7 +375,9 @@ func Toggle(draft *any, path []string) (*string, error) {
 // EditAddEntry is Rust's settings::edit::add_entry (renamed: settings/view's
 // AddEntry type keeps the name). It adds an entry to the collection at
 // collection. A list grows by one default entry; a named collection needs
-// the new entry's name. Returns the new entry's path.
+// the new entry's name, except Machines, which takes the SSH destination
+// and names the machine after its host (AddPrompt says which a collection
+// asks for). Returns the new entry's path.
 func EditAddEntry(draft *any, collection []string, name *string) ([]string, error) {
 	isReviewers := slices.Equal(collection, []string{"review", "reviewers"})
 	if _, found := settingsPointer(*draft, Pointer(collection)); isReviewers && !found {
@@ -419,6 +423,15 @@ func EditAddEntry(draft *any, collection []string, name *string) ([]string, erro
 	if name != nil {
 		entryName = strings.TrimSpace(*name)
 	}
+	if isMachines(collection) {
+		machineID, entry, err := machineFromDestination(*draft, entryName)
+		if err != nil {
+			return nil, err
+		}
+		object.Set(machineID, entry)
+		settingsPointerMut(draft, Pointer(collection), func(target *any) { *target = object })
+		return append(path, machineID), nil
+	}
 	if entryName == "" {
 		return nil, settingsError("Choose a name for the new entry.")
 	}
@@ -435,6 +448,90 @@ func EditAddEntry(draft *any, collection []string, name *string) ([]string, erro
 	object.Set(entryName, entry)
 	settingsPointerMut(draft, Pointer(collection), func(target *any) { *target = object })
 	return path, nil
+}
+
+func isMachines(collection []string) bool {
+	return slices.Equal(collection, []string{"machines"})
+}
+
+// AddPrompt is what a named collection asks for when an entry is added to
+// it. A machine is added by what a person would hand ssh, which is the one
+// thing they know about it; every other collection takes the entry's name.
+func AddPrompt(collection []string) string {
+	if isMachines(collection) {
+		return "SSH destination: user@host, or a Host from your SSH config"
+	}
+	return "Name for the new entry"
+}
+
+// machineFromDestination is the SSH machine a destination describes, with
+// the id it gets: `host`, `user@host`, or a Host alias from the SSH
+// configuration. The machine is named after the host, so the one answer
+// gives it a name, a host and a user.
+func machineFromDestination(draft any, destination string) (string, jsonvalue.Object, error) {
+	host := core.SSHHostName(destination)
+	user := strings.TrimSuffix(strings.TrimSuffix(destination, host), "@")
+	switch {
+	case destination == "":
+		return "", nil, settingsError("Enter the machine's SSH destination: user@host, or a Host from your SSH config.")
+	// ssh would read it as an option, and nothing else here may either.
+	case strings.HasPrefix(destination, "-"):
+		return "", nil, settingsError("An SSH destination cannot start with '-'.")
+	// A second '@' would leave one in the user, which no login name holds.
+	case host == "" || strings.Contains(user, "@") || strings.ContainsFunc(destination, unicode.IsSpace):
+		return "", nil, settingsError(fmt.Sprintf("%s is not an SSH destination. Enter user@host, or a Host from your SSH config.", buildIdentityDebug(destination)))
+	}
+	machines, _ := settingsObject(settingsGet(draft, "machines"))
+	for _, member := range machines {
+		known, _ := settingsString(settingsGet(member.Value, "host"))
+		knownUser, _ := settingsString(settingsGet(member.Value, "user"))
+		if known == host && knownUser == user {
+			return "", nil, settingsError(fmt.Sprintf("Machine %s already connects to %s.", member.Key, destination))
+		}
+	}
+	// A machine's bare runtime takes the machine's own id, so an id a
+	// runtime already has would leave the two with different names.
+	taken := map[string]struct{}{core.LocalMachineID: {}}
+	for _, section := range []string{"machines", "targets"} {
+		entries, _ := settingsObject(settingsGet(draft, section))
+		for _, member := range entries {
+			taken[member.Key] = struct{}{}
+		}
+	}
+	entry, ok := machineDefaults("ssh").(jsonvalue.Object)
+	if !ok {
+		panic("an SSH machine's defaults are an object")
+	}
+	entry.Set("host", host)
+	if user != "" {
+		entry.Set("user", user)
+	}
+	return core.UniqueConfigID(taken, machineIDBase(host)), entry, nil
+}
+
+// machineIDBase is the id a machine reached at host would like: the name
+// people call it by. A DNS name is known by its first label; an address has
+// nothing shorter. Bytes an id cannot hold become '-'.
+func machineIDBase(host string) string {
+	name := host
+	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err != nil {
+		name, _, _ = strings.Cut(host, ".")
+	}
+	id := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			return r
+		}
+		return '-'
+	}, name)
+	id = strings.Trim(id, "-.")
+	if len(id) > 64 {
+		id = id[:64]
+	}
+	if core.ValidateID("machine", id) != nil {
+		return "machine"
+	}
+	return id
 }
 
 // Removal is what removing an entry took with it.

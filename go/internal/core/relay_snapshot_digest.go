@@ -251,6 +251,18 @@ func relayEventDigestOver(event *RelayEvent, observation json.Marshaler) (string
 // in-record back-reference. This keeps a corrupt record from invalidating
 // its successors.
 func ValidateRelayEvent(previousOrdinal uint64, previousDigest string, event *RelayEvent) error {
+	if err := ValidateRelayEventLink(previousOrdinal, previousDigest, event); err != nil {
+		return err
+	}
+	return ValidateRelayEventSelf(event)
+}
+
+// ValidateRelayEventLink checks an event's place in the chain after a
+// trusted cursor: ordinal continuity and, for v1, the back-link. It does
+// not check the event's own digest (ValidateRelayEventSelf does), so a
+// reader can tell an event that fails only its own digest from one that
+// is also out of place.
+func ValidateRelayEventLink(previousOrdinal uint64, previousDigest string, event *RelayEvent) error {
 	if err := ValidateRelayDigest(previousDigest, "previous cursor digest"); err != nil {
 		return err
 	}
@@ -264,7 +276,7 @@ func ValidateRelayEvent(previousOrdinal uint64, previousDigest string, event *Re
 	if event.Format == RelayEventFormatV1 && event.PreviousDigest != previousDigest {
 		return fmt.Errorf("relay event %d previous digest does not match cursor", event.Ordinal)
 	}
-	return ValidateRelayEventSelf(event)
+	return nil
 }
 
 // ValidateRelayEventSelf verifies a record purely against itself: its digest
@@ -316,7 +328,19 @@ func ValidateRelayEventSelf(event *RelayEvent) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("relay event %d digest is invalid", event.Ordinal)
+	return &RelayEventDigestMismatch{Ordinal: event.Ordinal}
+}
+
+// RelayEventDigestMismatch is ValidateRelayEventSelf's error for a
+// structurally valid event of a supported format whose digest matches none
+// of its encodings: the record's bytes are damaged. Every other failure (a
+// malformed digest, an unsupported format, a v2 event carrying
+// previous_digest) is a different error, so a reader can tell damage it may
+// step past from a record it cannot interpret.
+type RelayEventDigestMismatch struct{ Ordinal uint64 }
+
+func (e *RelayEventDigestMismatch) Error() string {
+	return fmt.Sprintf("relay event %d digest is invalid", e.Ordinal)
 }
 
 func ValidateRelayDigest(digest, name string) error {

@@ -65,10 +65,14 @@ func (d *SetupDialog) actions() []chat.ButtonSpec[SetupControl] {
 	}
 	if collection {
 		// The projects page creates a bundle rather than adding a bare
-		// entry, so its button says what it makes.
+		// entry, so its button says what it makes. So does the machines
+		// page, whose button the dashboard's own Add machine opens.
 		addLabel := "Add"
-		if slices.Equal(d.path, []string{"bundles"}) {
+		switch {
+		case slices.Equal(d.path, []string{"bundles"}):
 			addLabel = "Create"
+		case slices.Equal(d.path, []string{"machines"}):
+			addLabel = "Add machine"
 		}
 		actions = append(actions, setupButton(SetupControlAdd, addLabel, interactive))
 	}
@@ -127,6 +131,13 @@ func (d *SetupDialog) actions() []chat.ButtonSpec[SetupControl] {
 		needsLogin := !notRequired
 		actions = append(actions, setupButton(SetupControlSignIn, "Sign in",
 			interactive && saved && unchanged && enabled && needsLogin && !d.discovering && !d.saving))
+	}
+	// A machine's page asks the machine itself: whether it answers, and
+	// what it can run.
+	if machineID, ok := d.machinePage(); ok && machineID != core.LocalMachineID {
+		_, connectable := d.sshMachine(machineID)
+		actions = append(actions, setupButton(SetupControlCheckMachine, "Test",
+			interactive && connectable && !d.discovering && !d.saving))
 	}
 	if label, enabled, ok := d.installMbxPageAction(); ok {
 		actions = append(actions, setupButton(SetupControlInstallMbx, label, interactive && enabled && !d.saving))

@@ -4,12 +4,16 @@ Mjolnir keeps per-user configuration in `config.toml`. Workspaces, sessions,
 prompt history, per-session resource choices, drafts, and read markers live in
 Mjolnir's state database instead; they are not fields in this file.
 
-Open **Settings** with **prefix+s** to add or edit agent profiles, SSH and EC2
-connections, projects, runtime overrides, and interface options. The command
-palette (**prefix+:**) also provides **Manage agent profiles**, **Manage
-machines**, and **Manage runtimes**. No setup command or file editing is
-required. **Detect profiles** on the **Agent Profiles** page can import existing
-agent accounts for review.
+Open **Settings** with **prefix+s** to add or edit agent profiles, SSH
+machines, projects, runtime overrides, and interface options. The command
+palette (**prefix+:**) also provides **Manage agent profiles**, **Add
+machine**, **Manage machines**, and **Manage runtimes**. **Add machine** asks
+for the SSH destination of another computer (`user@host`, or a `Host` from the
+SSH configuration), names the machine after the host, asks it what it can run,
+and adds the runtimes found there; its page shows why when it does not answer,
+and **Test** asks again. No setup command or file editing is required. **Detect
+profiles** on the **Agent Profiles** page can import existing agent accounts
+for review.
 
 Standard local targets are supplied automatically: localhost, Podman, Docker,
 and Apple container on macOS. Saved entries override their defaults. The new,
@@ -75,6 +79,7 @@ also accepted when reading and is saved under `[github.watch] enabled`.
 | --- | --- | --- | --- | --- |
 | `version` | integer | yes | none | Configuration schema version; use `25`. |
 | `sidebar_size` | string enum | no | `"standard"` | Shared Sessions sidebar size: `minimized`, `standard`, or `maximized`. |
+| `language` | string enum | no | `"auto"` | Language of the terminal interface: `auto`, `en`, `fr`, `es`, or `pt-BR`. Translation is in progress: text not yet translated stays English, and `auto` shows English until a language is complete, so name a language to use it now. |
 | `sessions_side` | string enum | no | `"left"` | Place the Sessions sidebar on the `left` or `right`. |
 | `show_stopped_sessions` | boolean | no | ignored | Retired. It is accepted when reading configuration files but has no effect and is omitted on the next save. Suspended sessions are listed in the resume dialog. A stopped session whose failure needs you also stays in Sessions until dismissed, resumed, or destroyed. |
 | `spinner` | string enum | no | `"scan"` | Activity animation: `scan`, `pulse`, `wave`, `bars`, `shimmer`, or `globe`. |
@@ -98,10 +103,10 @@ also accepted when reading and is saved under `[github.watch] enabled`.
 | `subagents` | table | no | default `[subagents]` values | Global task choices and limits for Mjolnir-owned child agents. |
 | `build_cache` | table | no | none | Legacy compatibility input. A global opt-out is migrated to the existing machines and omitted on save. |
 
-The terminal Settings screen groups the prefix key, `sessions_side`, `spinner`,
-and `theme` under **Interface**. This is a presentation grouping: the prefix
-remains at `keys.prefix`, while the other three fields remain at the top level
-in `config.toml`.
+The terminal Settings screen groups the prefix key, `language`,
+`sessions_side`, `spinner`, and `theme` under **Interface**. This is a
+presentation grouping: the prefix remains at `keys.prefix`, while the other
+four fields remain at the top level in `config.toml`.
 
 A missing or empty file is treated as the default configuration at version 25. Older
 versions acquire defaults in memory and upgrade on the next ordinary save. Unknown
@@ -697,7 +702,7 @@ dsh-acp settings may go in
 
 Profiles do not select target-side executables. All bare workers, including
 localhost, SSH, and EC2, resolve an exact pinned runtime from their managed
-cache. Mjolnir manages `@brokkai/dsh-acp@0.8.2` there and bakes it into session
+cache. Mjolnir manages `@brokkai/dsh-acp@0.8.4` there and bakes it into session
 images; a compatible target `dsh-acp` on `PATH` may be reused. DSH needs Node.js
 24.9 or newer, and Mjolnir supplies managed Node.js 24.22.1 when needed.
 Containers use their image-provided runtime or the documented installer

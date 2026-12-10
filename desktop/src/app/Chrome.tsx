@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BarChart3, Bell, CircleHelp, Columns2, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Sun } from 'lucide-react';
+import { BarChart3, Bell, CircleHelp, Columns2, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Smartphone, SquareTerminal, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
 import { useAttentionCount } from '@/components/shell/useSessionSelectors';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
+import { AwayButton, goAfk } from './Away';
 import { bridge, isMac, MOD, type ConnectionState } from './bridge';
 import { lastActivityMs, projectOf, rank } from './model';
 import { useDesktop } from './store';
@@ -15,6 +16,12 @@ interface Shortcut {
   key: string;
   /** Held with Ctrl or Cmd, so it also works while typing. */
   mod?: boolean;
+  /** Held with Ctrl on every platform, macOS too, as editors do for the terminal. It also works while typing. */
+  ctrl?: boolean;
+  /** Held with Shift as well. */
+  shift?: boolean;
+  /** `KeyboardEvent.code` to match in place of `key`, for a key whose character moves between keyboard layouts. */
+  code?: string;
   label: string;
 }
 
@@ -24,11 +31,15 @@ export const SHORTCUTS: Shortcut[] = [
   { command: 'toggle-sidebar', key: 'b', mod: true, label: 'Toggle sidebar' },
   { command: 'toggle-panel', key: 'd', mod: true, label: 'Toggle changes, review and agents' },
   { command: 'toggle-split', key: '\\', mod: true, label: 'Toggle split view' },
+  { command: 'toggle-terminal', key: '`', code: 'Backquote', ctrl: true, label: 'Toggle terminal' },
+  { command: 'dictate', key: 'm', mod: true, shift: true, label: 'Start or stop dictation' },
   { command: 'settings', key: ',', mod: true, label: 'Open settings' },
   { command: 'shortcuts', key: '/', mod: true, label: 'Show keyboard shortcuts' },
+  { command: 'go-afk', key: 'l', mod: true, label: 'Go AFK' },
   { command: 'new-session', key: 'n', label: 'New session' },
   { command: 'next-session', key: 'j', label: 'Next session in the sidebar' },
   { command: 'previous-session', key: 'k', label: 'Previous session in the sidebar' },
+  { command: 'session-menu', key: '.', label: 'Actions for the session on screen' },
   { command: 'page-back', key: 'escape', label: 'Leave a page' },
 ];
 
@@ -37,7 +48,8 @@ export function shortcutKeys(command: string): string {
   const shortcut = SHORTCUTS.find(item => item.command === command);
   if (!shortcut) return '';
   const key = shortcut.key === 'escape' ? 'Esc' : shortcut.key.toUpperCase();
-  return shortcut.mod ? `${MOD} ${key}` : key;
+  const held = shortcut.ctrl ? 'Ctrl ' : shortcut.mod ? `${MOD} ` : '';
+  return `${held}${shortcut.shift ? 'Shift ' : ''}${key}`;
 }
 
 const THEME_NEXT: Record<Theme, Theme> = { system: 'dark', dark: 'light', light: 'system' };
@@ -47,6 +59,7 @@ export function TitleBar() {
   const sidebarOpen = useDesktop(state => state.sidebarOpen);
   const panel = useDesktop(state => state.panel);
   const split = useDesktop(state => state.splitId !== null);
+  const terminal = useDesktop(state => state.terminalOpen);
   const shortcutsOpen = useDesktop(state => state.shortcutsOpen);
   const set = useDesktop(state => state.set);
   const theme = useUiStore(state => state.theme);
@@ -67,6 +80,7 @@ export function TitleBar() {
         <Search size={13} aria-hidden /> Search sessions and commands
         <span className="ml-auto"><kbd>{shortcutKeys('palette')}</kbd></span>
       </button>
+      <AwayButton shortcut={shortcutKeys('go-afk')} />
       <span className="relative">
         <IconButton title="Priority" active={route === 'priority'} onClick={() => navigate({ name: 'priority' })}><Bell size={15} /></IconButton>
         {attention > 0 && <span className="pointer-events-none absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-danger px-1 text-center text-[10px] font-semibold leading-4 text-white">{attention}</span>}
@@ -75,7 +89,16 @@ export function TitleBar() {
       <IconButton title="Quota" active={route === 'quota'} onClick={() => navigate({ name: 'quota' })}><Gauge size={15} /></IconButton>
       <IconButton title="Usage" active={route === 'usage'} onClick={() => navigate({ name: 'usage' })}><BarChart3 size={15} /></IconButton>
       <IconButton title={`Settings (${shortcutKeys('settings')})`} active={route === 'settings'} onClick={() => navigate({ name: 'settings', path: [] })}><Settings size={15} /></IconButton>
+      <button
+        type="button"
+        title="Open on your phone"
+        onClick={() => set({ phoneOpen: true })}
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded px-2 text-[12px] text-muted hover:bg-raised hover:text-fg"
+      >
+        <Smartphone size={14} aria-hidden /> Phone
+      </button>
       <span className="mx-1 h-4 w-px bg-line" aria-hidden />
+      <IconButton title={`Terminal (${shortcutKeys('toggle-terminal')})`} active={terminal} onClick={() => set({ terminalOpen: !terminal })}><SquareTerminal size={15} /></IconButton>
       <IconButton title={`Split view (${shortcutKeys('toggle-split')})`} active={split} onClick={() => window.dispatchEvent(new CustomEvent('mj-command', { detail: 'toggle-split' }))}><Columns2 size={15} /></IconButton>
       <IconButton title={`Changes, review and agents (${shortcutKeys('toggle-panel')})`} active={panel !== null} onClick={() => set({ panel: panel ? null : 'changes' })}><PanelRight size={15} /></IconButton>
       <IconButton title={`Theme: ${theme}`} onClick={() => useUiStore.getState().setTheme(THEME_NEXT[theme])}><ThemeIcon size={15} /></IconButton>
@@ -115,6 +138,9 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
       </button>
       <button type="button" onClick={() => set({ groupBy: 'attention', sidebarOpen: true })} className="hover:text-fg">
         <span className={you ? 'font-semibold text-warn' : ''}>{you} need you</span> · {working} working · {all.length} sessions
+      </button>
+      <button type="button" onClick={() => set({ phoneOpen: true })} title="Show the QR code and address that open these sessions on a phone" className="flex items-center gap-1 hover:text-fg">
+        <Smartphone size={11} aria-hidden /> Open on phone
       </button>
       <span className="ml-auto flex min-w-0 items-center gap-4 overflow-hidden">
         {quotas.slice(0, 4).map(profile => {
@@ -160,8 +186,12 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
     const emit = (name: string) => window.dispatchEvent(new CustomEvent('mj-command', { detail: name }));
     const actions: Command[] = [
       { id: 'new', label: 'New session…', hint: shortcutKeys('new-session'), run: () => emit('new-session') },
+      { id: 'afk', label: 'Go AFK', hint: shortcutKeys('go-afk'), run: goAfk },
       { id: 'resume', label: 'Resume a suspended session…', run: () => emit('resume-session') },
       { id: 'split', label: 'Toggle split view', hint: shortcutKeys('toggle-split'), run: () => emit('toggle-split') },
+      { id: 'terminal', label: 'Toggle terminal', hint: shortcutKeys('toggle-terminal'), run: () => emit('toggle-terminal') },
+      { id: 'dictate', label: 'Start or stop dictation', hint: shortcutKeys('dictate'), run: () => emit('dictate') },
+      { id: 'phone', label: 'Open on your phone…', run: () => emit('phone') },
       { id: 'changes', label: 'Show changes', hint: shortcutKeys('toggle-panel'), run: () => set({ panel: 'changes' }) },
       { id: 'review', label: 'Show review', run: () => set({ panel: 'review' }) },
       { id: 'agents', label: 'Show sub-agents', run: () => set({ panel: 'agents' }) },
@@ -246,8 +276,8 @@ export function ShortcutsDialog() {
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
   const groups = [
-    { title: 'Anywhere', items: SHORTCUTS.filter(item => item.mod) },
-    { title: 'When not typing', items: SHORTCUTS.filter(item => !item.mod) },
+    { title: 'Anywhere', items: SHORTCUTS.filter(item => item.mod || item.ctrl) },
+    { title: 'When not typing', items: SHORTCUTS.filter(item => !item.mod && !item.ctrl) },
   ];
   return (
     <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[10vh]" onMouseDown={close}>

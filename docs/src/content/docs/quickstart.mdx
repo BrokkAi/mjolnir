@@ -40,7 +40,10 @@ profile, target, project, resources, and attached directories before launch.
 Launch progress and failures appear on the dashboard. When the new session is
 ready, type a prompt and press `Enter`. Container images download in the
 background without blocking the dashboard or sessions on this machine.
-Use **prefix+s Settings** to add SSH or EC2 connections and change runtime options.
+To run sessions on another computer, choose **Add machine** on the Targets
+pane and enter its SSH destination, such as `user@host`; see
+[Run on another machine](/targets/#run-on-another-machine). **prefix+s Settings**
+changes runtime options.
 
 A plain `mj` launch adds profiles for newly installed agents and preserves your
 settings. `mj doctor` reports prerequisite errors from the shell, and
@@ -130,13 +133,15 @@ For another agent, project, or target, press **Create** or `prefix+c` from anywh
 on the dashboard. The full new-session wizard walks through:
 
 1. A harness profile.
-2. A target on which the session will run, including its resource size when that target is resizable.
+2. A target on which the session will run, including its resource size when that target is resizable. **Add machine…** on this step connects another computer and returns here.
 3. A project bundle, or an absolute project directory for a bare target.
 4. A final review, where supported targets can also receive attached directories.
 
 When only one target is available and it has no size to set, such as
 `localhost` on a host without Podman or Docker, the wizard chooses it and skips
-step 2. The review still shows the target.
+step 2. The step it lands on says where the session runs, that installing
+Podman or Docker adds a container runtime, and has **Add machine…** for
+running on another computer. The review still shows the target.
 
 <figure class="shot">
   <a class="shot__zoom" href={shotNewSession.src} aria-label="Open the full-size screenshot: new-session profile selection">

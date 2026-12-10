@@ -23,9 +23,16 @@ import (
 func TestHistoryCutoffOriginDeltaArchivePassesResumePreflightWithoutOrigin(t *testing.T) {
 	const child = "MJ_TEST_CUTOFF_ORIGIN_DELTA_PREFLIGHT"
 	if _, inChild := os.LookupEnv(child); !inChild {
+		// The resume preflights a worker for the container before it is
+		// admitted. The default stand-in is a shell script no Windows host
+		// gets; a file carrying this build's stamp is a source on every host.
+		directory := t.TempDir()
+		worker := filepath.Join(directory, "worker-source")
+		requireNoError(t, os.WriteFile(worker, []byte(core.WorkerBuildStamp()), 0o644))
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::resume::tests", t.Name())).
 			Env(child, "1").
-			IsolatedStore(t.TempDir()))
+			Env("MJ_WORKER_BINARY", worker).
+			IsolatedStore(directory))
 		return
 	}
 	installIsolatedWriter(t)

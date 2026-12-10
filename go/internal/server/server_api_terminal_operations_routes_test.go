@@ -90,9 +90,9 @@ func (b *terminalRecorder) TerminalWaitCreateSession(ctx context.Context, sessio
 	return nil
 }
 
-func (b *terminalRecorder) TerminalTranscriptionAvailable(ctx context.Context, preferredProfile string) (bool, error) {
-	b.note("transcription_available(%s)", preferredProfile)
-	return true, nil
+func (b *terminalRecorder) TerminalTranscriptionStatus(ctx context.Context, preferredProfile string) (client.TranscriptionStatus, error) {
+	b.note("transcription_status(%s)", preferredProfile)
+	return client.TranscriptionStatus{Backend: client.TranscriptionBackendLocal, LocalEngine: client.LocalSpeechEngineMissing, DownloadBytes: 250079187}, nil
 }
 
 func (b *terminalRecorder) TerminalTranscribeAudio(ctx context.Context, preferredProfile string, audio []byte) (string, error) {
@@ -126,7 +126,7 @@ func TestTerminalRoutesPassTheirPathArgumentsToTheOperationTheyNameAndMapAnIdent
 		{"POST", "/sessions/session-1/lifecycle/destroy-stopped", "", 204, "", "destroy_stopped_session(session-1)"},
 		{"POST", "/sessions/session-1/lifecycle/force-destroy", "", 204, "", "force_destroy_session(session-1)"},
 		{"POST", "/sessions/session-1/create/wait", "", 204, "", "wait_create_session(session-1)"},
-		{"GET", "/audio/transcription-available?preferred_profile=codex", "", 200, "true", "transcription_available(codex)"},
+		{"GET", "/audio/transcription-available?preferred_profile=codex", "", 200, "true", "transcription_status(codex)"},
 		{"POST", "/audio/transcribe?preferred_profile=codex", audio, 200, `{"text":"heard"}`, fmt.Sprintf("transcribe_audio(codex,%d)", len(audio))},
 	} {
 		before := recorded.calls.Len()
@@ -160,5 +160,80 @@ func TestTerminalRoutesPassTheirPathArgumentsToTheOperationTheyNameAndMapAnIdent
 	response = request(app, http.MethodPost, "/api/v1/audio/transcribe?preferred_profile=codex", terminal, string(tooLarge))
 	if response.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413", response.Code)
+	}
+}
+
+func (b *terminalRecorder) WebAccess(ctx context.Context) (client.WebViewerAccess, error) {
+	b.note("web_access")
+	login := "https://forge.example.ts.net:3765/auth/login?token=secret"
+	return client.WebViewerAccessReady{ViewerURL: "https://forge.example.ts.net:3765", ViewerCode: "123456", QrLoginURL: &login}, nil
+}
+
+func (b *terminalRecorder) ViewerAttachSessionTerminal(ctx context.Context, sessionID string, attach SessionTerminalAttach, shutdown context.Context) (string, TerminalStream, error) {
+	resumed := "new"
+	if attach.TerminalID != nil && attach.After != nil {
+		resumed = fmt.Sprintf("%s@%d", *attach.TerminalID, *attach.After)
+	}
+	b.note("attach_session_terminal(%s,%dx%d,%s)", sessionID, attach.Cols, attach.Rows, resumed)
+	stream := newScriptedStream()
+	close(stream.chunks)
+	return "abc123", stream, nil
+}
+
+func (b *terminalRecorder) ViewerSessionTerminalInput(ctx context.Context, sessionID, terminalID string, input client.TerminalInput) error {
+	b.note("session_terminal_input(%s,%s,%#v)", sessionID, terminalID, input)
+	return nil
+}
+
+func (b *terminalRecorder) ViewerEndSessionTerminal(ctx context.Context, sessionID, terminalID string) error {
+	b.note("end_session_terminal(%s,%s)", sessionID, terminalID)
+	return nil
+}
+
+// The phone sign-in details are credentials, dictation spends the person's
+// ChatGPT login and a session terminal is a shell on the session's target, so
+// only a signed-in viewer reaches them: an agent's API token and the
+// terminal's loopback credential (which has its own routes) do not.
+func TestViewerOnlyRoutesAnswerACookieAndRefuseTheAPITokenAndTheLoopbackCredential(t *testing.T) {
+	recorded := &terminalRecorder{profileBackend: &profileBackend{}}
+	server := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: recorded}, nil, absentPreferencesPath(t), nil)
+	server.options.SetLoopbackToken("terminal-token")
+	app := serve(server.options)
+	cookie := loginCookie(t, app)
+	audio := strings.Repeat("a", 3*64*1024+1)
+	for _, route := range []struct {
+		method, path, body string
+		answer             string
+		call               string
+	}{
+		{"GET", "/viewer/web-access", "", `{"Ready":{"viewer_url":"https://forge.example.ts.net:3765","viewer_code":"123456","qr_login_url":"https://forge.example.ts.net:3765/auth/login?token=secret","fallback_reason":null,"certificate_sha256":null}}`, "web_access"},
+		{"GET", "/viewer/audio/transcription-status?preferred_profile=codex", "", `{"backend":"local","local_engine":"missing","download_bytes":250079187,"reason":""}`, "transcription_status(codex)"},
+		{"POST", "/viewer/audio/transcribe?preferred_profile=codex", audio, `{"text":"heard"}`, fmt.Sprintf("transcribe_audio(codex,%d)", len(audio))},
+		{"POST", "/viewer/sessions/session-1/terminal", `{"cols":120,"rows":40}`, "", "attach_session_terminal(session-1,120x40,new)"},
+		{"POST", "/viewer/sessions/session-1/terminal", `{"cols":120,"rows":40,"terminal_id":"abc123","after":4096}`, "", "attach_session_terminal(session-1,120x40,abc123@4096)"},
+		{"POST", "/viewer/sessions/session-1/terminal/abc123/input", `{"Resize":{"cols":100,"rows":30}}`, "", "session_terminal_input(session-1,abc123,client.TerminalInputResize{Cols:0x64, Rows:0x1e})"},
+		{"DELETE", "/viewer/sessions/session-1/terminal/abc123", "", "", "end_session_terminal(session-1,abc123)"},
+	} {
+		for _, refused := range []string{"Bearer test-api-token", "Bearer terminal-token"} {
+			before := recorded.calls.Len()
+			response := request(app, route.method, "/api/v1"+route.path, map[string]string{"Authorization": refused, "Content-Type": "application/json"}, route.body)
+			if response.Code != http.StatusUnauthorized {
+				t.Fatalf("%s %s with %q: status = %d, want 401: %s", route.method, route.path, refused, response.Code, response.Body.String())
+			}
+			if recorded.calls.Len() != before {
+				t.Fatalf("%s %s with %q reached the backend: %v", route.method, route.path, refused, recorded.calls.All()[before:])
+			}
+		}
+		before := recorded.calls.Len()
+		response := request(app, route.method, "/api/v1"+route.path, map[string]string{"Cookie": cookie, "Content-Type": "application/json"}, route.body)
+		if response.Code != http.StatusOK && response.Code != http.StatusNoContent {
+			t.Fatalf("%s %s: status = %d: %s", route.method, route.path, response.Code, response.Body.String())
+		}
+		if route.answer != "" {
+			requireJSONEqual(t, response.Body.String(), route.answer)
+		}
+		if calls := recorded.calls.All()[before:]; !reflect.DeepEqual(calls, []string{route.call}) {
+			t.Fatalf("%s %s: backend calls = %v, want %q", route.method, route.path, calls, route.call)
+		}
 	}
 }

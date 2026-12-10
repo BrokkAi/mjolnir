@@ -3,7 +3,7 @@
 // Fixtures shared by the worker client tests here and in mj-daemon, which
 // reaches them through the Rust `test-support` feature. They are ordinary
 // exported declarations in Go (test files cannot be imported by another
-// package's tests). Unix only: the fixture worker is a Python script.
+// package's tests). The fixture workers and programs are Python scripts.
 
 package sessionruntime
 
@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -219,12 +221,53 @@ func GrantingAwsCli(dir string) string {
 	if err := os.WriteFile(output, encoded, 0o644); err != nil {
 		panic(err)
 	}
-	aws := filepath.Join(bin, "aws")
-	if err := os.WriteFile(aws, []byte(fmt.Sprintf("#!/bin/sh\nexec /bin/cat %s\n", output)), 0o644); err != nil {
-		panic(err)
-	}
-	if err := os.Chmod(aws, 0o700); err != nil {
-		panic(err)
-	}
+	StandInProgram(bin, "aws", fmt.Sprintf("emit(%+q)\n", output))
 	return bin
+}
+
+// standInPrelude is what every stand-in program starts with: emit copies a
+// file to a stream byte for byte, and note appends a line to a file. Neither
+// goes through Python's text mode, which writes CRLF on Windows.
+const standInPrelude = `import os, sys, time
+def emit(path, stream=sys.stdout):
+    with open(path, "rb") as source:
+        stream.buffer.write(source.read())
+    stream.flush()
+def note(path, text):
+    with open(path, "a", newline="\n") as log:
+        log.write(text + "\n")
+`
+
+// StandInProgram writes into directory a program called name that runs the
+// Python source after standInPrelude, replacing one already there. A command
+// finds it by that name when directory is its PATH, and it needs nothing else
+// on that PATH: it names its interpreter by absolute path.
+//
+// On Unix it is one script with an interpreter line. Windows runs no such
+// script, so there it is `<name>.py` beside a `<name>.cmd` that starts it:
+// the process a command starts is then cmd.exe, and Python is its child.
+func StandInProgram(directory string, name string, source string) {
+	python, err := exec.LookPath("python3")
+	if err == nil {
+		python, err = filepath.Abs(python)
+	}
+	if err != nil {
+		panic(fmt.Sprintf("the stand-in %s needs python3: %v", name, err))
+	}
+	program := filepath.Join(directory, name)
+	contents := "#!" + python + "\n" + standInPrelude + source
+	if runtime.GOOS == "windows" {
+		launcher := fmt.Sprintf("@\"%s\" \"%s.py\" %%*\r\n", python, program)
+		if err := os.WriteFile(program+".cmd", []byte(launcher), 0o700); err != nil {
+			panic(err)
+		}
+		program, contents = program+".py", standInPrelude+source
+	}
+	if err := os.WriteFile(program, []byte(contents), 0o700); err != nil {
+		panic(err)
+	}
+	// WriteFile keeps the mode of a file it replaces.
+	if err := os.Chmod(program, 0o700); err != nil {
+		panic(err)
+	}
 }

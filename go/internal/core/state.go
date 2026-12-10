@@ -1225,6 +1225,16 @@ func (s SessionState) CanReceiveChildWork() bool {
 // HasLiveWorker is true while the session may have a worker process tree on
 // its target, including one still being started or torn down: the states in
 // which a sub-agent counts against its parent's cap.
+// AdmitsWorkerUpgrade reports whether a session in this state may have its
+// worker replaced by the background upgrade. A running session may. A worker
+// whose events failed verification (unverified) may also be replaced under a
+// Disconnected record, because that failed attachment is what keeps the
+// session from reaching Running. The upgrade's scheduling and its durable
+// re-check both ask this, so they cannot disagree.
+func (s SessionState) AdmitsWorkerUpgrade(unverified bool) bool {
+	return s == SessionStateRunning || (unverified && s == SessionStateDisconnected)
+}
+
 func (s SessionState) HasLiveWorker() bool {
 	switch s {
 	case SessionStateProvisioning, SessionStateStartupCleanup, SessionStateRunning,

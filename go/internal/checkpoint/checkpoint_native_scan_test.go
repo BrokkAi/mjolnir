@@ -5,7 +5,6 @@ package checkpoint
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -57,7 +56,7 @@ func TestAntigravityCaptureRequiresItsOwnConversationAndKeepsLegacyPayload(t *te
 		t.Fatal(err)
 	}
 	artifacts := checkpointMust(CollectNativeArtifacts(core.HarnessKindAntigravity, home, id, false))(t)
-	if got, want := nativeArtifactPaths(artifacts), []string{log, conversation}; !reflect.DeepEqual(got, want) {
+	if got, want := nativeArtifactPaths(artifacts), []string{log, conversation}; !checkpointSamePaths(got, want) {
 		t.Fatalf("artifacts %q, want %q", got, want)
 	}
 }

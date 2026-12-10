@@ -15,11 +15,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
@@ -180,20 +182,333 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 	return shellEnvironmentConfigureIfNeeded(core.Join(private, "shell-env"), environment)
 }
 
-// extendWritableDirectories: cache storage is writable to the harness but is
-// not a repository root for checkpointing or review discovery. Use the
-// prepared environment so raw SSH home-relative placement has already become
-// absolute.
-func extendWritableDirectories(harness core.HarnessKind, environment map[string]string, directories *[]string) {
-	if harness == core.HarnessKindMuse {
-		return
-	}
-	for _, name := range toolCacheDirectoryVariables {
-		path, ok := environment[name]
-		if ok && filepath.IsAbs(path) && !slices.Contains(*directories, path) {
-			*directories = append(*directories, path)
+type resolvedSessionDirectories struct {
+	additional []string
+	toolCache  []string
+}
+
+// resolveSessionDirectories captures a launch's ACP additional directories and
+// its tool-cache subset once so sandbox profile generation, ACP session setup,
+// and withhold notices all see the same snapshot.
+func resolveSessionDirectories(config *core.WorkerLaunchConfig, environment map[string]string) resolvedSessionDirectories {
+	return resolveSessionDirectoriesWithHostMbx(config, environment, true)
+}
+
+func resolveSessionDirectoriesWithHostMbx(config *core.WorkerLaunchConfig, environment map[string]string, includeHostMbx bool) resolvedSessionDirectories {
+	additional := acpAdditionalDirectories(config)
+	if config.Harness == core.HarnessKindMuse {
+		return resolvedSessionDirectories{
+			additional: additional,
+			toolCache:  []string{},
 		}
 	}
+	var toolCache []string
+	canonicalCwd := ""
+	if includeHostMbx {
+		existingWritable := make([]string, 0, 1+len(additional))
+		if config.Cwd != "" {
+			existingWritable = append(existingWritable, config.Cwd)
+			canonicalCwd = gitSandboxCanonical(config.Cwd)
+		}
+		existingWritable = append(existingWritable, additional...)
+		toolCache = toolCacheWritableDirectories(environment, existingWritable, true)
+	} else {
+		toolCache = envToolCacheDirectories(environment)
+	}
+	for _, path := range toolCache {
+		if (config.Cwd != "" && (workerRuntimePathEqual(path, config.Cwd) || (canonicalCwd != "" && workerRuntimePathEqual(path, canonicalCwd)))) ||
+			slices.ContainsFunc(additional, func(existing string) bool { return workerRuntimePathEqual(existing, path) }) {
+			continue
+		}
+		additional = append(additional, path)
+	}
+	return resolvedSessionDirectories{
+		additional: additional,
+		toolCache:  toolCache,
+	}
+}
+
+func envToolCacheDirectories(environment map[string]string) []string {
+	directories := []string{}
+	for _, name := range toolCacheDirectoryVariables {
+		if path, ok := environment[name]; ok && filepath.IsAbs(path) {
+			directories = append(directories, path)
+		}
+	}
+	return directories
+}
+
+func toolCacheWritableDirectories(environment map[string]string, existingWritable []string, warn bool) []string {
+	directories := envToolCacheDirectories(environment)
+	writableParents := slices.Concat(existingWritable, directories)
+	return append(directories, hostMbxWritableDirectories(environment, writableParents, warn)...)
+}
+
+type hostMbxRootCandidate struct {
+	raw           string
+	canonical     string
+	info          os.FileInfo
+	consulted     []os.FileInfo
+	resolvedInfos []os.FileInfo
+	ok            bool
+}
+
+func sameFileIn(list []os.FileInfo, target os.FileInfo) bool {
+	return slices.ContainsFunc(list, func(entry os.FileInfo) bool {
+		return os.SameFile(entry, target)
+	})
+}
+
+func unixRawPathParts(path string) (string, []string) {
+	root := "/"
+	rest := path
+	if strings.HasPrefix(path, "//") && !strings.HasPrefix(path, "///") {
+		root = "//"
+		rest = path[2:]
+	} else {
+		rest = strings.TrimLeft(path, "/")
+	}
+	var segments []string
+	for part := range strings.SplitSeq(rest, "/") {
+		if part != "" && part != "." {
+			segments = append(segments, part)
+		}
+	}
+	return root, segments
+}
+
+func unixRawPathPrefix(root string, segments []string) string {
+	if len(segments) == 0 {
+		return root
+	}
+	return root + strings.Join(segments, "/")
+}
+
+// resolveUnixPathWithLookups resolves an absolute Unix path left to right via
+// os.Lstat and os.Readlink so symlink expansion and `..` match POSIX semantics
+// without pre-cleaning. When requireDir is true, the final target must be a
+// directory. It records filesystem identities (compared via os.SameFile so
+// case-insensitive volumes and bind mounts match reliably) for every directory
+// whose child entry name (other than `.` or `..`) was consulted and for every
+// entry along the final resolved path.
+func resolveUnixPathWithLookups(raw string, requireDir bool) hostMbxRootCandidate {
+	// Matches Linux's MAXSYMLINKS traversal limit (40).
+	const maxSymlinks = 40
+	candidate := hostMbxRootCandidate{raw: raw}
+	resolvedRoot, pending := unixRawPathParts(raw)
+	rootInfo, err := os.Stat(resolvedRoot)
+	if err != nil || !rootInfo.IsDir() {
+		return candidate
+	}
+	slices.Reverse(pending)
+	var resolved []string
+	resolvedInfos := []os.FileInfo{rootInfo}
+	links := 0
+	for len(pending) > 0 {
+		segment := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if segment == ".." {
+			if len(resolved) > 0 {
+				resolved = resolved[:len(resolved)-1]
+				resolvedInfos = resolvedInfos[:len(resolvedInfos)-1]
+			}
+			continue
+		}
+		parentInfo := resolvedInfos[len(resolvedInfos)-1]
+		if !sameFileIn(candidate.consulted, parentInfo) {
+			candidate.consulted = append(candidate.consulted, parentInfo)
+		}
+		next := unixRawPathPrefix(resolvedRoot, append(slices.Clone(resolved), segment))
+		info, err := os.Lstat(next)
+		if err != nil {
+			return candidate
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			links++
+			if links > maxSymlinks {
+				return candidate
+			}
+			target, err := os.Readlink(next)
+			if err != nil || target == "" {
+				return candidate
+			}
+			targetRoot, targetSegs := unixRawPathParts(target)
+			if strings.HasPrefix(target, "/") {
+				nextRootInfo, err := os.Stat(targetRoot)
+				if err != nil || !nextRootInfo.IsDir() {
+					return candidate
+				}
+				resolvedRoot = targetRoot
+				resolved = nil
+				resolvedInfos = []os.FileInfo{nextRootInfo}
+			}
+			slices.Reverse(targetSegs)
+			pending = append(pending, targetSegs...)
+			continue
+		}
+		if len(pending) > 0 && !info.IsDir() {
+			return candidate
+		}
+		resolved = append(resolved, segment)
+		resolvedInfos = append(resolvedInfos, info)
+	}
+	finalInfo := resolvedInfos[len(resolvedInfos)-1]
+	if requireDir && !finalInfo.IsDir() {
+		return candidate
+	}
+	candidate.canonical = unixRawPathPrefix(resolvedRoot, resolved)
+	candidate.info = finalInfo
+	candidate.resolvedInfos = resolvedInfos
+	candidate.ok = true
+	return candidate
+}
+
+// rawLexicallyEnters reports whether traversing childRaw steps into a child
+// entry beneath parentRaw without collapsing `..` across symlinks. Stepping
+// straight out via `<parent>/..` does not look up an entry inside parentRaw.
+func rawLexicallyEnters(parentRaw, childRaw string) bool {
+	pRoot, pSegs := unixRawPathParts(parentRaw)
+	cRoot, cSegs := unixRawPathParts(childRaw)
+	return pRoot == cRoot && len(cSegs) > len(pSegs) && slices.Equal(cSegs[:len(pSegs)], pSegs) && cSegs[len(pSegs)] != ".."
+}
+
+func mbxRootNestedUnder(parent, child hostMbxRootCandidate) bool {
+	if rawLexicallyEnters(parent.raw, child.raw) {
+		return true
+	}
+	// Never let a path lexically beneath parent invert the relationship by
+	// symlinking to an ancestor of parent.
+	if rawLexicallyEnters(child.raw, parent.raw) || !parent.ok {
+		return false
+	}
+	return sameFileIn(child.consulted, parent.info)
+}
+
+type existingWritableRoot struct {
+	raw  string
+	info os.FileInfo
+}
+
+// hostMbxWritableDirectories returns existing canonical storage directories
+// configured for a host-installed mbx when Mjolnir has not staged a build
+// cache (which supplies MJ_MBX_BIN or MJ_MBX_CONFIG_DIR). Reading trusted host
+// environment and configuration avoids widening the sandbox from
+// repository-controlled target symlinks; omitting missing directories avoids
+// creating uninitialized host paths or failing ACP adapters that reject
+// nonexistent additionalDirectories; skipping any root whose resolution looks
+// up an entry inside an existing writable root or another mbx root (matched by
+// filesystem identity via os.SameFile) keeps a symlink planted inside any
+// writable directory from gaining its own grant outside it.
+func hostMbxWritableDirectories(environment map[string]string, existingWritable []string, warn bool) []string {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	if environment[core.SessionMbxBinEnv] != "" || environment["MJ_MBX_CONFIG_DIR"] != "" {
+		return nil
+	}
+	writableRoots := make([]existingWritableRoot, 0, len(existingWritable))
+	for _, root := range existingWritable {
+		if !filepath.IsAbs(root) {
+			continue
+		}
+		info, statErr := os.Stat(root)
+		if statErr == nil && info.IsDir() {
+			writableRoots = append(writableRoots, existingWritableRoot{raw: root, info: info})
+		}
+	}
+	var configCandidate hostMbxRootCandidate
+	if configPath, hasConfig := buildcache.LocalStorageConfigPathForEnv(environment); hasConfig {
+		if _, lstatErr := os.Lstat(configPath); lstatErr == nil {
+			configCandidate = resolveUnixPathWithLookups(configPath, false)
+			if configCandidate.ok {
+				for _, root := range writableRoots {
+					if os.SameFile(root.info, configCandidate.info) || sameFileIn(configCandidate.consulted, root.info) {
+						if warn {
+							slog.Warn("skipping host mbx configuration inside a writable root",
+								"configuration", configPath, "parent", root.raw)
+						}
+						return nil
+					}
+				}
+			}
+		}
+	}
+	var mbxOnPath bool
+	if environment["PATH"] != "" {
+		var findErr error
+		_, mbxOnPath, findErr = harnessinstall.FindCommand("mbx", environment)
+		if findErr != nil && warn {
+			slog.Warn("could not search PATH for mbx; checking explicit mbx storage configuration only", "error", findErr)
+		}
+	}
+	paths, err := buildcache.LocalStoragePathsForEnv(environment, mbxOnPath)
+	if err != nil {
+		if warn {
+			slog.Warn("host mbx configuration is unreadable; continuing without extra mbx sandbox roots", "error", err)
+		}
+		return nil
+	}
+	candidates := make([]hostMbxRootCandidate, 0, len(paths))
+	for _, path := range paths {
+		if !filepath.IsAbs(path) {
+			continue
+		}
+		candidates = append(candidates, resolveUnixPathWithLookups(path, true))
+	}
+	if configCandidate.ok {
+		for _, candidate := range candidates {
+			if candidate.ok && (os.SameFile(candidate.info, configCandidate.info) || sameFileIn(configCandidate.consulted, candidate.info)) {
+				if warn {
+					slog.Warn("skipping host mbx configuration inside a configured mbx root",
+						"configuration", configCandidate.raw, "parent", candidate.raw)
+				}
+				return nil
+			}
+		}
+	}
+	var directories []string
+	var grantedInfos []os.FileInfo
+	for i, candidate := range candidates {
+		if !candidate.ok {
+			continue
+		}
+		skip := false
+		for _, root := range writableRoots {
+			if os.SameFile(root.info, candidate.info) {
+				skip = true
+				break
+			}
+			if sameFileIn(candidate.consulted, root.info) {
+				if warn && !sameFileIn(candidate.resolvedInfos, root.info) {
+					slog.Warn("skipping mbx storage directory whose resolved target leaves a writable root",
+						"path", candidate.raw, "parent", root.raw)
+				}
+				skip = true
+				break
+			}
+		}
+		for j, other := range candidates {
+			if skip || i == j {
+				continue
+			}
+			if mbxRootNestedUnder(other, candidate) {
+				if warn && (!other.ok || !sameFileIn(candidate.resolvedInfos, other.info)) {
+					slog.Warn("skipping mbx storage directory whose resolved target leaves its parent root",
+						"path", candidate.raw, "parent", other.raw)
+				}
+				skip = true
+				break
+			}
+		}
+		if skip || sameFileIn(grantedInfos, candidate.info) || slices.ContainsFunc(directories, func(existing string) bool {
+			return workerRuntimePathEqual(existing, candidate.canonical)
+		}) {
+			continue
+		}
+		directories = append(directories, candidate.canonical)
+		grantedInfos = append(grantedInfos, candidate.info)
+	}
+	return directories
 }
 
 // toolCacheSearchRoots returns root followed by its immediate non-hidden,

@@ -162,9 +162,13 @@ func takeViewerSessionScanVisits() int {
 // ViewerSnapshot is the public projection of controller state, redacted for
 // a browser. Rust: deny_unknown_fields.
 type ViewerSnapshot struct {
-	OperatorAway        bool                                                  `json:"operator_away" serde:"default"`
-	AutoAfkMinutes      uint32                                                `json:"auto_afk_minutes" serde:"default"`
-	ProfileCapabilities core.SharedSnapshot[core.ProfileCapabilitiesSnapshot] `json:"profile_capabilities" serde:"default"`
+	// OperatorAway is the daemon's operator presence. OperatorAwayRevision
+	// counts its changes, so a client that asked to leave an AFK period can
+	// tell a stale "away" from a new period.
+	OperatorAway         bool                                                  `json:"operator_away" serde:"default"`
+	OperatorAwayRevision uint64                                                `json:"operator_away_revision" serde:"default"`
+	AutoAfkMinutes       uint32                                                `json:"auto_afk_minutes" serde:"default"`
+	ProfileCapabilities  core.SharedSnapshot[core.ProfileCapabilitiesSnapshot] `json:"profile_capabilities" serde:"default"`
 	// LastSubagentPolicies is read through `core.DeserializePolicyMap` and
 	// also accepts the older member name `last_subagent_policy`.
 	LastSubagentPolicies    map[string]core.SubagentPolicy `json:"last_subagent_policies" serde:"default"`
@@ -641,6 +645,7 @@ func ViewerSnapshotFromConfigRecords(
 		OrchestratorsConfigured: config.OrchestratorsConfigured(),
 		PrimaryConfigured:       config.Subagents.PrimaryConfigured(),
 		OperatorAway:            state.OperatorPresence.Away,
+		OperatorAwayRevision:    state.OperatorPresence.Revision,
 		AutoAfkMinutes:          config.Advanced.AutoAfkMinutes,
 		SubagentsConfigured:     config.Subagents.IsConfigured(),
 		Revision:                revision,

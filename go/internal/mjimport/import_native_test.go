@@ -571,8 +571,9 @@ func TestAntigravityImportRecoversWorkspaceFromLogWhenSummaryHasNone(t *testing.
 	directory := t.TempDir()
 	home := filepath.Join(directory, "agy")
 	cwd := filepath.Join(directory, "workspace with spaces")
-	// url::Url::from_directory_path(&cwd).to_string()
-	workspaceURI := "file://" + (&url.URL{Path: filepath.ToSlash(cwd) + "/"}).EscapedPath()
+	// url::Url::from_directory_path(&cwd).to_string(): a drive path follows
+	// the slash after the empty host, `file:///C:/...`.
+	workspaceURI := "file://" + (&url.URL{Path: "/" + strings.TrimPrefix(filepath.ToSlash(cwd), "/") + "/"}).EscapedPath()
 	root := filepath.Join(home, "antigravity-cli")
 	conversation := filepath.Join(root, "brain/session-id")
 	importTestMkdir(t, conversation)

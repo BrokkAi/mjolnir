@@ -111,8 +111,14 @@ ln -s '%[2]s' "$cli"
 	return map[string]string{"PATH": bin + ":/usr/bin:/bin"}
 }
 
+// harnessTestCurrentNodePlatform is this machine's key in a runtime.json. A
+// test that needs one is skipped on Windows, where the pinned runtimes have
+// no artifact yet.
 func harnessTestCurrentNodePlatform(t *testing.T) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("#1792: the pinned runtimes have no Windows artifact; managed harness installation is Unix only")
+	}
 	switch harnessPlatformKey() {
 	case "linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64":
 		return harnessPlatformKey()
@@ -2184,14 +2190,14 @@ func TestDshSelectionRejectsOldAmbientBridgesAndKeepsCustomWrappers(t *testing.T
 		}
 		return resolved
 	}
-	for _, version := range []string{"0.3.0", "0.8.0", "0.8.2"} {
+	for _, version := range []string{"0.3.0", "0.8.0", "0.8.2", "0.8.4"} {
 		environment["MJ_TEST_BRIDGE_VERSION"] = "dsh-acp " + version
 		located, err := locateDsh(core.HarnessRuntimePolicyAmbient, environment)
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := bakedEntry
-		if version == "0.8.2" {
+		if version == "0.8.4" {
 			want = canonical(ambient)
 		}
 		if located.Command != want {

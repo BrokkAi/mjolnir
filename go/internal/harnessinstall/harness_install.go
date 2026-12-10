@@ -59,6 +59,15 @@ const (
 	extractChunkBytes       = 1 << 20
 )
 
+// artifactStallTimeout bounds a large download by progress instead of by
+// artifactDownloadTimeout, which a slow link cannot meet for a file of a
+// couple of hundred megabytes: the download fails when no byte arrives for
+// this long. No measured limit stands behind two minutes. It is there because
+// a connection that stays open and silent is reported by nothing else, and
+// everyone waiting for the install would wait on it. A variable so a test
+// can observe a stall without waiting for one.
+var artifactStallTimeout = 2 * time.Minute
+
 var (
 	//go:embed assets/harnesses/codex/package.json
 	codexPackageJSON []byte
@@ -1560,6 +1569,17 @@ func harnessUnpackFile(reader io.Reader, header *tar.Header, destination string)
 }
 
 func downloadVerifiedAsync(ctx context.Context, rawURL, destination, expected string, environment map[string]string) error {
+	return downloadVerifiedBounded(ctx, rawURL, destination, expected, environment, false)
+}
+
+// downloadLargeVerifiedAsync is downloadVerifiedAsync for an artifact too
+// large for one whole-request time limit: it may take as long as it keeps
+// making progress (see artifactStallTimeout).
+func downloadLargeVerifiedAsync(ctx context.Context, rawURL, destination, expected string, environment map[string]string) error {
+	return downloadVerifiedBounded(ctx, rawURL, destination, expected, environment, true)
+}
+
+func downloadVerifiedBounded(ctx context.Context, rawURL, destination, expected string, environment map[string]string, byProgress bool) error {
 	cancellation := core.PreparationCancellation(ctx)
 	if cancellation.Err() != nil {
 		return core.PreparationCancelled{}
@@ -1576,7 +1596,7 @@ func downloadVerifiedAsync(ctx context.Context, rawURL, destination, expected st
 	result := make(chan error, 1)
 	go func() {
 		result <- func() error {
-			if err := downloadVerifiedInner(workCtx, rawURL, destination, environment); err != nil {
+			if err := downloadVerifiedInner(workCtx, rawURL, destination, environment, byProgress); err != nil {
 				return err
 			}
 			// Hashing reads the whole artifact; keep it off the goroutines
@@ -1643,7 +1663,7 @@ func harnessWithoutURL(err error) error {
 	return err
 }
 
-func downloadVerifiedInner(ctx context.Context, rawURL, destination string, environment map[string]string) error {
+func downloadVerifiedInner(ctx context.Context, rawURL, destination string, environment map[string]string, byProgress bool) error {
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Scheme == "" {
 		if err == nil {
@@ -1681,6 +1701,17 @@ func downloadVerifiedInner(ctx context.Context, rawURL, destination string, envi
 		Timeout:       artifactDownloadTimeout,
 		CheckRedirect: artifactRedirectPolicy(),
 	}
+	// stalled stops a download bounded by progress; nil for one bounded as
+	// a whole.
+	var stalled *time.Timer
+	if byProgress {
+		client.Timeout = 0
+		var stop context.CancelFunc
+		ctx, stop = context.WithCancel(ctx)
+		defer stop()
+		stalled = time.AfterFunc(artifactStallTimeout, stop)
+		defer stalled.Stop()
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return fmt.Errorf("request artifact %s: %w", rawURL, err)
@@ -1711,6 +1742,11 @@ func downloadVerifiedInner(ctx context.Context, rawURL, destination string, envi
 	for {
 		count, readErr := response.Body.Read(buffer)
 		if count > 0 {
+			if stalled != nil && !stalled.Reset(artifactStallTimeout) {
+				// The timer fired between this read and its reset: the
+				// download is already being stopped.
+				return fmt.Errorf("download artifact %s: no data for %s", rawURL, artifactStallTimeout)
+			}
 			received += int64(count)
 			if received > maxArtifactBytes {
 				return fmt.Errorf("artifact %s exceeded the %d byte download limit", rawURL, maxArtifactBytes)
@@ -1723,6 +1759,9 @@ func downloadVerifiedInner(ctx context.Context, rawURL, destination string, envi
 			break
 		}
 		if readErr != nil {
+			if stalled != nil && !stalled.Stop() {
+				return fmt.Errorf("download artifact %s: no data for %s", rawURL, artifactStallTimeout)
+			}
 			return fmt.Errorf("read artifact %s: %w", rawURL, harnessWithoutURL(readErr))
 		}
 	}
