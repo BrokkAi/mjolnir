@@ -90,11 +90,11 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 		if err := command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return 0, fmt.Errorf("stop login command: %w", err)
 		}
-		<-waited
+		<-waited //nolint:errcheck // the wait reports the kill above
 		return 0, errors.New("login cancelled")
 	case <-ctx.Done():
 		_ = command.Process.Kill()
-		<-waited
+		<-waited //nolint:errcheck // the wait reports the kill above
 		return 0, ctx.Err()
 	}
 	var exit *exec.ExitError

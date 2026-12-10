@@ -220,7 +220,7 @@ func TestAbortingABlockingWaiterKeepsAdmissionUntilExecutorSettles(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	waited := make(chan error, 1)
 	go func() {
-		_, err, settlement := RecoveryRunBlocking(attempt, ctx, func(*RecoveryAttempt) struct{} {
+		_, settlement, err := RecoveryRunBlocking(attempt, ctx, func(*RecoveryAttempt) struct{} {
 			close(started)
 			<-finish
 			return struct{}{}
@@ -249,7 +249,7 @@ func TestAbortingABlockingWaiterKeepsAdmissionUntilExecutorSettles(t *testing.T)
 func TestPanickingExecutorRetainsAdmissionUntilFailureIsSettled(t *testing.T) {
 	gate := NewRecoveryGate()
 	attempt := recoveryStart(t, gate, "session", BackgroundWorkDelegationDelivery)
-	_, err, settlement := RecoveryRunBlocking(attempt, context.Background(), func(*RecoveryAttempt) struct{} {
+	_, settlement, err := RecoveryRunBlocking(attempt, context.Background(), func(*RecoveryAttempt) struct{} {
 		panic("executor failed")
 	})
 	if err == nil || !strings.Contains(err.Error(), "panicked") {

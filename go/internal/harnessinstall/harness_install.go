@@ -1607,7 +1607,8 @@ func downloadVerifiedAsync(ctx context.Context, rawURL, destination, expected st
 	case err = <-result:
 	case <-cancellation.Done():
 		cancel()
-		<-result
+		// Wait only until nothing writes destination.
+		<-result //nolint:errcheck // the cancellation supersedes the download's result
 		err = core.PreparationCancelled{}
 	}
 	if err != nil {
@@ -2685,12 +2686,6 @@ func downloadVerifiedFirstAsync(ctx context.Context, urls []string, destination,
 		failures = append(failures, fmt.Sprintf("%s: %v", candidate, err))
 	}
 	return fmt.Errorf("could not download a verified managed runtime from any configured source: %s", strings.Join(failures, "; "))
-}
-
-func runBoundedChecked(ctx context.Context, program string, args []string, dir string, environment map[string]string, operation string, timeout time.Duration) error {
-	command := harnessCommand(program, args, environment)
-	command.Dir = dir
-	return runBoundedCommandChecked(ctx, command, operation, timeout)
 }
 
 // runBoundedCommandChecked runs a prepared command with Rust's

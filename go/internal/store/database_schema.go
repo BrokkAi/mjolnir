@@ -417,7 +417,7 @@ func openWriter(path string) (*Connection, error) {
 // schemaPathParent is Rust's Path::parent: the path without its last
 // component, "" for a bare file name, and false for a root or empty path.
 func schemaPathParent(path string) (string, bool) {
-	trimmed := strings.TrimRight(path, string(filepath.Separator)+"/")
+	trimmed := strings.TrimRight(path, string(filepath.Separator)+"/") //nolint:staticcheck // SA1024: distinct on Windows
 	volume := filepath.VolumeName(path)
 	if trimmed == "" || trimmed == volume {
 		return "", false
@@ -1778,7 +1778,7 @@ func extractV153TranscriptMetadata(bodyJSON string) (string, bool) {
 	var kind *string
 	var streaming *bool
 	var callStatus *v153OptionalString
-	ok := true
+	var ok bool
 	if c, more := p.peek(); more && c == '{' {
 		ok = p.object(func(key string) bool {
 			switch {

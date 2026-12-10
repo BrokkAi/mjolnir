@@ -187,17 +187,6 @@ func (SettingKindField) isSettingKind()          {}
 func (SettingKindReadOnly) isSettingKind()       {}
 func (SettingKindManagedHarness) isSettingKind() {}
 
-// settingKindEqual is SettingKind's derived PartialEq.
-func settingKindEqual(a, b SettingKind) bool {
-	switch a := a.(type) {
-	case SettingKindChoices:
-		other, ok := b.(SettingKindChoices)
-		return ok && slices.EqualFunc(a.values, other.values, setupValueEqual)
-	default:
-		return a == b
-	}
-}
-
 // sameSettingKindVariant compares the variants of two kinds, ignoring their
 // data (Rust's `mem::discriminant`).
 func sameSettingKindVariant(a, b SettingKind) bool {
@@ -348,12 +337,13 @@ type SetupSize struct {
 	height int
 }
 
-var managedSetupHarnesses = [6]core.HarnessKind{
+var managedSetupHarnesses = [7]core.HarnessKind{
 	core.HarnessKindCodex,
 	core.HarnessKindClaude,
 	core.HarnessKindKimi,
 	core.HarnessKindGrok,
 	core.HarnessKindMuse,
+	core.HarnessKindMuseNative,
 	core.HarnessKindOpenCode,
 }
 
@@ -778,7 +768,7 @@ func setupValueClone(value any) any {
 // setupLookup is `draft.pointer(&pointer(path))`: the value a page path
 // addresses in the draft.
 func setupLookup(draft any, path []string) (any, bool) {
-	var value any = draft
+	value := draft
 	pointer := client.Pointer(path)
 	if pointer == "" {
 		return value, true

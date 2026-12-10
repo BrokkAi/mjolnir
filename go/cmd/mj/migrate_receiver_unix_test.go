@@ -107,7 +107,7 @@ func runReceiverSupervisor() int {
 	for {
 		select {
 		case <-killed:
-			endGroup(command)
+			_ = endGroup(command) // Wait reports the kill itself
 			return 1
 		case <-tick.C:
 			if leaderExited(command.Process.Pid) {

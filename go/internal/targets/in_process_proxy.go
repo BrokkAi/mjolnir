@@ -127,7 +127,8 @@ func spawnInProcessProxy(spec *core.CommandSpec, registration *InProcessRegistra
 		defer func() {
 			recovered := recover()
 			if recovered != nil {
-				fmt.Fprintf(stderrWrite, "panic: %v\n", recovered)
+				// Best effort: the exit code reports the failure either way.
+				_, _ = fmt.Fprintf(stderrWrite, "panic: %v\n", recovered)
 				code = 2
 			}
 			_ = stdinRead.Close()

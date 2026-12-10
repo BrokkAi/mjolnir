@@ -1551,7 +1551,7 @@ func operation(runner GitCommandRunner, checkout string) (GitOperationKind, bool
 	return "", false, nil
 }
 
-func hashFileMetadata(identity io.Writer, metadata fs.FileInfo) error {
+func hashFileMetadata(identity *blake3.Hasher, metadata fs.FileInfo) error {
 	if err := hashFileIdentity(identity, metadata); err != nil {
 		return err
 	}

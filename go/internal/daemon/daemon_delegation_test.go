@@ -242,13 +242,13 @@ func (delegationTestExports) RuntimeProjection() (wiretypes.RuntimeProjection, b
 }
 func (delegationTestExports) RefreshWorkspaces(context.Context) error { return nil }
 
-func (e delegationTestExports) ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool) {
+func (e delegationTestExports) ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool, bool) {
 	record, found := e.record(sessionID)
 	if !found {
-		return core.SessionRecord{}, 0, false
+		return core.SessionRecord{}, 0, false, false
 	}
 	record, life := childParkView(record, false, false)
-	return record, life, true
+	return record, life, false, true
 }
 
 func (b *busyThenParkedExports) SessionRecord(sessionID string) (core.SessionRecord, bool) {
@@ -836,7 +836,7 @@ func (h *heldChild) settle(liveness *core.WorkLiveness, outcome *core.Materializ
 // open, as its observation reports it.
 func (h *heldChild) settleImminent(liveness *core.WorkLiveness, outcome *core.MaterializedTurnOutcome, turnImminentUntilMs *int64) (childCompletion, []acceptedSubmission) {
 	h.t.Helper()
-	done, err, sent := h.settleFailing(liveness, outcome, turnImminentUntilMs, nil)
+	done, sent, err := h.settleFailing(liveness, outcome, turnImminentUntilMs, nil)
 	if err != nil {
 		h.t.Fatalf("settle: %v", err)
 	}
@@ -844,7 +844,7 @@ func (h *heldChild) settleImminent(liveness *core.WorkLiveness, outcome *core.Ma
 }
 
 // settleFailing is settle with the worker failing the first submissions.
-func (h *heldChild) settleFailing(liveness *core.WorkLiveness, outcome *core.MaterializedTurnOutcome, turnImminentUntilMs *int64, failures []client.SubmitFailure) (childCompletion, error, []acceptedSubmission) {
+func (h *heldChild) settleFailing(liveness *core.WorkLiveness, outcome *core.MaterializedTurnOutcome, turnImminentUntilMs *int64, failures []client.SubmitFailure) (childCompletion, []acceptedSubmission, error) {
 	h.t.Helper()
 	stored := storedChild(h.t)
 	work, err := core.UpgradeActivityUnlessDraining("test completion")
@@ -865,7 +865,7 @@ func (h *heldChild) settleFailing(liveness *core.WorkLiveness, outcome *core.Mat
 	}()
 	sent := h.manager.answerSubmissions(failures)
 	result := <-finished
-	return result.done, result.err, sent
+	return result.done, sent, result.err
 }
 
 // parentView is the parent's view with the given facts, waited for until the
@@ -1189,7 +1189,7 @@ func TestAStaleObservationWakeWaitsForTheWorkersOwnTurnWindow(t *testing.T) {
 		held.childEndedWithSettle(&turn, nil, false, &now)
 		reopenAt := core.SaturatingAddInt64(core.SaturatingAddInt64(now, core.ImminentTurnWindowMs), 1)
 
-		done, err, sent := held.settleFailing(livenessOfWork(20, 0), &turn, nil, []client.SubmitFailure{submitFailure(true, false)})
+		done, sent, err := held.settleFailing(livenessOfWork(20, 0), &turn, nil, []client.SubmitFailure{submitFailure(true, false)})
 		holding, isHeld := done.(childCompletionHeld)
 		if err != nil || !isHeld || holding.recheckAtMs != reopenAt {
 			t.Fatalf("a stale observation must defer to the worker's turn window: %s %+v, %v", completionKind(done), done, err)
@@ -1234,7 +1234,7 @@ func TestAFollowUpThatDidNotArriveIsRetriedAndOnlyAStaleRefusalSettles(t *testin
 		// Not sent (a plain error), and a lost acknowledgement: both retried
 		// with the same id, nothing marked, no report, no park.
 		for _, failing := range []client.SubmitFailure{submitFailure(false, false), submitFailure(true, false)} {
-			_, err, sent := held.settleFailing(livenessOfWork(20, 0), &turn, nil, []client.SubmitFailure{failing})
+			_, sent, err := held.settleFailing(livenessOfWork(20, 0), &turn, nil, []client.SubmitFailure{failing})
 			if err == nil {
 				t.Fatal("the loop must retry with backoff")
 			}
@@ -1251,7 +1251,7 @@ func TestAFollowUpThatDidNotArriveIsRetriedAndOnlyAStaleRefusalSettles(t *testin
 
 		// The retry succeeds once; the child is waiting on its follow-up and is
 		// judged again at its next observation.
-		done, err, sent := held.settleFailing(livenessOfWork(20, 0), &turn, nil, nil)
+		done, sent, err := held.settleFailing(livenessOfWork(20, 0), &turn, nil, nil)
 		requireCompletion[childCompletionFollowUpSent](t, done, err)
 		if len(sent) != 1 || sent[0].commandID != "hold-wake-20" {
 			t.Fatalf("sent %+v, want one hold-wake-20", sent)
@@ -1259,7 +1259,7 @@ func TestAFollowUpThatDidNotArriveIsRetriedAndOnlyAStaleRefusalSettles(t *testin
 
 		// The worker refuses it as stale: the child moved on, so its last
 		// message is reported once and nothing is sent again.
-		done, err, sent = held.settleFailing(livenessOfWork(20, 0), &turn, nil, []client.SubmitFailure{submitFailure(false, true)})
+		done, sent, err = held.settleFailing(livenessOfWork(20, 0), &turn, nil, []client.SubmitFailure{submitFailure(false, true)})
 		requireCompletion[childCompletionSettled](t, done, err)
 		if len(sent) != 1 {
 			t.Fatalf("sent %+v, want one submission", sent)

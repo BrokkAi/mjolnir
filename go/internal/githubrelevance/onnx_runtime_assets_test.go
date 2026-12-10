@@ -34,7 +34,8 @@ func startAssetServer(t *testing.T, source *assetSource) *httptest.Server {
 		writer.Header().Set("Content-Length", strconv.Itoa(len(source.bytes)))
 		if source.interrupt.Swap(false) {
 			// Cross the 64KiB boundary before the peer aborts the body.
-			writer.Write(source.bytes[:100_000])
+			// The client sees what arrived; a failed write has nothing to add.
+			_, _ = writer.Write(source.bytes[:100_000])
 			writer.(http.Flusher).Flush()
 			panic(http.ErrAbortHandler)
 		}
@@ -42,7 +43,7 @@ func startAssetServer(t *testing.T, source *assetSource) *httptest.Server {
 		if source.corrupt.Load() {
 			bytes[0] ^= 1
 		}
-		writer.Write(bytes)
+		_, _ = writer.Write(bytes)
 	}))
 	t.Cleanup(server.Close)
 	return server

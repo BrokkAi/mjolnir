@@ -596,10 +596,12 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			if cancellation.Err() != nil {
 				return struct{}{}
 			}
-			core.SpawnBlocking(func() struct{} {
+			if _, err := core.SpawnBlocking(func() struct{} {
 				controller.SweepExpiredHostSnapshotCache(core.NewBoundedProcessExecutor(15*time.Second), time.Now().UTC(), func() bool { return cancellation.Err() != nil })
 				return struct{}{}
-			}).Join(context.Background())
+			}).Join(context.Background()); err != nil {
+				slog.Warn("the host snapshot cache sweep failed", "error", err.Error())
+			}
 			if cancellation.Err() != nil {
 				return struct{}{}
 			}

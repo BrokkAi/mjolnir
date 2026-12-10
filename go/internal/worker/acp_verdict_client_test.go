@@ -93,7 +93,9 @@ func verdictHostedServerWithStatus(t *testing.T, status, body string) (*VerdictC
 		}
 		defer socket.Close()
 		request := verdictReadRequest(t, bufio.NewReader(socket))
-		fmt.Fprintf(socket, "HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", status, len(body), body)
+		if _, err := fmt.Fprintf(socket, "HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", status, len(body), body); err != nil {
+			t.Errorf("write response: %v", err)
+		}
 		served <- request
 	}()
 	client, err := newVerdictClient(VerdictSourceHosted{Endpoint: endpoint})
@@ -160,7 +162,9 @@ func TestGlideHandbackLargeRequestsShrinkOnlyAfterSizeRefusal(t *testing.T) {
 					if !handback && !refusal {
 						time.Sleep(15 * time.Second)
 					}
-					fmt.Fprintf(socket, "HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", status, len(answer), answer)
+					if _, err := fmt.Fprintf(socket, "HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", status, len(answer), answer); err != nil {
+						t.Errorf("write response: %v", err)
+					}
 					socket.Close()
 					if !reject {
 						served <- sizes
@@ -223,7 +227,11 @@ func TestHandbackSizeRefusalNeverShrinksAwayInstructions(t *testing.T) {
 		requests := 0
 		for {
 			if tcp, ok := listener.(*net.TCPListener); ok {
-				tcp.SetDeadline(time.Now().Add(500 * time.Millisecond))
+				if err := tcp.SetDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
+					t.Errorf("set accept deadline: %v", err)
+					served <- requests
+					return
+				}
 			}
 			socket, err := listener.Accept()
 			if err != nil {
@@ -233,7 +241,9 @@ func TestHandbackSizeRefusalNeverShrinksAwayInstructions(t *testing.T) {
 			verdictReadRequest(t, bufio.NewReader(socket))
 			requests++
 			answer := `{"error":"body_too_large"}`
-			fmt.Fprintf(socket, "HTTP/1.1 413 Payload Too Large\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(answer), answer)
+			if _, err := fmt.Fprintf(socket, "HTTP/1.1 413 Payload Too Large\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(answer), answer); err != nil {
+				t.Errorf("write response: %v", err)
+			}
 			socket.Close()
 		}
 	}()

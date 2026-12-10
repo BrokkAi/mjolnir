@@ -284,6 +284,17 @@ func ValidateRelayEventSelf(event *RelayEvent) error {
 	if event.Digest == expectedDigest {
 		return nil
 	}
+	if observation := event.readObservationJSON(); observation != nil {
+		// The writer hashed the bytes it stored; a decoded value need not
+		// encode back to them (see RelayEvent.observationJSON).
+		read, err := relayEventDigestOver(event, observation)
+		if err != nil {
+			return err
+		}
+		if event.Digest == read {
+			return nil
+		}
+	}
 	if opened, ok := event.Observation.(RelayObservationSessionOpened); ok && !opened.NativeContinuityLost && opened.ReplacedUnusedNativeSessionID == nil {
 		legacy, err := relayEventDigestOver(event, legacyFlaggedObservationSessionOpened{
 			NativeSessionID: opened.NativeSessionID,

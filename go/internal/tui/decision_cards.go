@@ -149,18 +149,6 @@ func decisionCardsEqual(a, b []core.DecisionCard) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// decisionEntries are the cards the deck can show. A muted session shows
-// none, as it shows no other notification, except its review check-in.
-func (d *DashboardState) decisionEntries() []NotificationEntry {
-	var entries []NotificationEntry
-	for _, candidate := range d.priorityCandidates() {
-		if candidate.decision != nil {
-			entries = append(entries, d.decisionEntry(candidate.decision))
-		}
-	}
-	return entries
-}
-
 // decisionVisible is whether the deck can show the card: its session is
 // listed, and either not muted or the card is a review check-in, a gate that
 // only this view can answer.

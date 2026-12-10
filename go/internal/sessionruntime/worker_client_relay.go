@@ -71,14 +71,6 @@ func (ProjectMemoryTurnManifestBusy) isProjectMemoryTurnManifestResult()   {}
 func (ProjectMemoryTurnManifestInSync) isProjectMemoryTurnManifestResult() {}
 func (ProjectMemoryTurnManifestTaken) isProjectMemoryTurnManifestResult()  {}
 
-// memoryCancelled waits until cancel (nil: never) is done.
-func memoryCancelled(ctx context.Context) {
-	if ctx == nil {
-		select {}
-	}
-	<-ctx.Done()
-}
-
 // errMemoryCancelled is what a cancelled project-memory transfer reports.
 var errMemoryCancelled = errors.New("project-memory synchronization cancelled")
 

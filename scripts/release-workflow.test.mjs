@@ -152,8 +152,25 @@ for (const { label, damage, passes = false } of [
 }
 
 // The draft must hold exactly what was staged before it can be published.
-for (const { label, publish, passes = false } of [
+for (const { label, stage = () => {}, publish, passes = false } of [
   { label: 'accepts a draft holding the fifteen staged files', publish: () => {}, passes: true },
+  {
+    label: 'accepts a draft that also holds the staged desktop installers',
+    stage: dir => {
+      mkdirSync(join(dir, 'desktop-installers'));
+      for (const name of ['Mjolnir-Desktop-1.2.3-linux-x86_64.AppImage', 'latest-linux.yml']) writeFileSync(join(dir, 'desktop-installers', name), name);
+    },
+    publish: (published, dir) => cpSync(join(dir, 'desktop-installers'), published, { recursive: true }),
+    passes: true,
+  },
+  {
+    label: 'refuses a draft that lost a desktop installer',
+    stage: dir => {
+      mkdirSync(join(dir, 'desktop-installers'));
+      writeFileSync(join(dir, 'desktop-installers', 'latest.yml'), 'desktop');
+    },
+    publish: () => {},
+  },
   { label: 'refuses a draft that lost an asset', publish: published => rmSync(join(published, linux[3])) },
   { label: 'refuses a draft with an asset nobody staged', publish: published => writeFileSync(join(published, 'latest.yml'), 'desktop') },
   { label: 'refuses a draft whose asset differs from the staged file', publish: published => writeFileSync(join(published, 'daemon-image.txt'), 'another image\n') },
@@ -166,7 +183,8 @@ for (const { label, publish, passes = false } of [
     cpSync(join(dir, 'artifacts'), published, { recursive: true });
     copyFileSync(join(dir, 'daemon-image.txt'), join(published, 'daemon-image.txt'));
     assert.deepEqual(readdirSync(published).sort(), releaseAssets(TAG).toSorted());
-    publish(published);
+    stage(dir);
+    publish(published, dir);
     mkdirSync(join(dir, 'bin'));
     executable(join(dir, 'bin/gh'), `
 [ "$1 $2 $3" = "release download ${TAG}" ]
@@ -325,7 +343,7 @@ test('release.yml calls only Go and script checks, each on the released commit',
     // The release publishes only when each of them passed.
     assert.ok(jobs.release.includes(`needs.${job}.result == 'success'`), `the release does not wait for ${job}`);
   }
-  // The only workflow a release starts by dispatch is npm's, for a backfill.
+  // The only workflow a release starts by dispatch is npm's.
   assert.deepEqual([...release.matchAll(/gh workflow run (\S+)/g)].map(match => match[1]), ['publish-npm.yml']);
   // The Rust toolchain builds nothing a release ships or checks.
   for (const workflow of [release, workflowFile('publish-npm.yml'), workflowFile('checks.yml')]) {
@@ -484,7 +502,7 @@ test('preflight packages every deliverable without dispatching publication', () 
   assert.match(release, /name: Package npm preflight/);
   assert.ok(jobs.release.includes("(inputs.preflight_tag == '' || needs.package-npm.result == 'success')"));
   const npmDispatch = release.split('      - name: Dispatch npm publishing\n')[1].split('\n      - name:')[0];
-  assert.match(npmDispatch, /if: \$\{\{ !inputs\.preflight_tag && inputs\.backfill_tag \}\}/);
+  assert.match(npmDispatch, /if: \$\{\{ !inputs\.preflight_tag \}\}/);
   assert.match(release, /name: release-preflight-\$\{\{ env\.RELEASE_TAG \}\}/);
   assert.match(release, /inputs\.preflight_commit \|\| github\.sha/);
 });
@@ -705,7 +723,7 @@ test('a preparation merge cannot deploy docs or publish the session-base image',
 
 test('trusted-publisher preflight uses the production identity without publishing', () => {
   const npmAuthorize = npmWorkflow.split('  authorize:\n')[1].split(/\n  [\w-]+:\n/)[0];
-  assert.match(npmWorkflow, /!inputs\.authorization_only &&/);
+  assert.match(npmWorkflow, /^    if: \$\{\{ !inputs\.authorization_only \}\}$/m);
   assert.match(npmAuthorize, /environment: npm-publish/);
   assert.match(npmAuthorize, /id-token: write/);
   assert.match(npmAuthorize, /verify-trusted-publishing\.mjs npm/);

@@ -1652,7 +1652,7 @@ func TestMailboxDeliveryStateReplayReplacementAndLargeOutbox(t *testing.T) {
 		}
 		return page.Apply(3, EventDigest(1), EventDigest(3), &core.MaterializedSessionMutation{})
 	})
-	dtErr(t, aborted)
+	_ = dtErr(t, aborted)
 	connection := dtOpen(t, path)
 	dtEqual(t, dtQuery[int64](t, connection, "SELECT count(*) FROM mailbox_delivery_state"), int64(0))
 	connection.Close()

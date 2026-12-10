@@ -130,6 +130,12 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 		s.monitorsMu.Unlock()
 		return nil, errors.New("checkpoint barrier is active")
 	}
+	// abandon undoes the registration on every failed start, so the relay
+	// never lists a monitor that has no supervisor to stop it.
+	abandon := func() {
+		s.relay.Write(func(relay *DurableRelay) { relay.unregisterMonitor(taskID) })
+		s.monitorsMu.Unlock()
+	}
 	s.monitorBeforeSpawnMu.Lock()
 	gate := s.monitorBeforeSpawn
 	s.monitorBeforeSpawn = nil
@@ -137,7 +143,7 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 	if gate != nil {
 		close(gate.reached)
 		if _, open := <-gate.release; !open {
-			s.monitorsMu.Unlock()
+			abandon()
 			return nil, errors.New("monitor test gate closed")
 		}
 	}
@@ -152,14 +158,14 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 	// reaped, which would drop what its descendants still write.
 	stdout, stdoutWriter, err := os.Pipe()
 	if err != nil {
-		s.monitorsMu.Unlock()
+		abandon()
 		return nil, err
 	}
 	stderr, stderrWriter, err := os.Pipe()
 	if err != nil {
 		stdout.Close()
 		stdoutWriter.Close()
-		s.monitorsMu.Unlock()
+		abandon()
 		return nil, err
 	}
 	child.Stdout, child.Stderr = stdoutWriter, stderrWriter
@@ -169,8 +175,7 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 	if err != nil {
 		stdout.Close()
 		stderr.Close()
-		s.relay.Write(func(relay *DurableRelay) { relay.unregisterMonitor(taskID) })
-		s.monitorsMu.Unlock()
+		abandon()
 		return nil, err
 	}
 	s.relay.Write(func(relay *DurableRelay) {

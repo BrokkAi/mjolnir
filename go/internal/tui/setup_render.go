@@ -826,9 +826,9 @@ func managedHarnessDescription(kind core.HarnessKind) string {
 	case core.HarnessKindGrok:
 		return "Grok Build subscription"
 	case core.HarnessKindMuse:
-		return "Muse account; container use is supported"
+		return "Meta account through the muse-acp bridge; container use is supported"
 	case core.HarnessKindMuseNative:
-		return "Muse account through its own `muse acp` ACP server"
+		return "Meta account through Muse Code's own `muse acp` server; container use is supported"
 	case core.HarnessKindOpenCode:
 		return "OpenCode provider login or an API key"
 	case core.HarnessKindDsh:

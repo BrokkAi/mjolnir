@@ -10,9 +10,6 @@ TMP_DIR=""
 OS_FAMILY=""
 ARCH=""
 RUST_TARGET=""
-# The build MJOLNIR_IMPLEMENTATION asks for, as archive names and
-# `mj --version` spell it; empty when it asks for nothing.
-REQUIRED_BUILD=""
 
 log() {
   printf 'mjolnir-installer: %s\n' "$*"
@@ -39,10 +36,6 @@ Environment:
   MJOLNIR_INSTALL_DIR      Same as INSTALL_DIR, with higher precedence.
   MJOLNIR_GITHUB_OWNER     GitHub owner to download from. Defaults to BrokkAi.
   MJOLNIR_VERSION          Optional mjolnir tag to install, for example v0.3.4.
-  MJOLNIR_IMPLEMENTATION   Optional. Mjolnir is released as the Go build, so this
-                           is not needed; go makes the installer refuse a
-                           release that is not the Go build, which matters only
-                           with MJOLNIR_VERSION set to v3.1.0 or older.
   GITHUB_TOKEN             Optional token for GitHub API rate limits.
   PROFILE                  Optional shell profile to update when INSTALL_DIR is not on PATH.
 EOF
@@ -422,14 +415,6 @@ install_binary() {
   log "installed ${name} to ${dest}"
 }
 
-# is_required_build <archive name> <its mj --version output>: whether that
-# archive holds the build MJOLNIR_IMPLEMENTATION asks for. v3.1.0 says so in
-# the archive's name (brokk-mjolnir-go-...) and its mj prints only "mj 3.1.0";
-# later releases' mj prints "mj 3.2.0 (go)".
-is_required_build() {
-  [[ -z "$REQUIRED_BUILD" || "$1" == "brokk-mjolnir-${REQUIRED_BUILD}-"* || "$2" == *"(${REQUIRED_BUILD})" ]]
-}
-
 find_extracted_binary() {
   local dir="$1"
   local name="$2"
@@ -480,9 +465,7 @@ install_from_asset() {
     if [[ -f "$stored_checksum_file" ]]; then
       local stored
       stored="$(cat "$stored_checksum_file")"
-      local installed_output
-      if [[ "$expected" == "$stored" ]] && installed_output="$("$dest" --version 2>/dev/null)" &&
-        is_required_build "$asset_name" "$installed_output"; then
+      if [[ "$expected" == "$stored" ]] && "$dest" --version >/dev/null 2>&1; then
         log "${bin_name} ${tag} is already installed; skipping download"
         return 0
       fi
@@ -529,9 +512,6 @@ install_from_asset() {
     fi
     die "${bin_name} cannot start on this host. Existing installation was not changed."
   fi
-  if ! is_required_build "$asset_name" "$startup_output"; then
-    die "release ${tag} is not the Go build for ${OS_FAMILY}/${ARCH} (its ${bin_name} reports: ${startup_output}). Every release after v3.1.0 is the Go build; install one of those. Existing installation was not changed."
-  fi
 
   local index=0
   for companion in $companion_name; do
@@ -561,30 +541,6 @@ install_mjolnir() {
     companion=""
   fi
 
-  # MJOLNIR_IMPLEMENTATION dates from v3.1.0, which was the Rust build with
-  # the Go build for Linux beside it under a name of its own. Every later
-  # release is the Go build, so the variable is no longer needed. go still
-  # means "the Go build or nothing": it prefers v3.1.0's name where a release
-  # has it, and the downloaded mj must say it is the Go build.
-  case "${MJOLNIR_IMPLEMENTATION:-}" in
-    "") ;;
-    go)
-      REQUIRED_BUILD="go"
-      if [[ "$OS_FAMILY" == "linux" ]]; then
-        local goarch="amd64"
-        if [[ "$ARCH" == "aarch64" ]]; then
-          goarch="arm64"
-        fi
-        patterns+=("^brokk-mjolnir-go-v.*-linux-${goarch}[.]tar[.]gz$")
-      fi
-      ;;
-    rust)
-      die "Mjolnir is released as the Go build and the Rust build is no longer published; unset MJOLNIR_IMPLEMENTATION to install Mjolnir"
-      ;;
-    *)
-      die "MJOLNIR_IMPLEMENTATION must be go or unset, not ${MJOLNIR_IMPLEMENTATION}"
-      ;;
-  esac
   # One archive per platform, named by target triple. macOS has one per CPU
   # architecture, so RUST_TARGET's <arch>-apple-darwin form already names the
   # asset the host needs.

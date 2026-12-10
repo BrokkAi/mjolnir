@@ -74,14 +74,7 @@ func TestGoldenSettingsRoot(t *testing.T) {
 
 	// The same modal body is used by the root, nested pages, popups, editors,
 	// and the Code Review child.
-	//
-	// A stored build preference shows on every platform, so it can be cleared
-	// where only one build is published; unset, Advanced offers it only where
-	// both are. Store one so this journey renders alike on Linux, macOS and
-	// Windows.
 	sizeJourney := dashboardWithSession(stoppedSession())
-	rust := core.ImplementationRust
-	sizeJourney.config.Mut().Advanced.Implementation = &rust
 	sizeJourney.BeginSetup()
 	appendSetupState(&output, "compact root body", sizeJourney, 100, 30)
 	appendSetupBodySize(t, &output, sizeJourney)

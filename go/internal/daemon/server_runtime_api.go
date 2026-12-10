@@ -205,10 +205,11 @@ type ExportRuntime interface {
 	CloseSubagentRequest(ctx context.Context, sessionID string, parent string, request string) error
 	// (Rust provides a default body.)
 	CloseSubagent(ctx context.Context, sessionID string) error
-	// The child's record and whether it is parked or parking, read together.
+	// The child's record, whether it is parked or parking, and whether
+	// a close is requested, read together under the owner lock.
 	// A backend without a daemon parks nothing.
 	// (Rust provides a default body.)
-	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool)
+	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool, bool)
 	// Stop an idle child's worker and keep everything else, once its parent
 	// has been told its turn ended (#1161).
 	// (Rust provides a default body.)
@@ -793,6 +794,19 @@ type childObservation struct {
 	life   *core.ChildLife
 	active bool
 	view   *client.ManagedSessionView
+}
+
+// childLifecycleObservation is one lifecycle read for a child: the
+// record and park life read together, and whether a close was
+// requested at that moment. life is nil when the park snapshot did
+// not know the child. A caller that decides visibility from this
+// observation threads it into childSnapshotsWithDeliveries and its
+// own rendering, so no second lifecycle read can pair states that
+// never coexisted.
+type childLifecycleObservation struct {
+	record         *core.SessionRecord
+	life           *core.ChildLife
+	closeRequested bool
 }
 
 type notificationChildSnapshot struct {
@@ -1494,7 +1508,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 		}
 		return listTargets(&projection, parentSessionID, core.EpochSeconds())
 	case core.SubagentToolActionListAgents:
-		return a.executeListAgents(ctx, parentSessionID)
+		return a.executeListAgents(ctx, parentSessionID, action)
 	case core.SubagentToolActionSendInput:
 		if err := a.requireOwnedChild(ctx, parentSessionID, action.ChildSessionID); err != nil {
 			return nil, err
@@ -1638,7 +1652,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 // running child with no park in progress needs nothing and returns
 // false. A failed wake reports the outcome of the lifecycle operation.
 func (a *ApiBackend) unparkChild(ctx context.Context, childID string) (bool, error) {
-	_, life, found := a.exports.ChildParkSnapshot(childID)
+	_, life, _, found := a.exports.ChildParkSnapshot(childID)
 	if !found || !life.WantsWake() {
 		return false, nil
 	}
@@ -1696,13 +1710,31 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 	V1 *core.MaterializedSessionSummary
 	V2 childProgress
 }, map[string]sessionruntime.StartStatus, error) {
+	summaries, starts, _, err := a.childSnapshotsWithDeliveries(ctx, ids, nil)
+	return summaries, starts, err
+}
+
+// childSnapshotsWithDeliveries is childSnapshots plus each child's
+// projected mailbox deliveries, from the same store snapshot that
+// supplied the turns and handbacks, so a caller that needs both reads
+// each child's turns at most once. lifecycle, when it holds an id's
+// observation captured by the caller, replaces the ChildParkSnapshot
+// read for that id; a nil map (childSnapshots) reads it here as
+// before.
+func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []string, lifecycle map[string]childLifecycleObservation) ([]struct {
+	V0 string
+	V1 *core.MaterializedSessionSummary
+	V2 childProgress
+}, map[string]sessionruntime.StartStatus, map[string][]store.ProjectedMailboxDelivery, error) {
 	// The worker owns whether the processes a finished turn left are still
 	// alive, so each child's liveness is read before its report is judged.
 	observations := make([]childObservation, 0, len(ids))
 	for _, id := range ids {
 		var record *core.SessionRecord
 		var life *core.ChildLife
-		if found, foundLife, ok := a.exports.ChildParkSnapshot(id); ok {
+		if captured, ok := lifecycle[id]; ok {
+			record, life = captured.record, captured.life
+		} else if found, foundLife, _, ok := a.exports.ChildParkSnapshot(id); ok {
 			record, life = &found, &foundLife
 		}
 		active := record != nil && recordMayBeRunning(record.State)
@@ -1710,7 +1742,7 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 		if active {
 			handle, found, err := a.sessionHandleOf(ctx, id)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			if found {
 				held := handle.View()
@@ -1725,7 +1757,7 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 			operational = &held
 		}
 		if err := syncChildHandbacksFromView(ctx, id, operational); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		observations = append(observations, childObservation{record: record, life: life, active: active, view: view})
 	}
@@ -1743,6 +1775,7 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 		V1 *core.MaterializedSessionSummary
 		V2 childProgress
 	}
+	deliveries := make(map[string][]store.ProjectedMailboxDelivery, len(ids))
 	summarize := func(snapshots map[string]store.ChildProgressSnapshot) ([]childSummary, error) {
 		summaries := make([]childSummary, 0, len(ids))
 		for _, id := range ids {
@@ -1750,6 +1783,7 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 			if !found {
 				return nil, fmt.Errorf("missing child snapshot for %s", id)
 			}
+			deliveries[id] = snapshot.MailboxDeliveries
 			var summary *core.MaterializedSessionSummary
 			if snapshot.TurnState != nil {
 				synthesized := synthesizedChildSummary(id, snapshot.TurnState.Execution)
@@ -1757,6 +1791,17 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 			}
 			liveness := live[id]
 			progress := childProgressFromSnapshot(&snapshot, &liveness)
+			// A caller that decided from a captured lifecycle
+			// observation (list_agents) reads the wake error from
+			// that observation's record, not from the store record
+			// the snapshot loaded; the two may disagree if the
+			// record changed since the observation was taken.
+			if captured, ok := lifecycle[id]; ok {
+				progress.wakeError = nil
+				if message, found := childWakeError(captured.record); found {
+					progress.wakeError = &message
+				}
+			}
 			applyProjectedChildReport(&progress, snapshot.ReportView, snapshot.MailboxDeliveries)
 			summaries = append(summaries, childSummary{id, summary, progress})
 		}
@@ -1764,14 +1809,14 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 	}
 	committed, err := store.WriterCommittedState()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if committed != nil {
 		starts := map[string]sessionruntime.StartStatus{}
 		for _, id := range ids {
 			_, status, err := startupContext(committed.StartupGroups.GetShared(id))
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			if status != nil {
 				starts[id] = status
@@ -1781,16 +1826,16 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 			return store.LoadChildProgressSnapshots(ids)
 		})
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		summaries, err := summarize(snapshots)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if err := a.resolveChildStates(ctx, summaries, observations); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		return summaries, starts, nil
+		return summaries, starts, deliveries, nil
 	}
 	// An offline backend has no writer publication to observe; one store
 	// snapshot supplies the turn, report, and delivery facts together.
@@ -1798,26 +1843,26 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 		return store.LoadChildProgressSnapshots(ids)
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	summaries, err := summarize(snapshots)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	starts := map[string]sessionruntime.StartStatus{}
 	for _, id := range ids {
 		status, err := a.StartStatus(ctx, id)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if status != nil {
 			starts[id] = status
 		}
 	}
 	if err := a.resolveChildStates(ctx, summaries, observations); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return summaries, starts, nil
+	return summaries, starts, deliveries, nil
 }
 
 // What the child's worker says about the processes its last turn left.
@@ -2363,6 +2408,9 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		switch child.progress.Report.(type) {
 		case core.ReportStatePending, core.ReportStateHeld:
 			reconciledChildren.memory[id] = struct{}{}
+		case core.ReportStateDelivered, core.ReportStateFallback:
+			// A delivered or fallen-back report is settled: it rests on
+			// the stored handback and last turn, which the counters cover.
 		}
 		if child.progress.memoryDependent {
 			reconciledChildren.memory[id] = struct{}{}
@@ -2707,6 +2755,21 @@ func (a *ApiBackend) resolveOwnedChild(ctx context.Context, parentID string, req
 	})
 }
 
+// resolveListedChild resolves a list_agents child_session_id: the
+// same exact-or-unique-prefix rule as close, scoped to the parent's
+// own worker children only, so a top-level peer sharing the prefix
+// neither resolves nor makes the lookup ambiguous. The scope
+// itself enforces ownership and kind, so no post-check is needed.
+func (a *ApiBackend) resolveListedChild(ctx context.Context, parentID string, requestedID string) (string, error) {
+	return apiBlocking(ctx, "resolve list_agents child", func() (string, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return "", err
+		}
+		return resolveSessionTarget(&loaded.State, targetResolutionScopeOwnChildren{owner: parentID}, requestedID)
+	})
+}
+
 // Decide what a child that ended its turn owes before its report can go
 // to the parent, and send the one prompt that decision calls for: a
 // handback reminder, or, for a child held while processes it started
@@ -2943,7 +3006,7 @@ func recordMayBeRunning(state core.SessionState) bool {
 	}
 }
 
-func pendingSpawnEntries(ctx context.Context, parent string, snapshot *core.ManagedSessionSnapshot) (map[string]any, error) {
+func pendingSpawnEntries(ctx context.Context, parent string, snapshot *core.ManagedSessionSnapshot, onlyRequestID *string) (map[string]any, error) {
 	type spawnRequest struct {
 		id       string
 		taskName string
@@ -2959,6 +3022,13 @@ func pendingSpawnEntries(ctx context.Context, parent string, snapshot *core.Mana
 			default:
 			}
 		}
+	}
+	// A spawn_request_id lookup loads only that spawn's delegation:
+	// unrelated pending spawns are not read at all.
+	if onlyRequestID != nil {
+		requests = slices.DeleteFunc(requests, func(request spawnRequest) bool {
+			return request.id != *onlyRequestID
+		})
 	}
 	if len(requests) == 0 {
 		return map[string]any{}, nil
@@ -3845,6 +3915,18 @@ func liveChildName(record *core.SessionRecord, taskName string) string {
 // child; only a parked child carries the field.
 func markParked(entry any, record *core.SessionRecord) {
 	if record != nil && record.State == core.SessionStateParked {
+		jsonObjectSet(entry, "parked", true)
+	}
+}
+
+// markParkedObserved is markParked for a `list_agents` entry, whose
+// facts come from the one lifecycle observation captured for the
+// child: the entry is parked only when that observation's record is
+// parked with no close requested, so a child whose close is
+// registered reads stopping without also carrying parked, and a
+// child merely parking (record still running) is not parked yet.
+func markParkedObserved(entry any, observation childLifecycleObservation) {
+	if observation.record != nil && observation.record.State == core.SessionStateParked && !observation.closeRequested {
 		jsonObjectSet(entry, "parked", true)
 	}
 }

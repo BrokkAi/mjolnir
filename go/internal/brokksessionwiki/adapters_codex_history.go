@@ -118,9 +118,7 @@ func codexNewest(home, prefix string) (string, bool) {
 
 // codexParseU32 is `str::parse::<u32>`: an optional `+` and decimal digits.
 func codexParseU32(text string) (uint32, bool) {
-	if strings.HasPrefix(text, "+") {
-		text = text[1:]
-	}
+	text = strings.TrimPrefix(text, "+")
 	if text == "" || strings.HasPrefix(text, "+") || strings.HasPrefix(text, "-") {
 		return 0, false
 	}

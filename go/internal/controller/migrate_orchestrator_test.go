@@ -31,7 +31,7 @@ func TestStagedBytesCountTowardSpaceAndRecoveryIsNotBlocked(t *testing.T) {
 
 func TestBareRemoteCommandAddsInstallerPathsAfterTheSessionPath(t *testing.T) {
 	line := MigrationRemoteCommandLine("mj", []string{"mj", "migrate-receive"})
-	if !strings.Contains(line, `PATH="$PATH:$HOME/.cargo/bin:$HOME/.local/bin";`) {
+	if !strings.Contains(line, `PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin";`) {
 		t.Fatal(line)
 	}
 	if !strings.Contains(line, `exec "$@"`) {

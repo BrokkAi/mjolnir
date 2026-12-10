@@ -21,13 +21,11 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -117,34 +115,6 @@ func startWithOutputPipes(command *exec.Cmd) (stdout, stderr *os.File, err error
 		return nil, nil, err
 	}
 	return stdoutRead, stderrRead, nil
-}
-
-// timeoutConn bounds each read and each write on conn separately, as
-// set_read_timeout and set_write_timeout do on a Rust socket. Go deadlines
-// are absolute, so every operation sets its own. A zero duration leaves that
-// direction unbounded.
-type timeoutConn struct {
-	conn  net.Conn
-	read  time.Duration
-	write time.Duration
-}
-
-func (c timeoutConn) Read(buffer []byte) (int, error) {
-	if c.read > 0 {
-		if err := c.conn.SetReadDeadline(time.Now().Add(c.read)); err != nil {
-			return 0, err
-		}
-	}
-	return c.conn.Read(buffer)
-}
-
-func (c timeoutConn) Write(buffer []byte) (int, error) {
-	if c.write > 0 {
-		if err := c.conn.SetWriteDeadline(time.Now().Add(c.write)); err != nil {
-			return 0, err
-		}
-	}
-	return c.conn.Write(buffer)
 }
 
 // fromUTF8 is Rust's String::from_utf8, failing with the text of Rust's

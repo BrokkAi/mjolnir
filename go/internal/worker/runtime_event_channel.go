@@ -290,12 +290,6 @@ func (p *RuntimeEventPermit) Release() {
 // receiver is the queue the coordinator reads events from.
 func (r *runtimeEventReceiver) receiver() *async.MpscReceiver[core.RuntimeEvent] { return r.queue.rx }
 
-// recv waits for the next event; false once ctx ends or the queue is closed
-// and drained.
-func (r *runtimeEventReceiver) recv(ctx context.Context) (core.RuntimeEvent, bool) {
-	return r.queue.rx.Recv(ctx)
-}
-
 // tryRecv takes an event if one is queued.
 func (r *runtimeEventReceiver) tryRecv() (core.RuntimeEvent, bool) {
 	event, ok, _ := r.queue.rx.TryRecv()

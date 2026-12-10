@@ -103,7 +103,8 @@ func TestDeepseekWireDeclaresHighMaxReasoningLevels(t *testing.T) {
 			http.NotFound(writer, request)
 			return
 		}
-		fmt.Fprint(writer, `{"object":"list","data":[{"id":"deepseek-reasoner","object":"model","owned_by":"deepseek"},{"id":"deepseek-chat","object":"model","owned_by":"deepseek"}]}`)
+		// A failed write reaches the client as a short body.
+		_, _ = fmt.Fprint(writer, `{"object":"list","data":[{"id":"deepseek-reasoner","object":"model","owned_by":"deepseek"},{"id":"deepseek-chat","object":"model","owned_by":"deepseek"}]}`)
 	}))
 	defer server.Close()
 	client := NewOpenAiClientWithDeepseekReasoningSupport(server.URL, nil, http.Header{})
@@ -152,7 +153,8 @@ func captureRequestBody(t *testing.T, wire testWire, effort *string, structured 
 		mu.Lock()
 		bodies = append(bodies, body)
 		mu.Unlock()
-		fmt.Fprint(writer, "data: [DONE]\n")
+		// A failed write reaches the client as a short body.
+		_, _ = fmt.Fprint(writer, "data: [DONE]\n")
 	}))
 	defer server.Close()
 	var client *OpenAiClient

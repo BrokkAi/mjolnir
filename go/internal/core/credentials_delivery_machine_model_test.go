@@ -617,8 +617,7 @@ type ldBudget struct {
 	leases, ops, moves, parks, refresh, alter, unreadable, retarget                   uint8
 	// flicker: publications that leave a session out of the target list and
 	// put it back with the same target.
-	flicker  uint8
-	failures uint8
+	flicker uint8
 }
 
 // ldFaults is the environment faults every scenario allows, and no other

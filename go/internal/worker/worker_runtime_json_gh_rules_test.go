@@ -262,7 +262,9 @@ func jsonGhRulesChunk(delta any, finish any) string {
 
 func jsonGhRulesWriteModels(stream net.Conn) {
 	models := `{"data":[{"id":"m","object":"model"}]}`
-	fmt.Fprintf(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s", len(models), models)
+	// Like a failed read, a failed write just ends the connection; OpenCode
+	// reports the missing answer, and the test checks what OpenCode did.
+	_, _ = fmt.Fprintf(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s", len(models), models)
 }
 
 // stubProvider serves OpenCode's provider requests from this goroutine,
@@ -288,7 +290,8 @@ func stubProvider(listener net.Listener, offered *jsonGhRulesOffered) {
 			offered.push(jsonGhRulesOfferedTools(request))
 			events := jsonGhRulesChunk(map[string]any{"role": "assistant", "content": "stub ok"}, nil) +
 				jsonGhRulesChunk(map[string]any{}, "stop") + "data: [DONE]\n\n"
-			fmt.Fprintf(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s", len(events), events)
+			// A failed write ends the connection, as a failed read does.
+			_, _ = fmt.Fprintf(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s", len(events), events)
 		}()
 	}
 }
@@ -402,7 +405,9 @@ func (s *liveOpenCode) call(method string, params any, answer string) map[string
 	s.nextID++
 	id := float64(s.nextID)
 	request, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": s.nextID, "method": method, "params": params})
-	fmt.Fprintf(s.stdin, "%s\n", request)
+	if _, err := fmt.Fprintf(s.stdin, "%s\n", request); err != nil {
+		s.t.Fatalf("%s: %v", method, err)
+	}
 	for {
 		var message map[string]any
 		select {
@@ -415,7 +420,9 @@ func (s *liveOpenCode) call(method string, params any, answer string) map[string
 			s.asked = append(s.asked, params["toolCall"])
 			reply, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": message["id"],
 				"result": map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": answer}}})
-			fmt.Fprintf(s.stdin, "%s\n", reply)
+			if _, err := fmt.Fprintf(s.stdin, "%s\n", reply); err != nil {
+				s.t.Fatalf("%s: answer permission: %v", method, err)
+			}
 			continue
 		}
 		if message["id"] == id && message["method"] == nil {
@@ -565,7 +572,8 @@ func scriptedProvider(listener net.Listener, scripts map[string][]jsonGhRulesScr
 				events = jsonGhRulesChunk(map[string]any{"role": "assistant", "content": "done"}, nil) +
 					jsonGhRulesChunk(map[string]any{}, "stop") + "data: [DONE]\n\n"
 			}
-			fmt.Fprintf(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s", len(events), events)
+			// A failed write ends the connection, as a failed read does.
+			_, _ = fmt.Fprintf(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s", len(events), events)
 		}()
 	}
 }

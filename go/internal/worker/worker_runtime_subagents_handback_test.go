@@ -150,7 +150,9 @@ func TestPendingHandbackCheckWithholdsPublicationAndRepeatIsForwardedWithoutHTTP
 		seen <- evidence
 		<-release
 		response := `{"probabilities":{"unfinished":0.5,"needs_parent_input":0.1,"blocked":0.1,"permitted_stop":0.1,"finished":0.1,"unclear":0.1}}`
-		fmt.Fprintf(socket, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(response), response)
+		if _, err := fmt.Fprintf(socket, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(response), response); err != nil {
+			t.Error(err)
+		}
 	}()
 	// Excluded identities do not consume the ordinary child's single attempt.
 	for _, kind := range []*core.SubagentKind{nil, subagentsKind(core.SubagentKindReviewer), subagentsKind(core.SubagentKindOracle)} {

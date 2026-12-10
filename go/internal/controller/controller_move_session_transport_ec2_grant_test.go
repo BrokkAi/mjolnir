@@ -664,7 +664,8 @@ func TestSqliteEc2GrantStoreCommitsAndRollsBackAtomically(t *testing.T) {
 	if reloaded == nil || !reflect.DeepEqual(*reloaded, route) {
 		t.Fatalf("reloaded route = %+v, want %+v", reloaded, route)
 	}
-	if (&SqliteEc2GrantStore{}).Coordination() != (&SqliteEc2GrantStore{}).Coordination() {
+	first, second := &SqliteEc2GrantStore{}, &SqliteEc2GrantStore{}
+	if first.Coordination() != second.Coordination() {
 		t.Fatal("the SQLite store must share one coordination per data directory")
 	}
 }

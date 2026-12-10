@@ -1,6 +1,5 @@
 // End to end: the packaged main process and renderer against a real `mj` and
-// a real daemon in its own configuration and data directories. Run it once
-// per implementation:
+// a real daemon in its own configuration and data directories:
 //
 //     MJ_BIN=/path/to/mj npm run test:e2e        (under xvfb-run on Linux)
 //

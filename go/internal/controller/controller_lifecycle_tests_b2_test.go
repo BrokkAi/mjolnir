@@ -286,6 +286,11 @@ func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.
 }
 
 func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t *testing.T) {
+	// The suspend preflight reads the session's Move from the store.
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
 	temp := t.TempDir()
 	repo := filepath.Join(temp, "repo")
 	requireNoError(t, os.MkdirAll(repo, 0o777))

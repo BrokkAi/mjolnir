@@ -1572,10 +1572,6 @@ func ChatEntryTool(seq uint64, title string, toolCallID *string, toolStatus Tool
 	return entry
 }
 
-// transcriptIsFalse is serde's skip_serializing_if helper; Go's omitempty
-// does its work.
-func transcriptIsFalse(value bool) bool { return !value }
-
 // PlanStatusOf maps an ACP plan entry status. (Rust plan_status; renamed
 // because PlanStatus is the type.)
 func PlanStatusOf(status acp.PlanEntryStatus) PlanStatus {

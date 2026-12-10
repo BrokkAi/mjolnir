@@ -61,7 +61,7 @@ func TestGuardianAlignmentKeepsLiveAnswerIdentityWhenReusedFormIDsAreJournaled(t
 
 func TestGuardianAlignmentKeepsBoundedReviewHistoryAcrossTurns(t *testing.T) {
 	context := &TurnContext{}
-	if context.RecordGuardianReview(true) || context.RecordGuardianReview(true) {
+	if first, second := context.RecordGuardianReview(true), context.RecordGuardianReview(true); first || second {
 		t.Fatal("the breaker tripped early")
 	}
 	if !context.RecordGuardianReview(true) {
@@ -371,7 +371,7 @@ func TestAGuardianVerdictFromAnEarlierRequestCountsOnNoNewBreaker(t *testing.T) 
 	context.Reset(nil, "first")
 	epoch := context.GuardianBreakerEpoch()
 	context.Reset(nil, "second")
-	if context.RecordGuardianReview(true) || context.RecordGuardianReview(true) {
+	if first, second := context.RecordGuardianReview(true), context.RecordGuardianReview(true); first || second {
 		t.Fatal("two denials must not trip the breaker")
 	}
 	if context.RecordGuardianReviewForEpoch(epoch, false) {

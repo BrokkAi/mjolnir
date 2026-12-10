@@ -428,13 +428,6 @@ func CanonicalQueuedPromptsFromMaterialized(queuedPrompts []core.MaterializedQue
 	return canonical, nil
 }
 
-// canonicalItemOwned converts an item nobody else holds. Rust moves its
-// strings and chunks; Go shares them, so it is canonicalItemShared's
-// conversion of an unshared item.
-func canonicalItemOwned(item core.TranscriptItem) core.CanonicalTranscriptItem {
-	return canonicalItemShared(&item)
-}
-
 func canonicalItemShared(item *core.TranscriptItem) core.CanonicalTranscriptItem {
 	var body core.CanonicalTranscriptBody
 	switch source := item.Body.(type) {

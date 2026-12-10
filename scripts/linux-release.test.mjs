@@ -14,11 +14,10 @@ function fixture(t) {
 }
 function script(path, text) { writeFileSync(path, `#!/bin/bash\n${text}\n`, { mode: 0o755 }); }
 
-// One release, v9.9.9, and an installation to replace. `build` is the build
-// the platform's archive holds: go for every release after v3.1.0, rust for
-// v3.1.0 and older. `legacyGo` says where the release lists the archive
-// v3.1.0 carried the Go build in, and later releases keep a copy of.
-function installer(t, { broken = false, missing = false, corrupt = false, cached = false, cachedBroken = false, noSidecar = false, implementation, pinned = true, build = 'go', legacyGo = 'first' } = {}) {
+// One release, v9.9.9, and an installation to replace. The release lists
+// first a copy under the name v3.1.0 carried its Go build in, which releases
+// still carry for that build's updater.
+function installer(t, { broken = false, missing = false, corrupt = false, cached = false, cachedBroken = false, noSidecar = false, implementation, pinned = true } = {}) {
   const dir = fixture(t);
   const bin = join(dir, 'bin');
   const bundle = join(dir, 'bundle');
@@ -32,26 +31,23 @@ function installer(t, { broken = false, missing = false, corrupt = false, cached
     script(join(bin, name), 'echo old-companion');
     if (!missing || name !== companions.at(-1)) script(join(bundle, name), 'echo new-companion');
   }
-  script(join(bundle, 'mj'), broken ? 'echo "GLIBC_2.39 not found" >&2; exit 1' : `echo "mj fixture (${build})"`);
+  script(join(bundle, 'mj'), broken ? 'echo "GLIBC_2.39 not found" >&2; exit 1' : 'echo "mj fixture"');
   const asset = 'brokk-mjolnir-v9.9.9-x86_64-unknown-linux-gnu.tar.gz';
   assert.equal(spawnSync('tar', ['czf', join(dir, asset), '-C', bundle, '.']).status, 0);
   const checksum = createHash('sha256').update(readFileSync(join(dir, asset))).digest('hex');
   writeFileSync(join(dir, `${asset}.sha256`), `${corrupt ? "0".repeat(64) : checksum}  ${asset}\n`);
   writeFileSync(join(cache, 'mj.sha256'), cached ? `${checksum}\n` : 'old-checksum\n');
-  // Listed first unless a test says otherwise, so each test also shows that
-  // the default installs only the archive named for the platform.
+  // Listed first, so each test also shows that the installer takes only the
+  // archive named for the platform.
   const goBundle = join(dir, 'go-bundle');
   mkdirSync(goBundle);
-  // As v3.1.0's Go build does, it does not say which build it is.
   script(join(goBundle, 'mj'), 'echo "mj go fixture"');
   for (const name of companions) script(join(goBundle, name), 'echo go-companion');
   const goAsset = 'brokk-mjolnir-go-v9.9.9-linux-amd64.tar.gz';
   assert.equal(spawnSync('tar', ['czf', join(dir, goAsset), '-C', goBundle, '.']).status, 0);
   const goChecksum = createHash('sha256').update(readFileSync(join(dir, goAsset))).digest('hex');
   writeFileSync(join(dir, `${goAsset}.sha256`), `${goChecksum}  ${goAsset}\n`);
-  const assets = noSidecar ? [asset] : [asset, `${asset}.sha256`];
-  if (legacyGo === 'first') assets.unshift(goAsset, `${goAsset}.sha256`);
-  if (legacyGo === 'last') assets.push(goAsset, `${goAsset}.sha256`);
+  const assets = [goAsset, `${goAsset}.sha256`, asset, ...(noSidecar ? [] : [`${asset}.sha256`])];
   const url = (tag, name) => ({ browser_download_url: `https://fixture.invalid/download/${tag}/${name}` });
   writeFileSync(join(dir, 'release.json'), JSON.stringify({ tag_name: 'v9.9.9', assets: assets.map(name => url('v9.9.9', name)) }));
   script(join(tools, 'uname'), 'case "$1" in -s) echo Linux;; -m) echo x86_64;; -o) echo GNU/Linux;; esac');
@@ -94,51 +90,18 @@ test('installer refuses a release without a checksum sidecar', t => {
   assert.doesNotMatch(f.result.stdout, /installer: done/);
 });
 
-test('installer installs the Go build from the archive named for the platform', t => {
-  // The copy under v3.1.0's Go name is listed first; the default must still
-  // take the platform's archive, and only that one.
-  const plain = installer(t, { pinned: false });
-  assert.equal(plain.result.status, 0, plain.result.stderr);
-  assert.match(readFileSync(join(plain.bin, 'mj'), 'utf8'), /mj fixture \(go\)/);
-  for (const name of plain.companions) assert.match(readFileSync(join(plain.bin, name), 'utf8'), /new-companion/);
-  assert.doesNotMatch(readFileSync(join(plain.dir, 'downloads'), 'utf8'), /brokk-mjolnir-go-/);
-
-  // MJOLNIR_IMPLEMENTATION=go is "the Go build or nothing". A release that
-  // no longer carries the copy has it in the platform's archive.
-  const go = installer(t, { implementation: 'go', pinned: false, legacyGo: 'absent' });
-  assert.equal(go.result.status, 0, go.result.stderr);
-  assert.match(readFileSync(join(go.bin, 'mj'), 'utf8'), /mj fixture \(go\)/);
-
-  // v3.1.0 was the Rust build with the Go build beside it for Linux, under
-  // its own name: go takes that one, wherever the release lists it.
-  const beside = installer(t, { implementation: 'go', build: 'rust', legacyGo: 'last' });
-  assert.equal(beside.result.status, 0, beside.result.stderr);
-  assert.match(readFileSync(join(beside.bin, 'mj'), 'utf8'), /mj go fixture/);
-  for (const name of beside.companions) assert.match(readFileSync(join(beside.bin, name), 'utf8'), /go-companion/);
-  assert.doesNotMatch(readFileSync(join(beside.dir, 'downloads'), 'utf8'), /unknown-linux-gnu/);
-
-  // An older release has only the Rust build: go refuses it and leaves the
-  // installation alone, rather than installing the Rust build it was told
-  // not to. That release being the one already installed does not make it
-  // the Go build either.
-  const older = installer(t, { implementation: 'go', build: 'rust', legacyGo: 'absent', cached: true });
-  assert.notEqual(older.result.status, 0, older.result.stdout);
-  assert.doesNotMatch(older.result.stdout, /skipping download/);
-  assert.match(older.result.stderr, /release v9\.9\.9 is not the Go build for linux\/x86_64 \(its mj reports: mj fixture \(rust\)\)/);
-  assert.equal(readFileSync(join(older.bin, 'mj'), 'utf8'), older.old);
-  for (const name of older.companions) assert.match(readFileSync(join(older.bin, name), 'utf8'), /old-companion/);
-
-  // The Rust build is no longer published, and nothing is downloaded for it.
-  const rust = installer(t, { implementation: 'rust' });
-  assert.notEqual(rust.result.status, 0);
-  assert.match(rust.result.stderr, /Mjolnir is released as the Go build and the Rust build is no longer published/);
-  assert.equal(readFileSync(join(rust.bin, 'mj'), 'utf8'), rust.old);
-  assert.ok(!existsSync(join(rust.dir, 'downloads')));
-
-  const unknown = installer(t, { implementation: 'java' });
-  assert.notEqual(unknown.result.status, 0);
-  assert.match(unknown.result.stderr, /MJOLNIR_IMPLEMENTATION must be go or unset, not java/);
-  assert.equal(readFileSync(join(unknown.bin, 'mj'), 'utf8'), unknown.old);
+test('installer installs the archive named for the platform', t => {
+  // The copy under v3.1.0's Go name is listed first; the installer must
+  // still take the platform's archive, and only that one. v3.1.0 offered a
+  // choice of build through MJOLNIR_IMPLEMENTATION; a command line that still
+  // sets it installs the same thing.
+  for (const implementation of [undefined, 'go', 'rust']) {
+    const f = installer(t, { implementation, pinned: false });
+    assert.equal(f.result.status, 0, f.result.stderr);
+    assert.match(readFileSync(join(f.bin, 'mj'), 'utf8'), /mj fixture/);
+    for (const name of f.companions) assert.match(readFileSync(join(f.bin, name), 'utf8'), /new-companion/);
+    assert.doesNotMatch(readFileSync(join(f.dir, 'downloads'), 'utf8'), /brokk-mjolnir-go-/);
+  }
 });
 
 test('installer repairs an unusable executable despite a matching cached checksum', t => {

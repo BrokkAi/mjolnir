@@ -501,7 +501,7 @@ type cuProvider uint8
 
 const (
 	// cuProviderNative: the profile's own login file.
-	cuProviderNative cuProvider = iota
+	cuProviderNative cuProvider = iota //nolint:unused // the zero value names the native login
 	// cuProviderInlineKey: an inline API key in the harness configuration.
 	cuProviderInlineKey
 )

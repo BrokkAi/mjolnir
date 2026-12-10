@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -405,7 +406,34 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 }
 
 // The `ListAgents` arm: each worker the parent started, with its state.
-func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID string) (any, error) {
+//
+// By default the listing omits children already stopped, counted in
+// the top-level `omitted`, without reading those children's turns,
+// handbacks, or reports: a parent with a long history lists its living
+// children quickly. Settled parked children are listed: they are one
+// message away from running again. Target and identity filters narrow
+// further before any per-child read; limit keeps the newest entries
+// that survive every filter. An explicit state filter, an identity
+// filter, or include_stopped disables the default hiding; the state
+// filter then filters the computed entries instead. Children actually
+// listed read their turns, handbacks, and mailbox deliveries once,
+// from the one snapshot childSnapshotsWithDeliveries loads.
+//
+// Facts come from two snapshots, each owning its group. Lifecycle
+// facts (visibility and stopped hiding, computed state, parked,
+// wake failure, close intent) come from the single lifecycle
+// observation captured per child. Identity and display facts
+// (profile_id, model and effort via liveAgentSelection, target and
+// the target filter, title, repos, name, provisioning stages) come
+// from the RuntimeProjection's record for the child when it has
+// one, falling back to the observed record only when the
+// projection lacks the child: mixing the observation's newer
+// profile with the projection's older live selection would
+// attribute one profile's model to another.
+func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID string, action core.SubagentToolActionListAgents) (any, error) {
+	if err := action.Validate(); err != nil {
+		return nil, err
+	}
 	// This request was read from the parent's queue, so the queue
 	// is known here unless the parent's actor went away since; the
 	// listing then shows the mailbox's part, and decides nothing.
@@ -415,13 +443,27 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	} else if found {
 		snapshot = &queued
 	}
-	inputs, err := a.inputProgressWithMailbox(ctx, parentSessionID, snapshot)
+	projection, hasProjection, err := a.exports.RuntimeProjection()
 	if err != nil {
 		return nil, err
 	}
-	pendingSpawns, err := pendingSpawnEntries(ctx, parentSessionID, snapshot)
-	if err != nil {
-		return nil, err
+	var projectionPtr *wiretypes.RuntimeProjection
+	activeChildren := map[string]int{}
+	if hasProjection {
+		projectionPtr = &projection
+		activeChildren = liveDirectChildren(projectionPtr)
+	}
+	nowMs := uint64(max(core.EpochMillis(), 0))
+	// A child_session_id lookup can never match a pending spawn (a
+	// pending spawn has no child id yet), so its delegations are not
+	// loaded at all.
+	pendingSpawns := map[string]any{}
+	if action.ChildSessionID == nil {
+		loaded, err := pendingSpawnEntries(ctx, parentSessionID, snapshot, action.SpawnRequestID)
+		if err != nil {
+			return nil, err
+		}
+		pendingSpawns = loaded
 	}
 	listed, err := apiBlocking(ctx, "load children and their selections", func() ([]store.SubagentListingDetails, error) {
 		return store.ListSubagentDetails(parentSessionID)
@@ -438,47 +480,146 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	for _, detail := range details {
 		delete(pendingSpawns, detail.Relation.RequestKey)
 	}
-	childIDs := make([]string, 0, len(details))
-	for _, detail := range details {
-		childIDs = append(childIDs, detail.Relation.ChildSessionID)
-	}
-	observed, starts, err := a.childSnapshots(ctx, childIDs)
+	messages, err := apiBlocking(ctx, "read sub-agent mailbox messages", func() ([]store.SubagentMailboxMessage, error) {
+		return store.SubagentMailboxMessages(parentSessionID)
+	})
 	if err != nil {
 		return nil, err
 	}
+	inputs := inputProgress{}
+	if snapshot != nil {
+		inputs = inputProgressFromSnapshot(snapshot)
+	}
+	// Visibility is decided here from the one lifecycle observation
+	// captured per child below, before any child's turns, handbacks,
+	// or reports are read: only stopped children are hidden by
+	// default.
+	stateFilter := len(action.State) > 0
+	// A state or identity lookup names what the caller is looking
+	// for, so hiding stopped children by default would defeat it:
+	// either turns the default hiding off, as does
+	// include_stopped. The listing filters (state, target, limit,
+	// include_stopped) combine as AND, applied here before any
+	// per-child read; an identity lookup stands alone (Validate
+	// refuses combinations).
+	identityFilter := action.ChildSessionID != nil || action.SpawnRequestID != nil
+	hideDefault := !stateFilter && !identityFilter && !action.IncludeStopped
+	var omittedStopped, omittedFiltered, omittedLimit int
+	// A child_session_id names one of the parent's own worker
+	// children: a full id, or a unique hexadecimal prefix among
+	// them; an unknown, too-short or ambiguous id is refused the
+	// way close refuses it.
+	resolvedChildID := ""
+	if action.ChildSessionID != nil {
+		resolved, err := a.resolveListedChild(ctx, parentSessionID, *action.ChildSessionID)
+		if err != nil {
+			return nil, err
+		}
+		resolvedChildID = resolved
+	}
+	type listCandidate struct {
+		detail        store.SubagentListingDetails
+		observation   childLifecycleObservation
+		displayRecord *core.SessionRecord
+	}
+	candidates := make([]listCandidate, 0, len(details))
+	for index := range details {
+		detail := &details[index]
+		childID := detail.Relation.ChildSessionID
+		// One observation decides visibility, progress, state, and
+		// the rendered entry: the record ChildParkSnapshot returns
+		// with the life was read under the owner lock, and the close
+		// intent is read with it, so the stopped check, the parked
+		// decision, the computed state, and the rendered record
+		// cannot disagree even if a close finishes during this
+		// listing. Only a child the park snapshot does not know falls
+		// back to the projection or controller record, with its life
+		// derived from that record and the same close answer.
+		var record *core.SessionRecord
+		var lifePtr *core.ChildLife
+		parkRecord, parkLife, closeRequested, known := a.exports.ChildParkSnapshot(childID)
+		if known {
+			record, lifePtr = &parkRecord, &parkLife
+		} else {
+			if hasProjection {
+				if held, found := projection.Records.Get(childID); found {
+					record = &held
+				}
+			}
+			if record == nil {
+				if held, found := a.exports.SessionRecord(childID); found {
+					record = &held
+				}
+			}
+			if record != nil {
+				closeRequested = a.exports.CloseIsRequested(childID)
+				_, derived := childParkView(*record, false, closeRequested)
+				lifePtr = &derived
+			}
+		}
+		observation := childLifecycleObservation{record: record, life: lifePtr, closeRequested: closeRequested}
+		// Identity and display facts come from the projection's
+		// record when it has one; the observation above owns the
+		// lifecycle facts. The fallback is the observed record.
+		displayRecord := record
+		if hasProjection {
+			if held, found := projection.Records.Get(childID); found {
+				displayRecord = &held
+			}
+		}
+		if action.Target != nil && (displayRecord == nil || displayRecord.TargetTemplateID != *action.Target) {
+			omittedFiltered++
+			continue
+		}
+		if action.ChildSessionID != nil && childID != resolvedChildID {
+			omittedFiltered++
+			continue
+		}
+		if action.SpawnRequestID != nil && detail.Relation.RequestKey != *action.SpawnRequestID {
+			omittedFiltered++
+			continue
+		}
+		if hideDefault && (record == nil || record.IsCleanlyStopped()) {
+			omittedStopped++
+			continue
+		}
+		candidates = append(candidates, listCandidate{detail: *detail, observation: observation, displayRecord: displayRecord})
+	}
+	childIDs := make([]string, 0, len(candidates))
+	lifecycle := make(map[string]childLifecycleObservation, len(candidates))
+	for _, cand := range candidates {
+		childIDs = append(childIDs, cand.detail.Relation.ChildSessionID)
+		lifecycle[cand.detail.Relation.ChildSessionID] = cand.observation
+	}
+	var starts map[string]sessionruntime.StartStatus
+	deliveries := map[string][]store.ProjectedMailboxDelivery{}
 	type observedChild struct {
 		summary  *core.MaterializedSessionSummary
 		progress childProgress
 	}
-	summaries := make(map[string]observedChild, len(observed))
-	for _, child := range observed {
-		summaries[child.V0] = observedChild{child.V1, child.V2}
-	}
-	nowMs := uint64(max(core.EpochMillis(), 0))
-	projection, hasProjection, err := a.exports.RuntimeProjection()
-	if err != nil {
-		return nil, err
-	}
-	var projectionPtr *wiretypes.RuntimeProjection
-	activeChildren := map[string]int{}
-	if hasProjection {
-		projectionPtr = &projection
-		activeChildren = liveDirectChildren(projectionPtr)
-	}
-	agents := make([]any, 0, len(details))
-	for _, detail := range details {
-		relation := &detail.Relation
-		var record *core.SessionRecord
-		if hasProjection {
-			if held, found := projection.Records.Get(relation.ChildSessionID); found {
-				record = &held
-			}
+	summaries := map[string]observedChild{}
+	if len(candidates) > 0 {
+		observed, observedStarts, observedDeliveries, err := a.childSnapshotsWithDeliveries(ctx, childIDs, lifecycle)
+		if err != nil {
+			return nil, err
 		}
-		if record == nil {
-			if held, found := a.exports.SessionRecord(relation.ChildSessionID); found {
-				record = &held
-			}
+		starts, deliveries = observedStarts, observedDeliveries
+		for _, child := range observed {
+			summaries[child.V0] = observedChild{child.V1, child.V2}
 		}
+	}
+	inputs.addMailboxMessages(messages, deliveries)
+	type preparedChild struct {
+		detail        store.SubagentListingDetails
+		displayRecord *core.SessionRecord
+		observation   childLifecycleObservation
+		progress      childProgress
+		state         string
+		output        *string
+	}
+	prepared := make([]preparedChild, 0, len(candidates))
+	for _, cand := range candidates {
+		childID := cand.detail.Relation.ChildSessionID
 		// This listing reports state; the mailbox carries reports.
 		unknown := childProgress{
 			reportView: childReportSelectionUnloaded{},
@@ -487,21 +628,52 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		}
 		var summary *core.MaterializedSessionSummary
 		progress := &unknown
-		if observedChild, found := summaries[relation.ChildSessionID]; found {
+		if observedChild, found := summaries[childID]; found {
 			summary, progress = observedChild.summary, &observedChild.progress
 		}
-		state, output, finished := subagentStatus(record, summary, starts[relation.ChildSessionID], nil, a.exports.CloseIsRequested(relation.ChildSessionID), progress)
-		state, output, _ = inputs.Status(relation.ChildSessionID, record, struct {
+		state, output, finished := subagentStatus(cand.observation.record, summary, starts[childID], nil, cand.observation.closeRequested, progress)
+		state, output, _ = inputs.Status(childID, cand.observation.record, struct {
 			V0 string
 			V1 *string
 			V2 bool
 		}{state, output, finished})
-		name := liveChildName(record, relation.TaskName)
+		if stateFilter && !slices.Contains(action.State, state) {
+			omittedFiltered++
+			continue
+		}
+		// The pre-read skip above covers only the cases
+		// SubagentStatusFor answers stopped without reading the
+		// child (missing record, cleanly stopped). A child read
+		// anyway can still compute stopped (destroyed with data
+		// loss, or stopped with an error but no failed start);
+		// the default listing never shows a stopped entry.
+		if hideDefault && state == "stopped" {
+			omittedStopped++
+			continue
+		}
+		prepared = append(prepared, preparedChild{detail: cand.detail, displayRecord: cand.displayRecord, observation: cand.observation, progress: *progress, state: state, output: output})
+	}
+	// The limit is applied once, to the entries that survived every
+	// filter, so a child hidden only after its status is computed can
+	// never take a slot from a visible one.
+	if action.Limit != nil && len(prepared) > *action.Limit {
+		omittedLimit += len(prepared) - *action.Limit
+		prepared = prepared[len(prepared)-*action.Limit:]
+	}
+	agents := make([]any, 0, len(prepared))
+	for index := range prepared {
+		item := &prepared[index]
+		detail := &item.detail
+		relation := &detail.Relation
+		displayRecord := item.displayRecord
+		progress := &item.progress
+		state, output := item.state, item.output
+		name := liveChildName(displayRecord, relation.TaskName)
 		var target any
 		profileID := relation.ProfileID
-		if record != nil {
-			target = record.TargetTemplateID
-			profileID = record.LastProfile
+		if displayRecord != nil {
+			target = displayRecord.TargetTemplateID
+			profileID = displayRecord.LastProfile
 		}
 		entry := &jsonvalue.Object{
 			{Key: "child_session_id", Value: relation.ChildSessionID},
@@ -510,10 +682,13 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			{Key: "name", Value: name},
 			{Key: "role", Value: listedAgentRole(relation, detail.Category)},
 			{Key: "target", Value: target},
-			{Key: "repos", Value: stringsValue(agentRepoURLs(record, projectionPtr))},
+			{Key: "repos", Value: stringsValue(agentRepoURLs(displayRecord, projectionPtr))},
 			{Key: "profile_id", Value: profileID},
 			{Key: "state", Value: state},
 			{Key: "active_children", Value: int64(activeChildren[relation.ChildSessionID])},
+		}
+		if displayRecord != nil {
+			entry.Set("title", displayRecord.ListedTitle())
 		}
 		if relation.Orchestrator && hasProjection && progress.ReportDir != nil {
 			if owner, found := projection.EnvironmentOwners.Get(relation.ChildSessionID); found && owner == relation.ChildSessionID {
@@ -521,10 +696,10 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			}
 		}
 		var currentProfile *string
-		if record != nil {
-			currentProfile = &record.LastProfile
+		if displayRecord != nil {
+			currentProfile = &displayRecord.LastProfile
 		}
-		selection := liveAgentSelection(projectionPtr, &detail, currentProfile)
+		selection := liveAgentSelection(projectionPtr, detail, currentProfile)
 		entry.Set("model", selection.Model)
 		entry.Set("effort", optionalValue(selection.Effort))
 		inputs.Annotate(relation.ChildSessionID, entry)
@@ -533,7 +708,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			entry.Set("error", *output)
 			entry.Set("next_action", core.FailedChildCloseGuidance)
 		}
-		if record != nil && record.State == core.SessionStateProvisioning && hasProjection {
+		if displayRecord != nil && displayRecord.State == core.SessionStateProvisioning && hasProjection {
 			for _, operation := range projection.Metadata.Lifecycles {
 				if operation.SessionID == relation.ChildSessionID && len(operation.ActiveStages) != 0 {
 					labels := make([]any, 0, len(operation.ActiveStages))
@@ -545,8 +720,8 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 				}
 			}
 		}
-		markParked(entry, record)
-		markPromptable(entry, state, progress, record)
+		markParkedObserved(entry, item.observation)
+		markPromptable(entry, state, progress, item.observation.record)
 		if held, ok := progress.Report.(core.ReportStateHeld); ok {
 			entry.Set("waiting_on", jsonvalue.Object{
 				{Key: "processes", Value: stringsValue(held.WaitingOn)},
@@ -557,9 +732,49 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		if progress.Answer != nil && progress.Answer.WorkFacts != nil {
 			entry.Set("facts", workFactsEntry(progress.Answer.WorkFacts, nowMs))
 		}
+		if worktree, found := listedWorktree(progress); found {
+			entry.Set("worktree", worktree)
+		}
+		var materialized *wiretypes.RuntimeMaterializedSession
+		if hasProjection {
+			if view := projection.Sessions.GetShared(relation.ChildSessionID); view != nil && view.Materialized != nil {
+				materialized = view.Materialized.Get()
+			}
+		}
+		var lastActivity any
+		if materialized != nil && materialized.LastActivityAtMs != nil {
+			lastActivity = *materialized.LastActivityAtMs
+		} else if progress.Answer != nil && progress.Answer.CompletedAtMs > 0 {
+			lastActivity = progress.Answer.CompletedAtMs
+		}
+		entry.Set("last_activity_at_ms", lastActivity)
+		if materialized != nil {
+			entry.Set("queued_messages", int64(len(materialized.QueuedPrompts)))
+		}
 		agents = append(agents, *entry)
 	}
-	listing := &jsonvalue.Object{{Key: "agents", Value: agents}}
+	listing := &jsonvalue.Object{
+		{Key: "agents", Value: agents},
+		{Key: "as_of_ms", Value: nowMs},
+	}
+	var revision any
+	if hasProjection {
+		revision = projection.Revision
+	}
+	listing.Set("projection_revision", revision)
+	if omittedStopped+omittedFiltered+omittedLimit > 0 {
+		omitted := &jsonvalue.Object{}
+		if omittedStopped > 0 {
+			omitted.Set("stopped", int64(omittedStopped))
+		}
+		if omittedFiltered > 0 {
+			omitted.Set("filtered", int64(omittedFiltered))
+		}
+		if omittedLimit > 0 {
+			omitted.Set("limit", int64(omittedLimit))
+		}
+		listing.Set("omitted", *omitted)
+	}
 	if !inputs.QueueKnown() {
 		listing.Set("queue_status", "unavailable")
 	}
@@ -572,6 +787,34 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		listing.Set("pending_spawns", values)
 	}
 	return *listing, nil
+}
+
+// The `worktree` object of a list_agents entry: the directory the
+// child's worker observed it working in when its last turn ended, with
+// the commit and branch observed there, structured where `facts`
+// renders the same observation as lines (and only a short sha). The
+// worker owns this fact for every checkout kind, borrowed or owned, so
+// the listing never resolves a path per kind itself. Omitted when the
+// last finish recorded no worktree observation.
+func listedWorktree(progress *childProgress) (any, bool) {
+	if progress.Answer == nil || progress.Answer.WorkFacts == nil {
+		return nil, false
+	}
+	facts := progress.Answer.WorkFacts
+	worktree := facts.Worktree.Known()
+	if worktree == nil {
+		return nil, false
+	}
+	var head any
+	if worktree.Head != nil {
+		head = worktree.Head.Sha
+	}
+	return jsonvalue.Object{
+		{Key: "directory", Value: worktree.Directory},
+		{Key: "head", Value: head},
+		{Key: "branch", Value: optionalValue(worktree.Branch)},
+		{Key: "observed_at_ms", Value: facts.ObservedAtMs},
+	}, true
 }
 
 // The `Handback` arm: record the report a child hands to its parent.

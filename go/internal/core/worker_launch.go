@@ -869,8 +869,6 @@ func (d *ProjectMemoryMcpDelivery) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (d ProjectMemoryMcpDelivery) isAcp() bool { return d == ProjectMemoryMcpDeliveryAcp }
-
 // ReviewChildRole is the output contract a review child receives from its
 // MCP server.
 type ReviewChildRole int
@@ -905,8 +903,6 @@ func (r *ReviewChildRole) UnmarshalJSON(data []byte) error {
 	}
 	return nil
 }
-
-func (r ReviewChildRole) isReviewer() bool { return r == ReviewChildRoleReviewer }
 
 // ReviewerLaunchConfig is harness launch settings for a reviewer child.
 //

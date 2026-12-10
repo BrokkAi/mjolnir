@@ -45,16 +45,6 @@ func settingsPath(value any, keys ...string) any {
 	return value
 }
 
-// settingsAt is `value[index]` on an array: null when out of range or not an
-// array.
-func settingsAt(value any, index int) any {
-	array, ok := value.([]any)
-	if !ok || index < 0 || index >= len(array) {
-		return nil
-	}
-	return array[index]
-}
-
 // settingsHas is serde_json's `value.get(key).is_some()` on an object.
 func settingsHas(value any, key string) bool {
 	object, ok := value.(jsonvalue.Object)

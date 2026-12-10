@@ -286,6 +286,8 @@ func stopBackgroundTask(ctx context.Context, connection *acp.Connection, session
 			return nil
 		}
 		return errors.New("background task is no longer running")
+	case core.BackgroundTaskStopTargetUtilMonitor:
+		return errors.New("monitor stops are resolved by the request handler")
 	case core.BackgroundTaskStopTargetAirAsyncTask:
 		request := AirAsyncTaskStopRequest{SessionID: schema.SessionId(target.SessionID), AsyncTaskID: target.TaskID}
 		answered, drop := acpStartCall[AirAsyncTaskStopResponse](ctx, connection, airAsyncTaskStopMethod, request)

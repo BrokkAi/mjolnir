@@ -287,7 +287,7 @@ func runWorkerUpgradeAttempt(sessionManager sessionruntime.SessionManagerControl
 	sessionID := observation.Session.ID
 	taskCancelled := upgrade.Cancellation()
 	observedUpdatedAt := observation.Session.UpdatedAt
-	work, joinErr, admission := core.RecoveryRunBlocking(upgrade, context.Background(), func(cancelled *core.RecoveryAttempt) attemptWork {
+	work, admission, joinErr := core.RecoveryRunBlocking(upgrade, context.Background(), func(cancelled *core.RecoveryAttempt) attemptWork {
 		session, err := store.CurrentBackgroundSession(&observation.Session)
 		if err != nil {
 			return attemptWork{err: fmt.Errorf("read current upgrade placement: %s", alternateText(err))}
@@ -395,7 +395,7 @@ func settlePreparationFailureExclusively(ctx context.Context, admission *core.Re
 		has    bool
 		err    error
 	}
-	value, joinErr, admission := core.RecoveryRunBlocking(admission, ctx, func(attempt *core.RecoveryAttempt) settled {
+	value, admission, joinErr := core.RecoveryRunBlocking(admission, ctx, func(attempt *core.RecoveryAttempt) settled {
 		notice, has, err := settlePreparationFailure(sessionID, &failure, observedUpdatedAt, attempt.Cancellation())
 		return settled{notice: notice, has: has, err: err}
 	})

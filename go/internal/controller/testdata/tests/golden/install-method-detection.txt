@@ -18,14 +18,6 @@ upgrade: brew upgrade --formula brokkai/tap/mjolnir
 method: Npm
 upgrade: npm install -g @brokkai/mjolnir@latest
 
-=== Cargo .crates2.json ===
-method: Cargo { voice_worker: true }
-upgrade: cargo install --locked brokk-mjolnir brokk-mj-voice-worker
-
-=== Cargo .crates.toml ===
-method: Cargo { voice_worker: true }
-upgrade: cargo install --locked brokk-mjolnir brokk-mj-voice-worker
-
 === unrecorded executable ===
 method: Direct
 upgrade: (none)

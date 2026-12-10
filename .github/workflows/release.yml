@@ -549,25 +549,37 @@ jobs:
           path: ${{ runner.temp }}/switch-artifacts
           if-no-files-found: ignore
 
-  # Desktop installers are built once the release exists and are attached to
-  # it. No job needs this one: a desktop packaging failure never blocks or
-  # unpublishes a release, and `desktop.yml` can be dispatched for the tag to
-  # try again.
+  # Desktop installers are built beside the archives, and the release job
+  # attaches them while the release is still a draft: a published release is
+  # immutable and takes no more assets, which is why v3.2.0 has none.
   desktop:
     name: Desktop installers
-    needs: [verify-version, release]
+    needs: verify-version
     if: >-
-      !cancelled() && needs.release.result == 'success' &&
       needs.verify-version.outputs.publish_release == 'true' &&
       !inputs.backfill_tag && !inputs.preflight_tag
-    permissions:
-      contents: write
     uses: ./.github/workflows/desktop.yml
     with:
       tag: ${{ github.ref_name }}
       commit: ${{ needs.verify-version.outputs.commit }}
       version: ${{ needs.verify-version.outputs.version }}
     secrets: inherit
+
+  # A desktop packaging failure never blocks a release: the release job waits
+  # for this job, which succeeds either way and says whether there are
+  # installers to attach. A release published without them cannot be given
+  # them afterwards; the next release carries them again.
+  desktop-installers:
+    name: Desktop installers for the release
+    needs: desktop
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    outputs:
+      staged: ${{ needs.desktop.result == 'success' }}
+    steps:
+      - name: Report a release without installers
+        if: needs.desktop.result == 'failure'
+        run: echo "::warning::Desktop packaging failed; this release is published without desktop installers."
 
   # Preflight packages the exact npm deliverables against the proposed tag. A
   # public release uses publish-npm.yml after the GitHub Release has been
@@ -617,8 +629,8 @@ jobs:
           test -x npm-smoke/node_modules/@brokkai/mjolnir-linux-x64-gnu/bin/mj
           test -x npm-smoke/node_modules/@brokkai/mjolnir-linux-x64-gnu/bin/mj-voice-worker
           reported="$(npm-smoke/node_modules/.bin/mj --version)"
-          if [ "$reported" != "mj $version (go)" ]; then
-            echo "the npm package's mj reports '$reported', not 'mj $version (go)'" >&2
+          if [ "$reported" != "mj $version" ]; then
+            echo "the npm package's mj reports '$reported', not 'mj $version'" >&2
             exit 1
           fi
       - uses: actions/upload-artifact@v7
@@ -629,7 +641,7 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: [ci, ci-macos, ci-windows, checks, verify-version, import, build-linux, build-macos, build-windows, switch-from-rust, package-npm, publish-daemon-image]
+    needs: [ci, ci-macos, ci-windows, checks, verify-version, import, build-linux, build-macos, build-windows, switch-from-rust, package-npm, desktop-installers, publish-daemon-image]
     # A normal release needs CI, its image, every archive and the gate. A
     # backfill skips CI and every part that already exists, but each archive
     # it planned must have been built, and the gate must have passed whenever
@@ -707,6 +719,16 @@ jobs:
           cmp "brokk-mjolnir-$RELEASE_TAG-x86_64-unknown-linux-gnu.tar.gz" "brokk-mjolnir-go-$RELEASE_TAG-linux-amd64.tar.gz"
           cmp "brokk-mjolnir-$RELEASE_TAG-aarch64-unknown-linux-gnu.tar.gz" "brokk-mjolnir-go-$RELEASE_TAG-linux-arm64.tar.gz"
 
+      # The installers and the update manifests the installed app reads, when
+      # desktop packaging produced them.
+      - name: Download the desktop installers
+        if: needs.verify-version.outputs.publish_release == 'true' && needs.desktop-installers.outputs.staged == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-*
+          path: desktop-installers
+          merge-multiple: true
+
       # The release binaries name daemon:<version>; publish the digest of the
       # multi-arch manifest list beside them so a host can pin the exact image.
       - name: Stage the release image reference
@@ -737,6 +759,7 @@ jobs:
             artifacts/brokk-mjolnir-*.tar.gz.sha256
             artifacts/brokk-mjolnir-*.zip
             artifacts/brokk-mjolnir-*.zip.sha256
+            desktop-installers/*
 
       # The release is still a private draft. Prove every uploaded asset is the
       # exact staged byte stream before the tag can create a public release.
@@ -752,9 +775,13 @@ jobs:
             --dir uploaded-assets \
             --pattern '*'
           # The image pointer and the fourteen staged files: five archives,
-          # the two transitional Linux names, and a sidecar for each.
-          test "$(find uploaded-assets -maxdepth 1 -type f | wc -l)" -eq 15
-          for expected in daemon-image.txt artifacts/*; do
+          # the two transitional Linux names, and a sidecar for each. Then
+          # the desktop installers, when this release has them.
+          staged=(daemon-image.txt artifacts/*)
+          if [ -d desktop-installers ]; then staged+=(desktop-installers/*); fi
+          test "$(find artifacts -maxdepth 1 -type f | wc -l)" -eq 14
+          test "$(find uploaded-assets -maxdepth 1 -type f | wc -l)" -eq "${#staged[@]}"
+          for expected in "${staged[@]}"; do
             name="$(basename "$expected")"
             test -f "uploaded-assets/$name"
             cmp "$expected" "uploaded-assets/$name"
@@ -775,20 +802,24 @@ jobs:
             gh release edit "$RELEASE_TAG" --draft=false
           fi
 
-      # A normal release reaches npm through publish-npm.yml's workflow_run
-      # trigger, which ignores a backfill's run on master. publish-npm.yml
-      # skips packages already on the registry, and a backfill never moves the
-      # latest dist-tag.
+      # npm is published from here, once the GitHub Release is public, by
+      # dispatch on the default branch. It does not hang on this run's
+      # conclusion: a job that fails after publication (v3.2.0's desktop
+      # upload) must not leave the release off npm. publish-npm.yml skips
+      # packages already on the registry, and a backfill uses its own
+      # dist-tag so latest never moves back.
       - name: Dispatch npm publishing
-        if: ${{ !inputs.preflight_tag && inputs.backfill_tag }}
+        if: ${{ !inputs.preflight_tag }}
         env:
           GH_TOKEN: ${{ github.token }}
+          BACKFILL_TAG: ${{ inputs.backfill_tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           gh workflow run publish-npm.yml \
-            --ref "$GITHUB_REF_NAME" \
+            --ref "$DEFAULT_BRANCH" \
             --raw-field release_tag="$RELEASE_TAG" \
             --raw-field publish=true \
-            --raw-field dist_tag=backfill
+            --raw-field dist_tag="${BACKFILL_TAG:+backfill}"
 
       - name: Announce release on Discord
         if: ${{ !inputs.preflight_tag && !inputs.backfill_tag }}

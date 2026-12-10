@@ -265,12 +265,6 @@ func createPrivateDir(ctx context.Context, path string) error {
 	return nil
 }
 
-// createPrivateFile creates a new file readable only by its owner; the caller
-// closes it.
-func createPrivateFile(ctx context.Context, path string) (io.WriteCloser, error) {
-	return createPrivateOSFile(path)
-}
-
 func createPrivateOSFile(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 }

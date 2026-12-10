@@ -803,7 +803,6 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(targetTemplate), destinationResourceAllocation); err != nil {
 		return none, err
 	}
-	selectedHost, selectedSize, selectedContainerSizeFound := selectedHostContainerSize(targetTemplate, destinationResourceAllocation)
 	historyHost, historyHostFound := core.MountHistoryHost(targetTemplate)
 	if len(destinationMounts) != 0 && !historyHostFound {
 		return none, errors.New("attached resources are unsupported for this target")
@@ -1114,18 +1113,14 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 	}
 	// Resume changes target resources, while titles and drafts remain
-	// owned by their independent writers throughout provisioning.
-	var selectedContainerSize *store.HostContainerSizeChoice
-	if selectedContainerSizeFound {
-		selectedContainerSize = &store.HostContainerSizeChoice{Host: selectedHost, Size: selectedSize}
-	}
-	if err := store.AcceptResumedSession(c.State.Sessions.GetShared(sessionID), selectedContainerSize, &requests); err != nil {
+	// owned by their independent writers throughout provisioning. It does
+	// not save its size as the host's remembered one: only a new session's
+	// "remember this size" choice does, and a resumed size is often
+	// inherited or a default.
+	if err := store.AcceptResumedSession(c.State.Sessions.GetShared(sessionID), &requests); err != nil {
 		return none, err
 	}
 	onAccepted()
-	if selectedContainerSizeFound {
-		c.State.RememberContainerSize(selectedHost, selectedSize)
-	}
 
 	recreatedManagedWorktree := false
 	// Ephemeral temp directory holding an origin-delta archive for legacy
@@ -1137,12 +1132,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	remoteOriginDeltaCloneRestore := false
 	result, resultErr := func() (core.MaterializedSession, error) {
 		if originDelta {
-			if isHistoryCutoffOriginDelta || plan == client.ResumePlanRawToWorkspace {
+			switch {
+			case isHistoryCutoffOriginDelta || plan == client.ResumePlanRawToWorkspace:
 				// Provisioning clones from the origin/bundle; restore_into_target
 				// then applies the origin-delta snapshot into the workspace.
-			} else if plan == client.ResumePlanWorkspaceToRaw {
+			case plan == client.ResumePlanWorkspaceToRaw:
 				// Handled in the WorkspaceToRaw conversion block below.
-			} else if upgradedOriginDeltaClone != nil {
+			case upgradedOriginDeltaClone != nil:
 				outcome, err := restoreManagedCloneOriginDelta(executor, upgradedOriginDeltaClone, archivePath, archiveManifest)
 				if err != nil {
 					return none, err
@@ -1153,7 +1149,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				case managedCloneRestoreOutcomeSeededForRemoteRestore:
 					remoteOriginDeltaCloneRestore = true
 				}
-			} else if previousManagedWorktree != nil {
+			case previousManagedWorktree != nil:
 				outcome, err := restoreManagedCloneOriginDelta(executor, previousManagedWorktree, archivePath, archiveManifest)
 				if err != nil {
 					return none, err
@@ -1165,9 +1161,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					remoteOriginDeltaCloneRestore = true
 				}
 				recreatedManagedWorktree = true
-			} else if isAttachedCheckout {
+			case isAttachedCheckout:
 				// Raw checkout resuming in place: the existing checkout is authoritative.
-			} else {
+			default:
 				// ManagedWorkspace resuming in place: provisioning clones from origin;
 				// restore_into_target applies the origin-delta snapshot.
 			}

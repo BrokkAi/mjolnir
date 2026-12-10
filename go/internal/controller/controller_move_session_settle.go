@@ -280,23 +280,22 @@ func (c *Controller) SettleSupersededMoveForClose(ctx context.Context, sessionAd
 	if operation.Phase != core.MovePhaseCancelled || operation.IsResolved() || operation.QueueAdmissionStarted {
 		return false, nil
 	}
-	if operation.RecoverySession == nil {
-		if operation.InPlace {
-			reconciled, err := c.ReconcileCancelledInPlaceMove(ctx, sessionAdmission, operation, executor, manager, true)
-			if err != nil {
-				return false, err
-			}
-			switch reconciled := reconciled.(type) {
-			case InPlaceMoveReconciliationResolved, InPlaceMoveReconciliationFailedAfterCommit:
-				return false, nil
-			case InPlaceMoveReconciliationNeedsRepair:
-				return false, reconciled.Value
-			}
-			return false, fmt.Errorf("unknown in-place Move reconciliation %T", reconciled)
-		}
-		// An archive written before sealing cannot authorize teardown;
-		// even a Closed source might contain work newer than its checkpoint.
+	if closeRefusedByUnsealedMove(operation) {
 		return false, sessiontypes.LifecycleFailureReasonUnsealedMoveSource
+	}
+	if operation.RecoverySession == nil {
+		// Unsealed and not refused above: an in-place Move.
+		reconciled, err := c.ReconcileCancelledInPlaceMove(ctx, sessionAdmission, operation, executor, manager, true)
+		if err != nil {
+			return false, err
+		}
+		switch reconciled := reconciled.(type) {
+		case InPlaceMoveReconciliationResolved, InPlaceMoveReconciliationFailedAfterCommit:
+			return false, nil
+		case InPlaceMoveReconciliationNeedsRepair:
+			return false, reconciled.Value
+		}
+		return false, fmt.Errorf("unknown in-place Move reconciliation %T", reconciled)
 	}
 	source := *operation.RecoverySession
 	current := c.State.Sessions.GetShared(sessionID)

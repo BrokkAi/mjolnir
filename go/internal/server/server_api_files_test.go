@@ -50,6 +50,9 @@ func fetchedFixture(t *testing.T, kind checkpoint.FetchedKind, path string, payl
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The backend serves copies (copyFetchedPath), so nothing else closes
+	// the source, and Windows cannot remove a directory holding an open file.
+	t.Cleanup(func() { _ = fetched.Close() })
 	return fetched
 }
 
@@ -833,7 +836,7 @@ func (b *patternBody) Read(p []byte) (int, error) {
 		}
 		b.pending = bytes.Repeat([]byte{b.fill(b.index)}, b.chunk)
 		if b.hash != nil {
-			b.hash.Write(b.pending)
+			_, _ = b.hash.Write(b.pending) // a hash's Write never fails
 		}
 		b.index++
 		b.sent += b.chunk

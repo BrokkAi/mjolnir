@@ -15,7 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 )
 
-func driveFakeVoiceWorker(t *testing.T, script string, cancel *async.Unbounded[VoiceCommand]) (string, error, []string, []string) {
+func driveFakeVoiceWorker(t *testing.T, script string, cancel *async.Unbounded[VoiceCommand]) (string, []string, []string, error) {
 	t.Helper()
 	command := exec.Command("/bin/sh", "-c", script)
 	stdin, err := command.StdinPipe()
@@ -41,7 +41,7 @@ func driveFakeVoiceWorker(t *testing.T, script string, cancel *async.Unbounded[V
 		func(message string) { statuses = append(statuses, message) },
 		cancel,
 	)
-	return text, err, partials, statuses
+	return text, partials, statuses, err
 }
 
 // voiceNeverCancelled is a command channel whose sender stays alive.
@@ -57,7 +57,7 @@ func TestForwardsEventsAndReturnsResult(t *testing.T) {
 		printf 'worker log noise\n'
 		printf '%s\n' '{"event":"result","text":"hello world"}'
 	`
-	text, err, partials, statuses := driveFakeVoiceWorker(t, script, voiceNeverCancelled())
+	text, partials, statuses, err := driveFakeVoiceWorker(t, script, voiceNeverCancelled())
 	if err != nil {
 		t.Fatalf("transcript: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestErrorEventSurfacesAsError(t *testing.T) {
 		printf '%s\n' '{"event":"error","message":"microphone capture failed: boom"}'
 		exit 1
 	`
-	_, err, _, _ := driveFakeVoiceWorker(t, script, voiceNeverCancelled())
+	_, _, _, err := driveFakeVoiceWorker(t, script, voiceNeverCancelled())
 	if err == nil {
 		t.Fatal("error")
 	}
@@ -91,7 +91,7 @@ func TestWorkerAbortIsContainedAndDescribed(t *testing.T) {
 		echo 'voice worker crashed during transcription' >&2
 		kill -ABRT $$
 	`
-	_, err, _, _ := driveFakeVoiceWorker(t, script, voiceNeverCancelled())
+	_, _, _, err := driveFakeVoiceWorker(t, script, voiceNeverCancelled())
 	if err == nil {
 		t.Fatal("crash error")
 	}
@@ -109,7 +109,7 @@ func TestWorkerAbortIsContainedAndDescribed(t *testing.T) {
 }
 
 func TestSilentExitIsReportedWithCode(t *testing.T) {
-	_, err, _, _ := driveFakeVoiceWorker(t, "exit 3", voiceNeverCancelled())
+	_, _, _, err := driveFakeVoiceWorker(t, "exit 3", voiceNeverCancelled())
 	if err == nil {
 		t.Fatal("exit error")
 	}
@@ -136,7 +136,7 @@ func TestCancelClosesStdinAndDiscardsWorkerResult(t *testing.T) {
 	if err := cancel.Send(VoiceCommandCancel); err != nil {
 		t.Fatalf("queue cancel: %v", err)
 	}
-	_, err, _, _ := driveFakeVoiceWorker(t, script, cancel)
+	_, _, _, err := driveFakeVoiceWorker(t, script, cancel)
 	if err == nil {
 		t.Fatal("cancel must not return a transcript")
 	}
@@ -168,7 +168,7 @@ func TestFinishSendsNewlineAndDrainsLargeUploadOutput(t *testing.T) {
 	if err := finish.Send(VoiceCommandFinish); err != nil {
 		t.Fatalf("queue finish: %v", err)
 	}
-	text, err, _, _ := driveFakeVoiceWorker(t, script, finish)
+	text, _, _, err := driveFakeVoiceWorker(t, script, finish)
 	if err != nil {
 		t.Fatalf("uploaded transcript: %v", err)
 	}

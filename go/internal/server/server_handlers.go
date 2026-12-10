@@ -1459,7 +1459,7 @@ func publishBrowserChanges(ctx context.Context, state *serverState, source Brows
 		sent := true
 		if err == nil {
 			taken, takenCardsSynced := reconnect, reconnectCardsSynced
-			reconnect, reconnectCardsSynced = nil, false
+			reconnectCardsSynced = false
 			err = feed.write(views, taken, takenCardsSynced, versions, func(frame encodedFrame) bool {
 				sent = send(SSEEvent{Event: "runtime", ID: frame.id, Data: frame.data})
 				return sent

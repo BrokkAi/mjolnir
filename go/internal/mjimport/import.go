@@ -460,7 +460,6 @@ func importPathComponents(path string) []importPathComponent {
 	}
 	if rest != "" && isSeparator(rest[0]) {
 		components = append(components, importPathComponent{importComponentRootDir, string(filepath.Separator)})
-		hasRoot = true
 		rest = rest[1:]
 	} else if !hasRoot && rest != "" && rest[0] == '.' && (len(rest) == 1 || isSeparator(rest[1])) {
 		// Only a leading "." of a path without a root is a component.

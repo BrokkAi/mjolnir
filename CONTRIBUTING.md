@@ -57,9 +57,12 @@ where `mj` looks for the worker it uploads to a target) and the dictation
 helper into `go/bin`, then runs `mj` from there. The main module is pure Go, so
 the Linux workers cross-compile on macOS too; no container engine is involved.
 
-`scripts/install.sh` installs the same binaries from the checkout, into the
-`bin` directory of `CARGO_INSTALL_ROOT`, else of `CARGO_HOME`, else of
-`~/.cargo` (where this script has always installed). The installed build is
+`scripts/install.sh` installs the same binaries from the checkout, into
+`MJOLNIR_INSTALL_DIR`, else `INSTALL_DIR`, else `~/.local/bin` (where the
+release installer puts them). It used to install into Cargo's `bin` directory
+(`~/.cargo/bin` unless `CARGO_INSTALL_ROOT` or `CARGO_HOME` says otherwise) and
+removes the copies it finds there, so that they do not shadow the new ones on
+`PATH`. The installed build is
 not a development build: it serves the default instance. Both scripts build
 through `scripts/lib/build.sh` and default to an optimized build, because the
 worker they build runs every session and is uploaded to remote and container

@@ -89,6 +89,9 @@ type preparedConnectionServices struct {
 	subagents *SubagentEndpoint
 	// quiesce hands a request_quiesce to the relay coordinator.
 	quiesce *quiesceQueue
+	// stopMonitor stops one utility monitor through the utility service,
+	// the way a background-task stop does; nil when no service runs.
+	stopMonitor func(ctx context.Context, taskID string) error
 }
 
 // quiesceRequest is one request_quiesce handed to the relay coordinator,
@@ -1163,11 +1166,16 @@ func publishStarted(ctx context.Context, cancel context.CancelFunc, relay *Relay
 // cancellation token.
 func startBridge(ctx context.Context, cancel context.CancelFunc, setup *preparedAcpSetup, antigravityRefresh *antigravityRefreshChannel, relay *RelayCell, dispatchWakes **dispatchWakeChannel, monitors *taskMonitors, capture *WorkObserver, runtime *core.Runtime, status *async.WatchCell[preparationSnapshot]) (*startedBridgeTasks, error) {
 	quiesce := newQuiesceQueue()
+	var stopMonitor func(context.Context, string) error
+	if setup.utilMCPGuard != nil {
+		stopMonitor = setup.utilMCPGuard.controller.stopMonitor
+	}
 	wakes, err := publishStarted(ctx, cancel, relay, status, dispatchWakes, preparedConnectionServices{
-		commands:  setup.commandsTx,
-		reviewer:  setup.reviewer,
-		subagents: setup.subagents,
-		quiesce:   quiesce,
+		commands:    setup.commandsTx,
+		reviewer:    setup.reviewer,
+		subagents:   setup.subagents,
+		quiesce:     quiesce,
+		stopMonitor: stopMonitor,
 	})
 	if err != nil {
 		return nil, err
@@ -1413,9 +1421,13 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *async.Wat
 		go func() { released <- releases.Changed(waitCtx) }()
 		timedOut := false
 		select {
-		case <-released:
+		case err := <-released:
 			stopWait()
 			stopJev()
+			// Only ctx ending stops the watch early: end as its own case does.
+			if err != nil {
+				return nil, err
+			}
 			continue
 		case <-generationsChanged:
 		case <-preparationChanged:
@@ -1427,14 +1439,14 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *async.Wat
 		case <-ctx.Done():
 			stopWait()
 			stopJev()
-			<-released
+			<-released //nolint:errcheck // waits for the watcher to end; ctx is done, so its result is moot
 			return nil, ctx.Err()
 		}
 		// The release watcher reads the receiver's mark; it ends before the
 		// next look marks it again.
 		stopWait()
 		stopJev()
-		<-released
+		<-released //nolint:errcheck // waits for the watcher to end; the next look sees any release it caught
 		if timedOut {
 			return observed, nil
 		}
@@ -4013,7 +4025,7 @@ func daemonReturnNoticeText(notice *DaemonReturnNotice) string {
 			strings.Join(notice.BlockedTools, ", "))
 	}
 	if len(notice.UnknownOutcomeTools) > 0 {
-		text += fmt.Sprintf(" These calls were claimed before collection stopped and stayed queued, so their outcome is unknown; check state (for example with list_agents) before retrying a mutation: %s.",
+		text += fmt.Sprintf(" These calls were claimed before collection stopped and stayed queued, so their outcome is unknown; check state (for example with list_agents child_session_id, spawn_request_id or include_stopped true) before retrying a mutation: %s.",
 			strings.Join(notice.UnknownOutcomeTools, ", "))
 	}
 	return text
@@ -4248,11 +4260,13 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 			// The prepared services' endpoint, else one an in-place reload
 			// started, else the connection's own.
 			requestCommands, requestReviewer, requestSubagents := commands, reviewer, subagents
+			var requestStopMonitor func(context.Context, string) error
 			if started := shared.currentEndpoint(); started != nil {
 				requestSubagents = started
 			}
 			if services := prepSnapshot.services; services != nil {
 				requestCommands, requestReviewer = services.commands, services.reviewer
+				requestStopMonitor = services.stopMonitor
 				if services.subagents != nil {
 					requestSubagents = services.subagents
 				}
@@ -4908,7 +4922,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 				if message, unavailable := preparationError(&prepSnapshot, "background-task controls"); unavailable {
 					response = unavailableRequest(envelope, message)
 				} else {
-					response = backgroundTaskStopResponse(ctx, envelope, requestCommands, relay)
+					response = backgroundTaskStopResponse(ctx, envelope, requestCommands, relay, requestStopMonitor)
 				}
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -5402,7 +5416,7 @@ func awaitLiveBaseline(relay *RelayCell, frames <-chan connectionFrame, envelope
 		}
 		stopWait()
 		if !changedDone {
-			<-released
+			<-released //nolint:errcheck // waits for the watcher; a frame or cut won and decides below
 		}
 		switch {
 		case frameErr != nil:
@@ -5598,7 +5612,7 @@ func (c *sharedCredentials) write() (credentialEndpointResult, func()) {
 // drain waits for every request holding a read guard.
 func (c *sharedCredentials) drain() {
 	c.mu.Lock()
-	c.mu.Unlock()
+	c.mu.Unlock() //nolint:staticcheck // SA2001: waits for the read guards
 }
 
 func (c *sharedCredentials) set(updated credentialEndpointResult) {

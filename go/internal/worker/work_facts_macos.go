@@ -24,6 +24,8 @@ import (
 
 // parseElapsedSecs reads `[[dd-]hh:]mm:ss` as `ps -o etime` prints it;
 // false when it is malformed or overflows.
+//
+//nolint:unused // work_facts_macos_darwin.go uses it
 func parseElapsedSecs(text string) (int64, bool) {
 	days, clock := int64(0), text
 	if before, after, ok := strings.Cut(text, "-"); ok {
@@ -55,6 +57,8 @@ func parseElapsedSecs(text string) (int64, bool) {
 }
 
 // macosCheckedMul is Rust's i64::checked_mul.
+//
+//nolint:unused // work_facts_macos_darwin.go uses it
 func macosCheckedMul(a, b int64) (int64, bool) {
 	if a == 0 || b == 0 {
 		return 0, true
@@ -67,6 +71,8 @@ func macosCheckedMul(a, b int64) (int64, bool) {
 }
 
 // macosCheckedAdd is Rust's i64::checked_add.
+//
+//nolint:unused // work_facts_macos_darwin.go uses it
 func macosCheckedAdd(a, b int64) (int64, bool) {
 	sum := a + b
 	if (b > 0 && sum < a) || (b < 0 && sum > a) {
@@ -78,10 +84,13 @@ func macosCheckedAdd(a, b int64) (int64, bool) {
 // ownPsCommand is the command line ps shows for itself when run with args.
 // The scan's own ps is a child of the worker that started after the harness
 // was configured, so it would be reported as the agent's work without this.
+//
+//nolint:unused // work_facts_macos_darwin.go uses it
 func ownPsCommand(args []string) string {
 	return "ps " + strings.Join(args, " ")
 }
 
+//nolint:unused // work_facts_macos_darwin.go uses it
 func ps(args []string) (string, error) {
 	command := exec.Command("ps", args...)
 	command.Env = append(os.Environ(), "LC_ALL=C")
@@ -96,6 +105,8 @@ func ps(args []string) (string, error) {
 }
 
 // listing is the ps arguments of the scan's process listing.
+//
+//nolint:unused // work_facts_macos_darwin.go uses it
 var listing = []string{"-axww", "-o", "pid=,ppid=,uid=,etime=,stat=,command="}
 
 // classifyMarker is whether a process's environment carries the session

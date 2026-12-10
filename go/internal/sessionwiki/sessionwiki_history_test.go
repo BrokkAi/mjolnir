@@ -706,7 +706,7 @@ func TestASpentDeadlineOrDroppedCallerStopsSqliteAndFreesThePermit(t *testing.T)
 			t.Fatal("the dropped query did not release its permit")
 		}
 	}
-	<-abandoned
+	<-abandoned //nolint:errcheck // the abandoned query ends with its cancellation
 }
 
 // historyTestWork is Rust's test helper `test_work`.

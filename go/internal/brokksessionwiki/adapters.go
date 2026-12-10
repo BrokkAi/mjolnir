@@ -113,17 +113,6 @@ func (AdapterDefaults) ModifiedAt(string) (time.Time, bool) { return time.Time{}
 func (AdapterDefaults) PathKeyDepth() (int, bool)           { return 0, false }
 func (AdapterDefaults) ReconcileScope() (string, bool)      { return "", false }
 
-// okOrFlag is `result.ok()` that records the failure in hadError instead of
-// dropping it silently - for walk loops that must report a partial listing.
-func okOrFlag[T any](value T, err error, hadError *bool) (T, bool) {
-	if err != nil {
-		*hadError = true
-		var none T
-		return none, false
-	}
-	return value, true
-}
-
 // ParseSession parses a session through an adapter and normalizes any
 // structured tool parts. Callers that consume adapter output should use this
 // rather than Parse directly so indexing and live readers share identical
@@ -342,21 +331,6 @@ func boundedRedactedOutput(text string) string {
 	return redacted[:end]
 }
 
-// redactedFirstLine is the first-line title variant for adapters whose
-// existing format uses a hard character cap without an ellipsis. Redaction
-// happens before line selection so a multi-line credential is considered as
-// one logical value.
-func redactedFirstLine(text string, limit int) string {
-	redacted := Redact(text)
-	lines := strLines(redacted)
-	first := ""
-	if len(lines) > 0 {
-		first = lines[0]
-	}
-	runes := []rune(first)
-	return string(runes[:min(limit, len(runes))])
-}
-
 // parseTS is chrono's `DateTime::parse_from_rfc3339` converted to UTC.
 func parseTS(text string) (time.Time, bool) {
 	return parseRFC3339(text)
@@ -391,7 +365,7 @@ func dedupRawPaths(paths []string) []string {
 // fileNameOf is Path::file_name as text: the last normal component of path,
 // absent for a root or a path ending in `..`.
 func fileNameOf(path string) (string, bool) {
-	trimmed := strings.TrimRight(path, "/"+string(filepath.Separator))
+	trimmed := strings.TrimRight(path, "/"+string(filepath.Separator)) //nolint:staticcheck // SA1024: distinct on Windows
 	for strings.HasSuffix(trimmed, "/.") || trimmed == "." {
 		trimmed = strings.TrimRight(strings.TrimSuffix(trimmed, "."), "/")
 	}

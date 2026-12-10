@@ -36,9 +36,9 @@ const workerSweep time.Duration = 5 * time.Second
 // rest of that trait is complete.
 type mailboxRecipients interface {
 	SessionRecord(sessionID string) (core.SessionRecord, bool)
-	// ChildParkSnapshot is the recipient's record and whether it is parked or
-	// parking, read together.
-	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool)
+	// ChildParkSnapshot is the recipient's record, whether it is parked or
+	// parking, and whether a close is requested, read together.
+	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool, bool)
 	UnparkSubagent(ctx context.Context, sessionID string) error
 }
 
@@ -585,7 +585,7 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 	}
 	// Classified after the Move lookup, in one owner read, so a park that
 	// finished meanwhile is not mistaken for a running child.
-	record, life, known := state.ChildParkSnapshot(sessionID)
+	record, life, _, known := state.ChildParkSnapshot(sessionID)
 	if !known {
 		return sweepOf(mailboxDeliveryPending("the daemon has no record of the session")), nil
 	}

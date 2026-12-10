@@ -242,7 +242,8 @@ func harnessTestFakeNodeArchive(t *testing.T, root string, filler int) (string, 
 func harnessTestArtifactServer(t *testing.T, body []byte) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
-		response.Write(body)
+		// A failed write reaches the client as a short body.
+		_, _ = response.Write(body)
 	}))
 	t.Cleanup(server.Close)
 	return server.URL
@@ -1663,7 +1664,9 @@ func TestRepairOfAnIncompleteInstallSurvivesAWriterInTheOldDirectory(t *testing.
 			if lease, err := openLock(filepath.Join(install, core.LeaseFile)); err == nil {
 				lease.Close()
 			}
-			os.WriteFile(filepath.Join(install, "late-file"), []byte("late"), 0o644)
+			// Fails while the repair has the tree set aside, which is the
+			// race this writer exists to cause.
+			_ = os.WriteFile(filepath.Join(install, "late-file"), []byte("late"), 0o644)
 		}
 	}()
 	managed, err := resolveAt(cache, core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, environment)
@@ -1833,7 +1836,9 @@ func TestReleasedManagedInstallIsCollectedWhileAnUnrelatedChildWaitsToExec(t *te
 	collected := gcHarnessRoot(root, "a-different-install")
 	_, statErr := os.Stat(install)
 	// Reap the child before asserting, including when collection fails.
-	stdin.Write([]byte("\n"))
+	if _, err := stdin.Write([]byte("\n")); err != nil {
+		t.Error(err)
+	}
 	stdin.Close()
 	if err := unrelated.Wait(); err != nil {
 		t.Fatal(err)

@@ -7,10 +7,12 @@ name: Desktop client
 # - On a push or pull request that touches it: typecheck, unit tests, and the
 #   end-to-end test against a real `mj` (the Go build, which is the faster one
 #   to produce here; the same test passes against the Rust build).
-# - Called by release.yml after a release is published, or dispatched by hand
-#   with a tag: build the installers for that tag and attach them to its
-#   GitHub release. Nothing in the release depends on this, so a desktop
-#   packaging failure never blocks or unpublishes a release.
+# - Called by release.yml before a release is published, or dispatched by
+#   hand with a tag: build the installers for that tag and keep them as the
+#   run's `desktop-*` artifacts. release.yml attaches them while the release
+#   is still a draft. Nothing here uploads to a release: a published release
+#   is immutable and takes no more assets, so a hand dispatch is for trying
+#   the packaging, not for adding installers to a release that lacks them.
 
 on:
   push:
@@ -27,7 +29,7 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: Release tag to build installers for and attach them to
+        description: Release tag to build installers for
         required: true
         type: string
       commit:
@@ -41,7 +43,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag to build installers for and attach them to
+        description: Existing release tag to build installers for
         required: true
         type: string
 
@@ -173,25 +175,3 @@ jobs:
           desktop/release/latest*.yml
         if-no-files-found: error
         retention-days: 7
-
-  attach:
-    name: Attach installers to the release
-    needs: package
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-    - uses: actions/download-artifact@v8
-      with:
-        pattern: desktop-*
-        path: installers
-        merge-multiple: true
-    - name: Upload to the GitHub release
-      env:
-        GH_TOKEN: ${{ github.token }}
-        GH_REPO: ${{ github.repository }}
-        TAG: ${{ inputs.tag }}
-      run: |
-        set -euo pipefail
-        ls -la installers
-        gh release upload "$TAG" installers/* --clobber

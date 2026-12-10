@@ -50,7 +50,7 @@ func TestStopBackgroundTaskRollsBackClaudeAckWhenCutReplayFails(t *testing.T) {
 	commands := newCommandChannel(1)
 	answer := backgroundTaskStopResponse(context.Background(), relayRequest("stop", core.RelayRequestStopBackgroundTask{
 		BackgroundTaskID: "air:4:root:sleeper",
-	}), commands, relay)
+	}), commands, relay, nil)
 	failure, failed := answer.Body.(core.RelayResponseBodyError)
 	if !failed {
 		t.Fatalf("failed replay must reject the stop: %#v", answer.Body)
@@ -66,6 +66,37 @@ func TestStopBackgroundTaskRollsBackClaudeAckWhenCutReplayFails(t *testing.T) {
 	}
 	if RelayWriteValue(relay, func(guard *DurableRelay) bool { return consumeTestClaudeStop(guard, "root") }) {
 		t.Fatal("the rejected stop left a Claude acknowledgement expected")
+	}
+
+	// A monitor stop never reaches the ACP runtime: it runs on this
+	// goroutine through the utility stopper, with no command channel.
+	if _, _, err := durable.CancelCheckpointBarrierOnDisconnect("barrier-1"); err != nil {
+		t.Fatal(err)
+	}
+	if registered, err := durable.registerMonitor("watcher", "watching"); err != nil || !registered {
+		t.Fatalf("register monitor: %v %v", registered, err)
+	}
+	var stopped []string
+	stopMonitor := func(ctx context.Context, taskID string) error {
+		stopped = append(stopped, taskID)
+		RelayWriteValue(relay, func(guard *DurableRelay) bool { return guard.cancelMonitor(taskID) })
+		return nil
+	}
+	answer = backgroundTaskStopResponse(context.Background(), relayRequest("monitor-stop", core.RelayRequestStopBackgroundTask{
+		BackgroundTaskID: "monitor:watcher",
+	}), nil, relay, stopMonitor)
+	okBody, isOK := answer.Body.(core.RelayResponseBodyOk)
+	if !isOK {
+		t.Fatalf("a monitor stop without an ACP runtime: %#v", answer.Body)
+	}
+	if payload, isStop := okBody.Payload.(core.RelayResponsePayloadBackgroundTaskStopRequested); !isStop || payload.BackgroundTaskID != "monitor:watcher" {
+		t.Fatalf("%#v", okBody.Payload)
+	}
+	if len(stopped) != 1 || stopped[0] != "watcher" {
+		t.Fatalf("stopped %v", stopped)
+	}
+	if !RelayWriteValue(relay, func(guard *DurableRelay) bool { return guard.activeMonitors["watcher"].cancelled }) {
+		t.Fatal("the monitor stop did not cancel the monitor")
 	}
 }
 

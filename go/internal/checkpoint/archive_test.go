@@ -555,7 +555,7 @@ func TestStreamingVerificationDoesNotRetainLargeNoncanonicalPayloads(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer archive.close()
+	defer func() { _ = archive.close() }()
 	cancelled.Store(true)
 	reader, err := archive.files[0].Open()
 	if err == nil {

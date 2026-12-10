@@ -96,15 +96,9 @@ func (d *AwayDialog) dialog() *chat.Dialog[AwayControl] {
 	return &d.form
 }
 
-func (d *AwayDialog) dialogMut() *chat.Dialog[AwayControl] {
-	return &d.form
-}
-
 // textInputFocused, prepare and layerDetail are DialogModal's default
 // methods, which Go cannot inherit.
 func (d *AwayDialog) textInputFocused() bool { return false }
-
-func (d *AwayDialog) prepare() {}
 
 func (d *AwayDialog) layerDetail() string { return "" }
 

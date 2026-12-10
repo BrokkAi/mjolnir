@@ -307,25 +307,6 @@ func (l *activeLogin) event(event tea.Msg) loginTerminalPaneAction {
 	return loginTerminalPaneActionContinue
 }
 
-// loginTerminalWait is Rust's `wait`: the next update of a login still
-// running; a nil update when its channel closed. With no login, or a
-// completed one, it waits until ctx ends and returns ctx's error.
-func loginTerminalWait(ctx context.Context, login *activeLogin) (loginTerminalUpdate, error) {
-	if login == nil || login.completed != nil {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
-	select {
-	case update, open := <-login.output:
-		if !open {
-			return nil, nil
-		}
-		return update, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
 // loginTerminalPump is Rust's `pump`. Fair selection keeps an output-heavy
 // login and warm chats independently live even though the enclosing
 // dashboard select prioritizes terminal input. fromLogin is false when the

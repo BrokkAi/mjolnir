@@ -499,7 +499,7 @@ func (s *SqliteEc2GrantStore) WithTransaction(f func(map[Ec2GrantKey]Ec2GrantRec
 		// transaction, and the writer is released before this unwinds.
 		if aborted {
 			close(toWriter)
-			<-finished
+			<-finished //nolint:errcheck // the abort this asked for
 		}
 	}()
 	value, err := f(records)
@@ -507,7 +507,7 @@ func (s *SqliteEc2GrantStore) WithTransaction(f func(map[Ec2GrantKey]Ec2GrantRec
 	if err != nil {
 		// Closing `toWriter` aborts and rolls back the SQLite transaction.
 		close(toWriter)
-		<-finished
+		<-finished //nolint:errcheck // the abort this asked for; err is the cause
 		return nil, err
 	}
 	toWriter <- records

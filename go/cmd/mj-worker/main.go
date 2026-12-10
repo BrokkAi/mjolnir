@@ -21,7 +21,7 @@ import (
 // workerBuildStamp keeps the worker stamp in the executable: the controller
 // reads the identity from the file's bytes (core.WorkerBuildFromBytes)
 // before it runs a worker, as Rust's `black_box(WORKER_BUILD_STAMP)` keeps it.
-var workerBuildStamp string
+var workerBuildStamp string //nolint:unused // written so the linker keeps the stamp
 
 func main() {
 	// First, before any child: the harness and its tools inherit it.

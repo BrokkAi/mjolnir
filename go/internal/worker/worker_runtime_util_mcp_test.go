@@ -506,7 +506,9 @@ func TestUtilMcpMonitorStopDrainsEscapedDescendantPipes(t *testing.T) {
 	}
 	// The escaped session is intentionally outside the monitor's process
 	// group.
-	syscall.Kill(pid, syscall.SIGKILL)
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Errorf("kill the escaped descendant %d: %v", pid, err)
+	}
 	if timedOut {
 		t.Fatal("monitor_stop waited on the escaped descendant's pipes")
 	}
@@ -547,7 +549,10 @@ func TestUtilMcpMonitorStopAndDropKillDescendants(t *testing.T) {
 		}
 		id, _ := result.(jsonvalue.Object).Get("task_id")
 		if mode == 0 {
-			if _, err := utilMCPMonitorStop(context.Background(), guard.service, id.(string)); err != nil {
+			// Stop the way a background-task stop does: through the
+			// controller the LaunchSpec stopper delegates to.
+			controller := &UtilMCPController{service: guard}
+			if err := controller.stopMonitor(context.Background(), id.(string)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -605,7 +610,9 @@ func TestUtilMcpShutdownJoinsPersistentMonitorProcessGroups(t *testing.T) {
 	}
 	guard.Shutdown()
 	if err := syscall.Kill(-group, 0); err != syscall.ESRCH {
-		syscall.Kill(-group, syscall.SIGKILL)
+		if killErr := syscall.Kill(-group, syscall.SIGKILL); killErr != nil {
+			t.Errorf("kill process group %d: %v", group, killErr)
+		}
 		t.Fatalf("the monitor's process group %d outlived Shutdown: %v", group, err)
 	}
 }

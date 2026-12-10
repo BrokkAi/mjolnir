@@ -790,12 +790,6 @@ func runLoggingPanics(parsed cli, logFile *string, hooks DaemonHooks) error {
 	return run(parsed, logFile, hooks)
 }
 
-// maxRuntimeThreads is the cap Rust puts on Tokio's worker threads: the
-// daemon mostly waits on I/O, and on a 120-CPU host the idle workers'
-// wakeups cost more than they add. Whether the Go daemon needs the same cap
-// (as GOMAXPROCS) is measured when the daemon is ported.
-const maxRuntimeThreads = 16
-
 // run runs the parsed command and the bounded shutdown that follows.
 func run(parsed cli, logFile *string, hooks DaemonHooks) error {
 	runtime := core.CurrentRuntime()

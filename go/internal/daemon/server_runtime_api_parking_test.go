@@ -67,9 +67,9 @@ func (e *parkingTestExports) StartupContext(ctx context.Context, id string) (*st
 }
 func (e *parkingTestExports) CloseIsRequested(string) bool                      { return false }
 func (e *parkingTestExports) InProgressCloseKind(string) (core.CloseKind, bool) { return "", false }
-func (e *parkingTestExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool) {
+func (e *parkingTestExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
 	r, ok := e.SessionRecord(id)
-	return r, core.ChildLifeOf(r.State, false, false), ok
+	return r, core.ChildLifeOf(r.State, false, false), false, ok
 }
 func (e *parkingTestExports) UnparkSubagent(_ context.Context, id string) error {
 	e.unparks.Add(1)

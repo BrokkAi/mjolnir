@@ -64,16 +64,6 @@ func (t *dashboardTask) abort() { t.cancel() }
 // done is closed once the job has returned.
 func (t *dashboardTask) done() <-chan struct{} { return t.handle.Done() }
 
-// isFinished is JoinHandle::is_finished.
-func (t *dashboardTask) isFinished() bool {
-	select {
-	case <-t.handle.Done():
-		return true
-	default:
-		return false
-	}
-}
-
 // join is awaiting the JoinHandle: nil once the job returned, the panic it
 // died of, or ctx's error when ctx ends first.
 func (t *dashboardTask) join(ctx context.Context) error {
@@ -113,7 +103,7 @@ type taskStatus uint8
 
 const (
 	// taskFinished: the job returned, normally or by panicking.
-	taskFinished taskStatus = iota
+	taskFinished taskStatus = iota //nolint:unused // the zero value names a finished task
 	// taskAborted: the awaiting task was aborted first. As in Rust, where
 	// the aborted future is dropped at its next await point, nothing is
 	// reported.

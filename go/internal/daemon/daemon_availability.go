@@ -97,13 +97,6 @@ func (r *RuntimeState) requestAvailabilityCheck() error {
 	return nil
 }
 
-// availability is the state of the availability check with its lock held; the
-// caller releases it with `r.availabilityField.Unlock()`. Prefer
-// `r.availabilityField.With`.
-func (r *RuntimeState) availability() *availability {
-	return r.availabilityField.Lock()
-}
-
 func run(ctx context.Context, state *RuntimeState, cancellation context.Context) error {
 	for {
 		if cancellation.Err() != nil {
