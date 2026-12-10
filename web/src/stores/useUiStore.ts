@@ -76,8 +76,6 @@ export function parseReviewerQuestionId(id: string | undefined): { role: string;
 export interface ElicitationSubmission {
   status: 'submitting' | 'answered' | 'error';
   error?: string;
-  /** Session id through which this response was dispatched. */
-  sourceSessionId?: string;
 }
 
 export function elicitationSubmissionKey(sessionId: string, requestId: string): string {
@@ -265,14 +263,15 @@ interface UiState {
   decisionDrafts: Record<string, DecisionDraft>;
   setDecisionDraft: (decisionId: string, patch: Partial<DecisionDraft>) => void;
   clearDecisionDraft: (decisionId: string) => void;
-  /** Elicitation/permission submission state by `${sessionId}:${requestId}`. */
+  /** Elicitation/permission submission state by canonical `${holderSessionId}:${requestId}`. */
   elicitationSubmissions: Record<string, ElicitationSubmission>;
   setElicitationSubmission: (
     sessionId: string,
     requestId: string,
     submission: ElicitationSubmission | null,
   ) => void;
-  pruneElicitationSubmissions: (sessionId: string, pendingIds: readonly string[]) => void;
+  pruneElicitationSubmissions: (isLive: (key: string) => boolean) => void;
+  clearElicitationSubmissions: () => void;
   /** Per tab: the Priority entry in view, and its distance below the top of the scrollport. */
   priorityAnchor: Record<PriorityTab, PriorityAnchor | null>;
   setPriorityAnchor: (tab: PriorityTab, anchor: PriorityAnchor | null) => void;
@@ -353,19 +352,16 @@ export const useUiStore = create<UiState>((set, get) => ({
       return {
         elicitationSubmissions: {
           ...state.elicitationSubmissions,
-          [key]: { ...submission, sourceSessionId: sessionId },
+          [key]: submission,
         },
       };
     }),
-  pruneElicitationSubmissions: (sessionId, pendingIds) =>
+  pruneElicitationSubmissions: isLive =>
     set(state => {
-      const prefix = `${sessionId}:`;
-      const live = new Set(pendingIds.map(id => elicitationSubmissionKey(sessionId, id)));
       let changed = false;
       const next: Record<string, ElicitationSubmission> = {};
       for (const [key, entry] of Object.entries(state.elicitationSubmissions)) {
-        const owned = key.startsWith(prefix) || entry.sourceSessionId === sessionId;
-        if (owned && entry.status !== 'submitting' && !live.has(key)) {
+        if (entry.status !== 'submitting' && !isLive(key)) {
           changed = true;
           continue;
         }
@@ -373,6 +369,10 @@ export const useUiStore = create<UiState>((set, get) => ({
       }
       return changed ? { elicitationSubmissions: next } : state;
     }),
+  clearElicitationSubmissions: () =>
+    set(state =>
+      Object.keys(state.elicitationSubmissions).length === 0 ? state : { elicitationSubmissions: {} },
+    ),
   priorityAnchor: { activity: null, decisions: null },
   setPriorityAnchor: (tab, anchor) =>
     set(state => ({ priorityAnchor: { ...state.priorityAnchor, [tab]: anchor } })),

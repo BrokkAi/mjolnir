@@ -7,9 +7,10 @@ import { NAV_ITEMS } from '../../../components/shell/NavContent';
 import { routeTitle } from '../../../components/shell/routeMeta';
 import { attentionCount } from '../../../stores/selectors';
 import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, inboxItems, priorityEntries } from '../notificationsLogic';
-import { useSessionStore } from '../../../stores/useSessionStore';
+import { pruneElicitationSubmissionsForSessions, useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore, type Route } from '../../../stores/useUiStore';
 import { jsonResponse, liveRow, metadata, mockFetch } from '../../../test-utils';
+import { ElicitationHost } from '../../elicitation/ElicitationHost';
 import NotificationsView from '../NotificationsView';
 
 const NOW = Date.parse('2026-11-25T12:00:00Z');
@@ -1610,5 +1611,141 @@ describe('Decisions tab', () => {
       session_id: 'orch-1',
       elicitation_id: 'review.reviewer-nested.perm-nested',
     });
+  });
+
+  it('preserves the answered marker until both parent and reviewer child projections clear', async () => {
+    const permFields = [
+      {
+        id: 'decision',
+        title: 'Decision',
+        kind: 'single_select' as const,
+        required: true,
+        options: [{ value: 'allow', title: 'Allow' }],
+      },
+    ];
+    const parentWithPerm = liveRow('parent-1', {
+      title: 'Parent',
+      reviewer_session_ids: ['reviewer-1'],
+      notification_card: null,
+      pending_elicitations: [
+        { id: 'review.reviewer-1.perm-1', message: 'Allow git status?', fields: permFields },
+      ],
+    });
+    const parentCleared = liveRow('parent-1', {
+      title: 'Parent',
+      reviewer_session_ids: ['reviewer-1'],
+      notification_card: null,
+      pending_elicitations: [],
+    });
+    const reviewerWithPerm = liveRow('reviewer-1', {
+      title: 'Reviewer',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [
+        { id: 'perm-1', message: 'Allow git status?', fields: permFields },
+      ],
+    });
+    const reviewerCleared = liveRow('reviewer-1', {
+      title: 'Reviewer',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [],
+    });
+
+    // Direction 1: answered via parent; parent detail clears before reviewer child updates.
+    hydrate([parentWithPerm, reviewerWithPerm], []);
+    mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    const { rerender, unmount } = render(<ElicitationHost session={parentWithPerm} autoOpenPhone={false} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() =>
+      expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-1']?.status).toBe('answered'),
+    );
+
+    // Parent clears first while reviewer child still holds raw `perm-1`.
+    act(() => {
+      useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, 'parent-1': parentCleared } }));
+      pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
+    });
+    rerender(<ElicitationHost session={parentCleared} autoOpenPhone={false} />);
+    expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-1']?.status).toBe('answered');
+
+    // Opening the reviewer child before its detail updates must NOT re-offer `perm-1`.
+    rerender(<ElicitationHost session={reviewerWithPerm} autoOpenPhone={false} />);
+    expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument();
+
+    // Once the reviewer child clears too, the shared marker is retired cleanly.
+    act(() => {
+      useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, 'reviewer-1': reviewerCleared } }));
+      pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
+    });
+    rerender(<ElicitationHost session={reviewerCleared} autoOpenPhone={false} />);
+    expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-1']).toBeUndefined();
+    unmount();
+
+    // Direction 2: answered via reviewer child; child clears while parent still lists prefixed `review.reviewer-1.perm-2`.
+    const parentWithPerm2 = liveRow('parent-1', {
+      title: 'Parent',
+      reviewer_session_ids: ['reviewer-1'],
+      notification_card: null,
+      pending_elicitations: [
+        { id: 'review.reviewer-1.perm-2', message: 'Allow diff?', fields: permFields },
+      ],
+    });
+    const reviewerWithPerm2 = liveRow('reviewer-1', {
+      title: 'Reviewer',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [
+        { id: 'perm-2', message: 'Allow diff?', fields: permFields },
+      ],
+    });
+    hydrate([parentWithPerm2, reviewerWithPerm2], []);
+    const second = render(<ElicitationHost session={reviewerWithPerm2} autoOpenPhone={false} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() =>
+      expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-2']?.status).toBe('answered'),
+    );
+
+    act(() => {
+      useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, 'reviewer-1': reviewerCleared } }));
+      pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
+    });
+    second.rerender(<ElicitationHost session={reviewerCleared} autoOpenPhone={false} />);
+    expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-2']?.status).toBe('answered');
+
+    // Viewing parent before its detail updates must NOT re-offer `review.reviewer-1.perm-2`.
+    second.rerender(<ElicitationHost session={parentWithPerm2} autoOpenPhone={false} />);
+    expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument();
+
+    act(() => {
+      useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, 'parent-1': parentCleared } }));
+      pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
+    });
+    second.rerender(<ElicitationHost session={parentCleared} autoOpenPhone={false} />);
+    expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-2']).toBeUndefined();
+    second.unmount();
+
+    // Summary-row lag: parent clears while reviewer child is an unfetched summary listing `perm-3`.
+    const reviewerSummaryWithPerm3 = {
+      ...reviewerCleared,
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['perm-3'],
+    } as unknown as SessionRow;
+    hydrate([parentCleared, reviewerSummaryWithPerm3], []);
+    useUiStore.getState().setElicitationSubmission('parent-1', 'review.reviewer-1.perm-3', { status: 'answered' });
+    pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
+    expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-3']?.status).toBe('answered');
+
+    act(() => {
+      useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, 'reviewer-1': reviewerCleared } }));
+      pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
+    });
+    expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-3']).toBeUndefined();
   });
 });

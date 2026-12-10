@@ -10,6 +10,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ViewerSession } from '../../api/types';
 import { useMediaQuery } from '../../components/shell/useMediaQuery';
+import { pruneElicitationSubmissionsForSessions, useSessionStore } from '../../stores/useSessionStore';
 import { elicitationSubmissionKey, useUiStore } from '../../stores/useUiStore';
 import { ElicitationDock } from './ElicitationDock';
 import { ElicitationSheet } from './ElicitationSheet';
@@ -106,7 +107,7 @@ export function ElicitationHost({
   useEffect(() => {
     if ((session as { detail?: boolean }).detail === false) return;
     pruneElicitationDrafts(session.id, pendingIds);
-    useUiStore.getState().pruneElicitationSubmissions(session.id, pendingIds);
+    pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById, session);
   }, [pendingSignature, session.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Back / Escape collapse the sheet before leaving the conversation.
