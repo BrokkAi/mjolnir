@@ -10,6 +10,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // EarlierMessages is a bounded page, separate from the live feed and the
@@ -79,17 +80,17 @@ func renderEarlier(frame *Frame, area uv.Rectangle, reader *EarlierMessages) {
 	var status string
 	switch {
 	case reader.Title != nil:
-		status = "Up/Down/PgUp/PgDn: scroll | Esc: return"
+		status = l10n.T("Up/Down/PgUp/PgDn: scroll | Esc: return")
 	case reader.Loading:
-		status = "Loading earlier messages..."
+		status = l10n.T("Loading earlier messages...")
 	case reader.Error != nil:
 		status = *reader.Error
 	case reader.Before != nil:
-		status = "Enter: earlier page | Up/Down/PgUp/PgDn: scroll | Esc: live"
+		status = l10n.T("Enter: earlier page | Up/Down/PgUp/PgDn: scroll | Esc: live")
 	default:
-		status = "Beginning of conversation | Up/Down/PgUp/PgDn: scroll | Esc: live"
+		status = l10n.T("Beginning of conversation | Up/Down/PgUp/PgDn: scroll | Esc: live")
 	}
-	title := "Earlier messages"
+	title := l10n.T("Earlier messages")
 	if reader.Title != nil {
 		title = *reader.Title
 	}

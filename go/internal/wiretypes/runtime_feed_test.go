@@ -768,3 +768,59 @@ func TestScopedProjectionFollowsSessionsWithOpenCardsByTheCardsThatChange(t *tes
 		t.Fatal("an unchanged deck was walked again")
 	}
 }
+
+func TestRuntimeMetadataContainerSizesOmittedWhenEmpty(t *testing.T) {
+	var metadata RuntimeMetadata
+	encoded, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fields["container_sizes"]; ok {
+		t.Fatal("empty container_sizes present")
+	}
+	metadata.ContainerSizes.Insert("host", core.HostContainerSize{})
+	encoded, err = json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fields["container_sizes"]; !ok {
+		t.Fatal("nonempty container_sizes missing")
+	}
+}
+
+func TestTranscriptItemEqualRawJSON(t *testing.T) {
+	a := &core.TranscriptItem{Body: core.TranscriptBodyAgent{Chunks: []json.RawMessage{json.RawMessage(`{"text":"hello"}`)}}}
+	b := &core.TranscriptItem{Body: core.TranscriptBodyAgent{Chunks: []json.RawMessage{json.RawMessage(`{"text":"hello"}`)}}}
+	if !TranscriptItemEqual(a, b) {
+		t.Fatal("equal bodies")
+	}
+	b.Body = core.TranscriptBodyAgent{Chunks: []json.RawMessage{json.RawMessage(`{"text":"different"}`)}}
+	if TranscriptItemEqual(a, b) {
+		t.Fatal("different bodies")
+	}
+	a.Body = core.TranscriptBodyAgent{Chunks: []json.RawMessage{json.RawMessage(`{`)}}
+	b.Body = a.Body
+	if TranscriptItemEqual(a, b) {
+		t.Fatal("invalid JSON must not compare equal")
+	}
+	a.Body = core.TranscriptBodyAgent{}
+	b.Body = core.TranscriptBodyAgent{Chunks: []json.RawMessage{}}
+	left, err := json.Marshal(a.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := json.Marshal(b.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if TranscriptItemEqual(a, b) != slices.Equal(left, right) {
+		t.Fatalf("nil vs empty slice parity mismatch: got %v want %v", TranscriptItemEqual(a, b), slices.Equal(left, right))
+	}
+}

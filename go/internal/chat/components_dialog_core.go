@@ -5,9 +5,12 @@ package chat
 import (
 	"reflect"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // dialogActionRole pairs a control with its declared role.
@@ -150,10 +153,9 @@ func (d *dialogCore) orderedActions(form *formCore, buttons []buttonSpec) []butt
 	if d.submissionPending {
 		for i := range ordered {
 			if form.IsDefaultAction(ordered[i].ID) {
+				ordered[i].Label = l10n.T("Working…")
 				if ASCII() {
-					ordered[i].Label = "Working.."
-				} else {
-					ordered[i].Label = "Working…"
+					ordered[i].Label = strings.ReplaceAll(ordered[i].Label, "…", "..")
 				}
 				ordered[i].Enabled = false
 			}
@@ -289,19 +291,19 @@ func (d *dialogCore) renderConfirmation(frame *Frame, area uv.Rectangle, surface
 		return
 	}
 	popup := CenteredModalFixed(frame, surfaces, 56, 7, area)
-	block := Modal().WithTitle(RawLine(" Discard unsaved changes? "))
+	block := Modal().WithTitle(RawLine(" " + l10n.T("Discard unsaved changes?") + " "))
 	inner := block.Inner(popup)
 	frame.RenderWidget(block, popup)
 	layout := DialogShellLayout(inner, 1)
-	message := "Your changes have not been saved."
+	message := l10n.T("Your changes have not been saved.")
 	if d.confirmationMessage != nil {
 		message = *d.confirmationMessage
 	}
 	frame.RenderWidget(NewParagraph(RawText(message)).WithWrap(Wrap{Trim: false}), layout.Body)
 	d.confirmation.BeginFrame()
 	buttonRowRender(frame, layout.Actions, []buttonSpec{
-		{ID: false, Label: "Keep editing", Enabled: true},
-		{ID: true, Label: "Discard", Enabled: true},
+		{ID: false, Label: l10n.T("Keep editing"), Enabled: true},
+		{ID: true, Label: l10n.T("Discard"), Enabled: true},
 	}, &d.confirmation)
 	d.confirmation.EndFrame(false)
 }

@@ -225,10 +225,13 @@ func ocNextDB(t testing.TB, path string) {
 
 // ocNextSync is the test's `sync(home, data)`: the sync command under a
 // cleared environment of HOME, XDG_DATA_HOME and SESSIONWIKI_DATA only, then
-// the number of opencode rows it indexed.
+// the number of opencode rows it indexed. The sync reads every tool's store,
+// so the home is USERPROFILE too: Windows takes the home from there, and the
+// sync must not read the account's real stores.
 func ocNextSync(t testing.TB, home, data string) int64 {
 	t.Helper()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "share"))
 	t.Setenv("SESSIONWIKI_DATA", data)
 	ocUnsetenv(t, "OPENCODE_DB")
