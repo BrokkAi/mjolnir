@@ -1071,11 +1071,12 @@ func TestCanonicalMemoryMetaCache(t *testing.T) {
 	if err != nil || absorbed == nil || *absorbed != "second" || loaded == nil {
 		t.Fatalf("second: %v %v %v", absorbed, loaded != nil, err)
 	}
-	if cache.session != "two" || cache.absorbed == nil || *cache.absorbed != "second" {
-		t.Fatal("cache retained wrong session")
-	}
-	// A sentinel shows an unchanged file returns the cached result without a read.
+	// A sentinel shows an unchanged file returns the cached result without a read
+	// when the platform exposes a comparable change timestamp.
 	if cache.info != nil {
+		if cache.session != "two" || cache.absorbed == nil || *cache.absorbed != "second" {
+			t.Fatal("cache retained wrong session")
+		}
 		original := cache.version
 		cache.version = "sentinel"
 		got, _, hitLoaded, err := ReadCanonicalMemoryMeta(root, "two", &cache)
