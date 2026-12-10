@@ -27,6 +27,10 @@ func TestReconcileSyncsWorkerRecordedHandbacksBeforeJudging(t *testing.T) {
 	if err != nil || report.Handback != nil {
 		t.Fatalf("report = %#v, %v", report, err)
 	}
+	legacy := core.SubagentHandback{CommandID: "task-1", Message: "old daemon report", RecordedAtMs: 1}
+	if recorded, err := store.RecordSubagentHandback("child-1", &legacy); err != nil || !recorded {
+		t.Fatalf("seed legacy report: %v, %v", recorded, err)
+	}
 	view := continuationTestView("child-1", false)
 	view.Snapshot.Materialized = conversation
 	protocol := core.RelayProtocolVersion
@@ -44,6 +48,10 @@ func TestReconcileSyncsWorkerRecordedHandbacksBeforeJudging(t *testing.T) {
 	report, err = store.LoadSubagentReport("child-1")
 	if err != nil || report.Handback == nil || report.Handback.Message != "the worker's report" {
 		t.Fatalf("report = %#v, %v", report, err)
+	}
+	stored, err := store.LoadSubagentTurnHandback("child-1", "task-1")
+	if err != nil || stored == nil || stored.Message != "the worker's report" || stored.RecordedAtMs != 2 {
+		t.Fatalf("turn report = %#v, %v", stored, err)
 	}
 	events, err := store.PendingMailboxEvents(10)
 	if err != nil {
