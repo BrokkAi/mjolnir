@@ -26,7 +26,7 @@ export function isPageRoute(route: Route): route is PageRoute {
 
 function view(route: PageRoute) {
   switch (route.name) {
-    case 'notifications':
+    case 'priority':
       return <NotificationsView />;
     case 'new':
       return <NewSessionView workspaceId={route.workspaceId} />;
