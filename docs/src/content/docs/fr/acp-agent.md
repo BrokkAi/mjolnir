@@ -57,8 +57,8 @@ mj acp --workspace town --profile codex-work --target builder --bundle product \
 ```
 
 `--at` nécessite `--bundle` et extrait toujours le dépôt principal du bundle ;
-les autres dépôts utilisent leurs valeurs par défaut. Omettre `--branch` laisse
-HEAD détaché. `--base <revision>` définit une autre base de comparaison ; sa
+les autres dépôts utilisent leurs valeurs par défaut. Omettre `--branch` laisse la
+HEAD détachée. `--base <revision>` définit une autre base de comparaison ; sa
 valeur par défaut est `--at`. Sans `--at`, `--branch` nomme une branche
 existante à extraire. Consultez le [contrat de création d'une session](/fr/api-reference/#créer-une-session)
 pour la sémantique des échecs, des nouvelles tentatives et des accusés de

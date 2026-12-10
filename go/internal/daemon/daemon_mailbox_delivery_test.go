@@ -675,3 +675,63 @@ func TestReviewCheckinCardProtocolFallsBackToRenderedText(t *testing.T) {
 		t.Fatalf("current delivery: %#v", current.Body)
 	}
 }
+
+func TestChangedMailboxTargetsSkipParentFullWake(t *testing.T) {
+	state := testRuntimeState(t)
+	parent := runtimeTestSession("parent", "ws", core.SessionStateRunning)
+	child := runtimeTestSession("child", "ws", core.SessionStateRunning)
+	grandchild := runtimeTestSession("grandchild", "ws", core.SessionStateRunning)
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		childRel := core.SubagentRecord{ParentSessionID: parent.ID, ChildSessionID: child.ID}
+		grandRel := core.SubagentRecord{ParentSessionID: child.ID, ChildSessionID: grandchild.ID}
+		owner.controller().State.Sessions.Insert(parent.ID, parent)
+		owner.controller().State.Sessions.Insert(child.ID, child)
+		owner.controller().State.Sessions.Insert(grandchild.ID, grandchild)
+		owner.controller().State.Subagents.Insert(child.ID, core.SubagentMetadataFrom(&childRel))
+		owner.controller().State.Subagents.Insert(grandchild.ID, core.SubagentMetadataFrom(&grandRel))
+		owner.indexes = recordIndexesBootstrap(&owner.controller().State)
+		return struct{}{}
+	})
+
+	if got := addChangedMailboxReportTargets(state, nil, []string{parent.ID}); len(got) != 0 {
+		t.Fatalf("parent own target woke %#v, want empty", got)
+	}
+	gotChild := addChangedMailboxReportTargets(state, nil, []string{child.ID})
+	if len(gotChild) != 1 || gotChild[parent.ID].full || len(gotChild[parent.ID].children) != 1 {
+		t.Fatalf("orchestrator child target woke %#v, want only parent->child", gotChild)
+	}
+	if _, ok := gotChild[parent.ID].children[child.ID]; !ok {
+		t.Fatalf("orchestrator child target missing child entry: %#v", gotChild)
+	}
+	gotGrand := addChangedMailboxReportTargets(state, nil, []string{grandchild.ID})
+	if gotGrand[child.ID].full || gotGrand[parent.ID].full {
+		t.Fatalf("grandchild target promoted to full wake: %#v", gotGrand)
+	}
+	if _, ok := gotGrand[child.ID].children[grandchild.ID]; !ok {
+		t.Fatalf("grandchild target missing child->grandchild: %#v", gotGrand)
+	}
+	if _, ok := gotGrand[parent.ID].children[child.ID]; !ok {
+		t.Fatalf("grandchild target missing parent->child: %#v", gotGrand)
+	}
+
+	existing := reportTargets{parent.ID: {full: true}}
+	merged := addChangedMailboxReportTargets(state, existing, []string{child.ID})
+	if !merged[parent.ID].full {
+		t.Fatalf("merging child wake cleared full wake: %#v", merged)
+	}
+
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		state.wakeMailboxSessionLocked(owner, child.ID)
+		return struct{}{}
+	})
+	_, _, woke, _ := state.mailboxWake.drainScopes(time.Now())
+	if !woke[child.ID].full {
+		t.Fatalf("session lifecycle wake should keep full scope for target parent: %#v", woke)
+	}
+	if woke[parent.ID].full || len(woke[parent.ID].children) != 1 {
+		t.Fatalf("session lifecycle wake should scope enclosing parent to child: %#v", woke)
+	}
+	if _, ok := woke[parent.ID].children[child.ID]; !ok {
+		t.Fatalf("session lifecycle wake missing parent->child: %#v", woke)
+	}
+}

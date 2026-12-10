@@ -57,7 +57,7 @@ fois le problème corrigé.
 Enregistrez, et les nouveaux environnements d'exécution apparaissent dans le
 volet Cibles et dans les assistants. Un assistant que vous avez quitté pour
 ajouter la machine se rouvre à son étape de cible ; dans l'interface web et
-l'application de bureau, **Retour à Nouvelle session** ou **Retour à Cibles**
+l'application de bureau, **Retour à Nouvelle session** ou **Retour aux Cibles**
 vous y ramène une fois la machine enregistrée. Chaque fois que la configuration
 gagne une machine, par l'un de ces moyens ou par une modification de
 `config.toml`, le démon lui demande en arrière-plan ce qu'elle exécute, et un

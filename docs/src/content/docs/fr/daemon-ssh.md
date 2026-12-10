@@ -4,7 +4,7 @@ description: Utiliser un tableau de bord Windows natif ou un navigateur avec un 
 sourceHash: "728236586e95"
 ---
 
-Le placement SSH vous permet d'exécuter le démon Mjolnir sur un ordinateur
+L'emplacement SSH vous permet d'exécuter le démon Mjolnir sur un ordinateur
 Linux distinct et d'utiliser le tableau de bord du terminal sur votre poste de
 travail, y compris `mj.exe` natif sous Windows. L'ordinateur Linux détient vos
 sessions, vos workers, vos paramètres et les identifiants de vos harness. Votre
@@ -30,7 +30,7 @@ mot de passe. Appuyez sur Ctrl-C pour annuler une tentative de connexion. Face
 telles que `-i` ou un port, définissez-les dans votre configuration SSH ou dans
 `ssh_args` ci-dessous.
 
-Pour définir le placement vous-même, ou pour le modifier plus tard, indiquez
+Pour définir l'emplacement vous-même, ou pour le modifier plus tard, indiquez
 ceci dans la configuration Mjolnir de votre poste de travail :
 
 ```toml
@@ -42,7 +42,7 @@ ssh_args = []                  # for example ["-i", "C:/Users/me/.ssh/id_ed25519
 remote_command = "mj"           # or the installed executable's absolute Linux path
 ```
 
-Seule cette table de placement a sa place sur le poste de travail. Tous les
+Seule cette table d'emplacement a sa place sur le poste de travail. Tous les
 autres paramètres se trouvent sur la machine du démon ; utilisez le tableau de
 bord pour modifier les paramètres du démon. Pour conserver une configuration
 distincte pour le développement, choisissez la même instance nommée à chaque
@@ -66,7 +66,7 @@ votre configuration SSH ou `ssh_args` pour les options de connexion. Mjolnir
 exécute `remote_command` via le shell de connexion de l'utilisateur distant :
 le profil de ce shell doit donc placer le `mj` installé dans le PATH. Si ce
 n'est pas le cas, utilisez un chemin absolu tel que `/home/me/.local/bin/mj`.
-La configuration distante doit utiliser le placement sur l'hôte ou en
+La configuration distante doit utiliser l'emplacement sur l'hôte ou en
 conteneur, plutôt que de renvoyer vers un autre démon SSH.
 
 ## Projets et paramètres
@@ -149,7 +149,7 @@ outils sur l'ordinateur client.
 Pour essayer un client Windows compilé depuis les sources avec un démon compilé
 depuis le même commit, compilez les deux dans la copie de travail de
 l'ordinateur Linux. `mj` est en Go pur : Linux compile donc aussi le client
-Windows, et Windows n'a besoin d'aucun outil de compilation :
+Windows, et Windows n'a besoin d'aucun outil de build :
 
 ```bash
 scripts/install.sh
@@ -161,7 +161,7 @@ La première commande installe le build Linux (consultez `CONTRIBUTING.md`). La
 seconde écrit `go/bin/windows/mj.exe`. Copiez ce fichier sur l'ordinateur
 Windows, par-dessus le `mj.exe` d'une installation existante
 (`%LOCALAPPDATA%\Programs\Mjolnir\bin` par défaut) ou dans n'importe quel
-répertoire du PATH, configurez le placement SSH de l'instance choisie, puis
+répertoire du PATH, configurez l'emplacement SSH de l'instance choisie, puis
 exécutez `mj --instance remote-dev daemon status` : la commande indique l'hôte
 configuré et les deux builds, et signale `same_source: true` lorsqu'ils
 correspondent.

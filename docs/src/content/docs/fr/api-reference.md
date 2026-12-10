@@ -91,7 +91,7 @@ tâche global qu'aucun profil activé ne propose.
 
 | Statut | Signification |
 | --- | --- |
-| `400` | La requête était mal formée : un prompt vide, un délai hors de l'intervalle 1–3600 secondes, un chemin de fichier absolu ou contenant `..`. |
+| `400` | La requête était mal formée : un prompt vide, un délai hors de l'intervalle 1–3 600 secondes, un chemin de fichier absolu ou contenant `..`. |
 | `401` | Aucun bearer token et aucun cookie de visionneuse valide. |
 | `404` | Aucune session de ce type, ou aucune transcription enregistrée pour elle. |
 | `409` | La session ne peut pas faire cela maintenant : pas de capacité de prompt, pas de cible active, un tour encore en cours, aucun commit à mettre dans un bundle, aucune base enregistrée pour un diff, aucun dépôt distant de push configuré. |
@@ -477,7 +477,7 @@ de postérieur, puis extrait `at`. L'espace de travail contient alors :
 - l'historique complet jusqu'à `at` et `base` : les deux commits et chaque
   commit, arbre et blob ancêtre, avec leurs véritables ID d'objet. Il n'est pas superficiel. `base` n'a pas besoin d'être un ancêtre de `at` ; il est conservé comme la référence
   `refs/mj/base`.
-- la `branch` que vous avez nommée, ou un HEAD détaché.
+- la `branch` que vous avez nommée, ou une HEAD détachée.
 - aucun dépôt distant `origin`, aucune branche de suivi distante, aucune
   étiquette ni aucune autre référence.
 
