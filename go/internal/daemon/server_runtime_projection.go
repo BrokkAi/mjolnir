@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -38,6 +39,110 @@ func (c *conversationProjectionKey) isNewerThan(other *conversationProjectionKey
 	return c.ordinal > other.ordinal || (c.ordinal == other.ordinal && c.digest != other.digest)
 }
 
+func (c conversationProjectionKey) satisfiedBy(published conversationProjectionKey) bool {
+	return !c.isNewerThan(&published)
+}
+
+// conversationProjectionGate bounds concurrent transcript projections while
+// letting interactive on-demand reads jump ahead of queued SSE warmup renders.
+type conversationProjectionGate struct {
+	mu       sync.Mutex
+	inUse    int
+	capacity int
+	high     []chan struct{}
+	low      []chan struct{}
+}
+
+func newConversationProjectionGate(capacity int) *conversationProjectionGate {
+	return &conversationProjectionGate{capacity: capacity}
+}
+
+func (g *conversationProjectionGate) acquire(ctx context.Context, highPriority bool) (func(), error) {
+	g.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		g.mu.Unlock()
+		return nil, err
+	}
+	if g.inUse < g.capacity {
+		g.inUse++
+		g.mu.Unlock()
+		return sync.OnceFunc(g.release), nil
+	}
+	ch := make(chan struct{})
+	queue := &g.low
+	if highPriority {
+		queue = &g.high
+	}
+	*queue = append(*queue, ch)
+	g.mu.Unlock()
+
+	select {
+	case <-ch:
+		if err := ctx.Err(); err != nil {
+			g.release()
+			return nil, err
+		}
+		return sync.OnceFunc(g.release), nil
+	case <-ctx.Done():
+		g.mu.Lock()
+		removed := removeProjectionWaiter(queue, ch)
+		g.mu.Unlock()
+		if !removed {
+			g.release()
+		}
+		return nil, ctx.Err()
+	}
+}
+
+func (g *conversationProjectionGate) release() {
+	g.mu.Lock()
+	if ch, ok := popProjectionWaiter(&g.high); ok {
+		g.mu.Unlock()
+		close(ch)
+		return
+	}
+	if ch, ok := popProjectionWaiter(&g.low); ok {
+		g.mu.Unlock()
+		close(ch)
+		return
+	}
+	g.inUse--
+	g.mu.Unlock()
+}
+
+func popProjectionWaiter(queue *[]chan struct{}) (chan struct{}, bool) {
+	q := *queue
+	if len(q) == 0 {
+		return nil, false
+	}
+	ch := q[0]
+	q[0] = nil
+	q = q[1:]
+	if len(q) == 0 {
+		q = nil
+	}
+	*queue = q
+	return ch, true
+}
+
+func removeProjectionWaiter(queue *[]chan struct{}, target chan struct{}) bool {
+	q := *queue
+	for i, ch := range q {
+		if ch != target {
+			continue
+		}
+		copy(q[i:], q[i+1:])
+		q[len(q)-1] = nil
+		q = q[:len(q)-1]
+		if len(q) == 0 {
+			q = nil
+		}
+		*queue = q
+		return true
+	}
+	return false
+}
+
 type conversationProjectionRequest struct {
 	demandGeneration uint64
 	materialized     core.MaterializedSession
@@ -66,7 +171,7 @@ type conversationProjectionDispatcher struct {
 	pending      map[string]conversationProjectionRequest
 	completed    map[string]conversationProjectionKey
 	generations  map[string]uint64
-	permits      *async.Semaphore
+	permits      *conversationProjectionGate
 	results      async.MpscSender[conversationProjectionResult]
 	shutdown     context.Context
 	demandCtx    context.Context
@@ -75,10 +180,10 @@ type conversationProjectionDispatcher struct {
 
 // Rust: `ConversationProjectionDispatcher::new`.
 func newConversationProjectionDispatcher(results async.MpscSender[conversationProjectionResult], shutdown context.Context) conversationProjectionDispatcher {
-	return newConversationProjectionDispatcherWithSemaphore(results, shutdown, async.NewSemaphore(maxConcurrentConversationProjections))
+	return newConversationProjectionDispatcherWithGate(results, shutdown, newConversationProjectionGate(maxConcurrentConversationProjections))
 }
 
-func newConversationProjectionDispatcherWithSemaphore(results async.MpscSender[conversationProjectionResult], shutdown context.Context, permits *async.Semaphore) conversationProjectionDispatcher {
+func newConversationProjectionDispatcherWithGate(results async.MpscSender[conversationProjectionResult], shutdown context.Context, permits *conversationProjectionGate) conversationProjectionDispatcher {
 	return conversationProjectionDispatcher{
 		projectors: map[string]*async.Mutex[client.BrowserTranscriptProjector]{},
 		inFlight: map[string]struct {
@@ -237,13 +342,13 @@ func (c *conversationProjectionDispatcher) start(request conversationProjectionR
 		demandCtx = c.shutdown
 	}
 	goLogged("conversation projection", func() {
-		permit, err := permits.Acquire(demandCtx)
+		releasePermit, err := permits.acquire(demandCtx, false)
 		if err != nil {
 			// Shutdown or ended browser demand canceled the wait for a permit.
 			return
 		}
+		defer releasePermit()
 		if demandCtx.Err() != nil {
-			permit.Release()
 			return
 		}
 		projection := core.SpawnBlockingIn(demandCtx, func() client.WebBrowserTranscript {
@@ -262,7 +367,7 @@ func (c *conversationProjectionDispatcher) start(request conversationProjectionR
 		// The blocking task is always awaited: it holds the projector, and
 		// the permit is returned only once it has finished.
 		transcript, joinErr := projection.Join(context.Background())
-		permit.Release()
+		releasePermit()
 		var result async.Result[client.WebBrowserTranscript]
 		if joinErr != nil {
 			result.Err = fmt.Errorf("transcript projection task failed: %w", joinErr)

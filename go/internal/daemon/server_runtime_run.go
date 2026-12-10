@@ -260,7 +260,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		actionReplies := pendingActionReplies{}
 		launchWorkspaces := map[uint64]string{}
 		conversationProjectionTx, conversationProjectionRx := async.NewMpsc[conversationProjectionResult](conversationProjectionChannelCapacity)
-		conversationProjections := newConversationProjectionDispatcherWithSemaphore(conversationProjectionTx, projectionShutdown, daemonRuntime.browserProjectionPermits())
+		conversationProjections := newConversationProjectionDispatcherWithGate(conversationProjectionTx, projectionShutdown, daemonRuntime.browserProjectionPermits())
 		defer func() {
 			// The loop owns the probes: every one still running stops.
 			projectSources.Drop()

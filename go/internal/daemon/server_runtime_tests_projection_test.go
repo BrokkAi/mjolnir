@@ -104,7 +104,7 @@ func TestBrowserProjectionKeepsOnlyTheNewestPendingSnapshot(t *testing.T) {
 		t.Fatalf("pending = %+v (queued %v), want the snapshot at ordinal 3", pending.key, queued)
 	}
 
-	dispatcher.permits.AddPermits(1)
+	dispatcher.permits.addPermits(1)
 	first := nextConversationProjection(t, completed, "first projection did not complete")
 	if first.key.ordinal != 1 {
 		t.Fatalf("first projection ordinal = %d, want 1", first.key.ordinal)
@@ -136,7 +136,7 @@ func TestForgottenProjectionCannotRepopulateAfterASameCursorResume(t *testing.T)
 	dispatcher.enqueue(snapshot)
 	dispatcher.forget("session-1")
 	dispatcher.enqueue(snapshot)
-	dispatcher.permits.AddPermits(1)
+	dispatcher.permits.addPermits(1)
 
 	old := nextConversationProjection(t, completed, "old projection did not complete")
 	if _, _, _, ok := dispatcher.finish(old, true); ok {

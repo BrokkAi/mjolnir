@@ -1932,13 +1932,27 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 		t.Fatal("empty release published revision")
 	}
 	permits := state.browserProjectionPermits()
-	held := make([]*async.SemaphorePermit, maxConcurrentConversationProjections)
+	held := make([]func(), maxConcurrentConversationProjections)
 	for i := range held {
-		p, err := permits.Acquire(t.Context())
+		releaseSlot, err := permits.acquire(t.Context(), false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		held[i] = p
+		held[i] = releaseSlot
+	}
+	waitForGateQueues := func(wantHigh, wantLow int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			permits.mu.Lock()
+			gotHigh, gotLow := len(permits.high), len(permits.low)
+			permits.mu.Unlock()
+			if gotHigh == wantHigh && gotLow == wantLow {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for gate queues high=%d low=%d", wantHigh, wantLow)
 	}
 	ctx1, cancel1 := context.WithCancel(t.Context())
 	defer cancel1()
@@ -1976,16 +1990,16 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 		t.Fatalf("canceled waiter err = %v", err)
 	}
 	waitForOneShots(1, 1)
-	held[0].Release()
+	held[0]()
 	if err := <-errCh2; err != nil {
 		t.Fatalf("surviving waiter err = %v", err)
 	}
-	p0, err := permits.Acquire(t.Context())
+	release0, err := permits.acquire(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer p0.Release()
-	defer held[1].Release()
+	defer func() { release0() }()
+	defer func() { held[1]() }()
 	ctx3, cancel3 := context.WithCancel(t.Context())
 	errCh3 := make(chan error, 1)
 	go func() {
@@ -1998,4 +2012,63 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 		t.Fatalf("sole canceled waiter err = %v", err)
 	}
 	waitForOneShots(0, 0)
+	waitForGateQueues(0, 0)
+
+	// Publishing a satisfying dispatcher projection unblocks queued reads even
+	// while every projection slot remains occupied.
+	gen4, release4 := state.acquireBrowserConversations()
+	defer release4()
+	type projResult struct {
+		transcript *client.WebBrowserTranscript
+		err        error
+	}
+	pubCh := make(chan projResult, 1)
+	go func() {
+		tr, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		pubCh <- projResult{tr, err}
+	}()
+	waitForOneShots(1, 1)
+	waitForGateQueues(1, 0)
+	state.installBrowserConversation(id, conversationProjectionKeyOf(&tail), raw, gen4)
+	pubRes := <-pubCh
+	var installedKey string
+	state.browser.With(func(b *browserState) {
+		installedKey = b.transcripts.Borrow().GetShared(id).PresentationKey
+	})
+	if pubRes.err != nil || pubRes.transcript == nil || pubRes.transcript.PresentationKey != installedKey {
+		t.Fatalf("publish wakeup got (%v, %v), want key %q", pubRes.transcript, pubRes.err, installedKey)
+	}
+	waitForOneShots(0, 0)
+	waitForGateQueues(0, 0)
+
+	// High-priority interactive acquires bypass queued low-priority warmup.
+	lowCtx, cancelLow := context.WithCancel(t.Context())
+	defer cancelLow()
+	lowGot := make(chan func(), 1)
+	highGot := make(chan func(), 1)
+	go func() {
+		rel, err := permits.acquire(lowCtx, false)
+		if err == nil {
+			lowGot <- rel
+		}
+	}()
+	waitForGateQueues(0, 1)
+	go func() {
+		rel, err := permits.acquire(t.Context(), true)
+		if err == nil {
+			highGot <- rel
+		}
+	}()
+	waitForGateQueues(1, 1)
+	release0()
+	releaseHigh := <-highGot
+	defer releaseHigh()
+	select {
+	case rel := <-lowGot:
+		rel()
+		t.Fatal("low-priority waiter acquired slot ahead of high-priority waiter")
+	default:
+	}
+	cancelLow()
+	waitForGateQueues(0, 0)
 }
