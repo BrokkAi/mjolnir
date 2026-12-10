@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Draw the desktop app's icon and write every file the packager needs.
+"""Draw Mjolnir's icon and write every copy of it the repository keeps.
 
-    python3 desktop/scripts/make-icons.py
+    python3 scripts/make-icons.py
 
 The art is defined here, as SVG, and rendered with ImageMagick (`magick`, built
-with librsvg). Run it after changing the art and commit what it writes under
-desktop/build/:
+with librsvg). Run it after changing the art and commit what it writes.
+
+The desktop app, under desktop/build/:
 
     icon.icns    macOS. The tile sits inside Apple's icon grid (824 of 1024
                  pixels, with a shadow), because macOS does not shape or pad
@@ -15,9 +16,22 @@ desktop/build/:
                  installs them into the hicolor theme.
     icon.png     1024 pixels. The window icon on Linux, and the preview.
 
+The web viewer, under web/public/ and again in the bundle the Go build embeds
+(go/internal/server/data/web/dist/), and the documentation site's favicon:
+
+    icon.svg              The browser tab and the mark inside the viewer.
+    icon-192.png, -512    The installed web app.
+    apple-touch-icon.png  The iOS home screen, which rounds the corners
+                          itself, so the tile is a full opaque square.
+    maskable-512.png      Android, which crops to its own shape, so the tile
+                          is a full square and the hammer stays inside the
+                          middle four fifths.
+    docs/public/favicon.svg
+
 Windows and Linux show the icon as it is, so there the tile fills the canvas.
-Sizes of 48 pixels and under use a plainer drawing: the grip, the bolt and the
-glow turn to noise when they are a pixel wide.
+Sizes of 48 pixels and under, and the SVG, which browsers mostly show that
+small, use a plainer drawing: the grip, the bolt and the glow turn to noise
+when they are a pixel wide.
 """
 
 import struct
@@ -26,7 +40,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-BUILD = Path(__file__).resolve().parent.parent / "build"
+ROOT = Path(__file__).resolve().parent.parent
+BUILD = ROOT / "desktop" / "build"
+WEB = (ROOT / "web" / "public", ROOT / "go" / "internal" / "server" / "data" / "web" / "dist")
+DOCS_FAVICON = ROOT / "docs" / "public" / "favicon.svg"
 
 # The hammer, upright, in a 1000-unit box: a cut-corner head in signal red on
 # a steel handle, the mark the web viewer's icon already uses.
@@ -60,9 +77,9 @@ def hammer(detail: bool) -> str:
     {bolt}"""
 
 
-def svg(*, inset: float, radius: float, tile_shadow: bool, detail: bool) -> str:
+def svg(*, inset: float, radius: float, tile_shadow: bool, detail: bool, shrink: float = 1.0) -> str:
     size = 1024 - 2 * inset
-    scale = size / 1000 * (1.0 if detail else 1.08)
+    scale = size / 1000 * (1.0 if detail else 1.08) * shrink
     # Turned 35 degrees, the hammer's box is off centre; (-62, 66) puts it back.
     place = (
         f"translate({inset + size / 2} {inset + size / 2}) scale({scale}) "
@@ -72,6 +89,12 @@ def svg(*, inset: float, radius: float, tile_shadow: bool, detail: bool) -> str:
     glow = f'<rect {tile} fill="url(#glow)"/>' if detail else ""
     under = (
         f'<rect {tile} fill="#000" opacity="0.45" filter="url(#tileShadow)"/>' if tile_shadow else ""
+    )
+    edge = (
+        f'<rect x="{inset + 3}" y="{inset + 3}" width="{size - 6}" height="{size - 6}" rx="{radius - 3}" '
+        f'fill="none" stroke="#fff" stroke-opacity="0.10" stroke-width="6"/>'
+        if radius
+        else ""
     )
     return f"""<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
@@ -106,8 +129,7 @@ def svg(*, inset: float, radius: float, tile_shadow: bool, detail: bool) -> str:
   <g clip-path="url(#tileClip)">
     <g filter="url(#drop)"><g transform="{place}">{hammer(detail)}</g></g>
   </g>
-  <rect x="{inset + 3}" y="{inset + 3}" width="{size - 6}" height="{size - 6}" rx="{radius - 3}"
-        fill="none" stroke="#fff" stroke-opacity="0.10" stroke-width="6"/>
+  {edge}
 </svg>
 """
 
@@ -163,6 +185,16 @@ def main() -> int:
         render(mac(1024), 1024, tmp / "mac.png")
         if len(sys.argv) > 1:  # a directory to leave the macOS preview in
             (Path(sys.argv[1]) / "icon-mac.png").write_bytes((tmp / "mac.png").read_bytes())
+
+    square = svg(inset=0, radius=0, tile_shadow=False, detail=True)
+    maskable = svg(inset=0, radius=0, tile_shadow=False, detail=True, shrink=0.74)
+    for folder in WEB:
+        (folder / "icon.svg").write_text(plain(32))
+        render(plain(192), 192, folder / "icon-192.png")
+        render(plain(512), 512, folder / "icon-512.png")
+        render(square, 180, folder / "apple-touch-icon.png")
+        render(maskable, 512, folder / "maskable-512.png")
+    DOCS_FAVICON.write_text(plain(32))
     return 0
 
 
