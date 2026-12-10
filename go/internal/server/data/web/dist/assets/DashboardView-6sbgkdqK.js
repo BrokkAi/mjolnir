@@ -1,4 +1,4 @@
-import{r as b,j as t}from"./react-CYB-yf_v.js";import{c as Q,u as T,a as k,t as n,b as R,d as f,e as A,f as $,g as H,s as X,A as Z,P as G,T as q,X as W}from"./index-DxdAVfsr.js";import{c as J,E as Y,U as P,R as ee}from"./copySessionId-CjcbPaD-.js";import{o as te,n as ne}from"./notificationsLogic-Bc4cuVqg.js";import{M as se}from"./message-square-BtCGNMQw.js";import{C as I}from"./chevron-right-DAxY7VAE.js";/**
+import{r as b,j as t}from"./react-CYB-yf_v.js";import{c as Q,u as T,a as k,t as n,b as R,d as f,e as A,f as $,g as H,s as X,A as Z,P as G,T as q,X as W}from"./index-DIgfT4nx.js";import{c as J,E as Y,U as P,R as ee}from"./copySessionId-DslNCkqg.js";import{o as te,n as ne}from"./notificationsLogic-Dk-b5VjW.js";import{M as se}from"./message-square-B9N75LE5.js";import{C as I}from"./chevron-right-B4upMZQO.js";/**
  * @license lucide-react v0.511.0 - ISC
  *
  * This source code is licensed under the ISC license.
