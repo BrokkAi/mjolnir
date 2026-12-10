@@ -131,7 +131,9 @@ func helperCommand(t *testing.T, action string) core.CommandSpec {
 		t.Fatal(err)
 	}
 	command := core.NewCommandSpec(program, []string{"-test.run=^TestTargetsHelperProcess$"})
-	command.Env = map[string]string{targetsHelperKey: action}
+	// A race-built binary sleeps atexit_sleep_ms (1000 by default) before it
+	// exits, so a child would not answer inside a one-second deadline.
+	command.Env = map[string]string{targetsHelperKey: action, "GORACE": "atexit_sleep_ms=0"}
 	return command
 }
 
