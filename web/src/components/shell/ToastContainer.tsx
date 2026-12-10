@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
 import { useEffect } from 'react';
+import { t } from '../../l10n';
 import { useUiStore, type Toast } from '../../stores/useUiStore';
 
 const TONE: Record<Toast['kind'], string> = {
@@ -23,7 +24,7 @@ function ToastItem({ toast }: { toast: Toast }) {
       <span className="min-w-0 flex-1 break-words">{toast.text}</span>
       <button
         type="button"
-        aria-label="Dismiss"
+        aria-label={t('Dismiss')}
         onClick={() => dismiss(toast.id)}
         className="-m-1 grid size-7 shrink-0 place-items-center rounded-md text-muted hover:text-fg"
       >
@@ -37,7 +38,7 @@ export function ToastContainer() {
   const toasts = useUiStore(state => state.toasts);
   return (
     <ol
-      aria-label="Notices"
+      aria-label={t('Notices')}
       className="pointer-events-none fixed inset-x-0 bottom-0 z-50 mx-auto flex max-w-md flex-col gap-2 px-3 pb-[calc(env(safe-area-inset-bottom)+4.5rem)] md:pb-6"
     >
       {toasts.map(toast => (
