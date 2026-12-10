@@ -927,6 +927,21 @@ func recordSubagentReportDirRows(connection Queryer, childSessionID string, repo
 	return err
 }
 
+// Reconcile only a known, unambiguous report after rebinding its environment.
+func reconcileSubagentReportDir(connection Queryer, childSessionID, environmentID string) error {
+	_, err := connection.Exec(`UPDATE subagent_handbacks AS h SET report_dir = (
+		SELECT min(r.report_dir) FROM environment_reports r
+		WHERE r.environment_id=?2 AND r.child_session_id=?1
+	) WHERE h.child_session_id=?1
+	AND NOT EXISTS (
+		SELECT 1 FROM environment_reports r
+		WHERE r.environment_id=?2 AND r.child_session_id=?1 AND r.report_dir=h.report_dir
+	)
+	AND (SELECT count(DISTINCT r.report_dir) FROM environment_reports r
+		WHERE r.environment_id=?2 AND r.child_session_id=?1) = 1`, childSessionID, environmentID)
+	return err
+}
+
 // RecordSubagentPrompt records that the parent gave a child a prompt,
 // accepted at ordinal. It is recorded only for a sub-agent child, and never
 // moves backwards.
@@ -1356,6 +1371,9 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 			return errors.New("resume rollback does not own the selected environment")
 		}
 		if _, err := tx.Exec("UPDATE environment_bindings SET environment_id=?2 WHERE session_id=?1", session.ID, *environmentID); err != nil {
+			return err
+		}
+		if err := reconcileSubagentReportDir(tx, session.ID, *environmentID); err != nil {
 			return err
 		}
 	}

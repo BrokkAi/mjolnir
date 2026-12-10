@@ -232,7 +232,7 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 				return false, err
 			}
 			switch c.State.Sessions.Index(id).State {
-			case core.SessionStateStopped, core.SessionStateClosing:
+			case core.SessionStateStopped, core.SessionStateClosing, core.SessionStateParked:
 			default:
 				return false, errors.New(alternateErrorText(failure))
 			}
@@ -1013,7 +1013,7 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, preparation *core.MovePreparation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay *MoveSourceRelay) error {
 	id := operation.Selection.SessionID
 	capturedNow := false
-	if sessionState := c.State.Sessions.Index(id).State; (sessionState == core.SessionStateRunning || sessionState == core.SessionStateDisconnected) &&
+	if crossTargetMoveCapturesSource(c.State.Sessions.Index(id).State) &&
 		operation.DestinationTarget == nil {
 		// Cross-target Move stops child sessions before source capture.
 		if err := executor.BeginResumableWork(); err != nil {

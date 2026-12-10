@@ -609,6 +609,7 @@ func TestCheckpointReportRootsFollowTheEnvironmentBindingAfterOwnedChildRegistra
 	relation := failedSubagentRelation(ownedID)
 	relation.ParentSessionID = parentID
 	relation.RequestKey = "own-environment-report"
+	relation.Orchestrator = true
 	owned := store.CheckpointTestSession(ownedID)
 	project := filepath.Join(root, "owned-project")
 	requireNoError(t, os.Mkdir(project, 0o777))

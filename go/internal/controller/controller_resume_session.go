@@ -1834,12 +1834,12 @@ func worktreeCleanupNotice(worktreeRoot string, errorArg error) string {
 func applyFailedResumeRollbackWithOwnership(current *core.SessionRecord, previous *core.SessionRecord, currentOwnsManagedCheckout bool, originalError string, cleanupError *string) error {
 	if cleanupError == nil {
 		*current = *previous
-		if previous.State == core.SessionStateClosing && previous.Target != nil {
+		if (previous.State == core.SessionStateClosing || previous.State == core.SessionStateParked) && previous.Target != nil {
 			// Cross-target Move retained the source environment across
 			// destination provisioning: preserve `Closing` + source target
 			// so the Move failure handler can restart the source agent in
 			// place.
-			current.State = core.SessionStateClosing
+			current.State = previous.State
 		} else {
 			current.State = core.SessionStateStopped
 			current.Target = nil

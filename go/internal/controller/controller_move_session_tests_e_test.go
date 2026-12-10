@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -149,12 +150,17 @@ func TestMoveOutcomeMissingSessionReturnsError(t *testing.T) {
 
 func TestRecoverMoveSourceStopRemoteProbeYieldsAdmission(t *testing.T) {
 	skipLocalBareOnWindows(t)
-	teSourceStopRemoteProbeCase(t, false)
+	teSourceStopRemoteProbeCase(t, false, false)
 }
 
 func TestRestartRetainedMoveSourceRemoteProbeYieldsAdmission(t *testing.T) {
 	skipLocalBareOnWindows(t)
-	teSourceStopRemoteProbeCase(t, true)
+	teSourceStopRemoteProbeCase(t, true, false)
+}
+
+func TestRestartRetainedParkedMoveStopsCheckpointWorkerBeforePublishing(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	teSourceStopRemoteProbeCase(t, true, true)
 }
 
 // teRemoteProbe is the executor of `source_stop_remote_probe_case`: it
@@ -172,6 +178,9 @@ type teRemoteProbe struct {
 	livenessMode bool
 	liveness     atomic.Int64
 	checkout     string
+	parked       bool
+	stopped      bool
+	cleared      bool
 }
 
 func teProbeFrame(name string, value string, status uint8) string {
@@ -181,6 +190,10 @@ func teProbeFrame(name string, value string, status uint8) string {
 
 func (p *teRemoteProbe) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	var stdout string
+	operation := "test-stop"
+	if p.parked {
+		operation = "parked-origin-delta-suspend-test"
+	}
 	switch {
 	case command.Purpose == "read suspend acceptance and checkout origins":
 		if !p.active.Load() {
@@ -188,7 +201,7 @@ func (p *teRemoteProbe) Execute(command *core.CommandSpec) (core.CommandOutput, 
 		}
 		p.applies.Add(1)
 		if p.origin {
-			stdout = teProbeFrame("accepted", "\"test-stop\"", 0)
+			stdout = teProbeFrame("accepted", strconv.Quote(operation), 0)
 		} else {
 			stdout = teProbeFrame("accepted", "", 44) + teProbeFrame("origin0", "", 1)
 		}
@@ -198,7 +211,7 @@ func (p *teRemoteProbe) Execute(command *core.CommandSpec) (core.CommandOutput, 
 		}
 		p.loads.Add(1)
 		request := core.SuspendRequest{
-			Operation: "test-stop",
+			Operation: operation,
 			Worker:    core.WorkerIdentity{Pid: 999_999_999, Start: 1},
 			Checkout:  p.checkout,
 		}
@@ -206,7 +219,7 @@ func (p *teRemoteProbe) Execute(command *core.CommandSpec) (core.CommandOutput, 
 		if err != nil {
 			return core.CommandOutput{}, err
 		}
-		stdout = teProbeFrame(core.WorkerSuspendAccepted, "\"test-stop\"", 0) +
+		stdout = teProbeFrame(core.WorkerSuspendAccepted, strconv.Quote(operation), 0) +
 			teProbeFrame(core.WorkerSuspendRequest, string(encoded), 0)
 	case command.Purpose == "probe Mjolnir worker daemon liveness" && p.livenessMode:
 		if !p.active.Load() {
@@ -225,6 +238,29 @@ func (p *teRemoteProbe) ExecuteCleanup(command *core.CommandSpec) (core.CommandO
 }
 
 func (p *teRemoteProbe) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	if p.parked {
+		switch command.Purpose {
+		case "stop Mjolnir worker daemon":
+			record, err := store.LoadSessionRecord(core.LatchRelaySession)
+			if err != nil || record == nil || record.State != core.SessionStateClosing {
+				p.t.Errorf("worker stopped after parked publication: record=%+v err=%v", record, err)
+			}
+			p.stopped = true
+			return core.CommandOutput{Status: 0}, nil
+		case "clear worker suspend records":
+			for _, name := range allSuspendWireFiles {
+				if !strings.Contains(strings.Join(command.Args, " "), name) {
+					p.t.Errorf("suspend cleanup omitted %s", name)
+				}
+			}
+			record, err := store.LoadSessionRecord(core.LatchRelaySession)
+			if err != nil || record == nil || record.State != core.SessionStateParked || !p.stopped {
+				p.t.Errorf("suspend records cleared before stop and parked publication: record=%+v err=%v", record, err)
+			}
+			p.cleared = true
+			return core.CommandOutput{Status: 0}, nil
+		}
+	}
 	return p.ExecuteCleanup(command)
 }
 
@@ -255,7 +291,7 @@ func (p *teRemoteProbe) EndResumableWork(string) error {
 		p.t.Error("resumable work ended without beginning")
 	}
 	ended := p.ended.Add(1)
-	if p.origin && !(p.livenessMode && ended == 1) {
+	if p.origin && !p.parked && !(p.livenessMode && ended == 1) {
 		return errors.New("injected readmission refusal")
 	}
 	return nil
@@ -263,12 +299,15 @@ func (p *teRemoteProbe) EndResumableWork(string) error {
 
 func (p *teRemoteProbe) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
 
-func teSourceStopRemoteProbeCase(t *testing.T, restart bool) {
+func teSourceStopRemoteProbeCase(t *testing.T, restart bool, parked bool) {
 	t.Helper()
 	const child = "MJ_TEST_MOVE_REMOTE_PROBE_CHILD"
 	modes := []string{"origin", "non_origin"}
 	if restart {
 		modes = []string{"origin", "liveness"}
+	}
+	if parked {
+		modes = []string{"parked"}
 	}
 	if !teInChild(t, child, modes, nil) {
 		return
@@ -311,6 +350,12 @@ func teSourceStopRemoteProbeCase(t *testing.T, restart bool) {
 		}
 		requireNoError(t, store.SaveLifecycleSession(session))
 		previous := *session
+		if parked {
+			previous.State = core.SessionStateParked
+			// A rename while the Move yielded admission is the owner's write;
+			// the rollback's pre-capture snapshot must not undo it.
+			previous.Title = "title before the Move"
+		}
 		operation := SourceRecoveryOperation(session)
 		controller.Config.Targets["remote"] = template
 		admission := store.SessionAdmission(id)
@@ -319,9 +364,23 @@ func teSourceStopRemoteProbeCase(t *testing.T, restart bool) {
 			origin:       origin,
 			livenessMode: livenessMode,
 			checkout:     checkout,
+			parked:       parked,
 		}
 		var err error
-		if restart {
+		if parked {
+			var restarted bool
+			restarted, err = store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (bool, error) {
+				return controller.restartRetainedMoveSource(ctx, &admission, id, &previous, probe)
+			})
+			if err != nil || !restarted || !probe.stopped || !probe.cleared {
+				t.Fatalf("parked rollback: restarted=%v stopped=%v cleared=%v err=%v", restarted, probe.stopped, probe.cleared, err)
+			}
+			record, loadErr := store.LoadSessionRecord(id)
+			if loadErr != nil || record == nil || record.State != core.SessionStateParked || !reflect.DeepEqual(record.Target, previous.Target) || record.Title != session.Title {
+				t.Fatalf("parked source placement: record=%+v err=%v", record, loadErr)
+			}
+			return
+		} else if restart {
 			_, err = controller.restartRetainedMoveSource(ctx, &admission, id, &previous, probe)
 		} else {
 			err = controller.recoverMoveSourceStop(ctx, &admission, &operation, probe, &channels.Control)
