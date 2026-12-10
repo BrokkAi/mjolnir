@@ -8,7 +8,6 @@
 package sessionruntime
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,37 +15,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 const SessionID = "018f9dd2-a3b4-7c8d-9000-123456789abc"
-
-// POSIXShell is a POSIX shell on this machine, for fixtures that run a
-// target's scripts here. On Windows that is the `sh` of Git for Windows,
-// found from git rather than PATH: `git --exec-path` is
-// `<git>/mingw64/libexec/git-core`, and `<git>/bin/sh.exe` starts the shell
-// with Git's own tools (cat, rm, touch, git) on its PATH.
-func POSIXShell() (string, error) {
-	if runtime.GOOS != "windows" {
-		return exec.LookPath("sh")
-	}
-	output, err := core.Capture(context.Background(), exec.Command("git", "--exec-path"))
-	if err != nil {
-		return "", fmt.Errorf("ask git where it is installed: %w", err)
-	}
-	if !output.Status.Success() {
-		return "", fmt.Errorf("git --exec-path failed: %s", output.Stderr)
-	}
-	execPath := filepath.FromSlash(strings.TrimSpace(string(output.Stdout)))
-	shell := filepath.Join(execPath, "..", "..", "..", "bin", "sh.exe")
-	if _, err := os.Stat(shell); err != nil {
-		return "", fmt.Errorf("Git for Windows has no sh beside %s: %w", execPath, err)
-	}
-	return shell, nil
-}
 
 // SkillsSyncTarget is a Claude session whose skills come from profileHome.
 //

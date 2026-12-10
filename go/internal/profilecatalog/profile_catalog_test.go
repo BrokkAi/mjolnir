@@ -96,10 +96,8 @@ func TestPendingModelEffortsShareOneAttemptAndUnchangedProfilesStayWarm(t *testi
 		if len(partial.Efforts) != 0 {
 			t.Fatalf("efforts %v", partial.Efforts)
 		}
-		if !slices.ContainsFunc(partial.Unavailable, func(reason string) bool {
-			return strings.Contains(reason, "effort discovery pending")
-		}) {
-			t.Fatalf("unavailable %v", partial.Unavailable)
+		if len(partial.Pending) == 0 {
+			t.Fatalf("pending %v (unavailable %v)", partial.Pending, partial.Unavailable)
 		}
 		// Adding a different profile must leave this model's pending owner
 		// intact.

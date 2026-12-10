@@ -263,74 +263,62 @@
     "month abbreviation": {
       "Apr": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Aug": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Dec": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Feb": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Jan": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Jul": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Jun": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Mar": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "May": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Nov": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Oct": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Sep": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       }
     },
@@ -822,44 +810,37 @@
     "weekday abbreviation": {
       "Fri": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Mon": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Sat": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Sun": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Thu": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Tue": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Wed": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       }
     },
@@ -1183,11 +1164,6 @@
         "internal/tui/session_usage_report.go"
       ]
     },
-    "%[1]s %[2]s %[3]d %[4]s": {
-      "in": [
-        "internal/tui/session_usage_report.go"
-      ]
-    },
     "%d (default)": {
       "in": [
         "internal/client/settings_schema.go"
@@ -1479,7 +1455,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "%d. %s (%d items)": {
+    "%d. %s (%d item)": {
       "in": [
         "internal/tui/dialogs_render.go"
       ],
@@ -1609,6 +1585,11 @@
         "internal/tui/palette.go"
       ]
     },
+    "%s (provider unavailable)": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "%s (refreshing)": {
       "in": [
         "internal/tui/render_quotas.go"
@@ -1617,6 +1598,11 @@
     "%s (required)": {
       "in": [
         "internal/chat/chat_elicitation.go"
+      ]
+    },
+    "%s (resolving)": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "%s (stale)": {
@@ -2072,7 +2058,7 @@
         "internal/tui/wizards_render.go"
       ]
     },
-    ".mj/keep/ size: %d bytes (not saved on suspend)": {
+    ".mj/keep/ size: %d byte (not saved on suspend)": {
       "in": [
         "internal/tui/dialogs_render.go"
       ],
@@ -2105,6 +2091,7 @@
     },
     "5H": {
       "in": [
+        "internal/tui/render_quota_pools.go",
         "internal/tui/wizards_picker.go"
       ]
     },
@@ -2247,7 +2234,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Add SSH hosts or EC2 launch templates and edit their shared settings.": {
+    "Add SSH hosts and edit the shared settings of SSH and EC2 machines.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -5814,6 +5801,11 @@
         "internal/tui/setup_search.go"
       ]
     },
+    "Mon Jan 2 15:04": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Monochrome (NO_COLOR; configured: %s)": {
       "in": [
         "internal/tui/setup_schema.go"
@@ -7121,6 +7113,11 @@
     "Provider": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Provider unavailable · retrying in %dm%02ds": {
+      "in": [
+        "internal/core/relay_capacity.go"
       ]
     },
     "Provisioning": {
@@ -9029,7 +9026,7 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
-    "Submit with %d unanswered questions?": {
+    "Submit with %d unanswered question?": {
       "in": [
         "internal/chat/chat_elicitation.go"
       ],
@@ -10652,7 +10649,7 @@
         "internal/chat/chat.go"
       ]
     },
-    "archived · %d messages": {
+    "archived · %d message": {
       "in": [
         "internal/tui/resume.go"
       ],
@@ -10819,6 +10816,11 @@
     "controlled by parent": {
       "in": [
         "internal/tui/native_agents.go"
+      ]
+    },
+    "could not inspect Git repo: %v": {
+      "in": [
+        "internal/cli/import_dashboard.go"
       ]
     },
     "cow · container-private copy-on-write": {
@@ -11116,6 +11118,11 @@
       "in": [
         "internal/tui/notifications_pane.go",
         "internal/tui/notify.go"
+      ]
+    },
+    "missing Git repo": {
+      "in": [
+        "internal/cli/import_dashboard.go"
       ]
     },
     "move needs recovery": {

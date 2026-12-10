@@ -731,6 +731,10 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 			// Without a harness there is no verdict.
 			refusedIdle = !alreadyAccepted || len(r.activeMonitors) > 0 || len(r.reviewerAdmissions) > 0
 		}
+		// Accepted waking mail still owns the next turn before it becomes a command.
+		if !alreadyAccepted && slices.ContainsFunc(r.snapshot.PendingMailboxEvents, func(event core.MailboxEvent) bool { return event.Wake }) {
+			refusedIdle = true
+		}
 		// A shell a person holds open is work a replacement nobody asked for
 		// must not end; it cannot be started again. A replacement the person
 		// asked for ends it, as it ends everything else the worker runs.
