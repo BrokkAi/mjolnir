@@ -668,7 +668,7 @@ func TestDecisionResponseReceiptAcrossSurfaces(t *testing.T) {
 	decisionItem := transcriptItem(2, core.TranscriptBodyMessage{Event: &event})
 	decisionItem.StableID = core.MessageItemID(event.Key)
 	decisionItem.CreatedAtMs = 1_234
-	wantText := "Decision: Ship it?\nSelected: Ship now\n\nnote text"
+	wantText := "Decision: Ship it?\nSelected: Ship now (ship)\n\nnote text"
 
 	if role := EntryRole(decisionItem); role != core.ChatRoleUser {
 		t.Fatalf("entry role %q, want user", role)
@@ -728,7 +728,7 @@ func TestDecisionResponseReceiptAcrossSurfaces(t *testing.T) {
 	if row.StableID == nil || *row.StableID != "message:decision-response:dec_ship" {
 		t.Fatalf("stable id %v", row.StableID)
 	}
-	wantLines := []string{"Decision: Ship it?", "Selected: Ship now", "", "note text"}
+	wantLines := []string{"Decision: Ship it?", "Selected: Ship now (ship)", "", "note text"}
 	if !slices.Equal(row.Lines, wantLines) {
 		t.Fatalf("lines %q, want %q", row.Lines, wantLines)
 	}

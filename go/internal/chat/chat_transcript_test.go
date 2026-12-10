@@ -2440,7 +2440,7 @@ func TestDecisionResponseRendersExpandedInRich(t *testing.T) {
 	}
 	lines := lineText(renderTranscriptEntry(&entry, 80, client.TranscriptRenderModeRich))
 	joined := strings.Join(lines, "\n")
-	for _, want := range []string{"You · Decision", "Decision: Ship it?", "Selected: Ship now", "note text"} {
+	for _, want := range []string{"You · Decision", "Decision: Ship it?", "Selected: Ship now (ship)", "note text"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("rendered lines %q missing %q", joined, want)
 		}

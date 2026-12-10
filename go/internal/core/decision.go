@@ -567,11 +567,11 @@ func FormatDecisionResponseTranscriptText(e *MailboxEvent) string {
 	if summary, ok := ParseDecisionResponseMailboxEvent(e); ok {
 		switch summary.Kind {
 		case DecisionResponseKindOption:
-			label := summary.OptionLabel
-			if label == "" {
-				label = summary.OptionID
+			choice := summary.OptionID
+			if summary.OptionLabel != "" && summary.OptionLabel != summary.OptionID {
+				choice = summary.OptionLabel + " (" + summary.OptionID + ")"
 			}
-			text := "Decision: " + summary.Headline + "\nSelected: " + label
+			text := "Decision: " + summary.Headline + "\nSelected: " + choice
 			if summary.Note != "" {
 				text += "\n\n" + summary.Note
 			}

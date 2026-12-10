@@ -160,8 +160,8 @@ func TestDecisionResponseTranscriptRoundTrip(t *testing.T) {
 		wantText  string
 		wantCons  string
 	}{
-		{"option", DecisionResponseKindOption, "ship", "", DecisionResponseKindOption, "Ship now", "Decision: Ship it?\nSelected: Ship now", "Deploys today"},
-		{"option with multiline note", DecisionResponseKindOption, "ship", "Line one.\nLine two.", DecisionResponseKindOption, "Ship now", "Decision: Ship it?\nSelected: Ship now\n\nLine one.\nLine two.", "Deploys today"},
+		{"option", DecisionResponseKindOption, "ship", "", DecisionResponseKindOption, "Ship now", "Decision: Ship it?\nSelected: Ship now (ship)", "Deploys today"},
+		{"option with multiline note", DecisionResponseKindOption, "ship", "Line one.\nLine two.", DecisionResponseKindOption, "Ship now", "Decision: Ship it?\nSelected: Ship now (ship)\n\nLine one.\nLine two.", "Deploys today"},
 		{"note only", DecisionResponseKindNote, "", "Just thinking.\nSecond line.", DecisionResponseKindNote, "", "Decision: Ship it?\nJust thinking.\nSecond line.", ""},
 		{"dismiss", DecisionResponseKindDismiss, "", "", DecisionResponseKindDismiss, "", "Decision: Ship it?\nDismissed", ""},
 	} {
@@ -205,7 +205,7 @@ func TestDecisionResponseTranscriptEscapesAndDelimiterInNote(t *testing.T) {
 	if summary.Headline != headline || summary.OptionLabel != label || summary.Consequence != `consequence; with "quotes" <tags>` || summary.Note != note {
 		t.Fatalf("summary %#v", summary)
 	}
-	want := "Decision: " + headline + "\nSelected: " + label + "\n\n" + note
+	want := "Decision: " + headline + "\nSelected: " + label + " (go)\n\n" + note
 	if got := FormatDecisionResponseTranscriptText(&event); got != want {
 		t.Fatalf("text %q, want %q", got, want)
 	}
@@ -222,6 +222,29 @@ func TestDecisionResponseTranscriptLabelFallbackAndMalformed(t *testing.T) {
 	}
 	if got := FormatDecisionResponseTranscriptText(&event); got != "Decision: Bare?\nSelected: ship" {
 		t.Fatalf("text %q", got)
+	}
+	// Options sharing a label stay distinct via their option IDs, and an option
+	// whose label equals its ID does not repeat itself.
+	dupCard := DecisionCard{
+		DecisionID: "dec_dup",
+		Headline:   "Deploy target?",
+		Options: []DecisionOption{
+			{ID: "staging", Label: "Deploy", Consequence: "Staging only"},
+			{ID: "prod", Label: "Deploy", Consequence: "Production"},
+			{ID: "hold", Label: "hold", Consequence: "Wait"},
+		},
+	}
+	stagingEv := DecisionResponseMailboxEvent(dupCard, DecisionResponseKindOption, "staging", "", 1)
+	prodEv := DecisionResponseMailboxEvent(dupCard, DecisionResponseKindOption, "prod", "", 1)
+	holdEv := DecisionResponseMailboxEvent(dupCard, DecisionResponseKindOption, "hold", "", 1)
+	if got := FormatDecisionResponseTranscriptText(&stagingEv); got != "Decision: Deploy target?\nSelected: Deploy (staging)" {
+		t.Fatalf("staging text %q", got)
+	}
+	if got := FormatDecisionResponseTranscriptText(&prodEv); got != "Decision: Deploy target?\nSelected: Deploy (prod)" {
+		t.Fatalf("prod text %q", got)
+	}
+	if got := FormatDecisionResponseTranscriptText(&holdEv); got != "Decision: Deploy target?\nSelected: hold" {
+		t.Fatalf("hold text %q", got)
 	}
 
 	// Malformed decision text keeps its raw message text, unparsed.
