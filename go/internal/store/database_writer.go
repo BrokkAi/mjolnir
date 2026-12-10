@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -111,7 +110,8 @@ func databaseWriterRun[T any](w *DatabaseWriter, label string, conn *Connection,
 	}
 	beginOperation(w.path)
 	value, operationErr := operation(conn)
-	next, err := finishOperation(conn, previous, sessionsRootFor(w.path))
+	var wakes committedMailboxWakes
+	next, err := finishOperation(conn, previous, sessionsRootFor(w.path), &wakes)
 	if err != nil {
 		detail := fmt.Sprintf("database publication failed after %s; a commit may have occurred, do not replay this mutation: %v", label, err)
 		w.committed.SendReplace(CommittedPublication{Err: detail})
@@ -119,39 +119,7 @@ func databaseWriterRun[T any](w *DatabaseWriter, label string, conn *Connection,
 	}
 	if next != nil {
 		w.committed.SendReplace(CommittedPublication{State: next})
-		if previous != nil {
-			for id, record := range previous.State.Sessions.Changes(next.State.Sessions, func(a, b *core.SessionRecord) bool {
-				return (a == nil) == (b == nil) && (a == nil || (a.State == b.State && a.Archived == b.Archived && a.LastProfile == b.LastProfile && reflect.DeepEqual(a.LastError, b.LastError)))
-			}) {
-				NotifyMailboxTargetChanged(id)
-				old := previous.State.Sessions.GetShared(id)
-				stateChanged := (old == nil) != (record == nil) || (old != nil && old.State != record.State)
-				if stateChanged && ((record != nil && (record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected || record.State == core.SessionStateProvisioning || record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked)) ||
-					next.State.Subagents.GetShared(id) != nil || previous.State.Subagents.GetShared(id) != nil) {
-					NotifySubagentQuestionsChanged()
-				}
-			}
-			for id := range previous.State.CloseKinds.Changes(next.State.CloseKinds, func(a, b *core.CloseKind) bool {
-				return (a == nil) == (b == nil) && (a == nil || *a == *b)
-			}) {
-				NotifyMailboxTargetChanged(id)
-			}
-			for id, relation := range previous.State.Subagents.Changes(next.State.Subagents, func(a, b *core.SubagentMetadata) bool { return reflect.DeepEqual(a, b) }) {
-				NotifyMailboxTargetChanged(id)
-				if old := previous.State.Subagents.GetShared(id); old != nil {
-					NotifyMailboxTargetChanged(old.ParentSessionID)
-				}
-				if relation != nil {
-					NotifyMailboxTargetChanged(relation.ParentSessionID)
-				}
-			}
-			for id := range previous.StartupGroups.Changes(next.StartupGroups, func(a, b *StartupGroupStatus) bool { return reflect.DeepEqual(a, b) }) {
-				NotifyMailboxTargetChanged(id)
-			}
-			for id := range previous.SubagentReports.Changes(next.SubagentReports, committedRecordEqual[core.SubagentReport]) {
-				NotifyReportTargetChanged(id)
-			}
-		}
+		wakes.emit()
 	}
 	return value, operationErr
 }

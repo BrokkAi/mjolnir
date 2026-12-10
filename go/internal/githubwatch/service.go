@@ -449,7 +449,7 @@ func isSubscriptionOwner(state *core.StateState, session *core.SessionRecord) bo
 // replacement daemon can resume from the same repo cursors and event keys.
 func Run(ctx context.Context, host GithubWatchHost) error {
 	failures := map[ownerRepo]feedFailure{}
-	scannedAboveCursor := map[string]*store.GithubToolScanSkip{}
+	scannedAboveCursor := map[string]*actorToolScanState{}
 	for {
 		delay := configRecheckInterval
 		if snapshot := host.GithubWatchSnapshot(); snapshot.Enabled {
@@ -545,7 +545,12 @@ type feedFailure struct {
 // about 15x relative to the default polling interval.
 const feedFailureCeiling = 15 * time.Minute
 
-func pollCycleWithBackoff(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSnapshot, failures map[ownerRepo]feedFailure, scannedAboveCursor map[string]*store.GithubToolScanSkip) error {
+type actorToolScanState struct {
+	skip        store.GithubToolScanSkip
+	defaultRepo string
+}
+
+func pollCycleWithBackoff(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSnapshot, failures map[ownerRepo]feedFailure, scannedAboveCursor map[string]*actorToolScanState) error {
 	config, state := snapshot.Config, &snapshot.State
 	repos := sessionsByGithubRepo(state)
 	activeWorkersByOwner := map[string][]string{}
@@ -650,17 +655,17 @@ func pollCycleWithBackoff(ctx context.Context, host GithubWatchHost, snapshot Gi
 		if !ok {
 			continue
 		}
-		var scanned *store.GithubToolScanSkip
+		var scanned *actorToolScanState
 		if scannedAboveCursor != nil {
 			visitedActors[actor.ID] = struct{}{}
 			scanned = scannedAboveCursor[actor.ID]
 			if scanned == nil {
-				scanned = &store.GithubToolScanSkip{}
+				scanned = &actorToolScanState{}
 			}
 		}
 		err := scanActor(ctx, host, &config, control, actor, &owner, scanned)
 		if scannedAboveCursor != nil {
-			if len(scanned.Seen) > 0 {
+			if len(scanned.skip.Seen) > 0 {
 				scannedAboveCursor[actor.ID] = scanned
 			} else {
 				delete(scannedAboveCursor, actor.ID)
@@ -852,7 +857,7 @@ func deferTool(deferred *int64, tool *store.GithubSettledTool) *int64 {
 	return &before
 }
 
-func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWatchConfig, control pollControl, actor *core.SessionRecord, owner *core.SessionRecord, scanned *store.GithubToolScanSkip) error {
+func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWatchConfig, control pollControl, actor *core.SessionRecord, owner *core.SessionRecord, scanned *actorToolScanState) error {
 	type clearState struct {
 		state store.SessionClearState
 		ok    bool
@@ -864,12 +869,32 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 	if err != nil || !clear.ok {
 		return err
 	}
+	actorRepos := sessionGithubRepositories(actor)
+	ownerRepos := sessionGithubRepositories(owner)
+	var defaultRepo *[2]string
+	defaultRepoKey := ""
+	if len(actorRepos) == 1 {
+		defaultRepo = &[2]string{actorRepos[0].Owner, actorRepos[0].Repo}
+	} else if len(ownerRepos) == 1 {
+		defaultRepo = &[2]string{ownerRepos[0].Owner, ownerRepos[0].Repo}
+	}
+	if defaultRepo != nil {
+		defaultRepoKey = defaultRepo[0] + "/" + defaultRepo[1]
+	}
+	var skip *store.GithubToolScanSkip
+	if scanned != nil {
+		if scanned.defaultRepo != defaultRepoKey {
+			scanned.defaultRepo = defaultRepoKey
+			scanned.skip.Seen = nil
+		}
+		skip = &scanned.skip
+	}
 	type toolBatch struct {
 		batch store.GithubToolScanBatch
 		ok    bool
 	}
 	loaded, err := blockingDB(func() (toolBatch, error) {
-		batch, ok, err := store.LoadGithubSessionToolBatchSkipping(actor.ID, scanned)
+		batch, ok, err := store.LoadGithubSessionToolBatchSkipping(actor.ID, skip)
 		return toolBatch{batch: batch, ok: ok}, err
 	})
 	if err != nil || !loaded.ok {
@@ -882,37 +907,29 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 	}
 	var completed []scannedTool
 	var advancedCursor *int64
-	if scanned != nil {
-		if scanned.ClearOrdinal != batch.ClearOrdinal {
-			scanned.ClearOrdinal = batch.ClearOrdinal
-			scanned.Seen = nil
+	if skip != nil {
+		if skip.ClearOrdinal != batch.ClearOrdinal {
+			skip.ClearOrdinal = batch.ClearOrdinal
+			skip.Seen = nil
 		}
 		defer func() {
 			for _, entry := range completed {
 				if advancedCursor != nil && entry.ord <= *advancedCursor {
 					continue
 				}
-				if scanned.Seen == nil {
-					scanned.Seen = map[string]int64{}
+				if skip.Seen == nil {
+					skip.Seen = map[string]int64{}
 				}
-				scanned.Seen[entry.id] = entry.ord
+				skip.Seen[entry.id] = entry.ord
 			}
 			if advancedCursor != nil {
-				for id, ord := range scanned.Seen {
+				for id, ord := range skip.Seen {
 					if ord <= *advancedCursor {
-						delete(scanned.Seen, id)
+						delete(skip.Seen, id)
 					}
 				}
 			}
 		}()
-	}
-	actorRepos := sessionGithubRepositories(actor)
-	ownerRepos := sessionGithubRepositories(owner)
-	var defaultRepo *[2]string
-	if len(actorRepos) == 1 {
-		defaultRepo = &[2]string{actorRepos[0].Owner, actorRepos[0].Repo}
-	} else if len(ownerRepos) == 1 {
-		defaultRepo = &[2]string{ownerRepos[0].Owner, ownerRepos[0].Repo}
 	}
 	apis := map[ownerRepo]*githubAPI{}
 	repoAPI := func(repoOwner, repo string) (*githubAPI, error) {

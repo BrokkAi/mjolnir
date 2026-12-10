@@ -1377,13 +1377,20 @@ func TestScanActorDiscoversActionBehindUnsettledToolAndTracksSkip(t *testing.T) 
 	}
 	mustNil(t, store.SaveMaterializedSession(projection))
 	config := core.DefaultGithubWatchConfig()
-	skip := &store.GithubToolScanSkip{}
+	skip := &actorToolScanState{}
 	mustNil(t, scanActor(context.Background(), testHost{}, &config, alwaysEnabledPollControl(), &session, &session, skip))
 	assertEqual(t, len(githubSubscriptions(t, 42)), 1)
-	assertEqual(t, skip.Seen["tool:2"], int64(2))
-	_, ok, err := store.LoadGithubSessionToolBatchSkipping(session.ID, skip)
+	assertEqual(t, skip.skip.Seen["tool:2"], int64(2))
+	_, ok, err := store.LoadGithubSessionToolBatchSkipping(session.ID, &skip.skip)
 	mustNil(t, err)
 	assertTrue(t, !ok, "second scan should skip already-processed tool past unsettled barrier")
+
+	// Changing defaultRepo context must invalidate cached skip entries.
+	skip.defaultRepo = "other/repo"
+	skip.skip.Seen["stale"] = 99
+	mustNil(t, scanActor(context.Background(), testHost{}, &config, alwaysEnabledPollControl(), &session, &session, skip))
+	_, staleKept := skip.skip.Seen["stale"]
+	assertTrue(t, !staleKept, "changing defaultRepo must clear cached skip entries")
 
 	settledCall := must(json.Marshal(map[string]any{
 		"toolCallId": "call-1", "title": "Run command", "kind": "execute", "status": "completed",
@@ -1392,7 +1399,7 @@ func TestScanActorDiscoversActionBehindUnsettledToolAndTracksSkip(t *testing.T) 
 	items[0].Body = core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(settledCall), TerminalOutputs: []core.TerminalOutputRecord{}, TerminalRefs: []string{}}
 	mustNil(t, store.SaveMaterializedSession(projection))
 	mustNil(t, scanActor(context.Background(), testHost{}, &config, alwaysEnabledPollControl(), &session, &session, skip))
-	assertEqual(t, len(skip.Seen), 0)
+	assertEqual(t, len(skip.skip.Seen), 0)
 }
 
 // Hard-won: a worker's unsettled tool can post before its owner is notified.
