@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -568,6 +569,8 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 			response, err = autoconfigureSettings(ctx, state, incoming)
 		case action.ID == client.MachineTestAction:
 			response, err = testMachineSettings(ctx, state, incoming, request.Page, &capabilities)
+		case action.ID == client.DetectRuntimesAction && slices.Equal(request.Page, []string{"targets"}):
+			response, err = detectRuntimesSettings(ctx, state, incoming, &capabilities)
 		default:
 			return nil, apiErrorBadRequest("This action is unavailable here.")
 		}
@@ -690,6 +693,70 @@ func testMachineSettings(ctx context.Context, state *serverState, incoming any, 
 	text := answer.Text()
 	response := settingsEditResponse{Draft: draftRaw, Page: rendered}
 	if answer.Warning {
+		response.Error = &text
+	} else {
+		response.Notice = &text
+	}
+	return response, nil
+}
+
+// detectRuntimesSettings is the Runtimes page's Detect runtimes, as the
+// terminal's: it asks this computer and every machine in the draft what they
+// can run and adds what it found to the draft. The draft is the browser's,
+// with its secrets hidden: only runtimes are added, and they hold none. The
+// notice names what was added, then gives each runtime or machine left out a
+// line with why and the fix, since the browser has no separate report.
+func detectRuntimesSettings(ctx context.Context, state *serverState, incoming any, capabilities *core.ProfileCapabilitiesSnapshot) (settingsEditResponse, error) {
+	// The machines and the runtimes already listed are read from the whole
+	// configuration, whose hidden values the stored file supplies.
+	restored := cloneValue(incoming)
+	if stored, ok := storedConfigValue(); ok {
+		if _, err := client.Restore(&restored, stored); err != nil {
+			return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+		}
+	}
+	current, err := client.ConfigFromDraft(restored)
+	if err != nil {
+		return settingsEditResponse{}, apiErrorBadRequest(fmt.Sprintf("Review the settings draft before detecting runtimes: %s", err))
+	}
+	machines := []wiretypes.DaemonPair[core.MachineID, core.Machine]{}
+	for _, id := range slices.Sorted(maps.Keys(current.Machines)) {
+		if _, local := current.Machines[id].(core.MachineLocal); !local {
+			machines = append(machines, wiretypes.DaemonPair[core.MachineID, core.Machine]{First: id, Second: current.Machines[id]})
+		}
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return settingsEditResponse{}, err
+	}
+	detection, err := untilShutdown(ctx, state, shutdownFailure(state), func(ctx context.Context) (client.SetupDetection, error) {
+		return backend.MachineDiscoverSetup(ctx, client.DiscoverSetupRequest{Scope: client.DetectScopeRuntimes, Machines: machines})
+	})
+	if err != nil {
+		return settingsEditResponse{}, err
+	}
+	draft := cloneValue(incoming)
+	merge, err := client.MergeDetection(&draft, current, detection, nil)
+	if err != nil {
+		return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+	}
+	text := client.DetectionNotice(client.DetectScopeRuntimes, merge, nil, "")
+	if lines := client.RejectedRuntimeLines(merge.Rejected); len(lines) > 0 {
+		text += "\n\nLeft out:\n" + strings.Join(lines, "\n")
+	}
+	unreachable := discover(&draft, capabilities, nil)
+	rendered, err := renderSettingsDraft(draft, []string{"targets"}, unreachable)
+	if err != nil {
+		return settingsEditResponse{}, settingsRenderError(err)
+	}
+	draftRaw, err := settingsRaw(draft)
+	if err != nil {
+		return settingsEditResponse{}, newApiError(http.StatusInternalServerError, err.Error())
+	}
+	response := settingsEditResponse{Draft: draftRaw, Page: rendered}
+	// Nothing anywhere can run a session: that is the page's problem to
+	// show, not a confirmation.
+	if !merge.FoundAny {
 		response.Error = &text
 	} else {
 		response.Notice = &text

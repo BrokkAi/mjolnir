@@ -634,9 +634,10 @@ func ProjectKey(project string) string {
 }
 
 // onDiskCase walks an absolute path from its volume's root, listing each
-// directory on the way. A path that is missing, relative, or under a
+// directory on the way, after spelling out any Windows 8.3 short name. A path that is missing, relative, or under a
 // directory it cannot list is left as recorded.
 func onDiskCase(path string) (string, bool) {
+	path = longPathName(path)
 	recordedVolume := filepath.VolumeName(path)
 	volume, ok := volumeAsOnDisk(recordedVolume)
 	if !ok || !filepath.IsAbs(path) {
