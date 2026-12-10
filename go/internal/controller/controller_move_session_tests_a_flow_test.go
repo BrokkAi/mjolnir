@@ -295,6 +295,29 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	if !prepared.InPlace {
 		t.Fatal("an orchestrator's cross-harness Move must stay in place")
 	}
+
+	for _, state := range []core.SessionState{core.SessionStateRunning, core.SessionStateParked} {
+		controller.State.Sessions.GetMut(session.ID).State = state
+		controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+		cross := preparation.Selection
+		otherTarget := "local-bare-yolo"
+		cross.TargetTemplateID = &otherTarget
+		_, err := controller.PrepareMoveSessionControlled(ctx, catalog, cross, executor, nil)
+		requireNoError(t, err)
+		// A different target kind reaches normal destination validation too.
+		otherTarget = "other-target"
+		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, cross, executor, nil)
+		if err == nil || !strings.Contains(taOuterMessage(err), "raw session has no accepted project bundle") {
+			t.Fatalf("owning orchestrator in state %v did not reach destination validation: %v", state, err)
+		}
+		controller.State.Sessions.Insert(parent.ID, parent)
+		controller.State.EnvironmentOwners.Insert(parent.ID, parent.ID)
+		controller.State.EnvironmentOwners.Insert(session.ID, parent.ID)
+		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, cross, executor, nil)
+		if err == nil || !strings.Contains(taOuterMessage(err), "sub-agent sessions can only move in place on their current target: target changed") {
+			t.Fatalf("borrowed orchestrator in state %v: got %v", state, err)
+		}
+	}
 }
 
 // taSubagentJSON is the relation record the Rust tests decode from `json!`.

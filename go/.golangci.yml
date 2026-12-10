@@ -9,6 +9,8 @@ linters:
     # a default case stands for Rust's `_` arm.
     - exhaustive
     - gochecksumtype
+    # Catch incorrect use of parallel tests.
+    - tparallel
   settings:
     exhaustive:
       default-signifies-exhaustive: true

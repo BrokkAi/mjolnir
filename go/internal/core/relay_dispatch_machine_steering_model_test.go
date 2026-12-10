@@ -693,17 +693,20 @@ func (m *dsSteeringModel) Properties() []ModelProperty[dsState] {
 }
 
 func TestSteeringAndBothRetriesRespectUncertainHold(t *testing.T) {
+	t.Parallel()
 	model := &dsSteeringModel{t: t}
 	assertAcyclic[dsState, dsAction](t, model)
 	ModelCheckBFS[dsState, dsAction](model).AssertProperties(t)
 }
 
 func TestNativeUseOmissionMutantIsCaughtDuringSteering(t *testing.T) {
+	t.Parallel()
 	checker := ModelCheckBFS[dsState, dsAction](&dsSteeringModel{t: t, nativeMutant: true})
 	t.Logf("steering native-use omission: %v", checker.AssertAnyDiscovery(t, "send_implies_native_use_recorded").IntoActions())
 }
 
 func TestOldRetryQueueCountMutantsAreCaught(t *testing.T) {
+	t.Parallel()
 	for _, retry := range []dsRetry{dsRetryAuthentication, dsRetryCapacity} {
 		model := &dsSteeringModel{t: t, oldGate: ptrTo(retry)}
 		checker := ModelCheckBFS[dsState, dsAction](model)
@@ -855,10 +858,12 @@ func (m *dsTargetModel) Properties() []ModelProperty[dsTargetState] {
 }
 
 func TestTargetAdvertisementAndAdmissionFollowChangingIDs(t *testing.T) {
+	t.Parallel()
 	ModelCheckBFS[dsTargetState, dsTargetAction](&dsTargetModel{t: t}).AssertProperties(t)
 }
 
 func TestStaleTargetAdvertisementMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	for _, staleActive := range []bool{true, false} {
 		checker := ModelCheckBFS[dsTargetState, dsTargetAction](&dsTargetModel{t: t, staleMutant: ptrTo(staleActive)})
 		name := "queue"

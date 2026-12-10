@@ -1311,7 +1311,8 @@ describe('Decisions tab', () => {
     } finally { restore(); }
   });
 
-  it('exposes the holder Resume button inside embedded Activity cards when a suspended child permission bubbles to a live ancestor', () => {
+  it('exposes the holder Resume button in Decisions when a suspended child permission bubbles to a live ancestor', () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
     useUiStore.setState({ priorityTab: 'activity' });
     const parent = liveRow('parent-1', {
       title: 'Live parent',
@@ -1346,6 +1347,7 @@ describe('Decisions tab', () => {
       ],
     });
     hydrate([parent, suspendedChild], []);
+    useUiStore.setState({ priorityTab: 'decisions' });
     render(<NotificationsView />);
 
     const embedded = screen.getByTestId('elicitation-card-parent-1');
@@ -1403,15 +1405,9 @@ describe('Decisions tab', () => {
     expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
     expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
 
-    // Switch to Activity while the response is still in flight: the newly mounted
-    // permission editor must stay disabled and show "Sending answer…", refusing a
-    // second response.
+    // Activity shows the compact form while the answer remains in flight.
     fireEvent.click(screen.getByRole('tab', { name: 'Activity (1)' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-    expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
-    const submitOnActivity = screen.getByRole('button', { name: /Submit/ });
-    expect(submitOnActivity).toBeDisabled();
-    fireEvent.click(submitOnActivity);
+    expect(screen.getByRole('button', { name: 'Show form message' })).toBeInTheDocument();
     expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
 
     // Once the action succeeds (before the stream removes perm-1), switching back

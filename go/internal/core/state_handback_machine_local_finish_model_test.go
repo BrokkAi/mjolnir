@@ -104,6 +104,7 @@ func (m localModel) Key(s lfState) string { return modelKey(s) }
 func (m localModel) ValueKey(s lfState) any { return s }
 
 func TestLocalFinishUsesOnlyWorkerOwnedCompletedTurns(t *testing.T) {
+	t.Parallel()
 	model := localModel{mutant: lfMutantNone}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -118,21 +119,38 @@ func lfMutantCaught(t *testing.T, mutant lfMutant) {
 	t.Logf("%v", checker.AssertAnyDiscovery(t, "daemon_owned_turn_is_not_reported_locally").IntoActions())
 }
 
-func TestBusyTurnReportsLocallyMutant(t *testing.T) { lfMutantCaught(t, lfMutantBusy) }
+func TestBusyTurnReportsLocallyMutant(t *testing.T) {
+	t.Parallel()
+	lfMutantCaught(t, lfMutantBusy)
+}
 
-func TestReviewTurnReportsLocallyMutant(t *testing.T) { lfMutantCaught(t, lfMutantReview) }
+func TestReviewTurnReportsLocallyMutant(t *testing.T) {
+	t.Parallel()
+	lfMutantCaught(t, lfMutantReview)
+}
 
-func TestUnfinishedTurnReportsLocallyMutant(t *testing.T) { lfMutantCaught(t, lfMutantUnfinished) }
+func TestUnfinishedTurnReportsLocallyMutant(t *testing.T) {
+	t.Parallel()
+	lfMutantCaught(t, lfMutantUnfinished)
+}
 
 func TestMissingHandbackReportsLocallyMutant(t *testing.T) {
+	t.Parallel()
 	lfMutantCaught(t, lfMutantMissingHandback)
 }
 
-func TestResumedSuffixReportsLocallyMutant(t *testing.T) { lfMutantCaught(t, lfMutantResumed) }
+func TestResumedSuffixReportsLocallyMutant(t *testing.T) {
+	t.Parallel()
+	lfMutantCaught(t, lfMutantResumed)
+}
 
-func TestEmptyWakeReportsLocallyMutant(t *testing.T) { lfMutantCaught(t, lfMutantEmptyWake) }
+func TestEmptyWakeReportsLocallyMutant(t *testing.T) {
+	t.Parallel()
+	lfMutantCaught(t, lfMutantEmptyWake)
+}
 
 func TestWrongFinishSourceMutant(t *testing.T) {
+	t.Parallel()
 	checker := modelCheck(localModel{mutant: lfMutantWrongSource}, 0)
 	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
 	t.Logf("%v", checker.AssertAnyDiscovery(t, "source_matches_handback").IntoActions())

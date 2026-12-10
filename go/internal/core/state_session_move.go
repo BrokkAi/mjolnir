@@ -1144,7 +1144,13 @@ func (s *InPlaceMoveState) AbortFence() {
 	}
 }
 
+// MoveSourceReport records the active source pointer, including a nil pointer.
+type MoveSourceReport struct {
+	Directory *string `json:"directory"`
+}
+
 type MoveOperation struct {
+	SourceReport    *MoveSourceReport         `json:"source_report,omitempty"`
 	AcceptedOrigins map[string]AcceptedOrigin `json:"accepted_origins,omitempty"`
 	// QuotaStopReason is the daemon-owned continuation after an automatic
 	// quota profile switch.

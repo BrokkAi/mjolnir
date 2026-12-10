@@ -2000,8 +2000,10 @@ func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.
 		retained = sourceRelay.v1.Clone()
 	}
 	return store.RunWithOwner(ctx, admission, sessionID, "suspend session for move", executor, retained, func(ctx context.Context) (bool, error) {
-		if err := c.prepareMoveSourceCheckpoint(ctx, admission, sessionID, executor, manager, operation, &sourceRelay); err != nil {
-			return false, err
+		if c.State.Sessions.Index(sessionID).State != core.SessionStateParked {
+			if err := c.prepareMoveSourceCheckpoint(ctx, admission, sessionID, executor, manager, operation, &sourceRelay); err != nil {
+				return false, err
+			}
 		}
 		var exportPolicy checkpointExportPolicy
 		switch {
@@ -2229,7 +2231,9 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 			if moveIntent != nil {
 				operation := moveIntent.V0
 				sealed := previous
-				sealed.State = core.SessionStateClosing
+				if previous.State != core.SessionStateParked {
+					sealed.State = core.SessionStateClosing
+				}
 				operation.RecoverySession = &sealed
 				operation.Checkpoint = nil
 				operation.SourceSnapshot = nil
@@ -2479,6 +2483,21 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 	}
 	if attempt == nil {
 		return false, nil
+	}
+	if attempt.alreadyQuiescent() {
+		// The source was Parked before the Move: return it to Parked
+		// through the one parked-restore path, which stops any
+		// checkpoint-only worker the capture launched before publishing.
+		// Like the restart below, it changes only the lifecycle state of
+		// the current record, whose placement the rollback already restored.
+		cleanup := core.NewCleanupTimeout(core.NewShutdownOnly(executor), FailedStartupCleanupTimeout)
+		if err := c.parkQuiescentSession(ctx, sessionID, executor, cleanup, errors.New("Move failed; source returned to Parked")); err != nil {
+			return false, err
+		}
+		if err := controllerClearSuspendRecords(attempt, executor, cleanup); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	executor.NotifyNotice("Restarting the source agent in place after failed Move")
 	// The Move owns the source placement until rollback is published.
@@ -3331,7 +3350,11 @@ func (c *Controller) recoverMoveFinalCapture(ctx context.Context, admission *cor
 		return stopped
 	}
 	source := *c.State.Sessions.Index(sessionID)
-	source.State = core.SessionStateClosing
+	if parked {
+		source.State = core.SessionStateParked
+	} else {
+		source.State = core.SessionStateClosing
+	}
 	operation.RecoverySession = &source
 	operation.Checkpoint = nil
 	operation.SourceSnapshot = nil

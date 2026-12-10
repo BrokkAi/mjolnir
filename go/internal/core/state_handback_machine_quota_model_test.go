@@ -283,6 +283,7 @@ func (m quotaModel) Key(s quotaState) string { return modelKey(s) }
 func (m quotaModel) ValueKey(s quotaState) any { return s }
 
 func TestHandbackQuotaSettlementProperties(t *testing.T) {
+	t.Parallel()
 	model := quotaModel{mutant: quotaMutantNone}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -300,13 +301,16 @@ func quotaMutantCaught(t *testing.T, mutant quotaMutant, property string) {
 }
 
 func TestHandbackKeepsQueuedQuotaRetryMutant(t *testing.T) {
+	t.Parallel()
 	quotaMutantCaught(t, quotaMutantLeaveQueuedRetry, "handback_withdraws_quota_retry")
 }
 
 func TestHandbackKeepsQuotaDeadlineMutant(t *testing.T) {
+	t.Parallel()
 	quotaMutantCaught(t, quotaMutantLeaveRetryDeadline, "handback_withdraws_quota_retry")
 }
 
 func TestRetryUsesANewTurnIdentityMutant(t *testing.T) {
+	t.Parallel()
 	quotaMutantCaught(t, quotaMutantChangeRetryIdentity, "one_handback_per_turn")
 }
