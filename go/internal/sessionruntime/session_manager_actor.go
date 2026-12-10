@@ -777,7 +777,9 @@ func (a *sessionActor) nextEvent() actorEvent {
 	var activityDone <-chan ConnectionActivity
 	var ownerDone, repairDone <-chan bool
 	var memoryDone <-chan struct{}
-	if (a.memoryPending || (a.livePending != nil && a.liveSyncReady(time.Now()))) && a.memory.task == nil && a.connection != nil {
+	now := time.Now()
+	liveReady := a.liveSyncReady(now)
+	if (a.memoryPending || (a.livePending != nil && liveReady)) && a.memory.task == nil && a.connection != nil {
 		memoryDone = startBlockingWait(waits, func(ctx context.Context) (struct{}, bool) {
 			return struct{}{}, a.memorySlot.WaitAvailable(ctx) == nil
 		})
@@ -805,7 +807,7 @@ func (a *sessionActor) nextEvent() actorEvent {
 	}
 
 	var retryTimer <-chan time.Time
-	if now := time.Now(); a.connection != nil && a.memory.task == nil && a.livePending != nil && len(a.finalPending) == 0 && now.Before(a.liveRetryAt) {
+	if a.connection != nil && a.memory.task == nil && a.livePending != nil && !liveReady {
 		timer := time.NewTimer(a.liveRetryAt.Sub(now))
 		defer timer.Stop()
 		retryTimer = timer.C
