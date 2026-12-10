@@ -209,6 +209,33 @@ func TestGoldenHarnessTurnMarkersBrowserTranscript(t *testing.T) {
 	apply(&session, agent("Checking the build again."))
 	apply(&session, settle(unexplained))
 
+	// A hook steers a queued prompt while an agent message is still streaming.
+	var prompt schema.ContentBlock
+	if err := json.Unmarshal([]byte(`{"type":"text","text":"Continue with the review."}`), &prompt); err != nil {
+		t.Fatal(err)
+	}
+	apply(&session, core.RelayObservationCommandQueued{CommandID: "prompt-1", Command: core.RelayCommandPrompt{Prompt: []schema.ContentBlock{prompt}}})
+	apply(&session, core.RelayObservationCommandStarted{CommandID: "prompt-1"})
+	apply(&session, core.RelayObservationCommandQueued{CommandID: "prompt-2", Command: core.RelayCommandPrompt{Prompt: []schema.ContentBlock{prompt}}})
+	apply(&session, agent("Working on "))
+	apply(&session, core.RelayObservationMailboxEventsDelivered{
+		EventKeys: []string{"new-mail"}, Path: core.MailboxDeliveryPathToolHook,
+		HookEvent: &hookEvent, LeaseID: &leaseID,
+		Events:   []core.MailboxEvent{{Key: "new-mail", Source: "session_message", Body: hooked.Body}},
+		Steering: &core.MailboxHookSteering{CommandID: "steer-1", ActivePromptID: "prompt-1", QueuedPromptID: "prompt-2"},
+	})
+	apply(&session, agent("the review."))
+	streamProjector := &BrowserTranscriptProjector{}
+	during := transcriptAssertProjection(t, streamProjector, &session)
+	cursor := during.LatestSeq
+	apply(&session, core.RelayObservationCommandCompleted{CommandID: "prompt-1", Outcome: core.RelayCommandOutcomePrompt{StopReason: "end_turn"}})
+	afterStream := transcriptAssertProjection(t, streamProjector, &session)
+	var revealed []*BrowserTranscriptEntry
+	for _, entry := range afterStream.Entries {
+		if entry.UpdatedSeq > cursor {
+			revealed = append(revealed, entry)
+		}
+	}
 	stored := make([]any, 0, len(session.Transcript))
 	for _, item := range session.Transcript {
 		stored = append(stored, fmt.Sprintf("%s: %s", item.StableID, transcript.TranscriptItemText(item)))
@@ -216,6 +243,9 @@ func TestGoldenHarnessTurnMarkersBrowserTranscript(t *testing.T) {
 	projector := &BrowserTranscriptProjector{}
 	browser := transcriptAssertProjection(t, projector, &session)
 	encoded, err := jsonvalue.Marshal(jsonvalue.Object{
+		{Key: "during_stream", Value: json.RawMessage(transcriptEncode(t, during))},
+		{Key: "after_stream", Value: json.RawMessage(transcriptEncode(t, afterStream))},
+		{Key: "incremental_reveal", Value: json.RawMessage(transcriptEncode(t, revealed))},
 		{Key: "stored", Value: stored},
 		{Key: "browser", Value: json.RawMessage(transcriptEncode(t, browser))},
 	})

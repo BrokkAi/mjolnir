@@ -337,7 +337,7 @@ func (s *TranscriptSnapshot) HasAssistantMessages() bool {
 // stored items during background preparation.
 func TranscriptSnapshotFromMaterializedReusing(session *core.MaterializedSession, diffstats map[string][]string, previous []core.ChatEntry, previousDiffstats map[string][]string) *TranscriptSnapshot {
 	entries := make([]core.ChatEntry, 0, len(session.Transcript))
-	for index, item := range session.Transcript {
+	for index, item := range client.VisibleTranscriptItems(session.Transcript) {
 		exact, hasExact := diffstats[item.StableID]
 		previousExact, hasPreviousExact := previousDiffstats[item.StableID]
 		sameExact := hasExact == hasPreviousExact && slices.Equal(exact, previousExact)

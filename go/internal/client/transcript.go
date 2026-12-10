@@ -267,9 +267,19 @@ func MaterializedChatEntries(session *core.MaterializedSession) []core.ChatEntry
 	return MaterializedChatEntriesWithDiffstats(session, nil)
 }
 
+// VisibleTranscriptItems holds rows after an open agent message until it closes.
+func VisibleTranscriptItems(items []*core.TranscriptItem) []*core.TranscriptItem {
+	for i, item := range items {
+		if body, ok := item.Body.(core.TranscriptBodyAgent); ok && body.Streaming {
+			return items[:i+1]
+		}
+	}
+	return items
+}
+
 func MaterializedChatEntriesWithDiffstats(session *core.MaterializedSession, diffstats map[string][]string) []core.ChatEntry {
 	entries := make([]core.ChatEntry, 0, len(session.Transcript))
-	for _, item := range session.Transcript {
+	for _, item := range VisibleTranscriptItems(session.Transcript) {
 		var exact *[]string
 		if stats, ok := diffstats[item.StableID]; ok {
 			exact = &stats
@@ -311,7 +321,8 @@ func MaterializedPrefixEntries(items []*core.TranscriptItem, frontier uint64) []
 // complete projection.
 func MaterializedChatEntriesReusing(session *core.MaterializedSession, skip int, previous []core.ChatEntry) []core.ChatEntry {
 	next := 0
-	items := session.Transcript[min(skip, len(session.Transcript)):]
+	items := VisibleTranscriptItems(session.Transcript)
+	items = items[min(skip, len(items)):]
 	entries := make([]core.ChatEntry, 0, len(items))
 	for _, item := range items {
 		// A bounded canonical tail slides forward as messages arrive. Align
@@ -1527,7 +1538,8 @@ func MaterializedBrowserTranscript(session *core.MaterializedSession) WebBrowser
 // recomputing collapse topology and cursors. Owned by one session's
 // supervised background projection task.
 type BrowserTranscriptProjector struct {
-	entries []core.ChatEntry
+	entries   []core.ChatEntry
+	projected bool
 	// published is the entries this projector last published, by id.
 	published map[string]*BrowserTranscriptEntry
 }
@@ -1561,7 +1573,8 @@ func (p *BrowserTranscriptProjector) Project(session *core.MaterializedSession) 
 	p.entries = MaterializedChatEntriesReusing(session, 0, p.entries)
 	releaseRawViewDetail(p.entries)
 	transcript := BrowserTranscript(p.entries, session.AppliedEventOrdinal, 0, nil)
-	first := len(p.published) == 0
+	first := !p.projected
+	p.projected = true
 	for _, entry := range transcript.Entries {
 		// Freshly rendered rows have one owner until publication below.
 		previous, found := p.published[entry.Identity()]

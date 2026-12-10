@@ -210,6 +210,22 @@ func TestBackgroundConversionReusesUnchangedEntriesAndRefreshesChangedText(t *te
 	if got, want := reused.BrowserTail(100), TranscriptSnapshotFromMaterialized(&session).BrowserTail(100); !slices.Equal(got, want) {
 		t.Fatalf("browser tail %#v, want %#v", got, want)
 	}
+	session.Transcript = append(session.Transcript,
+		&core.TranscriptItem{StableID: "agent:5", Position: 5, Body: core.TranscriptBodyAgent{Streaming: true}},
+		userTranscriptItem(6, "steered"))
+	session.AppliedEventOrdinal = 6
+	hidden := TranscriptSnapshotFromMaterializedReusing(&session, nil, reused.entries, nil)
+	if len(hidden.entries) != len(session.Transcript)-1 {
+		t.Fatalf("streaming snapshot has %d entries", len(hidden.entries))
+	}
+	closed := *session.Transcript[4]
+	closed.Body = core.TranscriptBodyAgent{}
+	session.Transcript[4] = &closed
+	session.AppliedEventOrdinal = 7
+	revealed := TranscriptSnapshotFromMaterializedReusing(&session, nil, hidden.entries, nil)
+	if got, want := revealed.BrowserTail(100), TranscriptSnapshotFromMaterialized(&session).BrowserTail(100); !slices.Equal(got, want) || len(revealed.entries) != len(session.Transcript) {
+		t.Fatalf("revealed tail %#v, want %#v", got, want)
+	}
 }
 
 func TestBackgroundConversionRefreshesAddedAndRemovedDiffstats(t *testing.T) {
