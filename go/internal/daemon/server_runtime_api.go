@@ -1755,6 +1755,17 @@ func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []str
 			}
 			liveness := live[id]
 			progress := childProgressFromSnapshot(&snapshot, &liveness)
+			// A caller that decided from a captured lifecycle
+			// observation (list_agents) reads the wake error from
+			// that observation's record, not from the store record
+			// the snapshot loaded; the two may disagree if the
+			// record changed since the observation was taken.
+			if captured, ok := lifecycle[id]; ok {
+				progress.wakeError = nil
+				if message, found := childWakeError(captured.record); found {
+					progress.wakeError = &message
+				}
+			}
 			applyProjectedChildReport(&progress, snapshot.ReportView, snapshot.MailboxDeliveries)
 			summaries = append(summaries, childSummary{id, summary, progress})
 		}

@@ -916,3 +916,62 @@ func TestListAgentsChildPrefixIgnoresTopLevelPeers(t *testing.T) {
 		t.Fatalf("prefix ambiguous among children answered: %+v", response)
 	}
 }
+
+// wakeErrorListingExports clears LastError in the lifecycle
+// observation: the observation is the listing's fact, while the
+// store record LoadChildProgressSnapshots loads still carries it.
+type wakeErrorListingExports struct {
+	listingExports
+}
+
+func (e wakeErrorListingExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
+	record, life, closeRequested, found := e.listingExports.ChildParkSnapshot(id)
+	record.LastError = nil
+	return record, life, closeRequested, found
+}
+
+// The wake error comes from the captured observation's record: a
+// child whose store record is parked with an error but whose
+// observation is parked without one is not failed, and its
+// completed last turn still reports completed.
+func TestListAgentsWakeErrorFollowsTheObservedRecord(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	base, err := store.LoadSubagent("child-1")
+	if err != nil || base == nil {
+		t.Fatalf("load child-1: %v, %v", base, err)
+	}
+	wakeFailure := "wake failed: the target is gone"
+	listingWorkerChild(t, *base, "wake-1", core.SessionStateParked, "podman", func(record *core.SessionRecord) {
+		record.LastError = &wakeFailure
+	})
+	conversation := core.MaterializedSessionEmpty("wake-1")
+	conversation.AppliedEventOrdinal = 9
+	conversation.AppliedEventDigest = fmt.Sprintf("%064x", 9)
+	turn := finishedTurnOutcome("task")
+	conversation.LastTurnOutcome = &turn
+	if err := store.SaveMaterializedSession(&conversation); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RecordSubagentHandback("wake-1", &core.SubagentHandback{CommandID: "task", Message: "done", RecordedAtMs: 2}); err != nil {
+		t.Fatal(err)
+	}
+	projection := listingProjection(t, 31)
+	exports := wakeErrorListingExports{listingExports: listingExports{projection: projection}}
+	run := func(action core.SubagentToolActionListAgents) core.SubagentToolResult {
+		t.Helper()
+		return runListingWithExports(t, action, exports)
+	}
+
+	_, agents, _ := parseListing(t, run(core.SubagentToolActionListAgents{}))
+	listingWantIDs(t, agents, "child-1", "wake-1")
+	if got, _ := agents[1].Get("state"); got != "completed" {
+		t.Fatalf("wake-1 state = %#v, want completed from the observed record", got)
+	}
+	_, agents, _ = parseListing(t, run(core.SubagentToolActionListAgents{State: []string{"completed"}}))
+	listingWantIDs(t, agents, "wake-1")
+	_, agents, _ = parseListing(t, run(core.SubagentToolActionListAgents{State: []string{"failed"}}))
+	listingWantIDs(t, agents)
+}
