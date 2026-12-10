@@ -213,6 +213,9 @@ func TestReadSessionLinesRefusalsAndCounts(t *testing.T) {
 	archiveWriteFile(t, invalid, []byte("ok line\nbad \xff line\n"))
 	_, err = ReadSessionLines(invalid, roots, false, uint64Ptr(2), uint64Ptr(2), 0)
 	readLinesRefusal(t, err, "is a binary file; use fetch to copy it")
+	// The invalid byte lies outside the requested page.
+	_, err = ReadSessionLines(invalid, roots, false, uint64Ptr(1), uint64Ptr(1), 0)
+	readLinesRefusal(t, err, "is a binary file; use fetch to copy it")
 
 	if runtime.GOOS == "windows" {
 		t.Skip("needs Unix symlinks")

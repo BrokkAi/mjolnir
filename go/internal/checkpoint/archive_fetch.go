@@ -595,17 +595,28 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 		cutLine        uint64
 		cutOffset      uint64
 		cutSet         bool
+		// pending holds the bytes of a UTF-8 character that the previous
+		// segment cut off, at most three.
+		pending []byte
 	)
+	binary := SessionExportErrorRefused(fmt.Sprintf("%s is a binary file; use fetch to copy it", display))
 	reader := bufio.NewReaderSize(file, 32*1024)
 	for {
 		segment, readErr := reader.ReadSlice('\n')
 		lineComplete := false
 		if len(segment) > 0 {
-			// The whole file is streamed anyway, so a NUL anywhere refuses
-			// it, not only one inside the requested slice.
+			// The whole file is streamed anyway, so it is text only when
+			// all of it has no NUL and is valid UTF-8, whatever page the
+			// caller asked for.
 			if bytes.IndexByte(segment, 0) >= 0 {
-				return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("%s is a binary file; use fetch to copy it", display))
+				return ReadLinesResult{}, binary
 			}
+			joined := append(pending, segment...)
+			complete := completeRunes(joined)
+			if !utf8.Valid(joined[:complete]) {
+				return ReadLinesResult{}, binary
+			}
+			pending = append([]byte(nil), joined[complete:]...)
 			skip := uint64(0)
 			if lineNum == start && offsetInLine < byteOffset {
 				skip = min(byteOffset-offsetInLine, uint64(len(segment)))
@@ -659,6 +670,10 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 			break
 		}
 	}
+	if len(pending) > 0 {
+		// The file ends inside a UTF-8 character.
+		return ReadLinesResult{}, binary
+	}
 	totalLines := completedLines
 	if lineHasBytes {
 		totalLines++
@@ -673,9 +688,9 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("byte_offset %d is past the end of line %d, which has %d bytes", byteOffset, start, startLineBytes))
 	}
 	if cutSet {
-		if trimmedContent := trimIncompleteRune(content); len(trimmedContent) < len(content) {
-			trimmed := uint64(len(content) - len(trimmedContent))
-			content = trimmedContent
+		if complete := completeRunes(content); complete < len(content) {
+			trimmed := uint64(len(content) - complete)
+			content = content[:complete]
 			cutOffset -= trimmed
 			lastLineBytes -= trimmed
 			if lastLineBytes == 0 {
@@ -690,9 +705,6 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 	}
 	if byteOffset > 0 && len(content) > 0 && !utf8.RuneStart(content[0]) {
 		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("byte_offset %d falls inside a UTF-8 character of line %d", byteOffset, start))
-	}
-	if !utf8.Valid(content) {
-		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("%s is a binary file; use fetch to copy it", display))
 	}
 	result := ReadLinesResult{
 		Path:       display,
@@ -714,25 +726,19 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 	return result, nil
 }
 
-// trimIncompleteRune drops a trailing multi-byte rune the byte cap cut in
-// half, so a cut lands on a rune boundary. Complete trailing runes and
-// invalid bytes are left for the caller's UTF-8 check.
-func trimIncompleteRune(content []byte) []byte {
-	start := len(content)
-	for back := 1; back <= 4 && back <= len(content); back++ {
-		if lead := content[len(content)-back]; lead < 0x80 || lead >= 0xC0 {
-			start = len(content) - back
-			break
+// completeRunes is the length of content without a trailing UTF-8
+// character that the end cuts in half. Invalid bytes count as complete, so
+// a later utf8.Valid still sees them.
+func completeRunes(content []byte) int {
+	for back := 1; back <= utf8.UTFMax && back <= len(content); back++ {
+		if start := len(content) - back; utf8.RuneStart(content[start]) {
+			if utf8.FullRune(content[start:]) {
+				return len(content)
+			}
+			return start
 		}
 	}
-	if start == len(content) {
-		// The last four bytes are all continuation bytes.
-		return content
-	}
-	if !utf8.FullRune(content[start:]) {
-		return content[:start]
-	}
-	return content
+	return len(content)
 }
 
 // listPath writes a SessionListing of path as JSON.
