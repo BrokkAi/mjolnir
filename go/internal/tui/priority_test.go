@@ -3124,3 +3124,47 @@ func TestPriorityScrollbarPointerAndInteriorTabs(t *testing.T) {
 		t.Fatal("hidden priority retains scrollbar")
 	}
 }
+
+func TestPriorityScrollbarStaysAtBottomWhenSeekingExpandsInlineForm(t *testing.T) {
+	d := priorityDashboard()
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_top", "d1", 100)})
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	chats := map[string]*chat.ActiveChat{}
+	for _, spec := range []struct {
+		id    string
+		since int64
+	}{{"q1", 50}, {"q2", 40}} {
+		request := question(spec.id)
+		mutableSessionDetail(d, spec.id).pendingElicitations = []core.ElicitationRequest{request}
+		form := wiretypes.CardFormElicitation(&request, spec.since)
+		cards.Insert(spec.id, wiretypes.NotificationCard{SinceMs: spec.since, Badge: core.NotificationKindNeedsInput, Form: &form})
+		chats[spec.id], _ = formChat(spec.id, request)
+	}
+	d.SetNotificationCards(&cards)
+	d.SetPriorityTab(PriorityTabDecisions)
+
+	terminal := newRatatuiTestTerminal(100, 14)
+	terminal.drawPriority(d, chats)
+	before, ok := d.notifications.scrollbar.Geometry()
+	if !ok || before.MaxScroll == 0 {
+		t.Fatal("missing initial scrollbar")
+	}
+
+	at := uv.Pos(before.Track.Min.X, before.Thumb.Min.Y)
+	d.HandleMouse(mouseAt(leftButtonDown, at))
+	d.HandleMouse(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, uv.Pos(at.X, before.Track.Max.Y-1)))
+	terminal.drawPriority(d, chats)
+	after, ok := d.notifications.scrollbar.Geometry()
+	if !ok {
+		t.Fatal("missing scrollbar after drag")
+	}
+	if after.MaxScroll <= before.MaxScroll {
+		t.Fatalf("expected inline form activation to grow maxScroll: before=%d after=%d", before.MaxScroll, after.MaxScroll)
+	}
+	if got := d.notifications.priority.current().scroll; got != after.MaxScroll {
+		t.Fatalf("scroll = %d, want bottom %d after inline form expansion", got, after.MaxScroll)
+	}
+	if after.Thumb.Max.Y != after.Track.Max.Y {
+		t.Fatalf("thumb bottom = %d, want track bottom %d", after.Thumb.Max.Y, after.Track.Max.Y)
+	}
+}

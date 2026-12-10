@@ -333,7 +333,9 @@ func (d *DashboardState) handleMouseInner(mouse tea.MouseMsg) DashboardAction {
 	}
 	switch pointer := d.notifications.scrollbar.HandleMouse(mouse).(type) {
 	case chat.ScrollbarPointerScrollTo:
-		d.scrollPriorityTo(pointer.Offset)
+		geometry, ok := d.notifications.scrollbar.Geometry()
+		toEnd := ok && geometry.MaxScroll > 0 && pointer.Offset >= geometry.MaxScroll
+		d.scrollPriorityTo(pointer.Offset, toEnd)
 		d.recordEventHandled()
 		return DashboardActionNone{}
 	case chat.ScrollbarPointerConsumed:

@@ -292,6 +292,7 @@ func (d *DashboardState) settlePriorityView(
 	// else keep what the person was reading under the window, whatever above
 	// it grew or went away; then keep the window inside the stream.
 	revealed := state.reveal
+	toEnd := state.scrollToEnd
 	switch {
 	case revealed:
 		span := stream.spans[active]
@@ -323,9 +324,13 @@ func (d *DashboardState) settlePriorityView(
 			state.scroll = span.start + min(max(state.anchor.offset, earliest), max(span.end-span.start-1, 0))
 		}
 	}
-	state.reveal, state.revealInput, state.scrollPending = false, false, false
+	state.reveal, state.revealInput, state.scrollPending, state.scrollToEnd = false, false, false, false
 	maxScroll := max(len(stream.rows)-height, 0)
-	state.scroll = min(max(state.scroll, 0), maxScroll)
+	if toEnd {
+		state.scroll = maxScroll
+	} else {
+		state.scroll = min(max(state.scroll, 0), maxScroll)
+	}
 
 	// The keyboard acts on the active card, so it must be one the person can
 	// see: when the window has left it, the topmost card in view takes over.
@@ -346,7 +351,11 @@ func (d *DashboardState) settlePriorityView(
 		state.reveal, state.revealInput = false, false
 		context, stream = layout(active)
 		maxScroll = max(len(stream.rows)-height, 0)
-		state.scroll = min(max(stream.spans[next].start+oldOffset, 0), maxScroll)
+		if toEnd {
+			state.scroll = maxScroll
+		} else {
+			state.scroll = min(max(stream.spans[next].start+oldOffset, 0), maxScroll)
+		}
 	}
 
 	// Remember the card at the top of the window. An unmoved stream with no
