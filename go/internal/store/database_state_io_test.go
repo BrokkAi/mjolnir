@@ -87,7 +87,7 @@ func TestWindowsProjectLocationSurvivesWriterPublicationAndReload(t *testing.T) 
 		}
 	}()
 	identity := dtMust(databaseMarshalJSON(core.RepositoryIdentityGithub{Owner: "acme", Repository: "app"}))
-	for _, dir := range []string{`C:\Users\dev\repo`, `\\server\share\repo`, `\\?\C:\deep\repo`, `\\?\UNC\server\share\repo`} {
+	for _, dir := range []string{`C:\Users\dev\repo`, `\\server\share\repo`, `\\?\C:\deep\repo`, `\\?\UNC\server\share\repo`, `\\server/share/repo`, `\\?\Volume{GUID}\repo`, `\\.\device\repo`} {
 		dir := dir
 		err := dtWrite(owner.writer, "store_project_location", func(connection *Connection) error {
 			_, err := connection.Exec(`INSERT INTO project_locations(host,directory,checkout_root,repository_root,identity_json,seen_at) VALUES(?1,?2,?2,?2,?3,'now')`, "winhost", pathToBlob(dir), string(identity))
@@ -102,8 +102,8 @@ func TestWindowsProjectLocationSurvivesWriterPublicationAndReload(t *testing.T) 
 		t.Fatal(err)
 	}
 	got := state.ProjectDirectories("winhost")
-	for _, dir := range []string{`C:\Users\dev\repo`, `\\server\share\repo`, `\\?\C:\deep\repo`, `\\?\UNC\server\share\repo`} {
-		if !slices.Contains(got, dir) {
+	for _, dir := range []string{`C:\Users\dev\repo`, `\\server\share\repo`, `\\?\C:\deep\repo`, `\\?\UNC\server\share\repo`, `\\server/share/repo`, `\\?\Volume{GUID}\repo`, `\\.\device\repo`} {
+		if !slices.ContainsFunc(got, func(value string) bool { return core.HostPathEqual(value, dir) }) {
 			t.Errorf("location %q missing from %q", dir, got)
 		}
 	}
