@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -118,6 +119,36 @@ func databaseWriterRun[T any](w *DatabaseWriter, label string, conn *Connection,
 	}
 	if next != nil {
 		w.committed.SendReplace(CommittedPublication{State: next})
+		if previous != nil {
+			for id, record := range previous.State.Sessions.Changes(next.State.Sessions, func(a, b *core.SessionRecord) bool {
+				return (a == nil) == (b == nil) && (a == nil || (a.State == b.State && a.Archived == b.Archived && a.LastProfile == b.LastProfile && reflect.DeepEqual(a.LastError, b.LastError)))
+			}) {
+				NotifyMailboxTargetChanged(id)
+				if record != nil && (record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected || record.State == core.SessionStateProvisioning || record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked) {
+					old := previous.State.Sessions.GetShared(id)
+					if old == nil || old.State != record.State {
+						NotifySubagentQuestionsChanged()
+					}
+				}
+			}
+			for id := range previous.State.CloseKinds.Changes(next.State.CloseKinds, func(a, b *core.CloseKind) bool {
+				return (a == nil) == (b == nil) && (a == nil || *a == *b)
+			}) {
+				NotifyMailboxTargetChanged(id)
+			}
+			for id, relation := range previous.State.Subagents.Changes(next.State.Subagents, func(a, b *core.SubagentMetadata) bool { return reflect.DeepEqual(a, b) }) {
+				NotifyMailboxTargetChanged(id)
+				if old := previous.State.Subagents.GetShared(id); old != nil {
+					NotifyMailboxTargetChanged(old.ParentSessionID)
+				}
+				if relation != nil {
+					NotifyMailboxTargetChanged(relation.ParentSessionID)
+				}
+			}
+			for id := range previous.StartupGroups.Changes(next.StartupGroups, func(a, b *StartupGroupStatus) bool { return reflect.DeepEqual(a, b) }) {
+				NotifyMailboxTargetChanged(id)
+			}
+		}
 	}
 	return value, operationErr
 }

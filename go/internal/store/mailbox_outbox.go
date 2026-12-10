@@ -6,6 +6,8 @@
 package store
 
 import (
+	"sync"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -29,6 +31,50 @@ func NotifyMailboxOutboxChanged() {
 	case outboxNotifyChannel <- struct{}{}:
 	default:
 	}
+}
+
+// changedMailboxTargets coalesces report inputs independently of delivery wakes.
+var changedMailboxTargets struct {
+	sync.Mutex
+	ids       map[string]struct{}
+	questions bool
+}
+
+// NotifyMailboxTargetChanged is called after committing a target's mailbox change.
+func NotifyMailboxTargetChanged(id string) {
+	changedMailboxTargets.Lock()
+	if changedMailboxTargets.ids == nil {
+		changedMailboxTargets.ids = make(map[string]struct{})
+	}
+	changedMailboxTargets.ids[id] = struct{}{}
+	changedMailboxTargets.Unlock()
+	NotifyMailboxOutboxChanged()
+}
+
+func DrainChangedMailboxTargets() []string {
+	changedMailboxTargets.Lock()
+	ids := make([]string, 0, len(changedMailboxTargets.ids))
+	for id := range changedMailboxTargets.ids {
+		ids = append(ids, id)
+	}
+	changedMailboxTargets.ids = nil
+	changedMailboxTargets.Unlock()
+	return ids
+}
+
+func NotifySubagentQuestionsChanged() {
+	changedMailboxTargets.Lock()
+	changedMailboxTargets.questions = true
+	changedMailboxTargets.Unlock()
+	NotifyMailboxOutboxChanged()
+}
+
+func DrainSubagentQuestionsChanged() bool {
+	changedMailboxTargets.Lock()
+	changed := changedMailboxTargets.questions
+	changedMailboxTargets.questions = false
+	changedMailboxTargets.Unlock()
+	return changed
 }
 
 // MailboxEventDelivery is how a mailbox event's delivery ended, or what it

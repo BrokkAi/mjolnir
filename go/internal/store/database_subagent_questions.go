@@ -111,18 +111,20 @@ func reconcilePendingSubagentQuestionsWith(conn *Connection) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	type pendingRow struct{ child, body string }
-	pending, err := valuesQueryMap(tx, `SELECT m.session_id, m.pending_elicitations_json
+	type pendingRow struct{ child, parent, body string }
+	pending, err := valuesQueryMap(tx, `SELECT m.session_id, a.parent_session_id, m.pending_elicitations_json
                 FROM materialized_sessions m JOIN subagent_sessions a ON a.child_session_id=m.session_id
-                WHERE m.pending_elicitations_json != '[]'`, nil, func(rows *sql.Rows) (pendingRow, error) {
+                JOIN sessions s ON s.session_id=m.session_id
+                WHERE m.pending_elicitations_json != '[]' AND s.state <> 'stopped'`, nil, func(rows *sql.Rows) (pendingRow, error) {
 		var row pendingRow
-		err := rows.Scan(&row.child, &row.body)
+		err := rows.Scan(&row.child, &row.parent, &row.body)
 		return row, err
 	})
 	if err != nil {
 		return 0, err
 	}
 	inserted := 0
+	changedParents := map[string]struct{}{}
 	for _, row := range pending {
 		var requests []core.ElicitationRequest
 		if err := json.Unmarshal([]byte(row.body), &requests); err != nil {
@@ -155,12 +157,16 @@ func reconcilePendingSubagentQuestionsWith(conn *Connection) (int, error) {
 				}
 				if forwarded {
 					inserted++
+					changedParents[row.parent] = struct{}{}
 				}
 			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
+	}
+	for parent := range changedParents {
+		NotifyMailboxTargetChanged(parent)
 	}
 	return inserted, nil
 }

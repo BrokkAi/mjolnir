@@ -413,7 +413,7 @@ func enqueueMailboxEventFromRoute(eventKey, targetSessionID, eventJSON string, w
 		return nil, err
 	}
 	if _, ok := inserted.(EnqueuedInserted); ok {
-		NotifyMailboxOutboxChanged()
+		NotifyMailboxTargetChanged(targetSessionID)
 	}
 	// The transaction must commit its failure receipt before returning the
 	// known failure to the sender. Returning an error inside it would roll it
@@ -618,6 +618,76 @@ func PendingMailboxEvents(limit int) ([]MailboxOutboxEntry, error) {
 			err := rows.Scan(&entry.EventKey, &entry.TargetSessionID, &entry.EventJSON, &entry.Unpark)
 			return entry, err
 		})
+}
+
+// DeliverableMailboxEvents omits held recipients while retaining rows that can
+// be delivered or settled by the recipient state machine.
+func DeliverableMailboxEvents(limit int) ([]MailboxOutboxEntry, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return deliverableMailboxEventsWith(connection, limit)
+}
+
+func deliverableMailboxEventsWith(connection Queryer, limit int) ([]MailboxOutboxEntry, error) {
+	return valuesQueryMap(connection, `SELECT event_key, target_session_id, event_json, unpark
+        FROM (
+            SELECT o.event_key, o.target_session_id, o.event_json, o.unpark, o.created_at,
+                   ROW_NUMBER() OVER (PARTITION BY o.target_session_id ORDER BY o.created_at, o.event_key) AS position
+            FROM mailbox_outbox o
+            LEFT JOIN sessions s ON s.session_id=o.target_session_id
+            LEFT JOIN subagent_sessions a ON a.child_session_id=s.session_id
+            WHERE o.accepted_at IS NULL AND (
+                s.state IS NULL OR
+                s.state IN ('provisioning','startup-cleanup','running','disconnected','checkpointing','closing','destroying') OR
+                (s.state='parked' AND o.unpark=1) OR
+                ((s.state IN ('lost','destroyed-with-data-loss') OR s.close_kind='close' OR
+                  (s.archived=1 AND s.state IN ('error','startup-cleanup')) OR
+                  (s.state='stopped' AND s.close_kind IS NULL AND a.child_session_id IS NOT NULL) OR
+                  (s.state='destroying' AND COALESCE(s.close_kind,'') <> 'suspend')) AND
+                 (o.unpark=1 OR json_extract(o.event_json,'$.body.type') IN ('parent_message','session_message')))
+            )
+        ) WHERE position <= ?1
+        ORDER BY target_session_id, created_at, event_key`, []any{int64(min(uint64(limit), math.MaxInt64))},
+		func(rows *sql.Rows) (MailboxOutboxEntry, error) {
+			var entry MailboxOutboxEntry
+			err := rows.Scan(&entry.EventKey, &entry.TargetSessionID, &entry.EventJSON, &entry.Unpark)
+			return entry, err
+		})
+}
+
+const archivedPrimaryGithubNoticePredicate = `accepted_at IS NULL
+    AND json_extract(event_json, '$.body.type') IN ('new_github_item','github_comment','github_review','github_review_comment','github_pull_request_lifecycle','github_query_match')
+    AND target_session_id IN (SELECT s.session_id FROM sessions s
+        WHERE s.archived=1 AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id=s.session_id))`
+
+func prunePendingGithubNoticesForArchivedPrimariesWith(tx Queryer, sessionID *string) (int, error) {
+	query := `DELETE FROM mailbox_outbox WHERE ` + archivedPrimaryGithubNoticePredicate
+	var args []any
+	if sessionID != nil {
+		query += ` AND target_session_id=?1`
+		args = append(args, *sessionID)
+	}
+	count, err := changedRows(tx.Exec(query, args...))
+	return int(count), err
+}
+
+// PrunePendingGithubNoticesForArchivedPrimaries removes legacy queued notices.
+func PrunePendingGithubNoticesForArchivedPrimaries() (int, error) {
+	return submitDatabaseWrite("prune archived primary github notices", func(conn *Connection) (int, error) {
+		tx, err := conn.BeginWith(TransactionImmediate)
+		if err != nil {
+			return 0, err
+		}
+		defer tx.Rollback()
+		count, err := prunePendingGithubNoticesForArchivedPrimariesWith(tx, nil)
+		if err != nil {
+			return 0, err
+		}
+		return count, tx.Commit()
+	})
 }
 
 // ReofferMirrorMailboxEvents re-offers post-cut receipts absent from the
@@ -969,7 +1039,11 @@ func SettleMailboxEventIfClosed(sessionID, eventKey, reason string) (bool, error
 				}
 			}
 		}
-		return true, tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		NotifyMailboxTargetChanged(sessionID)
+		return true, nil
 	})
 }
 
@@ -987,7 +1061,18 @@ func MarkMailboxEventFailed(eventKey, failure string) error {
 		if err := applyRowEvent(tx, eventKey, core.RowEventFailed{Reason: failure}); err != nil {
 			return struct{}{}, err
 		}
-		return struct{}{}, tx.Commit()
+		var target string
+		found, err := valuesOptional(tx.QueryRow("SELECT target_session_id FROM mailbox_outbox WHERE event_key=?1", eventKey).Scan(&target))
+		if err != nil {
+			return struct{}{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return struct{}{}, err
+		}
+		if found {
+			NotifyMailboxTargetChanged(target)
+		}
+		return struct{}{}, nil
 	})
 	return err
 }
@@ -1004,7 +1089,18 @@ func MarkMailboxEventFailedForAttempt(eventKey, failure, attemptID string) error
 		if err := applyRowEvent(tx, eventKey, core.RowEventFailed{Reason: failure, AttemptID: &attemptID}); err != nil {
 			return struct{}{}, err
 		}
-		return struct{}{}, tx.Commit()
+		var target string
+		found, err := valuesOptional(tx.QueryRow("SELECT target_session_id FROM mailbox_outbox WHERE event_key=?1", eventKey).Scan(&target))
+		if err != nil {
+			return struct{}{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return struct{}{}, err
+		}
+		if found {
+			NotifyMailboxTargetChanged(target)
+		}
+		return struct{}{}, nil
 	})
 	return err
 }
@@ -1069,7 +1165,18 @@ func MarkMailboxEventAcceptedForAttempt(eventKey, commandID string, ordinal uint
 		if err := applyRowEvent(tx, eventKey, core.RowEventAccepted{CommandID: commandID, Ordinal: ordinal, AttemptID: attemptID}); err != nil {
 			return struct{}{}, err
 		}
-		return struct{}{}, tx.Commit()
+		var target string
+		found, err := valuesOptional(tx.QueryRow("SELECT target_session_id FROM mailbox_outbox WHERE event_key=?1", eventKey).Scan(&target))
+		if err != nil {
+			return struct{}{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return struct{}{}, err
+		}
+		if found {
+			NotifyMailboxTargetChanged(target)
+		}
+		return struct{}{}, nil
 	})
 	return err
 }
@@ -1235,6 +1342,29 @@ func pruneStoppedChildrenWith(tx Queryer) (int, error) {
 	return removed, nil
 }
 
+// pruneChildMailboxAfterStateWith runs in the state transition transaction.
+func pruneChildMailboxAfterStateWith(tx Queryer, session *core.SessionRecord) error {
+	var parentID string
+	found, err := valuesOptional(tx.QueryRow("SELECT parent_session_id FROM subagent_sessions WHERE child_session_id=?1", session.ID).Scan(&parentID))
+	if err != nil {
+		return err
+	}
+	if !found {
+		return nil
+	}
+	if session.State == core.SessionStateStopped {
+		if _, err := settleRecipientMailboxWith(tx, session.ID, "recipient stopped before delivery was confirmed", core.UnattemptedDispositionPrune); err != nil {
+			return err
+		}
+	}
+	if !session.State.CanReceiveChildWork() {
+		if _, err := pruneStaleSubagentQuestionsForChildWith(tx, &session.ID, &parentID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func PruneStaleSubagentQuestions() (int, error) {
 	return submitDatabaseWrite("prune stale subagent questions", func(connection *Connection) (int, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
@@ -1251,18 +1381,33 @@ func PruneStaleSubagentQuestions() (int, error) {
 }
 
 func pruneStaleSubagentQuestionsWith(conn Queryer) (int, error) {
+	return pruneStaleSubagentQuestionsForChildWith(conn, nil, nil)
+}
+
+func pruneStaleSubagentQuestionsForChildWith(conn Queryer, child, parent *string) (int, error) {
 	type question struct {
 		key   string
 		state *string
 		row   core.OutboxRow
 	}
-	questions, err := valuesQueryMap(conn, `SELECT mailbox_outbox.event_key, sessions.state, mailbox_outbox.accepted_at IS NOT NULL, mailbox_outbox.failure, mailbox_outbox.accepted_command_id, mailbox_outbox.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason
+	query := `SELECT mailbox_outbox.event_key, sessions.state, mailbox_outbox.accepted_at IS NOT NULL, mailbox_outbox.failure, mailbox_outbox.accepted_command_id, mailbox_outbox.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason
                  FROM mailbox_outbox
                  LEFT JOIN mailbox_delivery_attempts a ON a.event_key=mailbox_outbox.event_key
                  LEFT JOIN sessions
                    ON sessions.session_id = json_extract(mailbox_outbox.event_json, '$.body.from.id')
                  WHERE mailbox_outbox.accepted_at IS NULL
-                   AND mailbox_outbox.event_key LIKE 'subagent-question-%'`, nil,
+                   AND mailbox_outbox.event_key LIKE 'subagent-question-%'
+`
+	args := []any{}
+	if parent != nil {
+		query += " AND mailbox_outbox.target_session_id=?1"
+		args = append(args, *parent)
+	}
+	if child != nil {
+		query += fmt.Sprintf(" AND json_extract(mailbox_outbox.event_json, '$.body.from.id')=?%d", len(args)+1)
+		args = append(args, *child)
+	}
+	questions, err := valuesQueryMap(conn, query, args,
 		func(rows *sql.Rows) (question, error) {
 			var row question
 			err := rows.Scan(append([]any{&row.key, &row.state}, outboxRowDests(&row.row)...)...)

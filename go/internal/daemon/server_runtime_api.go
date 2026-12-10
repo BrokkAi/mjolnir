@@ -2422,9 +2422,21 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		var disposition childDisposition
 		// A report still owed waits on the clock (the reminder's grace
 		// period) and on the worker's liveness, which no counter records.
-		switch child.progress.Report.(type) {
-		case core.ReportStatePending, core.ReportStateHeld:
+		switch report := child.progress.Report.(type) {
+		case core.ReportStatePending:
 			reconciledChildren.memory[id] = struct{}{}
+			if child.progress.recheckAtMs > core.EpochMillis() {
+				if scheduler, ok := a.exports.(interface{ ScheduleMailboxRecheck(time.Time, string) }); ok {
+					scheduler.ScheduleMailboxRecheck(time.UnixMilli(child.progress.recheckAtMs), parentID)
+				}
+			}
+		case core.ReportStateHeld:
+			reconciledChildren.memory[id] = struct{}{}
+			if report.GiveUpAtMs > core.EpochMillis() {
+				if scheduler, ok := a.exports.(interface{ ScheduleMailboxRecheck(time.Time, string) }); ok {
+					scheduler.ScheduleMailboxRecheck(time.UnixMilli(report.GiveUpAtMs), parentID)
+				}
+			}
 		case core.ReportStateDelivered, core.ReportStateFallback:
 			// A delivered or fallen-back report is settled: it rests on
 			// the stored handback and last turn, which the counters cover.
@@ -3375,7 +3387,8 @@ type childProgress struct {
 	// Stable terminal-failure generation even when the turn has no span.
 	LastCompletedOrdinal *uint64
 	// Where the child's report stands after its last finished turn.
-	Report core.ReportState
+	Report      core.ReportState
+	recheckAtMs int64
 	// The newest prompt the parent gave the child, by acceptance ordinal.
 	AwaitedOrdinal *uint64
 	// The outcome owning the child's answer.
@@ -3565,7 +3578,12 @@ func assembleChildProgress(facts childProgressFacts, liveness *core.Liveness) ch
 		held := *facts.last
 		answer = &held
 	}
+	var recheckAtMs int64
+	if facts.report.Reminder != nil {
+		recheckAtMs = core.SaturatingAddInt64(facts.report.Reminder.SentAtMs, core.HandbackReminderGraceMs)
+	}
 	return childProgress{
+		recheckAtMs:          recheckAtMs,
 		reportView:           childReportSelectionUnloaded{},
 		unansweredEventKeys:  nil,
 		FinishedSpan:         finishedSpan,

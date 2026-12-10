@@ -2793,7 +2793,7 @@ func installLiveSessionBaselineTo(path string, materialized *core.MaterializedSe
 		return false, err
 	}
 	if installed && len(materialized.PendingElicitations) != 0 {
-		NotifyMailboxOutboxChanged()
+		NotifyMailboxTargetChanged(materialized.SessionID)
 	}
 	return installed, nil
 }
@@ -2897,6 +2897,7 @@ type ProjectionPage struct {
 	inputRequiredEventFrontier uint64
 	operatorAwayEventFrontier  uint64
 	dirty                      bool
+	mailboxChanged             bool
 	pending                    core.MaterializedSessionMutation
 	// pendingTranscript is keyed by stable id; Flush writes it in key order,
 	// as Rust's BTreeMap iterates.
@@ -2975,6 +2976,9 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 			sessionID, eventOrdinal, p.appliedDigest, previousEventDigest)
 	}
 
+	if len(mutation.MailboxDeliveries) > 0 || mutation.ClearMailbox {
+		p.mailboxChanged = true
+	}
 	for _, delivery := range mutation.MailboxDeliveries {
 		now := int64(0)
 		if mutation.LastActivityAtMs != nil {
@@ -3402,8 +3406,8 @@ func commitProjectionPage(page *ProjectionPage) error {
 	if err := page.transaction.Commit(); err != nil {
 		return err
 	}
-	if questions {
-		NotifyMailboxOutboxChanged()
+	if questions || page.mailboxChanged {
+		NotifyMailboxTargetChanged(page.sessionID)
 	}
 	return nil
 }

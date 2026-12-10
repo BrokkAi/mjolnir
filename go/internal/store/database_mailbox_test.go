@@ -2268,3 +2268,129 @@ func mailboxTestColumn(t *testing.T, conn Queryer, query string, args ...any) []
 	mailboxTestMust(t, err)
 	return values
 }
+
+func TestDeliverableMailboxEventsSkipsHeldRecipients(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	for _, id := range []string{"live", "suspended", "closed", "parked"} {
+		record := session(id, "project")
+		if err := SaveSessionTo(path, &record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	mailboxTestExec(t, conn, "UPDATE sessions SET state='running' WHERE session_id='live'")
+	mailboxTestExec(t, conn, "UPDATE sessions SET state='stopped', close_kind='suspend' WHERE session_id='suspended'")
+	mailboxTestExec(t, conn, "UPDATE sessions SET state='stopped', close_kind='close' WHERE session_id='closed'")
+	mailboxTestExec(t, conn, "UPDATE sessions SET state='parked' WHERE session_id='parked'")
+	for _, row := range []struct {
+		id, kind string
+		unpark   int
+	}{
+		{"live", "github_comment", 0}, {"suspended", "parent_message", 1},
+		{"closed", "parent_message", 0}, {"parked", "github_comment", 0},
+	} {
+		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,?1,?2,0,?3,'now')`, row.id, `{"body":{"type":"`+row.kind+`"}}`, row.unpark)
+	}
+	entries, err := deliverableMailboxEventsWith(conn, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, entry := range entries {
+		ids = append(ids, entry.TargetSessionID)
+	}
+	if !reflect.DeepEqual(ids, []string{"closed", "live"}) {
+		t.Fatalf("deliverable = %v", ids)
+	}
+}
+
+func TestArchivePrimaryPrunesOnlyPendingGithubNotices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("primary", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, row := range []struct {
+		key, kind string
+		accepted  any
+	}{
+		{"pending", "github_comment", nil}, {"history", "github_review", "now"}, {"message", "session_message", nil},
+	} {
+		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at,accepted_at) VALUES (?1,'primary',?2,0,0,'now',?3)`, row.key, `{"body":{"type":"`+row.kind+`"}}`, row.accepted)
+	}
+	if err := setSessionArchivedTo(path, "primary", true); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key='pending'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("pending count=%d err=%v", count, err)
+	}
+	if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key IN ('history','message')").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("retained count=%d err=%v", count, err)
+	}
+}
+
+func TestMailboxLifecycleTransitionPrunesChildWork(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	child := session("child", "project")
+	child.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSessionTo(path, &parent))
+	mailboxTestMust(t, SaveSessionTo(path, &child))
+	conn, err := open(path)
+	mailboxTestMust(t, err)
+	defer conn.Close()
+	relation := testSubagent(parent.ID, child.ID)
+	encoded, err := json.Marshal(relation)
+	mailboxTestMust(t, err)
+	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','key',?1)", string(encoded))
+	event := core.MailboxEvent{Key: "subagent-message-pending", Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "hello"}}
+	_, err = EnqueueMailboxEventWith(conn, event.Key, child.ID, mailboxTestEventJSON(t, event), true, true)
+	mailboxTestMust(t, err)
+	mailboxTestEnqueueQuestion(t, conn, parent.ID, child.ID, "subagent-question-child")
+	child.State = core.SessionStateStopped
+	mailboxTestMust(t, saveLifecycleSessionTo(path, &child))
+	var count int
+	mailboxTestMust(t, conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key IN ('subagent-message-pending','subagent-question-child')").Scan(&count))
+	if count != 0 {
+		t.Fatalf("remaining child work = %d", count)
+	}
+}
+
+func TestMailboxLifecycleTransitionNotifiesTarget(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestMailboxLifecycleTransitionNotifiesTarget", "MJ_TEST_MAILBOX_TRANSITION_NOTIFY") {
+		return
+	}
+	record := session("target", "project")
+	record.State = core.SessionStateStopped
+	mailboxTestMust(t, SaveSession(&record))
+	DrainChangedMailboxTargets()
+	DrainSubagentQuestionsChanged()
+	select {
+	case <-OutboxNotify():
+	default:
+	}
+	record.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveLifecycleSession(&record))
+	select {
+	case <-OutboxNotify():
+	default:
+		t.Fatal("state transition did not wake outbox")
+	}
+	if got := DrainChangedMailboxTargets(); !reflect.DeepEqual(got, []string{"target"}) {
+		t.Fatalf("changed targets = %v", got)
+	}
+	if !DrainSubagentQuestionsChanged() {
+		t.Fatal("live parent did not wake question reconciliation")
+	}
+}

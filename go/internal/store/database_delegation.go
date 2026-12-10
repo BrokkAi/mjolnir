@@ -781,7 +781,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 		return err
 	}
 	if inserted {
-		NotifyMailboxOutboxChanged()
+		NotifyMailboxTargetChanged(parent)
 	}
 	return nil
 }
@@ -998,7 +998,7 @@ func RetireLegacyWait(parent, request string) (*StoredDelegationResult, error) {
 		return nil, err
 	}
 	if retired != nil {
-		NotifyMailboxOutboxChanged()
+		NotifyMailboxTargetChanged(parent)
 	}
 	return retired, nil
 }

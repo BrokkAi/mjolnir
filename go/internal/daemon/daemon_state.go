@@ -153,7 +153,12 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 			}
 			return review
 		},
-		revisions.notifier(),
+		func() {
+			revisions.publish()
+			if runtime, ok := reviewerRuntime.Get(); ok && runtime != nil {
+				runtime.mailboxWake.wakeUnchecked()
+			}
+		},
 		sessionGate,
 		reviewerRuntime,
 	)
