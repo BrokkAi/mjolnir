@@ -475,6 +475,13 @@ func grantErrorCode(word string) bool {
 // grantAnchors name the refresh token or grant.
 var grantAnchors = []string{"refresh", "grant", "token"}
 
+// Words that continue a clause describing the token rather than naming a
+// compound such as "refresh token request".
+var grantClauseWords = []string{
+	"and", "or", "but", "that", "which", "in", "for", "on", "from", "of", "at", "with", "during", "while", "by", "to",
+	"provided", "supplied", "given", "received", "sent", "submitted", "detected", "found", "encountered", "specified", "presented", "used",
+}
+
 // grantFault: a sentence says the refresh token or grant itself cannot be
 // spent. A fault word (invalid, expired, revoked, reused, consumed, or
 // "already used"/"been used") either stands right before the token or grant
@@ -515,13 +522,14 @@ func grantFault(sentences [][]string) bool {
 			if word == "token" && index > 0 && (words[index-1] == "access" || words[index-1] == "id") {
 				continue
 			}
-			if index > 0 && fault(words, index-1) {
-				return true
-			}
+			anchorStart := index
 			after := index + 1
 			if word == "refresh" && after < len(words) && (words[after] == "token" || words[after] == "grant") {
 				after++
 				index++
+			}
+			if anchorStart > 0 && fault(words, anchorStart-1) && (after == len(words) || slices.Contains(auxiliaryVerbs, words[after]) || slices.Contains(grantClauseWords, words[after])) {
+				return true
 			}
 			if after+1 < len(words) && words[after] == "you" && words[after+1] == "provided" {
 				after += 2

@@ -358,7 +358,7 @@ func mint(ctx context.Context, httpClient *http.Client, baseURL string, token st
 	if !quotaStatusSuccess(status) {
 		return nil, fmt.Errorf("Muse usage request returned HTTP %s", quotaHTTPStatus(status))
 	}
-	body, err := readBoundedBody(response)
+	body, err := readBoundedBody(response, "Muse usage")
 	if err != nil {
 		return nil, err
 	}
@@ -575,7 +575,7 @@ func refreshGrant(ctx context.Context, httpClient *http.Client, authBaseURL stri
 	}
 	defer response.Body.Close()
 	status := response.StatusCode
-	answer, err := readBoundedBody(response)
+	answer, err := readBoundedBody(response, "Muse usage")
 	if err != nil {
 		return tokenGrant{}, err
 	}
@@ -722,16 +722,16 @@ func readLogin(ctx context.Context, home string) (museLogin, error) {
 	return login, nil
 }
 
-func readBoundedBody(response *http.Response) ([]byte, error) {
+func readBoundedBody(response *http.Response, provider string) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(response.Body, core.MaxCredentialBytes+1))
 	if err != nil {
 		if museIsTimeout(err) {
-			return nil, errors.New("Muse usage request timed out")
+			return nil, fmt.Errorf("%s request timed out", provider)
 		}
-		return nil, errors.New("read Muse usage response")
+		return nil, fmt.Errorf("read %s response", provider)
 	}
 	if len(body) > core.MaxCredentialBytes {
-		return nil, fmt.Errorf("Muse usage response exceeds the %d byte limit", core.MaxCredentialBytes)
+		return nil, fmt.Errorf("%s response exceeds the %d byte limit", provider, core.MaxCredentialBytes)
 	}
 	return body, nil
 }

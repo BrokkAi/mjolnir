@@ -1186,11 +1186,96 @@ func TestClassifyRefreshAnswerContract(t *testing.T) {
 		{401, `{"error":"invalid_grant","message":"The refresh token has not been revoked"}`, refreshVerdictRefused, "invalid_grant"},
 		{400, `The refresh token isn't expired`, refreshVerdictRetry, ""},
 		{400, `Invalid refresh token`, refreshVerdictRefused, ""},
+		{400, `Invalid refresh token request`, refreshVerdictRetry, ""},
+		{400, `Invalid refresh token parameter`, refreshVerdictRetry, ""},
+		{400, `Invalid refresh request`, refreshVerdictRetry, ""},
+		{400, `Expired refresh token provided`, refreshVerdictRefused, ""},
+		{400, `Invalid refresh token for session`, refreshVerdictRefused, ""},
+		{401, `Invalid access token request`, refreshVerdictRefused, ""},
+		{401, `Invalid access token for session`, refreshVerdictRetry, ""},
 	}
 	for _, c := range cases {
 		got := classifyRefreshAnswer(c.status, c.body)
 		if got.verdict != c.verdict || got.code != c.code {
 			t.Errorf("%d %q: got %+v", c.status, c.body, got)
+		}
+	}
+}
+
+type kimiBrokenBodyTransport struct {
+	status int
+	body   string
+	onRead func()
+	hits   atomic.Int32
+}
+
+func (t *kimiBrokenBodyTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	t.hits.Add(1)
+	return &http.Response{StatusCode: t.status, Header: make(http.Header), Body: &kimiBrokenBody{transport: t}}, nil
+}
+
+type kimiBrokenBody struct {
+	transport *kimiBrokenBodyTransport
+	reader    *strings.Reader
+}
+
+func (b *kimiBrokenBody) Read(p []byte) (int, error) {
+	if b.reader == nil {
+		if b.transport.onRead != nil {
+			b.transport.onRead()
+		}
+		if b.transport.body == "interrupted" {
+			return 0, errors.New("interrupted")
+		}
+		b.reader = strings.NewReader(strings.Repeat("x", core.MaxCredentialBytes+1))
+	}
+	return b.reader.Read(p)
+}
+
+func (*kimiBrokenBody) Close() error { return nil }
+
+func TestKimiUnreadableErrorBodyStillRecovers(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		for _, body := range []string{"interrupted", "oversized"} {
+			for _, moved := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%d_%s_moved_%t", status, body, moved), func(t *testing.T) {
+					path := filepath.Join(t.TempDir(), "credentials.json")
+					write := func(access, refresh string) error {
+						data := fmt.Sprintf(`{"access_token":%q,"refresh_token":%q,"expires_at":1,"expires_in":900}`, access, refresh)
+						return os.WriteFile(path, []byte(data), 0600)
+					}
+					if err := write("old", "old-refresh"); err != nil {
+						t.Fatal(err)
+					}
+					transport := &kimiBrokenBodyTransport{status: status, body: body}
+					if moved {
+						transport.onRead = func() {
+							if err := write("new", "new-refresh"); err != nil {
+								t.Error(err)
+							}
+						}
+					}
+					client := &http.Client{Transport: transport}
+					auth := &KimiRuntimeAuth{CredentialsPath: path, OAuthHost: "https://example.invalid"}
+					token, err := EnsureFreshKimiToken(t.Context(), client, auth, true, nil)
+					if moved {
+						if err != nil || token != "new" {
+							t.Fatalf("recovery = %q, %v", token, err)
+						}
+					} else {
+						if err == nil || !strings.Contains(err.Error(), "Kimi") || strings.Contains(err.Error(), "Muse") {
+							t.Fatalf("error = %v", err)
+						}
+						_, _ = EnsureFreshKimiToken(t.Context(), client, auth, true, nil)
+						if transport.hits.Load() != 2 {
+							t.Fatalf("requests = %d", transport.hits.Load())
+						}
+					}
+					if refusal := refusalRecordFor(core.HarnessKindKimi, path).refused(); refusal != nil {
+						t.Fatalf("record = %#v", refusal)
+					}
+				})
+			}
 		}
 	}
 }

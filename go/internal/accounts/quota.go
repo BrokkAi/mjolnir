@@ -1615,10 +1615,7 @@ func EnsureFreshKimiToken(ctx context.Context, httpClient *http.Client, auth *Ki
 	defer response.Body.Close()
 	if !quotaStatusSuccess(response.StatusCode) {
 		status := response.StatusCode
-		body, err := readBoundedBody(response)
-		if err != nil {
-			return "", err
-		}
+		body, bodyErr := readBoundedBody(response, "Kimi Code token refresh")
 		var cancelled error
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
 			select {
@@ -1640,6 +1637,12 @@ func EnsureFreshKimiToken(ctx context.Context, httpClient *http.Client, auth *Ki
 					}
 				}
 			}
+		}
+		if bodyErr != nil {
+			if cancelled != nil {
+				return "", cancelled
+			}
+			return "", bodyErr
 		}
 		answer := classifyRefreshAnswer(status, string(body))
 		if answer.verdict == refreshVerdictRefused {
@@ -1663,7 +1666,7 @@ func EnsureFreshKimiToken(ctx context.Context, httpClient *http.Client, auth *Ki
 	}
 
 	rec.recordExchange(active.fingerprint(), false, nil)
-	body, err := readBoundedBody(response)
+	body, err := readBoundedBody(response, "Kimi Code token refresh")
 	if err != nil {
 		return "", err
 	}
