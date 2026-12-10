@@ -89,7 +89,7 @@ Para um clone baseado em rede, faça commit e push do trabalho e selecione a
 branch que o contém; o padrão é a branch padrão do remoto. Para trabalhar
 diretamente no diretório selecionado, com as alterações atuais dele, desmarque
 **Criar cópia de trabalho isolada** na revisão final. Consulte
-[Destinos](/pt-br/targets/#bare-runtimes) e [Espaços de trabalho e
+[Destinos](/pt-br/targets/#ambientes-de-execução-bare) e [Espaços de trabalho e
 bundles](/pt-br/workspaces-bundles/).
 
 ## Um perfil de harness não está autenticado
