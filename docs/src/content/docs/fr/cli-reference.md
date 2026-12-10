@@ -520,7 +520,7 @@ mj new --workspace eval --bundle product --target builder \
   Utilisez-la lorsqu'une session ne doit voir que sa copie de travail et son
   prompt, comme dans une exécution d'évaluation. Sans cette option, la session
   charge la mémoire de projet de l'espace de travail comme auparavant.
-  Consultez [la mémoire de projet](/fr/workspaces-bundles/#what-the-agent-sees).
+  Consultez [la mémoire de projet](/fr/workspaces-bundles/#ce-que-voit-lagent).
 - `mj new --no-github-events` empêche l'observateur GitHub d'enregistrer la
   session comme destinataire des événements. Ses sous-agents héritent de
   l'option. C'est le seul effet de cette option. `[github.watch] enabled`
