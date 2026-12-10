@@ -573,7 +573,7 @@ n'écrit jamais dans votre propre index. Chaque instance de Mjolnir n'indexe que
 ses propres sessions, et toutes les instances partagent le même nom d'outil, si
 bien qu'une seule recherche les couvre toutes.
 
-Consultez [Historique des sessions](/fr/sessions/#session-history)
+Consultez [Historique des sessions](/fr/sessions/#historique-des-sessions)
 pour ce que l'archivage supprime et conserve, et pour la règle selon laquelle
 l'outil en ligne de commande `sessionwiki` doit correspondre à la version que
 Mjolnir intègre.
@@ -678,7 +678,7 @@ l'oracle désactivé et un avis.
 | `straightforward` | table ou tableau de tables | non | vide | Choix de modèle et d'effort facultatif pour le travail simple. |
 | `subtle` | table ou tableau de tables | non | vide | Choix de modèle et d'effort facultatif pour le travail délicat. |
 | `oracle` | table ou tableau de tables | non | vide | Choix de modèle et d'effort facultatif pour l'oracle en lecture seule. |
-| `max_concurrent` | entier | non | `8` | Entre `1` et `64` emplacements. Les workers actifs qui partagent un environnement sont comptés pour son propriétaire. Chaque orchestrateur actif doté de son propre environnement utilise un emplacement sous son parent, et ses workers sont comptés dans sa propre limite. Les workers actifs mais inactifs occupent un emplacement. Les [sous-agents parqués](/fr/sessions/#parked-sub-agents), les relecteurs et les oracles ne sont pas comptés. |
+| `max_concurrent` | entier | non | `8` | Entre `1` et `64` emplacements. Les workers actifs qui partagent un environnement sont comptés pour son propriétaire. Chaque orchestrateur actif doté de son propre environnement utilise un emplacement sous son parent, et ses workers sont comptés dans sa propre limite. Les workers actifs mais inactifs occupent un emplacement. Les [sous-agents en veille](/fr/sessions/#sous-agents-en-veille), les relecteurs et les oracles ne sont pas comptés. |
 
 Un fichier de configuration écrit avant l'existence du choix par session peut
 encore contenir une clé `enabled` ici. Elle est lue et ignorée, et un
@@ -709,7 +709,7 @@ des sessions (`mj sessions --session <id>`). Lorsque le parent
 reprend, son agent est informé des sous-agents qui ont été arrêtés et de ceux
 qui avaient remis leur rapport, afin de pouvoir les relancer s'il a encore
 besoin de leur travail. Consultez
-[Sessions](/fr/sessions/#sub-agents-and-suspend).
+[Sessions](/fr/sessions/#sous-agents-et-suspension).
 
 ## Profils `[profiles.<id>]`
 
