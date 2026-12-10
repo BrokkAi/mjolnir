@@ -1193,23 +1193,6 @@ func ReadCanonicalMemoryMeta(canonicalRoot, sessionID string, cache *CanonicalMe
 			if err != nil {
 				return "", nil, nil, false, err
 			}
-			parent, ok := memoryPathParent(path)
-			if !ok {
-				return "", nil, nil, false, errors.New("canonical file has no parent")
-			}
-			pending, err := projectMemoryTryExists(filepath.Join(parent, ".memory-migration-pending"))
-			if err != nil {
-				return "", nil, nil, false, err
-			}
-			if pending {
-				exists, err := projectMemoryTryExists(root)
-				if err != nil {
-					return "", nil, nil, false, err
-				}
-				if exists {
-					return "", nil, nil, false, fmt.Errorf("both project memory and a pending migration exist in %s", parent)
-				}
-			}
 			info, statErr := os.Stat(path)
 			if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
 				return "", nil, nil, false, statErr
@@ -1217,13 +1200,23 @@ func ReadCanonicalMemoryMeta(canonicalRoot, sessionID string, cache *CanonicalMe
 			var before ExecutableIdentity
 			if statErr == nil {
 				before = executableIdentityFromMetadata(info)
-				if !pending && cache.valid && cache.path == path && cache.session == sessionID && cache.identity == before {
-					var value *string
-					if cache.absorbed != nil {
-						v := *cache.absorbed
-						value = &v
+				if cache.valid && cache.path == path && cache.session == sessionID && cache.identity == before {
+					parent, ok := memoryPathParent(path)
+					if !ok {
+						return "", nil, nil, false, errors.New("canonical file has no parent")
 					}
-					return cache.version, value, nil, false, nil
+					pending, err := projectMemoryTryExists(filepath.Join(parent, ".memory-migration-pending"))
+					if err != nil {
+						return "", nil, nil, false, err
+					}
+					if !pending {
+						var value *string
+						if cache.absorbed != nil {
+							v := *cache.absorbed
+							value = &v
+						}
+						return cache.version, value, nil, false, nil
+					}
 				}
 			}
 			cache.valid = false
@@ -1234,7 +1227,7 @@ func ReadCanonicalMemoryMeta(canonicalRoot, sessionID string, cache *CanonicalMe
 			value := canonicalAbsorbedCopy(state.Absorbed, sessionID)
 			// Stat after reading to ensure the file did not change beneath us.
 			after, err := os.Stat(path)
-			if err == nil && statErr == nil && !pending && executableIdentityFromMetadata(after) == before {
+			if err == nil && statErr == nil && executableIdentityFromMetadata(after) == before {
 				cache.valid = true
 				cache.path, cache.session, cache.identity, cache.version = path, sessionID, before, state.Version
 				cache.absorbed = nil
