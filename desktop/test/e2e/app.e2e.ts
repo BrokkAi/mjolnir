@@ -36,9 +36,14 @@ test('the app signs in to the local daemon and follows it across a restart', { s
       probe.close(() => resolve(free));
     });
   });
+  // The standard container targets exist whether or not the file names them,
+  // and a daemon refreshes their image when it starts: on a machine with an
+  // engine that is a registry pull. This test runs no container, so it names
+  // them only to say never to pull.
+  const never = (engine: string) => `[targets.${engine}]\nkind = "${engine}"\nimage = "ghcr.io/brokkai/mjolnir/session-base:latest"\npull_policy = "never"\n`;
   await writeFile(
     join(config, 'config.toml'),
-    `version = 23\n\n[phone]\nbind = "127.0.0.1:${port}"\ntailscale_detect = false\n\n[targets.localhost]\nkind = "bare"\n`,
+    `version = 23\n\n[phone]\nbind = "127.0.0.1:${port}"\ntailscale_detect = false\n\n[targets.localhost]\nkind = "bare"\n\n${never('podman')}\n${never('docker')}`,
   );
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
