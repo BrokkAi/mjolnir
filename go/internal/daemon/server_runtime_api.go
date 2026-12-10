@@ -4497,7 +4497,7 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 		}
 		return async.Result[workspaceTransfer]{Value: workspaceTransfer{output: output, bytes: counting.bytes}}
 	})
-	finished, err := awaitWorkspaceTransfer(transfer, edit.Context(), edit.Lost, cancelled, uploadAbort)
+	finished, err := awaitWorkspaceTransfer(transfer, edit.Context(), edit.Lost, lease.Verify, cancelled, uploadAbort)
 	if err != nil {
 		edit.End()
 		lease.Drop()
@@ -4523,41 +4523,52 @@ type workspaceTransfer struct {
 }
 
 // awaitWorkspaceTransfer retains ownership until the subprocess has stopped.
-func awaitWorkspaceTransfer(transfer *core.JoinHandle[async.Result[workspaceTransfer]], ctx context.Context, lost func() bool, cancelled *atomic.Bool, abort func()) (workspaceTransfer, error) {
+func awaitWorkspaceTransfer(transfer *core.JoinHandle[async.Result[workspaceTransfer]], ctx context.Context, lost func() bool, verify func(context.Context) error, cancelled *atomic.Bool, abort func()) (workspaceTransfer, error) {
 	var result async.Result[workspaceTransfer]
-	var joinErr error
-	select {
-	case <-transfer.Done():
-		result, joinErr = transfer.Join(context.Background())
-	case <-ctx.Done():
-		cancelled.Store(true)
-		abort()
-		result, joinErr = transfer.Join(context.Background())
-		if joinErr == nil && result.Err == nil {
-			// The writer published before the kill landed; report what it
-			// did. A lost lease then shows as the barrier release failure.
-			return result.Value, nil
+	var joinErr, stopped error
+	for stopped == nil {
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-transfer.Done():
+			timer.Stop()
+			result, joinErr = transfer.Join(context.Background())
+			if joinErr != nil {
+				return workspaceTransfer{}, joinErr
+			}
+			if result.Err != nil && lost() {
+				return workspaceTransfer{}, fmt.Errorf("worker connection was lost during the file write; the upload was stopped: %w", controller.ErrWorkspaceLeaseLost)
+			}
+			return result.Value, result.Err
+		case <-ctx.Done():
+			timer.Stop()
+			stopped = context.Cause(ctx)
+		case <-timer.C:
+			verifyCtx, cancelVerify := context.WithTimeout(ctx, 10*time.Second)
+			stopped = verify(verifyCtx)
+			if stopped != nil && ctx.Err() == nil && errors.Is(verifyCtx.Err(), context.DeadlineExceeded) {
+				stopped = fmt.Errorf("checking file write barrier timed out: %w", context.DeadlineExceeded)
+			} else if ctx.Err() != nil {
+				stopped = context.Cause(ctx)
+			}
+			cancelVerify()
 		}
-		if joinErr != nil {
-			slog.Warn("file transfer task failed", "error", joinErr)
-		} else {
-			slog.Warn("cancelled file transfer", "error", errorChainText(result.Err))
-		}
-		if errors.Is(context.Cause(ctx), controller.ErrWorkspaceLeaseLost) {
-			return workspaceTransfer{}, fmt.Errorf("worker connection was lost during the file write; the upload was stopped: %w", controller.ErrWorkspaceLeaseLost)
-		}
-		return workspaceTransfer{}, context.Cause(ctx)
+	}
+	cancelled.Store(true)
+	abort()
+	result, joinErr = transfer.Join(context.Background())
+	if joinErr == nil && result.Err == nil && errors.Is(stopped, controller.ErrWorkspaceLeaseLost) {
+		// A completed publication is reported through the barrier release.
+		return result.Value, nil
 	}
 	if joinErr != nil {
-		return workspaceTransfer{}, joinErr
+		slog.Warn("file transfer task failed", "error", joinErr)
+	} else if result.Err != nil {
+		slog.Warn("cancelled file transfer", "error", errorChainText(result.Err))
 	}
-	if result.Err != nil {
-		if lost() {
-			return workspaceTransfer{}, fmt.Errorf("worker connection was lost during the file write; the upload was stopped: %w", controller.ErrWorkspaceLeaseLost)
-		}
-		return workspaceTransfer{}, result.Err
+	if errors.Is(stopped, controller.ErrWorkspaceLeaseLost) {
+		return workspaceTransfer{}, fmt.Errorf("worker connection was lost during the file write; the upload was stopped: %w", controller.ErrWorkspaceLeaseLost)
 	}
-	return result.Value, nil
+	return workspaceTransfer{}, stopped
 }
 
 // Run one `hel worker ...` command on the session's target and return its

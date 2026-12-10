@@ -350,8 +350,11 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 	}
 	// Fence the checkout edit on every leased worker: the chained context ends
 	// the moment any of their connections drops (#1813).
+	probeBound := 60 * time.Second
+	boundedCtx, cancelBound := context.WithTimeout(ctx, probeBound)
+	defer cancelBound()
 	var edits []*controller.WorkspaceEdit
-	editCtx := ctx
+	editCtx := boundedCtx
 	endEdits := func() {
 		for n := len(edits) - 1; n >= 0; n-- {
 			edits[n].End()
@@ -393,7 +396,6 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 	// Bound the remediation probe to 60s (matching ForceDestroy's
 	// daemon-handoff admission bound in AGENTS.md) so a stalled target
 	// cannot hold daemon replacement or the worker barrier open.
-	probeBound := 60 * time.Second
 	// The probe's own wait must not end before the repair does: the edit
 	// fence and barriers are released right after it returns, so only the
 	// edit context (through the executor) may stop the repair.

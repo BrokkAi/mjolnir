@@ -67,7 +67,7 @@ func TestWorkspaceUploadLossAbortsAndReapsTransfer(t *testing.T) {
 	pid := waitWorkspaceProcess(t, marker)
 	done := make(chan error, 1)
 	go func() {
-		_, err := awaitWorkspaceTransfer(transfer, ctx, func() bool { return errors.Is(context.Cause(ctx), controller.ErrWorkspaceLeaseLost) }, &cancelled, abort)
+		_, err := awaitWorkspaceTransfer(transfer, ctx, func() bool { return errors.Is(context.Cause(ctx), controller.ErrWorkspaceLeaseLost) }, func(context.Context) error { return nil }, &cancelled, abort)
 		done <- err
 	}()
 	cancel(controller.ErrWorkspaceLeaseLost)
@@ -166,7 +166,7 @@ func TestWorkspaceFramedUploadDisconnectCleansBeforeExit(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := awaitWorkspaceTransfer(transfer, ctx, func() bool { return errors.Is(context.Cause(ctx), controller.ErrWorkspaceLeaseLost) }, &cancelled, abort)
+		_, err := awaitWorkspaceTransfer(transfer, ctx, func() bool { return errors.Is(context.Cause(ctx), controller.ErrWorkspaceLeaseLost) }, func(context.Context) error { return nil }, &cancelled, abort)
 		done <- err
 	}()
 	cancel(controller.ErrWorkspaceLeaseLost)
@@ -224,4 +224,26 @@ func TestWorkspaceFramedUploadReadErrorCleansBeforeExit(t *testing.T) {
 	if err != nil || len(entries) != 1 || entries[0].Name() != "exited" {
 		t.Fatalf("destination or temp remains: %v %v", entries, err)
 	}
+}
+
+func TestWorkspaceUploadStalledVerificationAbortsAndReapsTransfer(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ready")
+	ctx := context.Background()
+	var cancelled atomic.Bool
+	reader, writer := io.Pipe()
+	abort := func() { _ = reader.Close(); _ = writer.Close() }
+	defer abort()
+	command := core.NewCommandSpec("sh", []string{"-c", `echo $$ > "$1"; exec sleep 300`, "sh", marker})
+	transfer := core.SpawnBlockingIn(ctx, func() async.Result[workspaceTransfer] {
+		output, err := core.NewCancellableProcessExecutor(&cancelled).ExecuteWithAbortableStdin(&command, reader, abort)
+		return async.Result[workspaceTransfer]{Value: workspaceTransfer{output: output}, Err: err}
+	})
+	pid := waitWorkspaceProcess(t, marker)
+	verify := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	_, err := awaitWorkspaceTransfer(transfer, ctx, func() bool { return false }, verify, &cancelled, abort)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "barrier timed out") {
+		t.Fatalf("verification: %v", err)
+	}
+	assertWorkspaceProcessReaped(t, pid)
 }

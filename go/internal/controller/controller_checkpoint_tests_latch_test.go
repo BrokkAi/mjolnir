@@ -999,7 +999,7 @@ func TestEndingTheCheckpointLatchReturnsTheConnectionToItsActor(t *testing.T) {
 
 func TestWorkspaceLeaseBlocksPromptsAndReleasesWithoutAdvancingRecovery(t *testing.T) {
 	if !checkpointTestsInChild(t, latchTestChild, func(test *targets.IsolatedTest, root string) {
-		test.Env("MJ_DATA_DIR", root)
+		test.Env("MJ_DATA_DIR", root).Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10))
 	}) {
 		return
 	}
@@ -1022,6 +1022,19 @@ func TestWorkspaceLeaseBlocksPromptsAndReleasesWithoutAdvancingRecovery(t *testi
 		workerRoot := filepath.Join(root, handle.SessionID)
 		requireNoError(t, os.MkdirAll(workerRoot, 0700))
 		locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}
+		held, ok, err := core.TryAcquireFileLock(core.WorkspaceEditLockPath(workerRoot))
+		requireNoError(t, err)
+		if !ok {
+			t.Fatal("could not hold edit lock")
+		}
+		bounded, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		_, err = workspace.BeginEdit(bounded, &locator, handle.SessionID)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("lock wait: %v", err)
+		}
+		requireNoError(t, workspace.Verify(ctx))
+		held.Drop()
 		edit, err := workspace.BeginEdit(ctx, &locator, handle.SessionID)
 		requireNoError(t, err)
 		lock, ok, err := core.TryAcquireFileLock(core.WorkspaceEditLockPath(workerRoot))
@@ -1083,7 +1096,9 @@ func TestWorkspaceEditDisconnectAndNewConnectionGeneration(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires Unix worker relay")
 	}
-	if !checkpointTestsInChild(t, latchTestChild, func(test *targets.IsolatedTest, root string) { test.Env("MJ_DATA_DIR", root) }) {
+	if !checkpointTestsInChild(t, latchTestChild, func(test *targets.IsolatedTest, root string) {
+		test.Env("MJ_DATA_DIR", root).Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10))
+	}) {
 		return
 	}
 	ctx := context.Background()
@@ -1150,4 +1165,39 @@ func TestWorkspaceEditDisconnectAndNewConnectionGeneration(t *testing.T) {
 	}
 	nextEdit.End()
 	requireNoError(t, next.Release(ctx))
+}
+
+func TestWorkspaceEditRejectsLegacyLocalWorker(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix worker relay")
+	}
+	if !checkpointTestsInChild(t, latchTestChild, func(test *targets.IsolatedTest, root string) {
+		test.Env("MJ_DATA_DIR", root).Env(core.LatchRelayMaxProtocol, "116")
+	}) {
+		return
+	}
+	ctx := context.Background()
+	installIsolatedWriter(t)
+	root := t.TempDir()
+	channels, handle, relay, barrier, _ := latchALiveCheckpoint(ctx, t, root, nil, ReleaseSupportSupported, false)
+	defer shutdownLatchSessionManager(ctx, t, channels)
+	id, err := core.NewCommandID("release-initial")
+	requireNoError(t, err)
+	_, err = controllerRelayLeaseConnectionMut(&relay).Submit(ctx, id, core.RelayCommandReleaseCheckpoint{BarrierCommandID: barrier})
+	requireNoError(t, err)
+	controllerRelayLeaseRelease(relay)
+	WaitUntilTheActorServesAgain(ctx, handle)
+	admission := store.SessionAdmission(handle.SessionID)
+	lease, err := IdleWorkspaceLeaseAcquire(ctx, &admission, handle, core.HarnessKindCodex)
+	requireNoError(t, err)
+	defer lease.Drop()
+	if lease.ProtocolVersion() != 116 {
+		t.Fatalf("protocol = %d", lease.ProtocolVersion())
+	}
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	_, err = lease.BeginEdit(ctx, &locator, handle.SessionID)
+	if err == nil || !strings.Contains(err.Error(), "restart or replace the worker while idle") {
+		t.Fatalf("legacy edit: %v", err)
+	}
+	requireNoError(t, lease.Verify(ctx))
 }

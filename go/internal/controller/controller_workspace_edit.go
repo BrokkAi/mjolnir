@@ -109,12 +109,18 @@ func (i *IdleWorkspaceLease) BeginEdit(ctx context.Context, locator *core.Target
 		return nil, err
 	}
 	if locator.Kind == core.TargetsTargetLocatorLocalBare {
+		if i.ProtocolVersion() < core.RelayFramedWriteFileProtocol {
+			return fail(errors.New("the running worker predates workspace edit-lock fencing; restart or replace the worker while idle before editing"))
+		}
 		root, err := core.WorkerRoot(locator, sessionID)
 		if err != nil {
 			return fail(err)
 		}
 		e.lock, err = core.AcquireFileLockPathCancellable(core.WorkspaceEditLockPath(root), func() bool { return editCtx.Err() != nil })
 		if err != nil {
+			if editCtx.Err() != nil {
+				return fail(context.Cause(editCtx))
+			}
 			return fail(err)
 		}
 	}
