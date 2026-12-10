@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"golang.org/x/sys/unix"
 )
 
 // liveSyncReadBytes is the bytes readLiveSync serves.
@@ -157,6 +158,48 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	ordinal := fields.Ordinal
+	// Cancel from inside the real SQLite page scan, after it reported work.
+	largeID := "cancelled-session"
+	largeDB := filepath.Join(home, "antigravity-cli/conversations", largeID+".db")
+	largeConn, err := sql.Open("sqlite", largeDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := largeConn.Exec("CREATE TABLE data (value BLOB); INSERT INTO data VALUES (zeroblob(2097152))"); err != nil {
+		t.Fatal(err)
+	}
+	if err := largeConn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	scanLock := &sync.Mutex{}
+	scanLock.Lock()
+	ctx, cancel := context.WithCancel(context.Background())
+	progressCount := 0
+	started := time.Now()
+	_, _, err = prepareLiveSyncContext(ctx, root, nil, nil, nil, fields, &largeID, newLiveSyncPermit(scanLock), func(phase string) {
+		if phase == "native" {
+			staged, _ := filepath.Glob(filepath.Join(root, "sync-staging", "*", "file-1"))
+			if len(staged) > 0 {
+				progressCount++
+				cancel()
+			}
+		}
+	})
+	cancel()
+	if !errors.Is(err, context.Canceled) || progressCount == 0 {
+		t.Fatalf("cancelled SQLite scan: progress=%d err=%v", progressCount, err)
+	}
+	if time.Since(started) > 5*time.Second {
+		t.Fatal("cancelled SQLite scan did not stop promptly")
+	}
+	if !scanLock.TryLock() {
+		t.Fatal("cancelled SQLite scan kept permit")
+	}
+	scanLock.Unlock()
+	staged, err := os.ReadDir(filepath.Join(root, "sync-staging"))
+	if err != nil || len(staged) != 0 {
+		t.Fatalf("cancelled SQLite staging: %v %v", staged, err)
+	}
 	lock := &sync.Mutex{}
 	prepare := func(known []core.KnownFile, repositories []core.SyncRepository) (*preparedSync, core.RelayResponsePayloadSyncPrepared) {
 		t.Helper()
@@ -440,7 +483,7 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	envelope := func(request core.RelayRequest) core.RelayRequestEnvelope {
 		return core.RelayRequestEnvelope{RequestID: "test", ProtocolVersion: core.RelayProtocolVersion, Request: request}
 	}
-	answer, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}), &active, nil)
+	answer := liveSyncResponse(relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}), &active)
 	ok2, isOk := answer.Body.(core.RelayResponseBodyOk)
 	if !isOk {
 		t.Fatalf("%#v", answer)
@@ -449,20 +492,244 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 	if !isPrepared {
 		t.Fatalf("%#v", answer)
 	}
-	rejected, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}), &other, nil)
+	rejected := liveSyncResponse(relay, envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}), &other)
 	if _, isError := rejected.Body.(core.RelayResponseBodyError); !isError {
 		t.Fatalf("a second prepare was accepted: %#v", rejected)
 	}
-	released, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestReleaseSync{PrepareID: prepared.PrepareID}), &active, nil)
+	released := liveSyncResponse(relay, envelope(core.RelayRequestReleaseSync{PrepareID: prepared.PrepareID}), &active)
 	if body, isOk := released.Body.(core.RelayResponseBodyOk); !isOk {
 		t.Fatalf("%#v", released)
 	} else if _, isReleased := body.Payload.(core.RelayResponsePayloadSyncReleased); !isReleased {
 		t.Fatalf("%#v", released)
 	}
-	read, _ := liveSyncResponse(context.Background(), relay, envelope(core.RelayRequestReadSyncRange{PrepareID: prepared.PrepareID, File: "fields.json", Offset: 0, Len: 1}), &active, nil)
+	read := liveSyncResponse(relay, envelope(core.RelayRequestReadSyncRange{PrepareID: prepared.PrepareID, File: "fields.json", Offset: 0, Len: 1}), &active)
 	if _, isError := read.Body.(core.RelayResponseBodyError); !isError {
 		t.Fatalf("a released sync was read: %#v", read)
 	}
+	// Drive the connection's progress framing over multiple real file chunks.
+	rangePath := filepath.Join(root, "range-source")
+	if err := os.WriteFile(rangePath, bytes.Repeat([]byte("x"), 800000), 0600); err != nil {
+		t.Fatal(err)
+	}
+	relay.liveSync.Lock()
+	active = &preparedSync{id: "range", directory: filepath.Join(root, "range-staging"), paths: map[string]string{"file": rangePath}, permit: newLiveSyncPermit(&relay.liveSync)}
+	var wire bytes.Buffer
+	request := envelope(core.RelayRequestReadSyncRange{PrepareID: "range", File: "file", Len: 800000})
+	pending, ended, err := serveLiveSync(context.Background(), relay, make(chan connectionFrame), request, &wire, func() {}, "test", &active)
+	if err != nil || ended || pending != nil {
+		t.Fatalf("serve range: ended=%v err=%v", ended, err)
+	}
+	var last uint64
+	count := 0
+	var replyBytes uint64
+	for _, line := range strings.Split(strings.TrimSpace(wire.String()), "\n") {
+		var response core.RelayResponseEnvelope
+		if err := json.Unmarshal([]byte(line), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.RequestID != "test" {
+			t.Fatalf("request id %q", response.RequestID)
+		}
+		body, ok := response.Body.(core.RelayResponseBodyOk)
+		if !ok {
+			t.Fatalf("response %#v", response)
+		}
+		if update, ok := body.Payload.(core.RelayResponsePayloadLiveSyncProgress); ok {
+			if update.Step <= last || replyBytes != 0 {
+				t.Fatalf("progress %#v", update)
+			}
+			if update.Phase == "reply" {
+				replyBytes = update.ReplyBytes
+			} else if update.Phase != "read" || update.ReplyBytes != 0 {
+				t.Fatalf("progress %#v", update)
+			}
+			last = update.Step
+			count++
+		} else if _, ok := body.Payload.(core.RelayResponsePayloadSyncRange); !ok || replyBytes != uint64(len(line)+1) {
+			t.Fatalf("response %#v, announced %d actual %d", response, replyBytes, len(line)+1)
+		}
+	}
+	if count == 0 {
+		t.Fatal("no progress frames")
+	}
+	active.drop()
+	active = nil
+	launch["environment"] = map[string]string{}
+	launch["handback_tool"] = false
+	writeLaunch()
+	fakeDir := filepath.Join(temp, "fake-bin")
+	if err := os.Mkdir(fakeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	pidfile := filepath.Join(temp, "git-pid")
+	if err := os.WriteFile(filepath.Join(fakeDir, "git"), []byte("#!/bin/sh\necho $$ > \"$FAKE_GIT_PID\"\nexec sleep 30\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_GIT_PID", pidfile)
+	t.Setenv("PATH", fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Fill the server's socket buffer with progress while the peer never
+	// reads, then half-close only its request direction.
+	for i := 0; i < 2000; i++ {
+		if err := os.WriteFile(filepath.Join(reportDirectory, fmt.Sprintf("bulk-%04d", i)), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server, client := runtimeRelayPair(t)
+	if err := server.SetWriteBuffer(1024); err != nil {
+		t.Fatal(err)
+	}
+	fatal, _ := fatalReports()
+	task := core.Spawn(func() error {
+		return serveClientWithMemory(context.Background(), server, relay, runtimeRelayDroppedWake(), testCredentials(), defaultConnectionRuntime(), fatal)
+	})
+	request = envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: repositories, ReportDirectories: &[]string{reportDirectory}})
+	runtimeRelaySend(t, client, request)
+	deadline := time.After(10 * time.Second)
+	pid := 0
+	for pid == 0 {
+		select {
+		case <-deadline:
+			t.Fatal("fake git did not start")
+		default:
+		}
+		data, _ := os.ReadFile(pidfile)
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		time.Sleep(10 * time.Millisecond)
+	}
+	raw, err := server.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var writable bool
+	if err := raw.Control(func(fd uintptr) {
+		poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
+		_, err = unix.Poll(poll, 0)
+		writable = poll[0].Revents&unix.POLLOUT != 0
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if writable {
+		t.Fatal("progress did not fill the socket send buffer")
+	}
+	if err := client.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	_ = runtimeRelayJoin(t, task, "serve half-closed live sync")
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, 0); err == nil {
+		t.Fatalf("git pid %d survived", pid)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "sync-staging"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("staging remains: %v", entries)
+	}
+	if !relay.liveSync.TryLock() {
+		t.Fatal("permit remains held")
+	}
+	relay.liveSync.Unlock()
+	nextServer, nextClient := runtimeRelayPair(t)
+	nextTask := core.Spawn(func() error {
+		return serveClientWithMemory(context.Background(), nextServer, relay, runtimeRelayDroppedWake(), testCredentials(), defaultConnectionRuntime(), fatal)
+	})
+	request = envelope(core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}})
+	runtimeRelaySend(t, nextClient, request)
+	lines := bufio.NewReader(nextClient)
+	last = 0
+	count = 0
+	finished := false
+	prepareID = ""
+	replyBytes = 0
+	for !finished {
+		line, err := lines.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := runtimeRelayDecode(t, strings.TrimSuffix(line, "\n"))
+		if response.RequestID != request.RequestID {
+			t.Fatalf("request id %q", response.RequestID)
+		}
+		body, ok := response.Body.(core.RelayResponseBodyOk)
+		if !ok {
+			t.Fatalf("response %#v", response)
+		}
+		if update, ok := body.Payload.(core.RelayResponsePayloadLiveSyncProgress); ok {
+			if update.Step <= last || replyBytes != 0 {
+				t.Fatalf("progress %#v", update)
+			}
+			if update.Phase == "reply" {
+				replyBytes = update.ReplyBytes
+			} else if update.ReplyBytes != 0 {
+				t.Fatalf("progress %#v", update)
+			}
+			last = update.Step
+			count++
+		} else if prepared, ok := body.Payload.(core.RelayResponsePayloadSyncPrepared); ok {
+			prepareID = prepared.PrepareID
+			if replyBytes != uint64(len(line)) {
+				t.Fatalf("announced %d reply bytes; got %d", replyBytes, len(line))
+			}
+			finished = true
+		} else {
+			t.Fatalf("response %#v", response)
+		}
+	}
+	if count == 0 {
+		t.Fatal("no prepare progress")
+	}
+	// A sequential client sends each next request immediately after reading
+	// the prior reply, including while the writer completion is in flight.
+	nextReply := func(id string) core.RelayResponsePayload {
+		t.Helper()
+		for {
+			response := runtimeRelayReadResponse(t, lines)
+			if response.RequestID != id {
+				t.Fatalf("request ID: got %q want %q", response.RequestID, id)
+			}
+			body, ok := response.Body.(core.RelayResponseBodyOk)
+			if !ok {
+				t.Fatalf("response %#v", response)
+			}
+			if _, ok := body.Payload.(core.RelayResponsePayloadLiveSyncProgress); !ok {
+				return body.Payload
+			}
+		}
+	}
+	for iteration := 0; iteration < 200; iteration++ {
+		readID := fmt.Sprintf("read-%d", iteration)
+		runtimeRelaySend(t, nextClient, core.RelayRequestEnvelope{RequestID: readID, ProtocolVersion: core.RelayProtocolVersion, Request: core.RelayRequestReadSyncRange{PrepareID: prepareID, File: "fields.json", Len: 1}})
+		if payload := nextReply(readID); payload == nil {
+			t.Fatal("missing range")
+		} else if _, ok := payload.(core.RelayResponsePayloadSyncRange); !ok {
+			t.Fatalf("range reply %#v", payload)
+		}
+		releaseID := fmt.Sprintf("release-%d", iteration)
+		runtimeRelaySend(t, nextClient, core.RelayRequestEnvelope{RequestID: releaseID, ProtocolVersion: core.RelayProtocolVersion, Request: core.RelayRequestReleaseSync{PrepareID: prepareID}})
+		if payload := nextReply(releaseID); payload == nil {
+			t.Fatal("missing release")
+		} else if _, ok := payload.(core.RelayResponsePayloadSyncReleased); !ok {
+			t.Fatalf("release reply %#v", payload)
+		}
+		prepareRequestID := fmt.Sprintf("prepare-%d", iteration)
+		runtimeRelaySend(t, nextClient, core.RelayRequestEnvelope{RequestID: prepareRequestID, ProtocolVersion: core.RelayProtocolVersion, Request: core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{}}})
+		payload := nextReply(prepareRequestID)
+		value, ok := payload.(core.RelayResponsePayloadSyncPrepared)
+		if !ok {
+			t.Fatalf("prepare reply %#v", payload)
+		}
+		prepareID = value.PrepareID
+	}
+	if err := nextClient.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = runtimeRelayJoin(t, nextTask, "serve following live sync")
 }
 
 // Hard-won: #1868: a disconnected stalled capture kept the live-sync slot.
@@ -518,7 +785,15 @@ func TestStalledLiveSyncCaptureIsStoppedWhenTheConnectionEnds(t *testing.T) {
 	request := func(c *net.UnixConn, r *bufio.Reader, body core.RelayRequest) core.RelayResponseEnvelope {
 		t.Helper()
 		runtimeUnixSend(t, c, "test", body)
-		return runtimeUnixReceive(t, r, c)
+		for {
+			response := runtimeUnixReceive(t, r, c)
+			if body, ok := response.Body.(core.RelayResponseBodyOk); ok {
+				if _, progress := body.Payload.(core.RelayResponsePayloadLiveSyncProgress); progress {
+					continue
+				}
+			}
+			return response
+		}
 	}
 	repository := core.SyncRepository{ID: "primary", Checkout: repo, Primary: true}
 	prepare := func(c *net.UnixConn, r *bufio.Reader) core.RelayResponsePayloadSyncPrepared {

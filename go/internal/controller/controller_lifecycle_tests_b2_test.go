@@ -934,7 +934,7 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 	_, err = lease.ConnectionMut().Sync(ctx)
 	requireNoError(t, err)
 	lease.Release()
-	channels.Control.InstallSyncRepositoryProvider(func(string, *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
+	channels.Control.InstallSyncRepositoryProvider(func(context.Context, string, *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
 		return sessionruntime.SyncInputs{}, nil
 	})
 	controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}

@@ -169,7 +169,12 @@ type NativeSyncArtifact struct {
 // how each is transferred. A SQLite database is snapshotted into staging
 // rather than into memory.
 func CollectNativeSyncArtifacts(harness core.HarnessKind, home string, sessionID string, allowEmpty bool, staging string) ([]NativeSyncArtifact, error) {
-	artifacts, err := collectNativeArtifactsImpl(harness, home, sessionID, allowEmpty, nil, &staging)
+	return CollectNativeSyncArtifactsContext(context.Background(), harness, home, sessionID, allowEmpty, staging, func() {})
+}
+
+// CollectNativeSyncArtifactsContext observes selection and derived snapshots.
+func CollectNativeSyncArtifactsContext(ctx context.Context, harness core.HarnessKind, home, sessionID string, allowEmpty bool, staging string, progress func()) ([]NativeSyncArtifact, error) {
+	artifacts, err := collectNativeArtifactsImpl(harness, home, sessionID, allowEmpty, nil, &nativeSyncStaging{staging, ctx, progress})
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +213,13 @@ func collectNativeArtifactsCached(harness core.HarnessKind, home string, session
 	return collectNativeArtifactsImpl(harness, home, sessionID, allowEmpty, cache, nil)
 }
 
-func collectNativeArtifactsImpl(harness core.HarnessKind, home string, sessionID string, allowEmpty bool, cache *codexScanCache, staging *string) ([]core.NativeArtifact, error) {
+type nativeSyncStaging struct {
+	directory string
+	ctx       context.Context
+	progress  func()
+}
+
+func collectNativeArtifactsImpl(harness core.HarnessKind, home string, sessionID string, allowEmpty bool, cache *codexScanCache, staging *nativeSyncStaging) ([]core.NativeArtifact, error) {
 	if err := ValidateComponent(sessionID, "native session ID"); err != nil {
 		return nil, err
 	}
@@ -236,7 +247,7 @@ func collectNativeArtifactsImpl(harness core.HarnessKind, home string, sessionID
 		}
 	}
 	if harness == core.HarnessKindClaude {
-		if err := collectClaudeMemoryArtifacts(home, sessionID, &output); err != nil {
+		if err := collectClaudeMemoryArtifacts(home, sessionID, &output, staging); err != nil {
 			return nil, err
 		}
 	}
@@ -621,7 +632,7 @@ func kimiSourceWorkspace(relativePath string, sessionID string) (string, bool) {
 // transcript. On a LocalBare target the harness home is the user's real
 // `~/.claude`, which holds memory for every unrelated project; only the
 // session's own project memory may leave the machine.
-func collectClaudeMemoryArtifacts(home string, sessionID string, output *[]core.NativeArtifact) error {
+func collectClaudeMemoryArtifacts(home string, sessionID string, output *[]core.NativeArtifact, staging *nativeSyncStaging) error {
 	var slugs []string
 	for i := range *output {
 		if slug, ok := claudeSessionProjectSlug((*output)[i].RelativePath, sessionID); ok {
@@ -634,7 +645,11 @@ func collectClaudeMemoryArtifacts(home string, sessionID string, output *[]core.
 	for _, slug := range slices.Compact(slugs) {
 		root := core.Join(core.Join(core.Join(home, "projects"), slug), "memory")
 		if info, err := os.Stat(root); err == nil && info.IsDir() {
-			if err := collectClaudeMemoryTree(home, root, output); err != nil {
+			ctx, progress := context.Background(), func() {}
+			if staging != nil {
+				ctx, progress = staging.ctx, staging.progress
+			}
+			if err := collectClaudeMemoryTreeContext(ctx, progress, home, root, output); err != nil {
 				return err
 			}
 		}
@@ -660,6 +675,13 @@ func claudeSessionProjectSlug(relativePath string, sessionID string) (string, bo
 }
 
 func collectClaudeMemoryTree(home string, path string, output *[]core.NativeArtifact) error {
+	return collectClaudeMemoryTreeContext(context.Background(), func() {}, home, path, output)
+}
+
+func collectClaudeMemoryTreeContext(ctx context.Context, progress func(), home string, path string, output *[]core.NativeArtifact) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -673,7 +695,7 @@ func collectClaudeMemoryTree(home string, path string, output *[]core.NativeArti
 			return err
 		}
 		for _, entry := range entries {
-			if err := collectClaudeMemoryTree(home, core.Join(path, entry.Name()), output); err != nil {
+			if err := collectClaudeMemoryTreeContext(ctx, progress, home, core.Join(path, entry.Name()), output); err != nil {
 				return err
 			}
 		}
@@ -689,6 +711,7 @@ func collectClaudeMemoryTree(home string, path string, output *[]core.NativeArti
 	if err := validateRelativePath(relative); err != nil {
 		return err
 	}
+	progress()
 	*output = append(*output, core.NativeArtifact{
 		RelativePath: relative,
 		Data:         core.NativeArtifactDataFile(path),
@@ -697,7 +720,12 @@ func collectClaudeMemoryTree(home string, path string, output *[]core.NativeArti
 	return nil
 }
 
-func collectNativeTree(harness core.HarnessKind, home string, path string, sessionID string, insideSession bool, probe *codexProbeContext, output *[]core.NativeArtifact, staging *string) error {
+func collectNativeTree(harness core.HarnessKind, home string, path string, sessionID string, insideSession bool, probe *codexProbeContext, output *[]core.NativeArtifact, staging *nativeSyncStaging) error {
+	if staging != nil {
+		if err := staging.ctx.Err(); err != nil {
+			return err
+		}
+	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -720,6 +748,12 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 			return err
 		}
 		for _, entry := range entries {
+			if staging != nil {
+				if err := staging.ctx.Err(); err != nil {
+					return err
+				}
+				staging.progress()
+			}
 			if err := collectNativeTree(harness, home, core.Join(path, entry.Name()), sessionID, inside, probe, output, staging); err != nil {
 				return err
 			}
@@ -775,13 +809,13 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 	var data core.NativeArtifactData
 	if isSqliteNativeDatabase(harness, relative) && !(staging != nil && harness != core.HarnessKindOpenCode) {
 		if staging != nil {
-			staged := core.Join(*staging, relative)
+			staged := core.Join(staging.directory, relative)
 			if parent, ok := checkpointParent(staged); ok {
 				if err := os.MkdirAll(parent, 0o777); err != nil {
 					return err
 				}
 			}
-			snapshot, err := sqliteNativeDatabaseSnapshotFile(harness, path, staging)
+			snapshot, err := sqliteNativeDatabaseSnapshotFileContext(staging.ctx, staging.progress, harness, path, &staging.directory)
 			if err != nil {
 				return err
 			}
@@ -1079,9 +1113,14 @@ func sqliteNativeDatabaseSnapshot(harness core.HarnessKind, path string) ([]byte
 // temporary file, in staging when it is given. The caller closes and removes
 // it.
 func sqliteNativeDatabaseSnapshotFile(harness core.HarnessKind, path string, staging *string) (*os.File, error) {
+	return sqliteNativeDatabaseSnapshotFileContext(context.Background(), nil, harness, path, staging)
+}
+
+// A nil progress (a checkpoint export) copies the database in one backup
+// step; see sqliteCopyIntoContext.
+func sqliteNativeDatabaseSnapshotFileContext(ctx context.Context, progress func(), harness core.HarnessKind, path string, staging *string) (*os.File, error) {
 	if harness == core.HarnessKindOpenCode {
-		return sqliteSnapshotFileIn(path, "OpenCode", staging, func(copy *sql.Conn) error {
-			ctx := context.Background()
+		return sqliteSnapshotFileInContext(ctx, progress, path, "OpenCode", staging, func(copy *sql.Conn) error {
 			for _, table := range opencodeLoginTables {
 				var exists bool
 				if err := copy.QueryRowContext(ctx,
@@ -1101,7 +1140,7 @@ func sqliteNativeDatabaseSnapshotFile(harness core.HarnessKind, path string, sta
 			return err
 		})
 	}
-	return sqliteSnapshotFileIn(path, harness.DisplayName(), staging, func(*sql.Conn) error { return nil })
+	return sqliteSnapshotFileInContext(ctx, progress, path, harness.DisplayName(), staging, func(*sql.Conn) error { return nil })
 }
 
 // sqliteSnapshot is a consistent copy of a database a harness may be
@@ -1132,6 +1171,10 @@ func sqliteSnapshotFile(path string, label string, edit func(*sql.Conn) error) (
 // sqliteSnapshotFileIn is sqliteSnapshotFile with the temporary file made
 // in staging, when it is given.
 func sqliteSnapshotFileIn(path string, label string, staging *string, edit func(*sql.Conn) error) (*os.File, error) {
+	return sqliteSnapshotFileInContext(context.Background(), nil, path, label, staging, edit)
+}
+
+func sqliteSnapshotFileInContext(ctx context.Context, progress func(), path string, label string, staging *string, edit func(*sql.Conn) error) (*os.File, error) {
 	directory := ""
 	if staging != nil {
 		directory = *staging
@@ -1140,7 +1183,7 @@ func sqliteSnapshotFileIn(path string, label string, staging *string, edit func(
 	if err != nil {
 		return nil, fmt.Errorf("create %s snapshot file: %w", label, err)
 	}
-	if err := sqliteCopyInto(path, scratch.Name(), label, edit); err != nil {
+	if err := sqliteCopyIntoContext(ctx, progress, path, scratch.Name(), label, edit); err != nil {
 		removeSqliteSnapshotFile(scratch)
 		return nil, fmt.Errorf("snapshot %s database %s: %w", label, path, err)
 	}
@@ -1161,10 +1204,13 @@ const (
 )
 
 // sqliteCopyInto copies every page of the database at source into the
-// database file at destination in one backup step, then applies edit to the
+// database file at destination in page batches, then applies edit to the
 // copy and moves any log the copy keeps into its file.
 func sqliteCopyInto(source string, destination string, label string, edit func(*sql.Conn) error) error {
-	ctx := context.Background()
+	return sqliteCopyIntoContext(context.Background(), nil, source, destination, label, edit)
+}
+
+func sqliteCopyIntoContext(ctx context.Context, progress func(), source string, destination string, label string, edit func(*sql.Conn) error) error {
 	sourceDB, err := sql.Open("sqlite", core.SQLiteFileURI(source, "mode=ro"))
 	if err != nil {
 		return err
@@ -1179,9 +1225,26 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 	if _, err := sourceConn.ExecContext(ctx, "PRAGMA busy_timeout = 5000"); err != nil {
 		return err
 	}
+	// A live sync copies in batches, so a large copy reports progress and
+	// can stop between batches. SQLite restarts an incremental backup when
+	// another connection writes the source between steps, unless the source
+	// connection already holds a read transaction: the backup then reads that
+	// one snapshot in every step and closes only transactions it opened. So
+	// the copy holds one read transaction from the first page to the last,
+	// as the single-step copy does, and is consistent, write-ahead log
+	// included (#1870).
+	if progress != nil {
+		if _, err := sourceConn.ExecContext(ctx, "BEGIN"); err != nil {
+			return err
+		}
+		var tables int
+		if err := sourceConn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&tables); err != nil {
+			_, _ = sourceConn.ExecContext(context.Background(), "ROLLBACK")
+			return err
+		}
+	}
 	// SQLite's backup takes the destination as a path, whatever its
-	// encoding. Copying every page in one step reads them all in one
-	// transaction, so the copy is consistent, write-ahead log included.
+	// encoding.
 	err = sourceConn.Raw(func(driverConn any) error {
 		backuper, ok := driverConn.(interface {
 			NewBackup(string) (*sqlite.Backup, error)
@@ -1194,8 +1257,37 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 			return err
 		}
 		deadline := time.Now().Add(5 * time.Second)
+		// A caller that takes no progress (a checkpoint export) copies in
+		// one step.
+		batch := int32(64)
+		if progress == nil {
+			batch = -1
+		}
+		copiedMost := 0
 		for {
-			more, err := backup.Step(-1)
+			if err := ctx.Err(); err != nil {
+				backup.Finish()
+				return err
+			}
+			more, err := backup.Step(batch)
+			if err == nil {
+				copied := backup.PageCount() - backup.Remaining()
+				switch {
+				case copied > copiedMost:
+					copiedMost = copied
+					if progress != nil {
+						progress()
+					}
+				case copied < copiedMost:
+					// The held snapshot rules a restart out; one would make
+					// progress reports repeat the same pages.
+					backup.Finish()
+					return fmt.Errorf("%s's database backup restarted despite its read snapshot", label)
+				}
+				if more {
+					continue
+				}
+			}
 			if err == nil && !more {
 				break
 			}
@@ -1220,7 +1312,12 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 			}
 			// A writer held the database; wait it out, briefly.
 			if time.Now().Before(deadline) {
-				time.Sleep(50 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					backup.Finish()
+					return ctx.Err()
+				case <-time.After(50 * time.Millisecond):
+				}
 				continue
 			}
 			_ = backup.Finish()
@@ -1228,6 +1325,12 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 		}
 		return backup.Finish()
 	})
+	if progress != nil {
+		// The snapshot only read; ending it cannot lose anything.
+		if _, rollbackErr := sourceConn.ExecContext(context.Background(), "ROLLBACK"); rollbackErr != nil && err == nil {
+			err = fmt.Errorf("end %s snapshot read: %w", label, rollbackErr)
+		}
+	}
 	if err != nil {
 		return err
 	}

@@ -526,17 +526,25 @@ while True:
 	if _, err := stream.Write(append(prepare, '\n')); err != nil {
 		t.Fatal(err)
 	}
-	line, err := reader.ReadBytes('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A protocol-117 worker may write live_sync_progress frames first.
 	var response core.RelayResponseEnvelope
-	if err := json.Unmarshal(line, &response); err != nil {
-		t.Fatal(err)
-	}
-	prepared, ok := response.Body.(core.RelayResponseBodyOk)
-	if !ok {
-		t.Fatalf("prepare response: %+v", response.Body)
+	var prepared core.RelayResponseBodyOk
+	for {
+		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(line, &response); err != nil {
+			t.Fatal(err)
+		}
+		var ok bool
+		prepared, ok = response.Body.(core.RelayResponseBodyOk)
+		if !ok {
+			t.Fatalf("prepare response: %+v", response.Body)
+		}
+		if _, progress := prepared.Payload.(core.RelayResponsePayloadLiveSyncProgress); !progress {
+			break
+		}
 	}
 	syncPrepared, ok := prepared.Payload.(core.RelayResponsePayloadSyncPrepared)
 	if !ok {
@@ -635,7 +643,7 @@ while True:
 	guard.Release()
 
 	// Hold the actor's sync slot until its final request has been processed.
-	actor := liveSyncRealWorkerStartActor(t, target, func(_ string, repositories *[]core.SyncRepository) (SyncInputs, error) {
+	actor := liveSyncRealWorkerStartActor(t, target, func(_ context.Context, _ string, repositories *[]core.SyncRepository) (SyncInputs, error) {
 		if repositories == nil {
 			return SyncInputsFromRepositories([]core.SyncRepository{}), nil
 		}
@@ -690,7 +698,7 @@ while True:
 	setPublishHook(&livePublishHook{started: started, release: release})
 	beforeRecord, _ := liveSyncRealWorkerPublished(t)
 	before := beforeRecord.Generation
-	actor = liveSyncRealWorkerStartActor(t, target, func(_ string, selected *[]core.SyncRepository) (SyncInputs, error) {
+	actor = liveSyncRealWorkerStartActor(t, target, func(_ context.Context, _ string, selected *[]core.SyncRepository) (SyncInputs, error) {
 		if selected != nil {
 			return SyncInputsFromRepositories(*selected), nil
 		}
@@ -747,18 +755,14 @@ while True:
 	if manifest.Trigger != "survives-attach" {
 		t.Fatalf("trigger %q, want survives-attach", manifest.Trigger)
 	}
-	generation := receipt.Generation
 	workerFieldsOrdinal := receipt.WorkerFieldsOrdinal
 	if _, _, ok := actor.slot.StartTurn(); ok {
 		t.Fatal("the receipt did not hold the sync slot")
 	}
 	receipt.SyncExclusion.Release()
-	attached := liveSyncRealWorkerWaitForGeneration(t, generation)
-	if attached.Trigger != "attach" {
-		t.Fatalf("trigger %q, want attach", attached.Trigger)
-	}
-	if !liveSyncRealWorkerHasFile(attached, "git/primary/pack") {
-		t.Fatal("the attach sync carried no Git pack")
+	// The full final capture already covers the queued attach sync.
+	if !liveSyncRealWorkerHasFile(manifest, "git/primary/pack") {
+		t.Fatal("the final sync carried no Git pack")
 	}
 	projection, _, err := store.LoadMaterializedActorProjection(SessionID)
 	if err != nil || projection == nil {

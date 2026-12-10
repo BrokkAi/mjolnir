@@ -291,3 +291,56 @@ func TestLiveSyncLargeAppendReadsOnlyTailAndNewBytes(t *testing.T) {
 		t.Fatalf("read %d bytes, want %d", input.bytes, int(AppendRewriteWindow)+9)
 	}
 }
+
+// A write between backup batches would restart SQLite's incremental
+// backup. The live-sync copy holds one read snapshot instead, so it reports
+// steady progress, finishes, and copies the database as of its start
+// (#1870).
+func TestSqliteCopyHoldsOneSnapshotWhileAnotherConnectionWrites(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source.db")
+	writer, err := sql.Open("sqlite", core.SQLiteFileURI(source, "_pragma=busy_timeout(5000)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	writer.SetMaxOpenConns(1)
+	if _, err := writer.Exec("PRAGMA journal_mode = WAL; PRAGMA page_size = 4096; CREATE TABLE t (n INTEGER, body BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	// About 640 pages: ten batches of 64.
+	for n := 0; n < 640; n++ {
+		if _, err := writer.Exec("INSERT INTO t VALUES (?, zeroblob(3500))", n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reports, writes := 0, 0
+	progress := func() {
+		reports++
+		// A write after every batch: without the snapshot each one restarts
+		// the backup, which never reaches the end.
+		if _, err := writer.Exec("INSERT INTO t VALUES (-1, zeroblob(3500))"); err != nil {
+			t.Error(err)
+		}
+		writes++
+	}
+	destination := filepath.Join(dir, "copy.db")
+	if err := sqliteCopyIntoContext(t.Context(), progress, source, destination, "test", func(*sql.Conn) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if writes < 5 || reports > 20 {
+		t.Fatalf("%d writes during the copy, %d progress reports", writes, reports)
+	}
+	copied, err := sql.Open("sqlite", core.SQLiteFileURI(destination, "mode=ro"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer copied.Close()
+	var count int
+	if err := copied.QueryRow("SELECT count(*) FROM t").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 640 {
+		t.Fatalf("copy has %d rows, want the 640 of its snapshot", count)
+	}
+}

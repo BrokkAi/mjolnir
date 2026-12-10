@@ -1262,3 +1262,25 @@ func TestDesynchronizedDetailUnreadableHistoryFlag(t *testing.T) {
 		t.Fatalf("flagged detail missing the flag: %s", flagged)
 	}
 }
+
+func TestLiveSyncProgressWireRoundTrip(t *testing.T) {
+	expected := RelayResponseEnvelope{RequestID: "r", ProtocolVersion: RelayLiveSyncProgressProtocol, Body: RelayResponseBodyOk{Payload: RelayResponsePayloadLiveSyncProgress{Step: 12, Phase: "git:repo", ReplyBytes: 4096}}}
+	encoded, err := SerdeJSON(expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got RelayResponseEnvelope
+	if err = json.Unmarshal(encoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(expected, got) {
+		t.Fatalf("round trip: %#v", got)
+	}
+	invalid := bytes.Replace(encoded, []byte(`"step":12,`), nil, 1)
+	if bytes.Equal(invalid, encoded) {
+		t.Fatal("step not found")
+	}
+	if err = json.Unmarshal(invalid, &got); err == nil {
+		t.Fatal("missing step accepted")
+	}
+}

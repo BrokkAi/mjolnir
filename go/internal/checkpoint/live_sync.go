@@ -39,13 +39,21 @@ type PreparedFile struct {
 // including committed WAL pages, by reading the database's sqlite_dbpage
 // table, and stages only the pages whose hashes differ from the known ones.
 func PrepareSqliteDirect(path string, source string, staged string, known *core.KnownFile) (PreparedFile, error) {
-	return prepareSqliteDirectWithSnapshot(path, source, staged, known, func() {})
+	return PrepareSqliteDirectContext(context.Background(), path, source, staged, known, func() {})
+}
+
+// PrepareSqliteDirectContext reports page-scan work and cancels between pages.
+func PrepareSqliteDirectContext(ctx context.Context, path, source, staged string, known *core.KnownFile, progress func()) (PreparedFile, error) {
+	return prepareSqliteDirectObserved(ctx, path, source, staged, known, func() {}, progress)
 }
 
 // prepareSqliteDirectWithSnapshot runs snapshot once the read transaction
 // holds its snapshot, before any page is read.
 func prepareSqliteDirectWithSnapshot(path string, source string, staged string, known *core.KnownFile, snapshot func()) (PreparedFile, error) {
-	ctx := context.Background()
+	return prepareSqliteDirectObserved(context.Background(), path, source, staged, known, snapshot, func() {})
+}
+
+func prepareSqliteDirectObserved(ctx context.Context, path, source, staged string, known *core.KnownFile, snapshot func(), progress func()) (PreparedFile, error) {
 	db, err := sql.Open("sqlite", core.SQLiteFileURI(source, "mode=ro"))
 	if err != nil {
 		return PreparedFile{}, fmt.Errorf("open SQLite database %s: %w", source, err)
@@ -95,6 +103,9 @@ func prepareSqliteDirectWithSnapshot(path string, source string, staged string, 
 	changed := []uint32{}
 	index := uint32(0)
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return PreparedFile{}, err
+		}
 		var pgno uint32
 		var page []byte
 		if err := rows.Scan(&pgno, &page); err != nil {
@@ -115,6 +126,9 @@ func prepareSqliteDirectWithSnapshot(path string, source string, staged string, 
 			changed = append(changed, index)
 		}
 		index++
+		if index%64 == 0 {
+			progress()
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return PreparedFile{}, err
@@ -145,7 +159,7 @@ func readExact(input io.Reader, buffer []byte) error {
 	return nil
 }
 
-func hashRange(file io.ReadSeeker, offset uint64, length uint64) (string, error) {
+func hashRange(ctx context.Context, progress func(), file io.ReadSeeker, offset uint64, length uint64) (string, error) {
 	if _, err := file.Seek(int64(offset), io.SeekStart); err != nil {
 		return "", err
 	}
@@ -154,10 +168,14 @@ func hashRange(file io.ReadSeeker, offset uint64, length uint64) (string, error)
 	buffer := make([]byte, 65536)
 	remaining := length
 	for remaining > 0 {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		count, err := input.Read(buffer)
 		if count > 0 {
 			hash.Write(buffer[:count])
 			remaining -= uint64(count)
+			progress()
 			continue
 		}
 		if err != nil && err != io.EOF {
@@ -172,11 +190,15 @@ func hashRange(file io.ReadSeeker, offset uint64, length uint64) (string, error)
 // from to size, or nil when the saved tail no longer matches, so the file
 // was replaced or rewritten. Only the saved tail and the new bytes are read.
 func appendDelta(input io.ReadSeeker, from uint64, size uint64, tailSha256 string) (core.SyncFileDelta, error) {
+	return appendDeltaContext(context.Background(), func() {}, input, from, size, tailSha256)
+}
+
+func appendDeltaContext(ctx context.Context, progress func(), input io.ReadSeeker, from, size uint64, tailSha256 string) (core.SyncFileDelta, error) {
 	if from > size {
 		return nil, nil
 	}
 	window := min(from, AppendRewriteWindow)
-	hash, err := hashRange(input, from-window, window)
+	hash, err := hashRange(ctx, progress, input, from-window, window)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +208,7 @@ func appendDelta(input io.ReadSeeker, from uint64, size uint64, tailSha256 strin
 	if from == size {
 		return core.SyncFileDeltaUnchanged{}, nil
 	}
-	rangeHash, err := hashRange(input, from, size-from)
+	rangeHash, err := hashRange(ctx, progress, input, from, size-from)
 	if err != nil {
 		return nil, err
 	}
@@ -197,6 +219,14 @@ func appendDelta(input io.ReadSeeker, from uint64, size uint64, tailSha256 strin
 // consistent staged backup; changed pages are written sparsely at their
 // database offsets.
 func PrepareFile(path string, source string, staged string, syncType core.SyncType, known *core.KnownFile) (PreparedFile, error) {
+	return PrepareFileContext(context.Background(), path, source, staged, syncType, known, func() {})
+}
+
+// PrepareFileContext reports real copy, hashing and page-scan work.
+func PrepareFileContext(ctx context.Context, path, source, staged string, syncType core.SyncType, known *core.KnownFile, progress func()) (PreparedFile, error) {
+	if err := ctx.Err(); err != nil {
+		return PreparedFile{}, err
+	}
 	input, err := core.NativeArtifactDataOpenFile(source)
 	if err != nil {
 		return PreparedFile{}, fmt.Errorf("open %s: %w", source, err)
@@ -222,7 +252,7 @@ func PrepareFile(path string, source string, staged string, syncType core.SyncTy
 		if known != nil {
 			if state, ok := known.State.(core.KnownFileStateAppend); ok &&
 				id != nil && known.Inode != nil && *known.Inode == *id {
-				if appended, err = appendDelta(input, state.Len, size, state.TailSha256); err != nil {
+				if appended, err = appendDeltaContext(ctx, progress, input, state.Len, size, state.TailSha256); err != nil {
 					return PreparedFile{}, err
 				}
 			}
@@ -230,11 +260,11 @@ func PrepareFile(path string, source string, staged string, syncType core.SyncTy
 		if appended != nil {
 			readPath = source
 			delta = appended
-		} else if delta, err = stageWhole(input, staged); err != nil {
+		} else if delta, err = stageWhole(ctx, progress, input, staged); err != nil {
 			return PreparedFile{}, err
 		}
 	case core.SyncTypeWholeFile:
-		whole, err := stageWhole(input, staged)
+		whole, err := stageWhole(ctx, progress, input, staged)
 		if err != nil {
 			return PreparedFile{}, err
 		}
@@ -247,7 +277,7 @@ func PrepareFile(path string, source string, staged string, syncType core.SyncTy
 			}
 		}
 	case core.SyncTypeSqlitePages:
-		if delta, err = preparePages(input, metadata.Size(), staged, known); err != nil {
+		if delta, err = preparePages(ctx, progress, input, metadata.Size(), staged, known); err != nil {
 			return PreparedFile{}, err
 		}
 	default:
@@ -261,7 +291,7 @@ func PrepareFile(path string, source string, staged string, syncType core.SyncTy
 
 // preparePages writes the pages of a staged SQLite backup that differ from
 // the known page hashes into staged, at their database offsets.
-func preparePages(input *os.File, length int64, staged string, known *core.KnownFile) (core.SyncFileDelta, error) {
+func preparePages(ctx context.Context, progress func(), input *os.File, length int64, staged string, known *core.KnownFile) (core.SyncFileDelta, error) {
 	header := make([]byte, 100)
 	if err := readExact(input, header); err != nil {
 		return nil, err
@@ -305,6 +335,9 @@ func preparePages(input *os.File, length int64, staged string, known *core.Known
 	page := make([]byte, pageSize)
 	changed := []uint32{}
 	for index := uint32(0); index < pageCount; index++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if err := readExact(input, page); err != nil {
 			return nil, err
 		}
@@ -319,11 +352,14 @@ func preparePages(input *os.File, length int64, staged string, known *core.Known
 			}
 			changed = append(changed, index)
 		}
+		if (index+1)%64 == 0 {
+			progress()
+		}
 	}
 	return core.SyncFileDeltaPages{PageSize: pageSize, PageCount: pageCount, Changed: changed}, nil
 }
 
-func stageWhole(input *os.File, staged string) (core.SyncFileDelta, error) {
+func stageWhole(ctx context.Context, progress func(), input *os.File, staged string) (core.SyncFileDelta, error) {
 	if _, err := input.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
@@ -331,7 +367,7 @@ func stageWhole(input *os.File, staged string) (core.SyncFileDelta, error) {
 	if err != nil {
 		return nil, err
 	}
-	length, err := io.Copy(out, input)
+	length, err := io.CopyBuffer(out, &progressReader{ctx: ctx, input: input, progress: progress}, make([]byte, 65536))
 	if err != nil {
 		out.Close()
 		return nil, err
@@ -344,11 +380,28 @@ func stageWhole(input *os.File, staged string) (core.SyncFileDelta, error) {
 		return nil, err
 	}
 	defer copied.Close()
-	sha, err := hashRange(copied, 0, uint64(length))
+	sha, err := hashRange(ctx, progress, copied, 0, uint64(length))
 	if err != nil {
 		return nil, err
 	}
 	return core.SyncFileDeltaWhole{Len: uint64(length), Sha256: sha}, nil
+}
+
+type progressReader struct {
+	ctx      context.Context
+	input    io.Reader
+	progress func()
+}
+
+func (r *progressReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := r.input.Read(p)
+	if n > 0 {
+		r.progress()
+	}
+	return n, err
 }
 
 // TrimAppendLog discards a partial trailing record when recovering a JSONL

@@ -514,7 +514,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		return struct{}{}
 	})
 	syncRuntime := weak.Make(state)
-	managerControl.InstallSyncRepositoryProvider(func(id string, repositories *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
+	managerControl.InstallSyncRepositoryProvider(func(ctx context.Context, id string, repositories *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
 		runtime := syncRuntime.Value()
 		if runtime == nil {
 			return sessionruntime.SyncInputs{}, errors.New("daemon stopped before repository resolution")
@@ -523,7 +523,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			source := owner.controller()
 			return controller.Controller{Config: core.DeepClone(source.Config), State: source.State}
 		})
-		return synced.LiveSyncInputs(id, core.ProcessExecutor{}, repositories)
+		return synced.LiveSyncInputs(id, core.NewCancellableProcessExecutor(&atomic.Bool{}).WithCancellation(ctx), repositories)
 	})
 	failureRuntime := weak.Make(state)
 	managerControl.InstallHarnessFailureHandler(func(ctx context.Context, id string, failure sessionruntime.HarnessStartupFailure) (bool, error) {

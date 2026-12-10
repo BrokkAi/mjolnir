@@ -23,9 +23,11 @@ func duplexRelayClient(controller net.Conn, sessionID string) *RelayClient {
 // duplexRelayClientAt is a duplex client that negotiated protocolVersion
 // (Rust's `duplex_relay_client_at`).
 func duplexRelayClientAt(controller net.Conn, sessionID string, protocolVersion uint32) *RelayClient {
+	output, activity := relayOutputReader(controller)
 	return &RelayClient{
 		input:                controller,
-		output:               bufio.NewReader(controller),
+		output:               output,
+		readActivity:         activity,
 		outputCloser:         controller,
 		requestTimeout:       relayRPCTimeout,
 		nextRequest:          1,

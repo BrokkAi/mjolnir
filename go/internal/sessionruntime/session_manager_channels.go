@@ -37,7 +37,7 @@ func SyncInputsFromRepositories(repositories []core.SyncRepository) SyncInputs {
 // session manager. A nil repositories argument (Rust's None) resolves them
 // through the provider; a non-nil one uses exactly the supplied list,
 // including an empty list for native-only capture.
-type SyncRepositoryProvider func(sessionID string, repositories *[]core.SyncRepository) (SyncInputs, error)
+type SyncRepositoryProvider func(ctx context.Context, sessionID string, repositories *[]core.SyncRepository) (SyncInputs, error)
 
 // SessionManagerUpdate is one session's latest view.
 type SessionManagerUpdate struct {
@@ -788,23 +788,23 @@ func CoalescedUpdateChannel() (CoalescedUpdateSender, *SessionManagerUpdates) {
 	modelPolicies, _ := async.NewWatch(map[string]SessionModelPolicy{})
 	cpu, _ := async.NewWatch(SessionCpuTable{})
 	return CoalescedUpdateSender{
-		SessionGate:         core.NewRecoveryGate(),
-		CredentialWakes:     NewCredentialWakes(),
-		HarnessFailure:      &async.OnceLock[HarnessFailureHandler]{},
-		GuardianStage1:      &async.OnceLock[GuardianStage1]{},
-		GuardianStats:       &async.OnceLock[GuardianStatsRecorder]{},
-		SyncRepositories:    &async.OnceLock[SyncRepositoryProvider]{},
-		PendingObservations: &pendingObservations{items: map[string]core.SharedSnapshot[core.RelayOperationalState]{}},
-		LastRawOptions:      &lastRawOptions{},
-		ModelPolicies:       modelPolicies,
-		CPU:                 cpu,
-		producers:           &producerRegistry{tokens: map[string]*producerIdentity{}},
-		Mailbox:             mailbox,
-		Wake:                wake,
-	}, &SessionManagerUpdates{
-		Mailbox: mailbox,
-		Wake:    wakes,
-	}
+			SessionGate:         core.NewRecoveryGate(),
+			CredentialWakes:     NewCredentialWakes(),
+			HarnessFailure:      &async.OnceLock[HarnessFailureHandler]{},
+			GuardianStage1:      &async.OnceLock[GuardianStage1]{},
+			GuardianStats:       &async.OnceLock[GuardianStatsRecorder]{},
+			SyncRepositories:    &async.OnceLock[SyncRepositoryProvider]{},
+			PendingObservations: &pendingObservations{items: map[string]core.SharedSnapshot[core.RelayOperationalState]{}},
+			LastRawOptions:      &lastRawOptions{},
+			ModelPolicies:       modelPolicies,
+			CPU:                 cpu,
+			producers:           &producerRegistry{tokens: map[string]*producerIdentity{}},
+			Mailbox:             mailbox,
+			Wake:                wake,
+		}, &SessionManagerUpdates{
+			Mailbox: mailbox,
+			Wake:    wakes,
+		}
 }
 
 // updateWakeCapacity is the capacity of the update wake channel (Rust: 1; the

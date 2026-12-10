@@ -110,6 +110,7 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 		return FinalSyncReceipt{}, fmt.Errorf("cannot perform final live sync for %s: the session's worker must be running and registered as its desired target", sessionID)
 	}
 	reply, response := async.NewOneshot[async.Result[FinalSyncReceipt]]()
+	defer response.Drop()
 	if err := actor.Commands.Send(ctx, ActorCommandFinalLiveSync{
 		Trigger:      trigger,
 		Repositories: repositories,
@@ -120,6 +121,12 @@ func (c SessionManagerControl) FinalLiveSync(ctx context.Context, sessionID stri
 	}
 	result, err := response.Recv(ctx)
 	if err != nil {
+		// A reply can win the send concurrently with cancellation. Once the
+		// receiver is dropped, either we own that receipt or the sender does.
+		response.Drop()
+		if received, pending, recvErr := response.TryRecv(); !pending && recvErr == nil && received.Value.SyncExclusion != nil {
+			received.Value.SyncExclusion.Release()
+		}
 		return FinalSyncReceipt{}, fmt.Errorf("session actor stopped during final live sync: %w", err)
 	}
 	return result.Value, result.Err

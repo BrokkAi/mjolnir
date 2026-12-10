@@ -8,12 +8,46 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
+
+// relayReadActivity is what a relay client's output reader observed: a
+// signal for each read that returned bytes, and the running byte count.
+type relayReadActivity struct {
+	signal   chan struct{}
+	received atomic.Uint64
+}
+
+// relayActivityReader observes bytes before they enter the buffered frame
+// reader, so a reply frame that moves slowly over the transport shows that
+// it is moving.
+type relayActivityReader struct {
+	reader   io.Reader
+	activity *relayReadActivity
+}
+
+func (r relayActivityReader) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	if n > 0 {
+		r.activity.received.Add(uint64(n))
+		select {
+		case r.activity.signal <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
+func relayOutputReader(reader io.Reader) (*bufio.Reader, *relayReadActivity) {
+	activity := &relayReadActivity{signal: make(chan struct{}, 1)}
+	return bufio.NewReaderSize(relayActivityReader{reader, activity}, 8192), activity
+}
 
 // logRelayClientFailure keeps per-request diagnostics at debug. The session
 // actor owns reachability transitions; logging here would warn again for

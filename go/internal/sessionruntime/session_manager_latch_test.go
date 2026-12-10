@@ -6,6 +6,7 @@ package sessionruntime
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -261,7 +262,7 @@ func TestFinalLiveSyncManagedWorker105FailsWaiter(t *testing.T) {
 	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
 	updates, _ := CoalescedUpdateChannel()
 	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
-	var provider SyncRepositoryProvider = func(string, *[]core.SyncRepository) (SyncInputs, error) {
+	var provider SyncRepositoryProvider = func(context.Context, string, *[]core.SyncRepository) (SyncInputs, error) {
 		return SyncInputsFromRepositories([]core.SyncRepository{{ID: "repo", Checkout: "/repo", Primary: true, Managed: true}}), nil
 	}
 	if !updates.SyncRepositories.Set(provider) {
@@ -366,4 +367,232 @@ func TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing(t *testing.T) {
 	}
 	retirementTx.SendReplace(true)
 	<-done
+}
+
+func TestFinalLiveSyncCancelRunningReleasesSlot(t *testing.T) {
+	const child = "MJ_TEST_FINAL_CANCEL_RUNNING"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestFinalLiveSyncCancelRunningReleasesSlot")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterLatchSession(t)
+	current := core.RelayProtocolVersion
+	actor := smStartActor(t, smLatchTarget(t, t.TempDir(), "", &current))
+	smWaitConnected(t, actor)
+	slot := actor.sender.SessionGate.ProjectMemorySyncSlot(core.LatchRelaySession)
+	hold, err := slot.Checkpoint(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	cancelled := make(chan struct{})
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	actor.sender.SyncRepositories.Set(func(ctx context.Context, _ string, _ *[]core.SyncRepository) (SyncInputs, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		close(cancelled)
+		<-release
+		return SyncInputs{}, ctx.Err()
+	})
+	response := smFinalSync(t, actor.commands)
+	handle := &ManagedSessionHandle{SessionID: core.LatchRelaySession, Commands: actor.commands, Releases: actor.releases, View: actor.view}
+	if err := handle.SyncNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	hold.Release()
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("final sync did not start")
+	}
+	response.Drop()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	select {
+	case <-cancelled:
+	case <-ctx.Done():
+		t.Fatal("provider did not see cancellation")
+	}
+	if guard, ok := slot.TryExclusive(); ok {
+		guard.Release()
+		t.Fatal("slot released before provider returned")
+	}
+	close(release)
+	if err := slot.WaitAvailable(ctx); err != nil {
+		t.Fatalf("cancelled sync retained slot: %v", err)
+	}
+	guard, ok := slot.TryExclusive()
+	if !ok {
+		t.Fatal("slot not available after cancellation")
+	}
+	guard.Release()
+	actor.retirement.SendReplace(true)
+	<-actor.done
+}
+
+func TestFinalLiveSyncCancelQueuedBehindSlot(t *testing.T) {
+	const child = "MJ_TEST_FINAL_CANCEL_QUEUED"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestFinalLiveSyncCancelQueuedBehindSlot")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterLatchSession(t)
+	current := core.RelayProtocolVersion
+	actor := smStartActor(t, smLatchTarget(t, t.TempDir(), "", &current))
+	smWaitConnected(t, actor)
+	slot := actor.sender.SessionGate.ProjectMemorySyncSlot(core.LatchRelaySession)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	guard, err := slot.Checkpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	actor.sender.SyncRepositories.Set(func(context.Context, string, *[]core.SyncRepository) (SyncInputs, error) {
+		calls.Add(1)
+		return SyncInputs{}, fmt.Errorf("provider sentinel")
+	})
+	abandoned := smFinalSync(t, actor.commands)
+	handle := &ManagedSessionHandle{SessionID: core.LatchRelaySession, Commands: actor.commands, Releases: actor.releases, View: actor.view}
+	if err := handle.SyncNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	abandoned.Drop()
+	if err := handle.SyncNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	next := smFinalSync(t, actor.commands)
+	guard.Release()
+	answer := smMustRecv(t, next, 10*time.Second, "the next final sync must finish")
+	if answer.Err == nil || !strings.Contains(answer.Err.Error(), "provider sentinel") {
+		t.Fatalf("next sync: %v", answer.Err)
+	}
+	actor.retirement.SendReplace(true)
+	<-actor.done
+	if count := calls.Load(); count != 1 {
+		t.Fatalf("provider called %d times, want only the next final sync", count)
+	}
+}
+
+func TestFinalLiveSyncCancelPreservesQueuedOrdinarySync(t *testing.T) {
+	const child = "MJ_TEST_FINAL_CANCEL_PRESERVES_ORDINARY"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestFinalLiveSyncCancelPreservesQueuedOrdinarySync")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterLatchSession(t)
+	current := core.RelayProtocolVersion
+	actor := smStartActor(t, smLatchTarget(t, t.TempDir(), "", &current))
+	smWaitConnected(t, actor)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	slot := actor.sender.SessionGate.ProjectMemorySyncSlot(core.LatchRelaySession)
+	guard, err := slot.Checkpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	calls := make(chan bool, 2)
+	actor.sender.SyncRepositories.Set(func(_ context.Context, _ string, selected *[]core.SyncRepository) (SyncInputs, error) {
+		calls <- selected == nil
+		return SyncInputs{}, fmt.Errorf("provider sentinel")
+	})
+	handle := &ManagedSessionHandle{SessionID: core.LatchRelaySession, Commands: actor.commands, Releases: actor.releases, View: actor.view}
+	admission := smEnterSuspend(t)
+	lease, err := handle.LeaseConnection(ctx, admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Returning the connection delivers the same trigger that a settled turn sets.
+	ordinary := "turn_settled"
+	lease.ConnectionMut().liveSyncTrigger = &ordinary
+	lease.Release()
+	admission.Release()
+	if err := handle.SyncNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reply, response := async.NewOneshot[async.Result[FinalSyncReceipt]]()
+	repositories := []core.SyncRepository{}
+	if err := actor.commands.Send(ctx, ActorCommandFinalLiveSync{Trigger: "cancelled-final", Repositories: &repositories, Reply: reply}); err != nil {
+		t.Fatal(err)
+	}
+	if err := handle.SyncNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	response.Drop()
+	if err := handle.SyncNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	guard.Release()
+	select {
+	case ordinary := <-calls:
+		if !ordinary {
+			t.Fatal("cancelled final sync ran instead of ordinary sync")
+		}
+	case <-ctx.Done():
+		t.Fatal("ordinary sync did not run")
+	}
+	actor.retirement.SendReplace(true)
+	<-actor.done
+	select {
+	case <-calls:
+		t.Fatal("unexpected additional sync ran")
+	default:
+	}
+}
+
+func TestFinalLiveSyncCancelWithoutConnection(t *testing.T) {
+	const child = "MJ_TEST_FINAL_CANCEL_DISCONNECTED"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestFinalLiveSyncCancelWithoutConnection")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterLatchSession(t)
+	current := core.RelayProtocolVersion
+	actor := smStartActor(t, smLatchTarget(t, t.TempDir(), "", &current))
+	smWaitConnected(t, actor)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	handle := &ManagedSessionHandle{SessionID: core.LatchRelaySession, Commands: actor.commands, Releases: actor.releases, View: actor.view}
+	admission := smEnterSuspend(t)
+	lease, err := handle.LeaseConnection(ctx, admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	actor.sender.SyncRepositories.Set(func(context.Context, string, *[]core.SyncRepository) (SyncInputs, error) {
+		calls.Add(1)
+		return SyncInputs{}, fmt.Errorf("provider sentinel")
+	})
+	abandoned := smFinalSync(t, actor.commands)
+	_ = handle.SyncNow(ctx) // Barrier: the final request has entered the actor.
+	abandoned.Drop()
+	_ = handle.SyncNow(ctx) // Barrier: the actor has processed cancellation.
+	next := smFinalSync(t, actor.commands)
+	lease.Release()
+	answer := smMustRecv(t, next, 10*time.Second, "the next final sync must finish")
+	if answer.Err == nil || !strings.Contains(answer.Err.Error(), "provider sentinel") {
+		t.Fatalf("next sync: %v", answer.Err)
+	}
+	admission.Release()
+	actor.retirement.SendReplace(true)
+	<-actor.done
+	if count := calls.Load(); count != 1 {
+		t.Fatalf("provider called %d times, want only the next final sync", count)
+	}
 }

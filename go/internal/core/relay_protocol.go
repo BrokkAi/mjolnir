@@ -4271,6 +4271,41 @@ func (v RelayResponsePayloadLiveBaselineWaiting) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("type", "data", "live_baseline_waiting", plain(v))
 }
 
+// RelayResponsePayloadLiveSyncProgress is an intermediate frame a worker
+// writes while it still works on a PrepareSync or ReadSyncRange (protocol
+// RelayLiveSyncProgressProtocol). The final reply follows on the same request
+// ID. Step strictly increases within one request, and the worker writes a
+// frame only when the work itself advanced: a staged file, a Git command
+// that finished, produced output or used CPU, or a range chunk read. Phase
+// names the work for logs. ReplyBytes is zero except on the last frame,
+// written once the work is done: there it is the size of the reply frame
+// that follows, newline included, so the controller can count that frame's
+// bytes as progress while it crosses a slow transport, and no more.
+type RelayResponsePayloadLiveSyncProgress struct {
+	Step       uint64 `json:"step"`
+	Phase      string `json:"phase"`
+	ReplyBytes uint64 `json:"reply_bytes"`
+}
+
+func (RelayResponsePayloadLiveSyncProgress) isRelayResponsePayload() {}
+
+// UnmarshalJSON decodes as serde's derive does: every field is required.
+func (v *RelayResponsePayloadLiveSyncProgress) UnmarshalJSON(data []byte) error {
+	type plain RelayResponsePayloadLiveSyncProgress
+	var decoded plain
+	if err := SerdeDecodeStruct(data, &decoded, false); err != nil {
+		return err
+	}
+	*v = RelayResponsePayloadLiveSyncProgress(decoded)
+	return nil
+}
+
+// MarshalJSON writes the serde-tagged form of RelayResponsePayloadLiveSyncProgress.
+func (v RelayResponsePayloadLiveSyncProgress) MarshalJSON() ([]byte, error) {
+	type plain RelayResponsePayloadLiveSyncProgress
+	return relayAdjacentJSON("type", "data", "live_sync_progress", plain(v))
+}
+
 type RelayResponsePayloadLiveBaselineStarted struct {
 	TotalBytes uint64 `json:"total_bytes"`
 }
@@ -5068,6 +5103,7 @@ var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayRespon
 	"review_repositories":             relayVariant[RelayResponsePayloadReviewRepositories, RelayResponsePayload](false),
 	"live_baseline_waiting":           relayVariant[RelayResponsePayloadLiveBaselineWaiting, RelayResponsePayload](false),
 	"live_baseline_started":           relayVariant[RelayResponsePayloadLiveBaselineStarted, RelayResponsePayload](false),
+	"live_sync_progress":              relayVariant[RelayResponsePayloadLiveSyncProgress, RelayResponsePayload](false),
 	"live_baseline_page":              relayVariant[RelayResponsePayloadLiveBaselinePage, RelayResponsePayload](false),
 	"live_baseline_aborted":           relayVariant[RelayResponsePayloadLiveBaselineAborted, RelayResponsePayload](false),
 	"queued_command":                  relayVariant[RelayResponsePayloadQueuedCommand, RelayResponsePayload](false),

@@ -156,6 +156,9 @@ type RelayClient struct {
 	// stdout, which Rust does by dropping the client. Go adds it because a
 	// bufio.Reader cannot close what it reads.
 	outputCloser io.Closer
+	// readActivity observes the bytes read from the proxy (nil in clients
+	// built without relayOutputReader).
+	readActivity *relayReadActivity
 	// inflight counts the goroutines that read or write the proxy's pipes
 	// for an exchange. A call that gives up (timeout, cancellation) leaves
 	// its exchange running, as Rust leaves the abandoned reply in flight;

@@ -8,6 +8,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -66,10 +67,13 @@ func (p *preparedSync) drop() {
 }
 
 // prepareLiveSync stages a sync. It owns permit: on any failure, including a
-// panic or ctx ending, the staging is removed and the lock released before it
-// returns, as Rust drops what the function holds. Ending ctx kills the Git
-// capture in progress and stops staging with ctx's error.
+// panic, the staging is removed and the lock released, as Rust drops what the
+// function holds.
 func prepareLiveSync(ctx context.Context, root string, known []core.KnownFile, repositories []core.SyncRepository, reportDirectories *[]string, fields core.SyncWorkerFields, nativeID *string, permit *liveSyncPermit) (*preparedSync, core.RelayResponsePayload, error) {
+	return prepareLiveSyncContext(ctx, root, known, repositories, reportDirectories, fields, nativeID, permit, func(string) {})
+}
+
+func prepareLiveSyncContext(ctx context.Context, root string, known []core.KnownFile, repositories []core.SyncRepository, reportDirectories *[]string, fields core.SyncWorkerFields, nativeID *string, permit *liveSyncPermit, progress func(string)) (*preparedSync, core.RelayResponsePayload, error) {
 	id := fmt.Sprintf("%d-%d", os.Getpid(), nextPrepare.Add(1))
 	directory := filepath.Join(root, "sync-staging", id)
 	if err := os.MkdirAll(directory, 0o777); err != nil {
@@ -83,7 +87,7 @@ func prepareLiveSync(ctx context.Context, root string, known []core.KnownFile, r
 			prepared.drop()
 		}
 	}()
-	payload, err := prepared.stage(ctx, root, known, repositories, reportDirectories, fields, nativeID)
+	payload, err := prepared.stage(ctx, root, known, repositories, reportDirectories, fields, nativeID, progress)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -92,7 +96,10 @@ func prepareLiveSync(ctx context.Context, root string, known []core.KnownFile, r
 }
 
 // stage fills the staging directory and describes it.
-func (prepared *preparedSync) stage(ctx context.Context, root string, known []core.KnownFile, repositories []core.SyncRepository, reportDirectories *[]string, fields core.SyncWorkerFields, nativeID *string) (core.RelayResponsePayload, error) {
+func (prepared *preparedSync) stage(ctx context.Context, root string, known []core.KnownFile, repositories []core.SyncRepository, reportDirectories *[]string, fields core.SyncWorkerFields, nativeID *string, progress func(string)) (core.RelayResponsePayload, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
 	if err != nil {
 		return nil, err
@@ -117,22 +124,27 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 	if err := os.WriteFile(fieldsPath, encodedFields, 0o666); err != nil {
 		return nil, err
 	}
-	if err := prepared.addFile(&files, known, "fields.json", fieldsPath, core.SyncTypeWholeFile); err != nil {
+	if err := prepared.addFile(ctx, func() { progress("fields") }, &files, known, "fields.json", fieldsPath, core.SyncTypeWholeFile); err != nil {
 		return nil, err
 	}
+	progress("fields")
 	derived := filepath.Join(prepared.directory, "derived")
 	if err := os.MkdirAll(derived, 0o777); err != nil {
 		return nil, err
 	}
 	if nativeID != nil {
-		selected, err := checkpoint.CollectNativeSyncArtifacts(launch.Harness, launch.HarnessHome, *nativeID, true, derived)
+		selected, err := checkpoint.CollectNativeSyncArtifactsContext(ctx, launch.Harness, launch.HarnessHome, *nativeID, true, derived, func() { progress("native") })
 		if err != nil {
 			return nil, err
 		}
 		for _, item := range selected {
-			if err := prepared.addArtifact(&files, known, item.Artifact, item.SyncType, item.Derived); err != nil {
+			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			if err := prepared.addArtifact(ctx, func() { progress("native") }, &files, known, item.Artifact, item.SyncType, item.Derived); err != nil {
+				return nil, err
+			}
+			progress("native")
 		}
 		if launch.Harness == core.HarnessKindCodex {
 			goal, found, err := codexGoalCollect(launch.HarnessHome, *nativeID)
@@ -140,36 +152,48 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 				return nil, err
 			}
 			if found {
-				if err := prepared.addArtifact(&files, known, goal, core.SyncTypeWholeFile, true); err != nil {
+				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
+				if err := prepared.addArtifact(ctx, func() { progress("native") }, &files, known, goal, core.SyncTypeWholeFile, true); err != nil {
+					return nil, err
+				}
+				progress("native")
 			}
 		}
 	}
-	supplemental, _, err := checkpoint.CollectCheckpointSupplementalArtifacts(root, launch.HarnessHome, launch.Cwd, reportDirectories)
+	supplemental, _, err := checkpoint.CollectCheckpointSupplementalArtifactsContext(ctx, func() { progress("supplemental") }, root, launch.HarnessHome, launch.Cwd, reportDirectories)
 	if err != nil {
 		return nil, err
 	}
 	for _, artifact := range supplemental {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		text, err := core.ArchivePathText(artifact.RelativePath)
 		if err != nil {
 			return nil, err
 		}
 		path := core.LiveSyncNativePrefix + text
 		if _, present := prepared.paths[path]; !present {
-			if err := prepared.addArtifact(&files, known, artifact, core.SyncTypeWholeFile, true); err != nil {
+			if err := prepared.addArtifact(ctx, func() { progress("supplemental") }, &files, known, artifact, core.SyncTypeWholeFile, true); err != nil {
 				return nil, err
 			}
+			progress("supplemental")
 		}
 	}
-	// Every Git command of the capture ends when ctx does.
-	gitRunner := checkpoint.SystemGit{Context: ctx}
 	git := []core.RepositoryGitCapture{}
 	for _, repository := range repositories {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		id := repository.ID
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		phase := "git:" + id
+		progress(phase)
+		runner := liveSyncGit{ctx: ctx, activity: func() { progress(phase) }}
 		if id != "" && !singleNormalComponent(id) {
 			return nil, errors.New("invalid repository id")
 		}
@@ -191,7 +215,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 			// directory inside it.
 			var snapshot checkpoint.WorkspaceSnapshot
 			captured := false
-			checkout, subdirectory, captureErr := checkpoint.CheckoutLocation(gitRunner, captureRoot)
+			checkout, subdirectory, captureErr := checkpoint.CheckoutLocation(runner, captureRoot)
 			if captureErr == nil {
 				var originOverride *string
 				required := false
@@ -199,7 +223,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 				switch repository.AcceptedOrigin.Kind {
 				case core.AcceptedOriginKindNotAccepted:
 					if repository.Cutoff == nil && repository.OriginOverride == nil {
-						hasOrigin, err := checkpoint.LiveCheckoutHasOrigin(gitRunner, checkout)
+						hasOrigin, err := checkpoint.LiveCheckoutHasOrigin(runner, checkout)
 						if err != nil {
 							captureErr = err
 						} else if !hasOrigin {
@@ -215,7 +239,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 						retain = true
 					}
 				case core.AcceptedOriginKindPresentURLUnknown:
-					hasOrigin, err := checkpoint.LiveCheckoutHasOrigin(gitRunner, checkout)
+					hasOrigin, err := checkpoint.LiveCheckoutHasOrigin(runner, checkout)
 					switch {
 					case err != nil:
 						captureErr = err
@@ -225,7 +249,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 					required = true
 				}
 				if captureErr == nil && !retain {
-					snapshot, captureErr = checkpoint.CaptureLiveWorkspaceSnapshotWithCutoff(gitRunner, checkout, pack,
+					snapshot, captureErr = checkpoint.CaptureLiveWorkspaceSnapshotWithCutoff(runner, checkout, pack,
 						originOverride, &launch.SessionID, repository.Cutoff, required, repository.Managed)
 					captured = captureErr == nil
 				} else if captureErr == nil {
@@ -251,7 +275,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 				if err := os.WriteFile(metadata, encoded, 0o666); err != nil {
 					return nil, err
 				}
-				if err := prepared.addFile(&files, known, prefix+"/metadata.json", metadata, core.SyncTypeWholeFile); err != nil {
+				if err := prepared.addFile(ctx, func() { progress(phase) }, &files, known, prefix+"/metadata.json", metadata, core.SyncTypeWholeFile); err != nil {
 					return nil, err
 				}
 				checkoutFile := base + ".checkout.json"
@@ -264,11 +288,11 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 				if err := os.WriteFile(checkoutFile, checkoutJSON, 0o666); err != nil {
 					return nil, err
 				}
-				if err := prepared.addFile(&files, known, prefix+"/checkout.json", checkoutFile, core.SyncTypeWholeFile); err != nil {
+				if err := prepared.addFile(ctx, func() { progress(phase) }, &files, known, prefix+"/checkout.json", checkoutFile, core.SyncTypeWholeFile); err != nil {
 					return nil, err
 				}
 				if snapshot.Pack != nil {
-					if err := prepared.addFile(&files, known, prefix+"/pack", *snapshot.Pack, core.SyncTypeWholeFile); err != nil {
+					if err := prepared.addFile(ctx, func() { progress(phase) }, &files, known, prefix+"/pack", *snapshot.Pack, core.SyncTypeWholeFile); err != nil {
 						return nil, err
 					}
 				}
@@ -276,6 +300,9 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 			}
 		}
 		git = append(git, core.RepositoryGitCapture{ID: id, Capture: capture})
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if err := core.ReachTestHook("live_sync_worker_prepared"); err != nil {
 		return nil, err
@@ -288,7 +315,7 @@ func (prepared *preparedSync) stage(ctx context.Context, root string, known []co
 	}, nil
 }
 
-func (p *preparedSync) addArtifact(files *[]core.SyncFile, known []core.KnownFile, artifact core.NativeArtifact, syncType core.SyncType, derived bool) error {
+func (p *preparedSync) addArtifact(ctx context.Context, progress func(), files *[]core.SyncFile, known []core.KnownFile, artifact core.NativeArtifact, syncType core.SyncType, derived bool) error {
 	text, err := core.ArchivePathText(artifact.RelativePath)
 	if err != nil {
 		return err
@@ -300,7 +327,29 @@ func (p *preparedSync) addArtifact(files *[]core.SyncFile, known []core.KnownFil
 		source = string(data)
 	case core.NativeArtifactDataBytes:
 		source = filepath.Join(p.directory, fmt.Sprintf("source-%d", len(*files)))
-		if err := os.WriteFile(source, data, 0o666); err != nil {
+		file, err := os.OpenFile(source, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o666)
+		if err != nil {
+			return err
+		}
+		input := bytes.NewReader(data)
+		buffer := make([]byte, 65536)
+		for input.Len() > 0 {
+			if err := ctx.Err(); err != nil {
+				file.Close()
+				return err
+			}
+			n, err := input.Read(buffer)
+			if err != nil {
+				file.Close()
+				return err
+			}
+			if _, err := file.Write(buffer[:n]); err != nil {
+				file.Close()
+				return err
+			}
+			progress()
+		}
+		if err := file.Close(); err != nil {
 			return err
 		}
 	default:
@@ -313,7 +362,7 @@ func (p *preparedSync) addArtifact(files *[]core.SyncFile, known []core.KnownFil
 			return fmt.Errorf("duplicate live sync path %s", path)
 		}
 		staged := filepath.Join(p.directory, fmt.Sprintf("file-%d", len(*files)))
-		file, err := checkpoint.PrepareSqliteDirect(path, source, staged, knownFor(known, path))
+		file, err := checkpoint.PrepareSqliteDirectContext(ctx, path, source, staged, knownFor(known, path), progress)
 		if err != nil {
 			return err
 		}
@@ -321,7 +370,7 @@ func (p *preparedSync) addArtifact(files *[]core.SyncFile, known []core.KnownFil
 		*files = append(*files, file.File)
 		return nil
 	}
-	return p.addFile(files, known, path, source, syncType)
+	return p.addFile(ctx, progress, files, known, path, source, syncType)
 }
 
 // knownFor is the known file at path, if the mirror holds one.
@@ -334,12 +383,12 @@ func knownFor(known []core.KnownFile, path string) *core.KnownFile {
 	return nil
 }
 
-func (p *preparedSync) addFile(files *[]core.SyncFile, known []core.KnownFile, path string, source string, syncType core.SyncType) error {
+func (p *preparedSync) addFile(ctx context.Context, progress func(), files *[]core.SyncFile, known []core.KnownFile, path string, source string, syncType core.SyncType) error {
 	if _, present := p.paths[path]; present {
 		return fmt.Errorf("duplicate live sync path %s", path)
 	}
 	staged := filepath.Join(p.directory, fmt.Sprintf("file-%d", len(*files)))
-	file, err := checkpoint.PrepareFile(path, source, staged, syncType, knownFor(known, path))
+	file, err := checkpoint.PrepareFileContext(ctx, path, source, staged, syncType, knownFor(known, path), progress)
 	if err != nil {
 		return err
 	}
@@ -370,6 +419,10 @@ func singleNormalComponent(id string) bool {
 // readLiveSync serves len bytes at offset of one prepared file, base64
 // encoded.
 func readLiveSync(prepared *preparedSync, id string, file string, offset uint64, length uint64) (core.RelayResponsePayload, error) {
+	return readLiveSyncContext(context.Background(), prepared, id, file, offset, length, func(string) {})
+}
+
+func readLiveSyncContext(ctx context.Context, prepared *preparedSync, id string, file string, offset uint64, length uint64, progress func(string)) (core.RelayResponsePayload, error) {
 	if prepared.id != id {
 		return nil, errors.New("unknown prepare id")
 	}
@@ -400,7 +453,20 @@ func readLiveSync(prepared *preparedSync, id string, file string, offset uint64,
 		return nil, err
 	}
 	data := make([]byte, length)
-	if err := readFully(input, data); err != nil {
+	for start := 0; start < len(data); {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		end := min(start+256*1024, len(data))
+		if err := readFully(input, data[start:end]); err != nil {
+			return nil, err
+		}
+		start = end
+		if start < len(data) {
+			progress("read")
+		}
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return core.RelayResponsePayloadSyncRange{Data: base64.StdEncoding.EncodeToString(data)}, nil
@@ -427,4 +493,24 @@ func releaseLiveSync(prepared *preparedSync, id string) (core.RelayResponsePaylo
 		return nil, fmt.Errorf("remove live sync staging: %w", err)
 	}
 	return core.RelayResponsePayloadSyncReleased{}, nil
+}
+
+// liveSyncGit uses the same environment as checkpoint's system runner.
+type liveSyncGit struct {
+	ctx      context.Context
+	activity func()
+}
+
+func (g liveSyncGit) Run(repo string, cmd *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
+	return g.run(repo, cmd, nil)
+}
+func (g liveSyncGit) RunToFile(repo string, cmd *checkpoint.GitCommand, output *os.File) (checkpoint.GitOutput, error) {
+	return g.run(repo, cmd, output)
+}
+func (g liveSyncGit) run(repo string, cmd *checkpoint.GitCommand, output *os.File) (checkpoint.GitOutput, error) {
+	result, err := core.RunWithInputActivity(g.ctx, checkpoint.PrepareGitCommand(repo, cmd), cmd.Stdin, output, g.activity)
+	if err != nil {
+		return checkpoint.GitOutput{}, fmt.Errorf("run git in %s: %w", repo, err)
+	}
+	return checkpoint.GitOutput{Status: result.Status.ExitCode(), Stdout: result.Stdout, Stderr: result.Stderr}, nil
 }

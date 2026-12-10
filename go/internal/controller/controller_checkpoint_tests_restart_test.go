@@ -167,7 +167,7 @@ func TestAFailedFinalSyncReturnsTheSessionToRunningAndReleasesItsBarrier(t *test
 		data := os.Getenv("MJ_DATA_DIR")
 		repository := CommittedRepository(t)
 		controller, channels, handle := CloseCutController(ctx, core.SessionStateRunning)
-		channels.Control.InstallSyncRepositoryProvider(func(string, *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
+		channels.Control.InstallSyncRepositoryProvider(func(context.Context, string, *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
 			return sessionruntime.SyncInputs{}, errors.New("injected final sync provider failure")
 		})
 		controller.Config.Targets["local"] = core.TargetTemplateLocalBare{}

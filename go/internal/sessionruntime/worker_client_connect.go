@@ -3,7 +3,6 @@
 package sessionruntime
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -203,12 +202,14 @@ func spawnAndHandshake(ctx context.Context, spec *core.CommandSpec, expectedSess
 		failure := PlainConnectFailure(err)
 		return nil, &failure
 	}
+	output, activity := relayOutputReader(stdio.Stdout)
 	client := &RelayClient{
 		bulkSpec:             nil,
 		child:                stdio.Child,
 		input:                stdio.Stdin,
-		output:               bufio.NewReaderSize(stdio.Stdout, 8192),
+		output:               output,
 		outputCloser:         stdio.Stdout,
+		readActivity:         activity,
 		requestTimeout:       requestTimeout,
 		adoptionWaitProgress: nil,
 		abandoned:            nil,

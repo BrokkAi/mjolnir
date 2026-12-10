@@ -5,6 +5,7 @@ package sessionruntime
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -369,4 +370,46 @@ func TestLiveSyncCoalescesTriggersAndRejectsOldWorkers(t *testing.T) {
 	if got := worker.started.Load(); got != 2 {
 		t.Fatalf("started = %d, want 2", got)
 	}
+}
+
+// A final sync's caller leaving cancels the running sync by itself: nothing
+// on the actor's side runs, as when the actor is busy with another event
+// (#1870).
+func TestFinalLiveSyncTaskEndsWithItsCallerWithoutTheActor(t *testing.T) {
+	slot := &core.ProjectMemorySyncSlot{}
+	target := liveSyncTarget()
+	protocol := core.RelayLiveSyncProtocol
+	callerGone := make(chan struct{})
+	started := make(chan struct{})
+	ended := make(chan error, 1)
+	var task syncTask
+	trigger := "suspend"
+	pending := &trigger
+	scheduleLiveSync(liveSyncWorker{target: &target, protocol: &protocol, callerGone: callerGone}, slot, &task, &pending, &lastSyncError{},
+		func(ctx context.Context, _ sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, _ string) error {
+			defer guard.Release()
+			close(started)
+			<-ctx.Done()
+			ended <- ctx.Err()
+			return errSyncCancelled
+		})
+	<-started
+	// Neither task.cancel nor any actor pass is involved.
+	close(callerGone)
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the sync ended with %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sync kept running after its caller left")
+	}
+	if _, err := task.task.Join(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := slot.Checkpoint(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard.Release()
 }

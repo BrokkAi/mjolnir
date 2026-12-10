@@ -3,6 +3,7 @@
 package checkpoint
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -524,6 +525,10 @@ func checkpointReportSources(workspaceRoot string, directories *[]string) ([]che
 // collectSubagentReports returns the newest regular report files that fit,
 // plus metadata about the files left out.
 func collectSubagentReports(workspaceRoot string, reportDirectories *[]string) ([]core.NativeArtifact, CheckpointReportOmissions, error) {
+	return collectSubagentReportsContext(context.Background(), func() {}, workspaceRoot, reportDirectories)
+}
+
+func collectSubagentReportsContext(ctx context.Context, progress func(), workspaceRoot string, reportDirectories *[]string) ([]core.NativeArtifact, CheckpointReportOmissions, error) {
 	roots, err := checkpointReportSources(workspaceRoot, reportDirectories)
 	if err != nil {
 		return nil, CheckpointReportOmissions{}, err
@@ -546,6 +551,9 @@ func collectSubagentReports(workspaceRoot string, reportDirectories *[]string) (
 		pending = append(pending, pendingDirectory{directory: source.root, root: source.root, prefix: source.prefix})
 	}
 	for len(pending) > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, CheckpointReportOmissions{}, err
+		}
 		next := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
 		entries, err := os.ReadDir(next.directory)
@@ -553,6 +561,10 @@ func collectSubagentReports(workspaceRoot string, reportDirectories *[]string) (
 			return nil, CheckpointReportOmissions{}, fmt.Errorf("scan sub-agent reports %s: %w", next.directory, err)
 		}
 		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return nil, CheckpointReportOmissions{}, err
+			}
+			progress()
 			path := core.Join(next.directory, entry.Name())
 			info, err := os.Lstat(path)
 			if err != nil {
@@ -589,7 +601,7 @@ func collectSubagentReports(workspaceRoot string, reportDirectories *[]string) (
 			omitted.Bytes = core.SaturatingAddUint64(omitted.Bytes, report.size)
 			continue
 		}
-		data, grown, err := readSubagentReport(report.path, core.MaxCheckpointReportBytes-total+1, total)
+		data, grown, err := readSubagentReportContext(ctx, progress, report.path, core.MaxCheckpointReportBytes-total+1, total)
 		if err != nil {
 			return nil, CheckpointReportOmissions{}, err
 		}
@@ -633,6 +645,10 @@ func collectSubagentReports(workspaceRoot string, reportDirectories *[]string) (
 // the bytes read no longer fit after total, it returns the file's current
 // size as grown instead of the data.
 func readSubagentReport(path string, limit uint64, total uint64) (data []byte, grown *uint64, err error) {
+	return readSubagentReportContext(context.Background(), func() {}, path, limit, total)
+}
+
+func readSubagentReportContext(ctx context.Context, progress func(), path string, limit uint64, total uint64) (data []byte, grown *uint64, err error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open sub-agent report %s: %w", path, err)
@@ -642,7 +658,7 @@ func readSubagentReport(path string, limit uint64, total uint64) (data []byte, g
 	if limit <= math.MaxInt64 {
 		reader = io.LimitReader(file, int64(limit))
 	}
-	data, err = io.ReadAll(reader)
+	data, err = io.ReadAll(&progressReader{ctx: ctx, input: reader, progress: progress})
 	if err != nil {
 		return nil, nil, fmt.Errorf("read sub-agent report %s: %w", path, err)
 	}
@@ -1625,6 +1641,14 @@ func collectCheckpointNativeArtifactsWithReports(session *core.SessionManifest, 
 // reports and project memory with the same selection and safety checks used
 // by checkpoint archives.
 func CollectCheckpointSupplementalArtifacts(relayRoot string, harnessHome string, workspaceRoot string, reportDirectories *[]string) ([]core.NativeArtifact, CheckpointReportOmissions, error) {
+	return CollectCheckpointSupplementalArtifactsContext(context.Background(), func() {}, relayRoot, harnessHome, workspaceRoot, reportDirectories)
+}
+
+// CollectCheckpointSupplementalArtifactsContext observes report collection.
+func CollectCheckpointSupplementalArtifactsContext(ctx context.Context, progress func(), relayRoot, harnessHome, workspaceRoot string, reportDirectories *[]string) ([]core.NativeArtifact, CheckpointReportOmissions, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, CheckpointReportOmissions{}, err
+	}
 	attachments := core.AttachmentStoreWorker(relayRoot)
 	artifacts, err := attachments.ArchiveArtifacts()
 	if err != nil {
@@ -1638,7 +1662,7 @@ func CollectCheckpointSupplementalArtifacts(relayRoot string, harnessHome string
 	var omittedReports CheckpointReportOmissions
 	if reportDirectories != nil || launchErr != nil || !launch.HandbackTool {
 		var reports []core.NativeArtifact
-		reports, omittedReports, err = collectSubagentReports(workspaceRoot, reportDirectories)
+		reports, omittedReports, err = collectSubagentReportsContext(ctx, progress, workspaceRoot, reportDirectories)
 		if err != nil {
 			return nil, CheckpointReportOmissions{}, err
 		}
@@ -1655,7 +1679,7 @@ func CollectCheckpointSupplementalArtifacts(relayRoot string, harnessHome string
 				return nil, CheckpointReportOmissions{}, errors.New("project memory replica is outside the harness home")
 			}
 			if checkpointIsDir(root) {
-				if err := collectProjectMemoryTree(harnessHome, root, &artifacts); err != nil {
+				if err := collectProjectMemoryTreeContext(ctx, progress, harnessHome, root, &artifacts); err != nil {
 					return nil, CheckpointReportOmissions{}, err
 				}
 			}
@@ -1668,7 +1692,7 @@ func CollectCheckpointSupplementalArtifacts(relayRoot string, harnessHome string
 					return nil, CheckpointReportOmissions{}, errors.New("project memory baseline is outside the harness home")
 				}
 				if checkpointIsDir(baseline) {
-					if err := collectProjectMemoryTree(harnessHome, baseline, &artifacts); err != nil {
+					if err := collectProjectMemoryTreeContext(ctx, progress, harnessHome, baseline, &artifacts); err != nil {
 						return nil, CheckpointReportOmissions{}, err
 					}
 				}
@@ -1685,8 +1709,12 @@ func CollectCheckpointSupplementalArtifacts(relayRoot string, harnessHome string
 // files, so retain an empty memory root with a hidden marker. Memory
 // snapshots ignore hidden entries, including this marker.
 func collectProjectMemoryTree(home, root string, artifacts *[]core.NativeArtifact) error {
+	return collectProjectMemoryTreeContext(context.Background(), func() {}, home, root, artifacts)
+}
+
+func collectProjectMemoryTreeContext(ctx context.Context, progress func(), home, root string, artifacts *[]core.NativeArtifact) error {
 	before := len(*artifacts)
-	if err := collectClaudeMemoryTree(home, root, artifacts); err != nil {
+	if err := collectClaudeMemoryTreeContext(ctx, progress, home, root, artifacts); err != nil {
 		return err
 	}
 	if len(*artifacts) == before {

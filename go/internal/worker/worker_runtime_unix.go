@@ -4008,6 +4008,9 @@ type connectionFrame struct {
 // request was in progress: an error, or whether the stream ended (true) or
 // sent more (false).
 func (f connectionFrame) disconnected() (bool, error) {
+	if errors.Is(f.err, syscall.ECONNRESET) {
+		return true, nil
+	}
 	if f.err != nil {
 		return false, f.err
 	}
@@ -4204,14 +4207,20 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 		mutationGuard = nil
 	}
 	defer releaseMutation()
+	var pendingFrame *connectionFrame
 	servingResult := func() error {
 		for {
 			releaseMutation()
 			var frame connectionFrame
-			select {
-			case frame = <-frames:
-			case <-ctx.Done():
-				return ctx.Err()
+			if pendingFrame != nil {
+				frame = *pendingFrame
+				pendingFrame = nil
+			} else {
+				select {
+				case frame = <-frames:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
 			}
 			// An aborted task is never polled again: a frame that raced
 			// the abort is not served.
@@ -4281,25 +4290,23 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 			switch envelope.Request.(type) {
 			case core.RelayRequestPrepareSync, core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
 				operation := core.RelayRequestMethodName(envelope.Request)
-				response, interrupted := liveSyncResponse(ctx, relay, envelope, &liveSync, frames)
-				releaseMutation()
-				// Aborted: Rust drops the preparation at its await.
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				if interrupted != nil {
-					ended, err := interrupted.disconnected()
-					if err != nil {
+				if _, release := envelope.Request.(core.RelayRequestReleaseSync); release {
+					response := liveSyncResponse(relay, envelope, &liveSync)
+					releaseMutation()
+					if err := writeLoggedResponse(writer, &response, sessionID, operation); err != nil {
 						return err
 					}
-					if ended {
-						return nil
-					}
-					return errors.New("protocol error: received a request before the prepare_sync response")
+					continue
 				}
-				if err := writeLoggedResponse(writer, &response, sessionID, operation); err != nil {
+				pending, ended, err := serveLiveSync(ctx, relay, frames, envelope, writer, func() { _ = stream.Close() }, sessionID, &liveSync)
+				releaseMutation()
+				if err != nil {
 					return err
 				}
+				if ended {
+					return nil
+				}
+				pendingFrame = pending
 				continue
 			default:
 			}
@@ -6031,4 +6038,185 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	}
 	sweepRetired()
 	return answer(core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadHarnessRestartedInPlace{}})
+}
+
+// serveLiveSync serves a PrepareSync or ReadSyncRange while it watches the
+// connection: progress the work reports is written as live_sync_progress
+// frames (protocol 117), and a disconnect cancels the work and waits for it,
+// so the staging is removed and the sync permit released before the
+// connection ends (#1868, #1870). ended is true when the peer went away.
+func serveLiveSync(ctx context.Context, relay *RelayCell, frames <-chan connectionFrame, envelope core.RelayRequestEnvelope, writer io.Writer, interruptWrite func(), sessionID string, active **preparedSync) (*connectionFrame, bool, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	updates := make(chan core.RelayResponsePayloadLiveSyncProgress, 1)
+	var mu sync.Mutex
+	var step uint64
+	progress := func(phase string) {
+		mu.Lock()
+		defer mu.Unlock()
+		step++
+		update := core.RelayResponsePayloadLiveSyncProgress{Step: step, Phase: phase}
+		select {
+		case updates <- update:
+		default:
+			select {
+			case <-updates:
+			default:
+			}
+			updates <- update
+		}
+	}
+	// The work runs as blocking runtime work, as before #1870, so runtime
+	// shutdown counts it and a panic in staging becomes this request's
+	// failure; the loop below only watches the connection meanwhile.
+	done := make(chan core.RelayResponseEnvelope, 1)
+	go func() {
+		response, err := core.SpawnBlocking(func() core.RelayResponseEnvelope {
+			return liveSyncResponseContext(ctx, relay, envelope, active, progress)
+		}).Join(context.Background())
+		if err != nil {
+			// A prepare that stopped has dropped its own staging and permit.
+			// A read that stopped had the sync in hand: drop it, as Rust
+			// drops it when the task unwinds.
+			code := core.RelayErrorCodeInvalidRequest
+			if _, prepare := envelope.Request.(core.RelayRequestPrepareSync); prepare {
+				code = core.RelayErrorCodeInvalidState
+			} else if prepared := *active; prepared != nil {
+				*active = nil
+				prepared.drop()
+			}
+			response = core.RelayResponseEnvelope{RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion, Body: compactionError(code, err.Error())}
+		}
+		done <- response
+	}()
+	// The writer owns both progress frames and the final response. The loop
+	// continues observing EOF even while any of those writes blocks.
+	type finalReply struct {
+		response core.RelayResponseEnvelope
+		step     uint64
+	}
+	final := make(chan finalReply, 1)
+	written := make(chan error, 1)
+	go func() {
+		for update := range updates {
+			if envelope.ProtocolVersion < core.RelayLiveSyncProgressProtocol {
+				continue
+			}
+			frame := core.RelayResponseEnvelope{RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion, Body: core.RelayResponseBodyOk{Payload: update}}
+			if err := writeLoggedResponse(writer, &frame, sessionID, "live_sync_progress"); err != nil {
+				written <- err
+				return
+			}
+		}
+		reply, ok := <-final
+		if !ok {
+			written <- nil
+			return
+		}
+		encoded, err := encodeResponse(&reply.response)
+		if err != nil {
+			written <- err
+			return
+		}
+		if envelope.ProtocolVersion >= core.RelayLiveSyncProgressProtocol {
+			notice := core.RelayResponseEnvelope{RequestID: envelope.RequestID, ProtocolVersion: envelope.ProtocolVersion, Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadLiveSyncProgress{Step: reply.step, Phase: "reply", ReplyBytes: uint64(len(encoded))}}}
+			if err := writeLoggedResponse(writer, &notice, sessionID, "live_sync_progress"); err != nil {
+				written <- err
+				return
+			}
+		}
+		logResponseError(&reply.response, sessionID, core.RelayRequestMethodName(envelope.Request))
+		_, err = writer.Write(encoded)
+		written <- err
+	}()
+
+	workDone, writerDone := false, false
+	var pending *connectionFrame
+	finishWork := func(result core.RelayResponseEnvelope) {
+		step++
+		final <- finalReply{response: result, step: step}
+		close(final)
+		workDone = true
+		done = nil
+		close(updates)
+	}
+	abort := func() {
+		cancel()
+		interruptWrite()
+		if !workDone {
+			<-done
+			workDone = true
+		}
+		close(final)
+		close(updates)
+		if !writerDone {
+			<-written
+			writerDone = true
+		}
+	}
+	for !workDone || !writerDone {
+		select {
+		case result := <-done:
+			finishWork(result)
+		case err := <-written:
+			writerDone = true
+			written = nil
+			if err != nil {
+				cancel()
+				interruptWrite()
+				if !workDone {
+					<-done
+					workDone = true
+					close(final)
+					close(updates)
+				}
+				return nil, false, err
+			}
+		case frame, ok := <-frames:
+			if ok {
+				disconnected, err := frame.disconnected()
+				if err == nil && !disconnected && workDone && pending == nil {
+					// The peer read the whole reply before sending this, so
+					// the reply's write finishes; serve the request next and
+					// read no further frame meanwhile.
+					pending = &frame
+					frames = nil
+					continue
+				}
+			}
+			if workDone {
+				cancel()
+				interruptWrite()
+				if !writerDone {
+					<-written
+				}
+			} else {
+				abort()
+			}
+			if !ok {
+				return nil, true, nil
+			}
+			disconnected, err := frame.disconnected()
+			if err != nil {
+				return nil, false, err
+			}
+			if disconnected {
+				return nil, true, nil
+			}
+			return nil, false, errors.New("request received during live sync")
+		case <-ctx.Done():
+			err := ctx.Err()
+			if workDone {
+				cancel()
+				interruptWrite()
+				if !writerDone {
+					<-written
+				}
+			} else {
+				abort()
+			}
+			return nil, false, err
+		}
+	}
+	return pending, false, nil
 }

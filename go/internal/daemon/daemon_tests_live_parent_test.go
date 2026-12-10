@@ -12,6 +12,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -169,7 +170,7 @@ func liveParentWithAWorkingSubAgent(t *testing.T, recoveryCopy parentRecoveryCop
 
 	channels, state := serveLiveSession(t, relayRoot, false)
 	syncRuntime := weak.Make(state)
-	channels.Control.InstallSyncRepositoryProvider(func(id string, repositories *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
+	channels.Control.InstallSyncRepositoryProvider(func(_ context.Context, id string, repositories *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
 		runtime := syncRuntime.Value()
 		if runtime == nil {
 			return sessionruntime.SyncInputs{}, fmt.Errorf("daemon stopped before repository resolution")

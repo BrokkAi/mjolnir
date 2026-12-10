@@ -433,7 +433,7 @@ func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoin
 		requireNoError(t, store.SaveMoveOperation(&operation))
 
 		channels := spawnLatchSessionManager(ctx, t)
-		channels.Control.InstallSyncRepositoryProvider(func(_ string, repositories *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
+		channels.Control.InstallSyncRepositoryProvider(func(_ context.Context, _ string, repositories *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
 			if repositories == nil {
 				return sessionruntime.SyncInputsFromRepositories(nil), nil
 			}

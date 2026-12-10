@@ -169,6 +169,11 @@ func hostGitEnvironment() []string {
 }
 
 func prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
+	return PrepareGitCommand(repository, command)
+}
+
+// PrepareGitCommand constructs a Git command with the checkpoint environment.
+func PrepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
 	process := exec.Command("git", hostGitArguments(command.Arguments)...)
 	process.Dir = repository
 	// Later entries win in os/exec, as later `Command::env` calls do in Rust.

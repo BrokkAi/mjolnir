@@ -126,6 +126,11 @@ func scheduleMemorySync(target *sessiontypes.RelaySessionTarget, connection *Sta
 type liveSyncWorker struct {
 	target   *sessiontypes.RelaySessionTarget
 	protocol *uint32
+	// callerGone, for a final sync, closes when its caller stops waiting.
+	// The task's context ends with it, so the caller's cancellation reaches
+	// the relay exchange (and through it the worker's permit) whatever the
+	// actor is busy with; nil for an ordinary sync.
+	callerGone <-chan struct{}
 }
 
 // liveSyncRun is the work scheduleLiveSync starts once it holds the sync
@@ -152,8 +157,21 @@ func scheduleLiveSync(worker liveSyncWorker, slot *core.ProjectMemorySyncSlot, t
 	ctx, cancel := context.WithCancel(turn)
 	task.cancel = cancel
 	target := *worker.target
+	callerGone := worker.callerGone
 	task.task = core.Spawn(func() struct{} {
 		sessionID := target.SessionID
+		if callerGone != nil {
+			// The watcher ends with the task: the task cancels its own
+			// context when it returns.
+			defer cancel()
+			go func() {
+				select {
+				case <-callerGone:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+		}
 		work := core.Spawn(func() struct{} {
 			err := run(ctx, target, guard, trigger)
 			lastError.mu.Lock()
@@ -633,12 +651,19 @@ func (a *sessionActor) liveSyncReady(now time.Time) bool {
 // events of the last pass changed. It reports whether the actor must stop.
 func (a *sessionActor) beginPass() bool {
 	a.applyRecoveryUpdate()
+	pending := a.finalPending[:0]
+	for _, request := range a.finalPending {
+		if !request.reply.IsClosed() {
+			pending = append(pending, request)
+		}
+	}
+	a.finalPending = pending
 	if a.connection != nil {
 		if a.connection.memorySyncTrigger {
 			a.memoryPending = true
 			a.connection.memorySyncTrigger = false
 		}
-		if len(a.finalPending) == 0 && a.connection.liveSyncTrigger != nil {
+		if a.connection.liveSyncTrigger != nil {
 			a.livePending = a.connection.liveSyncTrigger
 			a.connection.liveSyncTrigger = nil
 		}
@@ -656,7 +681,6 @@ func (a *sessionActor) beginPass() bool {
 			pending.reply.Send(async.Result[FinalSyncReceipt]{Err: errors.New("worker does not support live sync (protocol too old)")})
 		}
 		a.finalPending = nil
-		a.livePending = nil
 	}
 	pendingTrigger := &a.livePending
 	var finalTrigger *string
@@ -670,14 +694,16 @@ func (a *sessionActor) beginPass() bool {
 	var selectedRepositories *[]core.SyncRepository
 	historyOnly := false
 	finalCoversLive := false
+	var callerGone <-chan struct{}
 	if len(a.finalPending) > 0 {
 		projection = a.projection
 		selectedRepositories = a.finalPending[0].repositories
 		historyOnly = a.finalPending[0].historyOnly
 		finalCoversLive = !historyOnly && selectedRepositories == nil
+		callerGone = a.finalPending[0].reply.Closed()
 	}
 	if a.liveSyncReady(time.Now()) {
-		scheduleLiveSync(liveSyncWorker{target: &a.target, protocol: protocol}, a.memorySlot, &a.memory, pendingTrigger, a.liveLastError,
+		scheduleLiveSync(liveSyncWorker{target: &a.target, protocol: protocol, callerGone: callerGone}, a.memorySlot, &a.memory, pendingTrigger, a.liveLastError,
 			func(ctx context.Context, target sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string) error {
 				receipt, err := func() (*FinalSyncReceipt, error) {
 					if !hasProvider {
@@ -685,12 +711,16 @@ func (a *sessionActor) beginPass() bool {
 					}
 					id := target.SessionID
 					providing := core.SpawnBlocking(func() async.Result[SyncInputs] {
-						inputs, err := repositoryProvider(id, selectedRepositories)
+						inputs, err := repositoryProvider(ctx, id, selectedRepositories)
 						return async.Result[SyncInputs]{Value: inputs, Err: err}
 					})
-					provided, err := providing.Join(ctx)
+					// Keep the exclusion until the cancelled provider stops.
+					provided, err := providing.Join(context.Background())
 					if err != nil {
 						return nil, classifySyncCancel(ctx, err)
+					}
+					if ctx.Err() != nil {
+						return nil, classifySyncCancel(ctx, ctx.Err())
 					}
 					if provided.Err != nil {
 						return nil, provided.Err
@@ -791,6 +821,22 @@ func (a *sessionActor) nextEvent() actorEvent {
 	}
 
 	waits := newBlockingWaits(a.ctx)
+	var finalClosed <-chan struct{}
+	// A queued final sync whose caller left is pruned on the next pass. A
+	// running one needs no wake: its task's context ends with its caller
+	// (liveSyncWorker.callerGone), and handleMemoryDone releases what no one
+	// waits for.
+	if len(a.finalPending) > 0 {
+		channels := make([]reflect.SelectCase, 0, len(a.finalPending)+1)
+		for _, request := range a.finalPending {
+			channels = append(channels, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(request.reply.Closed())})
+		}
+		finalClosed = startBlockingWait(waits, func(ctx context.Context) (struct{}, bool) {
+			channels = append(channels, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ctx.Done())})
+			chosen, _, _ := reflect.Select(channels)
+			return struct{}{}, chosen != len(channels)-1
+		})
+	}
 	var activityDone <-chan ConnectionActivity
 	var ownerDone, repairDone <-chan bool
 	var memoryDone <-chan struct{}
@@ -875,6 +921,8 @@ func (a *sessionActor) nextEvent() actorEvent {
 		} else {
 			event = evProjection{request: request}
 		}
+	case <-finalClosed:
+		event = evMemoryReady{}
 	case <-memoryDone:
 		event = evMemoryReady{}
 	case <-retryTimer:
@@ -1063,7 +1111,7 @@ func (a *sessionActor) catchUpForFinalSync(ordinal uint64) error {
 func (a *sessionActor) handleActivity(activity ConnectionActivity) (stop bool) {
 	switch activity := activity.(type) {
 	case ConnectionActivityRelayChanged:
-		if activity.Refs && len(a.finalPending) == 0 {
+		if activity.Refs {
 			trigger := "refs_changed"
 			a.livePending = &trigger
 		}
