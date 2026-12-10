@@ -50,9 +50,7 @@ var obsActions = []struct {
 	{obsActionRedispatch, nil},
 }
 
-type observerModel struct {
-	forgetOnLoss bool
-}
+type observerModel struct{}
 
 func obsRequiredFaults() uint64 {
 	var mask uint64
@@ -126,9 +124,6 @@ func (m observerModel) NextState(s obsState, action obsAction) (obsState, bool) 
 		n.workerUp = true
 	case obsActionLoseObserver:
 		n.observerLive = false
-		if m.forgetOnLoss || ForgetNoticed(true) {
-			n.noticed = hbOption[uint64]{}
-		}
 	case obsActionWake:
 		n.waking = true
 		n.observerLive = true
@@ -149,11 +144,7 @@ func (m observerModel) NextState(s obsState, action obsAction) (obsState, bool) 
 		n.queryReply = false
 		n.faults.fire(hbFaultQuery)
 	case obsActionRedispatch:
-		var noticed *uint64
-		if s.noticed.some {
-			noticed = hbU64(s.noticed.value)
-		}
-		if !DispatchCompletion(noticed, 1, false, false) {
+		if !DispatchCompletion(false, false) {
 			return obsState{}, false
 		}
 		n.redispatched = true
@@ -163,7 +154,8 @@ func (m observerModel) NextState(s obsState, action obsAction) (obsState, bool) 
 
 func (m observerModel) Properties() []ModelProperty[obsState] {
 	props := []ModelProperty[obsState]{
-		ModelAlwaysProperty("settled_turn_not_redispatched", func(s obsState) bool { return !s.redispatched }),
+		// A woken child's settled turn is judged again for parking (#1807).
+		ModelSometimesProperty("settled_turn_redispatched", func(s obsState) bool { return s.redispatched }),
 		ModelAlwaysProperty("waking_settles", func(s obsState) bool {
 			return !modelIsTerminal(m, s) || (s.waking && s.daemonUp && s.workerUp && s.observed)
 		}),
@@ -198,17 +190,10 @@ func (m observerModel) Key(s obsState) string { return modelKey(s) }
 func (m observerModel) ValueKey(s obsState) any { return s }
 
 func TestObserverReplacementProperties(t *testing.T) {
-	model := observerModel{forgetOnLoss: false}
+	model := observerModel{}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
 	hbAssertFaultWitnesses(t, checker)
 	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
 	checker.AssertProperties(t)
-}
-
-func TestObserverLossForgetsSettledTurnMutant(t *testing.T) {
-	checker := modelCheck(observerModel{forgetOnLoss: true}, 0)
-	hbAssertFaultWitnesses(t, checker)
-	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
-	t.Logf("%v", checker.AssertAnyDiscovery(t, "settled_turn_not_redispatched").IntoActions())
 }

@@ -307,8 +307,13 @@ type BarrierOutcomeRefused struct{}
 
 // BarrierOutcomeReached: the worker holds its idle barrier. QuotaDeclined is
 // true when the caller required a deferred quota assessment and the worker
-// has none.
-type BarrierOutcomeReached struct{ QuotaDeclined bool }
+// has none. Stale is true when the park was judged on a completed turn and
+// the reserved worker has completed a different one since: the newer turn is
+// judged on its own.
+type BarrierOutcomeReached struct {
+	QuotaDeclined bool
+	Stale         bool
+}
 
 func (BarrierOutcomeNotYet) isBarrierOutcome()  {}
 func (BarrierOutcomeRefused) isBarrierOutcome() {}
@@ -339,7 +344,7 @@ func ParkDecisionOf(input *ParkInput) ParkDecision {
 		case BarrierOutcomeRefused:
 			return ParkDecisionBusy{Reason: BusyReasonWorkerBusy}
 		case BarrierOutcomeReached:
-			if barrier.QuotaDeclined {
+			if barrier.QuotaDeclined || barrier.Stale {
 				return ParkDecisionBusy{Reason: BusyReasonWorkerBusy}
 			}
 			return ParkDecisionStop{}
