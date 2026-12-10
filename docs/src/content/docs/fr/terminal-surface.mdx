@@ -1,0 +1,542 @@
+---
+title: Interface du terminal
+description: Naviguer dans le tableau de bord Mjolnir, redimensionner les volets, rédiger des prompts, exécuter des commandes et utiliser la palette de commandes.
+sourceHash: "286d9b745e16"
+---
+
+import { Image } from 'astro:assets';
+import shotDashboard from '../../../assets/screenshots/dashboard.svg';
+import shotCommandPalette from '../../../assets/screenshots/command-palette.svg';
+import shotSetup from '../../../assets/screenshots/setup.svg';
+
+La TUI de Mjolnir est une interface de contrôle unique pour les conversations et l'infrastructure qui les sous-tend. Elle reste réactive pendant que les sessions se lancent, reprennent, se suspendent ou exécutent du travail en arrière-plan.
+
+<figure class="shot">
+  <a class="shot__zoom" href={shotDashboard.src} aria-label="Ouvrir la capture d'écran en taille réelle : tableau de bord Mjolnir dans le terminal">
+    <Image src={shotDashboard} alt="Tableau de bord Mjolnir dans le terminal, avec une barre latérale Sessions en pleine hauteur à côté de Conversation, Prompt, Cibles et Quota" />
+  </a>
+  <figcaption>Le sélecteur d'espace de travail se trouve au-dessus de Sessions, à côté de la conversation, du prompt, des cibles et du quota. Paramètres vous permet de placer la barre latérale d'un côté ou de l'autre.</figcaption>
+</figure>
+
+Au démarrage, Mjolnir ouvre la session active la plus récemment utilisée dans l'espace
+de travail sélectionné lorsqu'il y en a une. Mjolnir ne crée jamais de session au démarrage :
+un espace de travail sans session active reste vide jusqu'à ce que vous choisissiez **Créer**.
+Changer d'onglet d'espace de travail ne fait que filtrer la liste des sessions
+actives et ne crée jamais de session ; chaque espace de travail continue de fonctionner
+indépendamment.
+L'historique des sessions suspendues est disponible depuis **Ouvrir**, y compris les sessions
+qu'un fournisseur a archivées auparavant. Les métadonnées d'archivage du fournisseur sont en lecture seule.
+
+Le volet Espaces de travail comporte une seule rangée d'onglets encadrée par deux bordures au-dessus de Sessions. Cliquez sur un
+onglet pour basculer immédiatement, ou donnez le focus à Espaces de travail et utilisez les touches fléchées pour sélectionner
+un espace de travail sans ouvrir de gestionnaire. Le bouton épinglé `≡` à droite de la
+rangée d'onglets ouvre la gestion des espaces de travail pour créer, renommer, récupérer ou
+supprimer des espaces de travail. La commande Espaces de travail reste disponible dans la palette
+de commandes. L'espace de travail sélectionné détermine aussi où **Créer** rattache la
+nouvelle session.
+
+**Créer** ouvre l'assistant complet de création de session et **Ouvrir** ouvre la
+boîte de dialogue des sessions, qui commence sur les sessions en cours et garde l'historique
+des sessions suspendues dans ses autres onglets. La palette de commandes s'ouvre avec `prefix+:` ou
+depuis l'indication cliquable `: palette` du pied de page ; elle reste disponible pendant que vous saisissez du texte et pendant qu'un avis
+remplace le pied de page. Chaque ligne de session a un bouton **⋯** pour ses actions.
+Les indications de raccourcis affichées dans le tableau de bord sont cliquables, y compris les raccourcis globaux
+du pied de page de la zone de saisie. L'aide prend en charge le défilement à la molette et un bouton **Fermer**.
+
+Ouvrez Paramètres (`prefix+s`) pour choisir Auto, Midnight (par défaut), Light,
+Darcula, High Contrast, High Contrast Light, Colorblind Dark, Colorblind Light,
+Catppuccin Mocha, Catppuccin Latte, Campbell, One Half Dark, One Half Light,
+Solarized Dark, Solarized Light, Terminal Dark, Terminal Light ou Monochrome.
+L'enregistrement applique la palette au tableau de bord, à la conversation et aux boîtes de dialogue, et
+la conserve pour les lancements suivants. Auto demande au terminal sa couleur
+d'arrière-plan au démarrage de mj, et dessine Midnight sur un arrière-plan sombre et Light sur un
+arrière-plan clair ; Paramètres indique la palette choisie et la couleur signalée par le
+terminal. Un terminal qui ne répond pas, et Windows hors de WSL, obtiennent
+Midnight, et Auto ne suit pas un terminal qui change de jeu de couleurs pendant que mj
+s'exécute. Colorblind Dark et Colorblind Light affichent les réussites en bleu, les avertissements
+et l'activité en jaune, et les échecs en orange ou en cramoisi foncé, afin que les échecs
+restent distincts en cas de daltonisme rouge-vert ou bleu-jaune. High Contrast
+Light affiche du noir sur blanc. Catppuccin Mocha et Latte peignent la couleur de base propre à la
+variante. Campbell, One Half et Solarized correspondent aux jeux de couleurs de Windows Terminal
+du même nom, arrière-plan compris, afin que le tableau de bord se fonde dans la
+fenêtre sous WSL. Terminal Dark et Terminal Light ne peignent aucun arrière-plan et utilisent
+les 16 couleurs propres au terminal, avec un gris neutre pour le texte secondaire : ils
+suivent donc le jeu de couleurs du terminal, quel qu'il soit ; choisissez celui qui correspond à un jeu
+sombre ou clair. Comme Monochrome, ils indiquent la sélection en vidéo inverse.
+Monochrome ne peint aucune couleur et indique le focus et la sélection par le gras et la
+vidéo inverse ; définir la variable d'environnement `NO_COLOR` le sélectionne, quoi que
+dise la configuration.
+**Paramètres → Avancé → Symboles** remplace chaque marque d'état, bordure, barre de graphique
+et séparateur du pied de page par de l'ASCII simple pour un terminal qui ne peut pas afficher l'Unicode ;
+sans réglage, le tableau de bord le fait de lui-même sur la console Linux ou
+sans locale UTF-8. Paramètres regroupe la touche préfixe, le thème, l'indicateur d'activité et la
+position de la barre latérale Sessions sous **Interface**. Il modifie aussi les options d'affichage avancées
+et les paramètres de relecture intégrés ; consultez [Configuration](/fr/configuration/).
+
+## Focus et défilement
+
+`Tab` déplace le focus dans l'ordre **Espaces de travail → Sessions → Conversation → Prompt → Cibles → Profils**.
+`Shift+Tab` va dans l'autre sens. La transcription de la conversation suit la
+liste Sessions : `Tab` depuis une ligne sélectionnée passe donc dans sa sortie ; elle peut être
+lue et défilée sans le pointeur, et la zone de saisie garde son brouillon pendant que
+la transcription a le focus. Lorsque Espaces de travail a le focus, `↑` et `↓` sélectionnent
+immédiatement l'onglet d'espace de travail précédent ou suivant ; `Enter` ouvre les actions de son
+gestionnaire.
+
+Lorsque la transcription a le focus, `↑` / `↓` ou `j` / `k` font défiler d'une ligne,
+`Page Up` / `Page Down` d'une page, `Ctrl+U` / `Ctrl+D` d'une demi-page,
+`Home` / `End` ou `g` / `G` sautent à la sortie la plus ancienne ou la plus récente, et
+`Alt+Page Up` / `Alt+Page Down` sautent d'un de vos messages à l'autre. `Page Up` et
+`Page Down` font aussi défiler la transcription lorsque la zone de saisie a le focus. La molette
+de la souris fait défiler l'interface située sous le pointeur. Un clic sur une ligne la sélectionne, et
+un double-clic sur une session l'ouvre. Faire glisser le pointeur sur le texte de la transcription ou d'un volet
+copie la sélection de cette interface dans le presse-papiers disponible, celui du système ou du terminal.
+
+Via SSH, la copie de la sélection n'utilise que le presse-papiers du terminal qui se connecte, au moyen d'OSC 52. Votre terminal doit prendre en charge et autoriser les écritures OSC 52 dans le presse-papiers ; tout multiplexeur de terminal doit aussi les laisser passer.
+
+Chaque liste prend en charge les mêmes touches de navigation :
+
+| Touches | Action |
+| --- | --- |
+| `↑` / `↓` ou `j` / `k` | Sélectionner la ligne précédente ou suivante |
+| `Ctrl+P` / `Ctrl+N` | Sélectionner la ligne précédente ou suivante |
+| `Ctrl+D` / `Ctrl+U` | Descendre ou monter de huit lignes |
+| `Home` / `End` ou `G` | Sélectionner la première ou la dernière ligne |
+
+Ces touches fonctionnent dans les volets annexes, les boîtes de dialogue et les assistants. Un champ de texte
+qui a le focus les traite comme du texte : saisir `j` ou `Ctrl+U` dans un champ de recherche ou de nom
+modifie donc le champ au lieu de déplacer la sélection.
+
+Le volet Sessions garde **Créer** et **Ouvrir** au-dessus de la liste des sessions. Ils
+restent disponibles lorsque la liste est vide ou filtrée. Les deux raccourcis de Créer ouvrent
+l'assistant de création complet ; Ouvrir ouvre la boîte de dialogue des sessions décrite ci-dessous.
+
+`prefix+g`, le bouton **Ouvrir** et la commande **Sessions** ouvrent tous une même
+boîte de dialogue par-dessus le tableau de bord. Elle s'ouvre sur **Actives** : toutes les sessions en cours de tous les
+espaces de travail dans une seule liste, l'activité la plus récente en premier, chaque ligne nommant l'espace de travail auquel elle
+appartient là où les autres onglets nomment un profil et une cible. `Enter` sur une ligne
+va à cette session, en changeant d'abord d'onglet d'espace de travail lorsqu'elle se trouve dans un autre
+espace de travail. `←` et `→` atteignent les trois listes d'historique situées à sa droite, **Mjolnir**,
+**Importer** et **Archivées**, qui listent des sessions que vous pourriez avoir plutôt que
+des sessions que vous avez déjà.
+
+La boîte de dialogue s'ouvre avec le focus sur la liste : `j`, `k` et `Enter` fonctionnent donc immédiatement,
+de même que les lettres ci-dessous ; appuyez sur `/` pour passer plutôt au champ de recherche. Le
+champ de recherche fonctionne sur Actives sans attendre l'index de recherche, car il
+fait correspondre le nom de la session, son ID et le nom de son espace de travail à partir de ce que le
+tableau de bord sait déjà. Les lettres `a`, `b`, `w`, `i` et `d` restreignent la liste Actives
+par état exactement comme elles restreignent le volet Sessions, et le titre de la liste indique
+quel état est retenu. Elles n'ont aucun effet sur les autres onglets, dont les sessions n'ont
+pas d'état courant. Le volet d'aperçu sous la liste est alimenté par l'index de recherche :
+il n'affiche donc la conversation d'une session en cours que lorsqu'une recherche dans l'index a trouvé
+cette session.
+
+Appuyez sur `/` dans Sessions pour rechercher dans la liste des sessions actives. La saisie la restreint aux sessions
+dont le nom, le projet, le profil ou la cible contient le texte, et le titre du volet
+affiche la requête. `Enter` conserve le filtre et rend les lettres au
+volet ; `Esc` efface le texte, et un second `Esc` efface tout le filtre. Les
+lettres `b`, `w`, `i` et `d` ne gardent que les sessions bloquées (en attente ou en échec),
+au travail, inactives ou terminées (non lues), `a` les affiche de nouveau toutes, et un filtre
+d'état se combine avec le texte recherché. Le pied de page nomme ces lettres à côté de la
+touche `/`, et le titre du volet indique combien de sessions le filtre écarte
+lorsqu'il y a de la place pour ce nombre. Tant qu'un filtre est actif, le titre se termine
+par `×` (`x` avec les symboles ASCII), et un clic dessus efface tout le filtre,
+texte recherché et état ensemble. Changer d'espace de travail efface le filtre,
+tout comme sauter avec `prefix+o` vers une session que le filtre masquerait.
+
+Les lignes de session normales occupent quatre lignes : le nom de la session, une ligne de métadonnées et
+deux lignes de sortie renvoyées à la ligne. Les métadonnées réunissent le profil, la cible et les détails
+d'état utiles ; la sortie montre la dernière réponse, l'activité des outils ou le
+prompt. Un volet Sessions réduit utilise deux lignes par session, en conservant l'état
+et le nombre d'éléments en file d'attente sous forme compacte.
+
+La ligne de métadonnées porte aussi la branche de la copie de travail une fois celle-ci lue,
+sous la forme `⎇ feature/x ↑1 ↓2 ±4` : la branche, les commits d'avance et de retard sur son
+amont, et le nombre de fichiers modifiés. Mjolnir lit la copie de travail d'une session active visible
+sur sa cible environ une fois par minute : la branche est donc juste
+même après un changement de branche par l'agent. `prefix+d` ouvre la liste complète pour
+la session sélectionnée : chaque fichier avec son type et ses lignes ajoutées et supprimées,
+`r` ou **Actualiser** pour relire, et `Esc` pour fermer.
+
+Les barres de défilement du terminal sont volontairement fines. La transcription, les volets de liste et les
+boîtes de dialogue gardent leur rail de défilement pour le défilement à la souris et au clavier, sans
+que le rail prenne de place au contenu.
+
+Les actions propres à chaque volet sont volontairement peu nombreuses :
+
+| Focus | Touche | Action |
+| --- | --- | --- |
+| Sessions | `Enter` | Ouvrir la session sélectionnée |
+| Espaces de travail | `↑` / `↓` | Sélectionner immédiatement l'onglet d'espace de travail précédent ou suivant |
+| Sessions | `n` / `N` | Ouvrir l'assistant complet de création de session |
+| Sessions | `Space` | Replier ou déplier le projet sélectionné |
+| Sessions | `1`–`9` | Replier ou déplier le projet numéroté |
+| Sessions | `/` | Rechercher des sessions par nom, projet, profil ou cible |
+| Sessions | `b` / `w` / `i` / `d` / `a` | N'afficher que les sessions bloquées, au travail, inactives ou terminées, ou toutes |
+| Sessions | `Esc` | Effacer le texte recherché, puis tout le filtre |
+| Cibles | `Enter` ou `e` | Ouvrir les actions de la cible, dont le test et le renommage |
+| Cibles | `.` | Ouvrir le menu sous le titre Cibles |
+| Profils | `Enter` ou `e` | Modifier l'ID de configuration du profil sélectionné |
+| Profils | `.` | Ouvrir le menu sous le titre Profils |
+
+Les titres Cibles et Profils sont aussi des menus, marqués `▾`. Cliquez sur un titre, ou
+appuyez sur `.` lorsque son volet a le focus, pour ouvrir le menu situé dessous. **Actualiser** redemande
+à chaque cible sa capacité et sa disponibilité, et à chaque profil son quota,
+comme `prefix+shift+r`. Dans le menu Cibles, **Ajouter une machine…** demande
+la destination SSH d'un autre ordinateur sur lequel exécuter des sessions, **Environnements d'exécution…**
+ouvre Paramètres sur la page Environnements d'exécution et **Machines…** l'ouvre sur la page
+Machines. Le volet Cibles comporte aussi **Ajouter une machine** à droite de sa ligne
+d'en-tête. Consultez [Exécuter sur une autre machine](/fr/targets/#run-on-another-machine).
+Dans le menu Profils, **Paramètres…** ouvre Paramètres sur la page Profils d'agent.
+Les touches numériques choisissent directement une entrée : `1` correspond à Actualiser, et ainsi de suite en descendant dans le
+menu. `Esc` ferme le menu sans rien faire.
+
+## Taille des volets
+
+La barre latérale encadrée Espaces de travail et Sessions fait 20 colonnes de large lorsqu'elle est réduite.
+En taille standard, elle occupe un tiers de la largeur du terminal, dans la limite de 40 à 80
+colonnes ; agrandie, elle en occupe la moitié, dans la limite de 40 à 100 colonnes. Dans les deux cas, elle ne dépasse pas la moitié
+du terminal sur les écrans étroits. Le volet Espaces de travail garde une rangée d'onglets encadrée
+au-dessus de la liste Sessions, quelle que soit la taille de la barre latérale. Sessions, Cibles et Profils ont chacun
+des commandes de barre de titre réduit (`▁`), standard (`▄`) et agrandi (`□`).
+Cliquez sur une commande, ou donnez le focus à un volet annexe et appuyez sur `prefix+shift+z` pour passer
+d'une taille à l'autre. Agrandi est masqué lorsqu'il n'apporte pas plus de place que Standard. La barre latérale
+a besoin d'au moins 80 colonnes : à cette largeur, standard et agrandi font donc tous deux 40 colonnes.
+
+- Un volet Cibles ou Profils réduit devient un résumé d'une ligne.
+- Une barre latérale réduite rétrécit les onglets d'espace de travail et affiche deux lignes par session.
+- Un seul volet annexe peut être agrandi à la fois.
+- Sessions agrandi élargit la barre latérale. Cibles ou Profils agrandi reçoit l'espace vertical disponible sous Prompt.
+
+Cibles et Profils restent ensemble. Lorsque leurs deux tableaux complets tiennent à côté d'une barre latérale agrandie, ils apparaissent sous la conversation. Sinon, ils passent sous Sessions et la conversation et occupent toute la largeur du terminal. Profils conserve les pourcentages de quota exacts et les heures de réinitialisation.
+
+Entre 60 et 79 colonnes, par exemple sur un téléphone via SSH, il n'y a pas de place pour une barre latérale : les onglets d'espace de travail et une liste Sessions compacte s'empilent au-dessus de la conversation, Cibles et Profils deviennent chacun une ligne de résumé en dessous, et chaque touche et chaque clic fonctionnent comme avant. En dessous de 60 colonnes, le tableau de bord affiche plutôt la taille dont il a besoin.
+
+`prefix+b` bascule une disposition prédéfinie du tableau de bord. Lorsque tous les volets sont en taille standard, il réduit Sessions, Cibles et Profils. Lorsque les tailles ont été personnalisées, il remet les trois en taille standard. `Tab` ne change que le focus et ne change jamais la taille d'un volet.
+
+## Priorité et la vue de session
+
+**Priorité** est épinglée à la ligne 0 de Sessions, pour tous les espaces de travail, avec un nombre d'éléments en attente mis à jour en direct. Son onglet **Activité** en pleine hauteur est un flux chronologique défilant de notifications, de questions, d'échecs et de cartes de décision, tous entièrement dépliés. **Décisions** est un flux défilant de cartes de décision entièrement dépliées, regroupées sous l'en-tête de leur session. Les deux affichent les options et la réponse rapide en ligne. Utilisez `Alt+a` pour changer d'onglet et `Alt+[` / `Alt+]` (Précédent / Suivant, `‹` / `›`) pour passer d'une décision à l'autre. Utilisez `Alt+1`–`Alt+9` pour mettre une option en évidence, et `Alt+q` puis `1`–`9` pour déplier ou replier les questions-réponses de contexte. Envoyez une réponse rapide ou choisissez **Aller à la session**, **Fermer** ou **Passer** lorsque c'est disponible.
+
+Sélectionnez une session pour voir sa conversation dans la même vue principale. Sa bordure comporte une puce cliquable **N en attente** ; `prefix+shift+p` ramène aussi directement à Priorité, en conservant la sélection, le défilement, le filtre et les brouillons non envoyés. Les sessions continuent de travailler pendant que vous décidez. Consultez [Priorité et cartes de décision](/fr/notifications/).
+
+## Touche préfixe
+
+Mjolnir utilise une touche préfixe à la manière de tmux au lieu d'une combinaison directe par commande : appuyez sur le préfixe, relâchez-le, puis appuyez sur une seconde touche. Le pied de page affiche une bannière `PREFIX` tant qu'un appui sur le préfixe est en attente. Le préfixe par défaut est `ctrl+b`, le même que tmux et [herdr](https://github.com/herdrdev/herdr), si bien que les mêmes automatismes s'appliquent. `Esc` annule un préfixe en attente sans rien envoyer ; une touche non associée après le préfixe affiche un avis dans le pied de page au lieu de ne rien faire en silence.
+
+Les commandes ci-dessous fonctionnent depuis n'importe quel volet du tableau de bord et depuis la zone de saisie, une fois le préfixe pressé. Elles sont écrites ici sous la forme `prefix+<key>`, car chacune d'elles, y compris le préfixe lui-même, peut être réassociée. Le tableau liste chaque commande qui a une touche par défaut ; la [référence `[keys]`](/fr/configuration/#keys-keys) liste aussi les commandes qui n'en ont pas :
+
+| Touche | Action |
+| --- | --- |
+| `prefix+?` | Ouvrir l'aide ; `?` l'ouvre aussi lorsqu'un volet autre que Prompt a le focus |
+| `prefix+:` | Ouvrir la palette de commandes |
+| `prefix+s` | Ouvrir Paramètres |
+| `prefix+c` | Ouvrir l'assistant complet de création de session |
+| `prefix+g` | Ouvrir la boîte de dialogue des sessions : toutes les sessions en cours de tous les espaces de travail, avec les listes de reprise, d'import et d'archives dans les onglets à sa droite |
+| `prefix+shift+n` | Ouvrir la gestion des espaces de travail |
+| `prefix+w` | Donner le focus à la rangée d'onglets des espaces de travail |
+| `prefix+n` / `prefix+p` | Sélectionner l'espace de travail suivant ou précédent |
+| `prefix+1`–`prefix+9` | Sélectionner un espace de travail par son numéro |
+| `prefix+tab` | Donner le focus au volet suivant |
+| `prefix+shift+tab` | Donner le focus au volet précédent |
+| `prefix+shift+z` | Faire passer le volet annexe actif d'une taille à l'autre |
+| `prefix+b` | Basculer la disposition prédéfinie des volets du tableau de bord |
+| `prefix+shift+r` | Actualiser toutes les données de capacité des cibles et de quota des profils |
+| `prefix+shift+c` | Annuler l'opération de lancement, de reprise ou de suspension en cours de la session sélectionnée |
+| `prefix+a` | Marquer comme lue l'activité non lue des sessions |
+| `prefix+o` / `prefix+shift+o` | Ouvrir la session suivante ou précédente qui vous attend, dans n'importe quel espace de travail |
+| `prefix+u` | Afficher l'adresse et le code d'accès de l'interface web |
+| `prefix+shift+t` | Renommer la session sélectionnée |
+| `prefix+t` | Basculer la transcription entre texte mis en forme et texte brut |
+| `prefix+d` | Lister les fichiers modifiés de la session sélectionnée, sa branche et son écart par rapport à l'amont |
+| `prefix+m` | Démarrer ou arrêter la dictée lorsque la saisie vocale est disponible |
+| `prefix+shift+x` | Confirmer la suspension de la session sélectionnée |
+| `prefix+.` | Ouvrir le menu d'actions de la session sélectionnée (**Actions de la session…**) ; `.` fait de même dans le volet Sessions |
+| `prefix+shift+a` | Afficher les sous-agents de la session sélectionnée |
+| `prefix+i` | Interrompre le tour en cours de la session sélectionnée ; `Esc` dans la zone de saisie fait de même |
+| `prefix+shift+w` | Renommer l'espace de travail courant |
+| `prefix+shift+d` | Fermer l'espace de travail courant |
+| `prefix+q` | Détacher ce terminal pendant que le démon et les sessions continuent |
+
+Une session arrêtée dont l'échec vous attend reste dans Sessions jusqu'à ce que vous la repreniez, fermiez la notification ou la détruisiez. `prefix+o` sélectionne sa ligne. Enter la reprend, et `.` ouvre ses actions, qui comprennent **Fermer la notification** et **Détruire la session**.
+
+`Esc` n'est pas une touche de détachement. Elle ferme une boîte de dialogue ou, depuis la conversation, annule le tour d'agent ou la commande shell en cours. `prefix+shift+c` est différent : il annule une opération de cycle de vie comme un lancement ou une reprise. Utilisez `prefix+shift+x` ou **Suspendre la session** dans la palette de commandes pour enregistrer une copie de récupération et libérer l'environnement. La suspension demande une confirmation lorsqu'un tour est en cours ou qu'un sous-agent travaille encore, car la suspension arrête ses sous-agents. Redémarrer, Déplacer, Détruire la session, les paramètres du conteneur et la gestion des profils ou des cibles n'ont pas de touche par défaut.
+
+Appuyer deux fois sur le préfixe envoie la touche littérale à l'élément qui a le focus au lieu d'exécuter une commande. Dans la zone de saisie, c'est ainsi que vous atteignez toujours `Ctrl-B`, recul d'un caractère : appuyez sur `ctrl+b ctrl+b`.
+
+Chaque association ci-dessus, y compris le préfixe lui-même, se modifie dans `config.toml` sous `[keys]` ; consultez [Configuration](/fr/configuration/#keys-keys).
+
+## Sessions qui vous attendent
+
+Chaque session a un niveau d'attention : en échec, injoignable, en attente de votre
+saisie, non lue, au travail ou inactive. `prefix+o` ouvre la session qui a le plus besoin
+de quelqu'un et `prefix+shift+o` parcourt la même liste en sens inverse. Les échecs viennent
+d'abord, puis les sessions dont le worker est injoignable, puis les questions, puis les
+réponses terminées que vous n'avez pas lues ; à niveau égal, l'activité la plus récente
+passe en premier. Le parcours reprend à partir de la session sélectionnée lorsqu'elle figure dans la liste,
+reboucle aux deux extrémités et traverse les onglets d'espace de travail, en dépliant au passage un projet
+replié. Lorsque rien n'attend, le pied de page l'indique. Quand quelque chose attend, le
+pied de page nomme la touche avec le même badge que portent les onglets, par exemple
+`o next (!2)`.
+
+Un badge est le symbole du niveau le plus urgent suivi du nombre de sessions
+à ce niveau : `×1` pour un échec non vu, `!2` pour deux questions, `✓3` pour
+trois réponses non lues. Consulter l'explication d'une session en échec efface son
+avis d'échec dans le terminal courant ; la ligne de la session indique toujours qu'elle
+a échoué. Une erreur modifiée ou un nouvel échec après récupération est de nouveau signalé.
+Le rouge signifie que quelque chose s'est cassé ; la
+couleur d'attention signifie que quelque chose attend seulement votre intervention. Chaque onglet d'espace de travail
+porte le badge de ses propres sessions, l'en-tête d'un projet replié en porte un
+pour ses lignes masquées, et un volet Sessions réduit en porte un dans son titre.
+
+Lorsqu'une session que vous ne regardez pas commence à avoir besoin de vous, Mjolnir fait sonner le
+terminal après un court délai et maintient le titre de la fenêtre du terminal à
+`mj · 2 waiting · 1 unread`, afin qu'un onglet en arrière-plan ou une fenêtre tmux affiche le
+nombre sans devoir y basculer. Les sessions en échec et injoignables sont comptées
+sous leurs propres termes, par exemple `mj · 1 unreachable · 2 waiting`. **Paramètres → Notifications** désactive la sonnerie,
+ajoute une notification de bureau ou modifie le délai ; consultez
+[Configuration](/fr/configuration/#notifications-notify).
+
+**Paramètres → Avancé → Ordre des sessions** modifie le tri du volet Sessions.
+`project` (la valeur par défaut) regroupe les sessions sous un en-tête par projet, dans l'ordre
+de création. `priority` supprime les en-têtes et liste les sessions par niveau
+d'attention, de sorte qu'une question est toujours en haut ; les touches de repli numérotées n'ont aucun effet
+dans cet ordre.
+
+## S'absenter
+
+Lorsque vous vous éloignez, choisissez **S'absenter** dans la palette de commandes (`prefix+:`).
+Pendant votre absence, un agent qui pose une question ou a besoin d'une autorisation est informé
+que vous êtes absent et invité à faire d'abord un autre travail utile. S'il redemande la même
+chose, la demande vous attend, et l'écran d'absence liste les sessions
+qui attendent. Utilisez l'action de retour de l'écran d'absence pour revenir. La présence en mode absent est
+stockée dans la base de données du démon : se détacher ou fermer la fenêtre du terminal
+laisse donc l'absence active jusqu'à ce que vous reveniez depuis l'écran d'absence, que vous la désactiviez dans Priorité
+de l'interface web, ou que vous exécutiez `mj daemon afk off`.
+
+Pour vous absenter automatiquement, réglez **Paramètres → Avancé → Absence automatique après
+(minutes)** : Mjolnir passe en mode absent après ce nombre de minutes sans saisie signalée de
+l'opérateur (depuis le tableau de bord du terminal, ou depuis l'interface web lorsque **Priorité**
+est ouverte), et `0` (la valeur par défaut) le désactive. La configuration équivalente est
+`[advanced] auto_afk_minutes`. Même lorsque Jev est désactivé, le worker répond toujours à la
+première question ACP ou demande d'autorisation de chaque type pendant votre absence ; Jev
+([Sessions](/fr/sessions/)) distingue les questions suivantes de celles qui ont déjà reçu une
+réponse, afin que les questions vraiment nouvelles puissent aussi être traitées au lieu d'attendre
+immédiatement. Consultez [Notifications](/fr/notifications/) pour les réglages de distribution.
+
+## Palette de commandes
+
+Cliquez sur **Commandes** ou appuyez sur `prefix+:` pour afficher à la fois les actions associées à un raccourci et celles propres à la palette. Les commandes de la session sélectionnée viennent en premier, suivies des commandes du volet actif, puis des commandes globales. Cliquez sur une commande puis sur **Exécuter** pour l'exécuter, ou sur **Fermer** pour fermer la palette. Le bouton **⋯** d'une ligne de session ouvre une palette limitée aux actions de cette session.
+
+<figure class="shot">
+  <a class="shot__zoom" href={shotCommandPalette.src} aria-label="Ouvrir la capture d'écran en taille réelle : palette de commandes de Mjolnir">
+    <Image src={shotCommandPalette} alt="Palette de commandes de Mjolnir, avec les actions de la session sélectionnée, du volet et globales regroupées par-dessus le tableau de bord" />
+  </a>
+  <figcaption>Saisissez du texte pour filtrer les commandes. Les actions indisponibles restent visibles avec la raison pour laquelle elles ne peuvent pas s'exécuter.</figcaption>
+</figure>
+
+La correspondance est approximative : `cre` trouve **Créer une session** et `mvs` trouve **Déplacer la session**, une commande dont le libellé commence par la requête venant en premier, puis les correspondances dans l'ordre sur le libellé, puis les commandes dont la description contient le texte. Avec une requête vide, les cinq dernières commandes que vous avez exécutées apparaissent sous **Récentes** avant les groupes. Créer, Sessions et Espaces de travail sont listées comme toutes les autres commandes : une recherche les trouve donc même si elles ont aussi des boutons.
+
+Utilisez `↑` / `↓` ou `Ctrl+P` / `Ctrl+N` pour sélectionner une commande, `Enter` pour l'exécuter et `Esc` pour fermer la palette. Les actions de la session sélectionnée comprennent Renommer la session, Paramètres du conteneur pour les sessions en conteneur, Déplacer, Suspendre la session, Redémarrer et Détruire la session. **Suspendre la session** enregistre une copie de récupération et libère l'environnement pour une reprise ultérieure ; les clones gérés demandent une confirmation lorsque la publication n'est pas vérifiée, et un tour en cours ou un sous-agent qui travaille encore exige aussi une confirmation, car la suspension arrête les sous-agents de la session. Son raccourci est `prefix+shift+x`.
+
+**Déplacer** ouvre la préparation et la confirmation pour un profil ou une cible compatible, tout en conservant la session logique. Redémarrer s'exécute immédiatement lorsque la session est inactive et demande d'abord confirmation en plein tour. **Détruire la session** supprime définitivement l'enregistrement de la session, l'environnement et l'archive de récupération après confirmation, tout en conservant sa conversation indexée dans l'index de l'historique. Restaurer cette conversation ne peut pas récupérer les fichiers supprimés de l'espace de travail. Les anciennes sessions à arbre de travail lié proposent aussi de supprimer leur branche gérée. Conserver cette branche ne sauvegarde pas le travail présent uniquement dans l'environnement. Après une suspension en échec, **Abandonner les modifications depuis le point de contrôle…** exige une seconde confirmation qui identifie la copie de récupération et avertit que le travail plus récent sera perdu. Chaque confirmation indique une lettre pour chaque bouton, par exemple `c Cancel · d Destroy session` ; `Esc` choisit la réponse sûre.
+
+## Nouvelle session et Paramètres
+
+Appuyez sur **Créer**, `n`, `N` ou `prefix+c` pour ouvrir l'assistant complet de création
+de session. Il demande le profil, puis la cible, puis le projet,
+et se termine par une étape de récapitulatif avec les options de lancement, dont les sous-agents, l'oracle,
+les orchestrateurs, l'effort et la copie de travail isolée lorsque c'est disponible. L'étape de la cible est sautée
+lorsqu'une seule cible est disponible et qu'elle n'a pas de taille à régler. L'assistant
+provisionne ensuite la session dans l'espace de travail sélectionné. La nouvelle ligne apparaît
+immédiatement avec la progression du lancement en arrière-plan. Créer laisse la conversation
+courante et le focus clavier là où ils étaient ; sélectionnez la nouvelle ligne pour ouvrir
+sa conversation et mettre en file d'attente un premier prompt pendant son lancement. Terminer Créer
+ou Déplacer laisse aussi votre sélection et votre focus inchangés. Une conversation déplacée déjà
+ouverte dans un volet se reconnecte dans ce volet. Il n'existe plus de raccourci rapide ni de boîte de dialogue
+de saisie de tâche distincts.
+
+Appuyez sur `prefix+s` pour modifier toute la configuration dans Paramètres : comptes, cibles et machines
+distantes, projets, paramètres Interface (touche préfixe, position de la barre latérale, animation
+d'activité et thème), options d'affichage avancées, relecture, accès web,
+Sous-agents, Historique des sessions, Démon et Jev. Enter ouvre une
+section ou modifie une valeur. Les choix fixes s'ouvrent dans un menu compact par-dessus la page ;
+les valeurs en texte libre ouvrent l'éditeur complet.
+Les commandes de la page s'empilent en colonne sur son bord droit. **Ajouter** et **Retirer**
+gèrent les entrées, et sur Projets, **Créer** crée un nouveau bundle de projet.
+Sur **Profils d'agent**, chaque profil enregistré affiche son état de connexion (`signed in`,
+`signed out`, `credential expired`, ou le cas clé d'API / sans connexion), et **Se
+connecter** confie le terminal au parcours de connexion du profil sélectionné.
+**Détecter les profils** découvre les agents installés sur cette machine et les environnements d'exécution
+locaux utilisables. Le tableau de bord lance la détection des profils à chaque lancement d'un simple `mj`
+(pas `mj go`, `mj workspaces`, ni le relancement après une mise à jour) : un profil
+supprimé pour un agent installé revient donc ; désactivez plutôt le profil pour cesser
+de l'utiliser. La détection automatique laisse de côté le répertoire personnel conventionnel d'un harness dès que
+ce harness a déjà un profil, car le harness ou son lancement géré
+peut créer ce répertoire sans seconde installation. Un répertoire personnel désigné par la
+propre variable d'environnement du harness, ou un **Détecter les profils** explicite, peut ajouter
+une autre installation. Les paramètres de relecture font partie du même
+brouillon : la découverte vérifie les capacités de modèle et d'effort du profil de relecteur
+sélectionné et filtre les profils incompatibles. **Enregistrer et fermer** ou Ctrl+S
+valide et enregistre le brouillon complet. Les erreurs laissent vos modifications en place. `Esc`
+annule un menu de choix ouvert ; sinon, `Esc`, le `×` de la barre de titre ou Annuler
+ferment Paramètres et abandonnent les modifications de configuration et de relecture non enregistrées. Les modifications
+de l'écoute web prennent effet à son prochain démarrage.
+
+Les horloges d'activité détaillées sont désactivées par défaut. Activez-les dans **Paramètres → Avancé
+→ Horloges d'activité détaillées** lorsque vous voulez que les lignes de session normales et
+l'en-tête de la conversation affichent des horloges distinctes pour le tour, l'étape et l'arrière-plan. L'état
+ordinaire **En cours d'exécution** couvre en continu le tour d'origine et le travail d'arrière-plan
+qui en découle : il ne se réinitialise pas et ne devient pas inactif entre les phases.
+**Paramètres → Avancé → Appels d'outil** définit la façon dont la conversation affiche les appels
+d'outil. **Groupés**, la valeur par défaut, replie une série d'appels terminés en une seule ligne de
+noms courts et ne garde que la réflexion la plus récente. **En ligne avec la sortie** fonctionne comme
+Codex : chaque appel a sa propre ligne avec sa commande complète, chaque réflexion est conservée,
+et sous chaque appel vous voyez les premières et dernières lignes de sa sortie, avec le nombre
+de lignes intermédiaires. Les lectures et les recherches n'affichent aucune sortie, sauf si elles échouent.
+**Lignes de sortie des outils** définit le nombre de lignes de sortie qu'affiche chaque appel en ligne (5 par
+défaut ; 0 masque la sortie). Cliquez sur un appel terminé pour voir toute sa sortie.
+La transcription brute (`prefix+t`) est la même dans les deux modes.
+
+L'indicateur d'activité configuré apparaît dans le coin supérieur droit de la zone de saisie Prompt uniquement
+lorsque la session sélectionnée est réellement occupée ; une session inactive ou suspendue n'est
+pas animée.
+
+Les sessions suspendues ne sont pas listées dans le volet Sessions. Elles restent disponibles
+via **Ouvrir**, qui les liste pour les reprendre.
+
+<figure class="shot">
+  <Image src={shotSetup} alt="Fenêtre Paramètres avec toutes les sections de configuration et une commande Enregistrer et fermer empilée sur son bord droit" />
+  <figcaption>Configurez Mjolnir sans quitter le terminal ni modifier de fichier.</figcaption>
+</figure>
+
+Le [tableau de bord d'utilisation](/fr/usage-and-quota/) affiche l'utilisation, le rythme des fournisseurs et le quota.
+
+## Éditeur de prompt
+
+Le volet Prompt est un éditeur multiligne avec complétion, historique et commandes
+de transcription. Un `>` marque la saisie modifiable. Le bouton micro, `mic`, occupe le
+coin supérieur gauche de la zone de saisie, suivi de **Modèle** et **Effort**. L'indicateur
+d'activité de la session sélectionnée apparaît en haut à droite tant que du travail est en cours.
+Il disparaît lorsque la session est inactive, arrêtée ou en attente sans travail en cours.
+
+La bordure inférieure contient **Voir les tâches (N)**. Avec le curseur sur la dernière ligne
+de saisie, appuyez sur `↓` pour donner le focus à cette commande ; appuyez sur `Enter` pour ouvrir la boîte de dialogue des tâches et
+sur `Esc` pour la fermer. La boîte de dialogue liste les tâches en file d'attente et actives de la session sans
+modifier le brouillon du prompt.
+
+| Touche | Action |
+| --- | --- |
+| `Enter` | Envoyer maintenant, ou mettre en file d'attente pendant que le tour actif s'exécute |
+| `Shift+Enter` / `Alt+Enter` | Insérer un saut de ligne |
+| `Tab` | Accepter une complétion, ou passer au volet suivant lorsqu'aucune n'est proposée |
+| `Esc` | Annuler le tour ou la commande shell en cours |
+| `Page Up` / `Page Down` | Faire défiler la transcription |
+| `Ctrl+Page Up` | Parcourir les pages précédentes de la conversation ; Enter charge une page précédente et Esc revient à la conversation en direct |
+| `↑` / `↓` | Se déplacer dans une saisie multiligne ou parcourir les prompts précédents de cette session |
+| `Ctrl+R` | Rechercher dans l'historique des prompts ; `Alt+R` restreint la recherche de tous les projets à ce projet puis à cette session, puis revient à tous les projets |
+| `Ctrl+V` | Coller le presse-papiers du système |
+| `Ctrl+A` / `Ctrl+E` | Aller au début ou à la fin de la ligne |
+| `Ctrl+B` / `Ctrl+F` | Reculer ou avancer d'un caractère |
+| `Alt+B` / `Alt+F` | Reculer ou avancer d'un mot |
+| `Ctrl+H` / `Ctrl+D` | Supprimer avant ou après le curseur |
+| `Ctrl+W` / `Alt+D` | Supprimer le mot avant ou après le curseur |
+| `Ctrl+U` / `Ctrl+K` | Supprimer jusqu'au début ou à la fin de la ligne |
+| `Ctrl+Y` | Réinsérer le dernier texte coupé |
+| `Ctrl+C` | Enregistrer le brouillon actuel dans l'historique et vider Prompt |
+| `Ctrl+P` / `Ctrl+N` | Aller à la ligne précédente ou suivante, puis parcourir les prompts précédents de cette session |
+
+La recherche dans l'historique porte d'abord sur tous les projets et trouve ce que vous saisissez n'importe où dans un prompt précédent, sans tenir compte de la casse, dès que vous avez saisi au moins 3 caractères. Les correspondances de cette session viennent en premier, puis celles du reste de ce projet, puis celles des autres projets, et chaque groupe est trié du plus récent au plus ancien. L'historique conserve les prompts que vous envoyez aux sessions de premier niveau ; les instructions des sous-agents et les prompts des sessions détruites ne sont pas conservés. Dans la recherche dans l'historique, `Ctrl+R` ou `↑` sélectionne une correspondance plus ancienne, `Ctrl+S` ou `↓` une correspondance plus récente, `Enter` l'accepte, et `Esc` ou `Ctrl+C` annule la recherche.
+
+Basculer la transcription entre texte mis en forme et texte brut (`prefix+t`) et démarrer ou arrêter la dictée (`prefix+m`) sont des commandes à préfixe plutôt que des touches propres à la zone de saisie ; consultez [Touche préfixe](#touche-préfixe). Elles agissent sur la session dont la conversation est visible, y compris depuis un volet autre que Prompt.
+
+## Dictée vocale
+
+Appuyez sur `prefix+m` pour commencer l'enregistrement et de nouveau pour le terminer ; le bouton micro
+bascule aussi l'enregistrement. La dictée a besoin du `mj-voice-worker` facultatif à côté de
+`mj`, ou d'un chemin fourni dans `MJ_VOICE_WORKER`, ainsi que de l'accès au micro. L'outil
+auxiliaire capture l'audio sur le client ; le démon le transcrit et le
+texte renvoyé entre dans le prompt. Consultez [Sécurité](/fr/security/) pour le flux de données
+et [Dépannage](/fr/troubleshooting/) pour les problèmes de configuration.
+
+### Qui transcrit
+
+Le démon transcrit aussi bien pour le terminal que pour l'[application de bureau](/fr/desktop/) et
+l'[interface web](/fr/web-viewer/), avec le premier des moyens suivants dont il dispose :
+
+1. **Un profil Codex connecté avec un compte ChatGPT.** Le profil propre à la session
+   est essayé en premier, puis les autres.
+2. **Un profil Codex qui s'authentifie avec une clé d'API OpenAI** : un profil connecté
+   à Codex avec une clé, ou dont le fournisseur est l'API d'OpenAI elle-même. OpenAI
+   facture la clé pour chaque transcription.
+3. **Un moteur de reconnaissance vocale sur la propre machine du démon.** Il ne nécessite aucun compte, et
+   l'enregistrement ne quitte pas cette machine. La première dictée le télécharge
+   depuis GitHub : environ 250 Mo, le moteur [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
+   et un modèle Whisper multilingue, chacun vérifié par rapport à un condensé
+   épinglé dans Mjolnir et conservé dans le répertoire de cache de Mjolnir. Cette première
+   dictée attend la fin du téléchargement ; les suivantes non. Le moteur est plus lent
+   et moins précis que les deux autres, et il détermine la langue de lui-même.
+   Il fonctionne sous Linux et macOS (x86-64 et ARM64) et sous Windows
+   (x86-64).
+
+## Images du presse-papiers
+
+`Ctrl+V` lit le presse-papiers de la machine qui exécute le client de terminal. `Cmd+V`
+fonctionne aussi si votre terminal transmet cette touche à Mjolnir. Lorsque l'agent actif
+annonce la prise en charge des images, Mjolnir préfère une image au texte et insère un
+marqueur `[image N]` modifiable. Supprimez le marqueur pour retirer la pièce jointe. `/attach <path>` ajoute une image depuis le système de fichiers de cette machine, selon la même règle
+de capacité.
+
+Un collage composé uniquement de chemins absolus vers des fichiers PNG, JPEG ou WebP joint ces
+fichiers au lieu d'envoyer les chemins sous forme de texte, car une session en conteneur ou distante
+ne peut pas ouvrir un chemin situé sur votre machine. Cela couvre le dépôt de fichiers sur le
+terminal, « Copier en tant que chemin d'accès » de l'Explorateur, les chemins entre guillemets ou échappés par des barres obliques inverses,
+les URL `file://`, et les chemins Windows avec lettre de lecteur ou UNC, que WSL convertit avec
+`wslpath`. `/attach` accepte les mêmes formes. Copier des fichiers dans un gestionnaire de fichiers puis
+appuyer sur `Ctrl+V` colle leurs chemins, qui sont joints de la même façon. Si un fichier
+ne peut pas être lu comme une image, son chemin revient dans le brouillon sous forme de texte et un avis
+en indique la raison.
+
+Les agents qui n'ont pas annoncé la prise en charge des images, les champs de réponse aux questions et la
+recherche dans l'historique ne reçoivent que la représentation textuelle du presse-papiers. Si aucune n'est
+disponible, l'avis inclut l'erreur du presse-papiers. Les autres textes collés par votre
+terminal restent du texte. Si la prise en charge des images disparaît, les brouillons d'images existants sont conservés ;
+retirez leurs marqueurs ou attendez le retour de la prise en charge avant d'envoyer. `prefix+m`
+reste le raccourci de dictée.
+
+macOS et Windows natifs utilisent le presse-papiers de leur système. Linux a besoin d'accéder à un
+presse-papiers X11 ou Wayland fonctionnel ; un shell sans interface graphique ne peut pas lire à lui seul le presse-papiers
+de votre bureau. WSL utilise Windows PowerShell pour lire le presse-papiers de Windows. Via SSH,
+Mjolnir s'exécute sur la machine distante et ne peut pas lire l'image du presse-papiers de votre ordinateur portable
+par un collage de texte ordinaire. Exécutez le client de terminal en local lorsque vous avez besoin
+de coller une image locale dans une session distante. Les associations de touches du terminal et de tmux peuvent
+intercepter les raccourcis du presse-papiers ; configurez-les pour qu'elles transmettent la touche. La prise en charge
+de la copie OSC 52 ne permet pas de lire des images dans le presse-papiers.
+
+## Commandes shell
+
+Commencez un message par `!` pour exécuter le reste avec `bash -lc` dans la cible et l'espace de travail de la session sélectionnée :
+
+```text
+!git status --short
+```
+
+La commande s'exécute indépendamment d'un tour d'agent actif : elle ne bloque donc pas le harness. Mjolnir diffuse une sortie en direct de taille limitée dans la transcription et y enregistre le résultat. Une fois la commande terminée, son résultat est inclus une seule fois comme contexte masqué avec le prochain prompt que vous envoyez, ce qui permet à l'agent de réagir à ce que la commande a trouvé sans copier la sortie dans Prompt.
+
+Une commande shell se termine lorsque le shell se termine, et son code de sortie et sa durée sont ceux du shell. Mjolnir collecte ensuite pendant 2 secondes au plus la sortie qui arrive encore et arrête tout processus d'arrière-plan que la commande a laissé en cours d'exécution, comme `(sleep 300 &)`, afin qu'un processus démarré ainsi ne survive pas à la commande.
+
+Appuyez sur `Esc` pour annuler une commande shell en cours. La même syntaxe `!` fonctionne dans l'[interface web](/fr/web-viewer/), où un bouton Annuler remplace la touche du terminal. Une commande shell a les autorisations de la cible sélectionnée : examinez donc les commandes destructrices comme vous le feriez dans un shell attaché directement.
+
+## Aide, pied de page et configuration du terminal
+
+Appuyez sur `prefix+?` pour une aide contextuelle défilable et sur `Esc` pour la fermer. Le pied de page est généré à partir du même registre de commandes : les commandes propres au volet apparaissent d'abord, puis le groupe des combinaisons à préfixe actives, de sorte que le pied de page ne nomme jamais une touche qui n'est pas réellement associée.
+
+Le filtre de l'aide a le focus dès l'ouverture de l'aide. La saisie restreint les entrées aux lignes dont la touche, le nom de commande ou la description contient ce que vous avez saisi ; `Ctrl+U` efface le texte du filtre ; `Esc` efface le filtre et un second `Esc` ferme l'aide ; `Enter` la ferme dans les deux cas. Les touches fléchées et de page continuent de faire défiler pendant que le filtre a le focus, et `Ctrl+P` et `Ctrl+N` montent et descendent d'une ligne, la même paire que celle à laquelle répond la palette de commandes.
+
+Si vous exécutez Mjolnir dans tmux ou GNU screen avec son préfixe par défaut `ctrl+b`, le multiplexeur voit `ctrl+b` en premier et le préfixe de Mjolnir ne s'arme jamais. Appuyez deux fois sur `ctrl+b` pour le transmettre, comme vous le feriez pour le propre préfixe de tmux, ou définissez `prefix` sur une autre touche dans `[keys]`. Le tableau de bord le détecte à son premier lancement dans un multiplexeur et le signale une fois dans le pied de page.
+
+Dans l'aide, `Esc` efface le texte du filtre s'il y en a et, sinon, ferme l'aide. Dans un volet, `Esc` efface l'avis du pied de page.
+
+Le pied de page affiche un seul avis à la fois. Lorsqu'un second échec arrive avant que le premier ait été lisible pendant quelques secondes, la barre affiche `2 failures · latest: …` afin que rien ne soit perdu en silence, et **Messages récents** dans la palette de commandes liste les trente derniers avis, du plus récent au plus ancien, les échecs étant affichés dans la couleur d'avertissement.
+
+Pour les états des sessions et le comportement de récupération, poursuivez avec [les sessions](/fr/sessions/). La [référence de la CLI](/fr/cli-reference/) couvre les commandes non interactives, tandis que [le dépannage](/fr/troubleshooting/) couvre la gestion des touches, les échecs des cibles et la connectivité de la visionneuse.
