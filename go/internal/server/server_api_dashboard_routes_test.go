@@ -95,7 +95,7 @@ func (b *dashboardRecorder) GoStartupSession(ctx context.Context, workspaceID st
 	return nil, nil
 }
 
-func (b *dashboardRecorder) SessionTextSearch(ctx context.Context, q string) (client.SessionTextSearchPage, error) {
+func (b *dashboardRecorder) SessionTextSearch(ctx context.Context, q string, userOnly bool) (client.SessionTextSearchPage, error) {
 	b.note("session_text_search(%s)", q)
 	return client.SessionTextSearchPage{}, nil
 }

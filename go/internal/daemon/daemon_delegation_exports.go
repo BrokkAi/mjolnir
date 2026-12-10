@@ -55,16 +55,16 @@ func (e delegationExports) RemoveProject(ctx context.Context, id string) error {
 	return e.RuntimeState.RemoveProject2(ctx, id)
 }
 
-func (e delegationExports) WikiSearch(ctx context.Context, query string, limit int) (client.WikiSearchPage, error) {
-	return e.RuntimeState.WikiSearch2(ctx, query, limit)
+func (e delegationExports) WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error) {
+	return e.RuntimeState.WikiSearch2(ctx, query, limit, userOnly)
 }
 
 func (e delegationExports) WikiBrief(ctx context.Context, wikiID string, maxChars int) (string, bool, error) {
 	return e.RuntimeState.WikiBrief2(ctx, wikiID, maxChars)
 }
 
-func (e delegationExports) WikiHits(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int) (client.WikiHitTranscript, bool, error) {
-	return e.RuntimeState.WikiHits2(ctx, wikiID, query, contextMessages, perMessageChars)
+func (e delegationExports) WikiHits(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int, userOnly bool) (client.WikiHitTranscript, bool, error) {
+	return e.RuntimeState.WikiHits2(ctx, wikiID, query, contextMessages, perMessageChars, userOnly)
 }
 
 func (e delegationExports) WikiSession(ctx context.Context, wikiID string) (client.WikiSessionInfo, bool, error) {

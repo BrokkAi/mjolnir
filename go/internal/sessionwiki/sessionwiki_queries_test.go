@@ -190,14 +190,14 @@ func TestListingSessionsWorksWhileTheTokenizerMigratesButSearchingAsksToRetry(t 
 	snapshot := topLevelSnapshot{}
 	cache := mjimport.NewNativeScanCache()
 	visibility := newQueryVisibility(&snapshot, cache)
-	rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, true, visibility)
+	rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, true, false, visibility)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) != 1 {
 		t.Errorf("listed %d rows, want 1", len(rows))
 	}
-	_, err = queryRowsFrom(connection, "listed", 10, map[string]struct{}{}, true, visibility)
+	_, err = queryRowsFrom(connection, "listed", 10, map[string]struct{}{}, true, false, visibility)
 	if err == nil {
 		t.Fatal("searching while the tokenizer migrates must fail")
 	}
@@ -1058,7 +1058,7 @@ func TestGoldenSessionsFilterSearch(t *testing.T) {
 		{"phrase-only-in-tool", [][2]string{{"tool", "USD before credits"}}},
 	})
 	initialLive := textSearchLive("said-by-user", "said-by-agent", "only-in-tool", "both")
-	found, err := textMatchesIn(connection, "zebra", initialLive, &topLevelSnapshot{})
+	found, err := textMatchesIn(connection, "zebra", initialLive, false, &topLevelSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1107,7 +1107,7 @@ func TestGoldenSessionsFilterSearch(t *testing.T) {
 		"\"\"",
 		"\" \"",
 	} {
-		found, err := textMatchesIn(connection, query, live, &topLevelSnapshot{})
+		found, err := textMatchesIn(connection, query, live, false, &topLevelSnapshot{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1139,7 +1139,7 @@ func TestGoldenSessionsFilterSearch(t *testing.T) {
 		fmt.Fprintf(&rendered, "=== query %s ===\n", core.RustDebugString(query))
 		fmt.Fprintf(&rendered, "%s\n", prettyFound)
 		for _, id := range sessionIDs {
-			preview, err := ftsHitTranscript(connection, id, query, 0, 4_000)
+			preview, err := ftsHitTranscript(connection, id, query, 0, 4_000, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1158,6 +1158,96 @@ func TestGoldenSessionsFilterSearch(t *testing.T) {
 		}
 	}
 	core.AssertGolden(t, "testdata", "sessions-filter-search", rendered.String())
+}
+
+// The user-only filter excludes a session whose only match is an
+// assistant message from every search the resume dialog runs, and keeps
+// the session whose user said the term. Preview context around a user
+// anchor may still be any role.
+func TestUserOnlyExcludesAssistantOnlyMatches(t *testing.T) {
+	TagsTestingLock(t)
+	defer skipWhileQueryDependenciesUnported(t)
+	connection := textSearchIndex(t, []textSearchSession{
+		{"assistant-only", [][2]string{{"user", "please summarise the report"}, {"assistant", "the quokka verdict is ready"}}},
+		{"user-said", [][2]string{{"user", "the quokka question"}, {"assistant", "noted"}}},
+	})
+	live := textSearchLive("assistant-only", "user-said")
+
+	all, err := textMatchesIn(connection, "quokka", live, false, &topLevelSnapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTextMatches(t, all, textSearchMatches(
+		"assistant-only", client.SessionTextMatchKindAgent,
+		"user-said", client.SessionTextMatchKindUser,
+	))
+	onlyUser, err := textMatchesIn(connection, "quokka", live, true, &topLevelSnapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTextMatches(t, onlyUser, textSearchMatches("user-said", client.SessionTextMatchKindUser))
+
+	visibility := newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache())
+	rowIDs := func(rows []client.WikiRow) []string {
+		ids := []string{}
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	rows, err := queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, false, false, visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
+	rows, err = queryRowsFrom(connection, "quokka", 10, map[string]struct{}{}, false, true, visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertIDs(t, rowIDs(rows), "user-said")
+	// Both fixture sessions are titled "an indexed session", which no
+	// message says: a title match alone lists them, but not with the filter.
+	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, false, false, visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
+	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, false, true, visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertIDs(t, rowIDs(rows))
+
+	hasHit := func(transcript client.WikiHitTranscript) bool {
+		for _, block := range transcript.Blocks {
+			if len(block.Hits) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	preview, err := ftsHitTranscript(connection, "assistant-only", "quokka", 1, 4_000, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasHit(preview) {
+		t.Fatalf("assistant-only preview must hit without the filter: %+v", preview)
+	}
+	preview, err = ftsHitTranscript(connection, "assistant-only", "quokka", 1, 4_000, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasHit(preview) {
+		t.Fatalf("assistant-only preview must not hit with the filter: %+v", preview)
+	}
+	preview, err = ftsHitTranscript(connection, "user-said", "quokka", 1, 4_000, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasHit(preview) {
+		t.Fatalf("user-said preview must still hit with the filter: %+v", preview)
+	}
 }
 
 func mapsEqualKeys(left, right map[string]struct{}) bool {
@@ -1180,20 +1270,20 @@ func TestShortTokensMatchWithExplicitPrefixes(t *testing.T) {
 		{"b", [][2]string{{"assistant", "zoo"}}},
 		{"c", [][2]string{{"tool", "zoo"}}},
 	})
-	got, err := textMatchesIn(connection, "zo*", textSearchLive("a", "b", "c"), &topLevelSnapshot{})
+	got, err := textMatchesIn(connection, "zo*", textSearchLive("a", "b", "c"), false, &topLevelSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertTextMatches(t, got, textSearchMatches("a", client.SessionTextMatchKindUser, "b", client.SessionTextMatchKindAgent))
 	for _, query := range []string{"P2", "v2"} {
-		got, err := textMatchesIn(connection, query, textSearchLive("a"), &topLevelSnapshot{})
+		got, err := textMatchesIn(connection, query, textSearchLive("a"), false, &topLevelSnapshot{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		assertTextMatches(t, got, textSearchMatches("a", client.SessionTextMatchKindUser))
 	}
 	// Punctuation is handled by the native tokenizer.
-	got, err = textMatchesIn(connection, "%z", textSearchLive("a"), &topLevelSnapshot{})
+	got, err = textMatchesIn(connection, "%z", textSearchLive("a"), false, &topLevelSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}

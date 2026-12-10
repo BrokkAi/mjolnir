@@ -738,6 +738,7 @@ type DashboardActionImportSession struct {
 type DashboardActionSearchArchivedSessions struct {
 	RequestID uint64
 	Query     string
+	UserOnly  bool
 }
 
 // DashboardActionLoadResumeRecord fetches the whole record of the Mjolnir row
@@ -757,8 +758,9 @@ type DashboardActionLoadArchivedBrief struct {
 // transcript that match the resume dialog's query, which the preview pane
 // shows in place of the briefing.
 type DashboardActionLoadArchivedHits struct {
-	WikiID string
-	Query  string
+	WikiID   string
+	Query    string
+	UserOnly bool
 }
 
 // DashboardActionRestoreArchivedSession starts a new session carrying a

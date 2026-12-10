@@ -662,14 +662,14 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			c.wikiSearchTask = nil
 			previous.cancel()
 		}
-		cancel := spawnWikiSearch(action.RequestID, action.Query, wikiSearchDebounce, c.dashboardIoTx)
+		cancel := spawnWikiSearch(action.RequestID, action.Query, action.UserOnly, wikiSearchDebounce, c.dashboardIoTx)
 		c.wikiSearchTask = &generationTask{generation: action.RequestID, cancel: cancel}
 	case tui.DashboardActionLoadResumeRecord:
 		spawnResumeRecord(action.SessionID, c.dashboardIoTx)
 	case tui.DashboardActionLoadArchivedBrief:
 		spawnWikiBrief(action.WikiID, c.dashboardIoTx)
 	case tui.DashboardActionLoadArchivedHits:
-		spawnWikiHits(action.WikiID, action.Query, c.dashboardIoTx)
+		spawnWikiHits(action.WikiID, action.Query, action.UserOnly, c.dashboardIoTx)
 	case tui.DashboardActionRestoreArchivedSession:
 		c.dashboard.SetNotice("Restoring the archived session…")
 		spawnDashboardRestoreSession(client.WikiRestoreRequest{
