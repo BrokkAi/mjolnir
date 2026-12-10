@@ -141,7 +141,7 @@ type ExportRuntime interface {
 	PushNotice(sessionID string, message string)
 	// (Rust provides a default body.)
 	WorkspaceAdmission(ctx context.Context, sessionID string, cancelled *atomic.Bool) (core.SessionAdmission, error)
-	ReplaceWorkspaceWorker(ctx context.Context, sessionID string, admission *core.SessionAdmission) error
+	ReplaceWorkspaceWorker(ctx context.Context, sessionID string, admission *core.SessionAdmission, cancelled *atomic.Bool) error
 	// (Rust provides a default body.)
 	RequestReview(ctx context.Context, sessionID string, paths []string, defaultBase bool) (any, error)
 	// (Rust provides a default body.)
@@ -4435,7 +4435,7 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 		return 0, server.ExportErrorRefused{Message: "file upload cancelled"}
 	}
 	lease, err := controller.IdleWorkspaceLeaseAcquireForEdit(ctx, &sessionAdmission, &handle, record.HarnessKind, &layout.Backend, func(ctx context.Context) error {
-		return exports.ReplaceWorkspaceWorker(ctx, sessionID, &sessionAdmission)
+		return exports.ReplaceWorkspaceWorker(ctx, sessionID, &sessionAdmission, cancelled)
 	})
 	if err != nil {
 		return 0, server.ExportErrorRefused{Message: alternateText(err)}
@@ -6228,7 +6228,10 @@ func (a *ApiBackend) WriteFile(ctx context.Context, sessionID string, path strin
 	cancelled := new(atomic.Bool)
 	cancellation := processCancellationGuard{value: cancelled}
 	defer cancellation.Drop()
-	detached := context.WithoutCancel(ctx)
+	detached, cancelWork := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelWork()
+	stopCancel := context.AfterFunc(ctx, cancelWork)
+	defer stopCancel()
 	type written struct {
 		bytes uint64
 		err   error

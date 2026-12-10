@@ -91,17 +91,88 @@ func releaseIdleWorkspaceLeases(ctx context.Context, leases []controller.IdleWor
 	return nil
 }
 
-// ReplaceWorkspaceWorker swaps an idle worker in its existing environment.
-func (r *RuntimeState) ReplaceWorkspaceWorker(ctx context.Context, sessionID string, admission *core.SessionAdmission) error {
-	loaded, err := controller.ControllerLoad()
+// workspaceReplacementExecutor holds admission only after preparation and
+// cancels preparation when a handoff begins.
+type workspaceReplacementExecutor struct {
+	core.CancellableProcessExecutor
+	ctx       context.Context
+	cancelled *atomic.Bool
+	mu        sync.Mutex
+	work      *core.UpgradeWork
+}
+
+func (e *workspaceReplacementExecutor) BeginResumableWork() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.work.Release()
+	e.work = nil
+	if e.ctx.Err() != nil {
+		return e.ctx.Err()
+	}
+	if e.cancelled.Load() {
+		return context.Canceled
+	}
+	if core.UpgradeGate().IsDraining() {
+		return errors.New("daemon handoff interrupted worker preparation")
+	}
+	return nil
+}
+
+func (e *workspaceReplacementExecutor) EndResumableWork(label string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ctx.Err() != nil {
+		return e.ctx.Err()
+	}
+	if e.cancelled.Load() {
+		return context.Canceled
+	}
+	work, err := core.UpgradeActivityUnlessDraining(label)
 	if err != nil {
 		return err
 	}
-	executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
-	if err := loaded.RestartSessionWorker(ctx, admission, sessionID, &executor, &r.sessionManager, false, func() {}); err != nil {
-		return err
+	if e.ctx.Err() != nil || e.cancelled.Load() {
+		work.Release()
+		return context.Canceled
 	}
-	return r.ReloadController(ctx)
+	e.work = work
+	return nil
+}
+
+// withWorkspaceReplacement cancels restartable preparation at handoff. The
+// executor holds admission from the end of preparation through the swap.
+func withWorkspaceReplacement(ctx context.Context, cancelled *atomic.Bool, run func(context.Context, *workspaceReplacementExecutor) error) error {
+	prepCtx, cancel := context.WithCancel(ctx)
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	var watcher sync.WaitGroup
+	watcher.Add(1)
+	executor := &workspaceReplacementExecutor{CancellableProcessExecutor: core.NewCancellableProcessExecutor(cancelled).WithCancellation(prepCtx), ctx: prepCtx, cancelled: cancelled}
+	go func() {
+		defer watcher.Done()
+		if core.UpgradeGate().WaitUntilDraining(watchCtx) == nil {
+			executor.mu.Lock()
+			if executor.work == nil {
+				cancel()
+			}
+			executor.mu.Unlock()
+		}
+	}()
+	defer func() { stopWatch(); watcher.Wait(); cancel(); executor.work.Release() }()
+	return run(prepCtx, executor)
+}
+
+// ReplaceWorkspaceWorker swaps an idle worker in its existing environment.
+func (r *RuntimeState) ReplaceWorkspaceWorker(ctx context.Context, sessionID string, admission *core.SessionAdmission, cancelled *atomic.Bool) error {
+	return withWorkspaceReplacement(ctx, cancelled, func(ctx context.Context, executor *workspaceReplacementExecutor) error {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return err
+		}
+		if err := loaded.RestartSessionWorker(ctx, admission, sessionID, executor, &r.sessionManager, false, func() {}); err != nil {
+			return err
+		}
+		return r.ReloadController(ctx)
+	})
 }
 
 // Lease a running worker, or accept a session whose foreground admission alone
@@ -142,7 +213,7 @@ func acquireSuspendBlockerLease(ctx context.Context, runtimeArg *RuntimeState, s
 			return controller.IdleWorkspaceLease{}, false, refused(err)
 		}
 		lease, err := controller.IdleWorkspaceLeaseAcquireForEdit(ctx, &sessionAdmission, handle, record.HarnessKind, &locator, func(ctx context.Context) error {
-			return runtimeArg.ReplaceWorkspaceWorker(ctx, sessionID, &sessionAdmission)
+			return runtimeArg.ReplaceWorkspaceWorker(ctx, sessionID, &sessionAdmission, new(atomic.Bool))
 		})
 		if err != nil {
 			return controller.IdleWorkspaceLease{}, false, refused(err)
@@ -236,7 +307,7 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 	if err != nil {
 		return core.ResolveSuspendBlockersResponse{}, err
 	}
-	defer work.Release()
+	defer func() { work.Release() }()
 	admission, refusal := r.sessionGate().TryEnterForeground(sessionID, "resolve suspend blockers", core.LifecycleOriginPerson)
 	if refusal != nil {
 		return core.ResolveSuspendBlockersResponse{}, core.RefusalPrecondition("Session is busy: " + strings.Join(refusal.Holders, ", "))
@@ -329,6 +400,10 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 		// repaired; the others are sub-agents.
 		batch = append(batch, target{id: borrowerID, record: record, admission: borrowerAdmission.Clone(), parent: borrowerID == workspaceOwnerID})
 	}
+	// Lease and worker preparation are restartable; do not hold handoff
+	// admission while a legacy worker downloads its replacement.
+	work.Release()
+	work = nil
 	// Acquire the parent and all active borrower idle barriers
 	// concurrently so slow control connections do not multiply wait time.
 	type acquired struct {
@@ -370,6 +445,11 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 			return core.ResolveSuspendBlockersResponse{}, fmt.Errorf("could not release worker idle barriers after refusing suspend-blocker remediation: %w", err)
 		}
 		return core.ResolveSuspendBlockersResponse{}, firstError
+	}
+	work, err = core.UpgradeActivityUnlessDraining("resolve suspend blockers")
+	if err != nil {
+		_ = releaseIdleWorkspaceLeases(ctx, leases)
+		return core.ResolveSuspendBlockersResponse{}, err
 	}
 	// Fence the checkout edit on every leased worker: the chained context ends
 	// the moment any of their connections drops (#1813).

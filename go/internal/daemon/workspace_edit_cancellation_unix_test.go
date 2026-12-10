@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -272,4 +273,91 @@ func TestWorkspaceFramedUploadStalledWriterIsKilledAndReaped(t *testing.T) {
 		t.Fatalf("writer took %v to stop", elapsed)
 	}
 	assertWorkspaceProcessReaped(t, pid)
+}
+
+func TestWorkspaceReplacementUploadCancellationStopsPreparation(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ready")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var cancelled atomic.Bool
+	done := make(chan error, 1)
+	go func() {
+		done <- withWorkspaceReplacement(ctx, &cancelled, func(ctx context.Context, executor *workspaceReplacementExecutor) error {
+			if err := executor.BeginResumableWork(); err != nil {
+				return err
+			}
+			command := core.NewCommandSpec("sh", []string{"-c", `echo $$ > "$1"; exec sleep 300`, "sh", marker})
+			_, err := executor.Execute(&command)
+			return err
+		})
+	}()
+	pid := waitWorkspaceProcess(t, marker)
+	cancelled.Store(true)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled preparation succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("preparation did not stop")
+	}
+	assertWorkspaceProcessReaped(t, pid)
+}
+
+func TestWorkspaceReplacementPreparationYieldsHandoffAdmission(t *testing.T) {
+	gate := core.UpgradeGate()
+	defer gate.ExpireDrainForTest()
+	var cancelled atomic.Bool
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- withWorkspaceReplacement(context.Background(), &cancelled, func(ctx context.Context, executor *workspaceReplacementExecutor) error {
+			if err := executor.BeginResumableWork(); err != nil {
+				return err
+			}
+			close(started)
+			<-ctx.Done()
+			return executor.EndResumableWork("workspace replacement swap")
+		})
+	}()
+	<-started
+	for _, label := range gate.ActiveLabels() {
+		if label == "workspace replacement swap" || label == "resolve suspend blockers" {
+			t.Fatalf("preparation holds admission %q", label)
+		}
+	}
+	gate.BeginDraining()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("handoff did not cancel preparation: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("handoff did not cancel preparation")
+	}
+}
+
+func TestWorkspaceReplacementSwapAdmissionEndsForReadiness(t *testing.T) {
+	var cancelled atomic.Bool
+	err := withWorkspaceReplacement(context.Background(), &cancelled, func(ctx context.Context, executor *workspaceReplacementExecutor) error {
+		if err := executor.BeginResumableWork(); err != nil {
+			return err
+		}
+		if err := executor.EndResumableWork("workspace replacement swap test"); err != nil {
+			return err
+		}
+		if !slices.Contains(core.UpgradeGate().ActiveLabels(), "workspace replacement swap test") {
+			return errors.New("swap admission missing")
+		}
+		if err := executor.BeginResumableWork(); err != nil {
+			return err
+		}
+		if slices.Contains(core.UpgradeGate().ActiveLabels(), "workspace replacement swap test") {
+			return errors.New("readiness retained swap admission")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

@@ -73,7 +73,7 @@ func (e *WorkspaceEdit) End() {
 		e.cancel(context.Canceled)
 		<-e.watcherDone
 		if e.lock != nil {
-			if err := e.lock.Close(); err != nil {
+			if err := e.lock.CloseKeepingInherited(); err != nil {
 				slog.Warn("could not release the workspace edit lock", "error", err)
 			}
 		}

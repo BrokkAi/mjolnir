@@ -151,6 +151,17 @@ func (l *FileLock) Close() error {
 	return errors.Join(fileUnlock(file), file.Close())
 }
 
+// CloseKeepingInherited closes only this handle, leaving the lock held by any
+// inherited handles until their last close. Unlike Close, it never unlocks.
+func (l *FileLock) CloseKeepingInherited() error {
+	if l.file == nil {
+		return nil
+	}
+	file := l.file
+	l.file = nil
+	return file.Close()
+}
+
 // AcquireFileLockPathCancellable acquires a path's exclusive lock, creating
 // the file if needed, checking cancellation between attempts.
 func AcquireFileLockPathCancellable(path string, cancelled func() bool) (*FileLock, error) {
