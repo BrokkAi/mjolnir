@@ -711,7 +711,9 @@ func TestDestroyCleanupRemovesSupersededCopiesAndWarnsOnUnreachableHost(t *testi
 }
 
 func TestLoadPackBytesIntoBareCloneCacheAddsObjects(t *testing.T) {
-	temp := t.TempDir()
+	// The mirror's 64-character key and Git's pack name leave no room for
+	// t.TempDir()'s test-named directory under Windows' 260-character limit.
+	temp := core.ShortTempDir(t)
 	src := filepath.Join(temp, "src")
 	requireNoError(t, os.MkdirAll(src, 0o777))
 

@@ -1303,7 +1303,9 @@ func TestACheckpointOfACheckoutWithoutLaterHistoryRecordsTheSessionSourceAsOrigi
 // Go-only: Rust joins one thread per repository; the goroutines report the
 // first failure in bundle order, and a panic in one becomes its error.
 func TestRepositoryInitializationReportsTheFirstFailureInBundleOrderAndPanicsAsErrors(t *testing.T) {
-	workspace := filepath.Join(t.TempDir(), exactSession)
+	// The executor is a stand-in and nothing is written, so the root is a
+	// path every controller accepts for a local bare session: a POSIX one.
+	workspace := "/workers/" + exactSession
 	for _, order := range [][]string{{"a", "b"}, {"b", "a"}} {
 		bundle := core.ProjectBundle{PrimaryRepo: order[0]}
 		for _, id := range order {
@@ -1317,7 +1319,7 @@ func TestRepositoryInitializationReportsTheFirstFailureInBundleOrderAndPanicsAsE
 		controller := Controller{Config: config, State: state}
 		bFailed := make(chan struct{})
 		executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-			if slices.Contains(command.Args, filepath.Join(workspace, "b")) {
+			if slices.Contains(command.Args, core.Join(workspace, "b")) {
 				defer close(bFailed)
 				panic("boom")
 			}
