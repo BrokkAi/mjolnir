@@ -1434,7 +1434,7 @@ func lifecyclePreemptionBegin(active *activeLifecycle, sessionID string) lifecyc
 func (l *lifecyclePreemption) wait(ctx context.Context, state *RuntimeState, sessionID string) error {
 	result := l.result
 	defer result.Close()
-	finished, err := waitForLifecycleResult(ctx, result)
+	finished, err := waitForLifecycleResult(ctx, result, state.forceDestroyPreemptTimeout)
 	if err != nil {
 		return err
 	}
@@ -1450,7 +1450,7 @@ func (l *lifecyclePreemption) wait(ctx context.Context, state *RuntimeState, ses
 		if !cancelled && result.Borrow() == nil {
 			return fmt.Errorf("session %s is still finishing its %s, which can no longer be cancelled; try again when it ends", sessionID, l.label)
 		}
-		finished, err = waitForLifecycleResult(ctx, result)
+		finished, err = waitForLifecycleResult(ctx, result, state.forceDestroyPreemptTimeout)
 		if err != nil {
 			return err
 		}
@@ -1487,8 +1487,11 @@ const (
 
 // Wait up to [`forceDestroyPreemptTimeout`] for a lifecycle to publish its
 // result. The error is the context's, when it ends first.
-func waitForLifecycleResult(ctx context.Context, result lifecycleWatch) (lifecycleResultWait, error) {
-	waitCtx, cancel := context.WithTimeout(ctx, forceDestroyPreemptTimeout)
+func waitForLifecycleResult(ctx context.Context, result lifecycleWatch, timeout time.Duration) (lifecycleResultWait, error) {
+	if timeout == 0 {
+		timeout = forceDestroyPreemptTimeout
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	_, err := result.WaitFor(waitCtx, func(published *lifecycleResult) bool { return published != nil })
 	switch {

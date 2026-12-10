@@ -100,19 +100,24 @@ func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.
 	const child = "MJ_TEST_UNSETTLED_CHILD_CLOSE"
 	caseName, inChild := os.LookupEnv(child)
 	if !inChild {
+		testName := t.Name()
 		for _, name := range []string{"reject", "commit"} {
-			directory := t.TempDir()
-			source := filepath.Join(directory, "worker-source")
-			requireNoError(t, os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0o666))
-			runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
-				Env(child, name).
-				Env("MJ_INSTANCE", "child-close-unsettled").
-				Env("MJ_WORKER_BINARY", source).
-				Env(core.LatchRelayJournalsBeforeClose, "notification").
-				IsolatedStore(directory))
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				directory := t.TempDir()
+				source := filepath.Join(directory, "worker-source")
+				requireNoError(t, os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0o666))
+				runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, testName)).
+					Env(child, name).
+					Env("MJ_INSTANCE", "child-close-unsettled").
+					Env("MJ_WORKER_BINARY", source).
+					Env(core.LatchRelayJournalsBeforeClose, "notification").
+					IsolatedStore(directory))
+			})
 		}
 		return
 	}
+	checkpointBarrierCancelTimeout = 250 * time.Millisecond
 	installIsolatedWriter(t)
 	ctx := context.Background()
 	data, set := os.LookupEnv("MJ_DATA_DIR")

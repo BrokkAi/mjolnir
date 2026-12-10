@@ -574,11 +574,17 @@ func TestReconnectReleasesAStartedHoldOnlyAfterItsMoveSettledTheRecord(t *testin
 	skipLocalBareOnWindows(t)
 	const marker = "MJ_ORPHANED_HOLD_CHILD"
 	if _, isChild := os.LookupEnv(marker); !isChild {
+		testName := t.Name()
 		for _, reloadStarted := range []string{"no", "yes", "failed-unsettled", "failed-fence-absent", "failed-settled"} {
-			runIsolatedChild(t, moveSessionChild(t).
-				Env(marker, "1").
-				Env("MJ_ORPHANED_HOLD_RELOAD_STARTED", reloadStarted).
-				Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10)))
+			t.Run(reloadStarted, func(t *testing.T) {
+				t.Parallel()
+				runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(moveSessionModule, testName)).
+					Env("MJ_WORKER_BINARY", controller.FakeWorkerDispatcher()).
+					IsolatedStore(t.TempDir()).
+					Env(marker, "1").
+					Env("MJ_ORPHANED_HOLD_RELOAD_STARTED", reloadStarted).
+					Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10)))
+			})
 		}
 		return
 	}
@@ -1259,13 +1265,19 @@ func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	const marker = "MJ_MOVE_NATIVE_DRAIN_CHILD"
 	if _, isChild := os.LookupEnv(marker); !isChild {
+		testName := t.Name()
 		for _, mode := range []string{"complete", "cancel", "handoff"} {
-			runIsolatedChild(t, moveSessionChild(t).
-				Env("MJ_MOVE_NATIVE_DRAIN_MODE", mode).
-				Env(marker, "1").
-				Env(core.LatchRecordSubagentAdmission, "1").
-				Env(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification).
-				Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayRetiredLoginAndContinuityProtocol), 10)))
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(moveSessionModule, testName)).
+					Env("MJ_WORKER_BINARY", controller.FakeWorkerDispatcher()).
+					IsolatedStore(t.TempDir()).
+					Env("MJ_MOVE_NATIVE_DRAIN_MODE", mode).
+					Env(marker, "1").
+					Env(core.LatchRecordSubagentAdmission, "1").
+					Env(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification).
+					Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayRetiredLoginAndContinuityProtocol), 10)))
+			})
 		}
 		return
 	}

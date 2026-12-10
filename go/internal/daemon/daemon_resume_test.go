@@ -146,6 +146,7 @@ func TestForceDestructionWaitsForATeardownAlreadyRunningInsteadOfCancellingIt(t 
 func TestForceDestructionCancelsATeardownThatOutlivesTheWait(t *testing.T) {
 	isolateTestStore(t)
 	state := testRuntimeState(t)
+	state.forceDestroyPreemptTimeout = 200 * time.Millisecond
 	started := make(chan struct{})
 	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
 	defer cancel()
@@ -177,6 +178,7 @@ func TestForceDestructionCancelsATeardownThatOutlivesTheWait(t *testing.T) {
 func TestForceDestructionWaitsForACommittedCloseAndNeverCancelsIt(t *testing.T) {
 	isolateTestStore(t)
 	state := testRuntimeState(t)
+	state.forceDestroyPreemptTimeout = 200 * time.Millisecond
 	control := NewLifecycleControl()
 	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
 	defer cancel()
@@ -211,6 +213,7 @@ func TestForceDestructionWaitsForACommittedCloseAndNeverCancelsIt(t *testing.T) 
 func TestForceDestructionPreemptionTimesOutWithoutDestroying(t *testing.T) {
 	isolateTestStore(t)
 	state := testRuntimeState(t)
+	state.forceDestroyPreemptTimeout = 200 * time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
 	defer cancel()
 	// A lifecycle that ignores cancellation forever.

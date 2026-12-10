@@ -38,15 +38,19 @@ func teInChild(t *testing.T, marker string, values []string, configure func(test
 	if _, ok := os.LookupEnv(marker); ok {
 		return true
 	}
+	testName := t.Name()
 	for _, value := range values {
-		root := t.TempDir()
-		test := targets.NewIsolatedTest(targets.TestName(teModulePath, t.Name())).
-			Env(marker, value).
-			IsolatedStore(root)
-		if configure != nil {
-			configure(test, root, value)
-		}
-		runIsolatedChild(t, test)
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			test := targets.NewIsolatedTest(targets.TestName(teModulePath, testName)).
+				Env(marker, value).
+				IsolatedStore(root)
+			if configure != nil {
+				configure(test, root, value)
+			}
+			runIsolatedChild(t, test)
+		})
 	}
 	return false
 }

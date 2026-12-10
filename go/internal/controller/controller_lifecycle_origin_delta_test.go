@@ -44,15 +44,19 @@ func originDeltaChild(t *testing.T, marker string, values []string, configure fu
 	if _, ok := os.LookupEnv(marker); ok {
 		return true
 	}
+	testName := t.Name()
 	for _, value := range values {
-		root := t.TempDir()
-		test := targets.NewIsolatedTest(targets.TestName("controller::lifecycle::origin_delta::tests", t.Name())).
-			Env(marker, value).
-			IsolatedStore(root)
-		if configure != nil {
-			configure(test, root)
-		}
-		runIsolatedChild(t, test)
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			test := targets.NewIsolatedTest(targets.TestName("controller::lifecycle::origin_delta::tests", testName)).
+				Env(marker, value).
+				IsolatedStore(root)
+			if configure != nil {
+				configure(test, root)
+			}
+			runIsolatedChild(t, test)
+		})
 	}
 	return false
 }
