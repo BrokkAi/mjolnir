@@ -858,7 +858,16 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		// the viewer agree on which children can be read.
 		session.Capabilities.ReadHistory = controllerArg.State.IsStoppedSubagent(session.ID) && !session.Transitioning
 		session.AvailableCommands = phoneCommands(session, live)
-		applyConversationPreview(session, views.conversations.GetShared(session.ID))
+		if preview := views.conversations.GetShared(session.ID); preview != nil {
+			session.ConversationAvailable = true
+			session.LastMessageAtMs = clonedPointer(preview.lastMessageAtMs)
+			if !session.Transitioning {
+				session.Preview = slices.Clone(preview.lines)
+			}
+		}
+		// `conversation_available` is only known after the transcript loop
+		// above, so the capability that depends on it is settled here.
+		session.Capabilities.Open = session.ConversationAvailable && !session.Transitioning
 	}
 	snapshot.Capacity = slices.Clone(views.capacity)
 	return snapshot
@@ -934,15 +943,4 @@ func viewerActivityDetails(details *client.SessionActivityDetails) server.Viewer
 		LastActivityAtMs:      clonedPointer(details.LastActivityAtMs),
 		Label:                 clonedPointer(details.Label),
 	}
-}
-
-func applyConversationPreview(session *server.ViewerSession, preview *conversationPreview) {
-	if preview != nil {
-		session.ConversationAvailable = true
-		session.LastMessageAtMs = clonedPointer(preview.lastMessageAtMs)
-		if !session.Transitioning {
-			session.Preview = slices.Clone(preview.lines)
-		}
-	}
-	session.Capabilities.Open = session.ConversationAvailable && !session.Transitioning
 }

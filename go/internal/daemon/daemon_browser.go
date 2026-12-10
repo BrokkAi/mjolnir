@@ -131,6 +131,7 @@ type browserConversationDemand struct {
 }
 
 type browserState struct {
+	incarnation      string
 	viewers          int
 	demandGeneration uint64
 	demandTx         *async.WatchSender[browserConversationDemand]
@@ -147,7 +148,11 @@ func defaultBrowserState() browserState {
 	initial.Close()
 	demand, rx := async.NewWatch(browserConversationDemand{})
 	rx.Close()
-	return browserState{transcripts: transcripts, demandTx: demand}
+	incarnation, err := core.NewCommandID("browser-conv")
+	if err != nil {
+		panic(fmt.Sprintf("browser conversation incarnation: %v", err))
+	}
+	return browserState{incarnation: incarnation, transcripts: transcripts, demandTx: demand}
 }
 
 func (b *browserState) capture(owner *runtimeStateOwner, before *wiretypes.RuntimeProjection, records *core.SnapshotMap[string, core.SessionRecord]) browserInputs {
@@ -299,10 +304,11 @@ func (r *RuntimeState) installBrowserConversation(id string, key conversationPro
 			} else {
 				preview.resetThroughSeq = transcriptArg.LatestSeq
 			}
-			// Scope the opaque presentation key to this demand generation so
-			// clients carrying cursors across a projector clear always reset
-			// instead of filtering against discarded per-entry UpdatedSeq state.
-			transcriptArg.PresentationKey = fmt.Sprintf("g%d:%s", demandGen, transcriptArg.PresentationKey)
+			// Scope the opaque presentation key to this daemon incarnation and
+			// demand generation so clients carrying cursors across a restart or
+			// projector clear reset instead of filtering against discarded
+			// per-entry UpdatedSeq state.
+			transcriptArg.PresentationKey = fmt.Sprintf("%s:g%d:%s", browser.incarnation, demandGen, transcriptArg.PresentationKey)
 			transcriptArg.ResetThroughSeq = preview.resetThroughSeq
 			browser.inputs.conversations.Insert(id, preview)
 			browser.transcripts.SendModify(func(transcripts *core.SnapshotMap[string, client.WebBrowserTranscript]) {
@@ -370,73 +376,9 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, id string
 	if err != nil {
 		return nil, err
 	}
-	// Distinct from cached "g<demandGen>:" keys so the client resets once the
-	// dispatcher publishes an incremental projection for this session.
+	// Distinct from cached "<incarnation>:g<demandGen>:" keys so the client
+	// resets once the dispatcher publishes an incremental projection for this
+	// session.
 	projected.PresentationKey = "oneshot:" + projected.PresentationKey
 	return &projected, nil
-}
-func (r *RuntimeState) browserSnapshotViews(ctx context.Context, onlySessionID string) (server.BrowserViews, error) {
-	views, err := r.browserViews(nil)
-	if err != nil {
-		return views, err
-	}
-	type item struct {
-		id      string
-		capture browserProjectionCapture
-	}
-	items := withOwner(r, func(owner *runtimeStateOwner) []item {
-		var result []item
-		collect := func(id string, tail *wiretypes.SessionTail) {
-			row := views.Current.Sessions.Rows.GetShared(id)
-			if row == nil || row.ConversationAvailable || row.State == string(core.SessionStateStopped) {
-				return
-			}
-			record := owner.controller().State.Sessions.GetShared(id)
-			if record == nil || !record.State.IsActive() {
-				return
-			}
-			m := tail.Materialized()
-			result = append(result, item{id, browserProjectionCapture{materialized: m, key: conversationProjectionKeyOf(&m)}})
-		}
-		if onlySessionID != "" {
-			if tail := owner.transcripts.GetShared(onlySessionID); tail != nil {
-				collect(onlySessionID, tail)
-			}
-		} else {
-			for id, tail := range owner.transcripts.All() {
-				collect(id, tail)
-			}
-		}
-		return result
-	})
-	if len(items) == 0 {
-		return views, nil
-	}
-	job := core.SpawnBlockingIn(ctx, func() map[string]conversationPreview {
-		previews := make(map[string]conversationPreview, len(items))
-		for _, i := range items {
-			if ctx.Err() != nil {
-				break
-			}
-			var p client.BrowserTranscriptProjector
-			projected := p.Project(&i.capture.materialized)
-			previews[i.id] = conversationPreviewOf(i.capture.key, &projected)
-		}
-		return previews
-	})
-	previews, err := job.Join(ctx)
-	if err != nil {
-		return views, err
-	}
-	if err = ctx.Err(); err != nil {
-		return views, err
-	}
-	snapshot := *views.Current
-	views.Current = &snapshot
-	for id, preview := range previews {
-		if row := views.Current.Sessions.Rows.GetMut(id); row != nil {
-			applyConversationPreview(row, &preview)
-		}
-	}
-	return views, nil
 }

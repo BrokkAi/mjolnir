@@ -300,12 +300,10 @@ func TestIdleEventStreamReleasesSnapshotOnDisconnectOrShutdown(t *testing.T) {
 			}
 			select {
 			case <-finished:
-				if format == "changes" {
-					select {
-					case <-released:
-					case <-time.After(2 * time.Second):
-						t.Fatal("demand was not released")
-					}
+				select {
+				case <-released:
+				case <-time.After(2 * time.Second):
+					t.Fatalf("%s: demand was not released", format)
 				}
 			case <-time.After(2 * time.Second):
 				t.Fatalf("%s: the stream did not end (shutdown %v)", format, shutdown)

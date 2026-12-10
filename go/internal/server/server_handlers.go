@@ -122,13 +122,7 @@ func clearSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 // snapshot is `GET /api/v1/snapshot`.
 func snapshot(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	projection, err := func() (jsonvalue.Object, error) {
-		var views BrowserViews
-		var err error
-		if state.browser.SnapshotViews != nil {
-			views, err = state.browser.SnapshotViews(ctx, "")
-		} else {
-			views, err = state.browser.Views(nil)
-		}
+		views, err := state.browser.Views(nil)
 		if err != nil {
 			return nil, err
 		}
@@ -166,13 +160,7 @@ func sessionRow(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	}
 	// The SSE stream may already have sent a newer view than the API
 	// waiter's watch has observed. Serve detail from the same history as SSE.
-	var views BrowserViews
-	var err error
-	if state.browser.SnapshotViews != nil {
-		views, err = state.browser.SnapshotViews(ctx, sessionID)
-	} else {
-		views, err = state.browser.Views(nil)
-	}
+	views, err := state.browser.Views(nil)
 	if err != nil {
 		slog.Error("could not read browser view", "error", err.Error())
 		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session")
@@ -1409,7 +1397,14 @@ func handlersEvents(ctx context.Context, state *serverState, r *http.Request) (*
 			return false
 		}
 	}
+	var releaseConversations func()
+	if state.browser.WatchConversations != nil {
+		releaseConversations = state.browser.WatchConversations()
+	}
 	finish := func() {
+		if releaseConversations != nil {
+			releaseConversations()
+		}
 		stopOnShutdown()
 		cancel()
 		close(events)
@@ -1462,10 +1457,6 @@ func handlersEvents(ctx context.Context, state *serverState, r *http.Request) (*
 // ends when send says the client or the server is gone, or on an encoding
 // failure.
 func publishBrowserChanges(ctx context.Context, state *serverState, source BrowserSource, requestedCursor *wiretypes.RuntimeCursor, reconnectCardsSynced bool, send func(SSEEvent) bool) {
-	if source.WatchConversations != nil {
-		release := source.WatchConversations()
-		defer release()
-	}
 	revisions := source.Revisions.Clone()
 	defer revisions.Close()
 	// Transcripts publish on their own channel and can advance without a

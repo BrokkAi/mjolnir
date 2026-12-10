@@ -165,7 +165,6 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 			Revisions:           daemonRuntime.revisions.subscribe(),
 			WatchConversations:  func() func() { _, release := daemonRuntime.acquireBrowserConversations(); return release },
 			ProjectConversation: daemonRuntime.projectBrowserConversation,
-			SnapshotViews:       daemonRuntime.browserSnapshotViews,
 			Views: func(cursor *wiretypes.RuntimeCursor) (server.BrowserViews, error) {
 				return daemonRuntime.browserViews(cursor)
 			},

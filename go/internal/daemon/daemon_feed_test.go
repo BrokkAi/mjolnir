@@ -1864,30 +1864,12 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 	if err != nil || stopped != nil {
 		t.Fatalf("inactive projection: %v %v", stopped, err)
 	}
-	before, err := state.browserViews(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	projected, err := state.projectBrowserConversation(t.Context(), id)
 	if err != nil || projected == nil {
 		t.Fatalf("projection: %v %v", projected, err)
 	}
-	views, err := state.browserSnapshotViews(t.Context(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := views.Current.Sessions.Rows.GetShared(id); row == nil || !row.ConversationAvailable {
-		t.Fatalf("snapshot overlay missing preview: %+v", row)
-	}
-	rowViews, err := state.browserSnapshotViews(t.Context(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := rowViews.Current.Sessions.Rows.GetShared(id); row == nil || !row.ConversationAvailable {
-		t.Fatal("snapshot lacks preview")
-	}
-	if row := before.Current.Sessions.Rows.GetShared(id); row == nil || row.ConversationAvailable {
-		t.Fatal("retained snapshot mutated")
+	if other := defaultBrowserState(); other.incarnation == "" || other.incarnation == defaultBrowserState().incarnation {
+		t.Fatalf("expected distinct browser incarnation per state, got %q", other.incarnation)
 	}
 	state.browser.With(func(b *browserState) {
 		if b.inputs.conversations.Len() != 0 || b.transcripts.Borrow().Len() != 0 {
