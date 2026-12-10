@@ -86,4 +86,4 @@ Pendant qu'une relecture se prépare ou s'exécute, Mjolnir ne démarre ni copie
 
 Si Mjolnir redémarre pendant une relecture, les workers des relecteurs continuent de s'exécuter. Le démon de remplacement restaure la cible capturée, les sessions de relecture et les résultats terminés, puis poursuit le groupe. Un résultat répété ne duplique pas les constats et n'approuve pas l'arbre deux fois. Les relectures interrompues avant que leur groupe ait pu être enregistré restent non relues au lieu de faire avancer la couverture.
 
-Le trafic de relecture est imputé au profil de relecteur choisi. Un autre identifiant de profil peut tout de même partager des limites au niveau du compte avec le profil principal. Consultez [la configuration](/fr/configuration/#automatic-review-review) pour les détails du schéma.
+Le trafic de relecture est imputé au profil de relecteur choisi. Un autre identifiant de profil peut tout de même partager des limites au niveau du compte avec le profil principal. Consultez [la configuration](/fr/configuration/#relecture-automatique-review) pour les détails du schéma.
