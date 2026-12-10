@@ -8932,12 +8932,12 @@ func captureObserver(relay *RelayCell, directory string, git string) WorkObserve
 	return RelayWriteValue(relay, func(locked *DurableRelay) WorkObserver {
 
 		return WorkObserver{
-			SessionID:      runtimeRelayTestsSessionID,
-			WorkerPID:      uint32(os.Getpid()),
-			Directory:      directory,
-			Git:            git,
-			HarnessReadyMs: locked.HarnessReadyClock(),
-			Children:       &ObserverChildren{},
+			SessionID:     runtimeRelayTestsSessionID,
+			WorkerPID:     uint32(os.Getpid()),
+			Directory:     directory,
+			Git:           git,
+			HarnessLaunch: locked.HarnessLaunchClock(),
+			Children:      &ObserverChildren{},
 		}
 	})
 }

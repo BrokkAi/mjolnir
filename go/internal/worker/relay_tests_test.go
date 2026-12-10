@@ -7378,25 +7378,31 @@ func TestAHoldFollowUpForACompletionThatIsNoLongerCurrentIsRefusedForGood(t *tes
 func TestReadinessAndTheInstantTheScanReadsCannotDisagree(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
-	clock := relay.HarnessReadyClock()
+	clock := relay.HarnessLaunchClock()
+	readyMs := func() int64 {
+		if record := clock.Load(); record != nil {
+			return record.ReadyMs
+		}
+		return 0
+	}
 	if relay.isAcpReady() {
 		t.Fatal("a fresh relay is not ready")
 	}
-	rtEqual(t, clock.Load(), int64(0))
+	rtEqual(t, readyMs(), int64(0))
 	relay.setAcpReady(true)
-	first := clock.Load()
+	first := readyMs()
 	if !relay.isAcpReady() || first == 0 {
 		t.Fatalf("ready %v at %d", relay.isAcpReady(), first)
 	}
 	rtEqual(t, relay.OperationalState().ACPReady, rtBool(true))
 	// A second configuration of an open session keeps the first instant.
 	relay.setAcpReady(true)
-	rtEqual(t, clock.Load(), first)
+	rtEqual(t, readyMs(), first)
 	relay.ClearAcpReadiness()
 	if relay.isAcpReady() {
 		t.Fatal("readiness was cleared")
 	}
-	rtEqual(t, clock.Load(), int64(0))
+	rtEqual(t, readyMs(), int64(0))
 }
 
 func TestLegacySnapshotOpenRequestUpgradeAndCheckpointRestore(t *testing.T) {
