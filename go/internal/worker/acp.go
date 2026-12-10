@@ -668,6 +668,7 @@ type CommandRequestReloadLaunchConfig struct {
 	Command               *string
 	Args                  *[]string
 	AdditionalDirectories []string
+	ToolCacheDirectories  []string
 	SupervisorSpec        *ReloadSupervisorSpec
 	Leases                ReloadLeases
 	// OnRestart is the harness state the coordinator installs at this
@@ -962,6 +963,7 @@ type SessionRestartReloadLaunchConfig struct {
 	Command               *string
 	Args                  *[]string
 	AdditionalDirectories []string
+	ToolCacheDirectories  []string
 	SupervisorSpec        *ReloadSupervisorSpec
 	Leases                ReloadLeases
 	OnRestart             *HarnessReloadTransition
@@ -1009,6 +1011,7 @@ type launchConfigReload struct {
 	command               *string
 	args                  *[]string
 	additionalDirectories []string
+	toolCacheDirectories  []string
 	supervisorSpec        *ReloadSupervisorSpec
 	leases                ReloadLeases
 	onRestart             *HarnessReloadTransition
@@ -1303,6 +1306,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver
 			}
 			spec.Cwd = launchConfig.Cwd
 			spec.AdditionalDirectories = reload.additionalDirectories
+			spec.ToolCacheDirectories = reload.toolCacheDirectories
 			spec.Harness = launchConfig.Harness
 			spec.InitialModel = launchConfig.InitialModel
 			spec.ExecutionPolicy = launchConfig.ExecutionPolicy
@@ -1810,6 +1814,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 				command:               restart.Command,
 				args:                  restart.Args,
 				additionalDirectories: restart.AdditionalDirectories,
+				toolCacheDirectories:  restart.ToolCacheDirectories,
 				supervisorSpec:        restart.SupervisorSpec,
 				leases:                restart.Leases,
 				onRestart:             restart.OnRestart,
