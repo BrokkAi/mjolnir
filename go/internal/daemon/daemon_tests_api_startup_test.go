@@ -1028,7 +1028,7 @@ func TestSeededStartupRejectingRecoversFromWorkerState(t *testing.T) {
 		{"closed-after-refusal", core.SessionStateStopped, core.SessionStateStopped, "failed", 0, true, 0, false},
 		{"modern-negotiated", core.SessionStateError, core.SessionStateError, "failed", 1, false, core.RelayStartupFailureExitProtocol, false},
 		// 87: a Go worker built before the Go port of #1431 advertised it.
-		// Its recorded failure is published from the record, with no stop.
+		// A readiness watchdog may record Error while the worker is live.
 		{"legacy", core.SessionStateError, core.SessionStateError, "failed", 1, false, 87, false},
 		// A legacy worker whose child a close already stopped is settled
 		// from the record, not by the daemon's failed-start stop.
@@ -1053,9 +1053,20 @@ func TestSeededStartupRejectingRecoversFromWorkerState(t *testing.T) {
 			if err := os.MkdirAll(root, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			// Settlement never controls the worker here: a recorded outcome
-			// needs no stop, and a close holds the undecided legacy case.
+			// Only the live legacy Error case should invoke worker control;
+			// a close holds the undecided legacy case.
 			script := "#!/bin/sh\necho invoked >> " + filepath.Join(root, "control.log") + "\nexit 1\n"
+			if tc.name == "legacy" {
+				script = `#!/bin/sh
+if [ "$3" = --help ]; then exit 0; fi
+case "$2" in
+liveness) echo alive ;;
+stop) touch "$4/stop-entered"; while [ ! -f "$4/release-stop" ]; do sleep 0.05; done ;;
+*) exit 1 ;;
+esac
+`
+				t.Cleanup(func() { _ = os.WriteFile(filepath.Join(root, "release-stop"), nil, 0o600) })
+			}
 			core.InstallScriptOnlyFake(root, "hel", script)
 			child := runtimeTestSession(childID, core.DefaultWorkspaceID, tc.initial)
 			child.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
@@ -1100,9 +1111,8 @@ func TestSeededStartupRejectingRecoversFromWorkerState(t *testing.T) {
 			if err := db.Close(); err != nil {
 				t.Fatal(err)
 			}
-			// No relay: a persisted rejection settles without a session
-			// handle, and a stand-in relay would keep writing into the
-			// worker root after the manager shut down.
+			// Error recovery uses target control without a relay handle. A
+			// stand-in relay would keep writing after the manager shut down.
 			channels, err := sessionruntime.SpawnSessionManager(t.Context())
 			if err != nil {
 				t.Fatal(err)
@@ -1191,6 +1201,28 @@ func TestSeededStartupRejectingRecoversFromWorkerState(t *testing.T) {
 			} else {
 				go func() { done <- state.drainStartupStep(t.Context(), childID, wait) }()
 			}
+			if tc.name == "legacy" {
+				startupPollUntil(t, 10*time.Second, 10*time.Millisecond, "legacy worker stop did not start", func() bool {
+					_, err := os.Stat(filepath.Join(root, "stop-entered"))
+					return err == nil
+				})
+				select {
+				case <-done:
+					t.Fatal("startup settled before worker stop completed")
+				default:
+				}
+				pending, err := store.LoadStartupDelivery(entry.CommandID)
+				if err != nil || pending == nil || pending.Phase != "rejecting" {
+					t.Fatalf("before stop: %#v, %v", pending, err)
+				}
+				finished, err := store.PendingSubagentFinishedChildren(parentID)
+				if err != nil || len(finished) != 0 {
+					t.Fatalf("reported before stop: %v, %v", finished, err)
+				}
+				if err := os.WriteFile(filepath.Join(root, "release-stop"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if !<-done {
 				t.Fatal("drain did not settle")
 			}
@@ -1228,7 +1260,7 @@ func TestSeededStartupRejectingRecoversFromWorkerState(t *testing.T) {
 			if finished := reports(); len(finished) != tc.reports {
 				t.Fatalf("reports = %v, want %d", finished, tc.reports)
 			}
-			if _, err := os.Stat(filepath.Join(root, "control.log")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(root, "control.log")); tc.name != "legacy" && !os.IsNotExist(err) {
 				t.Fatalf("worker control invoked: %v", err)
 			}
 			count := 0

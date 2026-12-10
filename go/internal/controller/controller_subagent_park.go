@@ -151,7 +151,7 @@ func (c *Controller) ParkSubagentWorker(ctx context.Context, admission *core.Ses
 // stops a legacy worker that is still undecided. It leaves the worker
 // running with ParkOutcomeBusy when the reserved worker is at
 // core.RelayStartupFailureExitProtocol or has accepted that brief. It stops
-// nothing (ParkOutcomeNotRunning) once the record already says Error.
+// a legacy worker even if a readiness watchdog already recorded Error.
 func (c *Controller) FailSubagentStartWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, cause string, seededBrief *string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (ParkOutcome, error) {
 	return c.stopIdleSubagentWorker(ctx, admission, sessionID, executor, manager, &cause, seededBrief, nil)
 }
@@ -184,11 +184,22 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 		switch decision := core.ParkDecisionOf(&input).(type) {
 		case core.ParkDecisionStopFailedWorker:
 			if seededBrief != nil {
-				// The record already holds the start's failure, which is
-				// all the settlement reads. Without a reserved connection
-				// this branch cannot tell which worker holds the target,
-				// so it stops none.
-				return ParkOutcomeNotRunning, nil
+				// Recheck under the lifecycle admission: a worker replacement
+				// or a promoted brief must win over the legacy stop.
+				protocol, known, err := store.LoadNegotiatedWorkerProtocol(sessionID)
+				if err != nil {
+					return ParkOutcomeNotRunning, err
+				}
+				if !known || protocol >= core.RelayStartupFailureExitProtocol {
+					return ParkOutcomeBusy, nil
+				}
+				_, promoted, err := store.LoadPromptPromotion(sessionID, *seededBrief)
+				if err != nil {
+					return ParkOutcomeNotRunning, err
+				}
+				if promoted {
+					return ParkOutcomeBusy, nil
+				}
 			}
 			if session == nil {
 				return ParkOutcomeNotRunning, errors.New("a failed-start stop has its record")

@@ -332,7 +332,8 @@ func seededStartupFacts(ctx context.Context, sessionID string, groupID string) (
 // so while its start is undecided the daemon's failed-start stop does what a
 // current worker does itself, stop and record Error; it decides nothing, and
 // every result but a completed stop is read again from the records. A
-// recorded failure is published from the record, with no stop.
+// An Error record from a legacy worker may be a readiness-watchdog failure,
+// so its worker must be stopped before the failure is published.
 //
 // It reports true once the group is settled, and false when the worker
 // accepted the brief, so the caller observes the brief instead. Waits end
@@ -346,7 +347,7 @@ func (r *RuntimeState) settleSeededStartup(ctx context.Context, wait context.Con
 			return false, err
 		}
 		outcome := core.SeededStartupOutcomeOf(&facts.input)
-		if outcome == core.SeededStartupPending {
+		if outcome == core.SeededStartupPending || (outcome == core.SeededStartupFailed && facts.input.Record != nil && *facts.input.Record == core.SessionStateError) {
 			// Read each round: a legacy worker can attach after the first
 			// look.
 			exits, err := workerExitsOnStartupFailure(ctx, sessionID)
@@ -354,6 +355,8 @@ func (r *RuntimeState) settleSeededStartup(ctx context.Context, wait context.Con
 				return false, err
 			}
 			if !exits {
+				// Do not publish an Error until the legacy worker has stopped.
+				outcome = core.SeededStartupPending
 				// The stop reserves the worker and checks its protocol and
 				// the brief's receipt itself, so a current replacement or a
 				// worker that took its brief is never stopped here.

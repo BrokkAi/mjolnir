@@ -298,7 +298,7 @@ func TestAChildWhoseStartFailedIsStoppedAndRecordedAsFailed(t *testing.T) {
 // reserved. The protocol that chose the stop may name a worker since
 // replaced, and the brief may have been accepted after the daemon looked.
 // A current worker or one holding its brief's receipt keeps running; only an
-// undecided legacy worker is stopped; a recorded failure stops nothing.
+// undecided legacy worker is stopped; unknown protocol does not authorize a stop.
 type seededStopCase struct {
 	protocol      uint32
 	briefAccepted bool
@@ -393,8 +393,8 @@ func TestASeededStartFailureStopsAnUndecidedLegacyWorker(t *testing.T) {
 	runSeededStartStop(t, seededStopCase{want: ParkOutcomeParked, stops: true})
 }
 
-func TestASeededStartFailureStopsNothingOnceTheFailureIsRecorded(t *testing.T) {
-	runSeededStartStop(t, seededStopCase{recordError: true, want: ParkOutcomeNotRunning})
+func TestASeededStartFailureDoesNotStopAnUnknownWorker(t *testing.T) {
+	runSeededStartStop(t, seededStopCase{recordError: true, want: ParkOutcomeBusy})
 }
 
 func TestAChildWithWorkInFlightIsNotParked(t *testing.T) {
