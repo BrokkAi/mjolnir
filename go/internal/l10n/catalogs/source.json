@@ -859,6 +859,11 @@
     }
   },
   "messages": {
+    "\n\nLeft out:\n%s": {
+      "in": [
+        "internal/server/server_settings.go"
+      ]
+    },
     "  %d effort": {
       "in": [
         "internal/tui/setup_render.go"
@@ -900,6 +905,11 @@
     " %s cancels test": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    " %s: %s": {
+      "in": [
+        "internal/client/settings_detection.go"
       ]
     },
     " AFK ": {
@@ -945,6 +955,11 @@
     " Discard Settings changes? ": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    " Fix: %s": {
+      "in": [
+        "internal/client/settings_detection.go"
       ]
     },
     " Import failed ": {
@@ -1782,6 +1797,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "%s on %s": {
+      "in": [
+        "internal/client/settings_detection.go"
+      ]
+    },
     "%s on the machine": {
       "in": [
         "internal/client/settings_schema.go"
@@ -1908,6 +1928,7 @@
       "in": [
         "internal/chat/chat_config_picker.go",
         "internal/chat/chat_input_state.go",
+        "internal/client/settings_detection.go",
         "internal/client/settings_machine_check.go",
         "internal/tui/render_quotas.go",
         "internal/tui/wizards_render.go",
@@ -2255,6 +2276,16 @@
     "Add reviewer to choose up to three reviewers. Review runs before push when at least one reviewer is set.": {
       "in": [
         "internal/client/settings_view.go"
+      ]
+    },
+    "Added agent profiles: %s.": {
+      "in": [
+        "internal/client/settings_detection.go"
+      ]
+    },
+    "Added runtimes: %s.": {
+      "in": [
+        "internal/client/settings_detection.go"
       ]
     },
     "Address: %s": {
@@ -2652,6 +2683,13 @@
     "Before push · automatic reviewers": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Before-push review is enabled by default without a [[subagents.oracle]] model, so review check-in pauses will skip the oracle second opinion (individual sessions can override either setting).": {
+      "in": [
+        "internal/client/settings_schema.go",
+        "internal/server/server_settings.go",
+        "internal/tui/setup_results.go"
       ]
     },
     "Beginning of conversation | Up/Down/PgUp/PgDn: scroll | Esc: live": {
@@ -3881,6 +3919,7 @@
     },
     "Detect runtimes": {
       "in": [
+        "internal/client/settings_view.go",
         "internal/tui/setup_form.go",
         "internal/tui/setup_render.go"
       ]
@@ -4469,6 +4508,16 @@
     "Est $": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Every coding agent found on this machine already has a profile.": {
+      "in": [
+        "internal/client/settings_detection.go"
+      ]
+    },
+    "Every usable runtime found is already listed.": {
+      "in": [
+        "internal/client/settings_detection.go"
       ]
     },
     "Examples: 8g or 4096m. Leave blank for no limit.": {
@@ -5895,6 +5944,11 @@
         "internal/client/daemon.go"
       ]
     },
+    "No coding agent installation was found on this machine. Add a profile, choose Sign in, or install %s, sign in to it once, and choose Detect profiles again.": {
+      "in": [
+        "internal/client/settings_detection.go"
+      ]
+    },
     "No container engine was found on this computer. Install Podman or Docker to run sessions in a container here; its runtime is then listed.": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -6069,6 +6123,11 @@
     "No unread sessions in this workspace.": {
       "in": [
         "internal/tui/dashboard_sessions.go"
+      ]
+    },
+    "No usable runtime was found.": {
+      "in": [
+        "internal/client/settings_detection.go"
       ]
     },
     "No visible listener was found. It may have exited, or your account may not have permission to inspect it. Retry or use another port.": {
@@ -7554,6 +7613,16 @@
     "Review the settings draft before detecting entries: %s": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Review the settings draft before detecting runtimes: %s": {
+      "in": [
+        "internal/server/server_settings.go"
+      ]
+    },
+    "Review them, then Save.": {
+      "in": [
+        "internal/client/settings_detection.go"
       ]
     },
     "Review trigger is before push": {

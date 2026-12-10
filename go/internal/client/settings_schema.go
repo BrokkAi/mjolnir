@@ -1417,4 +1417,4 @@ func PathKindOf(path []string) (PathKind, bool) {
 
 // ReviewWithoutOracleWarning explains that default before-push review will
 // skip the advisory oracle check-in until a [[subagents.oracle]] model is set.
-const ReviewWithoutOracleWarning = "Before-push review is enabled by default without a [[subagents.oracle]] model, so review check-in pauses will skip the oracle second opinion (individual sessions can override either setting)."
+const ReviewWithoutOracleWarning l10n.Text = "Before-push review is enabled by default without a [[subagents.oracle]] model, so review check-in pauses will skip the oracle second opinion (individual sessions can override either setting)."

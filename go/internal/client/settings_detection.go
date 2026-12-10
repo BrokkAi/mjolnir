@@ -4,7 +4,6 @@
 package client
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -38,6 +37,16 @@ type DetectionMerge struct {
 // edits made while the run was out. answered, when set, is told what each
 // machine probe added (nothing when the machine did not answer).
 func MergeDetection(
+	draft *any,
+	current core.Config,
+	detection SetupDetection,
+	answered func(probe *wiretypes.MachineRuntimeProbe, added []string),
+) (DetectionMerge, error) {
+	return settingsHere().MergeDetection(draft, current, detection, answered)
+}
+
+// MergeDetection is MergeDetection with its labels in s's language.
+func (s SettingsText) MergeDetection(
 	draft *any,
 	current core.Config,
 	detection SetupDetection,
@@ -106,7 +115,7 @@ func MergeDetection(
 			}
 			merge.FoundAny = merge.FoundAny || len(finding.Runtimes) > 0
 			for _, runtime := range finding.Rejected {
-				runtime.Label = fmt.Sprintf("%s on %s", runtime.Label, probe.MachineID)
+				runtime.Label = s.loc.F("%s on %s", runtime.Label, probe.MachineID)
 				merge.Rejected = append(merge.Rejected, runtime)
 			}
 			added, err := AddProbedRuntimes(draft, &current, probe)
@@ -128,35 +137,40 @@ func MergeDetection(
 // why it added nothing, then leftOut, the surface's own sentence about what
 // was turned down, then each profile's missing setup from readiness.
 func DetectionNotice(scope DetectScope, merge DetectionMerge, readiness map[string]*string, leftOut string) string {
+	return settingsHere().DetectionNotice(scope, merge, readiness, leftOut)
+}
+
+// DetectionNotice is DetectionNotice in s's language.
+func (s SettingsText) DetectionNotice(scope DetectScope, merge DetectionMerge, readiness map[string]*string, leftOut string) string {
 	var sentences []string
 	switch {
 	case len(merge.Added) > 0 && scope == DetectScopeProfiles:
-		sentences = append(sentences, fmt.Sprintf("Added agent profiles: %s.", strings.Join(merge.Added, ", ")))
+		sentences = append(sentences, s.loc.F("Added agent profiles: %s.", strings.Join(merge.Added, ", ")))
 	case len(merge.Added) > 0:
-		sentences = append(sentences, fmt.Sprintf("Added runtimes: %s.", strings.Join(merge.Added, ", ")))
+		sentences = append(sentences, s.loc.F("Added runtimes: %s.", strings.Join(merge.Added, ", ")))
 	case scope == DetectScopeProfiles && !merge.FoundAny:
-		sentences = append(sentences, fmt.Sprintf(
+		sentences = append(sentences, s.loc.F(
 			"No coding agent installation was found on this machine. Add a profile, choose "+
 				"Sign in, or install %s, sign in to it once, and choose Detect profiles again.",
 			core.HarnessKindEveryDisplayNameOr(),
 		))
 	case scope == DetectScopeProfiles:
-		sentences = append(sentences, "Every coding agent found on this machine already has a profile.")
+		sentences = append(sentences, s.loc.T("Every coding agent found on this machine already has a profile."))
 	case !merge.FoundAny:
-		sentences = append(sentences, "No usable runtime was found.")
+		sentences = append(sentences, s.loc.T("No usable runtime was found."))
 	default:
-		sentences = append(sentences, "Every usable runtime found is already listed.")
+		sentences = append(sentences, s.loc.T("Every usable runtime found is already listed."))
 	}
 	if leftOut != "" {
 		sentences = append(sentences, leftOut)
 	}
 	if len(merge.Added) > 0 {
-		sentences = append(sentences, "Review them, then Save.")
+		sentences = append(sentences, s.loc.T("Review them, then Save."))
 	}
 	notice := strings.Join(sentences, " ")
 	for _, id := range slices.Sorted(maps.Keys(readiness)) {
 		if missing := readiness[id]; missing != nil {
-			notice += fmt.Sprintf(" %s: %s", id, *missing)
+			notice += s.loc.F(" %s: %s", id, *missing)
 		}
 	}
 	return notice
@@ -167,15 +181,21 @@ func DetectionNotice(scope DetectScope, merge DetectionMerge, readiness map[stri
 // computer cannot run at all, such as Apple container on Linux, has no line:
 // there is nothing to fix.
 func RejectedRuntimeLines(rejected []wiretypes.RejectedRuntime) []string {
+	return settingsHere().RejectedRuntimeLines(rejected)
+}
+
+// RejectedRuntimeLines is RejectedRuntimeLines in s's language. Why and the
+// fix are quoted as the machine gave them.
+func (s SettingsText) RejectedRuntimeLines(rejected []wiretypes.RejectedRuntime) []string {
 	lines := make([]string, 0, len(rejected))
 	for _, runtime := range rejected {
 		if runtime.Unsupported {
 			continue
 		}
-		line := fmt.Sprintf("%s: %s", runtime.Label, strings.TrimSpace(runtime.Detail))
+		line := s.loc.F("%s: %s", runtime.Label, strings.TrimSpace(runtime.Detail))
 		if runtime.Remediation != nil {
 			if fix := strings.TrimSpace(*runtime.Remediation); fix != "" {
-				line += " Fix: " + fix
+				line += s.loc.F(" Fix: %s", fix)
 			}
 		}
 		lines = append(lines, line)
