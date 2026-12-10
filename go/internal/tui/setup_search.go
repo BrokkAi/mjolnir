@@ -14,10 +14,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // SearchEntry is one row the dialog can navigate to, addressed by the same
@@ -61,7 +61,7 @@ func setupSearchWalk(draft any, path []string, trail string, entries *[]SearchEn
 			modelPath := append(slices.Clone(entryPath), "model")
 			if setupValueHas(item, "model") {
 				value := setupValueGet(item, "model")
-				label := fmt.Sprintf("Model %d", index+1)
+				label := l10n.F("Model %d", index+1)
 				summary := rowSummary(entryPath, "model", value, draft, nil)
 				*entries = append(*entries, SearchEntry{
 					haystack: strings.ToLower(fmt.Sprintf("%s %s model %s %s", label, trail, summary, client.Help(modelPath))),
@@ -75,7 +75,7 @@ func setupSearchWalk(draft any, path []string, trail string, entries *[]SearchEn
 			if isText && strings.TrimSpace(model) != "" && setupValueHas(item, "effort") {
 				value := setupValueGet(item, "effort")
 				effortPath := append(slices.Clone(entryPath), "effort")
-				label := fmt.Sprintf("Effort %d", index+1)
+				label := l10n.F("Effort %d", index+1)
 				summary := rowSummary(entryPath, "effort", value, draft, nil)
 				*entries = append(*entries, SearchEntry{
 					haystack: strings.ToLower(fmt.Sprintf("%s %s effort %s %s", label, trail, summary, client.Help(effortPath))),
@@ -198,15 +198,11 @@ func setupSearchRow(entry *SearchEntry, width int) chat.Line {
 }
 
 func setupSearchClip(text string, width int) string {
-	if utf8.RuneCountInString(text) <= width {
-		return text
-	}
-	runes := []rune(text)
-	return string(runes[:max(width-1, 0)]) + "…"
+	return truncateToCells(text, width, TruncatePlain)
 }
 
 func setupSearchPad(text string, width int) string {
 	text = setupSearchClip(text, width)
-	padding := max(width-utf8.RuneCountInString(text), 0)
+	padding := max(width-chat.RawLine(text).Width(), 0)
 	return text + strings.Repeat(" ", padding)
 }
