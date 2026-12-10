@@ -811,6 +811,22 @@ func (s *TurnReviewState) AdvanceReviewBases(moved []string) {
 	s.DeclinedFindings = kept
 }
 
+// ResetReviewRounds clears the consecutive-findings round counter and any
+// armed check-in fields for root in place while preserving LastHeadCommit,
+// LastCountedReviewID, and DeclinedFindings.
+func (s *TurnReviewState) ResetReviewRounds(root string) {
+	chain, ok := s.ReviewChains[root]
+	if !ok {
+		return
+	}
+	chain.Round = 0
+	chain.CheckedInRound = 0
+	chain.CheckinDecisionID = nil
+	chain.CheckinTarget = nil
+	chain.LastCountedArmed = false
+	s.ReviewChains[root] = chain
+}
+
 // DeclineFindings adds findings the author declined, then drops the oldest
 // entries until the list fits DeclinedFindingsBytes.
 func (s *TurnReviewState) DeclineFindings(entries []ReviewOverride, repositories []string) {
