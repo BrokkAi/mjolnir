@@ -2,68 +2,67 @@ package daemon
 
 import (
 	"context"
-	"github.com/BrokkAi/mjolnir/go/internal/store"
-	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"os"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func TestPushEligibilityInputs(t *testing.T) {
+	same := func(a, b wiretypes.RuntimeProjection) bool {
+		return reflect.DeepEqual(pushEligibilityOf(&a), pushEligibilityOf(&b))
+	}
 	var before wiretypes.RuntimeProjection
 	after := before
 	after.Revision++
-	if !pushEligibilityEqual(before, after) {
+	if !same(before, after) {
 		t.Fatal("revision alone changed eligibility")
 	}
 	after.Metadata.OperatorPresence.Away = true
-	if pushEligibilityEqual(before, after) {
+	if same(before, after) {
 		t.Fatal("presence change missed")
 	}
 	after = before
 	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
 	after.Metadata.NotificationCards = &cards
-	if pushEligibilityEqual(before, after) {
+	if same(before, after) {
 		t.Fatal("nil card map change missed")
 	}
 	before = after
-	cards2 := cards
-	cards2.Insert("session", wiretypes.NotificationCard{})
-	after.Metadata.NotificationCards = &cards2
-	if pushEligibilityEqual(before, after) {
-		t.Fatal("card change missed")
+	after.Metadata.SessionAttention.Insert("unrelated", core.SessionAttentionUnknown)
+	if !same(before, after) {
+		t.Fatal("unrelated session attention invalidated eligibility")
 	}
-	after = before
-	after.Metadata.SessionAttention.Insert("session", core.SessionAttentionUnknown)
-	if pushEligibilityEqual(before, after) {
-		t.Fatal("attention change missed")
-	}
-	after = before
 	title := "renamed"
 	after.Records.Insert("unrelated", core.SessionRecord{SessionTitleOverride: &title})
-	if !pushEligibilityEqual(before, after) {
+	if !same(before, after) {
 		t.Fatal("unrelated record change invalidated eligibility")
 	}
-	withCard := before
-	withCard.Metadata.NotificationCards = &cards2
-	renamedCard := withCard
-	renamedCard.Records.Insert("session", core.SessionRecord{SessionTitleOverride: &title})
-	if !pushEligibilityEqual(withCard, renamedCard) {
+	withDecision := before
+	withDecision.DecisionCards.Insert("decision", core.DecisionCard{DecisionID: "decision", SessionID: "session", Headline: "choose"})
+	if same(before, withDecision) {
+		t.Fatal("decision card change missed")
+	}
+	renamed := withDecision
+	renamed.Records.Insert("session", core.SessionRecord{SessionTitleOverride: &title})
+	if !same(withDecision, renamed) {
 		t.Fatal("card session rename invalidated eligibility")
 	}
-	ignoredCard := renamedCard
-	ignoredCard.Records.Insert("session", core.SessionRecord{SessionTitleOverride: &title, NotificationsIgnored: true})
-	if pushEligibilityEqual(renamedCard, ignoredCard) {
+	ignored := renamed
+	ignored.Records.Insert("session", core.SessionRecord{SessionTitleOverride: &title, NotificationsIgnored: true})
+	if same(renamed, ignored) {
 		t.Fatal("NotificationsIgnored toggle missed for card session")
 	}
-	after = before
-	after.DecisionCards.Insert("decision", core.DecisionCard{})
-	if pushEligibilityEqual(before, after) {
-		t.Fatal("decision change missed")
+	unavailable := withDecision
+	unavailable.Metadata.SessionAttention.Insert("session", core.SessionAttentionUnreachable)
+	if same(withDecision, unavailable) {
+		t.Fatal("card session attention change missed")
 	}
 }
 
