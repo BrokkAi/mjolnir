@@ -14,6 +14,7 @@ import (
 )
 
 func TestResourceDirectoryRoundTripsThroughOneStream(t *testing.T) {
+	t.Parallel()
 	source := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(source, "many/nested"), 0o777); err != nil {
 		t.Fatal(err)
@@ -46,6 +47,7 @@ func TestResourceDirectoryRoundTripsThroughOneStream(t *testing.T) {
 }
 
 func TestResourceStreamsRejectSymbolicLinks(t *testing.T) {
+	t.Parallel()
 	source := t.TempDir()
 	if err := os.Symlink("outside", filepath.Join(source, "link")); err != nil {
 		t.Fatal(err)

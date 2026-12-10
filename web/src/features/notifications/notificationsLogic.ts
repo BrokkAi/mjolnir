@@ -8,7 +8,7 @@ import type {
   SessionAttention,
   SessionRow,
 } from '../../api/types';
-import { activeLocale } from '../../l10n';
+import { activeLocale, t, tc, tn } from '../../l10n';
 
 export type InboxBadge = 'needs_input' | 'important' | 'failed' | 'unreachable' | 'attention';
 
@@ -80,15 +80,15 @@ function inboxBadge(row: SessionRow): InboxBadge {
 export function badgeLabel(badge: InboxBadge): string {
   switch (badge) {
     case 'needs_input':
-      return 'Needs input';
+      return t('Needs input');
     case 'important':
-      return 'Important';
+      return t('Important');
     case 'failed':
-      return 'Failed';
+      return tc('session state', 'Failed');
     case 'unreachable':
-      return 'Unreachable';
+      return t('Unreachable');
     default:
-      return 'Attention';
+      return t('Attention');
   }
 }
 
@@ -317,13 +317,13 @@ export function relativeTime(timestamp: number | undefined | null, now: number):
   if (!timestamp) return '';
   const elapsed = Math.max(0, now - timestamp);
   const seconds = Math.floor(elapsed / 1000);
-  if (seconds < 45) return 'just now';
+  if (seconds < 45) return t('just now');
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 60) return tn(minutes, '%dm ago', '%dm ago', minutes);
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return tn(hours, '%dh ago', '%dh ago', hours);
   const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d ago`;
+  if (days < 7) return tn(days, '%dd ago', '%dd ago', days);
   return new Date(timestamp).toLocaleDateString(activeLocale());
 }
 

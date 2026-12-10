@@ -4,6 +4,8 @@ package chat
 
 import (
 	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Reusable controls and focus-aware form routing for Hel TUIs.
@@ -56,9 +58,9 @@ func pathFieldRenderWithin(frame *Frame, bounds uv.Rectangle, area uv.Rectangle,
 	}
 	if input.IsCompleting() {
 		candidates := input.Completions()
-		title := " matches "
+		title := " " + l10n.T("matches") + " "
 		if input.CompletionTruncated() {
-			title = " first 50 matches · keep typing "
+			title = " " + l10n.T("first 50 matches · keep typing") + " "
 		}
 		longest := 0
 		for _, candidate := range candidates {
@@ -89,7 +91,7 @@ func pathFieldRenderWithin(frame *Frame, bounds uv.Rectangle, area uv.Rectangle,
 		RenderStatefulWidget(frame, NewList(items).WithHighlightStyle(Selection(true)), inner, &state)
 		form.registerPopup(id, outer, popupRowMap(outer, inner, state.Offset(), len(candidates)))
 	} else if _, pending := input.CompletionPending(); pending {
-		const waiting = "Completing…"
+		waiting := l10n.T("Completing…")
 		width := max(displayWidth(waiting)+4, area.Dx())
 		if _, inner, ok := AutocompletePopupRender(
 			frame,
@@ -98,7 +100,7 @@ func pathFieldRenderWithin(frame *Frame, bounds uv.Rectangle, area uv.Rectangle,
 			min(width, 0xFFFF),
 			1,
 			pathFieldVisibleRows,
-			" completing ",
+			" "+l10n.T("completing")+" ",
 			PopupSideBelow,
 		); ok {
 			frame.RenderWidget(NewParagraph(RawText(waiting)), inner)

@@ -26,7 +26,8 @@ type conversationNotice struct {
 }
 
 // conversationNotice records a conversation notice, skipping a repeat of
-// the latest one.
+// the latest one. The session's transcript stores the notice for every
+// client, so its text is English, as the daemon's own notices are.
 func (c *ChatState) conversationNotice(text string) {
 	text = sanitizeTerminalText(text)
 	if n := len(c.conversationNotices); n > 0 && c.conversationNotices[n-1].Text == text {

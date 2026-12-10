@@ -6,6 +6,7 @@ import {
   normalizeMountAccess,
   serializeAdditionalMount,
   type AdditionalMount,
+  type ExistingCheckpointSummary,
   type MovePreparation,
   type MoveSelection,
   type ResumeQueueDisposition,
@@ -14,11 +15,12 @@ import {
   type SubagentPolicy,
   type SessionResourceAllocation,
 } from '../../api/types';
+import { t, tc, tf, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
-import { GIB, formatGiB, parseGiB } from '../gib';
+import { GIB, displayGiB, formatGiB, parseGiB } from '../gib';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type MoveViewProps = { workspaceId: string; sessionId: string };
@@ -35,17 +37,17 @@ function describe(error: unknown): string {
 function routeLabel(route: RoutePreview | string | undefined): string {
   switch (route) {
     case 'same_host':
-      return 'Same host — no network transfer';
+      return t('Same host — no network transfer');
     case 'direct_or_daemon_stream':
-      return 'Direct transfer, or the daemon stream when the hosts cannot reach each other';
+      return t('Direct transfer, or the daemon stream when the hosts cannot reach each other');
     case 'direct_push':
-      return 'Direct push to the destination';
+      return t('Direct push to the destination');
     case 'direct_pull':
-      return 'Direct pull from the source';
+      return t('Direct pull from the source');
     case 'daemon_stream':
-      return 'Relayed through the daemon stream';
+      return t('Relayed through the daemon stream');
     default:
-      return route || 'The daemon decides the route when the move starts';
+      return route || t('The daemon decides the route when the move starts');
   }
 }
 
@@ -56,11 +58,26 @@ function queueText(item: MovePreparation['queued_commands'][number]): string {
   const parts = (item.content ?? []).flatMap(block => {
     const text = block.text;
     if (block.type === 'text' && typeof text === 'string') return [text];
-    if (block.type === 'image') return ['[image attachment]'];
-    if (block.type === 'resource_link') return ['[file attachment]'];
+    if (block.type === 'image') return [t('[image attachment]')];
+    if (block.type === 'resource_link') return [t('[file attachment]')];
     return [];
   });
   return parts.length ? parts.join(' ') : JSON.stringify(item.content ?? item);
+}
+
+function checkpointSummary(checkpoint: ExistingCheckpointSummary): string {
+  if (checkpoint.age_seconds === undefined) {
+    return checkpoint.verified ? t('Existing checkpoint verified') : t('Existing checkpoint unverified');
+  }
+  const minutes = Math.round(checkpoint.age_seconds / 60);
+  return checkpoint.verified
+    ? tn(minutes, 'Existing checkpoint verified · %d minute old', 'Existing checkpoint verified · %d minutes old', minutes)
+    : tn(
+        minutes,
+        'Existing checkpoint unverified · %d minute old',
+        'Existing checkpoint unverified · %d minutes old',
+        minutes,
+      );
 }
 
 function normalizeSubagents(policy: SubagentPolicy | undefined): SubagentMode {
@@ -184,14 +201,18 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const allocationError = useMemo(() => {
     if (destinationKind !== 'container' || clearAllocation) return '';
     const cpus = Number(cpuText);
-    if (!Number.isInteger(cpus) || cpus < MIN_CPUS) return `CPU must be a whole number of at least ${MIN_CPUS}.`;
+    if (!Number.isInteger(cpus) || cpus < MIN_CPUS) {
+      return tf('CPU must be a whole number of at least %d.', MIN_CPUS);
+    }
     const memory = parseGiB(memoryText);
-    if (memory === null) return 'Memory must be a positive number of GiB.';
-    if (memory < MIN_MEMORY) return 'Memory must be at least 4 GiB.';
+    if (memory === null) return t('Memory must be a positive number of GiB.');
+    if (memory < MIN_MEMORY) return tf('Memory must be at least %s GiB.', displayGiB(MIN_MEMORY));
     const limit = destinationTarget?.container_capacity?.total ?? destinationTarget?.container_host_limits;
-    if (limit && cpus > limit.cpus) return `CPU exceeds the ${limit.cpus} CPUs on this host.`;
+    if (limit && cpus > limit.cpus) {
+      return tn(limit.cpus, 'CPU exceeds the %d CPU on this host.', 'CPU exceeds the %d CPUs on this host.', limit.cpus);
+    }
     if (limit && memory > limit.memory_bytes) {
-      return `Memory exceeds the ${formatGiB(limit.memory_bytes)} GiB on this host.`;
+      return tf('Memory exceeds the %s GiB on this host.', displayGiB(limit.memory_bytes));
     }
     return '';
   }, [destinationKind, clearAllocation, cpuText, memoryText, destinationTarget]);
@@ -260,7 +281,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     async (skip: string[]) => {
       if (!detail) return;
       if (!targetId || !profileId) {
-        setPrepareError('Choose a destination profile and target.');
+        setPrepareError(t('Choose a destination profile and target.'));
         return;
       }
       if (allocationError) {
@@ -268,7 +289,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         return;
       }
       if (mountsIncomplete) {
-        setPrepareError('Every attached directory needs a host path and a destination.');
+        setPrepareError(t('Every attached directory needs a host path and a destination.'));
         return;
       }
       prepareController.current?.abort();
@@ -331,7 +352,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
           acknowledge_interruption: preparation.active ? acknowledge : false,
         },
       });
-      pushToast('success', `Moving ${detail?.title || sessionId}.`);
+      pushToast('success', tf('Moving %s.', detail?.title || sessionId));
       navigate({ name: 'conversation', sessionId });
     } catch (error) {
       setMoveError(describe(error));
@@ -375,16 +396,16 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   return (
     <section className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-4">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight text-fg">Move session</h1>
+        <h1 className="text-lg font-semibold tracking-tight text-fg">{t('Move session')}</h1>
         <p className="mt-0.5 text-xs text-muted">
-          Preparing is read-only. Nothing is stopped or provisioned until you confirm.
+          {t('Preparing is read-only. Nothing is stopped or provisioned until you confirm.')}
         </p>
       </div>
 
       {(loading || (!detail && !detailError && !localDetailError)) && (
         <p className="flex items-center gap-2 text-sm text-muted" role="status">
           <LoaderCircle className="size-4 animate-spin" aria-hidden />
-          Loading session details…
+          {t('Loading session details…')}
         </p>
       )}
       {(detailError || localDetailError) && (
@@ -402,27 +423,46 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
             </p>
             <p className="text-xs text-muted">
               {sourceAllocation?.kind === 'container'
-                ? `Container: ${sourceAllocation.cpus} CPUs · ${formatGiB(sourceAllocation.memory_bytes)} GiB RAM`
+                ? tn(
+                    sourceAllocation.cpus,
+                    'Container: %d CPU · %s GiB RAM',
+                    'Container: %d CPUs · %s GiB RAM',
+                    sourceAllocation.cpus,
+                    displayGiB(sourceAllocation.memory_bytes),
+                  )
                 : sourceAllocation?.kind === 'aws-ec2'
-                  ? `EC2: ${sourceAllocation.instance_type} (${sourceAllocation.vcpus} vCPUs · ${formatGiB(sourceAllocation.memory_bytes)} GiB RAM)`
-                  : 'No container sizing recorded.'}
+                  ? tn(
+                      sourceAllocation.vcpus,
+                      'EC2: %s (%d vCPU · %s GiB RAM)',
+                      'EC2: %s (%d vCPUs · %s GiB RAM)',
+                      sourceAllocation.instance_type,
+                      sourceAllocation.vcpus,
+                      displayGiB(sourceAllocation.memory_bytes),
+                    )
+                  : t('No container sizing recorded.')}
               {(detail.additional_mounts?.length ?? 0) > 0
-                ? ` · ${detail.additional_mounts?.length} attached director${detail.additional_mounts?.length === 1 ? 'y' : 'ies'}`
+                ? tn(
+                    detail.additional_mounts?.length ?? 0,
+                    ' · %d attached directory',
+                    ' · %d attached directories',
+                    detail.additional_mounts?.length ?? 0,
+                  )
                 : ''}
             </p>
             {detail.move_recovery && (
               <p className="text-xs text-warn">
-                Previous move {detail.move_recovery.phase}
-                {detail.move_recovery.failure_notice ? `: ${detail.move_recovery.failure_notice}` : '.'}
+                {detail.move_recovery.failure_notice
+                  ? tf('Previous move %s: %s', detail.move_recovery.phase, detail.move_recovery.failure_notice)
+                  : tf('Previous move %s.', detail.move_recovery.phase)}
               </p>
             )}
           </article>
 
           <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-4">
-            <h2 className="text-sm font-semibold text-fg">Destination</h2>
+            <h2 className="text-sm font-semibold text-fg">{t('Destination')}</h2>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="flex flex-col gap-1 text-xs text-muted">
-                <span>Profile</span>
+                <span>{t('Profile')}</span>
                 <select
                   value={profileId}
                   onChange={event => {
@@ -433,7 +473,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   }}
                   className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                 >
-                  {!meta?.profiles.length && <option value="">No profiles configured</option>}
+                  {!meta?.profiles.length && <option value="">{t('No profiles configured')}</option>}
                   {meta?.profiles.map(profile => (
                     <option key={profile.id} value={profile.id}>
                       {profile.id} ({profile.harness_kind})
@@ -442,7 +482,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </select>
               </label>
               <label className="flex flex-col gap-1 text-xs text-muted">
-                <span>Target</span>
+                <span>{t('Target')}</span>
                 <select
                   value={targetId}
                   onChange={event => {
@@ -451,11 +491,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   }}
                   className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                 >
-                  {!compatibleTargets.length && <option value="">No compatible targets</option>}
+                  {!compatibleTargets.length && <option value="">{t('No compatible targets')}</option>}
                   {compatibleTargets.map(id => (
                     <option key={id} value={id}>
-                      {id}
-                      {id === detail.target_id ? ' (current)' : ''}
+                      {id === detail.target_id ? tf('%s (current)', id) : id}
                     </option>
                   ))}
                 </select>
@@ -473,13 +512,13 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                       invalidate();
                     }}
                   />
-                  Use the destination&apos;s default resource sizing
+                  {t("Use the destination's default resource sizing")}
                 </label>
                 {!clearAllocation && (
                   <>
                     <div className="grid gap-2 sm:grid-cols-2">
                       <label className="flex flex-col gap-1 text-xs text-muted">
-                        <span>CPU cores</span>
+                        <span>{t('CPU cores')}</span>
                         <input
                           type="number"
                           min={MIN_CPUS}
@@ -493,7 +532,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                         />
                       </label>
                       <label className="flex flex-col gap-1 text-xs text-muted">
-                        <span>Memory (GiB)</span>
+                        <span>{t('Memory (GiB)')}</span>
                         <input
                           type="number"
                           min={4}
@@ -509,10 +548,23 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                     </div>
                     {destinationTarget?.container_capacity?.complete && (
                       <p className="text-xs text-muted">
-                        Host: {destinationTarget.container_capacity.total.cpus} CPUs and{' '}
-                        {formatGiB(destinationTarget.container_capacity.total.memory_bytes)} GiB RAM · left:{' '}
-                        {destinationTarget.container_capacity.remaining.cpus} CPUs and{' '}
-                        {formatGiB(destinationTarget.container_capacity.remaining.memory_bytes)} GiB RAM.
+                        {tf(
+                          'Host: %s · left: %s.',
+                          tn(
+                            destinationTarget.container_capacity.total.cpus,
+                            '%d CPU and %s GiB RAM',
+                            '%d CPUs and %s GiB RAM',
+                            destinationTarget.container_capacity.total.cpus,
+                            displayGiB(destinationTarget.container_capacity.total.memory_bytes),
+                          ),
+                          tn(
+                            destinationTarget.container_capacity.remaining.cpus,
+                            '%d CPU and %s GiB RAM',
+                            '%d CPUs and %s GiB RAM',
+                            destinationTarget.container_capacity.remaining.cpus,
+                            displayGiB(destinationTarget.container_capacity.remaining.memory_bytes),
+                          ),
+                        )}
                       </p>
                     )}
                     {allocationError && (
@@ -525,12 +577,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               </div>
             ) : (
               <p className="text-xs text-muted">
-                This target does not use container sizing; the session&apos;s allocation is cleared.
+                {t("This target does not use container sizing; the session's allocation is cleared.")}
               </p>
             )}
 
             <details className="border-t border-line pt-3" open>
-              <summary className="cursor-pointer text-xs font-semibold text-fg">Attached directories</summary>
+              <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Attached directories')}</summary>
               <div className="mt-2">
                 <MountsEditor
                   mounts={mounts}
@@ -544,7 +596,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
             <div className="grid gap-2 border-t border-line pt-3 sm:grid-cols-2">
               <label className="flex flex-col gap-1 text-xs text-muted">
-                <span>Sub-agent policy</span>
+                <span>{t('Sub-agent policy')}</span>
                 <select
                   value={subagentMode}
                   onChange={event => {
@@ -553,9 +605,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   }}
                   className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                 >
-                  <option value="native">Native</option>
+                  <option value="native">{tc('sub-agent policy', 'Native')}</option>
                   <option value="mjolnir">Mjolnir</option>
-                  <option value="none">None</option>
+                  <option value="none">{tc('sub-agent policy', 'None')}</option>
                 </select>
               </label>
               <div className="flex flex-col gap-1">
@@ -568,12 +620,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                       invalidate();
                     }}
                   />
-                  Enable the oracle tool
+                  {t('Enable the oracle tool')}
                 </label>
                 {oracleEnabled && (
                   <div className="grid gap-2 sm:grid-cols-2">
                     <label className="flex flex-col gap-1 text-xs text-muted">
-                      <span>Oracle model</span>
+                      <span>{t('Oracle model')}</span>
                       <select
                         value={oracleModel}
                         onChange={event => {
@@ -582,7 +634,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                         }}
                         className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                       >
-                        <option value="">Profile default</option>
+                        <option value="">{t('Profile default')}</option>
                         {oracleModels.map(choice => (
                           <option key={choice.value} value={choice.value}>
                             {choice.name || choice.value}
@@ -591,7 +643,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                       </select>
                     </label>
                     <label className="flex flex-col gap-1 text-xs text-muted">
-                      <span>Oracle effort</span>
+                      <span>{t('Oracle effort')}</span>
                       <select
                         value={oracleEffort}
                         onChange={event => {
@@ -600,7 +652,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                         }}
                         className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                       >
-                        <option value="">Profile default</option>
+                        <option value="">{t('Profile default')}</option>
                         {oracleEfforts.map(choice => (
                           <option key={choice.value} value={choice.value}>
                             {choice.name || choice.value}
@@ -625,83 +677,87 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
             >
               {preparing && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-              Prepare move
+              {t('Prepare move')}
             </button>
           </div>
 
           {preparation && (
             <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-4">
-              <h2 className="text-sm font-semibold text-fg">Preparation</h2>
+              <h2 className="text-sm font-semibold text-fg">{t('Preparation')}</h2>
               {preparation.source_recovery ? (
                 <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
                   {preparation.recovery_hint}
                 </p>
               ) : <>
               <p className="text-sm text-fg">
-                From {preparation.source_profile_id} / {preparation.source_target_template_id} to{' '}
-                {preparation.selection.profile_id || detail.profile_id} /{' '}
-                {preparation.selection.target_template_id || detail.target_id}.
+                {tf(
+                  'From %s / %s to %s / %s.',
+                  preparation.source_profile_id,
+                  preparation.source_target_template_id,
+                  preparation.selection.profile_id || detail.profile_id,
+                  preparation.selection.target_template_id || detail.target_id,
+                )}
               </p>
               <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-                <dt className="text-muted">Destination checks</dt>
+                <dt className="text-muted">{t('Destination checks')}</dt>
                 <dd className="text-fg">
                   {preparation.destination_checks === 'after_provisioning'
-                    ? 'After the destination is provisioned'
-                    : 'Checked before the move'}
+                    ? t('After the destination is provisioned')
+                    : t('Checked before the move')}
                 </dd>
-                <dt className="text-muted">Transfer route</dt>
+                <dt className="text-muted">{t('Transfer route')}</dt>
                 <dd className="text-fg">
                   {routeLabel(suspend?.dry_run?.transfer_route ?? preparation.route_preview)}
                 </dd>
-                <dt className="text-muted">Resource sizing</dt>
+                <dt className="text-muted">{t('Resource sizing')}</dt>
                 <dd className="text-fg">
                   {preparation.selection.clear_resource_allocation
-                    ? 'Destination defaults'
-                    : 'Source sizing retained'}
+                    ? t('Destination defaults')
+                    : t('Source sizing retained')}
                 </dd>
               </dl>
 
               {preparation.in_place && (
                 <p className="rounded-lg border border-line bg-raised p-3 text-sm text-fg">
-                  In place: only the harness and profile are replaced. The environment and workspace stay.
+                  {t('In place: only the harness and profile are replaced. The environment and workspace stay.')}
                 </p>
               )}
               {preparation.cross_harness && (
                 <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
-                  The destination uses a different harness or model service. Harness-private state is
-                  rebuilt from the canonical transcript.
+                  {t(
+                    'The destination uses a different harness or model service. Harness-private state is rebuilt from the canonical transcript.',
+                  )}
                 </p>
               )}
               {preparation.stops_subagents && (
                 <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
-                  Live sub-agents are stopped before the source closes. The session is told which when it
-                  resumes.
+                  {t('Live sub-agents are stopped before the source closes. The session is told which when it resumes.')}
                 </p>
               )}
               {preparation.source_unavailable && (
                 <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
-                  The source is unavailable. The move recovers its saved data without starting the old harness.
+                  {t('The source is unavailable. The move recovers its saved data without starting the old harness.')}
                 </p>
               )}
               {preparation.sized_by_destination_default && (
                 <p className="text-xs text-muted">
-                  The destination's default sizing was applied because no size was chosen.
+                  {t("The destination's default sizing was applied because no size was chosen.")}
                 </p>
               )}
 
               {preparation.container_upgrade && (
                 <div className="flex flex-col gap-1 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm">
-                  <p className="font-medium text-warn">Container image replacement</p>
+                  <p className="font-medium text-warn">{t('Container image replacement')}</p>
                   <p className="text-fg">
                     {preparation.container_upgrade.current_image} →{' '}
-                    {preparation.container_upgrade.target_image || 'destination default'}
+                    {preparation.container_upgrade.target_image || t('destination default')}
                   </p>
                   <p className={preparation.container_upgrade.available ? 'text-muted' : 'text-danger'}>
                     {preparation.container_upgrade.warning}
                   </p>
                   {preparation.container_upgrade.retained_mounts.length > 0 && (
                     <p className="text-xs text-muted">
-                      Retained mounts: {preparation.container_upgrade.retained_mounts.join(', ')}
+                      {tf('Retained mounts: %s', preparation.container_upgrade.retained_mounts.join(', '))}
                     </p>
                   )}
                 </div>
@@ -712,30 +768,44 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               {suspend && (
                 <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
-                    Suspend preflight
+                    {t('Suspend preflight')}
                   </h3>
                   <p className="text-xs text-muted">
-                    {suspend.untracked.length} untracked file{suspend.untracked.length === 1 ? '' : 's'} ·{' '}
-                    {suspend.nested_repositories.length} nested repositor
-                    {suspend.nested_repositories.length === 1 ? 'y' : 'ies'} ·{' '}
-                    {suspend.keep_dir_entries.length} keep-dir entr
-                    {suspend.keep_dir_entries.length === 1 ? 'y' : 'ies'} (
-                    {formatBytes(suspend.keep_dir_bytes)})
+                    {[
+                      tn(suspend.untracked.length, '%d untracked file', '%d untracked files', suspend.untracked.length),
+                      tn(
+                        suspend.nested_repositories.length,
+                        '%d nested repository',
+                        '%d nested repositories',
+                        suspend.nested_repositories.length,
+                      ),
+                      tn(
+                        suspend.keep_dir_entries.length,
+                        '%d keep-dir entry (%s)',
+                        '%d keep-dir entries (%s)',
+                        suspend.keep_dir_entries.length,
+                        formatBytes(suspend.keep_dir_bytes),
+                      ),
+                    ].join(' · ')}
                   </p>
                   {suspend.interrupting && (
                     <p className="text-sm text-warn">
-                      Confirming interrupts the active turn and checkpoints the session.
+                      {t('Confirming interrupts the active turn and checkpoints the session.')}
                     </p>
                   )}
                   {suspend.children_not_handed_back.length > 0 && (
                     <p className="text-sm text-warn">
-                      {suspend.children_not_handed_back.length} sub-agent
-                      {suspend.children_not_handed_back.length === 1 ? '' : 's'} will not be handed back.
+                      {tn(
+                        suspend.children_not_handed_back.length,
+                        '%d sub-agent will not be handed back.',
+                        '%d sub-agents will not be handed back.',
+                        suspend.children_not_handed_back.length,
+                      )}
                     </p>
                   )}
                   {suspend.operations.map((operation, index) => (
                     <p key={`${operation.kind}:${index}`} className="text-sm text-warn">
-                      In-flight {operation.kind} in {operation.checkout.repository_id}.
+                      {tf('In-flight %s in %s.', operation.kind, operation.checkout.repository_id)}
                     </p>
                   ))}
                   {suspend.blockers.map(blocker => (
@@ -745,10 +815,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   ))}
                   {suspend.existing_checkpoint && (
                     <p className="text-xs text-muted">
-                      Existing checkpoint {suspend.existing_checkpoint.verified ? 'verified' : 'unverified'}
-                      {suspend.existing_checkpoint.age_seconds !== undefined
-                        ? ` · ${Math.round(suspend.existing_checkpoint.age_seconds / 60)} minutes old`
-                        : ''}
+                      {checkpointSummary(suspend.existing_checkpoint)}
                     </p>
                   )}
                 </div>
@@ -756,11 +823,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
               <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
-                  Keep-directory transfer
+                  {t('Keep-directory transfer')}
                 </h3>
                 <p className="text-xs text-muted">
-                  Skip large .mj/keep paths that the destination should not copy. Changing this list
-                  prepares the move again.
+                  {t(
+                    'Skip large .mj/keep paths that the destination should not copy. Changing this list prepares the move again.',
+                  )}
                 </p>
                 {(preparation.skip_keep_sizes ?? []).map(([path, bytes]) => (
                   <label key={path} className="flex items-center gap-2 text-sm text-fg">
@@ -769,7 +837,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                       checked={skipKeepPaths.includes(path)}
                       onChange={event => toggleSkip(path, event.target.checked)}
                     />
-                    Skip <span className="font-mono text-xs">{path}</span>
+                    {t('Skip')} <span className="font-mono text-xs">{path}</span>
                     <span className="text-xs text-muted">({formatBytes(bytes)})</span>
                   </label>
                 ))}
@@ -777,7 +845,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   <input
                     value={skipInput}
                     onChange={event => setSkipInput(event.target.value)}
-                    placeholder="relative keep path to skip"
+                    placeholder={t('relative keep path to skip')}
                     spellCheck={false}
                     className="min-w-0 flex-1 rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-xs text-fg"
                   />
@@ -787,7 +855,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                     onClick={addSkip}
                     className="inline-flex min-h-9 items-center rounded-md border border-line px-3 text-sm text-fg hover:bg-surface disabled:opacity-50"
                   >
-                    Skip path
+                    {t('Skip path')}
                   </button>
                 </div>
               </div>
@@ -795,8 +863,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               {preparation.queued_commands.length > 0 && (
                 <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">
-                    {preparation.queued_commands.length} queued command
-                    {preparation.queued_commands.length === 1 ? '' : 's'}
+                    {tn(
+                      preparation.queued_commands.length,
+                      '%d queued command',
+                      '%d queued commands',
+                      preparation.queued_commands.length,
+                    )}
                   </h3>
                   {preparation.queued_commands.map((item, index) => (
                     <p key={item.command_id || index} className="truncate text-xs text-fg">
@@ -805,8 +877,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   ))}
                   {preparation.locked_queue ? (
                     <p className="text-xs text-warn">
-                      Queue choice locked to {preparation.locked_queue}: the previous destination already
-                      admitted it.
+                      {tf(
+                        'Queue choice locked to %s: the previous destination already admitted it.',
+                        preparation.locked_queue,
+                      )}
                     </p>
                   ) : (
                     <div className="flex flex-col gap-1">
@@ -817,7 +891,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                           checked={queueChoice === 'discard'}
                           onChange={() => setQueueChoice('discard')}
                         />
-                        Discard queued work and start idle
+                        {t('Discard queued work and start idle')}
                       </label>
                       <label className="flex items-center gap-2 text-sm text-fg">
                         <input
@@ -826,7 +900,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                           checked={queueChoice === 'start'}
                           onChange={() => setQueueChoice('start')}
                         />
-                        Run queued work after the destination is ready
+                        {t('Run queued work after the destination is ready')}
                       </label>
                     </div>
                   )}
@@ -841,8 +915,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                     onChange={event => setAcknowledge(event.target.checked)}
                     className="mt-0.5"
                   />
-                  I understand the active turn is interrupted and the session is checkpointed before it
-                  moves.
+                  {t('I understand the active turn is interrupted and the session is checkpointed before it moves.')}
                 </label>
               )}
 
@@ -858,16 +931,20 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
               >
                 {moving && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-                Confirm move
+                {t('Confirm move')}
               </button>
               </>}
             </div>
           )}
 
           <p className="text-xs text-muted">
-            Moving to {workspaceId === detail.workspace_id ? 'another target' : 'another workspace'} keeps
-            the session id and transcript. Installed packages and files outside the declared workspace are
-            not migrated when the environment is rebuilt.
+            {workspaceId === detail.workspace_id
+              ? t(
+                  'Moving to another target keeps the session id and transcript. Installed packages and files outside the declared workspace are not migrated when the environment is rebuilt.',
+                )
+              : t(
+                  'Moving to another workspace keeps the session id and transcript. Installed packages and files outside the declared workspace are not migrated when the environment is rebuilt.',
+                )}
           </p>
         </>
       )}

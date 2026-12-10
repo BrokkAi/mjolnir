@@ -80,6 +80,7 @@ func sameJSONValues(t testing.TB, left, right []json.RawMessage) bool {
 }
 
 func TestCheckpointRoundTripsTenImageReferencesAndRestoresTheBlob(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, reference, image, restoredRelay := imageCheckpointFixture(t, temp)
 	seed := restoredSeed(t, restoredRelay)
@@ -113,6 +114,7 @@ func TestCheckpointRoundTripsTenImageReferencesAndRestoresTheBlob(t *testing.T) 
 }
 
 func TestRestoredImageResolutionRejectsMissingAndCorruptBlobs(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	_, reference, image, restoredRelay := imageCheckpointFixture(t, temp)
 	store := core.AttachmentStoreWorker(restoredRelay)
@@ -137,6 +139,7 @@ func TestRestoredImageResolutionRejectsMissingAndCorruptBlobs(t *testing.T) {
 // target's relay root for three fields nobody else read.
 // Hard-won: a3aa9745: restore wrote a 47 MB canonical transcript although relay startup consumed only a few fields.
 func TestTheRelaySeedDoesNotGrowWithTheTranscript(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	item := spec.CanonicalSession.Transcript[0]
@@ -171,6 +174,7 @@ func TestTheRelaySeedDoesNotGrowWithTheTranscript(t *testing.T) {
 // silently lose to it.
 // Hard-won: 2e7f5ec9: a leaked worker snapshot could overwrite the restored relay seed and make resume fail.
 func TestRestoreRefusesARelayRootThatAlreadyHoldsRelayState(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkpointMust(ExportCheckpoint(&spec))(t)
@@ -200,6 +204,7 @@ func TestRestoreRefusesARelayRootThatAlreadyHoldsRelayState(t *testing.T) {
 // as "no file here" and used to send the write to the link target.
 // Hard-won: 37432b73: private restore followed a dangling symlink instead of refusing its target.
 func TestRestoreRefusesToSeedTheRelayThroughADanglingSymlink(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix symlinks")
 	}
@@ -232,6 +237,7 @@ func TestRestoreRefusesToSeedTheRelayThroughADanglingSymlink(t *testing.T) {
 
 // Hard-won: 37432b73: private restore wrote through a symlinked ancestor into an unintended path.
 func TestRestoreRefusesANativeArtifactUnderASymlinkedDirectory(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix symlinks")
 	}
@@ -263,6 +269,7 @@ func TestRestoreRefusesANativeArtifactUnderASymlinkedDirectory(t *testing.T) {
 }
 
 func TestRestoreWritesNativeArtifactsPrivatelyUnderTheHarnessHome(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	childRelative := "sessions/2026/08/09/rollout-child.jsonl"
@@ -308,6 +315,7 @@ func TestRestoreWritesNativeArtifactsPrivatelyUnderTheHarnessHome(t *testing.T) 
 }
 
 func TestIncompatibleSchemaIsRejectedBeforeRestoreMutatesTarget(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkpointMust(ExportCheckpoint(&spec))(t)
@@ -345,6 +353,7 @@ func TestIncompatibleSchemaIsRejectedBeforeRestoreMutatesTarget(t *testing.T) {
 }
 
 func TestNonIdleCanonicalSessionIsRejectedBeforeRestoreMutatesTarget(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkpointMust(ExportCheckpoint(&spec))(t)
@@ -355,6 +364,7 @@ func TestNonIdleCanonicalSessionIsRejectedBeforeRestoreMutatesTarget(t *testing.
 }
 
 func TestInvalidFrontierDigestIsRejectedBeforeRestoreMutatesTarget(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkpointMust(ExportCheckpoint(&spec))(t)
@@ -365,6 +375,7 @@ func TestInvalidFrontierDigestIsRejectedBeforeRestoreMutatesTarget(t *testing.T)
 }
 
 func TestUnrestorableQueueIsRejectedBeforeRestoreMutatesTarget(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkpointMust(ExportCheckpoint(&spec))(t)
@@ -381,6 +392,7 @@ func TestUnrestorableQueueIsRejectedBeforeRestoreMutatesTarget(t *testing.T) {
 }
 
 func TestParallelRepositoryCollectionPreservesManifestOrder(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	gitLine(spec.WorkspaceRoot, "clone", "-q", "app", "worker")
@@ -408,6 +420,7 @@ func TestParallelRepositoryCollectionPreservesManifestOrder(t *testing.T) {
 // puts them back even when the harness history is not restored.
 // Hard-won: b63fedbf31: a report named config.json blocked Move during checkpoint export.
 func TestCheckpointCarriesSubagentReportsAndRestoresThemBesideTheRepositories(t *testing.T) {
+	t.Parallel()
 	for _, explicit := range []bool{false, true} {
 		temp := t.TempDir()
 		spec, _ := checkpointFixture(t, temp)
@@ -515,6 +528,7 @@ func TestCheckpointCarriesSubagentReportsAndRestoresThemBesideTheRepositories(t 
 }
 
 func TestSubagentReportsPastTheLimitKeepTheNewestFiles(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	if artifacts, _, err := collectSubagentReports(temp, nil); err != nil || len(artifacts) != 0 {
 		t.Fatalf("no report directory, nothing to carry: %v, %v", artifactPaths(artifacts), err)
@@ -546,6 +560,7 @@ func TestSubagentReportsPastTheLimitKeepTheNewestFiles(t *testing.T) {
 }
 
 func TestAReportWrittenAfterThePrestageChangesTheSourceFingerprint(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	harness := filepath.Join(temp, "harness")
 	workspace := filepath.Join(temp, "workspace")
@@ -575,6 +590,7 @@ func TestAReportWrittenAfterThePrestageChangesTheSourceFingerprint(t *testing.T)
 }
 
 func TestCapturedCheckpointAcceptsAnOlderWorkersJSON(t *testing.T) {
+	t.Parallel()
 	var captured CapturedCheckpoint
 	checkpointNoError(t, json.Unmarshal([]byte(`{"stage_path":"stage","native_bytes":12,"repository_bytes":34,"reused_native":true}`), &captured))
 	if !reflect.DeepEqual(captured.OmittedReports, CheckpointReportOmissions{}) {
@@ -597,6 +613,7 @@ func TestCapturedCheckpointAcceptsAnOlderWorkersJSON(t *testing.T) {
 
 // Hard-won: move-a618a54a: a 1 GiB native-file cap made a quota Move of a long Claude session fail
 func TestQuotaMoveStreamsANativeTranscriptLargerThanOneGiB(t *testing.T) {
+	t.Parallel()
 	started := time.Now()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
@@ -661,6 +678,7 @@ func TestQuotaMoveStreamsANativeTranscriptLargerThanOneGiB(t *testing.T) {
 
 // Hard-won: 055d8a772 review: parent runtime loss must not rewind a retained checkout or child state.
 func TestMissingParentRestorePreservesCurrentComponentsAndRetriesPartialFailure(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix symlinks")
 	}
@@ -757,6 +775,7 @@ func TestMissingParentRestorePreservesCurrentComponentsAndRetriesPartialFailure(
 }
 
 func TestFullRestoreRelocatesLegacyOpencodeWalArchive(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkpointMust(ExportCheckpoint(&spec))(t)
@@ -825,6 +844,7 @@ func TestFullRestoreRelocatesLegacyOpencodeWalArchive(t *testing.T) {
 
 // Hard-won: bd6363001 review: publishing a SQLite database before its WAL made retry silently lose conversation rows.
 func TestMissingSqliteRecoveryPublishesACompleteWalSnapshotBeforeOtherArtifactFailures(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix symlinks")
 	}

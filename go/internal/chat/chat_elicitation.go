@@ -10,6 +10,7 @@ package chat
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -23,6 +24,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
@@ -1262,9 +1264,9 @@ type elicitationAction struct {
 
 func (d *elicitationDialog) actions() [3]elicitationAction {
 	return [3]elicitationAction{
-		{elicitationControlSubmit, "Answer & Next", true},
-		{elicitationControlPrevious, "Previous", d.confirmingUnanswered || d.currentQuestion > 0},
-		{elicitationControlCancel, "Cancel", true},
+		{elicitationControlSubmit, l10n.T("Answer & Next"), true},
+		{elicitationControlPrevious, l10n.T("Previous"), d.confirmingUnanswered || d.currentQuestion > 0},
+		{elicitationControlCancel, l10n.T("Cancel"), true},
 	}
 }
 
@@ -1334,7 +1336,8 @@ func (d *elicitationDialog) goBack() {
 func (d *elicitationDialog) promptText() string {
 	if d.confirmingUnanswered {
 		unanswered := d.unanswered()
-		text := fmt.Sprintf("Submit with %d unanswered questions?\n\n", len(unanswered))
+		// The English has always said "questions" for one as well.
+		text := l10n.Count(len(unanswered), "Submit with %d unanswered questions?", "Submit with %d unanswered questions?", len(unanswered)) + "\n\n"
 		for _, index := range unanswered {
 			text += fmt.Sprintf("%d. %s\n", index+1, d.req.Fields[d.displayFields[index].field].Title)
 		}
@@ -1344,7 +1347,7 @@ func (d *elicitationDialog) promptText() string {
 		field := &d.req.Fields[d.displayFields[d.currentQuestion].field]
 		text := field.Title
 		if field.Required {
-			text += " (required)"
+			text = l10n.F("%s (required)", field.Title)
 		}
 		if field.Description != nil {
 			text += "\n" + *field.Description
@@ -1658,7 +1661,7 @@ func (d *elicitationDialog) questionContent(displayIndex int) (map[string]core.E
 		}
 	}
 	if owner := &d.req.Fields[display.field]; owner.Required && len(content) == 0 {
-		return nil, fmt.Errorf("%s is required", owner.Title)
+		return nil, errors.New(l10n.F("%s is required", owner.Title))
 	}
 	return content, nil
 }
@@ -1686,7 +1689,7 @@ func (d *elicitationDialog) answerAndNext() *core.ElicitationResponse {
 	for _, index := range unanswered {
 		if field := &d.req.Fields[d.displayFields[index].field]; field.Required {
 			d.focusControl(index)
-			message := fmt.Sprintf("%s is required", field.Title)
+			message := l10n.F("%s is required", field.Title)
 			d.error = &message
 			return nil
 		}
@@ -1942,7 +1945,7 @@ func rustFloatDisplay(value float64) string {
 // is left empty, or why it cannot be sent.
 func validatedValue(field *core.ElicitationField, value fieldValue) (core.ElicitationValue, error) {
 	missing := func() (core.ElicitationValue, error) {
-		return nil, fmt.Errorf("%s is required", field.Title)
+		return nil, errors.New(l10n.F("%s is required", field.Title))
 	}
 	empty := func() (core.ElicitationValue, error) {
 		if field.Required {
@@ -2007,7 +2010,7 @@ func validatedValue(field *core.ElicitationField, value fieldValue) (core.Elicit
 		}
 		parsed, err := parseRustI64(text.Input.String())
 		if err != nil {
-			return nil, fmt.Errorf("%s must be an integer", field.Title)
+			return nil, errors.New(l10n.F("%s must be an integer", field.Title))
 		}
 		answered = core.ElicitationValueInteger(parsed)
 	case core.ElicitationFieldKindNumber:
@@ -2020,12 +2023,12 @@ func validatedValue(field *core.ElicitationField, value fieldValue) (core.Elicit
 		}
 		parsed, err := parseRustF64(text.Input.String())
 		if err != nil {
-			return nil, fmt.Errorf("%s must be a number", field.Title)
+			return nil, errors.New(l10n.F("%s must be a number", field.Title))
 		}
 		answered = core.ElicitationValueNumber(parsed)
 	}
 	if answered == nil {
-		return nil, fmt.Errorf("%s has an incompatible value", field.Title)
+		return nil, errors.New(l10n.F("%s has an incompatible value", field.Title))
 	}
 	if err := core.ValidateFieldValue(field, answered); err != nil {
 		return nil, err
@@ -2083,14 +2086,14 @@ func renderElicitationAt(frame *Frame, dialog *elicitationDialog, surfaces *Fram
 	var title string
 	switch {
 	case dialog.confirmingUnanswered:
-		title = "Unanswered questions"
+		title = l10n.T("Unanswered questions")
 	case len(dialog.displayFields) == 0:
-		title = "Agent question"
+		title = l10n.T("Agent question")
 		if dialog.req.Title != nil {
 			title = *dialog.req.Title
 		}
 	default:
-		title = fmt.Sprintf("Question %d/%d · %d unanswered",
+		title = l10n.F("Question %d/%d · %d unanswered",
 			dialog.currentQuestion+1, len(dialog.displayFields), len(dialog.unanswered()))
 	}
 	focus := elicitationFocusContent(dialog)
@@ -2323,9 +2326,9 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 	// Where a pick is deliberate, the arrows only move and Space picks.
 	picksOnPurpose := !dialog.confirmingUnanswered && dialog.currentQuestion < len(dialog.displayFields) &&
 		dialog.picksOnPurpose(dialog.displayFields[dialog.currentQuestion])
-	spaceHelp := "Space toggle"
+	spaceHelp := l10n.T("Space toggle")
 	if picksOnPurpose {
-		spaceHelp = "Space pick"
+		spaceHelp = l10n.T("Space pick")
 	}
 	var footer string
 	switch {
@@ -2334,16 +2337,16 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 	case maximumScroll > 0:
 		start := messageScroll + 1
 		end := min(messageScroll+chunks[0].Dy(), totalLines)
-		footer = fmt.Sprintf("Text %d–%d/%d · PgUp/PgDn or wheel scroll · %s · Enter answer · Alt+←/→ questions",
+		footer = l10n.F("Text %d–%d/%d · PgUp/PgDn or wheel scroll · %s · Enter answer · Alt+←/→ questions",
 			start, end, totalLines, spaceHelp)
 	case dialog.confirmingUnanswered:
-		footer = "Enter confirm · Esc go back"
+		footer = l10n.T("Enter confirm · Esc go back")
 	case picksOnPurpose:
-		footer = "Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions"
+		footer = l10n.T("Tab controls · ↑/↓ move · Space pick · Enter answer · Alt+←/→ questions")
 	default:
-		footer = "Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions"
+		footer = l10n.T("Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions")
 	}
-	shown := "Click to answer"
+	shown := l10n.T("Click to answer")
 	if focused || dialog.error != nil {
 		shown = footer
 	}
@@ -2413,21 +2416,21 @@ func (c focusContent) wrappedHeight(width int) int {
 func elicitationFocusContent(dialog *elicitationDialog) focusContent {
 	focus := dialog.currentQuestion
 	if dialog.confirmingUnanswered || focus >= len(dialog.displayFields) {
-		label := "Submit these answers"
+		label := l10n.T("Submit these answers")
 		if dialog.confirmingUnanswered {
-			label = "Answer & Next submits; Previous returns to unanswered questions"
+			label = l10n.T("Answer & Next submits; Previous returns to unanswered questions")
 		}
 		return focusContent{lines: []Line{RawLine(label)}, centered: true}
 	}
 	display := dialog.displayFields[focus]
 	field := &dialog.req.Fields[display.field]
-	required := ""
+	fieldTitle := field.Title
 	if field.Required {
-		required = " (required)"
+		fieldTitle = l10n.F("%s (required)", field.Title)
 	}
 	title := LineFrom(
 		StyledSpan(fmt.Sprintf("%d/%d  ", focus+1, len(dialog.displayFields)), Style{}.Foreground(ThemePalette().Muted)),
-		StyledSpan(field.Title+required, Style{}.Add(ModifierBold)),
+		StyledSpan(fieldTitle, Style{}.Add(ModifierBold)),
 	)
 	var lines []Line
 	if dialog.isPlanReview() && field.Description != nil {
@@ -2529,9 +2532,9 @@ func elicitationFocusContent(dialog *elicitationDialog) focusContent {
 		}
 		row := len(lines)
 		focusedRow = &row
-		answer := "No"
+		answer := l10n.T("No")
 		if value.Value {
-			answer = "Yes"
+			answer = l10n.T("Yes")
 		}
 		lines = append(lines, StyledLine(CheckboxMarker(value.Value)+" "+answer, Style{}.Foreground(ThemePalette().Accent)))
 	}
