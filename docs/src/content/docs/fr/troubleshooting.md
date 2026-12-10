@@ -228,7 +228,7 @@ chose entre votre clavier et Mjolnir l'intercepte :
 
 Un simple `?` ouvre toujours l'aide lorsque le focus est hors du volet Prompt,
 indépendamment du préfixe. Consultez [Interface du
-terminal](/fr/terminal-surface/#prefix-key) pour la table complète des touches
+terminal](/fr/terminal-surface/#touche-préfixe) pour la table complète des touches
 par défaut et la [Référence de configuration](/fr/configuration/#keys-keys)
 pour réaffecter le préfixe.
 
@@ -493,7 +493,7 @@ le moteur vocal propre au démon qui transcrit, et la première dictée attend l
 téléchargement d'environ 250 MB depuis GitHub : un téléchargement en échec est
 signalé et la dictée suivante réessaie. Ce moteur a besoin de la bibliothèque
 standard C++ (`libstdc++`) sur un hôte de démon Linux. Consultez
-[Dictée vocale](/fr/terminal-surface/#voice-dictation).
+[Dictée vocale](/fr/terminal-surface/#dictée-vocale).
 
 ## Quel build s'exécute
 
