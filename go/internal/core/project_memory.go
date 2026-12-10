@@ -25,6 +25,9 @@ import (
 	"sync"
 	"syscall"
 	"unicode"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 const MemoryIndex = "MEMORY.md"
@@ -2825,17 +2828,16 @@ func (r *renderReconciler) walk(directory *ConfinedDir, relative string) error {
 
 var errRenderCaseCollision = errors.New("case-folded render name collision")
 
-// renderFoldName uses the same Unicode simple-fold equivalence as EqualFold.
+// renderFoldName conservatively groups names that normalization-insensitive
+// or case-insensitive filesystems may resolve to the same entry.
 func renderFoldName(name string) string {
-	return strings.Map(func(r rune) rune {
-		min := r
-		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
-			if next < min {
-				min = next
-			}
+	folded := cases.Fold().String(norm.NFD.String(name))
+	return norm.NFD.String(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
+			return -1
 		}
-		return min
-	}, name)
+		return r
+	}, folded))
 }
 
 func (r *renderReconciler) addPlannedChild(path string) bool {

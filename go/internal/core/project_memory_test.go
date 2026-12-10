@@ -1062,6 +1062,10 @@ func TestCanonicalRenderRebuildsCaseCollisions(t *testing.T) {
 		{"files", map[string]string{"/A.md": "upper", "/a.md": "lower"}},
 		{"directories", map[string]string{"/Notes/a.md": "a", "/notes/b.md": "b"}},
 		{"unicode", map[string]string{"/Σ.md": "one", "/ς.md": "two"}},
+		{"normalization", map[string]string{"/caf\u00e9.md": "one", "/cafe\u0301.md": "two"}},
+		{"full-fold", map[string]string{"/ß.md": "one", "/SS.md": "two"}},
+		{"ignorable", map[string]string{"/ab.md": "one", "/a\u200bb.md": "two"}},
+		{"variation-selector", map[string]string{"/ab.md": "one", "/a\ufe0fb.md": "two"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := filepath.Join(memoryRenderTempDir(t), "project/memory")
@@ -1089,6 +1093,29 @@ func TestCanonicalRenderRebuildsCaseCollisions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCanonicalRenderUnrelatedUnicodeNamesStayIncremental(t *testing.T) {
+	if !executableMemoSupported {
+		t.Skip("file identities are unsupported")
+	}
+	root := filepath.Join(memoryRenderTempDir(t), "project/memory")
+	state := mustMemory(ReadCanonicalState(root))
+	tree := memorySnapshotOf(map[string]string{"/MEMORY.md": "index", "/日本語.md": "note"})
+	commitMemoryRender(t, root, &state, &tree, "first")
+	before := memoryRenderIdentities(t, root, tree)
+	manifest := mustMemory(renderManifestFile(root))
+	manifestInfo := mustMemory(os.Stat(manifest))
+	state = mustMemory(ReadCanonicalState(root))
+	commitMemoryRender(t, root, &state, &tree, "second")
+	for path, want := range before {
+		if got := memoryRenderIdentity(t, root, path); got != want {
+			t.Fatalf("unchanged %s identity = %+v, want %+v", path, got, want)
+		}
+	}
+	if !os.SameFile(manifestInfo, mustMemory(os.Stat(manifest))) {
+		t.Fatal("unchanged manifest was replaced")
 	}
 }
 
