@@ -15,6 +15,7 @@ import { spawn } from 'node:child_process';
 import { access, constants } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { t, tf } from './l10n.ts';
 
 export interface MjCommand {
   /** Absolute path of the `mj` executable. */
@@ -30,13 +31,15 @@ export interface LocalDaemon {
   token: string;
 }
 
-/** A failure the person can act on; `message` is shown to them as written. */
+/** A failure the person can act on; `message` is shown to them as written, in the language of the moment it was made. */
 export class DaemonError extends Error {}
 
 /** The `mj` on this computer is older than this app and starts a daemon that cannot sign the app in. */
 export class OutdatedError extends DaemonError {}
 
-const OUTDATED = 'Mjolnir on this computer is older than this app, and cannot sign it in. Update Mjolnir, and the app connects.';
+function outdated(): string {
+  return t('Mjolnir on this computer is older than this app, and cannot sign it in. Update Mjolnir, and the app connects.');
+}
 
 /** No `mj` command exists on this computer, which the app can fix by installing it. */
 export class NotInstalledError extends DaemonError {}
@@ -76,14 +79,14 @@ async function isExecutable(path: string): Promise<boolean> {
 export async function findMj(env: NodeJS.ProcessEnv = process.env): Promise<string> {
   if (env.MJ_BIN) {
     if (await isExecutable(env.MJ_BIN)) return env.MJ_BIN;
-    throw new DaemonError(`MJ_BIN is set to ${env.MJ_BIN}, which is not an executable file.`);
+    throw new DaemonError(tf('MJ_BIN is set to %s, which is not an executable file.', env.MJ_BIN));
   }
   const directories = [...(env.PATH ?? '').split(delimiter).filter(Boolean), ...installDirectories(env)];
   for (const directory of directories) {
     const candidate = join(directory, EXECUTABLE);
     if (await isExecutable(candidate)) return candidate;
   }
-  throw new NotInstalledError('Mjolnir is not installed on this computer: no `mj` command was found.');
+  throw new NotInstalledError(t('Mjolnir is not installed on this computer: no `mj` command was found.'));
 }
 
 /**
@@ -124,15 +127,15 @@ function run(command: MjCommand, args: string[], env: NodeJS.ProcessEnv, onLine:
       stderr.push(line);
       if (line.trim()) onLine(line.trim());
     });
-    child.on('error', error => reject(new DaemonError(`Could not run \`mj ${args.join(' ')}\`: ${error.message}`)));
+    child.on('error', error => reject(new DaemonError(tf('Could not run `%s`: %s', `mj ${args.join(' ')}`, error.message))));
     child.on('close', (code, signal) => {
       if (code === 0) {
         resolve(stdout);
         return;
       }
-      const detail = (stderr.join('\n') || stdout).trim() || (code === null ? `stopped by ${signal}` : `exit status ${code}`);
-      const failure = `\`mj ${args.join(' ')}\` failed:\n${detail}`;
-      reject(code === 2 ? new OutdatedError(`${OUTDATED}\n\n${failure}`) : new DaemonError(failure));
+      const detail = (stderr.join('\n') || stdout).trim() || (code === null ? tf('stopped by %s', String(signal)) : tf('exit status %d', code));
+      const failure = tf('`%s` failed:\n%s', `mj ${args.join(' ')}`, detail);
+      reject(code === 2 ? new OutdatedError(`${outdated()}\n\n${failure}`) : new DaemonError(failure));
     });
   });
 }
@@ -146,12 +149,12 @@ export function parseEndpoint(output: string): LocalDaemon {
     endpoint = null;
   }
   if (endpoint === null) {
-    throw new DaemonError(`\`mj daemon endpoint --json\` printed something other than JSON:\n${output.trim().slice(0, 400)}`);
+    throw new DaemonError(tf('`%s` printed something other than JSON:\n%s', 'mj daemon endpoint --json', output.trim().slice(0, 400)));
   }
   // A current daemon on this computer always publishes its local API with
   // its control endpoint; one from before the local API publishes none.
   if (typeof endpoint.api_address !== 'string' || typeof endpoint.api_token !== 'string' || !endpoint.api_token) {
-    throw new OutdatedError(`${OUTDATED}\n\n\`mj daemon endpoint --json\` printed no local API address.`);
+    throw new OutdatedError(`${outdated()}\n\n${tf('`%s` printed no local API address.', 'mj daemon endpoint --json')}`);
   }
   return { origin: new URL(`http://${endpoint.api_address}`).origin, token: endpoint.api_token };
 }
@@ -183,9 +186,9 @@ export async function signInLocal(fetchImpl: Fetch, daemon: LocalDaemon): Promis
   });
   const cookie = cookiesFrom(response);
   await response.arrayBuffer().catch(() => undefined);
-  if (response.status === 404) throw new OutdatedError(OUTDATED);
+  if (response.status === 404) throw new OutdatedError(outdated());
   if (!response.ok || !cookie) {
-    throw new DaemonError(`The daemon at ${daemon.origin} refused to sign this app in (HTTP ${response.status}).`);
+    throw new DaemonError(tf('The daemon at %s refused to sign this app in (HTTP %d).', daemon.origin, response.status));
   }
   return cookie;
 }
