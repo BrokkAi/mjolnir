@@ -201,7 +201,6 @@ func optionalOffReason(reason core.BuildCacheOff) string {
 
 // Hard-won: #1330: a Mac's working native mbx was reported as missing.
 func TestDarwinHostsReportNativeMbxWithoutSharingItWithContainers(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	for _, remote := range []bool{false, true} {
 		for _, enabled := range []*bool{nil, boolPointer(true)} {
@@ -309,7 +308,6 @@ func all[T any](values []T, predicate func(T) bool) bool {
 }
 
 func TestLinuxSshCacheRemainsAvailableOnAnyControllerPlatform(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probes := newProbeExecutor(nativeHost())
 	target := &core.TargetsTargetTemplate{
@@ -332,7 +330,6 @@ func TestLinuxSshCacheRemainsAvailableOnAnyControllerPlatform(t *testing.T) {
 }
 
 func TestFailedPlatformProbeDoesNotAttemptCacheOperations(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	probes := newProbeExecutor([]probeAnswer{{"uname -sm", 1, ""}})
 	if _, err := inspectHost(CacheHost{}, &core.TargetBuildCache{}, probes.executor()); err == nil {
 		t.Fatal("a failed platform probe is an error")
@@ -375,7 +372,6 @@ func TestInstalledWorkerReadsCacheConfigurationFromItsRecordedHost(t *testing.T)
 }
 
 func TestANativeMbxSuppliesTheCacheDirectoryAndItsOwnLimits(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probes := newProbeExecutor([]probeAnswer{
 		{`$resolved" --version`, 0, currentNativeMbx()},
@@ -406,7 +402,6 @@ func TestANativeMbxSuppliesTheCacheDirectoryAndItsOwnLimits(t *testing.T) {
 
 // Hard-won: 24f3d72c: settings refresh left sessions using a stale failed host inspection
 func TestLookingAtTheSettingsPageLetsTheNextSessionSeeARepairedHost(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	brokenAnswers := nativeHost()
 	for index := range brokenAnswers {
@@ -439,7 +434,6 @@ func TestLookingAtTheSettingsPageLetsTheNextSessionSeeARepairedHost(t *testing.T
 }
 
 func TestATargetRootThatCannotBeClonedIntoStillGetsTheCache(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probes := newProbeExecutor([]probeAnswer{
 		{`$resolved" --version`, 0, currentNativeMbx()},
@@ -618,7 +612,6 @@ func TestLocalStoragePathsForEnvUsesProvidedEnvironmentAndRespectsIncludeDefault
 
 // Hard-won: ecab42fb: non-login SSH PATH hid cargo-installed mbx and selected the wrong cache store
 func TestACargoInstalledMbxOffThePathIsQueriedWhereItWasFound(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	found := "/home/dev/.cargo/bin/mbx\nmbx " + MbxVersion
 	answers := slices.DeleteFunc(nativeHost(), func(answer probeAnswer) bool { return answer.needle == `$resolved" --version` })
@@ -652,7 +645,6 @@ func TestACargoInstalledMbxOffThePathIsQueriedWhereItWasFound(t *testing.T) {
 }
 
 func TestAnUnrecognizedNativeMbxMustNotShareTheStore(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probes := newProbeExecutor([]probeAnswer{
 		{`$resolved" --version`, 0, "/home/jonathan/.local/bin/mbx\nmbx unknown"},
@@ -672,7 +664,6 @@ func TestAnUnrecognizedNativeMbxMustNotShareTheStore(t *testing.T) {
 }
 
 func TestAHostWithoutMbxHasNoSharedCacheAndPreviewShowsSetupGuidance(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probes := newProbeExecutor(append(absentHost(), probeAnswer{"hel-mbx-home", 0, "/home/jonathan"}))
 	if Resolve(podman(nil), probes.executor()) != nil {
@@ -700,7 +691,6 @@ func TestAHostWithoutMbxHasNoSharedCacheAndPreviewShowsSetupGuidance(t *testing.
 }
 
 func TestANativeInstallationOwnsTheBudgetDespiteSavedMjOverrides(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	answers := []probeAnswer{
 		{`$resolved" --version`, 0, currentNativeMbx()},
@@ -751,7 +741,6 @@ func TestANetworkFilesystemRunsWithoutTheCache(t *testing.T) {
 }
 
 func TestLocalPodmanAndLocalDockerInspectOneMachineOnce(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probes := newProbeExecutor(nativeHost())
 	first := Resolve(podman(nil), probes.executor())
@@ -846,7 +835,6 @@ func mbxSession(containerWorkspace *string) core.SessionRecord {
 }
 
 func TestAContainerSessionMountsTheNativeCacheAndWritesNothingIntoIt(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probes := newProbeExecutor(nativeHost())
 	var mounts []core.AdditionalMount
@@ -885,7 +873,6 @@ func TestASessionAtTheLegacySharedWorkspaceRunsWithoutTheCache(t *testing.T) {
 }
 
 func TestAResumedSessionResolvesTheHostCacheInsteadOfItsSavedBudget(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probes := newProbeExecutor(nativeHost())
 	record := mbxSession(stringPointer("/workspace/session-1"))
@@ -914,7 +901,6 @@ func TestAResumedSessionResolvesTheHostCacheInsteadOfItsSavedBudget(t *testing.T
 }
 
 func TestASessionMovedToAnotherHostResolvesItsBuildCacheAgain(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probes := newProbeExecutor(nativeHost())
 	record := mbxSession(stringPointer("/workspace/session-1"))
@@ -993,7 +979,6 @@ func TestAvailableBytesReadsTheDfAvailableColumn(t *testing.T) {
 }
 
 func TestThePreviewReportsNativeCacheValuesWithoutCreatingDirectories(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probes := newProbeExecutor(nativeHost())
 	preview, err := PreviewBuildCache(configuredLocalMachine(t), probes.executor())
@@ -1219,7 +1204,6 @@ func requireDirectory(t *testing.T, got *string, want string) {
 }
 
 func TestConcurrentSessionsShareOneHostInspectionAndACancelledWaiterLeaves(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probe := newProbeExecutor(nativeHost())
 	gate := newGate()
@@ -1272,7 +1256,6 @@ func TestConcurrentSessionsShareOneHostInspectionAndACancelledWaiterLeaves(t *te
 }
 
 func TestAPanickingInspectionFreesItsSlotForWaitersAndLaterCallers(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probe := newProbeExecutor(nativeHost())
 	gate := newGate()
@@ -1306,7 +1289,6 @@ func TestAPanickingInspectionFreesItsSlotForWaitersAndLaterCallers(t *testing.T)
 }
 
 func TestAFreshInspectionReplacesTheAnswerASlowOlderOneWouldPublish(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	stale := newProbeExecutor(nativeHost())
 	var repaired []probeAnswer
@@ -1360,7 +1342,6 @@ func TestAFreshInspectionReplacesTheAnswerASlowOlderOneWouldPublish(t *testing.T
 }
 
 func TestACancelledInspectionIsNeverRememberedAndItsWaitersAskTheHostThemselves(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	isolated(t)
 	probe := newProbeExecutor(nativeHost())
 	gate := newGate()
