@@ -597,9 +597,6 @@ func refreshGrant(ctx context.Context, httpClient *http.Client, authBaseURL stri
 		if parsed {
 			code, hasCode = quotaJSONGetString(payload, "error")
 		}
-		if hasCode && code == "invalid_grant" {
-			return tokenGrant{}, loginRejected{}
-		}
 		// Anything else is reported as it is: it may mean the request itself
 		// is wrong, which "login expired" would hide.
 		if hasCode {

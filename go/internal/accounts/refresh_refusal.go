@@ -270,16 +270,34 @@ func classifyRefreshAnswer(status int, body string) refreshAnswer {
 	if status == 408 || status == 429 || status >= 500 {
 		return refreshAnswer{verdict: refreshVerdictRetry}
 	}
-	var oauth struct {
-		Error string `json:"error"`
-	}
-	if json.Unmarshal([]byte(body), &oauth) == nil {
-		if oauth.Error == "invalid_request" {
+	if json.Valid([]byte(body)) {
+		var values []string
+		var invalidRequest bool
+		var collect func(json.RawMessage)
+		collect = func(raw json.RawMessage) {
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(raw, &fields) != nil {
+				return
+			}
+			for _, name := range []string{"error", "code", "error_code", "error_description", "message", "detail"} {
+				value, ok := fields[name]
+				if !ok {
+					continue
+				}
+				var s string
+				if json.Unmarshal(value, &s) == nil {
+					values = append(values, s)
+					invalidRequest = invalidRequest || (name == "error" && s == "invalid_request")
+				} else if name == "error" {
+					collect(value)
+				}
+			}
+		}
+		collect(json.RawMessage(body))
+		if invalidRequest {
 			return refreshAnswer{verdict: refreshVerdictRetry}
 		}
-		if slices.Contains(oauthClientErrorCodes, oauth.Error) {
-			return refreshAnswer{verdict: refreshVerdictClientRejected, code: oauth.Error}
-		}
+		body = strings.Join(values, "\n")
 	}
 	words := refreshAnswerWords(body)
 	for _, code := range oauthClientErrorCodes {
@@ -307,6 +325,9 @@ func classifyRefreshAnswer(status int, body string) refreshAnswer {
 		}
 		if grantFault(sentences) {
 			return refreshAnswer{verdict: refreshVerdictRefused}
+		}
+		if nonRefreshTokenFault(words, sentences) {
+			return refreshAnswer{verdict: refreshVerdictRetry}
 		}
 	}
 	if status == 401 || status == 403 {
@@ -388,6 +409,11 @@ func grantErrorCode(word string) bool {
 	if len(parts) < 2 {
 		return false
 	}
+	for i := 1; i < len(parts); i++ {
+		if parts[i] == "token" && (parts[i-1] == "access" || parts[i-1] == "id") {
+			return false
+		}
+	}
 	anchored := slices.ContainsFunc(parts, func(part string) bool {
 		return part == "refresh" || part == "grant" || part == "token"
 	})
@@ -437,6 +463,9 @@ func grantFault(sentences [][]string) bool {
 			if !slices.Contains(grantAnchors, word) {
 				continue
 			}
+			if word == "token" && index > 0 && (words[index-1] == "access" || words[index-1] == "id") {
+				continue
+			}
 			if index > 0 && fault(words, index-1) {
 				return true
 			}
@@ -454,6 +483,34 @@ func grantFault(sentences [][]string) bool {
 				}
 				if !slices.Contains(auxiliaryVerbs, words[after]) && !slices.Contains(negationWords, words[after]) && words[after] != "already" && words[after] != "yet" && words[after] != "t" {
 					break
+				}
+			}
+		}
+	}
+	return false
+}
+
+// A 401/403 naming a failed access or ID token is not a bare refusal of
+// the refresh token. Apply the same fault grammar to that token explicitly.
+func nonRefreshTokenFault(words []string, sentences [][]string) bool {
+	for _, word := range words {
+		parts := strings.Split(word, "_")
+		for i := 1; i < len(parts); i++ {
+			if parts[i] == "token" && (parts[i-1] == "access" || parts[i-1] == "id") {
+				parts[i-1] = "refresh"
+				if grantErrorCode(strings.Join(parts, "_")) {
+					return true
+				}
+			}
+		}
+	}
+	for _, sentence := range sentences {
+		for i := 1; i < len(sentence); i++ {
+			if sentence[i] == "token" && (sentence[i-1] == "access" || sentence[i-1] == "id") {
+				copy := slices.Clone(sentence)
+				copy[i-1] = "refresh"
+				if grantFault([][]string{copy}) {
+					return true
 				}
 			}
 		}

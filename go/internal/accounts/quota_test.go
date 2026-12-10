@@ -1150,6 +1150,13 @@ func TestClassifyRefreshAnswerContract(t *testing.T) {
 		{400, `{"error":"invalid_request","error_description":"The refresh token request has an invalid redirect URI"}`, refreshVerdictRetry, ""},
 		{400, `The refresh token request has an invalid redirect URI`, refreshVerdictRetry, ""},
 		{400, `The refresh token request is invalid`, refreshVerdictRetry, ""},
+		{400, `{"error":"access_token_expired"}`, refreshVerdictRetry, ""},
+		{401, `{"error":"access_token_expired"}`, refreshVerdictRetry, ""},
+		{403, `{"message":"the id token has expired"}`, refreshVerdictRetry, ""},
+		{400, `invalid access token`, refreshVerdictRetry, ""},
+		{400, `{"error":"bad_request","hint":"unrelated field: refresh token expired"}`, refreshVerdictRetry, ""},
+		{400, `{"request_id":"token_revoked"}`, refreshVerdictRetry, ""},
+		{400, `{"error":{"code":"invalid_grant"}}`, refreshVerdictRefused, "invalid_grant"},
 		{404, `invalid_grant`, refreshVerdictRetry, ""},
 		{401, `The provided client ID was not recognized`, refreshVerdictClientRejected, ""},
 		{403, `No client ID was provided`, refreshVerdictClientRejected, ""},
@@ -1173,6 +1180,32 @@ func TestClassifyRefreshAnswerContract(t *testing.T) {
 		if got.verdict != c.verdict || got.code != c.code {
 			t.Errorf("%d %q: got %+v", c.status, c.body, got)
 		}
+	}
+}
+
+func TestMuseTransientInvalidGrantIsRetried(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+			}))
+			defer server.Close()
+			home := t.TempDir()
+			body := fmt.Sprintf(`{"providers":{"meta":{"access_token":"current","refresh_token":"refresh","expires_at":%d}}}`, time.Now().Add(30*time.Second).Unix())
+			if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			token, err := freshAccessToken(t.Context(), slog.Default(), server.Client(), home, server.URL, nil)
+			if err != nil || token != "current" {
+				t.Fatalf("proactive: token %q error %v", token, err)
+			}
+			rejected := "current"
+			_, err = freshAccessToken(t.Context(), slog.Default(), server.Client(), home, server.URL, &rejected)
+			if err == nil || errors.As(err, new(loginRejected)) {
+				t.Fatalf("forced: %v", err)
+			}
+		})
 	}
 }
 
