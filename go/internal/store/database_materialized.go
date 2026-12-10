@@ -408,19 +408,11 @@ func queryUnsignedColumn(connection Queryer, query string, args ...any) ([]uint6
 	return values, rows.Err()
 }
 
-// readMaterializedUnreadOrdinals reads the summary's ordinal facts without
-// deserializing transcript bodies: the agent messages' latest content
-// ordinals, then the interruption event ordinals.
-func readMaterializedUnreadOrdinals(connection Queryer, sessionID string) ([]uint64, []uint64, error) {
-	agentOrdinals, err := queryUnsignedColumn(connection, `SELECT latest_content_event_ordinal
-         FROM materialized_transcript_items
-         WHERE session_id = ?1
-           AND latest_content_event_ordinal IS NOT NULL
-           AND EXISTS (
+// materializedNonemptyAgentSQL matches the agent chunk predicate used for unread events.
+const materializedNonemptyAgentSQL = `EXISTS (
                SELECT 1 FROM json_each(
                    CASE
-                       WHEN latest_content_event_ordinal IS NOT NULL
-                           AND json_valid(body_json)
+                       WHEN json_valid(body_json)
                        THEN body_json
                        ELSE '{}'
                    END,
@@ -431,7 +423,34 @@ func readMaterializedUnreadOrdinals(connection Queryer, sessionID string) ([]uin
                      json_extract(chunk.value, '$.content.type') <> 'text'
                      OR trim(coalesce(json_extract(chunk.value, '$.content.text'), '')) <> ''
                  )
-           )
+           )`
+
+// readLatestAgentMessageAtMs restores ProjectionWindow.LatestAgentMessageAtMs
+// in SQL, without deserializing transcript bodies, using the same predicate
+// as the unread ordinal so both restored facts agree on what an agent
+// message is.
+func readLatestAgentMessageAtMs(connection Queryer, sessionID string) (*int64, error) {
+	var latest sql.NullInt64
+	if err := connection.QueryRow(`SELECT MAX(created_at_ms)
+		FROM materialized_transcript_items
+		WHERE session_id = ?1 AND item_kind = 'agent' AND `+materializedNonemptyAgentSQL, sessionID).Scan(&latest); err != nil {
+		return nil, err
+	}
+	if !latest.Valid {
+		return nil, nil
+	}
+	return &latest.Int64, nil
+}
+
+// readMaterializedUnreadOrdinals reads the summary's ordinal facts without
+// deserializing transcript bodies: the agent messages' latest content
+// ordinals, then the interruption event ordinals.
+func readMaterializedUnreadOrdinals(connection Queryer, sessionID string) ([]uint64, []uint64, error) {
+	agentOrdinals, err := queryUnsignedColumn(connection, `SELECT latest_content_event_ordinal
+         FROM materialized_transcript_items
+         WHERE session_id = ?1
+           AND latest_content_event_ordinal IS NOT NULL
+           AND `+materializedNonemptyAgentSQL+`
          ORDER BY position, stable_id`, sessionID)
 	if err != nil {
 		return nil, nil, err
@@ -1897,6 +1916,9 @@ func loadMaterializedActorProjectionWithGenerationFrom(path string, sessionID st
 		OmittedItems:            total - len(transcriptItems),
 		LatestTurnStartPosition: latestTurn,
 	}
+	if window.LatestAgentMessageAtMs, err = readLatestAgentMessageAtMs(connection, sessionID); err != nil {
+		return nil, nil, 0, err
+	}
 	if window.LatestUnreadEventOrdinal, err = readLatestUnreadEventOrdinal(connection, sessionID); err != nil {
 		return nil, nil, 0, err
 	}
@@ -2046,6 +2068,9 @@ func loadMaterializedProjectionTailFrom(path string, sessionID string, transcrip
 		return nil, nil, err
 	}
 	window := &core.ProjectionWindow{OmittedItems: max(totalItems-len(transcriptItems), 0)}
+	if window.LatestAgentMessageAtMs, err = readLatestAgentMessageAtMs(connection, sessionID); err != nil {
+		return nil, nil, err
+	}
 	if window.LatestUnreadEventOrdinal, err = readLatestUnreadEventOrdinal(connection, sessionID); err != nil {
 		return nil, nil, err
 	}

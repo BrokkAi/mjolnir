@@ -867,7 +867,8 @@ func TestBrowserProjectionPublishesAPreviewWithoutOtherChangesAndRejectsStaleRes
 		tail.AppliedEventOrdinal = 2
 		tail.AppliedEventDigest = "newer"
 		feedWithOwner(state, func(owner *runtimeStateOwner) {
-			owner.transcripts.Insert(id, wiretypes.SessionTailOf(&tail, &core.ProjectionWindow{}, 20))
+			agentAt := int64(1)
+			owner.transcripts.Insert(id, wiretypes.SessionTailOf(&tail, &core.ProjectionWindow{LatestAgentMessageAtMs: &agentAt}, 20))
 		})
 
 		initial, err := state.browserViews(nil)
@@ -926,6 +927,9 @@ func TestBrowserProjectionPublishesAPreviewWithoutOtherChangesAndRejectsStaleRes
 		row := previewed.Current.Sessions.Rows.GetShared(id)
 		if !slices.Equal(row.Preview, []string{"Agent: newer-preview"}) {
 			t.Fatalf("preview = %v", row.Preview)
+		}
+		if row.LastAgentMessageAtMs == nil || *row.LastAgentMessageAtMs != 1 {
+			t.Fatalf("last agent message at = %v", row.LastAgentMessageAtMs)
 		}
 		if row.LastMessageAtMs == nil || *row.LastMessageAtMs != 2 {
 			t.Fatalf("last message at = %v", row.LastMessageAtMs)

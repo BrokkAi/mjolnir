@@ -187,6 +187,7 @@ func TestActorHistoryWindowKeepsOpenStreamsAndRehydratesOldTools(t *testing.T) {
 			dtTrue(t, !item.IsNonemptyAgentMessage() && !item.IsWorkInterruption())
 		}
 		dtEqual(t, liveWindow.LatestUnreadEventOrdinal, dtPtr(expected))
+		dtEqual(t, liveWindow.LatestAgentMessageAtMs, &history.Transcript[1].CreatedAtMs)
 		// This valid JSON is not a TranscriptBody. Loading all history would fail.
 		connection := dtOpen(t, path)
 		dtExec(t, connection,

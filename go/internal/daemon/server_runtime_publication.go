@@ -92,6 +92,7 @@ func (v *viewerPublication) project(runtimeArg *wiretypes.RuntimeProjection, bro
 		runtimeArg.Metadata.Workspaces,
 		runtimeArg.Metadata.Quotas.Get().Reports,
 		&phoneSessionViews{
+			transcripts:    &runtimeArg.Transcripts,
 			nativeAgents:   nativeAgents,
 			conversations:  &browser.conversations,
 			sessions:       &runtimeArg.Sessions,
@@ -146,6 +147,12 @@ func (v *viewerPublication) observeRuntime(next *wiretypes.RuntimeProjection, na
 	}
 	for id := range v.runtime.Verdicts.Changes(next.Verdicts, deepEqualValues[wiretypes.SessionVerdict]) {
 		v.dirty[id] = struct{}{}
+	}
+	for id, tail := range v.runtime.Transcripts.Changes(next.Transcripts, wiretypes.SessionTailEqual) {
+		before := v.runtime.Transcripts.GetShared(id)
+		if before == nil || tail == nil || !wiretypes.QuotaOptionalEqual(before.Window.LatestAgentMessageAtMs, tail.Window.LatestAgentMessageAtMs) {
+			v.dirty[id] = struct{}{}
+		}
 	}
 	for id := range v.runtime.Sessions.Changes(next.Sessions, deepEqualValues[wiretypes.RuntimeSessionView]) {
 		v.dirty[id] = struct{}{}

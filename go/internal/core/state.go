@@ -942,6 +942,8 @@ type ProjectionWindow struct {
 	// from stored projection rows. Clients consume served attention rather
 	// than this daemon-local fact.
 	LatestUnreadEventOrdinal *uint64 `json:"-"`
+	// LatestAgentMessageAtMs survives tail trimming.
+	LatestAgentMessageAtMs *int64 `json:"latest_agent_message_at_ms,omitempty"`
 	// OmittedItems is the number of transcript items before the window. Zero
 	// when the projection is whole.
 	OmittedItems int `json:"omitted_items"`
@@ -957,6 +959,7 @@ type ProjectionWindow struct {
 func (w *ProjectionWindow) Trim(session *MaterializedSession, target int) {
 	observed := ProjectionWindowOf(session)
 	w.LatestUnreadEventOrdinal = stateMaxOption(w.LatestUnreadEventOrdinal, observed.LatestUnreadEventOrdinal)
+	w.LatestAgentMessageAtMs = stateMaxOption(w.LatestAgentMessageAtMs, observed.LatestAgentMessageAtMs)
 	if w.ProvisionalTitle == nil {
 		w.ProvisionalTitle = observed.ProvisionalTitle
 	}
@@ -1022,7 +1025,7 @@ func (w *ProjectionWindow) Trim(session *MaterializedSession, target int) {
 }
 
 // stateMaxOption is Option::max: None is less than any Some.
-func stateMaxOption(a, b *uint64) *uint64 {
+func stateMaxOption[T ~uint64 | ~int64](a, b *T) *T {
 	if a == nil {
 		return b
 	}
@@ -1036,6 +1039,9 @@ func stateMaxOption(a, b *uint64) *uint64 {
 func ProjectionWindowOf(session *MaterializedSession) ProjectionWindow {
 	var window ProjectionWindow
 	for _, item := range session.Transcript {
+		if item.IsNonemptyAgentMessage() {
+			window.LatestAgentMessageAtMs = stateMaxOption(window.LatestAgentMessageAtMs, &item.CreatedAtMs)
+		}
 		if item.IsNonemptyAgentMessage() && item.LatestContentEventOrdinal != nil {
 			ordinal := *item.LatestContentEventOrdinal
 			window.LatestUnreadEventOrdinal = stateMaxOption(window.LatestUnreadEventOrdinal, &ordinal)

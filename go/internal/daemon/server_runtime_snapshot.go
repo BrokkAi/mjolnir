@@ -24,6 +24,7 @@ import (
 // controller's durable state. They arrive from relay snapshots rather than
 // from disk, so they travel together instead of as separate arguments.
 type phoneSessionViews struct {
+	transcripts    *core.SnapshotMap[string, wiretypes.SessionTail]
 	nativeAgents   map[string][]core.NativeAgent
 	conversations  *core.SnapshotMap[string, conversationPreview]
 	sessions       *core.SnapshotMap[string, wiretypes.RuntimeSessionView]
@@ -587,6 +588,12 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		var materialized *wiretypes.RuntimeMaterializedSession
 		if view != nil && view.Materialized != nil {
 			materialized = view.Materialized.Get()
+		}
+		session.LastAgentMessageAtMs = nil
+		if views.transcripts != nil {
+			if tail := views.transcripts.GetShared(session.ID); tail != nil {
+				session.LastAgentMessageAtMs = clonedPointer(tail.Window.LatestAgentMessageAtMs)
+			}
 		}
 		session.LastActivityAtMs = nil
 		if materialized != nil {
