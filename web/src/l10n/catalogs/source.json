@@ -220,19 +220,22 @@
       "Dark": {
         "in": [
           "desktop/src/app/Chrome.tsx",
-          "web/src/components/shell/NavContent.tsx"
+          "web/src/components/shell/NavContent.tsx",
+          "web/src/features/settings/SettingsView.tsx"
         ]
       },
       "Light": {
         "in": [
           "desktop/src/app/Chrome.tsx",
-          "web/src/components/shell/NavContent.tsx"
+          "web/src/components/shell/NavContent.tsx",
+          "web/src/features/settings/SettingsView.tsx"
         ]
       },
       "System": {
         "in": [
           "desktop/src/app/Chrome.tsx",
-          "web/src/components/shell/NavContent.tsx"
+          "web/src/components/shell/NavContent.tsx",
+          "web/src/features/settings/SettingsView.tsx"
         ]
       }
     },
@@ -373,11 +376,23 @@
       ],
       "other": "%d queued prompts"
     },
+    "%d review": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ],
+      "other": "%d reviews"
+    },
     "%d review has run on this session.": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
       ],
       "other": "%d reviews have run on this session."
+    },
+    "%d review · Local %d%% · Stage 2 %d%% · %s": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ],
+      "other": "%d reviews · Local %d%% · Stage 2 %d%% · %s"
     },
     "%d reviewer": {
       "in": [
@@ -645,6 +660,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "%s: Local %d, Stage 2 %d reviews": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
     "%s: conflict resolution is discarded.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -767,6 +787,11 @@
         "desktop/src/app/Pages.tsx"
       ]
     },
+    "Add entry": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Add machine": {
       "in": [
         "desktop/src/app/Runtimes.tsx"
@@ -844,6 +869,11 @@
         "desktop/src/app/Chrome.tsx"
       ]
     },
+    "Appearance and account": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Apply queued": {
       "in": [
         "web/src/features/conversation/turnControls.ts"
@@ -854,9 +884,24 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
+    "Asking %s what it can run…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Asking the daemon…": {
       "in": [
         "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Asking the machine what it can run…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Asking this computer and every machine what they can run…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "At": {
@@ -939,12 +984,23 @@
     "Back": {
       "in": [
         "desktop/src/app/Pages.tsx",
-        "web/src/components/shell/MobileHeader.tsx"
+        "web/src/components/shell/MobileHeader.tsx",
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Back to %s": {
       "in": [
         "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Back to New session": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Back to Targets": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Back to parent conversation": {
@@ -1009,7 +1065,8 @@
     },
     "Breadcrumb": {
       "in": [
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Brief": {
@@ -1172,6 +1229,11 @@
     "Changes appear once the session is live.": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Changes discarded.": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Changes, review and agents (%s)": {
@@ -1563,6 +1625,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Could not load settings: %s": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Could not load the diff: %s": {
       "in": [
         "web/src/features/conversation/SessionDiffSheet.tsx"
@@ -1599,6 +1666,11 @@
         "desktop/src/app/App.tsx"
       ]
     },
+    "Could not read the Git identity: %s": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
     "Could not read the message: %s": {
       "in": [
         "web/src/features/notifications/NotificationItem.tsx"
@@ -1618,6 +1690,11 @@
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Could not save the Git identity: %s": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
       ]
     },
     "Could not select an account: %s": {
@@ -1815,6 +1892,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Discard": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Discard all untracked and suspend": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -1891,6 +1973,11 @@
     "Elicitation": {
       "in": [
         "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
+    "Email": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
       ]
     },
     "Enable plan mode": {
@@ -2082,6 +2169,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Fix the rejected settings before saving.": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Fix: %s": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -2100,6 +2192,21 @@
     "From %s / %s to %s / %s.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Git has no complete commit author on this host, so sessions may be unable to commit. Set one below.": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "Git identity": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "Git identity saved.": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
       ]
     },
     "Git start point": {
@@ -2153,6 +2260,11 @@
     "Group sessions by target": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Hidden · type to replace": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Hide": {
@@ -2472,6 +2584,11 @@
         "web/src/components/shell/RouteOutlet.tsx"
       ]
     },
+    "Loading Guardian stats…": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
     "Loading Mjolnir…": {
       "in": [
         "web/src/App.tsx"
@@ -2508,6 +2625,11 @@
         "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
+    "Loading page…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Loading question…": {
       "in": [
         "web/src/features/notifications/InlineElicitationCard.tsx"
@@ -2532,6 +2654,11 @@
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
     },
+    "Loading settings…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Loading the archived session…": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
@@ -2551,6 +2678,21 @@
       "in": [
         "web/src/features/conversation/SessionDiffSheet.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "Local %d%% · Stage 2 %d%% · %s": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
+    "Local (Wolf)": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
+    "Local classifier stats": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
     "Location": {
@@ -2752,7 +2894,9 @@
     },
     "Name": {
       "in": [
-        "desktop/src/app/Pages.tsx"
+        "desktop/src/app/Pages.tsx",
+        "web/src/features/settings/GitIdentityCard.tsx",
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Name, for example forge": {
@@ -2844,6 +2988,11 @@
     "No GitHub events": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "No Guardian reviews recorded yet.": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
     "No Podman or Docker on this computer. Install one to run sessions in containers here.": {
@@ -3058,7 +3207,8 @@
       "in": [
         "web/src/components/shell/ToastContainer.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx",
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Off": {
@@ -3501,6 +3651,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Reading the Git identity…": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
     "Recent directories": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -3525,7 +3680,8 @@
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx",
-        "web/src/features/conversation/SessionDiffSheet.tsx"
+        "web/src/features/conversation/SessionDiffSheet.tsx",
+        "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
     "Refresh changes": {
@@ -3578,6 +3734,11 @@
     "Remove the failed attachment before sending.": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Remove this entry": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Rename": {
@@ -3857,6 +4018,16 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Save": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Save Git identity": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
     "Save a recovery copy and release the environment. You can resume this session later.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -4020,6 +4191,11 @@
         "web/src/components/shell/NavContent.tsx"
       ]
     },
+    "Sessions commit as this host's global Git author.": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
     "Sessions run on this computer. They can also run on any computer you can SSH to, or you can use Mjolnir that is already running on another computer.": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -4028,12 +4204,23 @@
     "Settings": {
       "in": [
         "web/src/components/shell/NavContent.tsx",
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Settings (%s)": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Settings saved.": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Settings saved. %s": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Shell command (!command)…": {
@@ -4125,7 +4312,8 @@
     },
     "Sign out": {
       "in": [
-        "web/src/components/shell/NavContent.tsx"
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Signing in…": {
@@ -4171,6 +4359,11 @@
     "Split view (%s)": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Stage 2": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
     "Start a new session in this workspace to see it here.": {
@@ -4666,7 +4859,13 @@
     },
     "Theme": {
       "in": [
-        "web/src/components/shell/NavContent.tsx"
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Theme preference": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Theme: %s": {
@@ -4718,6 +4917,11 @@
     "This host has %s GiB of RAM left; choose less.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "This host sets the Git author per repository directory. Sessions use each repository's configured identity, so a global value saved here is only a fallback.": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
       ]
     },
     "This index was written by an older daemon. Run Sync to rebuild it.": {
@@ -4985,7 +5189,8 @@
         "web/src/App.tsx",
         "web/src/features/conversation/ConversationView.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx",
-        "web/src/features/conversation/SubagentsSheet.tsx"
+        "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Type the command after “!”.": {
@@ -5032,6 +5237,11 @@
     "Unread": {
       "in": [
         "desktop/src/app/model.ts"
+      ]
+    },
+    "Unsaved changes": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Untracked files (%d of %d)": {
@@ -5313,6 +5523,11 @@
     "now": {
       "in": [
         "desktop/src/app/model.ts"
+      ]
+    },
+    "p50 %s · avg %s": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
     "parent": {
