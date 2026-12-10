@@ -982,8 +982,12 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 			if err := control.checkEnabled(); err != nil {
 				return err
 			}
-			if _, err := blockingDB(func() (bool, error) { return store.CommitGithubWatchRegistration(reg) }); err != nil {
+			committed, err := blockingDB(func() (bool, error) { return store.CommitGithubWatchRegistration(reg) })
+			if err != nil {
 				return err
+			}
+			if !committed {
+				toolDeferred = true
 			}
 		}
 		for _, candidate := range extracted.OpaqueCandidates {
@@ -1042,8 +1046,12 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 			if err := control.checkEnabled(); err != nil {
 				return err
 			}
-			if _, err := blockingDB(func() (bool, error) { return store.CommitGithubWatchRegistration(reg) }); err != nil {
+			committed, err := blockingDB(func() (bool, error) { return store.CommitGithubWatchRegistration(reg) })
+			if err != nil {
 				return err
+			}
+			if !committed {
+				toolDeferred = true
 			}
 		}
 		if !toolDeferred {
