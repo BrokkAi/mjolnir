@@ -87,10 +87,43 @@ func TestRendersOkErrorPendingAndOrphanLines(t *testing.T) {
 			summaryOf("tool", summaryJSON(t, `{}`), summaryStrPtr("\n"), summaryBoolPtr(true)),
 			"→ tool({}) ⇒ error · 1 line",
 		},
+		{
+			summaryOf("Bash", summaryJSON(t, `{"command":"cargo test"}`), summaryStrPtr("{\n  \"message\": \"boom happened\",\n  \"is_error\": true\n}"), summaryBoolPtr(true)),
+			"→ Bash(cargo test) ⇒ error · 4 lines — boom happened",
+		},
+		{
+			summaryOf("tool", summaryJSON(t, `{}`), summaryStrPtr(`{"error":"kaput"}`), summaryBoolPtr(true)),
+			"→ tool({}) ⇒ error · 1 line — kaput",
+		},
+		{
+			summaryOf("tool", summaryJSON(t, `{}`), summaryStrPtr(`{"detail":"missing"}`), summaryBoolPtr(true)),
+			`→ tool({}) ⇒ error · 1 line — {"detail":"missing"}`,
+		},
 	} {
 		if got := render(c.summary); got != c.want {
 			t.Fatalf("got %q, want %q", got, c.want)
 		}
+	}
+}
+
+// A trimmed native row's stored snippet is rendered as-is: Output
+// holds the snippet itself, so deriving the suffix from Output would
+// recut it (here Output is still the old "{" line, which must not win).
+func TestRenderSummaryShowsStoredErrorSnippetAsIs(t *testing.T) {
+	snippet := strings.TrimSpace(strings.Repeat("unwrapped error ", 15))
+	output := "{"
+	lines := 6
+	summary := ToolSummary{
+		Name:         "tool",
+		Args:         summaryJSON(t, `{}`),
+		Output:       &output,
+		ErrorSnippet: &snippet,
+		IsError:      summaryBoolPtr(true),
+		Lines:        &lines,
+	}
+	want := "→ tool({}) ⇒ error · 6 lines — " + snippet
+	if got := RenderSummary(&summary); got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 

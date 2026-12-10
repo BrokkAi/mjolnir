@@ -1337,7 +1337,7 @@ const subagentQueue = "subagents.json"
 
 const maxSocketTasks = 96
 const longSocketTasks = 32
-const controlSocketTasks = 32
+const controlSocketTasks = core.SubagentControlRequestSlots
 const socketIODeadline = 2 * time.Second
 
 // socketAdmission is two tokio semaphores: a buffered channel holds one
