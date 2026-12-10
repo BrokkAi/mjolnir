@@ -628,6 +628,11 @@ func TestToolDisplayTitleStripsRunPrefixForToolNamesOnly(t *testing.T) {
 		}
 	}
 
+	longArgument := strings.Repeat("word ", 10000)
+	if got, want := ToolDisplayTitle("mcp  mj-agents  fetch "+longArgument), "mj_fetch "+strings.TrimSpace(longArgument); got != want {
+		t.Fatalf("long dsh argument: got %q, want %q", got, want)
+	}
+
 	call := newTranscriptTestCall("steps", "Run update_steps").kind(acp.ToolKindOther).build()
 	presentation := ToolCallPresentation(call)
 	if presentation.Summary != "update_steps" || presentation.Source.Text() != "update_steps" {

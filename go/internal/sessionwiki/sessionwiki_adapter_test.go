@@ -757,15 +757,19 @@ func TestProjectedTranscriptRendersCompactedMjolnirToolsFromSpilledDetail(t *tes
 		t.Fatal("compacting the dsh row changed nothing")
 	}
 	dsh.Body = dshBody
+	rawFirst := toolItem("tool:send-rawfirst", 6, `{"toolCallId":"c6","title":"mcp__mj-agents__send_message","kind":"other","status":"completed","rawInput":{"session_id":"0badc0de12345678","message":"SENTINEL-RAW"},"rawOutput":"queued elsewhere","content":[{"type":"content","content":{"type":"text","text":"{\"status\":\"accepted\",\"via\":\"mailbox\"}"}}]}`)
+	rawFirstBody := rawFirst.Body.(core.TranscriptBodyTool)
+	rawFirstBody.Presentation = &core.ToolCallPresentation{OutputLineCount: &inlineLines, OutputIsError: &inlineOK}
+	rawFirst.Body = rawFirstBody
 
 	projection := core.MaterializedSessionEmpty(sessionID)
-	projection.AppliedEventOrdinal = 5
+	projection.AppliedEventOrdinal = 6
 	projection.AppliedEventDigest = strings.Repeat("a", 64)
-	projection.Transcript = []*core.TranscriptItem{spawn, send, legacy, inline, dsh}
+	projection.Transcript = []*core.TranscriptItem{spawn, send, legacy, inline, dsh, rawFirst}
 	if err := store.SaveMaterializedSessionTo(path, &projection); err != nil {
 		t.Fatalf("save the projection: %v", err)
 	}
-	spilled, err := store.SpillAndTrimSettledToolsThroughFrom(path, sessionID, 5)
+	spilled, err := store.SpillAndTrimSettledToolsThroughFrom(path, sessionID, 6)
 	if err != nil {
 		t.Fatalf("spill settled tools: %v", err)
 	}
@@ -789,13 +793,14 @@ func TestProjectedTranscriptRendersCompactedMjolnirToolsFromSpilledDetail(t *tes
 		"→ mj-agents.fetch() ⇒ ok · 0 lines",
 		"→ mj-agents.send_message(fedcba98, accepted via mailbox) ⇒ ok · 1 line",
 		"→ mj-agents.fetch() ⇒ ok · 0 lines",
+		"→ mj-agents.send_message(0badc0de, accepted via mailbox) ⇒ ok · 1 line",
 	}
 	if !reflect.DeepEqual(texts, want) {
 		t.Fatalf("got %q, want %q", texts, want)
 	}
 	// The send_message payloads behind those lines live only in Result:
 	// Output (what full-output storage persists) stays untouched.
-	for _, index := range []int{1, 3} {
+	for _, index := range []int{1, 3, 5} {
 		event, ok := indexed.messages[index].Tool.(*brokksessionwiki.ToolEventSummary)
 		if !ok {
 			t.Fatalf("message %d tool = %T", index, indexed.messages[index].Tool)
@@ -807,7 +812,7 @@ func TestProjectedTranscriptRendersCompactedMjolnirToolsFromSpilledDetail(t *tes
 			t.Errorf("message %d Result is empty", index)
 		}
 	}
-	for _, sentinel := range []string{"SENTINEL-INSTRUCTIONS", "SENTINEL-MESSAGE", "SENTINEL-FETCH", "SENTINEL-INLINE", "padding"} {
+	for _, sentinel := range []string{"SENTINEL-INSTRUCTIONS", "SENTINEL-MESSAGE", "SENTINEL-FETCH", "SENTINEL-INLINE", "SENTINEL-RAW", "padding"} {
 		for _, text := range texts {
 			if strings.Contains(text, sentinel) {
 				t.Errorf("line %q carries %q", text, sentinel)

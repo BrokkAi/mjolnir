@@ -755,8 +755,9 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	}
 	// A successful send_message's outcome (status/via) lives in its
 	// output, which the settled branches below do not surface from
-	// rawOutput: one source here, applied after the switch.
-	mjOutput := ""
+	// rawOutput. mjResult is the first candidate result text that
+	// actually yields an outcome, applied after the switch.
+	mjResult := ""
 	if sendMessage {
 		// The full call, decoded when the branches below left it
 		// undecoded: a settled inline row with a title and a compact
@@ -771,13 +772,23 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 				full = &decoded
 			}
 		}
-		switch {
-		case detailRawOutput != nil:
-			mjOutput = marshalValue(detailRawOutput)
-		case member("rawOutput") != nil:
-			mjOutput = marshalValue(member("rawOutput"))
-		case full != nil:
-			mjOutput = transcript.ToolOutput(full, nil)
+		var candidates []string
+		if detailRawOutput != nil {
+			candidates = append(candidates, marshalValue(detailRawOutput))
+		}
+		if rawOutput := member("rawOutput"); rawOutput != nil {
+			candidates = append(candidates, marshalValue(rawOutput))
+		}
+		if full != nil {
+			if output := transcript.ToolOutput(full, nil); output != "" {
+				candidates = append(candidates, output)
+			}
+		}
+		for _, candidate := range candidates {
+			if _, ok := brokksessionwiki.SendMessageOutcomeText(candidate); ok {
+				mjResult = candidate
+				break
+			}
 		}
 	}
 	if settled {
@@ -815,8 +826,8 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 			setToolOutput(&summary, "", status == "failed" || outcome.IsError())
 		}
 	}
-	if sendMessage && summary.IsError != nil && !*summary.IsError && mjOutput != "" {
-		summary.Result = mjOutput
+	if sendMessage && summary.IsError != nil && !*summary.IsError && mjResult != "" {
+		summary.Result = mjResult
 	}
 	x.messages = append(x.messages, positionedMessage{
 		position: position,

@@ -149,6 +149,25 @@ func mjolnirMCPKnownTool(server, tool string) bool {
 	return false
 }
 
+// mjolnirMCPMaxToolWords is the word count of server's longest known
+// tool name, bounding how many leading words a spaced title tries.
+func mjolnirMCPMaxToolWords(server string) int {
+	var tools []string
+	switch server {
+	case SubagentMCPServer:
+		tools = subagentMCPAllTools
+	case ReviewMCPServer:
+		tools = ReviewMCPTools
+	}
+	maximum := 0
+	for _, tool := range tools {
+		if words := strings.Count(tool, "_") + 1; words > maximum {
+			maximum = words
+		}
+	}
+	return maximum
+}
+
 // parseDSHMjolnirTitle parses dsh-acp's spaced title form
 // `mcp  <server>  <words>`: the double underscores of
 // `mcp__<server>__<tool>` shown as spaces, then optionally a space and an
@@ -170,7 +189,8 @@ func parseDSHMjolnirTitle(title string) (MjolnirMCPTool, string, bool) {
 		return MjolnirMCPTool{}, "", false
 	}
 	words := strings.Fields(after)
-	for count := len(words); count >= 1; count-- {
+	tried := min(len(words), mjolnirMCPMaxToolWords(server))
+	for count := tried; count >= 1; count-- {
 		tool := strings.Join(words[:count], "_")
 		if !mjolnirMCPKnownTool(server, tool) {
 			continue

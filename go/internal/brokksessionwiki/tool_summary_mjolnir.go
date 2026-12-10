@@ -184,6 +184,12 @@ func sendMessageOutcome(summary *ToolSummary) (string, bool) {
 		}
 		output = *summary.Output
 	}
+	return SendMessageOutcomeText(output)
+}
+
+// SendMessageOutcomeText is sendMessageOutcome over one result text: the
+// outcome a send_message result text carries, when it carries one.
+func SendMessageOutcomeText(output string) (string, bool) {
 	result, ok := jsParse(strings.TrimSpace(output))
 	if !ok {
 		return "", false
