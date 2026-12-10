@@ -1495,10 +1495,6 @@ type DispatchCapture struct {
 // consumed here need no replay: the caller dispatches pending commands once
 // the outcome is recorded.
 func captureWhileOpen(ctx context.Context, capture *DispatchCapture, relay *RelayCell, events *runtimeEventReceiver, deferred *[]core.RuntimeEvent) core.WorkFacts {
-	// From this entry, events arriving meanwhile are deferred below, so
-	// tool state committed after it is invisible to the scan: the scan's
-	// causal exception may only reach processes born certainly before it.
-	captureStartMs := core.EpochMillis()
 	// The relay is asked on entry and on every wake, never only on a wake:
 	// the wake of a command accepted just before this prompt's event was
 	// drained is already consumed, and the command is still waiting for this
@@ -1515,7 +1511,7 @@ func captureWhileOpen(ctx context.Context, capture *DispatchCapture, relay *Rela
 	observationCtx, stopObservation := context.WithCancel(ctx)
 	defer stopObservation()
 	observation := make(chan core.WorkFacts, 1)
-	go func() { observation <- WorkFactsCapture(observationCtx, capture.observer, captureStartMs) }()
+	go func() { observation <- WorkFactsCapture(observationCtx, capture.observer) }()
 	for {
 		// The observation is biased first, as in Rust.
 		select {

@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"time"
 
 	acp "github.com/BrokkAi/acp-go"
@@ -97,6 +99,46 @@ func refreshAvailability(ctx context.Context, connection *acp.Connection, sessio
 		event = core.RuntimeEventWarning{Message: "Subagent availability remains unknown: " + failure.Error()}
 	}
 	return emitRuntimeEvent(ctx, events, event)
+}
+
+// renameNewCodexSession titles a freshly created Codex session for a
+// managed child with the child's task name, before its first prompt,
+// using the bridge's `_session/rename` ({sessionId, title}). An
+// explicit title stops the bridge's fire-and-forget title generation
+// for that session outright, so no title thread is left starting
+// harness processes when the child's first turn ends. The bridge echoes
+// the title back as an ordinary session_info_update, which the relay
+// journals like any other. Fail-open throughout: a bridge that rejects
+// the method (an older one without sessionIndex) or any other error is
+// logged and startup continues — titling must never fail a session. A
+// missing or blank task name skips the call without a word.
+func renameNewCodexSession(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, sessionID schema.SessionId) {
+	title, titled := codexChildTitle(spec)
+	if !titled {
+		return
+	}
+	params := jsonvalue.Object{
+		{Key: "sessionId", Value: string(sessionID)},
+		{Key: "title", Value: title},
+	}
+	var raw json.RawMessage
+	err := connection.Call(ctx, "_session/rename", params, &raw)
+	spec.ACPActivity.Mark()
+	if err != nil {
+		slog.Warn("could not title the new Codex session before its first prompt; continuing",
+			"session_id", string(sessionID), "error", err)
+	}
+}
+
+// codexChildTitle is the explicit title a managed child's Codex session
+// gets: its task name, when it has a non-blank one. The one decision both
+// the sessionIndex capability and the rename follow.
+func codexChildTitle(spec *LaunchSpec) (string, bool) {
+	if spec.Harness != core.HarnessKindCodex || !spec.ManagedSubagent || spec.TaskName == nil {
+		return "", false
+	}
+	title := strings.TrimSpace(*spec.TaskName)
+	return title, title != ""
 }
 
 // NativeAgentRouter routes notifications addressed to native child sessions.

@@ -250,7 +250,6 @@ func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, hookAck b
 	if update, ok := event.Observation.(core.RelayObservationSessionUpdate); ok {
 		r.observeCommittedTools(&update.Update, event.RecordedAtMs)
 	}
-	r.observeCommittedNativeAgentLiveness(event.Observation, event.RecordedAtMs)
 	if !relayOptionalStringEqual(r.snapshot.NativeSessionID, previousNativeSessionID) {
 		r.forgetAntigravityState()
 	}
@@ -420,66 +419,12 @@ func (r *DurableRelay) observeCommittedTools(update *acpschema.SessionUpdate, re
 		if step := r.stepClock.StartedAtMs(); step != nil {
 			started = *step
 		}
-		// The recorded instant stays apart from the step start it reports:
-		// a finishing call went quiet when this update was recorded, not
-		// when its step began.
-		r.foregroundTools.ObserveForOwnerRecorded(update, started, recordedAtMs, owner)
+		r.foregroundTools.ObserveForOwner(update, started, owner)
 	}
 	if r.backgroundWork == BackgroundWorkPolicyKimiTasks {
 		r.trackAgentTerminalToolCall(update)
 		r.trackKimiBackgroundAgent(update)
 	}
-}
-
-// observeCommittedNativeAgentLiveness tracks which native child
-// sessions are running, for quiet alone. The bridge publishes a native
-// sub-agent (a Codex spawn_agent thread, a Claude Task agent) as its own
-// ACP session, so its updates are journaled as native agent events and
-// never reach observeCommittedTools — yet its exec commands are children
-// of the same harness process, and a running child can start a tool at
-// any moment (its announcement may still be in transit), so while any
-// child runs, tool activity cannot read quiet or the work-facts scan
-// would hide the child's commands as the harness's own. Individual child
-// tool calls are not tracked: Snapshot and every other reader of the
-// owner behave exactly as if native children were never recorded.
-// Replay is skipped: it rebuilds transcripts from history on a fresh
-// connection, and no child it replays is running now. A child that ends
-// stamps the quiet moment.
-func (r *DurableRelay) observeCommittedNativeAgentLiveness(observation core.RelayObservation, recordedAtMs int64) {
-	native, ok := observation.(core.RelayObservationNativeAgent)
-	if !ok {
-		return
-	}
-	switch event := native.Event.(type) {
-	case core.NativeAgentEventReplayBegin, core.NativeAgentEventDisconnected:
-		// A replay or a disconnect ends every child session this
-		// connection knew.
-		r.foregroundTools.ClearNativeAgents(recordedAtMs)
-		return
-	case core.NativeAgentEventAvailability, core.NativeAgentEventReplayCommit, core.NativeAgentEventUpdate:
-		// Availability reports and replay commits carry no liveness of
-		// their own, and a child's updates do not change whether it runs.
-		return
-	case core.NativeAgentEventSpawned:
-		if r.replayingNativeAgents() {
-			return
-		}
-		r.foregroundTools.SetNativeAgentRunning(event.SessionID, true, recordedAtMs)
-	case core.NativeAgentEventState:
-		if r.replayingNativeAgents() {
-			return
-		}
-		r.foregroundTools.SetNativeAgentRunning(event.SessionID, event.State == core.NativeAgentStateRunning, recordedAtMs)
-	}
-}
-
-// replayingNativeAgents is whether a native-agent replay is in progress
-// in the committed snapshot: its children are history until the current
-// harness confirms activity after the commit.
-func (r *DurableRelay) replayingNativeAgents() bool {
-	return r.snapshot.NativeAgentReplay != nil ||
-		r.snapshot.Execution == core.RelayExecutionStateClosing ||
-		r.snapshot.Execution == core.RelayExecutionStateClosed
 }
 
 // relayOptionalStringEqual is Option<String> equality.

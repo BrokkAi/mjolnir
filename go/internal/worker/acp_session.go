@@ -552,6 +552,13 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		if harness == core.HarnessKindClaude {
 			airCapabilities = append(airCapabilities, "backgroundSubagents")
 		}
+		if _, titled := codexChildTitle(spec); titled {
+			// sessionIndex is what enables the bridge's _session/rename:
+			// without it the bridge answers method-not-found. Declared
+			// only for a launch that will rename its session, so every
+			// other Codex session negotiates exactly as before.
+			airCapabilities = append(airCapabilities, "sessionIndex")
+		}
 		meta.Set("jetbrains", jsonvalue.Object{{Key: "air", Value: jsonvalue.Object{
 			{Key: "version", Value: int64(1)},
 			// `sessionFailure` makes adapters report a failed turn with a
@@ -835,6 +842,11 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 			}
 		}
 		sessionID, configOptions, modes = created.SessionID, created.ConfigOptions, created.Modes
+		// Title a managed child's new Codex session explicitly, before
+		// any prompt can run: the bridge's fire-and-forget title thread
+		// (started after the first turn completes) is what left harness
+		// processes running at that turn's finish.
+		renameNewCodexSession(ctx, connection, spec, sessionID)
 	}
 	// OpenCode before 2.2.6 reloads its tool registry on a 100 ms debounce
 	// after an MCP server connects, and signals nobody when it is done. A

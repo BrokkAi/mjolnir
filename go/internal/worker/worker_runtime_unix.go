@@ -989,6 +989,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		ExtraMCPServers:       launchExtraMcpServers(&config),
 		SubagentPolicy:        launchSubagentPolicy(&config),
 		ManagedSubagent:       setup.managedSubagent,
+		TaskName:              launchTaskName(root),
 		InstructionRole:       core.InstructionRoleFromLaunch(&config),
 		UtilMCPSocket:         claudeSocket,
 		SubagentMCPSocket:     launchSubagentMcpSocket(root, &config, setup.subagentRole, setup.profileRegistration),
@@ -2005,7 +2006,6 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 			Git:                "git",
 			HarnessReadyMs:     durableRelay.HarnessReadyClock(),
 			HarnessInstallRoot: durableRelay.HarnessInstallRootClock(),
-			Tools:              durableRelay.ToolsInFlight(),
 			Children:           &ObserverChildren{},
 		}
 	}

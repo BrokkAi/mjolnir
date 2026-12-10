@@ -19,30 +19,21 @@
 // harness session was configured, and Mjolnir's own commands are processes
 // of its own executable. A descendant that started after that moment was
 // started by the agent, even when it runs the very node the bridge runs on
-// — with two exceptions the scan proves per process, parent first from the
-// worker. A process whose parent is harness-owned is the harness's own when
+// — with one exception the scan proves per process, parent first from the
+// worker: a process whose parent is harness-owned is the harness's own when
 // its executable is one of the harness's declared lazy helpers from this
 // launch's managed install root (a helper the harness spawns lazily, on
 // its first tool call — never any other installed binary, which an agent
-// shell can itself exec), or when it certainly started after tool activity
-// went quiet and certainly before the capture began (no tool call in
-// flight and no native child session running, and a start later than the
-// moment tool activity went quiet by more than the ages' resolution:
-// before the first tool call that moment is readiness itself, and agent
-// commands are started by tool calls, so a process the harness starts with
-// none running is not the agent's; the capture bound matters because
-// events arriving during a capture are deferred, so the committed quiet
-// the scan reads can be stale — a tool started during the capture is
-// born after it). Ownership is per process, never a
-// subtree: a child of a harness-owned process matching neither exception
+// shell can itself exec). Ownership is per process, never a
+// subtree: a child of a harness-owned process matching neither proof
 // — the agent's shell under the harness — is work, and so are its
-// descendants. Uncertainty (the install root unknown, no quiet moment
-// recorded, a tool still in flight, a native child running, a start
-// within the resolution, no capture bound) always
+// descendants. Uncertainty (the install root unknown, no declared helper
+// set, a start within the resolution) always
 // reports the process. The worker itself owns nothing this way: processes
-// orphaned onto it stay reported. A process whose identity cannot be
-// re-read for the survivors has exited since the table was read and is not
-// running, so it is dropped rather than reported with an empty command.
+// orphaned onto it stay reported. A process whose exit is confirmed when
+// its identity is re-read for the survivors has exited since the table was
+// read and is not running, so it is dropped rather than reported with an
+// empty command; any other unreadable identity keeps it reported.
 //
 // Names that collide with other mj-worker modules carry this module's
 // prefix: WorkFactsCapture (Rust capture) and WorkFactsMarker (Rust
@@ -92,10 +83,6 @@ type WorkObserver struct {
 	// does not name one. The relay writes it when the harness is
 	// (re)configured, beside HarnessReadyMs.
 	HarnessInstallRoot *atomic.Pointer[harnessInstallRoot]
-	// Tools is the relay's owner of the agent's open tool calls, shared so
-	// the scan reads the same in-flight set the relay reports. Nil in
-	// tests that record no tools: tool activity is then never known quiet.
-	Tools *core.ToolsInFlight
 	// Children are the processes this worker has started to collect facts
 	// (its Git reads), whichever request started them, while they run.
 	// Shared by every connection's copy of the observer, so a scan for one
@@ -146,9 +133,19 @@ const (
 
 type Described struct {
 	// Command is the raw command line; arguments separated by one space.
-	Command  string
-	Exe      *string
-	Identity string
+	Command string
+	Exe     *string
+	// ExeAuthoritative is whether Exe is the OS-reported executable path
+	// (Linux /proc exe link, macOS kern.procargs2), as opposed to a path
+	// guessed from listing text. Provenance requires it.
+	ExeAuthoritative bool
+	Identity         string
+	// Gone is whether the reader confirmed the process exited after the
+	// table read (Linux: stat unreadable with ENOENT/ESRCH, or now a
+	// zombie; macOS: kill(pid, 0) reports ESRCH). An identity that fails
+	// to re-read for any other reason leaves Gone false: the process is
+	// kept reported rather than guessed gone.
+	Gone bool
 }
 
 type ScanContext struct {
@@ -164,18 +161,6 @@ type ScanContext struct {
 	// for this launch's harness; a process joins the provenance proof
 	// only when its executable's base name is one of them.
 	HarnessHelpers []string
-	// ToolQuietAgeMs is the age in ms of the moment tool activity last
-	// went quiet (no tool call in flight and no native child session
-	// running, at the table's sampled instant); nil while anything is in
-	// flight or no harness is configured. Before the first recorded
-	// finish the floor is harness readiness itself.
-	ToolQuietAgeMs *int64
-	// CaptureAgeMs is the age in ms of the moment this capture began (the
-	// instant from which runtime events are deferred); nil on a rescan
-	// with no capture (the liveness watcher's recounts), which leaves
-	// the causal exception inactive so a process reported at the finish
-	// is never dropped by a later rescan.
-	CaptureAgeMs *int64
 	// ResolutionMs is the resolution of the ages in the table
 	// (ProcessTable.ResolutionMs).
 	ResolutionMs int64
@@ -258,17 +243,19 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 		if !inTree && row.Marker != WorkFactsMarkerPresent {
 			continue
 		}
-		// Harness-owned processes are not the agent's work, by any of the
-		// three proofs in workFactsHarnessOwned. Detached processes are
+		// Harness-owned processes are not the agent's work, by either
+		// proof in workFactsHarnessOwned. Detached processes are
 		// never harness-owned: their parent is gone or not the harness's.
 		if _, owned := harnessOwned[row.Pid]; owned {
 			continue
 		}
 		described := describeCached(row)
-		if described.Identity == "" {
-			// The process exited between the table read and this re-read:
-			// it is not running, so it is dropped, not reported with the
-			// empty command its unreadable identity would have carried.
+		if described.Gone {
+			// The reader confirmed the process exited between the table
+			// read and this re-read: it is not running, so it is dropped,
+			// not reported with the empty command its unreadable identity
+			// would have carried. An identity that merely fails to
+			// re-read keeps the process reported.
 			continue
 		}
 		if scan.OwnExe != nil && described.Exe != nil &&
@@ -308,7 +295,7 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 }
 
 // workFactsHarnessOwned is the set of tree processes that are the
-// harness's own, computed parent first from the worker. Three proofs, each
+// harness's own, computed parent first from the worker. Two proofs, each
 // per process and never a subtree:
 //
 //   - existed at readiness: the descendant already ran when the harness
@@ -316,10 +303,7 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 //     helper, so a nil harness age owns the whole tree);
 //   - provenance: the parent is harness-owned and the executable is one
 //     of the harness's declared lazy helpers inside this launch's managed
-//     harness install root;
-//   - causal: the parent is harness-owned and the process certainly
-//     started after tool activity went quiet and certainly before this
-//     capture began.
+//     harness install root.
 //
 // The worker itself never seeds ownership: the only seeds are processes
 // that existed at readiness, so a process orphaned onto the worker (its
@@ -371,7 +355,7 @@ func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, childre
 			if !ok {
 				continue
 			}
-			if workFactsBornAfterQuiet(child, scan) || workFactsUnderHarnessRoot(child, scan, describe) {
+			if workFactsUnderHarnessRoot(child, scan, describe) {
 				owned[childPid] = struct{}{}
 				queue = append(queue, childPid)
 			}
@@ -380,36 +364,20 @@ func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, childre
 	return owned
 }
 
-// workFactsBornAfterQuiet is the causal proof: with nothing in flight (a
-// nil quiet age means a call or a native child is running, or no harness
-// is configured), a process whose start is later than the quiet moment by
-// more than the ages' resolution and certainly before this capture began
-// (a nil capture age — a rescan with no capture — proves neither). A start
-// within the resolution of quiet may have been started by the last tool
-// call, and a start after the capture began may have been started by a
-// tool whose announcement the capture deferred; both stay reported.
-func workFactsBornAfterQuiet(row *ProcRow, scan *ScanContext) bool {
-	if scan.ToolQuietAgeMs == nil || scan.CaptureAgeMs == nil {
-		return false
-	}
-	afterQuiet := core.SaturatingAddInt64(row.AgeMs, scan.ResolutionMs) < *scan.ToolQuietAgeMs
-	beforeCapture := row.AgeMs > core.SaturatingAddInt64(*scan.CaptureAgeMs, scan.ResolutionMs)
-	return afterQuiet && beforeCapture
-}
-
 // workFactsUnderHarnessRoot is the provenance proof: the process is still
-// there to describe, its executable is one of this harness's declared
-// lazy helpers, and it lies inside this launch's managed harness install
-// root. An agent shell can exec any other installed binary (a nested
-// `codex exec` keeps its harness-owned parent and an in-root exe), so
-// install-root membership alone proves nothing. An unknown root or an
-// empty helper set proves nothing.
+// there to describe, its authoritatively reported executable is one of
+// this harness's declared lazy helpers, and it lies inside this launch's
+// managed harness install root. An agent shell can exec any other
+// installed binary (a nested `codex exec` keeps its harness-owned parent
+// and an in-root exe), so install-root membership alone proves nothing,
+// and an exe path guessed from listing text proves nothing either. An
+// unknown root or an empty helper set proves nothing.
 func workFactsUnderHarnessRoot(row *ProcRow, scan *ScanContext, describe func(*ProcRow) Described) bool {
 	if scan.HarnessRoot == "" || len(scan.HarnessHelpers) == 0 {
 		return false
 	}
 	described := describe(row)
-	if described.Identity == "" || described.Exe == nil {
+	if described.Gone || described.Exe == nil || !described.ExeAuthoritative {
 		return false
 	}
 	components := workFactsPathComponents(*described.Exe)
@@ -470,17 +438,10 @@ type ProcessTable struct {
 }
 
 func scanProcesses(observer *WorkObserver) core.Observed[core.ProcessFacts] {
-	// A rescan with no capture (the liveness watcher's recounts) passes
-	// no capture start: the causal exception is inactive there, so a
-	// process reported at the finish can never be dropped by a recount.
-	return scanProcessesFrom(observer, readTable, 0)
+	return scanProcessesFrom(observer, readTable)
 }
 
-// scanProcessesFrom scans at one sampled instant. captureStartMs is when
-// the capture that deferred arriving events began (0 on a rescan with no
-// capture); the causal exception only reaches processes certainly born
-// before it, because tool state committed after it cannot be read here.
-func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) (ProcessTable, error), captureStartMs int64) core.Observed[core.ProcessFacts] {
+func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) (ProcessTable, error)) core.Observed[core.ProcessFacts] {
 	// Held for the whole scan: a Git read that starts meanwhile waits to be
 	// recorded, and one already running is in the registry.
 	// A background context never ends, so the registry is always taken.
@@ -517,27 +478,6 @@ func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) 
 			scan.HarnessHelpers = root.Helpers
 		}
 	}
-	if captureStartMs > 0 {
-		age := core.SaturatingSubInt64(table.SampledMs, captureStartMs)
-		scan.CaptureAgeMs = &age
-	}
-	// The quiet moment is wall-clock too, read from the same owner that
-	// reports the in-flight tools, and converted through the sampled
-	// instant exactly as the configured moment is. Quiet is the latest of
-	// the last recorded tool finish and harness readiness: before any
-	// tool call the agent cannot have started anything, so readiness
-	// itself is the floor a turn that ran no tools went quiet at (and a
-	// stale finish from before this configuration never wins). While any
-	// tool call is in flight — the parent's or a native child session's —
-	// or no harness is configured, quiet stays unknown and the causal
-	// exception is inactive.
-	if observer.Tools != nil && readyMs > 0 {
-		if finishedMs, quiet := observer.Tools.QuietSinceMs(); quiet {
-			quietMs := max(finishedMs, readyMs)
-			age := core.SaturatingSubInt64(table.SampledMs, quietMs)
-			scan.ToolQuietAgeMs = &age
-		}
-	}
 	return core.ObservedKnown(selectProcesses(table.Rows, &scan, table.Reader.describe))
 }
 
@@ -561,15 +501,9 @@ func (r ProcessReader) describe(row *ProcRow) Described {
 // never reports the observer's own Git children (they are registered as
 // they start). The Git reads have no fixed duration; the caller that waits
 // for them cancels by ending ctx, which kills them.
-// WorkFactsCapture observes at a capture that began at captureStartMs
-// (the instant from which arriving events are deferred, recorded by the
-// caller at capture entry); the causal exception reaches only processes
-// certainly born before it.
-func WorkFactsCapture(ctx context.Context, observer *WorkObserver, captureStartMs int64) core.WorkFacts {
+func WorkFactsCapture(ctx context.Context, observer *WorkObserver) core.WorkFacts {
 	scan := func() core.Observed[core.ProcessFacts] {
-		facts, err := workFactsBlocking(func() core.Observed[core.ProcessFacts] {
-			return scanProcessesFrom(observer, readTable, captureStartMs)
-		})
+		facts, err := workFactsBlocking(func() core.Observed[core.ProcessFacts] { return scanProcesses(observer) })
 		if err != nil {
 			return core.ObservedUnavailable[core.ProcessFacts](fmt.Sprintf("process scan failed: %v", err))
 		}

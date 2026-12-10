@@ -9,6 +9,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -83,15 +86,28 @@ func readTable(sessionID string) (ProcessTable, error) {
 	}
 	reader := newProcessReader(func(row *ProcRow) Described {
 		command := commands[row.Pid]
+		// The executable the OS reports for this pid (kern.procargs2),
+		// never the first word of ps text, which the shell can rewrite
+		// with exec -a. Only the OS path is authoritative; the ps word
+		// stays as a hint for the own-executable comparison alone.
 		var exe *string
-		if program, _, _ := strings.Cut(command, " "); strings.HasPrefix(program, "/") {
+		authoritative := false
+		if path, ok := macosExePath(row.Pid); ok {
+			exe = &path
+			authoritative = true
+		} else if program, _, _ := strings.Cut(command, " "); strings.HasPrefix(program, "/") {
 			exe = &program
 		}
 		identity, err := core.ProcessBirthIdentity(row.Pid)
+		gone := false
 		if err != nil {
 			identity = ""
+			// Gone only when the kernel confirms no such process;
+			// any other failure (a permission refusal) keeps it
+			// reported.
+			gone = syscall.Kill(int(row.Pid), 0) == syscall.ESRCH
 		}
-		return Described{Command: command, Exe: exe, Identity: identity}
+		return Described{Command: command, Exe: exe, ExeAuthoritative: authoritative, Identity: identity, Gone: gone}
 	})
 	return ProcessTable{
 		Rows:      rows,
@@ -100,4 +116,15 @@ func readTable(sessionID string) (ProcessTable, error) {
 		// etime is whole seconds.
 		ResolutionMs: 1000,
 	}, nil
+}
+
+// macosExePath is pid's executable path from kern.procargs2, the kernel's
+// own record of what was exec'd. False when the kernel will not describe
+// the process (another user's, a system process): callers must not guess.
+func macosExePath(pid uint32) (string, bool) {
+	buffer, err := unix.SysctlRaw("kern.procargs2", int(pid))
+	if err != nil {
+		return "", false
+	}
+	return parseProcArgs2(buffer)
 }
