@@ -895,6 +895,14 @@ func TestEmptyWorkspaceWaitsForExplicitNewBeforeCreatingASession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A path reaches a terminal program as one paste. Typed as keys it costs
+	// a frame for each, and the temporary directory's path is as long as the
+	// host makes it: 74 keys on macOS, where a busy runner drew them in more
+	// time than the wait for the next step allows.
+	paste := func(text string) {
+		t.Helper()
+		write("\x1b[200~" + text + "\x1b[201~")
+	}
 	write(newSessionKey)
 	waitForScreen(t, master, output, "New session · 1/3 target", time.Now().Add(ptyTimeout))
 	// The sole profile is skipped; the fixture has two raw targets to choose
@@ -905,7 +913,7 @@ func TestEmptyWorkspaceWaitsForExplicitNewBeforeCreatingASession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(project)
+	paste(project)
 	write("\r")
 	waitForScreen(t, master, output, "New session · 3/3 review", time.Now().Add(ptyTimeout))
 	write("\r")
@@ -975,7 +983,7 @@ func TestEmptyWorkspaceWaitsForExplicitNewBeforeCreatingASession(t *testing.T) {
 	waitForScreen(t, master, output, "New session · 2/3 local project", time.Now().Add(ptyTimeout))
 	// Hard-won: 10e6a4981: recent launch metadata can prefill the second form before this input.
 	write("\x15")
-	write(project)
+	paste(project)
 	write("\r")
 	waitForScreen(t, master, output, "New session · 3/3 review", time.Now().Add(ptyTimeout))
 	write("\r")
