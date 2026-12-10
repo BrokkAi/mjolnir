@@ -972,50 +972,15 @@ func TestInstallRejectsEntriesOutsideTheWhitelist(t *testing.T) {
 }
 
 func TestStreamingSkillsFingerprint(t *testing.T) {
-	for _, files := range [][]skillFile{nil, {{path: "skills/a/SKILL.md", data: []byte("one")}}, {{path: "skills/a/SKILL.md", data: []byte("one")}, {path: "skills/b/SKILL.md", data: []byte("two")}}} {
+	for _, files := range [][]skillFile{
+		nil,
+		{{path: "skills/a/SKILL.md", data: []byte("one")}},
+		{{path: "skills/a/SKILL.md", data: []byte("one")}, {path: "skills/b/SKILL.md", data: []byte("two")}},
+	} {
 		archive := skillsArchiveOf(files)
 		want := sha256.Sum256(archive.Encode(SkillsArchiveFormatPlain))
-		copy := archive
-		if got := archive.Fingerprint(); got != LowerHex(want[:]) || copy.Fingerprint() != got {
-			t.Fatalf("fingerprint %s", got)
+		if got := archive.Fingerprint(); got != LowerHex(want[:]) {
+			t.Fatalf("fingerprint %s, want %s", got, LowerHex(want[:]))
 		}
-	}
-}
-
-func TestSkillsGzipCachesTrackContent(t *testing.T) {
-	key := makeSkillsGzipKey(HarnessKindClaude, SkillSourcesForHome(t.TempDir()), SkillsScopeIsolated)
-	data := make([]byte, MaxSkillsArchiveBytes+1024)
-	archive := skillsArchiveOf([]skillFile{{path: "skills/a/SKILL.md", data: data}})
-	if err := archive.ensureFitsCached(SkillsArchiveFormatGzip, "tree", &key); err != nil {
-		t.Fatal(err)
-	}
-	skillsGzipCache.RLock()
-	before := skillsGzipCache.entries[key]
-	skillsGzipCache.RUnlock()
-	if _, err := rand.Read(data); err != nil {
-		t.Fatal(err)
-	}
-	archive = skillsArchiveOf([]skillFile{{path: "skills/a/SKILL.md", data: data}})
-	if err := archive.ensureFitsCached(SkillsArchiveFormatGzip, "tree", &key); err == nil {
-		t.Fatal("incompressible archive should exceed the limit")
-	}
-	skillsGzipCache.RLock()
-	after := skillsGzipCache.entries[key]
-	skillsGzipCache.RUnlock()
-	if before.fingerprint == after.fingerprint || after.compressed <= MaxSkillsArchiveBytes {
-		t.Fatal("archive cache was not refreshed")
-	}
-	path := filepath.Join(t.TempDir(), "skill")
-	file := make([]byte, MaxSkillsFileBytes+1)
-	next := map[string]skillsFileGzipEntry{}
-	if _, bad := SkillsArchiveFormatGzip.contentProblem(path, file, nil, next); bad {
-		t.Fatal("compressible file rejected")
-	}
-	if _, err := rand.Read(file); err != nil {
-		t.Fatal(err)
-	}
-	updated := map[string]skillsFileGzipEntry{}
-	if _, bad := SkillsArchiveFormatGzip.contentProblem(path, file, next, updated); !bad {
-		t.Fatal("incompressible file accepted")
 	}
 }

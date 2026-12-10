@@ -21,7 +21,6 @@
 package core
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -30,7 +29,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/BurntSushi/toml"
 )
@@ -472,146 +470,12 @@ func mergeTables(base map[string]any, layer map[string]any) {
 // ReadCodexProvider is Rust's `codex_provider` function (renamed: the type
 // has the same Go name). It reads the provider from EffectiveConfig; nil when
 // there is no configuration or it names no `model_provider`.
-type codexProviderCacheKey struct {
-	home       string
-	hasOverlay bool
-	overlay    string
-}
-
-type codexProviderCacheEntry struct {
-	hasBase        bool
-	baseSum        [32]byte
-	hasOverlayText bool
-	overlaySum     [32]byte
-	desc           string
-	provider       *CodexProvider
-}
-
-var codexProviderCache = struct {
-	sync.RWMutex
-	retainGen uint64
-	entries   map[codexProviderCacheKey]codexProviderCacheEntry
-}{entries: make(map[codexProviderCacheKey]codexProviderCacheEntry)}
-
-func makeCodexProviderCacheKey(home string, overlay *string) codexProviderCacheKey {
-	key := codexProviderCacheKey{home: home, hasOverlay: overlay != nil}
-	if overlay != nil {
-		key.overlay = *overlay
-	}
-	return key
-}
-
-func codexProviderHasInlineSecret(p *CodexProvider) bool {
-	if p == nil {
-		return false
-	}
-	switch definition := p.Definition.(type) {
-	case CodexProviderDefinitionCustom:
-		return definition.Provider.BearerToken != nil
-	case *CodexProviderDefinitionCustom:
-		return definition != nil && definition.Provider.BearerToken != nil
-	default:
-		return false
-	}
-}
-
-func deleteCodexProviderCacheKey(key codexProviderCacheKey) {
-	codexProviderCache.Lock()
-	delete(codexProviderCache.entries, key)
-	codexProviderCache.Unlock()
-}
-
-// RetainCodexProviderCache drops cached entries for Codex profiles no longer
-// present in profiles, tying cache lifetime to the installed configuration.
-func RetainCodexProviderCache(profiles map[string]HarnessProfile) {
-	keep := make(map[codexProviderCacheKey]struct{}, len(profiles))
-	for _, profile := range profiles {
-		if profile.Kind == HarnessKindCodex {
-			keep[makeCodexProviderCacheKey(profile.Home, profile.CodexProfile)] = struct{}{}
-		}
-	}
-	codexProviderCache.Lock()
-	codexProviderCache.retainGen++
-	for key := range codexProviderCache.entries {
-		if _, ok := keep[key]; !ok {
-			delete(codexProviderCache.entries, key)
-		}
-	}
-	codexProviderCache.Unlock()
-}
-
-func cloneCodexProvider(p *CodexProvider) *CodexProvider {
-	if p == nil {
-		return nil
-	}
-	cloneString := func(p *string) *string {
-		if p == nil {
-			return nil
-		}
-		v := *p
-		return &v
-	}
-	result := *p
-	result.ModelCatalogJSON = cloneString(p.ModelCatalogJSON)
-	switch definition := p.Definition.(type) {
-	case CodexProviderDefinitionCustom:
-		definition.Provider.EnvKey = cloneString(definition.Provider.EnvKey)
-		definition.Provider.BearerToken = cloneString(definition.Provider.BearerToken)
-		result.Definition = definition
-	case *CodexProviderDefinitionCustom:
-		if definition != nil {
-			d := *definition
-			d.Provider.EnvKey = cloneString(d.Provider.EnvKey)
-			d.Provider.BearerToken = cloneString(d.Provider.BearerToken)
-			result.Definition = &d
-		}
-	case *CodexProviderDefinitionBuiltIn:
-		if definition != nil {
-			d := *definition
-			result.Definition = &d
-		}
-	}
-	return &result
-}
-
 func ReadCodexProvider(home string, overlay *string) (*CodexProvider, error) {
-	key := makeCodexProviderCacheKey(home, overlay)
-	codexProviderCache.RLock()
-	startGen := codexProviderCache.retainGen
-	cached, ok := codexProviderCache.entries[key]
-	codexProviderCache.RUnlock()
-	files, err := ConfigFilesRead(home, overlay)
-	if err != nil {
-		deleteCodexProviderCacheKey(key)
+	text, err := EffectiveConfig(home, overlay)
+	if err != nil || text == nil {
 		return nil, err
 	}
-	entry := codexProviderCacheEntry{hasBase: files.Base != nil, desc: DescribeConfig(home, overlay)}
-	if files.Base != nil {
-		entry.baseSum = sha256.Sum256([]byte(*files.Base))
-	}
-	if files.Overlay != nil && files.Overlay.Text != nil {
-		entry.hasOverlayText = true
-		entry.overlaySum = sha256.Sum256([]byte(*files.Overlay.Text))
-	}
-	if ok && entry.hasBase == cached.hasBase && entry.baseSum == cached.baseSum && entry.hasOverlayText == cached.hasOverlayText && entry.overlaySum == cached.overlaySum && entry.desc == cached.desc {
-		return cloneCodexProvider(cached.provider), nil
-	}
-	text, err := files.Layer(home)
-	var provider *CodexProvider
-	if err == nil && text != nil {
-		provider, err = ParseConfig(*text, entry.desc)
-	}
-	if err != nil || (!key.hasOverlay && !entry.hasBase) || (key.hasOverlay && !entry.hasOverlayText) || codexProviderHasInlineSecret(provider) {
-		deleteCodexProviderCacheKey(key)
-		return provider, err
-	}
-	entry.provider = cloneCodexProvider(provider)
-	codexProviderCache.Lock()
-	if codexProviderCache.retainGen == startGen {
-		codexProviderCache.entries[key] = entry
-	}
-	codexProviderCache.Unlock()
-	return cloneCodexProvider(provider), nil
+	return ParseConfig(*text, DescribeConfig(home, overlay))
 }
 
 // ParseConfig parses the text of a Codex `config.toml`. path names it in

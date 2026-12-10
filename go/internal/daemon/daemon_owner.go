@@ -603,8 +603,6 @@ func (r *runtimeStateOwner) installConfig(config core.Config) *async.OneshotRece
 	if !reflect.DeepEqual(r.controllerField.Config, config) {
 		r.configSnapshot = core.NewSharedSnapshot(config)
 		r.controllerField.Config = config
-		core.RetainCodexProviderCache(config.Profiles)
-		core.RetainSkillsGzipCache(config.Profiles)
 		// Role protection is classified from global config at refresh
 		// time; wake the telemetry task so the edit applies now.
 		r.quotaReserveRefresh.NotifyOne()

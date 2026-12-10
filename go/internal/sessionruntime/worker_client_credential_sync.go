@@ -2283,7 +2283,7 @@ func CollectCanonicalSkills(target *core.CredentialSyncTarget) *CanonicalSkills 
 			localhost = isolated
 		} else {
 			isolated = async.Result[core.SkillsArchive]{Value: archive}
-			scoped, err := archive.ForSessionFromSources(target.Harness, target.SkillSources, core.SkillsScopeLocalhost, format)
+			scoped, err := archive.ForSession(target.Harness, core.SkillsScopeLocalhost, format)
 			if err != nil {
 				localhost = async.Result[core.SkillsArchive]{Err: errors.New(err.Error())}
 			} else {

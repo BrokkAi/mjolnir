@@ -383,9 +383,13 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 	}
 	unreachable := map[string]*unreachableMachine{}
 	path := currentEnvPath()
+	hasLocalEngine := false
 	for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
 		target := config.Targets[id]
 		engine := localEngineName(target)
+		if _, found := targets.LocalEngineCommand(target); found {
+			hasLocalEngine = true
+		}
 		installedMissing := engines.runtimeMissing(target, path)
 		if installedMissing {
 			projection.UninstalledEngines[id] = struct{}{}
@@ -496,6 +500,11 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		})
 		projection.MachinesWithoutRuntime[name] = reason
 		projection.TargetNotes = append(projection.TargetNotes, note)
+	}
+	if !hasLocalEngine {
+		engines.checkedAt = nil
+		engines.path = nil
+		engines.missing = nil
 	}
 	return projection
 }
