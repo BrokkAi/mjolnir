@@ -55,8 +55,14 @@ go-dev vet
 === go directory option (transcript row) ===
 go test
 
-=== go attached directory option (transcript row) ===
+=== go double-dash directory option (transcript row) ===
 go build
+
+=== go double-dash equals directory option (transcript row) ===
+go vet
+
+=== go invalid attached directory option (transcript row) ===
+go
 
 === go module command (transcript row) ===
 go mod tidy
@@ -81,6 +87,102 @@ golangci-lint run
 
 === golangci-lint argv command (transcript row) ===
 golangci-lint fmt
+
+=== go dry-run tool command (transcript row) ===
+go tool pprof
+
+=== go-dev dry-run tool command (transcript row) ===
+go-dev tool pprof
+
+=== CMake build (transcript row) ===
+cmake --build
+
+=== CMake install (transcript row) ===
+cmake --install
+
+=== CMake workflow (transcript row) ===
+cmake --workflow
+
+=== Make target (transcript row) ===
+make test
+
+=== Ninja target (transcript row) ===
+ninja install
+
+=== Meson subprojects (transcript row) ===
+meson subprojects download
+
+=== Conan profile (transcript row) ===
+conan profile detect
+
+=== vcpkg install (transcript row) ===
+vcpkg install
+
+=== dotnet build (transcript row) ===
+dotnet build
+
+=== dotnet tools (transcript row) ===
+dotnet tool restore
+
+=== NuGet restore (transcript row) ===
+nuget restore
+
+=== Maven test (transcript row) ===
+mvnw test
+
+=== Gradle Kotlin build (transcript row) ===
+gradlew build
+
+=== Ant target (transcript row) ===
+ant compile
+
+=== npx executable (transcript row) ===
+npx tsc
+
+=== Corepack package manager (transcript row) ===
+corepack pnpm install
+
+=== Deno task (transcript row) ===
+deno task check
+
+=== Composer install (transcript row) ===
+composer install
+
+=== Poetry environment (transcript row) ===
+poetry env info
+
+=== Pipenv sync (transcript row) ===
+pipenv sync
+
+=== Conda environment (transcript row) ===
+conda env list
+
+=== Hatch environment (transcript row) ===
+hatch env show
+
+=== PDM sync (transcript row) ===
+pdm sync
+
+=== Ruby Bundler (transcript row) ===
+bundle exec rspec
+
+=== Ruby gems (transcript row) ===
+gem install
+
+=== Rake task (transcript row) ===
+rake db:migrate
+
+=== Rails generator (transcript row) ===
+rails generate model
+
+=== Scala sbt (transcript row) ===
+sbt compile
+
+=== Scala CLI (transcript row) ===
+scala-cli test
+
+=== Coursier fetch (transcript row) ===
+cs fetch
 
 === gh registered namespace (transcript row) ===
 gh pr list

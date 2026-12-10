@@ -1246,6 +1246,10 @@ invocations:
 				break invocations
 			}
 			if argument.value == "--" || strings.HasPrefix(argument.value, "-") {
+				if basename == "cmake" && slices.Contains([]string{"--build", "--install", "--workflow"}, argument.value) {
+					firstVerb = argument.value
+					break
+				}
 				if consumed, ok := knownOptionArguments(basename, nil, arguments, index); ok {
 					index += consumed
 					continue
@@ -1314,20 +1318,17 @@ invocations:
 		words = append(words, firstVerb)
 
 		if allowsSecondVerb(basename, firstVerb) {
-			// Clap's global options may also precede a group's subcommand.
-			if basename == "mj" {
-				group := firstVerb
-				for index+1 < len(arguments) {
-					argument := arguments[index+1]
-					if !argument.literal || !strings.HasPrefix(argument.value, "-") {
-						break
-					}
-					consumed, ok := knownOptionArguments("mj", &group, arguments, index+1)
-					if !ok {
-						break
-					}
-					index += consumed
+			group := firstVerb
+			for index+1 < len(arguments) {
+				argument := arguments[index+1]
+				if !argument.literal || !strings.HasPrefix(argument.value, "-") {
+					break
 				}
+				consumed, ok := knownOptionArguments(basename, &group, arguments, index+1)
+				if !ok {
+					break
+				}
+				index += consumed
 			}
 		}
 		if allowsSecondVerb(basename, firstVerb) && index+1 < len(arguments) {
@@ -1403,6 +1404,12 @@ func isSummaryExecutable(basename string) bool {
 	case "git", "gh", "cargo", "rustup", "npm", "pnpm", "yarn", "bun", "uv", "pip", "pip3",
 		"docker", "podman", "nice", "timeout", "ssh", "mbx", "mj", "tmux", "go", "go-dev", "golangci-lint":
 		return true
+	case "make", "gmake", "cmake", "ninja", "meson", "conan", "vcpkg",
+		"dotnet", "nuget", "mvn", "mvnw", "gradle", "gradlew", "ant",
+		"npx", "corepack", "deno", "composer", "artisan",
+		"poetry", "pipenv", "conda", "mamba", "hatch", "rye", "pdm",
+		"bundle", "bundler", "gem", "rake", "rails", "sbt", "scala", "scala-cli", "cs":
+		return true
 	}
 	return false
 }
@@ -1447,6 +1454,28 @@ func allowsSecondVerb(basename, firstVerb string) bool {
 		return in("component", "override", "target", "toolchain")
 	case "go", "go-dev":
 		return in("mod", "work", "tool")
+	case "dotnet":
+		return in("nuget", "tool", "sln", "workload", "new")
+	case "meson":
+		return firstVerb == "subprojects"
+	case "conan":
+		return in("cache", "config", "profile", "remote")
+	case "corepack":
+		return in("npm", "pnpm", "yarn")
+	case "deno":
+		return firstVerb == "task"
+	case "poetry":
+		return in("cache", "env", "self", "source")
+	case "conda", "mamba":
+		return firstVerb == "env"
+	case "hatch":
+		return in("env", "python")
+	case "pdm":
+		return in("cache", "python", "self", "venv")
+	case "bundle", "bundler":
+		return firstVerb == "exec"
+	case "rails":
+		return in("generate", "destroy")
 	}
 	return false
 }
@@ -1522,8 +1551,6 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 	switch basename {
 	case "git":
 		attachedShortValue = hasAnyPrefix("-C", "-c")
-	case "go":
-		attachedShortValue = hasAnyPrefix("-C")
 	case "gh":
 		attachedShortValue = hasAnyPrefix("-R")
 	case "docker", "podman":
@@ -1542,7 +1569,7 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 		takesValue = isOneOf("-C", "-c", "--config-env", "--exec-path", "--git-dir", "--namespace",
 			"--super-prefix", "--work-tree")
 	case "go":
-		takesValue = isOneOf("-C")
+		takesValue = isOneOf("-C", "--C")
 	case "gh":
 		takesValue = isOneOf("-R", "--hostname", "--repo", "--jq", "--template")
 	case "cargo":
@@ -1596,6 +1623,8 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 		knownFlag = optionName == "--no-splash" || (group != nil && *group == "ui" && optionName == "--json")
 	case "tmux":
 		knownFlag = isOneOf("-2", "-C", "-CC", "-D", "-l", "-N", "-u", "-v")
+	case "go", "go-dev":
+		knownFlag = group != nil && *group == "tool" && optionName == "-n"
 	case "timeout":
 		knownFlag = isOneOf("-f", "--foreground", "-p", "--preserve-status", "-v", "--verbose")
 	}
