@@ -3251,7 +3251,7 @@ func TestClipboardAndAttachmentResultsFollowTheLiveComposerAcrossRegistrationAnd
 		staging:    true,
 		result:     ClipboardContentImage{Image: activeTestReferenceImage(t)},
 	}
-	launch.beginSubmission("accepted-before-parking", SubmissionKindPrompt, PromptPayloadText("already accepted"), "Sending")
+	launch.beginSubmission("accepted-before-parking", SubmissionKindPrompt, PromptPayloadText("already accepted"), pendingSending)
 	launch.AdoptSessionID("test-clipboard-owner")
 	saved := launch.Draft()
 	unrelated := clipboardTestChat(t)
@@ -3407,7 +3407,7 @@ func TestRefusedStartupImagesMergeWithoutRetiringNewerPendingAttachmentJobs(t *t
 
 func TestLatePromptRefusalFromAParkedWorkerViewReachesTheLiveComposer(t *testing.T) {
 	workerView := clipboardTestChat(t)
-	workerView.beginSubmission("parked-command", SubmissionKindPrompt, PromptPayloadText("old prompt"), "Sending")
+	workerView.beginSubmission("parked-command", SubmissionKindPrompt, PromptPayloadText("old prompt"), pendingSending)
 	workerView.setInput("newer text")
 	config := activeVersionZeroConfig(t)
 	standby := ChatStateStandby("test-parked-result", &config, SessionHeaderIdentity{}, NewNotices())
@@ -3595,7 +3595,7 @@ func TestNativeAcknowledgementsSurviveDroppingTheViewThatSubmittedThem(t *testin
 				payload = PromptPayloadText("/plan original prompt")
 				commandID = "native-plan-prompt"
 			}
-			source.beginSubmission(commandID, SubmissionKindPrompt, payload, "Sending")
+			source.beginSubmission(commandID, SubmissionKindPrompt, payload, pendingSending)
 			if plan {
 				followup := "original prompt"
 				activeSendOperation(t, source, chatRemoteOperationPlanCommand{
@@ -3883,7 +3883,7 @@ func TestDeliveredSubmissionDisappearsWhenComposerArrivesAfterSnapshot(t *testin
 	for _, queuedDelivery := range []bool{false, true} {
 		for _, unconfirmed := range []bool{false, true} {
 			source := clipboardTestChat(t)
-			source.beginSubmission("delivered-before-attach", SubmissionKindPrompt, PromptPayloadText("already delivered"), "Sending")
+			source.beginSubmission("delivered-before-attach", SubmissionKindPrompt, PromptPayloadText("already delivered"), pendingSending)
 			if unconfirmed {
 				source.applyRemoteResult(chatRemoteResultDeliveryUnconfirmed{
 					CommandID: "delivered-before-attach",
@@ -4060,7 +4060,7 @@ func TestGoldenUnconfirmedSubmissionPrecedesNewerTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	chat := activeOpenChat(t, handle, nil, fixture.Control, SessionHeaderIdentity{}, "")
-	chat.beginSubmission("unconfirmed-original", SubmissionKindPrompt, PromptPayloadText("Prompt whose acknowledgement was lost"), "Sending")
+	chat.beginSubmission("unconfirmed-original", SubmissionKindPrompt, PromptPayloadText("Prompt whose acknowledgement was lost"), pendingSending)
 	chat.applyRemoteResult(chatRemoteResultDeliveryUnconfirmed{
 		CommandID: "unconfirmed-original",
 		Error:     "Connection reset by peer (os error 104)",
