@@ -105,6 +105,13 @@ func pseudoText(message string) string {
 	}
 	start := strings.Index(message, body)
 	lead, trail := message[:start], message[start+len(body):]
+	// A message that wraps an error ends with ": %w" in every language
+	// (core.ErrorChain cuts the chain there), so the marks close before it.
+	body, wrapped := strings.CutSuffix(body, ": %w")
+	suffix := ""
+	if wrapped {
+		suffix = ": %w"
+	}
 
 	var out strings.Builder
 	letters := 0
@@ -125,5 +132,5 @@ func pseudoText(message string) string {
 		out.WriteByte(' ')
 		out.WriteString(strings.Repeat("~", padding))
 	}
-	return lead + "[" + out.String() + "]" + trail
+	return lead + "[" + out.String() + "]" + suffix + trail
 }

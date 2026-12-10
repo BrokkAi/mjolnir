@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
@@ -70,6 +71,8 @@ func (args *eventsArgs) bind(cmd *cobra.Command, run func() error) {
 // events follows durable session events as line-delimited JSON, following
 // the daemon across an upgrade handoff from the cursor its stream reached.
 func events(ctx context.Context, args eventsArgs, requestedWorkspace *string) error {
+	// The output is line-delimited JSON for programs, and so are its errors.
+	speakEnglish()
 	workspaceID := args.workspaceID
 	if workspaceID == nil && requestedWorkspace != nil {
 		id, err := resolveStoreWorkspace(ctx, requestedWorkspace)
@@ -116,7 +119,7 @@ func events(ctx context.Context, args eventsArgs, requestedWorkspace *string) er
 				if read > 0 {
 					decoded, err := decoder.push(buffer[:read])
 					if err != nil {
-						return 0, fmt.Errorf("decode event stream; resume with --after-seq %d: %w", resumeFrom(), err)
+						return 0, l10n.Errorf("decode event stream; resume with --after-seq %d: %w", resumeFrom(), err)
 					}
 					for _, event := range decoded {
 						line, err := core.SerdeJSON(event)
@@ -140,9 +143,9 @@ func events(ctx context.Context, args eventsArgs, requestedWorkspace *string) er
 					return 0, errInterrupted
 				}
 				if errors.Is(readErr, io.EOF) {
-					return 0, fmt.Errorf("event stream ended; resume with --after-seq %d", resumeFrom())
+					return 0, l10n.Errorf("event stream ended; resume with --after-seq %d", resumeFrom())
 				}
-				return 0, fmt.Errorf("event stream interrupted; resume with --after-seq %d: %w", resumeFrom(), readErr)
+				return 0, l10n.Errorf("event stream interrupted; resume with --after-seq %d: %w", resumeFrom(), readErr)
 			}
 		}()
 		if errors.Is(err, errInterrupted) {
@@ -154,7 +157,7 @@ func events(ctx context.Context, args eventsArgs, requestedWorkspace *string) er
 		// The daemon is being replaced. It named the cursor its stream
 		// reached, so the next daemon's stream continues from there and no
 		// event is lost or printed twice.
-		fmt.Fprintln(os.Stderr, "The Mjolnir daemon is being replaced by an upgrade; following the new daemon.")
+		fmt.Fprintln(os.Stderr, l10n.T("The Mjolnir daemon is being replaced by an upgrade; following the new daemon."))
 		lastSeq = &resume
 		if api, err = followHandoff(ctx, eventsContinuation(&filter, lastSeq)); err != nil {
 			return err
@@ -163,7 +166,7 @@ func events(ctx context.Context, args eventsArgs, requestedWorkspace *string) er
 }
 
 // errInterrupted ends a stream the person stopped with Ctrl-C.
-var errInterrupted = errors.New("interrupted")
+var errInterrupted = errors.New("interrupted") //l10n:ignore sentinel that ends the stream quietly; it is never shown
 
 // newArgs are the arguments of `mj new`.
 type newArgs struct {
@@ -418,7 +421,7 @@ func callingSession() (*string, error) {
 		return nil, nil
 	}
 	if !utf8.ValidString(value) {
-		return nil, errors.New("MJ_SESSION_ID is not valid Unicode")
+		return nil, l10n.Errorf("MJ_SESSION_ID is not valid Unicode")
 	}
 	return &value, nil
 }
@@ -428,6 +431,9 @@ func callingSession() (*string, error) {
 // from inside a session it is that session's labelled message to another
 // session or to one of its own sub-agents.
 func message(ctx context.Context, args messageArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	sender, err := callingSession()
 	if err != nil {
 		return err
@@ -437,7 +443,7 @@ func message(ctx context.Context, args messageArgs) error {
 		return err
 	}
 	if text == nil {
-		return errors.New("pass the message text, --prompt-file, or `-` to read standard input")
+		return l10n.Errorf("pass the message text, --prompt-file, or `-` to read standard input")
 	}
 	fromTheUser := sender == nil
 	requestID := ""
@@ -460,11 +466,11 @@ func message(ctx context.Context, args messageArgs) error {
 	}
 	switch {
 	case response.TurnID != nil && fromTheUser:
-		fmt.Printf("turn %d\n", *response.TurnID)
+		fmt.Printf("turn %d\n", *response.TurnID) //l10n:ignore the documented answer of `mj message` that callers read; `--json` is the structured form
 	case response.TurnID != nil:
-		fmt.Printf("message queued for session %s as turn %d\n", response.SessionID, *response.TurnID)
+		fmt.Println(l10n.F("message queued for session %s as turn %d", response.SessionID, *response.TurnID))
 	default:
-		fmt.Printf("message queued for session %s\n", response.SessionID)
+		fmt.Println(l10n.F("message queued for session %s", response.SessionID))
 	}
 	return nil
 }
@@ -489,11 +495,11 @@ func event(ctx context.Context, args eventArgs) error {
 	if err != nil {
 		return err
 	}
-	queued := "already queued"
 	if response.Inserted {
-		queued = "queued"
+		fmt.Println(l10n.F("queued event %s for session %s", response.Key, args.session))
+	} else {
+		fmt.Println(l10n.F("already queued event %s for session %s", response.Key, args.session))
 	}
-	fmt.Printf("%s event %s for session %s\n", queued, response.Key, args.session)
 	return nil
 }
 
@@ -577,7 +583,7 @@ func parseTranscriptRole(value string) (core.TranscriptRole, error) {
 	}
 	var role core.TranscriptRole
 	if err := json.Unmarshal(encoded, &role); err != nil || !slices.Contains(transcriptRoles, role) {
-		return "", fmt.Errorf("unknown transcript role %s; expected user, agent, message, thought, tool, terminal, plan, plan_proposal, or system", core.RustDebugString(value))
+		return "", l10n.Errorf("unknown transcript role %s; expected user, agent, message, thought, tool, terminal, plan, plan_proposal, or system", core.RustDebugString(value))
 	}
 	return role, nil
 }
@@ -602,7 +608,7 @@ func requestedTranscriptRoles(args *transcriptArgs) ([]core.TranscriptRole, erro
 	if args.finishedOnly {
 		for _, role := range args.role {
 			if role != core.TranscriptRoleAgent {
-				return nil, errors.New("--finished-only can only be combined with --role agent")
+				return nil, l10n.Errorf("--finished-only can only be combined with --role agent")
 			}
 		}
 		return []core.TranscriptRole{core.TranscriptRoleAgent}, nil
@@ -652,6 +658,9 @@ func (args *usageArgs) bind(cmd *cobra.Command, run func() error) {
 
 // usage reads recorded token usage and coverage.
 func usage(ctx context.Context, args usageArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -668,7 +677,7 @@ func usage(ctx context.Context, args usageArgs) error {
 		return nil
 	}
 	if args.session == nil {
-		return errors.New("usage requires --session or --parent")
+		return l10n.Errorf("usage requires --session or --parent")
 	}
 	page, err := api.usage(ctx, *args.session, args.afterSeq, args.limit)
 	if err != nil {
@@ -877,6 +886,9 @@ func (args *respondArgs) bind(cmd *cobra.Command, run func() error) {
 // putFile atomically uploads a file, or standard input, to an idle session
 // workspace.
 func putFile(ctx context.Context, args putFileArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	var body io.Reader
 	var contentLength *uint64
 	if args.source == "-" {
@@ -884,12 +896,12 @@ func putFile(ctx context.Context, args putFileArgs) error {
 	} else {
 		file, err := os.Open(args.source)
 		if err != nil {
-			return fmt.Errorf("open %s: %w", args.source, err)
+			return l10n.Errorf("open %s: %w", args.source, err)
 		}
 		defer file.Close()
 		info, err := file.Stat()
 		if err != nil {
-			return fmt.Errorf("inspect %s: %w", args.source, err)
+			return l10n.Errorf("inspect %s: %w", args.source, err)
 		}
 		body = file
 		if info.Mode().IsRegular() {
@@ -908,12 +920,14 @@ func putFile(ctx context.Context, args putFileArgs) error {
 	if args.json {
 		return printJSON(written)
 	}
-	fmt.Printf("wrote %d bytes to %s\n", written.Bytes, written.Path)
+	fmt.Println(l10n.F("wrote %d bytes to %s", written.Bytes, written.Path))
 	return nil
 }
 
 // elicitations prints a session's structured input requests as JSON.
 func elicitations(ctx context.Context, args elicitationsArgs) error {
+	// The output is JSON for programs, and so are its errors.
+	speakEnglish()
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -932,16 +946,16 @@ func respond(ctx context.Context, args respondArgs) error {
 		return err
 	}
 	if text == nil {
-		return errors.New("provide a JSON response or --response-file")
+		return l10n.Errorf("provide a JSON response or --response-file")
 	}
 	// serde_json reads the text before the type does: what is not JSON is
 	// refused in its words, with the line and column.
 	if err := core.SerdeJSONValueError([]byte(*text)); err != nil {
-		return fmt.Errorf("parse elicitation response JSON: %w", err)
+		return l10n.Errorf("parse elicitation response JSON: %w", err)
 	}
 	var response core.ElicitationResponse
 	if err := json.Unmarshal([]byte(*text), &response); err != nil {
-		return fmt.Errorf("parse elicitation response JSON: %w", err)
+		return l10n.Errorf("parse elicitation response JSON: %w", err)
 	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
@@ -950,7 +964,7 @@ func respond(ctx context.Context, args respondArgs) error {
 	if err := api.respondElicitation(ctx, args.session, args.elicitation, &response); err != nil {
 		return err
 	}
-	fmt.Println("response accepted")
+	fmt.Println(l10n.T("response accepted"))
 	return nil
 }
 
@@ -1136,6 +1150,9 @@ type stopTaskReport struct {
 // stopTask stops a session's background task, or all tasks the worker can
 // stop.
 func stopTask(ctx context.Context, args stopTaskArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -1150,20 +1167,20 @@ func stopTask(ctx context.Context, args stopTaskArgs) error {
 		}
 	} else {
 		for _, id := range report.AcceptedTaskIDs {
-			fmt.Printf("stop accepted for background task %s in %s\n", id, report.SessionID)
+			fmt.Println(l10n.F("stop accepted for background task %s in %s", id, report.SessionID))
 		}
 		for _, id := range report.SkippedTaskIDs {
-			fmt.Printf("background task %s cannot be stopped by this worker; skipped\n", id)
+			fmt.Println(l10n.F("background task %s cannot be stopped by this worker; skipped", id))
 		}
 		for _, id := range sortedKeys(report.Failures) {
-			fmt.Fprintf(os.Stderr, "background task %s: %s\n", id, report.Failures[id])
+			fmt.Fprintln(os.Stderr, l10n.F("background task %s: %s", id, report.Failures[id]))
 		}
 		if len(report.AcceptedTaskIDs) == 0 && len(report.Failures) == 0 {
-			fmt.Printf("no stoppable background tasks in %s\n", report.SessionID)
+			fmt.Println(l10n.F("no stoppable background tasks in %s", report.SessionID))
 		}
 	}
 	if len(report.Failures) > 0 {
-		return fmt.Errorf("could not stop %d background task(s)", len(report.Failures))
+		return l10n.Errorf("could not stop %d background task(s)", len(report.Failures))
 	}
 	return nil
 }
@@ -1184,7 +1201,7 @@ func stopTasks(ctx context.Context, api *apiClient, args *stopTaskArgs) (stopTas
 			return stopTaskReport{}, err
 		}
 		if session == nil {
-			return stopTaskReport{}, fmt.Errorf("unknown session %s", args.session)
+			return stopTaskReport{}, l10n.Errorf("unknown session %s", args.session)
 		}
 		for _, task := range session.BackgroundTasks {
 			if task.CanStop {
@@ -1195,7 +1212,7 @@ func stopTasks(ctx context.Context, api *apiClient, args *stopTaskArgs) (stopTas
 		}
 	} else {
 		if args.taskID == nil {
-			return stopTaskReport{}, errors.New("name a task id or use --all")
+			return stopTaskReport{}, l10n.Errorf("name a task id or use --all")
 		}
 		taskIDs = []string{*args.taskID}
 	}
@@ -1313,6 +1330,9 @@ func (args *noticesArgs) bind(cmd *cobra.Command, run func() error) {
 // notices reads recent cleanup notices, including after a session was
 // destroyed.
 func notices(ctx context.Context, args noticesArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -1325,7 +1345,7 @@ func notices(ctx context.Context, args noticesArgs) error {
 		return printJSON(notices)
 	}
 	if len(notices) == 0 {
-		fmt.Printf("No cleanup notices are currently retained for %s. Notices can arrive while destruction runs; they are kept in the current daemon's recent notice history.\n", args.session)
+		fmt.Println(l10n.F("No cleanup notices are currently retained for %s. Notices can arrive while destruction runs; they are kept in the current daemon's recent notice history.", args.session))
 	}
 	for _, notice := range notices {
 		fmt.Println(core.SanitizeTerminalText(notice.Text))
@@ -1459,6 +1479,9 @@ func (args *workspaceCreateArgs) bind(cmd *cobra.Command, run func() error) {
 
 // workspacesList lists the workspaces sessions can be created in.
 func workspacesList(ctx context.Context, args workspacesListArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -1470,13 +1493,15 @@ func workspacesList(ctx context.Context, args workspacesListArgs) error {
 	if args.json {
 		return printJSON(list)
 	}
-	idWidth := 2
+	idHeader, sessionsHeader, nameHeader := l10n.T("ID"), l10n.T("SESSIONS"), l10n.T("NAME")
+	idWidth, sessionsWidth := utf8.RuneCountInString(idHeader), utf8.RuneCountInString(sessionsHeader)
 	for _, workspace := range list.Workspaces {
 		idWidth = max(idWidth, utf8.RuneCountInString(workspace.ID))
+		sessionsWidth = max(sessionsWidth, len(strconv.FormatUint(workspace.SessionCount, 10)))
 	}
-	fmt.Printf("%s  SESSIONS  NAME\n", padRight("ID", idWidth))
+	fmt.Printf("%s  %s  %s\n", padRight(idHeader, idWidth), padRight(sessionsHeader, sessionsWidth), nameHeader)
 	for _, workspace := range list.Workspaces {
-		fmt.Printf("%s  %8d  %s\n", padRight(workspace.ID, idWidth), workspace.SessionCount, core.SanitizeTerminalText(workspace.Name))
+		fmt.Printf("%s  %*d  %s\n", padRight(workspace.ID, idWidth), sessionsWidth, workspace.SessionCount, core.SanitizeTerminalText(workspace.Name))
 	}
 	return nil
 }
@@ -1490,6 +1515,9 @@ func padRight(text string, width int) string {
 // workspacesCreate creates a workspace, or selects the one that already
 // carries the name.
 func workspacesCreate(ctx context.Context, args workspaceCreateArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -1501,7 +1529,7 @@ func workspacesCreate(ctx context.Context, args workspaceCreateArgs) error {
 	if args.json {
 		return printJSON(created)
 	}
-	fmt.Printf("workspace %s  %s\n", created.Workspace.ID, core.SanitizeTerminalText(created.Workspace.Name))
+	fmt.Println(l10n.F("workspace %s  %s", created.Workspace.ID, core.SanitizeTerminalText(created.Workspace.Name)))
 	return nil
 }
 
@@ -1524,16 +1552,16 @@ func newSubagentPolicy(args *newArgs) (*core.SubagentPolicy, error) {
 // they name none.
 func oracleOverride(model, effort, enabled *string) (*core.SubagentChoice, error) {
 	if effort != nil && model == nil {
-		return nil, errors.New("--subagent-oracle-effort requires --subagent-oracle")
+		return nil, l10n.Errorf("--subagent-oracle-effort requires --subagent-oracle")
 	}
 	if effort != nil && *effort == "adaptive" {
-		return nil, errors.New("adaptive oracle effort is not supported")
+		return nil, l10n.Errorf("adaptive oracle effort is not supported")
 	}
 	if model != nil && enabled != nil && *enabled == "disabled" {
-		return nil, errors.New("--subagent-oracle cannot be used with --oracle disabled")
+		return nil, l10n.Errorf("--subagent-oracle cannot be used with --oracle disabled")
 	}
 	if model != nil && strings.TrimSpace(*model) == "" {
-		return nil, errors.New("--subagent-oracle requires a model name")
+		return nil, l10n.Errorf("--subagent-oracle requires a model name")
 	}
 	if model == nil {
 		return nil, nil
@@ -1547,26 +1575,25 @@ func subagentPolicy(
 	mode, straightforward, straightforwardEffort, subtle, subtleEffort, retiredModel, retiredEffort *string,
 	orchestrators bool,
 ) (*core.SubagentPolicy, error) {
-	const remedy = "Configure [subagents.straightforward] and optionally [subagents.subtle] in config.toml or TUI Settings -> Sub-agents"
 	is := func(value *string, text string) bool { return value != nil && *value == text }
 	if retiredModel != nil || retiredEffort != nil {
-		return nil, errors.New("--subagent-model and --subagent-effort are retired; use --subagent-straightforward, --subagent-straightforward-effort, --subagent-subtle, and --subagent-subtle-effort")
+		return nil, l10n.Errorf("--subagent-model and --subagent-effort are retired; use --subagent-straightforward, --subagent-straightforward-effort, --subagent-subtle, and --subagent-subtle-effort")
 	}
 	if straightforwardEffort != nil && straightforward == nil {
-		return nil, errors.New("--subagent-straightforward-effort requires --subagent-straightforward")
+		return nil, l10n.Errorf("--subagent-straightforward-effort requires --subagent-straightforward")
 	}
 	if subtleEffort != nil && subtle == nil {
-		return nil, errors.New("--subagent-subtle-effort requires --subagent-subtle")
+		return nil, l10n.Errorf("--subagent-subtle-effort requires --subagent-subtle")
 	}
 	if is(straightforwardEffort, "adaptive") || is(subtleEffort, "adaptive") {
-		return nil, errors.New("adaptive sub-agent effort is not supported")
+		return nil, l10n.Errorf("adaptive sub-agent effort is not supported")
 	}
 	if orchestrators && (is(mode, "native") || is(mode, "none")) {
-		return nil, errors.New("--orchestrators requires Mjolnir delegation (--subagents mjolnir)")
+		return nil, l10n.Errorf("--orchestrators requires Mjolnir delegation (--subagents mjolnir)")
 	}
 	if straightforward != nil || subtle != nil || orchestrators && mode == nil {
 		if mode != nil && *mode != "mjolnir" {
-			return nil, errors.New("per-type sub-agent overrides require --subagents mjolnir or an omitted --subagents")
+			return nil, l10n.Errorf("per-type sub-agent overrides require --subagents mjolnir or an omitted --subagents")
 		}
 		policy := &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: orchestrators}
 		if straightforward != nil {
@@ -1589,12 +1616,8 @@ func subagentPolicy(
 	case "none":
 		return &core.SubagentPolicy{Mode: core.SubagentPolicyNone}, nil
 	}
-	return nil, fmt.Errorf("unknown subagents mode %s; use native, mjolnir or none. %s", core.RustDebugString(*mode), remedy)
+	return nil, l10n.Errorf("unknown subagents mode %s; use native, mjolnir or none. Configure [subagents.straightforward] and optionally [subagents.subtle] in config.toml or TUI Settings -> Sub-agents", core.RustDebugString(*mode))
 }
-
-// turnReviewRemoved is said when a session asks for the review mode that was
-// removed.
-const turnReviewRemoved = "Per-turn review was removed. Use `--review push`, or omit `--review` to review before push when reviewers are configured."
 
 // newSessionReview is the session's review overrides, or nil to follow all
 // of `[review]`.
@@ -1606,7 +1629,7 @@ func newSessionReview(args *newArgs) (core.SessionReview, error) {
 // nil follows all of `[review]`.
 func sessionReview(trigger *string, choices []string) (core.SessionReview, error) {
 	if len(choices) > core.MaxReviewers {
-		return nil, errors.New("at most three --reviewer values are allowed")
+		return nil, l10n.Errorf("at most three --reviewer values are allowed")
 	}
 	reviewers := make([]core.SubagentChoice, 0, len(choices))
 	for _, value := range choices {
@@ -1621,7 +1644,7 @@ func sessionReview(trigger *string, choices []string) (core.SessionReview, error
 			}
 		}
 		if strings.TrimSpace(model) == "" {
-			return nil, errors.New("reviewer model must not be empty")
+			return nil, l10n.Errorf("reviewer model must not be empty")
 		}
 		reviewers = append(reviewers, core.SubagentChoice{Model: model, Effort: effort})
 	}
@@ -1641,9 +1664,9 @@ func sessionReview(trigger *string, choices []string) (core.SessionReview, error
 	case "push":
 		return core.SessionReviewPush{Reviewers: listed}, nil
 	case "turn":
-		return nil, errors.New(turnReviewRemoved)
+		return nil, l10n.Errorf("Per-turn review was removed. Use `--review push`, or omit `--review` to review before push when reviewers are configured.")
 	}
-	return nil, fmt.Errorf("unknown --review value %s; use off or push", core.RustDebugString(*trigger))
+	return nil, l10n.Errorf("unknown --review value %s; use off or push", core.RustDebugString(*trigger))
 }
 
 // quickBundleForDirectory makes the quick bundle for a checkout on this
@@ -1651,7 +1674,7 @@ func sessionReview(trigger *string, choices []string) (core.SessionReview, error
 // through this).
 func quickBundleForDirectory(ctx context.Context, directory string) (string, error) {
 	if !utf8.ValidString(directory) {
-		return "", errors.New("project directory must be valid UTF-8")
+		return "", l10n.Errorf("project directory must be valid UTF-8")
 	}
 	daemon, err := ConnectOrStart(ctx)
 	if err != nil {
@@ -1671,6 +1694,9 @@ func quickBundleForDirectory(ctx context.Context, directory string) (string, err
 
 // newSession creates a session and delivers its optional first prompt.
 func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) error {
+	if args.json {
+		speakEnglish()
+	}
 	subagents, err := newSubagentPolicy(&args)
 	if err != nil {
 		return err
@@ -1703,7 +1729,7 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 	var memoryBytes *uint64
 	if args.memoryGiB != nil {
 		if *args.memoryGiB > (1<<64-1)>>30 {
-			return errors.New("--memory-gib is too large")
+			return l10n.Errorf("--memory-gib is too large")
 		}
 		bytes := *args.memoryGiB << 30
 		memoryBytes = &bytes
@@ -1747,9 +1773,9 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 	if args.json {
 		return printJSON(response)
 	}
-	fmt.Printf("session %s\n", response.SessionID)
+	fmt.Printf("session %s\n", response.SessionID) //l10n:ignore the documented answer of `mj new` that callers read; `--json` is the structured form
 	if response.TurnID != nil {
-		fmt.Printf("turn %d\n", *response.TurnID)
+		fmt.Printf("turn %d\n", *response.TurnID) //l10n:ignore the documented answer of `mj new` that callers read; `--json` is the structured form
 	}
 	return nil
 }
@@ -1805,12 +1831,12 @@ func refuseUnknownTarget(named string, targets []server.LaunchTarget) error {
 	}
 	why := ""
 	if named == "localhost" && !core.HostRunsWorkers {
-		why = " A Windows machine runs no sessions itself, so it has no localhost target; run them in a container or on an SSH host."
+		why = l10n.T(" A Windows machine runs no sessions itself, so it has no localhost target; run them in a container or on an SSH host.")
 	}
 	if len(ids) == 0 {
-		return fmt.Errorf("mj new: there is no target named %q.%s This instance has no targets (see `mj hosts`).", named, why)
+		return l10n.Errorf("mj new: there is no target named %q.%s This instance has no targets (see `mj hosts`).", named, why)
 	}
-	return fmt.Errorf("mj new: there is no target named %q.%s Pass --target with one of: %s", named, why, strings.Join(ids, ", "))
+	return l10n.Errorf("mj new: there is no target named %q.%s Pass --target with one of: %s", named, why, strings.Join(ids, ", "))
 }
 
 func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspace *string) (
@@ -1937,13 +1963,13 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 				} else {
 					current, err := os.Getwd()
 					if err != nil {
-						return "", fmt.Errorf("read the current folder: %w", err)
+						return "", l10n.Errorf("read the current folder: %w", err)
 					}
 					path = current
 				}
 				canonical, err := core.Canonicalize(path)
 				if err != nil {
-					return "", fmt.Errorf("open folder %s: %w", path, err)
+					return "", l10n.Errorf("open folder %s: %w", path, err)
 				}
 				return canonical, nil
 			}()
@@ -1968,15 +1994,15 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 				id := listed[0].ID
 				chosenWorkspace = &id
 			case knownEmpty:
-				open = append(open, "--workspace NAME (this instance has none yet. Create one with `mj workspaces create NAME`)")
+				open = append(open, l10n.T("--workspace NAME (this instance has none yet. Create one with `mj workspaces create NAME`)"))
 			case len(listed) == 0:
-				open = append(open, "--workspace NAME (see `mj workspaces`)")
+				open = append(open, l10n.T("--workspace NAME (see `mj workspaces`)"))
 			default:
 				names := make([]string, 0, len(listed))
 				for _, workspace := range listed {
 					names = append(names, workspace.Name)
 				}
-				open = append(open, fmt.Sprintf("--workspace NAME (one of: %s)", strings.Join(names, ", ")))
+				open = append(open, l10n.F("--workspace NAME (one of: %s)", strings.Join(names, ", ")))
 			}
 		}
 	}
@@ -1985,22 +2011,22 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 		switch {
 		case selectedTarget != nil && selectedTarget.RequiresProjectDirectory && local:
 			if path, err := folder(); err != nil {
-				open = append(open, fmt.Sprintf("--project-directory PATH (%s)", err))
+				open = append(open, l10n.F("--project-directory PATH (%s)", err))
 			} else {
 				chosenDirectory = &path
 			}
 		case selectedTarget != nil && selectedTarget.RequiresProjectDirectory:
-			host := "the target host"
 			if selectedTarget.Host != nil {
-				host = *selectedTarget.Host
+				open = append(open, l10n.F("--project-directory PATH (the folder on %s)", *selectedTarget.Host))
+			} else {
+				open = append(open, l10n.T("--project-directory PATH (the folder on the target host)"))
 			}
-			open = append(open, fmt.Sprintf("--project-directory PATH (the folder on %s)", host))
 		default:
-			open = append(open, "--bundle ID or --project-directory PATH")
+			open = append(open, l10n.T("--bundle ID or --project-directory PATH"))
 		}
 	}
 	if len(open) > 0 {
-		return nil, "", nil, nil, nil, fmt.Errorf("mj new needs more than it was given. Pass:\n  %s", strings.Join(open, "\n  "))
+		return nil, "", nil, nil, nil, l10n.Errorf("mj new needs more than it was given. Pass:\n  %s", strings.Join(open, "\n  "))
 	}
 	if local && args.projectDirectory != nil {
 		path, err := folder()
@@ -2017,10 +2043,10 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 		pinnedTarget = &id
 	}
 	if connected == nil {
-		return nil, "", nil, nil, nil, errors.New("launch options are unavailable")
+		return nil, "", nil, nil, nil, l10n.Errorf("launch options are unavailable")
 	}
 	if chosenWorkspace == nil {
-		return nil, "", nil, nil, nil, errors.New("no workspace was selected")
+		return nil, "", nil, nil, nil, l10n.Errorf("no workspace was selected")
 	}
 	return connected, *chosenWorkspace, pinnedTarget, chosenDirectory, launch, nil
 }
@@ -2108,6 +2134,9 @@ func (args *clearQueueArgs) bind(cmd *cobra.Command, run func() error) {
 // clearQueue cancels queued prompts while preserving the session and its
 // current turn.
 func clearQueue(ctx context.Context, args clearQueueArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -2119,7 +2148,7 @@ func clearQueue(ctx context.Context, args clearQueueArgs) error {
 	if args.json {
 		return printJSON(result)
 	}
-	fmt.Printf("queue cancellation %d accepted\n", result.TurnID)
+	fmt.Println(l10n.F("queue cancellation %d accepted", result.TurnID))
 	return nil
 }
 
@@ -2136,17 +2165,20 @@ func prompt(ctx context.Context, args promptArgs) error {
 // way reads exactly as the user's own, so it refuses to run inside a
 // session.
 func promptFrom(ctx context.Context, args promptArgs, callingSession *string) error {
+	if args.json {
+		speakEnglish()
+	}
 	// A prompt sent this way reads exactly as the user's own. An agent sends
 	// as itself instead, and its message is labelled with its session.
 	if callingSession != nil {
-		return errors.New("`mj prompt` sends as the user, so it cannot run inside a session (MJ_SESSION_ID is set). Send with `mj message`, then follow with `mj wait`.")
+		return l10n.Errorf("`mj prompt` sends as the user, so it cannot run inside a session (MJ_SESSION_ID is set). Send with `mj message`, then follow with `mj wait`.")
 	}
 	text, err := readPrompt(args.text, args.promptFile)
 	if err != nil {
 		return err
 	}
 	if text == nil {
-		return errors.New("pass the prompt text, --prompt-file, or `-` to read standard input")
+		return l10n.Errorf("pass the prompt text, --prompt-file, or `-` to read standard input")
 	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
@@ -2164,7 +2196,7 @@ func promptFrom(ctx context.Context, args promptArgs, callingSession *string) er
 	// Named before the wait, so a caller whose wait is cut off can go on
 	// with `mj wait --turn`.
 	if !args.json {
-		fmt.Fprintf(os.Stderr, "turn %d\n", accepted.TurnID)
+		fmt.Fprintf(os.Stderr, "turn %d\n", accepted.TurnID) //l10n:ignore the documented answer of `mj prompt` that callers read before they wait; `--json` is the structured form
 	}
 	// Only the wait follows the daemon across an upgrade; the prompt was
 	// accepted once and is never sent again.
@@ -2182,6 +2214,9 @@ func promptFrom(ctx context.Context, args promptArgs, callingSession *string) er
 
 // wait blocks until a turn ends and prints how it ended.
 func wait(ctx context.Context, args waitArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -2279,7 +2314,7 @@ func exportFollowingHandoffs(
 		if err == nil || request.Kind == server.ExportKindBranch || !isDaemonHandoff(err) {
 			return result, err
 		}
-		fmt.Fprintln(os.Stderr, "The Mjolnir daemon is being replaced by an upgrade; repeating the export on the new daemon.")
+		fmt.Fprintln(os.Stderr, l10n.T("The Mjolnir daemon is being replaced by an upgrade; repeating the export on the new daemon."))
 		if api, err = reconnect(ctx); err != nil {
 			return nil, err
 		}
@@ -2328,7 +2363,7 @@ func waitFollowingHandoffs(
 		if err == nil || !isDaemonHandoff(err) {
 			return response, err
 		}
-		fmt.Fprintln(os.Stderr, "The Mjolnir daemon is being replaced by an upgrade; waiting on the new daemon.")
+		fmt.Fprintln(os.Stderr, l10n.T("The Mjolnir daemon is being replaced by an upgrade; waiting on the new daemon."))
 		elapsed := uint64(time.Since(started) / time.Second)
 		remaining := uint64(1)
 		if budget > elapsed {
@@ -2362,7 +2397,7 @@ func reportWait(response *server.WaitResponse, json bool) error {
 	case suspendedCleanly(response):
 		return nil
 	}
-	return fmt.Errorf("the turn ended as %s", outcomeName(response.Outcome))
+	return l10n.Errorf("the turn ended as %s", outcomeName(response.Outcome))
 }
 
 // suspendedCleanly is whether a wait ended because the session was
@@ -2581,6 +2616,9 @@ func outcomeName(outcome sessionruntime.WaitOutcome) string {
 
 // transcript pages through a session's transcript.
 func transcript(ctx context.Context, args transcriptArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	roles, err := requestedTranscriptRoles(&args)
 	if err != nil {
 		return err
@@ -2609,7 +2647,7 @@ func printTranscript(ctx context.Context, api *apiClient, args transcriptArgs, r
 		}
 		fmt.Println()
 	}
-	fmt.Printf("next after seq %d; latest seq %d\n", page.NextAfterSeq, page.LatestSeq)
+	fmt.Println(l10n.F("next after seq %d; latest seq %d", page.NextAfterSeq, page.LatestSeq))
 	return nil
 }
 
@@ -2619,6 +2657,9 @@ const rustWhitespace = "\t\n\v\f\r \u0085             �
 // diff prints a unified diff of a session's work, and warns when HEAD does
 // not descend from the base.
 func diff(ctx context.Context, args diffArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -2631,7 +2672,7 @@ func diff(ctx context.Context, args diffArgs) error {
 	}
 	var details checkpoint.SessionDiff
 	if err := json.Unmarshal([]byte(body), &details); err != nil {
-		return fmt.Errorf("decode session diff metadata: %w", err)
+		return l10n.Errorf("decode session diff metadata: %w", err)
 	}
 	if args.json {
 		return printJSON(details)
@@ -2643,12 +2684,12 @@ func diff(ctx context.Context, args diffArgs) error {
 		patch = core.SanitizeTerminalText(patch)
 	}
 	if _, err := io.WriteString(os.Stdout, patch); err != nil {
-		return fmt.Errorf("write the session diff: %w", err)
+		return l10n.Errorf("write the session diff: %w", err)
 	}
 	if details.HeadDescendsFromBase != nil && !*details.HeadDescendsFromBase {
 		head, base := []rune(details.Head), []rune(details.Base)
-		fmt.Fprintf(os.Stderr, "warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.\n",
-			string(head[:min(12, len(head))]), string(base[:min(12, len(base))]))
+		fmt.Fprintln(os.Stderr, l10n.F("warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.",
+			string(head[:min(12, len(head))]), string(base[:min(12, len(base))])))
 	}
 	return nil
 }
@@ -2656,6 +2697,9 @@ func diff(ctx context.Context, args diffArgs) error {
 // export gets a session's work out as a patch, a pushed branch, or a git
 // bundle.
 func export(ctx context.Context, args exportArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -2683,10 +2727,10 @@ func export(ctx context.Context, args exportArgs) error {
 		if args.json {
 			return printJSON(result.branch)
 		}
-		fmt.Printf("pushed %s to %s\n", result.branch.Branch, result.branch.Remote)
+		fmt.Println(l10n.F("pushed %s to %s", result.branch.Branch, result.branch.Remote))
 		// A push carries commits and nothing else, and the agent may have
 		// left work it never committed (F-13).
-		fmt.Printf("only committed work was pushed; uncommitted changes stay in the session (`mj diff --session %s` shows all of its work)\n", args.session)
+		fmt.Println(l10n.F("only committed work was pushed; uncommitted changes stay in the session (`mj diff --session %s` shows all of its work)", args.session))
 		return nil
 	case exportResultBytes:
 		format := "patch"
@@ -2696,7 +2740,7 @@ func export(ctx context.Context, args exportArgs) error {
 		// Standard output may be piped into `git apply`, so the notice
 		// goes to standard error.
 		if result.notice != nil {
-			fmt.Fprintf(os.Stderr, "note: %s\n", core.SanitizeTerminalText(*result.notice))
+			fmt.Fprintln(os.Stderr, l10n.F("note: %s", core.SanitizeTerminalText(*result.notice)))
 		}
 		return writeBytes(result.bytes, args.out, args.json, format, result.notice)
 	}
@@ -2706,6 +2750,9 @@ func export(ctx context.Context, args exportArgs) error {
 // fetch copies a file, or a directory as a zip archive, from a session's
 // target into this machine's temporary directory and prints where it landed.
 func fetch(ctx context.Context, args fetchArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -2718,7 +2765,7 @@ func fetch(ctx context.Context, args fetchArgs) error {
 	if args.ls {
 		var listing checkpoint.SessionListing
 		if err := json.NewDecoder(fetched.Reader()).Decode(&listing); err != nil {
-			return fmt.Errorf("decode the listing: %w", err)
+			return l10n.Errorf("decode the listing: %w", err)
 		}
 		if args.json {
 			return printJSON(listing)
@@ -2728,7 +2775,7 @@ func fetch(ctx context.Context, args fetchArgs) error {
 	}
 	if args.stdout {
 		if _, err := io.Copy(os.Stdout, fetched.Reader()); err != nil {
-			return fmt.Errorf("write the fetched path: %w", err)
+			return l10n.Errorf("write the fetched path: %w", err)
 		}
 		return nil
 	}
@@ -2781,6 +2828,9 @@ func listingLines(listing *checkpoint.SessionListing) []string {
 
 // sessions lists the sessions the daemon holds, or reports one session.
 func sessions(ctx context.Context, args sessionsArgs, requestedWorkspace *string) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -2833,12 +2883,13 @@ func sessions(ctx context.Context, args sessionsArgs, requestedWorkspace *string
 	if args.json {
 		return printJSON(list)
 	}
-	idWidth, stateWidth := 2, 5
+	idHeader, stateHeader, titleHeader := l10n.T("ID"), l10n.T("STATE"), l10n.T("TITLE")
+	idWidth, stateWidth := utf8.RuneCountInString(idHeader), utf8.RuneCountInString(stateHeader)
 	for index := range list.Sessions {
 		idWidth = max(idWidth, utf8.RuneCountInString(list.Sessions[index].ID))
 		stateWidth = max(stateWidth, utf8.RuneCountInString(listedState(&list.Sessions[index])))
 	}
-	fmt.Printf("%s  %s  TITLE\n", padRight("ID", idWidth), padRight("STATE", stateWidth))
+	fmt.Printf("%s  %s  %s\n", padRight(idHeader, idWidth), padRight(stateHeader, stateWidth), titleHeader)
 	for index := range list.Sessions {
 		session := &list.Sessions[index]
 		fmt.Printf("%s  %s  %s\n", padRight(session.ID, idWidth), padRight(listedState(session), stateWidth), core.SanitizeTerminalText(session.Title))
@@ -2846,12 +2897,12 @@ func sessions(ctx context.Context, args sessionsArgs, requestedWorkspace *string
 		if !ok {
 			host = "-"
 		}
-		fmt.Printf("  target %s  host %s  profile %s\n", core.SanitizeTerminalText(session.TargetID), core.SanitizeTerminalText(host), core.SanitizeTerminalText(session.ProfileID))
+		fmt.Println(l10n.F("  target %s  host %s  profile %s", core.SanitizeTerminalText(session.TargetID), core.SanitizeTerminalText(host), core.SanitizeTerminalText(session.ProfileID)))
 		if session.ProfileLoginError != nil {
-			fmt.Printf("  profile %s: %s\n", core.SanitizeTerminalText(session.ProfileID), core.SanitizeTerminalText(*session.ProfileLoginError))
+			fmt.Println(l10n.F("  profile %s: %s", core.SanitizeTerminalText(session.ProfileID), core.SanitizeTerminalText(*session.ProfileLoginError)))
 		}
 		if session.Attention == core.SessionAttentionFailed {
-			fmt.Printf("  error details: run `mj sessions --session %s`\n", session.ID)
+			fmt.Println(l10n.F("  error details: run `mj sessions --session %s`", session.ID))
 		}
 	}
 	return nil
@@ -2888,7 +2939,7 @@ func selectSessions(sessions []server.ApiSession, rows []core.HostCapacityRow, t
 			}
 		}
 		if !found {
-			return nil, fmt.Errorf("no session matched: no target %s; known targets: %s", core.RustDebugString(*target), known(names))
+			return nil, l10n.Errorf("no session matched: no target %s; known targets: %s", core.RustDebugString(*target), known(names))
 		}
 	}
 	if host != nil {
@@ -2899,7 +2950,7 @@ func selectSessions(sessions []server.ApiSession, rows []core.HostCapacityRow, t
 			found = found || row.Host == *host
 		}
 		if !found {
-			return nil, fmt.Errorf("no session matched: no host %s; known hosts: %s", core.RustDebugString(*host), known(names))
+			return nil, l10n.Errorf("no session matched: no host %s; known hosts: %s", core.RustDebugString(*host), known(names))
 		}
 	}
 	selected := []server.ApiSession{}
@@ -2970,7 +3021,7 @@ func wikiSession(ctx context.Context, api *apiClient, wikiID string, json bool) 
 		return err
 	}
 	if info == nil {
-		return fmt.Errorf("no session %s: it names neither a Mjolnir session nor an indexed one", wikiID)
+		return l10n.Errorf("no session %s: it names neither a Mjolnir session nor an indexed one", wikiID)
 	}
 	if json {
 		return printJSON(info)
@@ -3005,6 +3056,9 @@ func wikiSessionLines(info *client.WikiSessionInfo) []string {
 // suspend saves a recovery copy and releases the environment. Acceptance is
 // not completion.
 func suspend(ctx context.Context, args suspendArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	session, err := suspendSessionID(&args)
 	if err != nil {
 		return err
@@ -3020,7 +3074,7 @@ func suspend(ctx context.Context, args suspendArgs) error {
 		}
 		fmt.Fprintln(os.Stderr, result.Summary())
 		if result.Preflight.HasBlockers() && !args.dryRun {
-			return fmt.Errorf("Blockers remain after safe remediation:\n%s", formatSuspendDryRun(&result.Preflight))
+			return l10n.Errorf("Blockers remain after safe remediation:\n%s", formatSuspendDryRun(&result.Preflight))
 		}
 	}
 	if args.dryRun {
@@ -3041,7 +3095,7 @@ func suspend(ctx context.Context, args suspendArgs) error {
 		}
 		hasVerified := preflight.ExistingCheckpoint != nil && preflight.ExistingCheckpoint.Verified
 		if !hasVerified && !args.yes {
-			return fmt.Errorf("Session %s has no verified checkpoint, so suspending without a checkpoint cannot be resumed. The session is still running; pass `--yes` to confirm stopping %s with no resumable checkpoint.", session, session)
+			return l10n.Errorf("Session %s has no verified checkpoint, so suspending without a checkpoint cannot be resumed. The session is still running; pass `--yes` to confirm stopping %s with no resumable checkpoint.", session, session)
 		}
 	}
 	consent := core.SuspendConsent{Interrupt: args.interrupt, WithoutCheckpoint: args.withoutCheckpoint, ConfirmNoCheckpoint: args.yes, HistoryOnly: args.historyOnly}
@@ -3066,10 +3120,10 @@ func suspend(ctx context.Context, args suspendArgs) error {
 		})
 	}
 	if accepted.Warning != nil {
-		fmt.Fprintf(os.Stderr, "warning: %s\n", *accepted.Warning)
+		fmt.Fprintln(os.Stderr, l10n.F("warning: %s", *accepted.Warning))
 	}
-	fmt.Printf("suspension accepted for %s\n", session)
-	fmt.Printf("`mj wait --session %s` returns once the session is suspended\n", session)
+	fmt.Println(l10n.F("suspension accepted for %s", session))
+	fmt.Println(l10n.F("`mj wait --session %s` returns once the session is suspended", session))
 	return nil
 }
 
@@ -3101,6 +3155,9 @@ func (args *purgeUntrackedArgs) bind(cmd *cobra.Command, run func() error) {
 // purgeUntracked removes legacy untracked checkpoint payloads from stopped
 // sessions.
 func purgeUntracked(ctx context.Context, args purgeUntrackedArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -3130,7 +3187,7 @@ func purgeUntrackedConclusion(response *server.PurgeUntrackedResponse, json bool
 	if json {
 		encoded, err := core.SerdeJSONPretty(response)
 		if err != nil {
-			return "", fmt.Errorf("serialize the API response: %w", err)
+			return "", fmt.Errorf("serialize the API response: %w", err) //l10n:ignore internal invariant: encoding a value this program built
 		}
 		report = string(encoded)
 	} else {
@@ -3148,7 +3205,7 @@ func refuseFailedPurge(response *server.PurgeUntrackedResponse) error {
 		}
 	}
 	if failed > 0 {
-		return fmt.Errorf("%d session(s) failed to purge untracked payloads", failed)
+		return l10n.Errorf("%d session(s) failed to purge untracked payloads", failed)
 	}
 	return nil
 }
@@ -3209,57 +3266,58 @@ func formatHumanBytes(bytes uint64) string {
 // `--json`.
 func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 	var out strings.Builder
-	fmt.Fprintf(&out, "dry run for session %s\n", preflight.SessionID)
+	line := func(text string) { out.WriteString(text + "\n") }
+	line(l10n.F("dry run for session %s", preflight.SessionID))
 	if warning, ok := core.OwningChildrenSuspendWarning(preflight.OwningChildrenToSuspend); ok {
-		out.WriteString(warning + "\n")
+		line(warning)
 	}
 	if estimate := preflight.DryRun; estimate != nil {
 		switch {
 		case estimate.GitDeltaBytes != nil:
-			fmt.Fprintf(&out, "git delta: %s\n", formatHumanBytes(*estimate.GitDeltaBytes))
+			line(l10n.F("git delta: %s", formatHumanBytes(*estimate.GitDeltaBytes)))
 		case estimate.GitDeltaUnavailableReason != nil:
-			fmt.Fprintf(&out, "git delta: %s\n", *estimate.GitDeltaUnavailableReason)
+			line(l10n.F("git delta: %s", *estimate.GitDeltaUnavailableReason))
 		default:
-			out.WriteString("git delta: unavailable\n")
+			line(l10n.T("git delta: unavailable"))
 		}
 		if estimate.SessionStateBytes != nil {
-			fmt.Fprintf(&out, "session state: %s\n", formatHumanBytes(*estimate.SessionStateBytes))
+			line(l10n.F("session state: %s", formatHumanBytes(*estimate.SessionStateBytes)))
 		} else {
-			out.WriteString("session state: unavailable\n")
+			line(l10n.T("session state: unavailable"))
 		}
 		// Suspend saves only Git state, so never present the keep
 		// directory's size as kept here (#1645).
 		if estimate.KeepDirBytes == 0 {
 			out.WriteString(".mj/keep/: 0 B\n")
 		} else {
-			fmt.Fprintf(&out, ".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`\n", formatHumanBytes(estimate.KeepDirBytes))
+			line(l10n.F(".mj/keep/: %s, not saved by suspend; copy out anything you need first, for example with `mj fetch`", formatHumanBytes(estimate.KeepDirBytes)))
 		}
 		if estimate.TransferRoute != nil {
-			fmt.Fprintf(&out, "transfer route: %s\n", *estimate.TransferRoute)
+			line(l10n.F("transfer route: %s", *estimate.TransferRoute))
 		}
 	}
 	if len(preflight.Blockers) > 0 {
-		out.WriteString("blockers:\n")
+		line(l10n.T("blockers:"))
 		for _, blocker := range preflight.Blockers {
 			fmt.Fprintf(&out, "  %s\n", blocker.Title())
 			for _, path := range blocker.Paths {
 				fmt.Fprintf(&out, "    - %s\n", path)
 			}
-			fmt.Fprintf(&out, "    fix: %s\n", blocker.Remedy)
+			line(l10n.F("    fix: %s", blocker.Remedy))
 		}
 	}
 	if len(preflight.Operations) > 0 {
-		out.WriteString("in-progress operations (would be aborted):\n")
+		line(l10n.T("in-progress operations (would be aborted):"))
 		for _, operation := range preflight.Operations {
 			fmt.Fprintf(&out, "  - %s (%s)\n", operation.Kind, operation.Checkout.RepositoryID)
 		}
 	}
 	if untracked := preflight.UntrackedDisplayPaths(); len(untracked) > 0 {
-		heading := "would be lost (ignored files are never kept):"
+		heading := l10n.T("would be lost (ignored files are never kept):")
 		if preflight.Raw {
-			heading = "untracked items staying in the raw checkout:"
+			heading = l10n.T("untracked items staying in the raw checkout:")
 		}
-		fmt.Fprintf(&out, "%s\n", heading)
+		line(heading)
 		for _, path := range untracked {
 			fmt.Fprintf(&out, "  - %s\n", path)
 		}
@@ -3270,6 +3328,9 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 // destroy permanently destroys the session, environment, and recovery
 // archive.
 func destroy(ctx context.Context, args destroyArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -3285,9 +3346,9 @@ func destroy(ctx context.Context, args destroyArgs) error {
 			{Key: "notices_url", Value: fmt.Sprintf("/api/v1/sessions/%s/notices", args.session)},
 		})
 	}
-	fmt.Printf("destruction accepted for %s\n", args.session)
-	fmt.Printf("it finishes in the background; check removal with `mj sessions --session %s`\n", args.session)
-	fmt.Printf("read cleanup warnings with `mj notices --session %s`\n", args.session)
+	fmt.Println(l10n.F("destruction accepted for %s", args.session))
+	fmt.Println(l10n.F("it finishes in the background; check removal with `mj sessions --session %s`", args.session))
+	fmt.Println(l10n.F("read cleanup warnings with `mj notices --session %s`", args.session))
 	return nil
 }
 
@@ -3298,11 +3359,11 @@ func suspendSessionID(args *suspendArgs) (string, error) {
 	case args.session != nil && args.misplacedSession == nil:
 		return *args.session, nil
 	case args.session == nil && args.misplacedSession != nil:
-		return "", fmt.Errorf("name the session as an option: `mj suspend --session %s`", *args.misplacedSession)
+		return "", l10n.Errorf("name the session as an option: `mj suspend --session %s`", *args.misplacedSession)
 	case args.session != nil:
-		return "", errors.New("name the session once, with --session")
+		return "", l10n.Errorf("name the session once, with --session")
 	}
-	return "", errors.New("name the session to suspend with --session <id>")
+	return "", l10n.Errorf("name the session to suspend with --session <id>")
 }
 
 // resumeRequest is the request every resume sends with the person's
@@ -3323,11 +3384,14 @@ func resumeRequest(args *resumeArgs) *server.ResumeSessionRequest {
 // `mj wait --session <id>`, which blocks while the resume runs and reports
 // why it failed if it does.
 func resume(ctx context.Context, args resumeArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	if args.history != nil {
 		return resumeWiki(ctx, args, *args.history)
 	}
 	if args.session == nil {
-		return errors.New("name the session to resume with --session <id>")
+		return l10n.Errorf("name the session to resume with --session <id>")
 	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
@@ -3340,8 +3404,8 @@ func resume(ctx context.Context, args resumeArgs) error {
 	if args.json {
 		return printJSON(response)
 	}
-	fmt.Printf("resuming %s on profile %s and target %s\n", response.SessionID, response.ProfileID, response.TargetID)
-	fmt.Printf("watch it with `mj wait --session %s`\n", response.SessionID)
+	fmt.Println(l10n.F("resuming %s on profile %s and target %s", response.SessionID, response.ProfileID, response.TargetID))
+	fmt.Println(l10n.F("watch it with `mj wait --session %s`", response.SessionID))
 	return nil
 }
 
@@ -3375,7 +3439,7 @@ func resumeWiki(ctx context.Context, args resumeArgs, wikiID string) error {
 		return err
 	}
 	if info == nil {
-		return fmt.Errorf("no indexed session %s", wikiID)
+		return l10n.Errorf("no indexed session %s", wikiID)
 	}
 	continuation, err := sessionwiki.WikiContinuationOf(info.WikiID, info.Tool, info.Path, info.Status == client.WikiSessionStatusMine)
 	if err != nil {
@@ -3388,7 +3452,7 @@ func resumeWiki(ctx context.Context, args resumeArgs, wikiID string) error {
 			return err
 		}
 		return reportWikiContinuation(&args, "resume", wikiID, response.SessionID, func() string {
-			return "resumed " + response.SessionID
+			return l10n.F("resumed %s", response.SessionID)
 		})
 	case sessionwiki.WikiContinuationRestore:
 		restoring := continuation.WikiID
@@ -3397,14 +3461,14 @@ func resumeWiki(ctx context.Context, args resumeArgs, wikiID string) error {
 			profileID = info.ProfileID
 		}
 		if profileID == nil {
-			return fmt.Errorf("the indexed session %s records no profile; name one with --profile", restoring)
+			return l10n.Errorf("the indexed session %s records no profile; name one with --profile", restoring)
 		}
 		targetID := args.target
 		if targetID == nil {
 			targetID = info.TargetTemplateID
 		}
 		if targetID == nil {
-			return fmt.Errorf("the indexed session %s records no target; name one with --target", restoring)
+			return l10n.Errorf("the indexed session %s records no target; name one with --target", restoring)
 		}
 		warnings := newLaunchWarnings(ctx)
 		defer warnings.close()
@@ -3418,7 +3482,7 @@ func resumeWiki(ctx context.Context, args resumeArgs, wikiID string) error {
 		}
 		warnings.report(ctx, response.SessionID)
 		return reportWikiContinuation(&args, "restore", wikiID, response.SessionID, func() string {
-			return fmt.Sprintf("restored %s into %s", restoring, response.SessionID)
+			return l10n.F("restored %s into %s", restoring, response.SessionID)
 		})
 	case sessionwiki.WikiContinuationImport:
 		var workspaceID string
@@ -3439,25 +3503,25 @@ func resumeWiki(ctx context.Context, args resumeArgs, wikiID string) error {
 		imported, err := core.SpawnBlocking(func() namedImport {
 			sessionID, err := importNamedNativeSession(continuation.Harness, continuation.NativeSessionID, indexedAt, workspaceID)
 			if err != nil {
-				err = fmt.Errorf("import the %s session %s, which the index read from %s: %w", info.Tool, continuation.NativeSessionID, indexedAt, err)
+				err = l10n.Errorf("import the %s session %s, which the index read from %s: %w", info.Tool, continuation.NativeSessionID, indexedAt, err)
 			}
 			return namedImport{sessionID: sessionID, err: err}
 		}).Join(ctx)
 		if err != nil {
-			return fmt.Errorf("import task panicked: %w", err)
+			return fmt.Errorf("import task panicked: %w", err) //l10n:ignore a recovered panic of an internal task
 		}
 		if imported.err != nil {
 			return imported.err
 		}
 		if imported.sessionID == nil {
-			return errors.New("the import was cancelled")
+			return l10n.Errorf("the import was cancelled")
 		}
 		response, err := resumeWithWarnings(ctx, api, *imported.sessionID, resumeRequest(&args))
 		if err != nil {
 			return err
 		}
 		return reportWikiContinuation(&args, "import", wikiID, response.SessionID, func() string {
-			return fmt.Sprintf("imported %s session %s as %s and resumed it", info.Tool, continuation.NativeSessionID, response.SessionID)
+			return l10n.F("imported %s session %s as %s and resumed it", info.Tool, continuation.NativeSessionID, response.SessionID)
 		})
 	}
 	panic(fmt.Sprintf("unknown wiki continuation %T", continuation))
@@ -3475,12 +3539,15 @@ func reportWikiContinuation(args *resumeArgs, action, wikiID, sessionID string, 
 		})
 	}
 	fmt.Println(summary())
-	fmt.Printf("watch it with `mj wait --session %s`\n", sessionID)
+	fmt.Println(l10n.F("watch it with `mj wait --session %s`", sessionID))
 	return nil
 }
 
 // interruptTurn cancels the turn a session is running.
 func interruptTurn(ctx context.Context, args sessionArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -3491,7 +3558,7 @@ func interruptTurn(ctx context.Context, args sessionArgs) error {
 	if args.json {
 		return printJSON(jsonvalue.Object{{Key: "session_id", Value: args.session}, {Key: "accepted", Value: true}})
 	}
-	fmt.Printf("cancelling the turn on %s\n", args.session)
+	fmt.Println(l10n.F("cancelling the turn on %s", args.session))
 	return nil
 }
 
@@ -3500,6 +3567,9 @@ func interruptTurn(ctx context.Context, args sessionArgs) error {
 // It starts the operation through the lifecycle receipt API and waits for its
 // outcome, so a failed restart exits non-zero with its reason.
 func restartSession(ctx context.Context, args sessionArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	daemon, err := ConnectOrStart(ctx)
 	if err != nil {
 		return err
@@ -3521,7 +3591,7 @@ func restartSession(ctx context.Context, args sessionArgs) error {
 			{Key: "restarted", Value: true},
 		})
 	}
-	fmt.Printf("restarted agent for %s\n", args.session)
+	fmt.Println(l10n.F("restarted agent for %s", args.session))
 	return nil
 }
 
@@ -3604,6 +3674,9 @@ func review(ctx context.Context, args reviewArgs) error {
 	}
 	switch command := args.command.(type) {
 	case reviewCommandStart:
+		if command.args.json {
+			speakEnglish()
+		}
 		started, err := api.startReview(ctx, command.args.session)
 		if err != nil {
 			return err
@@ -3611,10 +3684,13 @@ func review(ctx context.Context, args reviewArgs) error {
 		if command.args.json {
 			return printJSON(started)
 		}
-		fmt.Printf("review started on %s\n", command.args.session)
-		fmt.Printf("follow it with `mj review status --session %s`\n", command.args.session)
+		fmt.Println(l10n.F("review started on %s", command.args.session))
+		fmt.Println(l10n.F("follow it with `mj review status --session %s`", command.args.session))
 		return nil
 	case reviewCommandStatus:
+		if command.args.json {
+			speakEnglish()
+		}
 		status, err := api.reviewStatus(ctx, command.args.session)
 		if err != nil {
 			return err
@@ -3622,10 +3698,13 @@ func review(ctx context.Context, args reviewArgs) error {
 		if command.args.json {
 			return printJSON(status)
 		}
-		fmt.Printf("Review trigger: %s\n", status.Trigger)
+		fmt.Println(l10n.F("Review trigger: %s", status.Trigger))
 		printLines(reviewLines(status.Review))
 		return nil
 	case reviewCommandShow:
+		if command.args.session.json {
+			speakEnglish()
+		}
 		response, err := api.finishedReview(ctx, command.args.session.session, command.args.review)
 		if err != nil {
 			return err
@@ -3752,6 +3831,9 @@ func finishedReviewLines(response *server.FinishedReviewResponse) []string {
 
 // apiInfo prints the API location without exposing credentials.
 func apiInfo(ctx context.Context, args apiInfoArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -3759,8 +3841,8 @@ func apiInfo(ctx context.Context, args apiInfoArgs) error {
 	if args.json {
 		return printJSON(jsonvalue.Object{{Key: "base_url", Value: api.baseURL() + "/api/v1"}})
 	}
-	fmt.Printf("base url   %s/api/v1\n", api.baseURL())
-	fmt.Println("version    Mjolnir API 1")
+	fmt.Printf("base url   %s/api/v1\n", api.baseURL()) //l10n:ignore the key and value line that callers read; `--json` is the structured form
+	fmt.Println("version    Mjolnir API 1")             //l10n:ignore the key and value line that callers read; `--json` is the structured form
 	return nil
 }
 
@@ -3796,15 +3878,15 @@ func githubToken(ctx context.Context, args githubTokenArgs) error {
 		for _, repository := range args.repo {
 			parsedOwner, parsedName, ok := core.GithubOwnerRepo(repository)
 			if !ok {
-				return errors.New("--repo values must use OWNER/NAME form")
+				return l10n.Errorf("--repo values must use OWNER/NAME form")
 			}
 			if parsedOwner+"/"+parsedName != repository {
-				return errors.New("--repo values must use OWNER/NAME form")
+				return l10n.Errorf("--repo values must use OWNER/NAME form")
 			}
 		}
 		repositories = args.repo
 	default:
-		return errors.New("supply exactly one of --owner or one or more --repo values")
+		return l10n.Errorf("supply exactly one of --owner or one or more --repo values")
 	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
@@ -3822,7 +3904,7 @@ func githubToken(ctx context.Context, args githubTokenArgs) error {
 func readPrompt(text *string, file *string) (*string, error) {
 	switch {
 	case text != nil && file != nil:
-		return nil, errors.New("pass the prompt text or --prompt-file, not both")
+		return nil, l10n.Errorf("pass the prompt text or --prompt-file, not both")
 	case text != nil && *text == "-":
 		read, err := readStdin()
 		if err != nil {
@@ -3840,10 +3922,10 @@ func readPrompt(text *string, file *string) (*string, error) {
 	case file != nil:
 		read, err := os.ReadFile(*file)
 		if err != nil {
-			return nil, fmt.Errorf("read prompt file %s: %w", *file, err)
+			return nil, l10n.Errorf("read prompt file %s: %w", *file, err)
 		}
 		if !utf8.Valid(read) {
-			return nil, fmt.Errorf("read prompt file %s: %w", *file, errors.New("stream did not contain valid UTF-8"))
+			return nil, l10n.Errorf("read prompt file %s: %w", *file, errors.New("stream did not contain valid UTF-8")) //l10n:ignore the wrapped cause is the text of the standard-library UTF-8 error
 		}
 		text := string(read)
 		return &text, nil
@@ -3854,14 +3936,14 @@ func readPrompt(text *string, file *string) (*string, error) {
 // readStdin reads the prompt from standard input, refusing a terminal.
 func readStdin() (string, error) {
 	if term.IsTerminal(os.Stdin.Fd()) {
-		return "", errors.New("`-` reads the prompt from standard input, but standard input is a terminal")
+		return "", l10n.Errorf("`-` reads the prompt from standard input, but standard input is a terminal")
 	}
 	read, err := io.ReadAll(os.Stdin)
 	if err != nil {
-		return "", fmt.Errorf("read the prompt from standard input: %w", err)
+		return "", l10n.Errorf("read the prompt from standard input: %w", err)
 	}
 	if !utf8.Valid(read) {
-		return "", fmt.Errorf("read the prompt from standard input: %w", errors.New("stream did not contain valid UTF-8"))
+		return "", l10n.Errorf("read the prompt from standard input: %w", errors.New("stream did not contain valid UTF-8")) //l10n:ignore the wrapped cause is the text of the standard-library UTF-8 error
 	}
 	return string(read), nil
 }
@@ -3878,12 +3960,12 @@ func writeBytes(bytes []byte, out *string, json bool, format string, notice *str
 func writeBytesTo(stdout io.Writer, bytes []byte, out *string, json bool, format string, notice *string) error {
 	if out == nil {
 		if _, err := stdout.Write(bytes); err != nil {
-			return fmt.Errorf("write the export: %w", err)
+			return l10n.Errorf("write the export: %w", err)
 		}
 		return nil
 	}
 	if err := os.WriteFile(*out, bytes, 0o666); err != nil {
-		return fmt.Errorf("write %s: %w", *out, err)
+		return l10n.Errorf("write %s: %w", *out, err)
 	}
 	if json {
 		object := jsonvalue.Object{
@@ -3899,12 +3981,12 @@ func writeBytesTo(stdout io.Writer, bytes []byte, out *string, json bool, format
 			return err
 		}
 		if _, err := fmt.Fprintln(stdout, string(report)); err != nil {
-			return fmt.Errorf("report the export: %w", err)
+			return l10n.Errorf("report the export: %w", err)
 		}
 		return nil
 	}
-	if _, err := fmt.Fprintf(stdout, "wrote %d bytes to %s\n", len(bytes), *out); err != nil {
-		return fmt.Errorf("report the export: %w", err)
+	if _, err := fmt.Fprintln(stdout, l10n.F("wrote %d bytes to %s", len(bytes), *out)); err != nil {
+		return l10n.Errorf("report the export: %w", err)
 	}
 	return nil
 }
@@ -3922,7 +4004,7 @@ func printLines(lines []string) {
 func printJSON(value any) error {
 	encoded, err := core.SerdeJSONPretty(value)
 	if err != nil {
-		return fmt.Errorf("serialize the API response: %w", err)
+		return fmt.Errorf("serialize the API response: %w", err) //l10n:ignore internal invariant: encoding a value this program built
 	}
 	fmt.Println(string(encoded))
 	return nil
@@ -3986,6 +4068,9 @@ func (args *setConfigArgs) bind(cmd *cobra.Command, run func() error) {
 // models discovers available models and efforts for a profile, or for every
 // enabled profile.
 func models(ctx context.Context, args modelsArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	daemon, err := ConnectOrStart(ctx)
 	if err != nil {
 		return err
@@ -3996,7 +4081,7 @@ func models(ctx context.Context, args modelsArgs) error {
 		return err
 	}
 	if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
-		return errors.New("daemon did not return a runtime snapshot for cached quota reports")
+		return l10n.Errorf("daemon did not return a runtime snapshot for cached quota reports")
 	}
 	metadata := &frame.Projection.Metadata
 	api, err := apiClientConnect(ctx)
@@ -4101,7 +4186,7 @@ func renderModelsAggregate(results []profileModels, json bool) (string, error) {
 		}
 		encoded, err := core.SerdeJSONPretty(jsonvalue.Object{{Key: "models", Value: models}, {Key: "unavailable", Value: failures}})
 		if err != nil {
-			return "", fmt.Errorf("serialize the aggregated model catalog: %w", err)
+			return "", fmt.Errorf("serialize the aggregated model catalog: %w", err) //l10n:ignore internal invariant: encoding a value this program built
 		}
 		return string(encoded), nil
 	}
@@ -4131,7 +4216,7 @@ func renderModels(choices *core.ProfileConfig, billing wiretypes.QuotaBilling, j
 	if json {
 		value, err := toValueObject(choices)
 		if err != nil {
-			return "", fmt.Errorf("serialize model catalog: %w", err)
+			return "", fmt.Errorf("serialize model catalog: %w", err) //l10n:ignore internal invariant: encoding a value this program built
 		}
 		value.Set("billing", map[wiretypes.QuotaBilling]string{
 			wiretypes.QuotaBillingUsage:        "usage",
@@ -4142,7 +4227,7 @@ func renderModels(choices *core.ProfileConfig, billing wiretypes.QuotaBilling, j
 		for _, model := range choices.Models {
 			item, err := toValueObject(model)
 			if err != nil {
-				return "", fmt.Errorf("model choice serializes: %w", err)
+				return "", fmt.Errorf("model choice serializes: %w", err) //l10n:ignore internal invariant: encoding a value this program built
 			}
 			var price any
 			if r, ok := rates(model.Value); ok {
@@ -4159,7 +4244,7 @@ func renderModels(choices *core.ProfileConfig, billing wiretypes.QuotaBilling, j
 		value.Set("models", models)
 		pretty, err := core.SerdeJSONPretty(value)
 		if err != nil {
-			return "", fmt.Errorf("serialize model catalog: %w", err)
+			return "", fmt.Errorf("serialize model catalog: %w", err) //l10n:ignore internal invariant: encoding a value this program built
 		}
 		return string(pretty), nil
 	}
@@ -4211,7 +4296,7 @@ func toValueObject(value any) (jsonvalue.Object, error) {
 	}
 	object, ok := parsed.(jsonvalue.Object)
 	if !ok {
-		return nil, fmt.Errorf("%T does not serialize as an object", value)
+		return nil, fmt.Errorf("%T does not serialize as an object", value) //l10n:ignore internal invariant: a value this program built
 	}
 	return object, nil
 }
@@ -4326,6 +4411,9 @@ func pumpQuotaFeedUntil(
 
 // quota shows each profile's remaining quota as the daemon last read it.
 func quota(ctx context.Context, args quotaArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	daemon, err := ConnectOrStart(ctx)
 	if err != nil {
 		return err
@@ -4336,7 +4424,7 @@ func quota(ctx context.Context, args quotaArgs) error {
 		return err
 	}
 	if frame.Kind != wiretypes.RuntimeFrameSnapshot || frame.Projection == nil {
-		return errors.New("daemon did not return a runtime snapshot for quota reports")
+		return l10n.Errorf("daemon did not return a runtime snapshot for quota reports")
 	}
 	first := frame.Cursor
 	cursor := &first
@@ -4574,9 +4662,9 @@ func renderQuotaAt(metadata *wiretypes.RuntimeMetadata, only *string, withDisabl
 	}
 	if only != nil && len(rows) == 0 {
 		if withDisabled {
-			return "", fmt.Errorf("no profile %s", core.RustDebugString(*only))
+			return "", l10n.Errorf("no profile %s", core.RustDebugString(*only))
 		}
-		return "", fmt.Errorf("no enabled profile %s", core.RustDebugString(*only))
+		return "", l10n.Errorf("no enabled profile %s", core.RustDebugString(*only))
 	}
 	var projections []core.ProfileQuotaProjection
 	for _, projection := range snapshot.QuotaProjections {
@@ -4598,7 +4686,7 @@ func renderQuotaAt(metadata *wiretypes.RuntimeMetadata, only *string, withDisabl
 		}
 		encoded, err := core.SerdeJSONPretty(value)
 		if err != nil {
-			return "", fmt.Errorf("serialize quota reports: %w", err)
+			return "", fmt.Errorf("serialize quota reports: %w", err) //l10n:ignore internal invariant: encoding a value this program built
 		}
 		return string(encoded), nil
 	}
@@ -4674,6 +4762,9 @@ func (args *hostsArgs) bind(cmd *cobra.Command, run func() error) {
 // hosts reads the daemon capacity service's latest readings, shared with the
 // terminal dashboard and the web viewer.
 func hosts(ctx context.Context, args hostsArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	daemon, err := ConnectOrStart(ctx)
 	if err != nil {
 		return err
@@ -4708,9 +4799,9 @@ func renderHosts(rows []core.HostCapacityRow, only *string, json bool, now uint6
 		}
 		if len(selected) == 0 {
 			if len(known) == 0 {
-				return "", fmt.Errorf("no host or target %s: the daemon has no hosts", core.RustDebugString(*only))
+				return "", l10n.Errorf("no host or target %s: the daemon has no hosts", core.RustDebugString(*only))
 			}
-			return "", fmt.Errorf("no host or target %s; known names: %s", core.RustDebugString(*only), strings.Join(sortedKeys(known), ", "))
+			return "", l10n.Errorf("no host or target %s; known names: %s", core.RustDebugString(*only), strings.Join(sortedKeys(known), ", "))
 		}
 	}
 	if selected == nil {
@@ -4719,7 +4810,7 @@ func renderHosts(rows []core.HostCapacityRow, only *string, json bool, now uint6
 	if json {
 		encoded, err := core.SerdeJSONPretty(jsonvalue.Object{{Key: "now_epoch_seconds", Value: now}, {Key: "hosts", Value: selected}})
 		if err != nil {
-			return "", fmt.Errorf("serialize host capacity: %w", err)
+			return "", fmt.Errorf("serialize host capacity: %w", err) //l10n:ignore internal invariant: encoding a value this program built
 		}
 		return string(encoded), nil
 	}
@@ -4729,6 +4820,9 @@ func renderHosts(rows []core.HostCapacityRow, only *string, json bool, now uint6
 // setConfig applies a session configuration setting, or lists the settings
 // the session's agent offers.
 func setConfig(ctx context.Context, args setConfigArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	api, err := apiClientConnect(ctx)
 	if err != nil {
 		return err
@@ -4747,19 +4841,19 @@ func setConfig(ctx context.Context, args setConfigArgs) error {
 			return err
 		}
 		if known == nil {
-			return fmt.Errorf("no session %s", args.session)
+			return l10n.Errorf("no session %s", args.session)
 		}
 		session = *known
 	case args.key != nil:
-		return errors.New("pass --value with --key")
+		return l10n.Errorf("pass --value with --key")
 	default:
-		return errors.New("pass --key with --value")
+		return l10n.Errorf("pass --key with --value")
 	}
 	if args.json {
 		return printJSON(session)
 	}
 	if len(session.ConfigOptions) == 0 {
-		fmt.Println("this session's agent offers no settings right now")
+		fmt.Println(l10n.T("this session's agent offers no settings right now"))
 	}
 	printLines(configOptionLines(session.ConfigOptions))
 	return nil
