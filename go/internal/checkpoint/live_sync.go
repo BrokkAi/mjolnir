@@ -209,7 +209,7 @@ func PrepareFile(path string, source string, staged string, syncType core.SyncTy
 	if !metadata.Mode().IsRegular() {
 		return PreparedFile{}, errors.New("sync source is not a file")
 	}
-	id := liveSyncIdentity(metadata)
+	id := liveSyncIdentity(input, metadata)
 	if known != nil && !(known.Path == path && known.SyncType == syncType) {
 		known = nil
 	}

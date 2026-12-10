@@ -14,9 +14,9 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/4f6d9df8b86e711e8d817cf586085b72/recon.md`, not checked in); cross-OS follow-up filed as #1957; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/27342692a3c8d865007f67dad37256ce/findings.md` of that session's clone) and reconnaissance of #1791 (`.mj/agents/a22b64e458b0ee714ce7ec4d80a97315/recon.md`). Move and recovery split out.
-- [ ] Milestone 1: the remaining Unix-only live-sync tests ported and passing natively on Windows.
-- [ ] Milestone 2: running checkpoints (mirror publication) enabled for Windows sessions, including the raw launch record; live proof (after the managed-harness track's Milestone 2 is on `master`).
-- [ ] Milestone 3: suspend and in-place resume on the same Windows target, keeping the user's checkout; native harness state checked against real Claude Code and Codex; daemon-restart and failed-launch-retry cases; cross-OS refusal reworded.
+- [x] (2026-12-11) Milestone 1: capture and real-worker live-sync tests ported and passed natively on Windows; SQLite and large-append tests passed.
+- [ ] Milestone 2: live check pending managed-harness Milestone 2; running checkpoints (mirror publication) enabled for Windows sessions, including the raw launch record; live proof (after the managed-harness track's Milestone 2 is on `master`).
+- [ ] Milestone 3: live checks pending managed-harness Milestone 2; suspend and in-place resume on the same Windows target, keeping the user's checkout; native harness state checked against real Claude Code and Codex; daemon-restart and failed-launch-retry cases; cross-OS refusal reworded; crossed Claude-to-Codex resume and Windows Move refusal tests pending.
 
 
 ## Surprises & Discoveries
@@ -30,6 +30,14 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 
 ## Decision Log
+
+- Decision: refuse all Move operations with a Windows endpoint, including same-target and Windows-to-Windows, before state changes; explain that same-target suspend/resume is supported. Move still uses POSIX commands.
+  Date/Author: 2026-12-11, parent after advisor review.
+- Decision: resume under a different profile or harness is in scope. Trace and port cross-harness target operations, and validate Claude-to-Codex resume with checkout edits. If disproportionately large, report scope to parent before implementing.
+  Date/Author: 2026-12-11, parent after advisor review.
+
+- Decision: use the Windows volume serial and file index from the open file as the append-log identity. The former non-Unix implementation supplied no identity, forcing every append to transfer in full.
+  Date/Author: 2026-12-11, implementer.
 
 - Decision: use the one live, incremental checkpoint mechanism that POSIX sessions use (worker capture, bulk relay of changed ranges, daemon publication). Add no quiescing step and no separate full-snapshot path for Windows.
   Rationale: the repository owner's standing rule for checkpoints is "live, one mechanism, deltas" (`.agents/plans/live-delta-checkpoints.md`).
@@ -155,12 +163,14 @@ Live tests use only the isolated instance and scratch directories under `%TEMP%`
 
 ## Artifacts and Notes
 
+- Native minastirith: `TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles`, `TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging`, `TestLiveSyncSqlitePageDeltaReconstructsALiveWalSnapshot`, and `TestLiveSyncLargeAppendReadsOnlyTailAndNewBytes` passed.
+
 Record here the target-side commands given Windows forms, the harness-state directory comparison for Claude Code and Codex, the native test output, and short transcripts of the live acceptance runs.
 
 
 ## Interfaces and Dependencies
 
-At the end of this plan the operating-system check in `go/internal/controller/controller.go` refuses only paths that cross between Windows and POSIX (with a message naming #1957) and Move to a different Windows host (until the later Move plan); the suspend, resume and checkpoint paths have no other Windows refusal; `restoreTargetPath` handles Windows paths. No new Go package is created.
+At the end of this plan the operating-system check in `go/internal/controller/controller.go` refuses only paths that cross between Windows and POSIX (with a message naming #1957) and every Move with a Windows endpoint (until the later Move plan); the suspend, resume and checkpoint paths have no other Windows refusal; `restoreTargetPath` handles Windows paths. No new Go package is created.
 
 
 Revision note (2026-12-10, first version): written by the parent session from the Track A reconnaissance and the parent's reading of the attached-checkout code.
