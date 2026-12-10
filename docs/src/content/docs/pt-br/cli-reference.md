@@ -340,7 +340,7 @@ mj recover destroy --session <id> --target <id> --confirm <id> [--all-instances]
 - `adopt` sonda um worker e o adiciona de volta ao estado. `--profile` e `--bundle` só são necessárias para workers current-v1 mais antigos, criados antes que os marcadores de posse fossem registrados. Adotar um worker de outra instância ou de uma instância desconhecida exige `--all-instances`.
 - `destroy` exclui um recurso gerenciado não rastreado. `--confirm` precisa repetir exatamente o ID da sessão para dificultar exclusões acidentais, e um worker de outra instância ou de uma instância desconhecida é recusado sem `--all-instances`.
 
-Inspecione a saída de `scan` antes de adotar ou destruir qualquer coisa. Consulte [recuperação de sessões](/pt-br/sessions/#recover-an-orphaned-worker) e [durabilidade](/pt-br/durability/) para as garantias relacionadas.
+Inspecione a saída de `scan` antes de adotar ou destruir qualquer coisa. Consulte [recuperação de sessões](/pt-br/sessions/#recuperar-um-worker-órfão) e [durabilidade](/pt-br/durability/) para as garantias relacionadas.
 
 ## Conduzir uma sessão a partir de outro agente
 
