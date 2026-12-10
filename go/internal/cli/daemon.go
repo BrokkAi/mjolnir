@@ -327,28 +327,13 @@ func startupNoticeInterval() time.Duration {
 	return 30 * time.Second
 }
 
-// startupTiming permits individual waits to use shorter clocks in tests.
-type startupTiming struct {
-	notice, prewarm, release time.Duration
-}
+type daemonDialFunc func(context.Context, client.DaemonMetadata) (*client.DaemonClient, error)
 
-func (t startupTiming) noticeDelay() time.Duration {
-	if t.notice != 0 {
-		return t.notice
+func daemonDial(dials []daemonDialFunc) daemonDialFunc {
+	if len(dials) > 0 && dials[0] != nil {
+		return dials[0]
 	}
-	return startNoticeDelay
-}
-func (t startupTiming) prewarmLead() time.Duration {
-	if t.prewarm != 0 {
-		return t.prewarm
-	}
-	return blockerPrewarmLead
-}
-func (t startupTiming) releaseTimeout() time.Duration {
-	if t.release != 0 {
-		return t.release
-	}
-	return client.StopTimeout
+	return client.DaemonClientConnect
 }
 
 // daemonStartGuard is the daemon startup lock held exclusively: the only
@@ -493,14 +478,11 @@ func acquireSharedStartGuard(ctx context.Context, path string) (*sharedStartGuar
 	return &sharedStartGuard{lock: lock}, nil
 }
 
-func acquireStartLock(ctx context.Context, path string, shared bool, timings ...startupTiming) (*core.FileLock, error) {
-	var timing startupTiming
-	if len(timings) > 0 {
-		timing = timings[0]
-	}
+func acquireStartLock(ctx context.Context, path string, shared bool, dials ...daemonDialFunc) (*core.FileLock, error) {
+	query := func(ctx context.Context) []string { return runningDaemonBlockers(ctx, dials...) }
 	asked := time.Now()
-	prewarmAt := asked.Add(timing.noticeDelay() - timing.prewarmLead())
-	noticeAt := asked.Add(timing.noticeDelay())
+	prewarmAt := asked.Add(startNoticeDelay - blockerPrewarmLead)
+	noticeAt := asked.Add(startNoticeDelay)
 	blockers := &pendingBlockers{}
 	defer blockers.close()
 	for {
@@ -517,10 +499,10 @@ func acquireStartLock(ctx context.Context, path string, shared bool, timings ...
 		}
 		now := time.Now()
 		if !now.Before(noticeAt) {
-			startupNotice(sharedHandoffNotice(blockers.refresh(ctx, runningDaemonBlockers)))
+			startupNotice(sharedHandoffNotice(blockers.refresh(ctx, query)))
 			noticeAt = now.Add(startupNoticeInterval())
 		} else if !now.Before(prewarmAt) {
-			blockers.ensureStarted(ctx, runningDaemonBlockers)
+			blockers.ensureStarted(ctx, query)
 		}
 		if err := sleepContext(ctx, client.RetryDelay); err != nil {
 			return nil, err
@@ -581,12 +563,12 @@ func daemonWasReplaced(ctx context.Context, instanceID string) bool {
 
 // runningDaemonBlockers is what the running daemon, if any, reports as
 // holding a handoff open; nil when it reports nothing.
-func runningDaemonBlockers(ctx context.Context) []string {
+func runningDaemonBlockers(ctx context.Context, dials ...daemonDialFunc) []string {
 	metadata, err := client.ReadMetadataAny()
 	if err != nil {
 		return nil
 	}
-	return upgradeBlockers(ctx, &metadata)
+	return upgradeBlockers(ctx, &metadata, dials...)
 }
 
 // loggedPhase: startup phases shorter than this are not logged; longer ones
@@ -3210,12 +3192,7 @@ func waitForReadyDaemon[T any](
 	isAlive func(ctx context.Context) bool,
 	probe func(ctx context.Context) (T, error),
 	notice func(waited time.Duration),
-	timings ...startupTiming,
 ) startupOutcome[T] {
-	var timing startupTiming
-	if len(timings) > 0 {
-		timing = timings[0]
-	}
 	started := time.Now()
 	waiting, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -3278,7 +3255,7 @@ func waitForReadyDaemon[T any](
 			}
 		}
 	}()
-	noticeTimer := time.NewTimer(timing.noticeDelay())
+	noticeTimer := time.NewTimer(startNoticeDelay)
 	defer noticeTimer.Stop()
 	timeout := time.NewTimer(startTimeout)
 	defer timeout.Stop()
@@ -3844,14 +3821,10 @@ func replaceDaemonWithResolver(ctx context.Context, startup startLockHeld, metad
 }
 
 // handOffDaemon asks the daemon to hand off and follows it until it exits.
-func handOffDaemon(ctx context.Context, metadata *client.DaemonMetadata, timings ...startupTiming) error {
-	var timing startupTiming
-	if len(timings) > 0 {
-		timing = timings[0]
-	}
+func handOffDaemon(ctx context.Context, metadata *client.DaemonMetadata, dials ...daemonDialFunc) error {
 	asked := time.Now()
 	slog.Info("asking the daemon to hand off to this build", "pid", metadata.Pid, "build", metadata.BuildVersion)
-	outcome, err := askForHandoff(ctx, metadata, timing)
+	outcome, err := askForHandoff(ctx, metadata, dials...)
 	if err != nil {
 		return err
 	}
@@ -3859,7 +3832,7 @@ func handOffDaemon(ctx context.Context, metadata *client.DaemonMetadata, timings
 		"pid", metadata.Pid, "waited_ms", time.Since(asked).Milliseconds(), "outcome", outcome.String())
 	switch outcome {
 	case handoffAskAccepted:
-		if err := waitForDaemonRelease(ctx, metadata, timing.releaseTimeout()); err != nil {
+		if err := waitForDaemonRelease(ctx, metadata, client.StopTimeout); err != nil {
 			return fmt.Errorf("the daemon accepted the handoff but did not exit: %w", err)
 		}
 	case handoffAskGone:
@@ -3897,8 +3870,8 @@ const (
 	blockerPrewarmLead = time.Second
 )
 
-func askPrepareUpgrade(ctx context.Context, metadata *client.DaemonMetadata) (client.DaemonReply, error) {
-	daemon, err := client.DaemonClientConnect(ctx, *metadata)
+func askPrepareUpgrade(ctx context.Context, metadata *client.DaemonMetadata, dials ...daemonDialFunc) (client.DaemonReply, error) {
+	daemon, err := daemonDial(dials)(ctx, *metadata)
 	if err != nil {
 		return nil, err
 	}
@@ -3906,11 +3879,7 @@ func askPrepareUpgrade(ctx context.Context, metadata *client.DaemonMetadata) (cl
 	return daemon.RequestSingle(ctx, client.DaemonActionPrepareUpgrade{})
 }
 
-func askForHandoff(ctx context.Context, owner *client.DaemonMetadata, timings ...startupTiming) (handoffAskOutcome, error) {
-	var timing startupTiming
-	if len(timings) > 0 {
-		timing = timings[0]
-	}
+func askForHandoff(ctx context.Context, owner *client.DaemonMetadata, dials ...daemonDialFunc) (handoffAskOutcome, error) {
 	// The askers below can still be running when this returns: they end at
 	// their next look at the cancelled context. They read a copy this call
 	// owns, never the caller's record, which the caller is free to change
@@ -3927,7 +3896,7 @@ func askForHandoff(ctx context.Context, owner *client.DaemonMetadata, timings ..
 	observed := make(chan answer, 1)
 	go func() {
 		for {
-			reply, err := askPrepareUpgrade(waiting, metadata)
+			reply, err := askPrepareUpgrade(waiting, metadata, dials...)
 			if waiting.Err() != nil {
 				return
 			}
@@ -3975,13 +3944,13 @@ func askForHandoff(ctx context.Context, owner *client.DaemonMetadata, timings ..
 	go func() {
 		blockers := &pendingBlockers{}
 		defer blockers.close()
-		query := func(ctx context.Context) []string { return upgradeBlockers(ctx, metadata) }
-		prewarm := timing.noticeDelay() - timing.prewarmLead()
+		query := func(ctx context.Context) []string { return upgradeBlockers(ctx, metadata, dials...) }
+		prewarm := startNoticeDelay - blockerPrewarmLead
 		if sleepContext(waiting, prewarm) != nil {
 			return
 		}
 		blockers.ensureStarted(waiting, query)
-		if sleepContext(waiting, timing.noticeDelay()-prewarm) != nil {
+		if sleepContext(waiting, startNoticeDelay-prewarm) != nil {
 			return
 		}
 		for {
@@ -4178,8 +4147,8 @@ func (b *pendingBlockers) close() {
 // upgradeBlockers asks the daemon what holds its handoff open. Older
 // daemons close the connection for an unknown action. With no labels (nil),
 // the wait notice describes the handoff without naming any specific work.
-func upgradeBlockers(ctx context.Context, metadata *client.DaemonMetadata) []string {
-	daemon, err := client.DaemonClientConnect(ctx, *metadata)
+func upgradeBlockers(ctx context.Context, metadata *client.DaemonMetadata, dials ...daemonDialFunc) []string {
+	daemon, err := daemonDial(dials)(ctx, *metadata)
 	if err != nil {
 		return nil
 	}

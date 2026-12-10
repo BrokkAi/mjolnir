@@ -2165,6 +2165,11 @@ type DaemonClient struct {
 	nextRequestID uint64
 }
 
+// NewDaemonClient returns a DaemonClient speaking over an existing stream.
+func NewDaemonClient(metadata DaemonMetadata, stream net.Conn) *DaemonClient {
+	return &DaemonClient{metadata: metadata, stream: stream, nextRequestID: 1}
+}
+
 // DaemonClientConnect dials the daemon metadata advertises, within one
 // second.
 func DaemonClientConnect(ctx context.Context, metadata DaemonMetadata) (*DaemonClient, error) {
