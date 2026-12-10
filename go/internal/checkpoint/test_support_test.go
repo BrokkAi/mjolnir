@@ -36,19 +36,11 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// reviewRefTempDir is the directory of a fixture that writes session-start
-// refs. Such a ref is two SHA-256 names, 156 characters under `.git` with its
-// lock, and Git for Windows limits a path to 260: a directory named after
-// the test, as t.TempDir() makes, leaves too few.
-func reviewRefTempDir(t testing.TB) string {
-	t.Helper()
-	return core.ShortTempDir(t)
-}
-
-// git runs Git in repository and returns its raw standard output. It panics
-// when Git cannot run or fails, as the Rust fixture's unwrap and assert do.
+// git runs Git in repository, configured as the package runs it on this
+// host, and returns its raw standard output. It panics when Git cannot run
+// or fails, as the Rust fixture's unwrap and assert do.
 func git(repository string, arguments ...string) []byte {
-	command := exec.Command("git", arguments...)
+	command := exec.Command("git", hostGitArguments(arguments)...)
 	command.Dir = repository
 	output, err := core.RunWithInput(command, nil)
 	if err != nil {
@@ -72,7 +64,7 @@ func gitLine(repository string, arguments ...string) string {
 // changed; one Git reports unchanged it checks out, as a clone does.
 func checkedOut(t testing.TB, repository, path string, content []byte) string {
 	t.Helper()
-	command := exec.Command("git", "hash-object", "-w", "--no-filters", "--stdin")
+	command := exec.Command("git", hostGitArguments([]string{"hash-object", "-w", "--no-filters", "--stdin"})...)
 	command.Dir = repository
 	output, err := core.RunWithInput(command, content)
 	if err != nil || !output.Status.Success() {
