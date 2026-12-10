@@ -608,6 +608,10 @@ func workerRuntimePathComponents(path string) []string {
 		components = append(components, volume)
 	}
 	rooted := len(rest) > 0 && os.IsPathSeparator(rest[0])
+	// Non-disk Windows prefixes (UNC, verbatim and device) imply a root.
+	if runtime.GOOS == "windows" && volume != "" && !(len(volume) == 2 && volume[1] == ':') {
+		rooted = true
+	}
 	if rooted {
 		components = append(components, string(filepath.Separator))
 	}

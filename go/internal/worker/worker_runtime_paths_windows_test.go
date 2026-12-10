@@ -16,7 +16,13 @@ func TestWorkerRuntimeWindowsPaths(t *testing.T) {
 		path string
 		want []string
 	}{
+		{`C:`, []string{`C:`}},
 		{`C:\`, []string{`C:`, `\`}},
+		{`\\server\share`, []string{`\\server\share`, `\`}},
+		{`\\server\share\`, []string{`\\server\share`, `\`}},
+		{`\\?\C:`, []string{`\\?\C:`, `\`}},
+		{`\\?\UNC\server\share`, []string{`\\?\UNC\server\share`, `\`}},
+		{`\\.\C:`, []string{`\\.\C:`, `\`}},
 		{`C:relative`, []string{`C:`, `relative`}},
 		{`\\server\share\x`, []string{`\\server\share`, `\`, `x`}},
 		{`C:/Mixed\./Child`, []string{`C:`, `\`, `Mixed`, `Child`}},
@@ -27,6 +33,10 @@ func TestWorkerRuntimeWindowsPaths(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ a, b string }{
+		{`\\server\share`, `\\server\share\`},
+		{`\\?\C:`, `\\?\C:\`},
+		{`\\?\UNC\server\share`, `\\?\UNC\server\share\`},
+		{`\\.\C:`, `\\.\C:\`},
 		{`//server/share/Dir`, `\\SERVER\share\dir`},
 		{`//?/C:/Dir`, `\\?\c:\dir`},
 		{`//?/UNC/Server/Share/Dir`, `\\?\UNC\server\share\dir`},
@@ -71,6 +81,10 @@ func TestWorkerRuntimeWindowsPaths(t *testing.T) {
 	}
 	if !gitSandboxStartsWith(`C:\Repo\.git\hooks`, `c:/repo/.GIT`) {
 		t.Fatal("sandbox missed git ancestor")
+	}
+	config := core.WorkerLaunchConfig{Cwd: `\\server\share`, WritableDirectories: []string{`\\server\share\`}}
+	if got := acpAdditionalDirectories(&config); len(got) != 0 {
+		t.Fatalf("duplicate working directory: %q", got)
 	}
 	home := t.TempDir()
 	if err := ghRulesConfigureCodex(home, `rules\managed.rules`); err != nil {

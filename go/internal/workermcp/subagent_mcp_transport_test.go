@@ -299,6 +299,9 @@ func TestReportBudgetDoesNotFollowFileOrDirectorySymlinks(t *testing.T) {
 		"broken-link":    filepath.Join(outside, "missing"),
 	} {
 		if err := os.Symlink(target, filepath.Join(reports, link)); err != nil {
+			if symlinkPrivilegeMissing(err) {
+				t.Skip("Windows symbolic link privilege is not held")
+			}
 			t.Fatal(err)
 		}
 	}
