@@ -1,7 +1,7 @@
 ---
 title: Mjolnir comparado ao T3 Code
 description: Seis motivos concretos para trocar o T3 Code pelo Mjolnir — sincronização entre vários hosts e EC2, isolamento real em contêineres, balanceamento de carga entre várias assinaturas e subagentes, revisão de código BYOK, Prioridade e cartões de decisão que não bloqueiam e uma API REST e ACP programável por scripts.
-sourceHash: "f98b72828876"
+sourceHash: "408a8fd3ffc2"
 ---
 
 import { Image } from 'astro:assets';
@@ -17,8 +17,7 @@ importam.
 ## O que o T3 Code faz melhor que o Mjolnir
 
 **O T3 Code tem aplicativos nativos para iOS e Android e um aplicativo para desktop mais maduro.**
-O [aplicativo para desktop](/pt-br/desktop/) do Mjolnir é novo e ainda não tem
-terminal integrado, e, nos celulares, o Mjolnir é um aplicativo de navegador, não um
+O [aplicativo para desktop](/pt-br/desktop/) do Mjolnir é novo e, nos celulares, o Mjolnir é um aplicativo de navegador, não um
 aplicativo de loja. Se um aplicativo de celular distribuído por loja é a sua maior
 prioridade, o T3 Code ganha.
 
@@ -133,7 +132,7 @@ O Mjolnir trata as suas assinaturas como um único pool e aproveita cada centavo
 delas ([Uso e cota](/pt-br/usage-and-quota/)):
 
 - **Balanceamento de carga que considera a cota e sondagens motivadas por falhas:** o
-  Mjolnir acompanha as janelas de 5 h e semanais e o ritmo da taxa de consumo de
+  Mjolnir acompanha as janelas de 5 h e semanais e o ritmo da taxa de consumo em
   todas as suas contas. O novo trabalho usa a demanda recente para escolher automaticamente o melhor pool em boa situação por
   papel, em vez de um round-robin cego, trata as respostas `429`/de sobrecarga e controla rigorosamente o uso excedente de
   créditos pagos.
@@ -142,14 +141,14 @@ delas ([Uso e cota](/pt-br/usage-and-quota/)):
   elegível do mesmo harness, mantendo intactos o contêiner, o sistema de arquivos e a
   continuidade da conversa nativa. Se nenhuma conta irmã estiver livre, ele agenda a
   retomada automática após a redefinição da cota.
-- **Papéis de subagente distintos em vez de “deixar a sessão pai criar o que
-  quiser”:** o `delegate_task` do T3 permite que uma sessão pai solicite combinações
+- **Papéis de subagente distintos em vez de “deixar a sessão principal criar o que
+  quiser”:** o `delegate_task` do T3 permite que uma sessão principal solicite combinações
   arbitrárias de provedor/modelo, o que é um desperdício (se o operador não der
   orientação) ou trabalhoso (se der). Em vez disso, o Mjolnir divide os subagentes nos
   papéis explícitos **`straightforward`** (modelo rápido/barato para mapeamento
   delimitado, builds, testes e edições mecânicas) e **`subtle`** (modelo de ponta para
   implementação em vários arquivos e design ambíguo), além de um consultor opcional
-  somente leitura, **`oracle`**. A sessão pai faz uma escolha semântica clara; o
+  somente leitura, **`oracle`**. A sessão principal faz uma escolha semântica clara; o
   Mjolnir direciona cada sessão filha para a assinatura elegível que tiver mais cota,
   estaciona as sessões filhas concluídas para liberar memória, desperta-as quando necessário por meio de caixas de correio no meio
   do turno e anexa ao relatório delas fatos sobre o estado dos agentes (como testes ainda em execução).
@@ -165,7 +164,7 @@ delas ([Uso e cota](/pt-br/usage-and-quota/)):
   - **O guardião do Mjolnir em hosts sem isolamento:** quando você executa uma sessão
     bare em um host com aprovações configuradas, o guardião do Mjolnir revisa
     automaticamente as permissões de ferramenta escaladas (usando um classificador
-    local, um modelo utilitário configurado ou o fallback do ACP), dando aos harness
+    local, um modelo utilitário configurado ou a alternativa do ACP), dando aos harness
     que não trazem revisor próprio (Kimi, OpenCode, DSH) a mesma rede de segurança de
     baixo atrito e poupando você de vigiar as solicitações de aprovação em qualquer
     harness.
@@ -184,7 +183,7 @@ delas ([Uso e cota](/pt-br/usage-and-quota/)):
 
 ### 4. Você quer economizar tempo e dinheiro com revisão BYOK
 
-Os produtos hospedados de revisão de código com IA cobram US$ 1+ por diff ou taxas
+Os produtos hospedados de revisão de código com IA cobram $1+ por diff ou taxas
 altas por usuário, e
 [a revisão humana linha a linha de PRs gerados por agentes não escala](https://blog.slopcop.com/its-time-to-rip-off-the-band-aid-and-stop-performing-code-reviews/) quando você
 executa várias sessões. O T3 Code oferece uma boa interface de diff/PR e um guia de
@@ -200,9 +199,9 @@ push, BYOK e entre provedores** ([Revisão de código](/pt-br/turn-review/)):
   arquivos.
 - **Mais rápida, mais barata e encontra mais bugs:** no [nosso benchmark de 70 diffs](https://blog.slopcop.com/sol-6-2-is-god-tier-at-code-review/), a combinação
   **Sol 6.2/medium + Terra 6.1/xhigh** no Mjolnir encontrou **222 achados
-  confirmados por US$ 0,28 em 111 s** (e o modo rápido `Sol 6.2/low + Terra 6.1/high`
-  encontrou **165 achados por US$ 0,20 em 55 s**), contra **117 achados por
-  US$ 1,00 em 147 s** do Greptile. Os revisores são executados simultaneamente e
+  confirmados por $0,28 em 111 s** (e o modo rápido `Sol 6.2/low + Terra 6.1/high`
+  encontrou **165 achados por $0,20 em 55 s**), contra **117 achados por
+  $1,00 em 147 s** do Greptile. Os revisores são executados simultaneamente e
   transmitem achados parciais ao agente principal assim que o revisor mais rápido
   termina.
 - **Imposta antes do push, não baseada na confiança:** os harness compatíveis

@@ -4,47 +4,75 @@ This ExecPlan is a living document. The sections `Progress`, `Surprises & Discov
 
 ## Purpose / Big Picture
 
-Mjolnir shows English only: every menu, footer hint, dialog, settings label, help text and error is an English string written directly in the code. After this work a person chooses a language in Settings → Interface → Language (or leaves it on "follow the system"), and the dashboard, the conversation view, the settings screens, the `mj` command line and the web viewer show that language. French, Spanish and Brazilian Portuguese come first because the project owner can read and validate them; further languages are then one catalog file each.
+Mjolnir showed English only: every menu, footer hint, dialog, settings label, help text and error was an English string written directly in the code. With this work a person chooses a language in Settings → Interface → Language (the `language` key at the root of `config.toml`: `auto`, `en`, `fr`, `es`, `pt-BR`), and the terminal dashboard, the conversation view, the settings pages, the web viewer, the desktop app and the documentation site show that language. French, Spanish and Brazilian Portuguese come first because the project owner reads and validates them; further languages are then one catalog file each.
 
-The first milestone is visible on its own: set `language = "fr"` in `config.toml`, start `mj`, open the command palette, and every command name, description and footer hint is French.
+To see it today: set `language = "fr"` in `config.toml`, start `mj` (or open the web viewer or the desktop app), and the dashboard, its command palette, dialogs, wizards, settings and the conversation view are French; the docs site serves `/fr/…`, `/es/…` and `/pt-br/…`. `auto` still shows English on purpose (see the Decision Log): it starts choosing a language from the environment only in Milestone 7.
+
+## Handoff state (read this first)
+
+On 2026-12-10 the owner stopped the first agent and handed this plan to another agent. Everything below is pushed to `master` of https://github.com/BrokkAi/mjolnir; nothing lives only on the first agent's machine. The next agent starts from a fresh clone and this file.
+
+Done and on `master`: the mechanism (Milestone 1), the terminal (Milestones 2 and 3, 2,274 messages), the web viewer and desktop app (Milestone 5, 1,378 messages), the docs site (Milestone 8, all 35 pages in each language, all current). Each in all three languages, with CI checks that fail on a missing translation.
+
+Not done, in the order to do them:
+
+1. Finish the forgotten-text checks (Progress item "catch forgotten text"; its state is recorded there).
+2. Work through GitHub issue #1948, the cleanup found along the way. Its items are copied into "Remaining work" below so this plan stands alone. The owner considers new polish found while working to be scope creep: add it to #1948 (or a new issue) rather than widening the current step.
+3. Milestone 4, the `mj` command line.
+4. Milestone 6, the daemon's own messages.
+5. Milestone 7, automatic detection.
+
+No questions are open for the owner. Documenting the MiniMax Code harness is out of scope here and tracked in issue #1949.
 
 ## Progress
 
 - [x] (2026-12-10) Surveyed where user-visible text lives and how it is composed (see Context and Orientation).
 - [x] (2026-12-10) Chose the mechanism (see Decision Log).
-- [x] (2026-12-10) Milestone 1: catalog package (`go/internal/l10n`), checker (`go/scripts/l10ncheck`, run in `go.yml`), `language` setting on Settings → Interface, activation in the dashboard, and the command registry and palette (279 messages) in French, Spanish and Brazilian Portuguese. Verified in a real `mj` in an isolated instance with `language = "fr"`.
-- [x] (2026-12-10) Before Milestone 2 fans out: message contexts (`l10n.Tc`), per-language translators for daemon-drawn text (`l10n.Localizer`), the catalog merge driver (`go/scripts/l10ncheck/merge.py`), everyday words in the glossary, and the daemon pinned to English.
-- [ ] Milestone 8: the documentation site in French, Spanish and Brazilian Portuguese (completed 2026-12-10: Starlight locales `fr`, `es`, `pt-br`, translated sidebar and components, the stale-translation banner and `docs/scripts/translations.mjs`, the translator's note `.agents/docs/docs-translation.md`, and the home page, overview and quickstart in all three languages; remaining: the other 32 pages per language, being translated in four groups per language).
-- [ ] Milestone 2: the rest of the dashboard and conversation view (`go/internal/tui`, `go/internal/chat`) and the settings descriptors and formatters in `go/internal/client`.
-- [ ] Milestone 3: labels in `go/internal/core` and `go/internal/wiretypes` that the terminal renders, plus counts, durations, relative times and dates.
+- [x] (2026-12-10) Milestone 1: catalog package (`go/internal/l10n`), checker (`go/scripts/l10ncheck`, run in `.github/workflows/go.yml`), `language` setting on Settings → Interface, activation in the dashboard, and the command registry and palette in French, Spanish and Brazilian Portuguese. Verified in a real `mj` in an isolated instance with `language = "fr"`.
+- [x] (2026-12-10) Before Milestone 2 fanned out: message contexts (`l10n.Tc`), per-language translators for daemon-drawn text (`l10n.Localizer`), the catalog merge driver (`go/scripts/l10ncheck/merge.py`), everyday words in the glossary, and the daemon pinned to English.
+- [x] (2026-12-10) Milestone 2: the dashboard, the conversation view and the settings pages (2,274 terminal messages in all three languages). The daemon draws a browser's settings page through a per-request `l10n.Localizer` (`client.SettingsText`; test `TestSettingsPagesAreDrawnInTheLanguageOfEachRequest` in `go/internal/server`). About thirty places that decided things by matching their own English text now read the underlying value, and fixed English label widths are measured.
+- [x] (2026-12-10) Milestone 3: display labels in `go/internal/core` and `go/internal/wiretypes` (a separate `Display…` form where the original is stored, sent or logged), translated sizes, ages and dates (`core.FormatDisplayTime`). Leftovers are listed in "Remaining work".
+- [x] (2026-12-10) Milestone 5: the web viewer and the desktop app (1,378 web messages): `web/src/l10n` and its checker, the configured language carried in the viewer snapshot, every `web/src` feature, and the desktop window, terminal frame and native menus. Still English there: what the daemon sends (Milestone 6) and labels from `core` shown on the web settings pages (Remaining work).
+- [x] (2026-12-10) Milestone 8: the docs site in all three languages: Starlight locales `fr`, `es`, `pt-br`, translated sidebar and components, the stale-translation banner and `docs/scripts/translations.mjs`, the translator's note `.agents/docs/docs-translation.md`, all 35 pages per language translated, refreshed after English fixes, and aligned with the glossary. `node docs/scripts/translations.mjs` lists every page current.
+- [x] (2026-12-10) Glossary settled: about 120 terms, the number rule and the hint rule in `.agents/docs/translation-glossary.md`.
+- [x] (2026-12-10) French catalogs (terminal and web) aligned with the glossary and with each other (2f83a89e7). Spanish and Portuguese not yet (Remaining work).
+- [ ] Catch forgotten text: both checkers flag a plain string literal passed to a call that draws text, and one pseudo-language render per surface. State at handoff: the Go check is done and on master (456060129, `go/scripts/l10ncheck/drawing.go`; it covers `internal/tui`, `internal/chat` and the `settings*.go` and `*_format.go` files of `internal/client`, keeps its drawing calls in one table that it verifies against the source, opts out with `//l10n:ignore <why>`, and passes with 0 findings). The web check is written but was never run: it is saved as `.agents/plans/interface-languages-web-literal-check.patch` (a `collectUntranslated` function for `web/scripts/l10ncheck.mjs`; it applies to master with `git apply`). The pseudo-language golden is not started, and the `AGENTS.md` sentence is not written.
+- [ ] Remaining cleanup from issue #1948 (listed under "Remaining work").
 - [ ] Milestone 4: the `mj` command line (help text and runtime messages).
-- [ ] Milestone 5: the web viewer and the desktop wrapper.
-- [ ] After Milestones 2 and 5 land: catch forgotten text. Extend both checkers to flag a plain string literal passed to a call that draws text (Go: `SetNotice`, `RawLine`, `RawText`, `StyledSpan`, `StyledLine`, button and field labels; web: JSX text and `aria-label`, `title`, `placeholder` attributes), and add one pseudo-language golden of the main dashboard and of the web shell, where every translated message is marked so any unmarked English on screen stands out.
 - [ ] Milestone 6: text the daemon writes for a person (refusals, notices, setup checks, transcript system lines).
 - [ ] Milestone 7: turn on automatic detection for the finished languages; add further languages.
 
 ## Surprises & Discoveries
 
 - Observation: the command registry is built once in a package `init`, so a translation applied while building the table would freeze the language chosen at process start.
-  Evidence: `go/internal/tui/actions.go`, `commands = commandTable()` in `init`. This is why table fields hold the English source (`l10n.Text`) and are translated where they are drawn.
+  Evidence: `go/internal/tui/actions.go`, `commands = commandTable()` in `init`. Tables therefore hold the English source (`l10n.Text`) and translate where they are drawn.
 
 - Observation: tests on the owner's machine run under a French locale, and the test binaries must stay English or every golden file fails there.
-  Evidence: project memory records that the host's Git speaks French and tests pin `LANGUAGE=en`. This is why the language never comes from the environment unless the real `mj` process asks for it.
+  Evidence: the host's Git speaks French. The language never comes from the environment unless the real `mj` process asks for it (`l10n.UseEnvironment` in `go/cmd/mj/main.go`).
 
-- Observation: the same English word needs different translations in different places, and the catalogs cannot express that yet.
-  Evidence: `None` and `Native` in `go/internal/tui/palette.go` are values of the "Sub-agents" fact, so the Spanish and Portuguese translators made them agree with that plural noun (`Nativos`). The next `None` elsewhere will want another gender or number. The plan is a second lookup function, `l10n.Tc(context, message)`, whose catalog key is the context, a `|`, and the message; the checker records the pair. It was left out of Milestone 1 because nothing collided yet, and must exist before many hands add messages.
+- Observation: the same English needs different translations in different places ("None" for a policy and for a list; "Launch" as a noun and as a button).
+  Evidence: `go/internal/tui/palette.go`. Solved with contexts (`l10n.Tc`, `tc` on the web).
 
-- Observation: a translated description is often longer than the row the English fitted, and the English itself was already being cut off in places.
-  Evidence: the palette's one-row description cut "Enregistrer une copie de récupération et libérer l'environnement. Reprendre cette se". The row now wraps to as many rows as the text needs, up to three, which also un-truncates four long English descriptions (the changed lines in `command-palette.txt`, `session-action-menu.txt`, `change-workspace-combobox.txt` and `dashboard-dialogs.txt`).
+- Observation: translated text is often longer than the row the English fitted, and some English was already being cut off.
+  Evidence: the palette's one-row description cut French mid-word; it now wraps up to three rows, which also un-truncated four English descriptions. The session action menu on the web cut "Cambiar de espacio de trabajo" until it grew to its longest label.
 
-- Observation: the English configuration reference links `/terminal-surface/#conversation-panes`, a section removed with the multi-pane grid (#1891), and still documents the split and zoom pane keys. Fragment checking therefore covers only translated pages for now.
-  Evidence: the docs worker's report on 2026-12-10; `go/internal/core/assets/skills/mj/references/configuration.md`.
+- Observation: with about twenty workers on a container capped at 4 CPUs, the Go checker took 10 to 25 minutes per run instead of 45 seconds, and master moved every few minutes, so pushes were rejected repeatedly.
+  Evidence: worker reports on 2026-12-10. The checker type-checks the module three times (Linux, macOS, Windows). Plan fan-outs smaller, or run the checker on a snapshot copy of `go/` while continuing to edit.
 
-- Observation: the checker takes about 45 seconds, because it type-checks the module three times (Linux, macOS, Windows).
-  Evidence: `time go -C go/scripts/l10ncheck run . ../..` on the development container. Acceptable in CI; locally it is run only when messages change.
+- Observation: workers told to "push as you go" held hours of work unpushed (one had 136 modified files).
+  Evidence: the owner asked for pushes; workers were then told to push after every file or two and never hold more than about 20 minutes unpushed. Put the time bound in every brief.
 
-- Observation: strings shared with other packages limit what one file's conversion can finish. The palette's hint line ("↑↓ browse · Click/Enter runs · Tab moves · Esc closes") is built in `go/internal/chat/components_dialog.go`, and the word "then" in the footer's `ctrl+b then g` comes from the key formatter, so both are still English in the French palette.
-  Evidence: `go/internal/tui/testdata/tests/golden/command-palette-fr.txt`.
+- Observation: a background agent that starts its own helper agents does not reliably receive their completion notices; the notice can arrive at the coordinator instead, leaving the agent waiting.
+  Evidence: the docs setup worker waited on a French translator whose notice reached the coordinator. Tell workers not to start sub-agents.
+
+- Observation: one ambiguous glossary row produced a systematic mistranslation. "attachment / to attach (a directory)" made a refresh pass call every host directory mounted into a session a *pièce jointe* (a message attachment) in French and *archivo adjunto* / *anexo* in Spanish and Portuguese.
+  Evidence: fixed for French in 56bc8e20b after the row was split (5e04bba48); Spanish and Portuguese remain (Remaining work). Write glossary rows with the meaning in parentheses.
+
+- Observation: two pushes early on broke CI: an import left unsorted (`gofmt -l` had printed the file and it was missed), and adding `internal/l10n` to `internal/core` without listing it in `go/worker-build-inputs.txt` and `goPackageCrates` in `go/internal/logfmt/logging.go`.
+  Evidence: fixed by another contributor in cb6906a6d and e8375ad5a. Any output from `gofmt -l` is a failure; run `go/scripts/go-dev test ./internal/logfmt -count=1` after adding an import to a package the worker links.
+
+- Observation: translators found real errors in the English docs (outdated features, a dead link, a contradiction about EC2 build caches, wrong versions). Twenty-one were fixed after checking each against the code; the rest are in Remaining work.
+  Evidence: commits fd1dd4ee4 through 53967002c.
 
 ## Decision Log
 
@@ -108,15 +136,29 @@ The first milestone is visible on its own: set `language = "fr"` in `config.toml
   Rationale: the owner asked for what suits a small team. Agents write translations in the same commit as the English, so the heavier practice of larger projects (a translation platform, vendor reviewers, string freezes) would add process without adding a reviewer.
   Date/Author: 2026-12-10, Claude.
 
-- Decision: Portuguese ships as Brazilian Portuguese (`pt-BR`) first.
-  Rationale: it has the larger user base, and a `pt-PT` locale falls back to it. A European Portuguese catalog can be added later as its own file. The owner has not stated a preference; change this entry if they do.
+- Decision: Portuguese ships as Brazilian Portuguese (`pt-BR`).
+  Rationale: it has the larger user base, and a `pt-PT` locale falls back to it. The owner confirmed it on 2026-12-10. A European Portuguese catalog can be added later as its own file.
+  Date/Author: 2026-12-10, Claude; confirmed by the owner.
+
+- Decision: "bare", the runtime that runs a session directly on the host without a container, keeps its English name in every language, as the glossary's row already says. Catalogs that translate it (Spanish *sin contenedor*, Portuguese *sem contêiner*) change to "bare" in the #1948 cleanup; a docs sentence that needs to explain it may add the meaning once, for example "bare (sans conteneur)".
+  Rationale: it is the name of a runtime kind beside podman, docker and apple-container, which are names too, and it is the value a person writes in `config.toml` (`kind = "bare"`); one word across the settings screen, the configuration file and the docs lets a person match them. French already follows this (2f83a89e7).
   Date/Author: 2026-12-10, Claude.
+
+- Decision: the glossary is binding and decides between translators. Interface labels quoted in the docs follow the catalogs; when a catalog disagrees with the glossary, the catalog is corrected, not the docs. Feature names that are ordinary words (guardian, oracle) are translated; published colour-scheme names stay.
+  Rationale: about fifteen workers translated in parallel and each picked words the glossary lacked. One authority keeps the dashboard, the web viewer and the docs reading alike.
+  Date/Author: 2026-12-10, Claude.
+
+- Decision: cleanup found while doing this work (wording consistency, fixes to English the translators noticed, refactors of code that matched English, flaky tests) goes into GitHub issue #1948 instead of new parallel work.
+  Rationale: the owner called the growing set of cleanup passes scope creep and asked for an issue.
+  Date/Author: 2026-12-10, Claude, at the owner's request.
 
 ## Outcomes & Retrospective
 
-Milestone 1 (2026-12-10): the mechanism works end to end. With `language = "fr"` the command palette, its session facts, the unavailable-command reasons and the footer hints are French in the real dashboard; Spanish and Brazilian Portuguese have the same coverage. English output is unchanged except where a cut-off description now wraps and where Settings → Interface gained its Language row. About 279 of an estimated 6,000 to 7,500 messages are done, so the bulk of the work is Milestones 2 to 6. The owner can validate the three languages by setting `language` and reading the palette; `auto` still shows English.
+Milestone 1 (2026-12-10): the mechanism worked end to end on the command palette; converting a file is mostly mechanical once fields and literals are typed `l10n.Text`, because the compiler then lists every consumer.
 
-What the first slice taught about the rest: converting a file is mostly mechanical once fields and literals are typed `l10n.Text`, because the compiler then lists every consumer. The slow parts are the ones the survey predicted: sentences assembled from fragments, fixed label widths, and rows sized for English.
+Handoff (2026-12-10, end of the first agent's day): the terminal, the web viewer, the desktop app and the docs site are in French, Spanish and Brazilian Portuguese, with completeness checked in CI. About 3,650 interface messages and 105 docs pages were translated by about twenty agents in parallel in one day. English output of the terminal stayed byte-identical except deliberate fixes (wrapped descriptions, corrected English plurals, one cut-off label). What remains is the command line, the daemon's own sentences, automatic detection, the forgotten-text checks, and the cleanup in #1948.
+
+Lessons: write the glossary before fanning out and give every row its meaning; brief workers with a push time bound; size fan-outs to the machine (the checker is CPU-heavy); expect translators to find defects in the English and route them to an issue rather than new work; never let a check that reads English text survive a conversion (about thirty did, and each was a latent bug).
 
 ## Context and Orientation
 
@@ -138,83 +180,114 @@ A few places parse English text they displayed or received (`review_settings.go`
 
 Golden tests compare whole rendered screens with checked-in files: 40 in `go/internal/tui/testdata/tests/golden`, 47 in `go/internal/chat/testdata/tests/golden`, and 240 under `go/internal/cli/testdata`. They are English and stay English.
 
+Where the translation machinery lives now:
+
+The Go side is `go/internal/l10n`. `l10n.T`, `F`, `Count`, `Tc` and `Fc` translate into the process's active language; `l10n.For(language)` returns a `Localizer` with the same methods for another person's language (the daemon uses it for a browser's settings page). Catalogs are `go/internal/l10n/catalogs/{source,fr,es,pt-BR}.json`, embedded in the binary. `go/scripts/l10ncheck` (its own Go module) type-checks the main module for Linux, macOS and Windows, collects every `l10n.Text` constant and call, writes `source.json`, and with `-update` adds empty entries to each language and removes stale ones; without `-update` it prints what is out of step and exits 1. `go/internal/l10n/l10n_test.go` checks every catalog: no empty entry, same format directives and edge spaces as the English, the plural forms the language needs. The `mj` process reads the environment once (`go/cmd/mj/main.go`), the dashboard applies the configured choice on every draw (`go/internal/tui/combined.go`), and the daemon pins itself to English (`RunDaemonProcess` in `go/internal/daemon/daemon_process_run.go`).
+
+The web side is `web/src/l10n` (`t`, `tf`, `tn`, `tc`, `tfc`, `activeLocale()`), with catalogs `web/src/l10n/catalogs/{source,fr,es,pt-BR}.json` in the same format and the checker `web/scripts/l10ncheck.mjs` (`npm --prefix web run l10n`, `-- --update`), which also scans `desktop/src` and `desktop/electron`. The viewer snapshot carries the configured `language` (`go/internal/server/server_viewer_types.go`, `server_viewer_wire.go`); the browser resolves `auto` itself and caches the last language in local storage (`mj-language`). Settings requests (`POST /api/v1/settings/page`, `/edit`, `/save`, and `GET /api/v1/settings?language=`) carry the browser's language, and the daemon renders those pages with a `Localizer`. The desktop main process loads the same catalogs through its own loader (`web/src/l10n/catalog.ts` holds the shared lookup). Rules for converting web code: `.agents/docs/web-translation.md`. The committed bundle `go/internal/server/data/web/dist` is rebuilt with `npm --prefix web run build`.
+
+The docs side is Starlight's i18n in `docs/astro.config.mjs` (locales, sidebar `translations`), component strings in `docs/src/content/i18n/{en,fr,es,pt-BR}.json`, translated pages in `docs/src/content/docs/{fr,es,pt-br}/` with a `sourceHash` frontmatter field, and `docs/scripts/translations.mjs` (list missing and stale pages; `stamp`; `hash`). How to translate or refresh a page: `.agents/docs/docs-translation.md`.
+
+Terminology for all three surfaces: `.agents/docs/translation-glossary.md`. Catalogs merge entry by entry with `go/scripts/l10ncheck/merge.py`, named in `.gitattributes`; each clone must define the driver once (Concrete Steps). CI: `.github/workflows/go.yml` runs the Go checker ("translation catalogs match the source"), `checks.yml` runs the web checker (job `web-translations`), and `docs.yml` prints the missing/stale docs report without failing.
+
 Terms used below. A catalog is a file that maps each English message to its translation in one language. A message is one English string the interface shows, possibly a format string with `%s`-style placeholders. A plural category is one of the names the Unicode CLDR standard gives to the grammatical number forms of a language: English and Spanish have `one` and `other`; French treats 0 and 1 as `one`; Russian adds `few` and `many`.
 
 ## Plan of Work
 
-### Milestone 1: the mechanism, proven on the command palette
+Milestones 1, 2, 3, 5 and 8 are done; their descriptions are in the history of this file. What follows is the remaining work, in the order to do it.
 
-This milestone adds everything later milestones reuse and proves it on one complete, visible area.
+### Remaining work 1: catch forgotten text
 
-Create the package `go/internal/l10n`. It is a new package because every other package that shows text must import it, including `go/internal/core`, which imports nothing of Mjolnir's except `async` and `serdejson`. It defines the type `Text`, the functions `T`, `F` and `Count`, the list of languages, the process's language state, and it embeds the catalogs in `go/internal/l10n/catalogs`.
+Where it stands: the Go half is done (see Progress). Next: `git apply .agents/plans/interface-languages-web-literal-check.patch`, then `npm --prefix web ci` and `npm --prefix web run l10n`, fix or opt out each finding (translating real leftovers into all three web catalogs), run typecheck and the web tests, rebuild the bundle if source changed, commit, and delete the patch file in the same commit. Then the pseudo-language goldens and the `AGENTS.md` sentence. The original brief follows.
 
-Create the checker `go/scripts/l10ncheck`, a separate module like `go/scripts/sumcheck` because it needs `golang.org/x/tools/go/packages` to type-check the tree. It loads every package of the main module for Linux, macOS and Windows, collects every constant of type `l10n.Text`, and writes or verifies `go/internal/l10n/catalogs/source.json`, the list of all messages with the files that use them. With `-update` it also adds missing entries (empty) to each language catalog and removes entries whose English no longer exists. Without `-update` it fails when anything is out of date. It also reports a non-constant conversion to `l10n.Text` and an `l10n.F` call whose argument count does not match its format.
 
-A test in `go/internal/l10n` then checks each catalog against `source.json` without type information: the same keys, no empty translation, the same placeholders in the same argument positions, valid plural categories, and the canonical file encoding.
+Extend `go/scripts/l10ncheck` to report a plain string literal (a constant containing a letter that is not an `l10n.Text`) passed directly to a call that draws text in the converted packages (`go/internal/tui`, `go/internal/chat`, the settings and formatting files of `go/internal/client`): `SetNotice`, `notices.Set`, `chat.RawLine`, `chat.RawText`, `chat.RawSpan`, `chat.StyledSpan`, `chat.StyledLine`, button `Label` fields, `PaletteLineHeading`, dialog titles and field labels, kept in one table in the checker. A glyph, a key name such as `Enter`, spaces, punctuation or a lone `%s` is not text. A line may opt out with `//l10n:ignore <why>`. Extend `web/scripts/l10ncheck.mjs` the same way for JSX text and literal `aria-label`, `title`, `placeholder`, `alt` and `label` attributes in `web/src` and `desktop/src`, with `// l10n-ignore: <why>`. Fix or opt out every finding so both pass on master, translating real leftovers. Then add a test-only pseudo-language (every message marked, accented and about 30% longer, format directives kept) and one golden of the main dashboard beside `TestCommandPaletteInFrenchGolden` in `go/internal/tui/palette_test.go`, and one check of the web shell; plain English words left among the marked ones are forgotten text. Add one or two sentences to `AGENTS.md` "Interface text" on how the checks fail and how to opt out. See the Progress item for how far this got.
 
-Add the `language` setting: the type `LanguageChoice` in `go/internal/core/config_ui.go`, the field in `Config` and `storedConfig` in `go/internal/core/config.go`, and the label, choices, choice labels and help in `go/internal/client/settings_schema.go`, with the row on the Interface page (`VisibleKeys` and `HiddenRootKey` in `go/internal/client/settings_page.go`, `PagePath` in `go/internal/client/settings_draft.go`). Document it in `go/internal/core/assets/skills/mj/references/configuration.md`.
+### Remaining work 2: cleanup from issue #1948
 
-Activate it in the dashboard: `mj` reads the environment's language once at startup, and `DashboardState.SetRuntimeConfig` passes the configured choice to `l10n.Configure`.
+Each item is independent; do them one commit each and tick them in the issue.
 
-Translate the command registry in `go/internal/tui/actions.go`: the label, description and footer word of every command, the reasons a command is unavailable, and the palette's own chrome in `go/internal/tui/palette.go`. The palette search matches the translated label and the English one, so a person who knows a command by its documented English name still finds it.
+Wording. (a) Spanish and Portuguese docs still call a host directory attached to a session a message attachment (French was fixed in 56bc8e20b). Spanish: a bare *adjunto(s)* should be *directorio(s) adjunto(s)* in `es/docker.md` (description and lines near 10, 15, 65, 115, 117, 120, 141, 152), `es/containers.md` (285, 350), `es/troubleshooting.md` (36, 256, 293), `es/sessions.md` (81, 389, 390, 460). Portuguese: a bare *anexo(s)* should be *diretório(s) anexado(s)* or *anexo(s) de diretório* in `pt-br/docker.md` (description, 11, 16, 66, 122, 124, 127, 149, 160), `pt-br/containers.md` (282, 338, 341, 342, 346), `pt-br/targets.md` (200, 450, 464, 469), `pt-br/troubleshooting.md` (36, 257, 293), `pt-br/security.md` (description, the heading at 580 — fix links to its anchor — and 587, 592, 596), `pt-br/sessions.md` (84, 408, 409), `pt-br/apple-container.md` (136). Line numbers are from a search; compare each with the English. Message and image attachments (`desktop.mdx`, `terminal-surface.mdx`, `acp-agent.md`) stay. (b) Align the Spanish and Portuguese catalogs (terminal and web) with the glossary, as was done for French in 2f83a89e7. Known Spanish cases: parent *padre* → *principal*; Guardian → *guardián* and Oracle → *oráculo* (including "Guardian de Mjolnir"); web Tank/Share *Depósito* → *Saldo*; quota reset *restablecimiento* → *reinicio*; bell *campana*/*timbre* → *aviso sonoro*; *Ya volví* → *He vuelto*; review check-in *punto de control* → *consulta*; web attached directories *conectados* → *adjuntos*; message attachment *adjunto* → *archivo adjunto*; handback *devuelto el control* → *devuelto su informe*; *sin confirmar*/*sin enviar* → *sin commit*/*sin push*; *agente de programación* → *agente de código*; SSH destination *destino* → *dirección*; dashboard *panel* → *tablero*; elicitation, snapshot, bare, raw checkout, and hint infinitives; and the terminal and web differ on Checkpointing, Closing, Reviewing, Launch, Attached directories and the "hacer push" sentence. Known Portuguese cases: parent *pai* → *principal*; wizard Next *Próximo* → *Avançar*; *modo de plano* → *modo de planejamento*; Guardian and Oracle left in English; *Offline* → *Sem conexão*; terminal and web differ on 13 messages (Skip and "Retry queued prompt" among them). Spanish *actualizar* means both upgrade and refresh; find a distinct word for one. (c) Give "%s (current)", "Straightforward" and "Launch" a context in code (`l10n.Tc` / `tc`) where the terminal and the web mean different things. (d) Glossary decisions still open: a word for the notification card's "Skip" (it sits beside "Ignore session"); whether the web's "Quiet" sidebar group (*Calmes*, *Tranquilas*, *Silenciosas*) stays as a named exception to "quiet"; "raw checkout" (French now *copie de travail sans isolation*).
 
-Add a golden test that renders the command palette in French.
+Terminal text still English or decided by English text. (e) `go/internal/tui/review_settings.go` finds "discovery pending" in English from `core` `ProfileCapabilitiesSnapshot.EffortBlockers`, and `go/internal/server/server_settings.go` with `unavailablePending` in `go/internal/client/settings_discovery.go` read the English of `SubagentOptions.Unavailable` (sent to the web viewer): return typed reasons. (f) `go/internal/tui/resume.go` chooses a button by comparing the scan reason from `go/internal/cli/import_dashboard.go` with "missing Git repo"; hand over a typed reason (this breaks as soon as Milestone 4 translates the CLI, so do it first). (g) Quota provider headings "X (resolving)" and "X (provider unavailable)" are identities matched by suffix (core, `tui/render_quota_pools.go`, `tui/wizards.go`); separate identity from display. (h) `core.QuotedTitles`, the "5H" quota heading, the operation kind in the standby composer (`tui/dashboard_standby.go`), and the `tui/actions.go` description "Add SSH hosts or EC2 launch templates…" (EC2 machines are hosts made with `mj ec2 create`). (i) The web settings pages show English for labels that come from core with the process language: theme names (`UiTheme.Label`), pull-policy descriptions (`ImagePullPolicy.Describe`), `client.DetectionNotice`, `DescribeMachineAnswer`, `MachineLabel`, `UnreachableMachineSentence`, and `CapacityRetry.Status` reaching the web through `client.FormatActivityColumns`; give each a form taking an `l10n.Localizer` and extend `TestSettingsPagesAreDrawnInTheLanguageOfEachRequest`. (j) `tui` `usageHourStart` duplicates `core.FormatDisplayTime`; `formatCompilerTime` (`tui/setup_previews.go`) wraps unit letters one by one. (k) English plurals kept wrong for byte-identity: "1 messages", "(1 items)", "1 bytes", "and 1 more", "Submit with 1 unanswered questions?"; the `l10n.Count` calls exist, so fix the English and regenerate only those goldens. Done already: pending-submission statuses (0ffb33406).
 
-### Milestone 2: the rest of the terminal
+English docs. (l) "Apple Container" with a capital C remains on SSH lines in `targets.md` and `workspaces-bundles.md`. (m) `containers.md` says "The optional CLI setup command remains available"; no such command exists. (n) MiniMax Code is tracked separately in #1949; not part of this plan.
 
-Work through `go/internal/tui`, `go/internal/chat` and `go/internal/client` file by file. Each change wraps the file's user-visible text, translates it into every catalog, and fixes what the file assumes about English: sentences built by concatenation become one format string, fixed label widths become measured widths, and code that parses display text reads the underlying value instead. This is the bulk of the work (about 2,500 messages) and is suitable for several workers in parallel, one per group of files, because catalog entries are sorted and merge cleanly.
-
-### Milestone 3: shared labels, numbers and time
-
-Give the label methods in `go/internal/core` and `go/internal/wiretypes` translated results where the result is only displayed. Where the same method also produces a stored or wire value (`MountAccess.Label`, `CheckStatus.Label`, `SessionState.GoString`), add a separate display label and leave the stored form alone. Replace `core.Counted` call sites with `l10n.Count`, and move the relative-time, duration and date formatters behind one set of translated helpers.
+Flaky tests seen (they fail on untouched code too; investigate as defects, do not loosen): the web App shell test and two "Priority navigation" tests time out at 1 s; two `resume.test.tsx` tests time out at 5 s under load, also alone; `desktop/test/connection.test.ts` "a restarted local daemon is found once…" failed once with "Body has already been read".
 
 ### Milestone 4: the command line
 
-Translate help text (87 commands, about 340 arguments, the help and usage templates in `go/internal/cli/clapstyle.go` and `clapparse.go`) and the runtime messages. The `mj` process activates the language before it parses arguments, from the local `config.toml` and the environment. The golden files stay English; one French golden of the root help is added.
-
-### Milestone 5: the web viewer and desktop wrapper
-
-The browser needs the same catalogs shape in TypeScript and its own language choice, which today has no equivalent (its theme lives in the browser's local storage, not in `config.toml`). This milestone needs a short design pass of its own before work starts, recorded here.
+Translate the `mj` command line: help text (about 87 commands and 340 arguments, declared through `subcommand(name, about)` and `clapCommand.option/flag/positional(id, help, …)` across `go/internal/cli`, laid out by the hand-written `writeHelp` and `reportError` in `go/internal/cli/clapstyle.go` and parsed in `clapparse.go`) and the runtime messages printed with `fmt.Print*`/`printLines`, plus `mj doctor`'s checks (`go/internal/setup/doctor.go`, `RenderHuman`). Do (f) above first. Activation: the `mj` process already reads the environment; before parsing arguments, read the local `config.toml` (`core.ConfigLoad`, as `go/internal/cli/splash.go` does for symbols) and call `l10n.Configure(config.Language)`; a daemon placed over SSH keeps its config remotely, so a client without a local `language` follows `auto`. Command names, flags, values and key names stay English; only the help sentences and messages translate. The 240 golden files under `go/internal/cli/testdata` stay English (tests never set a language); add one French golden of the root help. Error text built from `fmt.Errorf` chains: translate the sentence a person reads at the top of the chain (`core/main_error.go` prints `Error:` and `Caused by:`), not wrapped internals. `--json` output never translates.
 
 ### Milestone 6: text the daemon writes
 
-Refusals, errors and notices reach clients as finished English sentences. The response shapes stay as they are: each client states its language on every request and on its feed connection with the standard `Accept-Language` header (a browser sends one already; the web viewer and the terminal set it to the language they resolved), and the daemon words the sentence with `l10n.For(that language)` instead of English. A client that sends no header, such as an older one, reads English as today. Request errors and refusals know their client when they are written. A notice the daemon broadcasts today is one English string sent to every connection, so it must instead keep its message and values until it is delivered and be worded for each connection. Text the daemon stores and shows later (transcript system lines such as "Context cleared", recorded notices, queued session notices, a session's last error) needs its message and values stored instead of the sentence, a stored-format change with its own migration; rows written before it keep the English they were written in.
-
-### Milestone 8: the documentation site
-
-Configure Starlight's locales in `docs/astro.config.mjs` (labels and sidebar translations), translate the site's own components (`docs/src/components`), add the staleness record and banner, and translate every page of `docs/src/content/docs` and the pages `docs/scripts/sync-podman.mjs` generates into `docs/src/content/docs/{fr,es,pt-br}/`. Internal links in a translated page point at the same language. `npm --prefix docs run build` must pass with the link checker.
+Refusals, errors and notices reach clients as finished English sentences. The response shapes stay as they are: each client states its language on every request with the standard `Accept-Language` header — the Go client in `go/internal/client/http.go`, and the web viewer's `fetch` calls in `web/src/api/client.ts` set it to the language they resolved. The browser's live feed (`/api/v1/viewer/events`) uses `EventSource`, which cannot set headers, so it carries `?language=` instead; the terminal's feed connection sends the header. A server middleware turns the header or parameter into an `l10n.Localizer` on the request context; an absent or unknown language is English, so an older client reads English as today. Request errors and refusals (`core.RefusalPrecondition`/`RefusalUnusable` at about 146 sites, about 210 `apiError…` sites in `go/internal/server`) take `l10n.Text` formats and arguments and are worded with the request's Localizer when the response is written. A notice the daemon broadcasts (`wiretypes.RuntimeNotice{Text}`, about 49 producers in `go/internal/daemon`) keeps its message and arguments until delivery and is worded per connection. Text the daemon stores and shows later — transcript system lines (`TranscriptBodySystem`, `go/internal/transcript`), recorded notices (`RelayCommandRecordNotice`), queued session notices (table `session_notices`), a session's `last_error` — needs its message and arguments stored instead of the sentence: a stored-format change. Follow `AGENTS.md` and `.agents/docs/schema-migrations.md`: classify the migration as compatible or breaking, keep older readers working (keep writing the English sentence beside the new form if older daemons read the column), and keep startup migrations O(1) on large tables. Rows written before stay in the English they were written in. Also convert `go/internal/setup` (the doctor checks the daemon runs for availability) and the conversation notices `chat` sends through the relay (`conversationNotice`, stored for every client).
 
 ### Milestone 7: detection on, more languages
 
-Add the finished languages to the list `auto` may select. Add native detection where the environment variables are not set (Windows, and macOS started outside a terminal). Add further catalogs.
+Add `fr`, `es` and `pt-BR` to `detected` in `go/internal/l10n/l10n.go` and to `DETECTED` in `web/src/l10n/index.ts`, once the terminal and web have no known English leftovers (Remaining work 1 and 2). Update the help text of the `language` setting (`client` `SpecificHelp`), `go/internal/core/assets/skills/mj/references/configuration.md` and the configuration docs page to say that `auto` follows the locale. Add native detection where the environment variables are not set (Windows `GetUserDefaultLocaleName`, macOS `AppleLanguages` when started outside a terminal). Further languages are one catalog file each per surface plus a docs locale.
 
 ## Concrete Steps
 
-All commands run from the repository root unless a directory is given.
+All commands run from the repository root unless a directory is given. The tools are pinned in `mise.toml` (Go, Node, golangci-lint).
 
-Check that the catalogs match the source, and rewrite them after changing any message:
+Once per clone, define the catalog merge driver that `.gitattributes` names (without it Git merges the catalogs as text, which works but conflicts more):
+
+    git config merge.l10n-catalog.name "translation catalog"
+    git config merge.l10n-catalog.driver "python3 go/scripts/l10ncheck/merge.py %O %A %B"
+
+Terminal catalogs: check, or rewrite after changing any message (each run type-checks the module three times; about 45 seconds on an idle machine, much longer under load):
 
     go -C go/scripts/l10ncheck run . ../..
     go -C go/scripts/l10ncheck run . -update ../..
 
-After `-update`, search each `go/internal/l10n/catalogs/<language>.json` for `""` and fill in the new translations.
+After `-update`, fill every empty entry in `go/internal/l10n/catalogs/{fr,es,pt-BR}.json` following the glossary. A new counted message gets only an `"other"` slot from `-update`; add `"one"` by hand. Then:
 
-Run the catalog tests and the tests of a package whose text changed:
+    go/scripts/go-dev test ./internal/l10n ./internal/logfmt -count=1
+    TZ=UTC go/scripts/go-dev test ./internal/tui ./internal/chat -count=1
 
-    go/scripts/go-dev test ./internal/l10n -count=1
-    TZ=UTC go/scripts/go-dev test ./internal/tui -run Golden -count=1
+Regenerate a golden only when English output changes on purpose, and read the diff: `TZ=UTC MJ_UPDATE_GOLDEN=1 go/scripts/go-dev test ./internal/tui -run '<test>' -count=1`.
+
+Web catalogs and bundle:
+
+    npm --prefix web ci
+    npm --prefix web run l10n -- --update
+    npm --prefix web run l10n
+    npm --prefix web run typecheck
+    npm --prefix web test
+    npm --prefix web run build && git add go/internal/server/data/web/dist
+    (cd tests/e2e/web && npx playwright test --project deterministic)
+
+Docs:
+
+    npm --prefix docs ci
+    node docs/scripts/translations.mjs                 # missing and stale pages per language
+    node docs/scripts/translations.mjs stamp fr/<page> # after translating or refreshing a page
+    npm --prefix docs run build                        # includes the link and fragment check
+
+Before every push: `gofmt -l` on changed Go files must print nothing; `go/scripts/go-dev vet` the touched packages, and `GOOS=darwin go vet` and `GOOS=windows go vet` from `go/`; `golangci-lint run` on touched packages from `go/`. Commit on `master`, merge `origin/master` (never rebase), push, and on rejection fetch, merge and push again. Push after every file or two; never hold more than about 20 minutes of work unpushed.
+
+To try a language in a real dashboard without touching live data, use an isolated instance with the session variables cleared:
+
+    go/scripts/build.sh
+    mkdir -p ~/.config/mjolnir/instances/l10n-try
+    printf 'version = 25\nlanguage = "fr"\n' > ~/.config/mjolnir/instances/l10n-try/config.toml
+    env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID -u MJ_INSTANCE go/bin/mj --instance l10n-try --no-splash
+    env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID -u MJ_INSTANCE go/bin/mj --instance l10n-try daemon stop
+
+When briefing parallel workers: give each a disjoint set of files; tell them to read `AGENTS.md` "Interface text", this plan and the glossary; to push after every file or two with the 20-minute bound; to use their own temporary directory (`mktemp -d`); not to start sub-agents; and to report terms the glossary lacks instead of editing it. Keep the fan-out small enough that the checker does not starve: the first agent ran about twenty workers on 4 CPUs and every check took 10 to 25 minutes.
 
 ## Validation and Acceptance
 
-Milestone 1 is accepted when all of the following hold. The checker exits 0. `go/scripts/go-dev test ./internal/l10n ./internal/core ./internal/client ./internal/tui -count=1` passes with every existing golden file unchanged. The new French palette golden shows French labels and descriptions. In an isolated instance (`mj --instance <name>`, with `MJ_CONFIG_DIR` and `MJ_DATA_DIR` unset) whose `config.toml` contains `language = "fr"`, the dashboard's footer and command palette are French, and Settings → Interface shows a Language row whose choices are the languages by their own names.
+Each surface is accepted when its checker exits 0 with no output, its tests pass with every English golden unchanged (except deliberate English fixes), and a person sees it in a real build with `language = "fr"`: the terminal in an isolated instance as above, the web viewer from that instance's `mj ui` address, the desktop app with the same daemon, the docs at `/fr/` of a local `npm --prefix docs run dev`. The forgotten-text checks are accepted when they fail on a deliberately added English literal in a drawing call and pass on master. Milestone 4 is accepted when `mj --help` under `language = "fr"` prints French help with English command and flag names, and the 240 English CLI goldens are unchanged. Milestone 6 is accepted when a refusal shown in the web viewer is French for a French browser and English for an English one at the same time against one daemon, and a stored notice written after the change reads in each client's language. Milestone 7 is accepted when `auto` with `LANG=fr_FR.UTF-8` shows French and with `LANG=de_DE.UTF-8` shows English.
 
 ## Idempotence and Recovery
 
-The checker's `-update` is safe to repeat: it keeps existing translations, adds empty entries for new messages and removes entries for messages that no longer exist. Wrapping text changes no English output, so each file can be converted and committed on its own, and a half-converted package is correct: unconverted text stays English.
+Both checkers' update modes are safe to repeat: they keep existing translations, add empty entries for new messages and remove entries for messages that no longer exist. Converting text changes no English output, so each file can be converted and pushed on its own, and a half-converted package is correct: unconverted text stays English. The docs stamp records which English a translation matches, so a page can be refreshed any time. The stored-format change in Milestone 6 is the one step that is not freely repeatable: write its migration so it applies once, keeps older readers working, and never rewrites rows written before it.
 
 ## Artifacts and Notes
 
-The live dashboard's footer and palette in an isolated instance whose `config.toml` holds `language = "fr"` (2026-12-10):
+The live dashboard's footer and palette in an isolated instance whose `config.toml` holds `language = "fr"` (2026-12-10, Milestone 1; the footer's "then" has since been translated to "puis"):
 
     ╭ × ✦ Commandes ───────────────────────────────────── 32 commandes ╮
     │  Volet Sessions  ──────────────────────────────────────────────  │
@@ -224,37 +297,46 @@ The live dashboard's footer and palette in an isolated instance whose `config.to
     ...
     / rechercher (filtre a/b/w/i/d) · Tab volet │ ctrl+b then g sessions · a lu · b volets · q détacher · u web · shift+r actualiser · : / ? palette
 
-The terminology the three languages share is in `.agents/docs/translation-glossary.md`; every translator, human or agent, follows it.
+The French dashboard golden is `go/internal/tui/testdata/tests/golden/command-palette-fr.txt` (`TestCommandPaletteInFrenchGolden`); it now also captures a working session with a sub-agent, an unbound-chord notice, the too-narrow screen and a resuming session.
 
 ## Interfaces and Dependencies
 
 In `go/internal/l10n/l10n.go`:
 
-    // Text is an English message. Every constant of this type is a catalog entry.
-    type Text string
+    type Text string                                   // an English message; every constant of this type is a catalog entry
+    func T(message Text) string                        // the message in the process's active language
+    func (message Text) T() string                     // the same, for a value held in a table
+    func F(format Text, args ...any) string            // fmt.Sprintf with the translated format
+    func Tc(context string, message Text) string       // a message whose translation depends on a context
+    func Fc(context string, format Text, args ...any) string
+    func Count[N integer](n N, one, other Text, args ...any) string // the plural form for n, then formatted
 
-    func T(message Text) string                       // the message in the active language
-    func (message Text) T() string                    // the same, for a value held in a table
-    func F(format Text, args ...any) string           // fmt.Sprintf with the translated format
-    func Count[N integer](n N, one, other Text, args ...any) string // picks the plural form for n, then formats with args
+    type Localizer struct{ /* one language's catalog */ }
+    func For(language Language) Localizer              // another person's language (daemon-drawn text)
+    func Current() Localizer                           // the process's active language
+    func (l Localizer) T/F/Tc/Fc(...) string; func (l Localizer) Count(n int64, one, other Text, args ...any) string
 
-    type Language string                              // a BCP 47 tag: "en", "fr", "es", "pt-BR"
-    func Languages() []Language                       // English, then every catalog
-    func (l Language) Name() string                   // the language's own name: "Français"
-
-    func UseEnvironment(getenv func(string) string)   // called once by the mj process
-    func Configure(choice string)                     // "auto", or a language tag
+    type Language string                               // a BCP 47 tag: "en", "fr", "es", "pt-BR"
+    func Languages() []Language                        // English, then every catalog
+    func (l Language) Name() string                    // the language's own name: "Français"
+    func UseEnvironment(getenv func(string) string)    // called once by the mj process
+    func Configure(choice string)                      // "auto", or a language tag
     func Active() Language
 
-The package depends on `golang.org/x/text/language` to match a locale to a catalog and on `golang.org/x/text/feature/plural` to choose a plural category. Both belong to `golang.org/x/text`, which the module already requires.
+In `web/src/l10n/index.ts`: `t(message)`, `tf(format, ...args)`, `tn(n, one, other, ...args)`, `tc(context, message)`, `tfc(context, format, ...args)`, `activeLocale()`, `startLanguage()`, `configureLanguage(choice)`, `useLanguage()`, and `DETECTED`.
 
-A catalog, `go/internal/l10n/catalogs/fr.json`:
+A catalog file (both sides use the same shape; contexts are listed by context and then message, and the lookup key is the context and message joined by `\x04`):
 
     {
+      "contexts": {"sub-agent policy": {"None": "Aucun"}},
       "language": "fr",
-      "name": "Français",
       "messages": {
-        "%d session": {"one": "%d session", "other": "%d sessions"},
+        "%d command": {"one": "%d commande", "other": "%d commandes"},
         "Go to Session": "Aller à la session"
-      }
+      },
+      "name": "Français"
     }
+
+The Go package depends on `golang.org/x/text/language` (matching a locale to a catalog) and `golang.org/x/text/feature/plural` (choosing a plural category), both from `golang.org/x/text`, which the module already required. The Go checker depends on `golang.org/x/tools/go/packages`. The web checker uses the `typescript` package already in `web/` devDependencies.
+
+Revision note (2026-12-10, end of the first agent's work): rewrote the plan as a handoff. Added "Handoff state", the current Progress, the discoveries of the parallel run, two decisions (the glossary is binding; discovered cleanup goes to #1948), the Outcomes, where the machinery lives, the remaining work with the items of #1948 copied in, concrete steps for every surface, and acceptance for the remaining milestones; removed the descriptions of finished milestones, which remain in this file's history.

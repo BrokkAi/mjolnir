@@ -13,7 +13,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -31,9 +30,6 @@ const teModulePath = "controller::move_session::tests"
 
 func teRequireUnix(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 }
 
 // teInChild runs the calling test alone in an exact child for each of values,

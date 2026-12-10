@@ -19,6 +19,10 @@ Sentence fragments that begin with a lowercase letter (`an operation is in progr
 
 Labels use sentence case in every language here: only the first word and proper nouns are capitalised, whatever the English does (`Go to Session` is `Aller à la session`). Names of Mjolnir's own views are capitalised as names: Priority, Sessions, Targets, Profiles, Settings, Decisions, Activity.
 
+Footer and hint words are infinitives in every language (`Esc fermer`, `Tab changer de champ`). Where a hint styles its first word as the key, the key stays outside the translated text so it keeps its highlight.
+
+Numbers in prose use the language's own separators: French `3 000` and `17,6 %`, Spanish `3000` (`30 000` from five digits) and `17,6 %`, Brazilian Portuguese `3.000` and `17,6%`; an amount of money keeps the dollar sign before the number with the language's decimal mark (`$0,20`). Numbers inside code, commands, configuration values and quoted output stay exactly as written.
+
 A counted message has one form per plural category of the language. French uses `one` for 0 and 1; Spanish and Portuguese use `one` for 1. All three take `other` for the rest.
 
 ## Terms
@@ -112,6 +116,83 @@ A counted message has one form per plural category of the language. French uses 
 | smoke test | test de fumée | prueba de humo | teste de fumaça |
 | flag (command line) | option | opción | flag |
 | SSH destination (`user@host`) | destination SSH | dirección SSH | endereço SSH |
+
+## More terms
+
+Settled on 2026-12-10 from the choices the first translators made, so every page and screen uses one word. Where two translators disagreed, this table decides, and pages that used the other word are corrected. Labels the interface shows follow the interface catalog (`go/internal/l10n/catalogs`, `web/src/l10n/catalogs`); the docs quote them as the catalog has them.
+
+| English | Français | Español | Português (Brasil) |
+|---|---|---|---|
+| move (the Move operation, noun) / to move | déplacement / déplacer | traslado / mover | movimentação / mover |
+| handback (a sub-agent's final report) / to hand back | compte rendu / rendre son compte rendu | informe de devolución / devolver su informe | relatório de devolução / entregar o relatório |
+| parked (sub-agent) | en veille | en reposo | em repouso |
+| quiet (no activity) | au repos | sin actividad | inativo |
+| parent (session, agent) | parent(e) | principal | principal |
+| queued | en file d'attente | en cola | na fila |
+| to steer (a running turn) / steering | réorienter / réorientation | redirigir / redirección | redirecionar / redirecionamento |
+| Quick reply | réponse rapide | respuesta rápida | resposta rápida |
+| mailbox (event) | boîte aux lettres | buzón | caixa de correio |
+| attachment (a file or image attached to a message) | pièce jointe | archivo adjunto | anexo |
+| directory attachment, attached directory (a host directory mounted into a session) / to attach a directory | répertoire attaché / attacher | directorio adjunto / adjuntar | diretório anexado / anexar |
+| clipboard | presse-papiers | portapapeles | área de transferência |
+| plan mode | mode plan | modo plan | modo de planejamento |
+| background task | tâche en arrière-plan | tarea en segundo plano | tarefa em segundo plano |
+| blocker | blocage | bloqueo | bloqueio |
+| launch (noun) | lancement | inicio | inicialização |
+| fallback | repli | alternativa | alternativa |
+| finding (review) | constat | hallazgo | achado |
+| override (review, noun) | dérogation | anulación | exceção |
+| review base | base de relecture | base de revisión | base da revisão |
+| round (review round) | cycle | ronda | rodada |
+| review check-in (pause for a decision) | point d'étape | consulta | consulta |
+| brief writer / relation brief | rédacteur de note / note de relations | redactor de resúmenes / resumen de relaciones | redator de resumos / resumo de relações |
+| push gate / pre-push hook | verrou de push / hook pre-push | bloqueo de push / hook pre-push | bloqueio de push / hook pre-push |
+| stacked branch / merge base | branche empilée / base de fusion | rama apilada / base de fusión | branch empilhada / base de merge |
+| staged / unstaged / untracked (Git) | indexé / non indexé / non suivi | preparado / sin preparar / sin seguimiento | preparado / não preparado / não rastreado |
+| detached HEAD | HEAD détachée | HEAD separado | HEAD desanexado |
+| commit (verb) | commiter | hacer commit | fazer commit |
+| bind mount | montage lié | montaje bind | montagem bind |
+| copy-on-write | copie sur écriture | copia en escritura | cópia na gravação |
+| overcommit | surallocation | sobreasignación | sobrealocação |
+| rootless (Podman) | sans root | sin root | sem root |
+| loopback address | adresse de bouclage | dirección de loopback | endereço de loopback |
+| container engine | moteur de conteneurs | motor de contenedores | mecanismo de contêineres |
+| registry / tag / digest (image) | registre / tag / digest | registro / etiqueta / digest | registro / tag / digest |
+| release (a published version) | version | versión | versão |
+| build (noun) | build (m.) | compilación | build |
+| installer | programme d'installation | instalador | instalador |
+| scheduler | planificateur | planificador | agendador |
+| placement (where the daemon runs) | emplacement | ubicación | posicionamento |
+| journal / frontier (relay) | journal / frontière | diario / frontera | diário / fronteira |
+| utility model | modèle utilitaire | modelo auxiliar | modelo utilitário |
+| oracle | oracle | oráculo | oráculo |
+| elicitation | élicitation | elicitación | elicitação |
+| fleet (EC2) | flotte | flota | frota |
+| ACP bridge | pont ACP | puente ACP | ponte ACP |
+| teardown | démontage | desmontaje | desmontagem |
+| preview (prerelease build) | préversion | versión preliminar | prévia |
+| security group / launch template / to terminate / IAM role (AWS, as AWS translates them) | groupe de sécurité / modèle de lancement / résilier / rôle IAM | grupo de seguridad / plantilla de lanzamiento / terminar / rol de IAM | grupo de segurança / modelo de execução / encerrar / função do IAM |
+| Tank / pace / share (usage) | Solde / rythme / part | Saldo / ritmo / proporción | Saldo / ritmo / participação |
+| allowance / reset / runway (quota) | allocation / réinitialisation / autonomie | asignación / reinicio / autonomía | franquia / redefinição / autonomia |
+| bell (notification) | sonnerie | aviso sonoro | sinal sonoro |
+| Operator Away / I'm back | Opérateur absent / Je suis de retour | Operador ausente / He vuelto | Operador ausente / Voltei |
+| Sign in | Se connecter | Iniciar sesión | Entrar |
+| Next (wizard button) | Suivant | Siguiente | Avançar |
+| Advanced / Interface (Settings) | Avancé / Interface | Avanzado / Interfaz | Avançado / Interface |
+| Autoconfigure | Configurer automatiquement | Configurar automáticamente | Configurar automaticamente |
+| Import / Voice | Importer / Voix | Importar / Voz | Importar / Voz |
+| Discard / Unpin | Abandonner / Désépingler | Descartar / Dejar de fijar | Descartar / Desafixar |
+| Send / Sent / Sending… | Envoyer / Envoyé / Envoi… | Enviar / Enviado / Enviando… | Enviar / Enviado / Enviando… |
+| Test / Recover (buttons) | Tester / Récupérer | Probar / Recuperar | Testar / Recuperar |
+| Thinking / Tool (transcript roles) | Réflexion / Outil | Razonamiento / Herramienta | Raciocínio / Ferramenta |
+| Stop (button) | Arrêter | Detener | Parar |
+| unanswered / required | sans réponse / obligatoire | sin responder / obligatorio | sem resposta / obrigatório |
+| unpriced | sans tarif | sin precio | sem preço |
+| %dm / %dh / %dd ago | il y a %d min / h / j | hace %d min / h / d | há %d min / h / d |
+
+Kept in English in every language: relay (French *relais*), snapshot, endpoint, bearer token, cookie, keepalive, diffstat, stash, skills, issue, pull request, published colour-scheme names (Darcula, Catppuccin, Solarized, Campbell, One Half; a theme named by ordinary words, such as Midnight, Light or High Contrast, is translated), and labels of other products' interfaces that their own translation does not cover (GitHub's permission names). Labels of Apple's and Windows' own interfaces take the operating system's official translation.
+
+Feature names that are ordinary words are translated wherever they appear, labels included: the guardian (*gardien*, *guardián*, *guardião*) and the oracle (*oracle*, *oráculo*, *oráculo*). "Branch" and "build" are feminine and masculine respectively in Brazilian Portuguese (*a branch*, *o build*).
 
 ## Everyday interface words
 

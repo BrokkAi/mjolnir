@@ -435,7 +435,17 @@ esac
 // session without GitHub credentials. It matches every URL scope in the
 // selected repository: Git's URL matcher can prefer a path-specific local
 // setting over a host-wide command override.
-const gitCredentialFreeWrapper = `unset GIT_CONFIG_COUNT GIT_SSH GIT_SSH_COMMAND
+//
+// The `git config` probe carries MJ_GIT_WRAPPER_PROBE so that a `git` on
+// PATH that runs this wrapper again fails at once instead of forking without
+// end. Status 2, not 1: the probe reads 1 as "no keys" and would go on. The
+// marker covers only the probe, because hooks and aliases rightly run the
+// wrapper again under the final exec.
+const gitCredentialFreeWrapper = `if [ -n "${MJ_GIT_WRAPPER_PROBE-}" ]; then
+    echo "mj: the git found on PATH runs the session git wrapper again; stopping" >&2
+    exit 2
+fi
+unset GIT_CONFIG_COUNT GIT_SSH GIT_SSH_COMMAND
 GIT_CONFIG_GLOBAL=$script_dir/../gitconfig
 GIT_CONFIG_NOSYSTEM=1
 GIT_TERMINAL_PROMPT=0
@@ -457,7 +467,7 @@ repository_authentication_keys() (
             *) break ;;
         esac
     done
-    "$real_git" config --name-only --get-regexp '^(http|credential)\..*\.(extraheader|helper)$'
+    MJ_GIT_WRAPPER_PROBE=1 "$real_git" config --name-only --get-regexp '^(http|credential)\..*\.(extraheader|helper)$'
 )
 if keys=$(repository_authentication_keys "$@"); then :; else
     status=$?

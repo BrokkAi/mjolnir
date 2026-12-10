@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -57,9 +56,6 @@ func preflightLostHostSession(t *testing.T, checkout string) core.SessionRecord 
 }
 
 func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	if !preflightIsolatedRestoreSource(t) {
 		return
 	}
@@ -286,9 +282,6 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 }
 
 func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	if !preflightIsolatedRestoreSource(t) {
 		return
 	}

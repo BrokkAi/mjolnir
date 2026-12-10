@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"testing"
 	"time"
 
@@ -60,9 +59,6 @@ func parkedFileExists(path string) bool {
 // ones, without starting them first, and counts them as handed back, since
 // a child is parked only after its parent was told its turn ended.
 func TestSuspendingAParentRemovesItsParkedSubAgentsWithoutStartingOrWarning(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -190,9 +186,6 @@ func TestSuspendingAParentRemovesItsParkedSubAgentsWithoutStartingOrWarning(t *t
 // Closing a parked child ends it as closing an idle one does, so its
 // parent's `wait` reads "stopped", without starting its worker first.
 func TestClosingAParkedSubAgentStopsItWithoutStartingItsWorker(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -241,9 +234,6 @@ func TestClosingAParkedSubAgentStopsItWithoutStartingItsWorker(t *testing.T) {
 
 // Hard-won: #1384: interrupted child cleanup wrongly required a workspace checkpoint and a live worker.
 func TestChildCloseFinishesInterruptedCleanupWithoutAWorkerOrCheckpoint(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !inIsolatedParkedTest(t) {
 		return
 	}

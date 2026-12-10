@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -18,9 +17,6 @@ import (
 )
 
 func TestCodexDetachmentPreservesTargetAndSkipsSharedProfileDirectory(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only: Rust's tests module is #[cfg(all(test, unix))]")
-	}
 	root := t.TempDir()
 	shared := filepath.Join(root, "shared")
 	requireNoError(t, os.Mkdir(shared, 0o777))

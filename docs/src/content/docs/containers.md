@@ -229,12 +229,6 @@ user-only permissions. You can remove `~/.cache/mjolnir/git/mirrors` while no
 launch is updating it; do not remove the `sessions` directory while managed
 containers are running.
 
-It then shows a summary of what it's about to write and asks you to confirm
-before writing `config.toml`. After you confirm, it runs a smoke test: it
-creates a disposable container from the configured image, runs a trivial
-command in it, and removes it, to prove the runtime actually works before you
-start a real session.
-
 ## Verify with `mj doctor`
 
 ```console
@@ -282,10 +276,6 @@ default:
 | `m` | Adds 50% memory |
 | `r` | Resets to the 4-CPU/8-GiB baseline |
 
-The wizard ends on a review screen where you can add, edit, or remove
-attached directories before launch. Each attached directory has an access
-mode:
-
 Mjolnir also shows how much CPU and RAM remains after accounting for every
 live container on the physical host and a reserve for the host operating
 system. CPU overcommit produces a warning and the launch proceeds. Docker and
@@ -294,6 +284,10 @@ limits are ceilings, not memory reserved by idle containers. Only Apple
 `container` targets refuse RAM overcommit, because their VMs do not return
 freed memory to macOS. Create, resume, and move use the same policy. Mjolnir
 does not stop sessions automatically.
+
+The wizard ends on a review screen where you can add, edit, or remove
+attached directories before launch. Each attached directory has an access
+mode:
 
 | Mode | Effect |
 | --- | --- |
@@ -323,7 +317,7 @@ profiles remain staged under `/var/lib/hel/profiles/<session>`. This avoids
 copying and changing ownership of image layers. Existing containers keep the
 user and HOME recorded when they were created; Podman exec uses those saved
 defaults when a stopped legacy session resumes, and the same absolute Git
-config include applies. Docker and Apple Container keep their existing
+config include applies. Docker and Apple container keep their existing
 image-user behavior.
 
 ## Build cache (mbx)
@@ -336,8 +330,9 @@ The second session to build a project on a host reuses the first one's work.
 
 Mjolnir turns this on for a session when all of the following hold:
 
-- The target is Podman or Docker, local or over SSH. Apple `container`, bare
-  targets, and EC2 targets never get a build cache.
+- The target is Podman or Docker, local or over SSH, including the Podman
+  target of an EC2 host made with `mj ec2 create`. Apple `container` and bare
+  targets never get a build cache.
 - The primary repository has a `Cargo.toml` at its root. A Cargo workspace in
   a subdirectory is not detected.
 - The resolved cache directory is on a filesystem that supports reflinks, which
@@ -382,7 +377,7 @@ default = "mold@2.42.1"
 ### Settings
 
 Caching is enabled by default where supported. Configure it under
-**Machines → [machine] → Build cache (mbx)** in Settings, or search for
+**Machines → [machine] → Build caches** in Settings, or search for
 **mbx**, **cache**, or **build cache**. Each machine controls the cache shared
 by its container runtimes:
 

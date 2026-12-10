@@ -1,7 +1,7 @@
 ---
 title: Referência da API HTTP
 description: Conduzir sessões do Mjolnir a partir de outro programa com as rotas /api/v1 documentadas, a autenticação por token bearer e os subcomandos mj construídos sobre elas.
-sourceHash: "a1c18876723d"
+sourceHash: "df25fca49d10"
 ---
 
 O daemon do Mjolnir serve uma API HTTP documentada ao lado do visualizador web.
@@ -89,7 +89,7 @@ subagente global por tipo de tarefa que nenhum perfil ativado oferece.
 
 | Status | Significado |
 | --- | --- |
-| `400` | A solicitação estava malformada: um prompt vazio, um tempo limite fora do intervalo de 1 a 3600 segundos, um caminho de arquivo absoluto ou que contém `..`. |
+| `400` | A solicitação estava malformada: um prompt vazio, um tempo limite fora do intervalo de 1 a 3.600 segundos, um caminho de arquivo absoluto ou que contém `..`. |
 | `401` | Nenhum token bearer e nenhum cookie de visualizador válido. |
 | `404` | A sessão não existe, ou não há transcrição registrada para ela. |
 | `409` | A sessão não pode fazer isso agora: sem capacidade de prompt, sem destino ativo, um turno ainda em execução, nenhum commit para o bundle, nenhuma base registrada para um diff, nenhum remoto de push configurado. |
@@ -466,7 +466,7 @@ faz o checkout de `at`. O espaço de trabalho passa então a conter:
   árvores e blobs ancestrais, com os IDs de objeto reais deles. Ele não é
   shallow. `base` não precisa ser um ancestral de `at`; ele é mantido como a
   ref `refs/mj/base`.
-- a `branch` que você indicou, ou um HEAD destacado.
+- a `branch` que você indicou, ou um HEAD desanexado.
 - nenhum remoto `origin`, nenhuma branch de rastreamento remoto, nenhuma tag e
   nenhuma outra ref.
 
@@ -523,9 +523,9 @@ gerenciados pelo Mjolnir ou `none` para desativar a delegação. Quando omitido,
 o Mjolnir é o padrão. Se ele não estiver configurado ou estiver indisponível, a
 sessão usa `native` onde houver suporte e `none` no Antigravity. A resposta
 inclui um `notice` que descreve essa alternativa. Um perfil nomeado do Antigravity recusa uma escolha `native` explícita. Uma política Mjolnir explícita, incluindo uma com `"orchestrators": true`, exige que a delegação do
-Mjolnir esteja disponível. A delegação do Mjolnir aceita sessões pai do
-Claude, Codex, DSH, OpenCode e Antigravity e exige uma escolha straightforward,
-global ou como substituição da sessão. Uma escolha subtle é opcional.
+Mjolnir esteja disponível. A delegação do Mjolnir aceita sessões principais do
+Claude, Codex, DSH, OpenCode e Antigravity e exige uma escolha para o tipo simples,
+global ou como substituição da sessão. Uma escolha para o tipo sutil é opcional.
 
 ```json
 {"subagents": {"mode": "mjolnir", "subtle": {"model": "gpt-6-luna", "effort": "max"}}}
@@ -552,8 +552,8 @@ cria ou move a sessão com o oráculo desativado e um aviso.
 
 `POST /api/v1/sessions/{session_id}/subagents` inicia um filho com `task_name`
 e `instructions`. O `task_type` opcional é `straightforward` ou `subtle`; a
-omissão usa Straightforward, para chamadores mais antigos. `subtle` falha com
-`409` quando a sessão não tem escolha subtle. `working_directory` é opcional.
+omissão usa o tipo simples, para chamadores mais antigos. `subtle` falha com
+`409` quando a sessão não tem escolha para o tipo sutil. `working_directory` é opcional.
 O daemon resolve a substituição da sessão ou a escolha global de tarefa e
 seleciona um perfil ativado pela cota. A criação de subagentes não aceita mais
 substituições de `profile_id`, `model` ou `effort`. Sem uma substituição da
@@ -1312,13 +1312,14 @@ o visualizador não listam. O `mj new` da CLI sempre indica o espaço de trabalh
 dele. `GET /api/v1/workspaces` e `POST /api/v1/workspaces` são as rotas para
 escolher de forma deliberada.
 
-O `close` é aceito enquanto o provisionamento ou outra operação de ciclo de
-vida está em andamento. Ele cancela o trabalho que pode ser cancelado, impede o
-prompt inicial, espera que a operação antiga libere a posse e depois faz a
-limpeza. Os closes repetidos se juntam à mesma operação. O `wait` de uma
-sessão em suspensão retorna `stopped`, inclusive quando uma inicialização
-anterior falhou. Os erros de limpeza continuam visíveis no estado da sessão. Um
-close cuja reinicialização do worker falha deixa a sessão em `error`, com a
+A suspensão (`POST /api/v1/sessions/{session_id}/suspend`) é aceita enquanto o
+provisionamento ou outra operação de ciclo de vida está em andamento. Ela
+cancela o trabalho que pode ser cancelado, impede o prompt inicial, espera que
+a operação antiga libere a posse e depois faz a limpeza. As suspensões
+repetidas se juntam à mesma operação. O `wait` de uma sessão em suspensão
+retorna `stopped`, inclusive quando uma inicialização anterior falhou. Os erros
+de limpeza continuam visíveis no estado da sessão. Uma suspensão cuja
+reinicialização do worker falha deixa a sessão em `error`, com a
 falha registrada no estado dela. Tente a suspensão novamente depois de resolver o erro. Use `mj destroy` somente quando quiser descartar o ambiente e a cópia de recuperação.
 
 A CLI e o `mj api-info` sondam o suporte à API e obtêm as credenciais pelo controle autenticado. Um
@@ -1614,7 +1615,7 @@ esquema fornecido pelo harness; inspecione a solicitação pendente antes de
 montar a resposta. Essas solicitações explícitas emitem `input_required`, e a
 resolução delas emite `input_resolved` no fluxo de eventos. Uma pergunta do
 assistente escrita apenas no texto do chat não é uma elicitação ACP. Quando o
-Jev identifica com confiança uma pergunta assim durante um turno silencioso, um
+Jev identifica com confiança uma pergunta assim durante um turno inativo, um
 evento `input_required` sem `request` precede o `turn_ended`; responda com um
 novo prompt em vez de usar o endpoint de resposta a elicitações.
 

@@ -25,7 +25,7 @@ type PendingSubmission struct {
 	id            string
 	kind          SubmissionKind
 	payload       PromptPayload
-	status        string
+	status        pendingStatus
 	startupOrigin *StartupRetryOrigin
 	represented   bool
 	finished      bool
@@ -59,7 +59,7 @@ func (p PendingSubmission) MarshalJSON() ([]byte, error) {
 		ID:             p.id,
 		Kind:           p.kind,
 		Payload:        p.payload,
-		Status:         p.status,
+		Status:         p.status.stored(),
 		StartupOrigin:  p.startupOrigin,
 		Represented:    p.represented,
 		Finished:       p.finished,
@@ -86,7 +86,7 @@ func (p *PendingSubmission) UnmarshalJSON(data []byte) error {
 		id:             wire.ID,
 		kind:           wire.Kind,
 		payload:        wire.Payload,
-		status:         wire.Status,
+		status:         storedPendingStatus(wire.Status),
 		startupOrigin:  wire.StartupOrigin,
 		represented:    wire.Represented,
 		finished:       wire.Finished,
@@ -126,17 +126,136 @@ func (o *StartupRetryOrigin) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// unconfirmedStatus is "Delivery unconfirmed: <why>", without repeating the
-// words when the error itself starts with them.
-func unconfirmedStatus(err string) string {
+// pendingStatus is what a pending submission's row says about its delivery.
+// The row's text is drawn from it in the active language; a saved draft
+// records it in English (stored), the form drafts have always had.
+type pendingStatus struct {
+	kind pendingStatusKind
+	// detail is the error that left delivery unconfirmed
+	// (pendingUnconfirmed, possibly empty) or that failed image preparation
+	// (pendingImagesFailed). It comes from elsewhere and is shown as it is.
+	detail string
+}
+
+type pendingStatusKind uint8
+
+const (
+	pendingSending pendingStatusKind = iota
+	pendingChangingMode
+	pendingSendingAnswer
+	pendingQueued
+	// The kinds below are unconfirmed: the relay never confirmed delivery.
+	pendingUnconfirmed
+	pendingCheckingQueuedPrompt
+	pendingImagesFailed
+)
+
+// unconfirmed is whether delivery was never confirmed, which makes the row
+// an inline receipt that may be sent again.
+func (s pendingStatus) unconfirmed() bool {
+	switch s.kind {
+	case pendingUnconfirmed, pendingCheckingQueuedPrompt, pendingImagesFailed:
+		return true
+	case pendingSending, pendingChangingMode, pendingSendingAnswer, pendingQueued:
+		return false
+	}
+	panic(fmt.Sprintf("unclassified pendingStatusKind %d", s.kind))
+}
+
+// text is the status as the row shows it.
+func (s pendingStatus) text() string {
+	switch s.kind {
+	case pendingSending:
+		return l10n.T("Sending…")
+	case pendingChangingMode:
+		return l10n.T("Changing mode…")
+	case pendingSendingAnswer:
+		return l10n.T("Sending answer…")
+	case pendingQueued:
+		return l10n.T("Queued")
+	case pendingUnconfirmed:
+		if s.detail == "" {
+			return l10n.T("Delivery unconfirmed")
+		}
+		return l10n.F("Delivery unconfirmed: %s", s.detail)
+	case pendingCheckingQueuedPrompt:
+		return l10n.T("Delivery unconfirmed: checking queued prompt")
+	case pendingImagesFailed:
+		return l10n.F("Delivery unconfirmed: image preparation failed: %s", s.detail)
+	}
+	panic(fmt.Sprintf("unclassified pendingStatusKind %d", s.kind))
+}
+
+// The English a saved draft records for a status. Drafts store these words,
+// never a translation, so any build reads any draft.
+const (
+	storedUnconfirmed          = "Delivery unconfirmed"
+	storedUnconfirmedPrefix    = storedUnconfirmed + ": "
+	storedCheckingQueuedPrompt = storedUnconfirmedPrefix + "checking queued prompt"
+	storedImagesFailedPrefix   = storedUnconfirmedPrefix + "image preparation failed: "
+	storedSending              = "Sending…"
+	storedChangingMode         = "Changing mode…"
+	storedSendingAnswer        = "Sending answer…"
+	storedQueued               = "Queued"
+)
+
+// stored is the status as a saved draft records it.
+func (s pendingStatus) stored() string {
+	switch s.kind {
+	case pendingSending:
+		return storedSending
+	case pendingChangingMode:
+		return storedChangingMode
+	case pendingSendingAnswer:
+		return storedSendingAnswer
+	case pendingQueued:
+		return storedQueued
+	case pendingUnconfirmed:
+		if s.detail == "" {
+			return storedUnconfirmed
+		}
+		return storedUnconfirmedPrefix + s.detail
+	case pendingCheckingQueuedPrompt:
+		return storedCheckingQueuedPrompt
+	case pendingImagesFailed:
+		return storedImagesFailedPrefix + s.detail
+	}
+	panic(fmt.Sprintf("unclassified pendingStatusKind %d", s.kind))
+}
+
+// storedPendingStatus reads a status a saved draft recorded, by this build
+// or an older one. Words it does not know read as an unconfirmed delivery,
+// which is what restoring a draft makes of every status that is not.
+func storedPendingStatus(text string) pendingStatus {
+	switch text {
+	case storedSending:
+		return pendingStatus{kind: pendingSending}
+	case storedChangingMode:
+		return pendingStatus{kind: pendingChangingMode}
+	case storedSendingAnswer:
+		return pendingStatus{kind: pendingSendingAnswer}
+	case storedQueued:
+		return pendingStatus{kind: pendingQueued}
+	case storedCheckingQueuedPrompt:
+		return pendingStatus{kind: pendingCheckingQueuedPrompt}
+	}
+	if detail, ok := strings.CutPrefix(text, storedImagesFailedPrefix); ok {
+		return pendingStatus{kind: pendingImagesFailed, detail: detail}
+	}
+	if detail, ok := strings.CutPrefix(text, storedUnconfirmedPrefix); ok {
+		return pendingStatus{kind: pendingUnconfirmed, detail: detail}
+	}
+	return pendingStatus{kind: pendingUnconfirmed}
+}
+
+// unconfirmedStatus is an unconfirmed delivery for err, without repeating
+// the words when the error itself starts with them.
+func unconfirmedStatus(err string) pendingStatus {
 	reason := err
 	if rest, ok := strings.CutPrefix(err, client.DeliveryUnconfirmed{}.Error()); ok {
 		reason = strings.TrimLeftFunc(strings.TrimLeft(rest, ":"), unicode.IsSpace)
 	}
-	if reason == "" {
-		return "Delivery unconfirmed"
-	}
-	return "Delivery unconfirmed: " + reason
+	return pendingStatus{kind: pendingUnconfirmed, detail: reason}
 }
 
 // representsSubmission is whether a transcript item is the projection's
@@ -155,7 +274,7 @@ func isInlineSubmissionEntry(entry *core.ChatEntry) bool {
 }
 
 func (p *PendingSubmission) isInline() bool {
-	return p.finished && !p.represented && strings.HasPrefix(p.status, "Delivery unconfirmed")
+	return p.finished && !p.represented && p.status.unconfirmed()
 }
 
 func (p *PendingSubmission) canResend() bool {
@@ -194,7 +313,7 @@ func (s *ChatState) RetainStartupReceipt(prompt StartupPrompt, inheritedDraft *s
 		id:       prompt.CommandID,
 		kind:     SubmissionKindPrompt,
 		payload:  prompt.Payload,
-		status:   "Delivery unconfirmed: checking queued prompt",
+		status:   pendingStatus{kind: pendingCheckingQueuedPrompt},
 		finished: true,
 		startupOrigin: &StartupRetryOrigin{
 			inheritedDraft:  inheritedDraft,
@@ -237,8 +356,8 @@ func (s *ChatState) restoreSubmissions(pending []PendingSubmission) {
 	for index := range s.pendingSubmissions {
 		pending := &s.pendingSubmissions[index]
 		pending.finished = true
-		if !strings.HasPrefix(pending.status, "Delivery unconfirmed") {
-			pending.status = "Delivery unconfirmed"
+		if !pending.status.unconfirmed() {
+			pending.status = pendingStatus{kind: pendingUnconfirmed}
 		}
 		// Older saved receipts have no frontier. Choose their anchor once on
 		// restore from the timestamps of the available durable entries.
@@ -264,14 +383,14 @@ func (s *ChatState) restoreSubmissions(pending []PendingSubmission) {
 	s.syncInlineSubmissions()
 }
 
-func (s *ChatState) beginSubmission(id string, kind SubmissionKind, payload PromptPayload, status string) {
+func (s *ChatState) beginSubmission(id string, kind SubmissionKind, payload PromptPayload, status pendingStatusKind) {
 	// A retry remains the same submission, including its original anchor.
 	if index := slices.IndexFunc(s.pendingSubmissions, func(pending PendingSubmission) bool {
 		return pending.id == id
 	}); index >= 0 {
 		pending := &s.pendingSubmissions[index]
 		pending.finished = false
-		pending.status = status
+		pending.status = pendingStatus{kind: status}
 		now := time.Now()
 		pending.startedAt = &now
 		s.syncInlineSubmissions()
@@ -283,7 +402,7 @@ func (s *ChatState) beginSubmission(id string, kind SubmissionKind, payload Prom
 		id:             id,
 		kind:           kind,
 		payload:        payload,
-		status:         status,
+		status:         pendingStatus{kind: status},
 		recordedAtMs:   core.EpochMillis(),
 		submittedAfter: &latestSeq,
 		startedAt:      &now,
@@ -384,7 +503,7 @@ func (s *ChatState) finishReceiptPreparation(id string, payload PromptPayload, e
 	}
 	receipt := &s.pendingSubmissions[index]
 	if err != nil {
-		receipt.status = "Delivery unconfirmed: image preparation failed: " + err.Error()
+		receipt.status = pendingStatus{kind: pendingImagesFailed, detail: err.Error()}
 	} else {
 		receipt.payload = payload
 		s.composerRuntime.preparedReceiptRetries = append(s.composerRuntime.preparedReceiptRetries, id)
@@ -453,7 +572,7 @@ func (s *ChatState) finishSubmission(id string, accepted bool) bool {
 	pending := &s.pendingSubmissions[index]
 	represented := pending.represented
 	pending.finished = true
-	pending.status = "Queued"
+	pending.status = pendingStatus{kind: pendingQueued}
 	// Once the relay has accepted a `/clear`, its "Clearing context…" line,
 	// then its divider or its failure, record it in the conversation. A row of
 	// our own would wait for a user message that never comes.
@@ -520,7 +639,7 @@ func (s *ChatState) syncInlineSubmissions() {
 		if pending.kind == SubmissionKindShell {
 			text = "!" + pending.payload.Text
 		}
-		status := pending.status
+		status := pending.status.text()
 		if _, preparing := s.composerRuntime.receiptPreparations[pending.id]; preparing {
 			status = l10n.T("Delivery unconfirmed: preparing images…")
 		}
@@ -573,7 +692,7 @@ func (s *ChatState) submissionStatus(entry *core.ChatEntry) (string, bool) {
 	}
 	for index := range s.pendingSubmissions {
 		if s.pendingSubmissions[index].id == *entry.MessageID {
-			return s.pendingSubmissions[index].status, true
+			return s.pendingSubmissions[index].status.text(), true
 		}
 	}
 	return "", false

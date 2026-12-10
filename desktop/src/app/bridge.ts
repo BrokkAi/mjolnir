@@ -1,9 +1,11 @@
 // What the Electron preload script exposes to the renderer. In a plain
 // browser (`npm run dev`) there is no bridge and the app runs without it.
 
+import { t } from '@/l10n';
+
 export interface Connection {
   id: string;
-  /** What the person calls it: "This computer" or the name they gave. */
+  /** The name the person gave a remote daemon; draw a connection's name with `connectionName`. */
   name: string;
   /** The daemon's web address, for opening the browser viewer. */
   origin: string;
@@ -63,6 +65,11 @@ export interface DesktopBridge {
    * the sidebar.
    */
   setTerminalFocus(focused: boolean): void;
+  /**
+   * The language the window shows now (`activeLanguage()`), so the main
+   * process draws its menus, and the messages it sends, in it too.
+   */
+  setLanguage(language: string): void;
 }
 
 declare global {
@@ -74,3 +81,8 @@ declare global {
 export const bridge: DesktopBridge | undefined = window.mjDesktop;
 export const isMac = (bridge?.platform ?? (navigator.platform.toLowerCase().includes('mac') ? 'darwin' : 'linux')) === 'darwin';
 export const MOD = isMac ? '⌘' : 'Ctrl';
+
+/** What the person calls a connection: the name they gave a remote one, and "This computer" in the window's language. */
+export function connectionName(connection: Connection): string {
+  return connection.local ? t('This computer') : connection.name;
+}

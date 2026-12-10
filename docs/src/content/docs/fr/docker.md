@@ -1,18 +1,18 @@
 ---
 title: "Docker pour Mjolnir"
-description: "Configuration de Docker, attachements OverlayFS, cycle de vie et vérification pour les cibles conteneur de Mjolnir."
+description: "Configuration de Docker, répertoires attachés avec OverlayFS, cycle de vie et vérification pour les cibles conteneur de Mjolnir."
 sourceHash: "37d4bbb18dd6"
 ---
 
 Voici le contrat d'exploitation des hôtes qui exécutent les cibles Docker de Mjolnir.
 Mjolnir pilote la CLI Docker et exige qu'elle atteigne un démon Docker Linux.
 Pour Docker sur cette machine, les répertoires sources attachés doivent être visibles dans le
-système de fichiers du démon Docker. Sous Linux avec un démon natif, les attachements en copie
-à l'écriture utilisent OverlayFS, et le stockage inscriptible se trouve dans des volumes
+système de fichiers du démon Docker. Sous Linux avec un démon natif, les répertoires attachés en copie
+sur écriture utilisent OverlayFS, et le stockage inscriptible se trouve dans des volumes
 gérés par Docker. Sous macOS, chaque démon Docker (Docker Desktop, Colima, OrbStack) s'exécute
 dans une VM Linux qui atteint les répertoires de l'hôte par un partage de fichiers, comme le fait aussi Docker
 Desktop sous Linux. Un partage de fichiers ne peut pas servir de base à un overlay : sur ces
-démons, les attachements en copie à l'écriture sont donc montés en lecture seule, et Mjolnir signale chacun d'eux
+démons, les répertoires attachés en copie sur écriture sont donc montés en lecture seule, et Mjolnir signale chacun d'eux
 au démarrage de la session. Le répertoire doit tout de même être partagé avec la VM. Pour Docker sur une machine SSH, les sources attachées
 se trouvent sur l'hôte SSH configuré. Le contrôleur utilise la CLI Docker et n'installe pas
 Docker en local pour une cible SSH.
@@ -62,7 +62,7 @@ le mode 1777 afin que les utilisateurs non root de l'image puissent créer des f
 vont directement dans le système de fichiers de l'hôte du démon plutôt que dans la couche
 inscriptible du conteneur. Ce volume est exclu des points de contrôle et supprimé après
 le conteneur : son contenu est donc perdu lorsque l'environnement de la session est détruit. Un
-attachement explicite sur `/tmp` conserve son comportement configuré.
+répertoire explicitement attaché sur `/tmp` conserve son comportement configuré.
 
 Les mises à niveau du démon se reconnectent aux workers compatibles et laissent en place les conteneurs existants,
 le stockage de l'espace de travail, les fichiers temporaires et les caches de compilation. **Redémarrer l'agent**
@@ -85,12 +85,12 @@ remplacement ne commence. La source arrêtée est conservée jusqu'à ce que le 
 soit prêt. Un remplacement en échec conserve son stockage et son intention de récupération durable.
 
 L'opération prend en charge les conteneurs Podman/Docker détenus, locaux et SSH, dont
-l'espace de travail se trouve sur un volume inscriptible ou un montage bind. Un espace de travail stocké uniquement dans la
-couche du conteneur, des montages temporaires en copie à l'écriture, des conteneurs enfants empruntés et
+l'espace de travail se trouve sur un volume inscriptible ou un montage lié. Un espace de travail stocké uniquement dans la
+couche du conteneur, des montages temporaires en copie sur écriture, des conteneurs enfants empruntés et
 des paramètres de moteur non pris en charge produisent un refus de préservation avant l'arrêt du
 worker. En particulier, une session Docker par défaut dont l'espace de travail se trouve dans la
 couche du conteneur ne peut pas utiliser cette voie de mise à niveau. Les conteneurs Apple ne sont pas pris en charge.
-Il n'existe pas de solution de repli destructrice.
+Il n'existe pas de repli destructeur.
 
 Prévisualisez et mettez en file d'attente via la CLI :
 
@@ -104,20 +104,20 @@ La valeur par défaut `pull_policy = "auto"` lance avec `docker run --pull=missi
 session démarre donc à partir de l'image en cache. Le démon maintient plutôt à jour les images
 `:latest` distantes : une fois par heure, il exécute `docker pull` puis
 `docker image prune -f` pour chacune de ces images. Les tags versionnés, les noms locaux et les
-références épinglées par condensé restent en cache. Docker n'a pas d'option `--pull=newer` :
+références épinglées par digest restent en cache. Docker n'a pas d'option `--pull=newer` :
 Mjolnir associe donc un `newer` et un `always` explicites à `docker run --pull=always` :
-Docker vérifie le condensé du manifeste dans le registre et réutilise les couches inchangées.
+Docker vérifie le digest du manifeste dans le registre et réutilise les couches inchangées.
 `missing` et `never` correspondent directement aux politiques d'exécution Docker du même nom.
 
 ## Répertoires attachés en écriture
 
 Mjolnir conserve le même comportement des répertoires attachés sur Docker et Podman. Un
-attachement en écriture lit le répertoire de l'hôte sélectionné, mais écrit dans des répertoires
+répertoire attaché en écriture se lit depuis le répertoire de l'hôte sélectionné, mais ses écritures vont dans des répertoires
 upper et work OverlayFS appartenant à la session, ce qui laisse le répertoire d'origine de l'hôte
-inchangé. Les attachements en lecture seule restent des montages bind ordinaires en lecture
+inchangé. Les répertoires attachés en lecture seule restent des montages liés ordinaires en lecture
 seule.
 
-Pour chaque attachement en écriture, Mjolnir crée un volume local Docker étiqueté de
+Pour chaque répertoire attaché en écriture, Mjolnir crée un volume local Docker étiqueté de
 cette forme :
 
 ```console
@@ -138,7 +138,7 @@ reste le répertoire partagé de l'hôte : Mjolnir ne la copie pas dans le volum
 Mjolnir vérifie les étiquettes de propriété avant de réutiliser ou de supprimer des ressources et
 refuse les volumes ou conteneurs auxiliaires étrangers en collision. La couche inscriptible
 préserve le propriétaire et les autorisations du répertoire source. Comme pour les montages
-Docker ordinaires, les fichiers attachés doivent permettre l'accès à l'utilisateur configuré de l'image ;
+Docker ordinaires, les fichiers des répertoires attachés doivent permettre l'accès à l'utilisateur configuré de l'image ;
 Mjolnir ne réécrit pas le propriétaire des fichiers et n'exécute pas la session en root.
 
 En cas d'échec du lancement, Mjolnir ne supprime que les ressources portant l'identité de session
@@ -149,7 +149,7 @@ montage actif.
 
 OverlayFS exige un démon Linux dont les montages overlay fonctionnent. Ses répertoires upper et
 work doivent se trouver sur le même système de fichiers compatible. Mjolnir fait automatiquement
-passer en lecture seule les sources d'attachement connues pour être incompatibles, comme NFS, SMB, FUSE, FAT
+passer en lecture seule les sources de répertoires attachés connues pour être incompatibles, comme NFS, SMB, FUSE, FAT
 ou un autre OverlayFS, et signale ce changement pendant le lancement.
 
 ## Vérifier Docker et l'image
@@ -197,9 +197,9 @@ Colima avant de pouvoir être attachés. Résolvez chaque résultat `fixable` av
 ## Cache de clones Git et récupération
 
 Les cibles Docker utilisent le même cache de clones Git de l'hôte que les cibles Podman locales. Pour
-Docker sur une machine SSH, ce cache se trouve sur l'hôte SSH. Mjolnir monte en lecture seule un instantané
+Docker sur une machine SSH, ce cache se trouve sur l'hôte SSH. Mjolnir monte en lecture seule un snapshot
 de session, laisse le clone situé dans le conteneur emprunter ses objets, et se rabat sur un
-clone réseau normal si la préparation du cache échoue. Les instantanés de session sont supprimés
+clone réseau normal si la préparation du cache échoue. Les snapshots de session sont supprimés
 après le conteneur qui les détient.
 
 Si Mjolnir se termine alors qu'un conteneur survit, `mj recover scan` trouve les conteneurs Docker

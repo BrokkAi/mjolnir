@@ -7,7 +7,6 @@ package daemon
 import (
 	"io"
 	"os/exec"
-	"runtime"
 	"testing"
 	"time"
 
@@ -18,9 +17,6 @@ import (
 // `kill(pid, 0)`. The daemon-specific probe may reap its own child;
 // platform process tables do not all expose a reliable Zombie status.
 func TestAProcessThatExitedButWasNotReapedCountsAsGone(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	child := exec.Command("true")
 	if err := child.Start(); err != nil {
 		t.Fatalf("spawn a process that exits immediately: %v", err)
@@ -49,9 +45,6 @@ func TestAProcessThatExitedButWasNotReapedCountsAsGone(t *testing.T) {
 }
 
 func TestAttachmentLivenessProbeDoesNotReapChildren(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	child := exec.Command("true")
 	stdout, err := child.StdoutPipe()
 	if err != nil {

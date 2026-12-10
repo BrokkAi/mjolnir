@@ -1,7 +1,7 @@
 ---
 title: Imágenes de contenedor personalizadas
 description: Lo que debe proporcionar una imagen de contenedor para funcionar con cualquier entorno de ejecución de contenedores local o por SSH.
-sourceHash: "830f4c86d1ca"
+sourceHash: "cef989d3a600"
 ---
 
 Mjolnir usa `ghcr.io/brokkai/mjolnir/session-base:latest` para las sesiones en
@@ -64,7 +64,7 @@ informa de que falta el cargador de glibc antes de descargar un archivo inutiliz
 Un `opencode` incluido en la imagen debe ser OpenCode 2, porque cada sesión importa sus
 inicios de sesión con `opencode auth import` antes de iniciarse.
 
-La imagen de sesión predeterminada de Mjolnir incluye `@brokkai/dsh-acp@0.8.2`. En una imagen
+La imagen de sesión predeterminada de Mjolnir incluye `@brokkai/dsh-acp@0.8.4`. En una imagen
 personalizada, Mjolnir reutiliza un `dsh-acp` compatible del `PATH` cuando está disponible;
 si no, instala el paquete de npm fijado en su caché de harness gestionada.
 El paquete incluye los binarios de la versión y el entorno de ejecución de DSH fijado, y necesita
@@ -110,7 +110,7 @@ Node más antiguo no afecta al harness.
 ## El espacio de trabajo y los archivos propios de Mjolnir
 
 Las sesiones trabajan bajo `/workspace`. Por separado, Mjolnir escribe su propio binario
-de retransmisión de la sesión y una copia preparada y filtrada por lista de permitidos del perfil del harness
+de relay de la sesión y una copia preparada y filtrada por lista de permitidos del perfil del harness
 (credenciales, configuración, skills y similares) bajo `/var/lib/hel/` dentro del
 contenedor; por ejemplo, `/var/lib/hel/workers/<session-id>` y
 `/var/lib/hel/profiles/<session-id>`.
@@ -123,7 +123,7 @@ siguen preparados bajo `/var/lib/hel/profiles/<session>`. Los workers y perfiles
 pasan a ser propiedad del usuario configurado del contenedor antes de que se restrinjan
 sus permisos. Los contenedores existentes conservan el usuario de imagen y el HOME registrados
 al reanudarse; Podman exec hereda ambos de la configuración del contenedor.
-Docker y Apple Container siguen ejecutándose como el usuario configurado de la imagen; en
+Docker y Apple container siguen ejecutándose como el usuario configurado de la imagen; en
 esos motores, ese usuario necesita acceso de escritura a `/workspace` y `/var/lib/hel`.
 
 Las imágenes necesitan `chown` y `stat -c '%u:%g'` (tanto GNU coreutils como BusyBox
@@ -137,7 +137,7 @@ de las capas de la imagen.
 Nada en el contrato del contenedor requiere ninguna de las dos cosas, pero la imagen de referencia incluye
 ambas para que estén disponibles de forma constante. Esto evita depender de la instalación de paquetes
 en tiempo de ejecución, que puede no estar disponible con el usuario de imagen configurado de Docker o
-Apple Container.
+Apple container.
 
 El Chromium de Playwright necesita un conjunto de bibliotecas compartidas de X11, GTK y fuentes que
 la mayoría de las imágenes base omiten. La imagen de referencia las instala con
@@ -178,7 +178,7 @@ La configuración de la plantilla de contenedor expone exactamente siete claves:
 `platform`, `cpus`, `memory`, `environment`, `pull_policy` y
 `workspace_storage`. La política de descarga de imágenes se aplica a los destinos de Podman, Docker y Apple container.
 Los tres participan en las descargas de imágenes en segundo plano y en las
-actualizaciones aptas de etiquetas móviles, incluidos los destinos de Podman y Docker por SSH; el lanzamiento también
+actualizaciones aptas de etiquetas móviles, incluidos los destinos de Podman y Docker por SSH; el inicio también
 evalúa la política configurada. El almacenamiento del espacio de trabajo no predeterminado
 es exclusivo de Podman; los destinos de Docker y Apple lo rechazan.
 No hay ninguna clave de configuración

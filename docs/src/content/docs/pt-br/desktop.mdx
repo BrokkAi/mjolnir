@@ -93,8 +93,8 @@ Se o daemon reiniciar, por exemplo para um upgrade, a barra de status mostra
 
 ### Mjolnir em outro computador
 
-**Trocar…** em **Onde as sessões são executadas**, na barra lateral, o nome da
-conexão na barra de status e **Trocar para o Mjolnir em outro computador…**, na
+**Mudar…** em **Onde as sessões são executadas**, na barra lateral, o nome da
+conexão na barra de status e **Mudar para o Mjolnir em outro computador…**, na
 janela vazia e na paleta de comandos, abrem **Mjolnir em outros computadores**.
 Adicione o endereço do visualizador web desse Mjolnir, como o endereço do Tailscale
 dele descrito em [Daemon via SSH](/pt-br/daemon-ssh/), e conecte-se. O aplicativo
@@ -119,15 +119,15 @@ também oferece **Adicionar máquina…**, e a paleta de comandos tem os dois.
 
 ## A janela
 
-**Caixa de entrada.** A barra lateral lista todas as sessões, na ordem **Precisa de
-você**, **Não lidas**, **Trabalhando**, **Silenciosas** e **Suspensas**. Em vez
+**Caixa de entrada.** A barra lateral lista todas as sessões, na ordem **Precisam de
+você**, **Não lidas**, **Trabalhando**, **Tranquilas** e **Suspensas**. Em vez
 disso, ela pode agrupar por projeto ou por destino. Os subagentes e os revisores
-ficam sob a sessão pai e permanecem recolhidos até que um deles precise de você. A
+ficam sob a sessão principal e permanecem recolhidos até que um deles precise de você. A
 caixa de filtro pesquisa títulos, projetos e a última linha.
 
 **Conversa.** A transcrição, as chamadas de ferramenta, as perguntas e a caixa de
-mensagem são as mesmas da interface web, incluindo anexos, modo de plano, modelo e
-esforço, prompts na fila e direcionamento. Comece uma linha com `!` para executar um
+mensagem são as mesmas da interface web, incluindo anexos, modo de planejamento, modelo e
+esforço, prompts na fila e redirecionamento. Comece uma linha com `!` para executar um
 comando de shell no espaço de trabalho da sessão.
 
 **Ditado.** O botão de microfone na caixa de mensagem grava o que você diz;
@@ -137,7 +137,7 @@ gravação. O daemon transcreve com o login do ChatGPT ou a chave de API da Open
 um perfil do Codex, quando tem um, e, caso contrário, com um mecanismo de fala na
 própria máquina dele, que o primeiro ditado baixa (cerca de 250 MB); a caixa de
 mensagem informa isso enquanto espera. Consulte
-[O que faz a transcrição](/pt-br/terminal-surface/#what-transcribes) e
+[O que faz a transcrição](/pt-br/terminal-surface/#o-que-faz-a-transcrição) e
 [Segurança](/pt-br/security/) para saber para onde vai o áudio.
 
 **Painel lateral.** Quatro abas descrevem a sessão que você está vendo:
@@ -146,8 +146,8 @@ mensagem informa isso enquanto espera. Consulte
   números de linha. Ele é recarregado quando um turno termina.
 - **Revisão**: o estado e o veredito da [revisão de código](/pt-br/turn-review/) da
   sessão, os revisores dela e um botão para iniciar uma.
-- **Agentes**: a sessão pai com os subagentes e os revisores dela.
-- **Informações**: onde a sessão é executada, a branch, a base e o ponto de controle
+- **Agentes**: a sessão principal com os subagentes e os revisores dela.
+- **Info**: onde a sessão é executada, a branch, a base e o ponto de controle
   dela.
 
 <figure class="shot">

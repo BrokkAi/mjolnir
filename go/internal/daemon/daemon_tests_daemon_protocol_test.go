@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -152,9 +151,6 @@ func TestDaemonRecordsDefinitiveMissingWorkspacesWithoutAnAttachedSurface(t *tes
 
 // Hard-won: #1444: a committed missing-target write lost its notice when the following reload failed.
 func TestMissingTargetRetryCompletesACommittedTransition(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -901,9 +897,6 @@ func TestLifecycleRetryWaitsForCancelledOperationThenStarts(t *testing.T) {
 
 // Hard-won: 848b4781f: direct CLI removal saved config before failing without the daemon database writer.
 func TestRemoveProjectHTTPRemovesMissingDirectoryFromConfigAndRuntimeFeed(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const child = "MJ_TEST_REMOVE_MISSING_PROJECT_RPC"
 	if os.Getenv(child) == "" {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).

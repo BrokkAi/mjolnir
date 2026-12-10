@@ -37,7 +37,7 @@ Puedes examinar la conversación de la sesión y la respuesta del agente para ve
 
 ## Privacidad y flujo de datos
 
-GitHub Watch sondea la API de GitHub configurada (`api_base`) con las credenciales de GitHub del daemon; cuando hay una [GitHub App](/es/github-app/) configurada, la búsqueda de la instalación y la emisión de tokens también contactan con `https://api.github.com`. No se envía a Jev ni a GLiDE ningún texto de elementos de GitHub ni ninguna conversación de sesión. Desactiva `[github.watch].enabled` para detener el sondeo de eventos de GitHub. Consulta [Seguridad](/es/security/) para la tabla completa de flujos de datos y [Configuración](/es/configuration/) para la referencia de los ajustes.
+GitHub Watch sondea la API de GitHub configurada (`api_base`) con las credenciales de GitHub del daemon; cuando hay una [GitHub App](/es/github-app/) configurada, la búsqueda de la instalación y la emisión de tokens también contactan con `https://api.github.com`. No se envía a Jev ni a GLiDE ningún texto de elementos de GitHub ni ninguna conversación de sesión. Desactiva `[github.watch].enabled` para detener el sondeo de eventos de GitHub. Consulta [Seguridad](/es/security/) para la tabla completa de flujos de datos y [Configuración](/es/configuration/) para la referencia de la configuración.
 
 Las sesiones pueden llamar a la herramienta `gh_subscribe` de `mj-util` para seguir una issue o una pull request existente. Pásale una URL de GitHub, `owner/repo#number` o `#number` cuando la sesión tiene un único repositorio de GitHub. Los comentarios, las revisiones y los cambios de estado de pull requests futuros llegan como notificaciones de GitHub Watch.
 

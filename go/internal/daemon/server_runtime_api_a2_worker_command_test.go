@@ -14,7 +14,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,9 +48,6 @@ func localBareLayout(workerRoot string) controller.SessionExportLayout {
 
 func skipWithoutUnix(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the worker stand-ins are shell scripts (cfg(unix))")
-	}
 }
 
 // controlStager is the `Stager` of these tests: it installs `script` as the

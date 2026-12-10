@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -32,9 +31,6 @@ func (r *RuntimeState) recordFailedClose(ctx context.Context, sessionID string, 
 }
 
 func TestSuspensionIntentSurvivesRestartAndMissingWorkerReportsFailure(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const child = "MJ_TEST_SUSPENSION_RESTART_CHILD"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).

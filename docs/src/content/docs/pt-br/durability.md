@@ -1,7 +1,7 @@
 ---
 title: Durabilidade e recuperação
 description: Entender como diários, pontos de controle, parada e retomada, sobrevivência dos workers, adoção de órfãos e upgrades protegem uma sessão do Mjolnir.
-sourceHash: "c4179a48cf06"
+sourceHash: "02fb8beef6b7"
 ---
 
 O Mjolnir separa a sessão lógica do destino que a executa no momento. O worker
@@ -285,7 +285,6 @@ de modo que esses eventos omitidos podem então ser descartados. A conversa
 nativa do agente, a configuração atual, as perguntas pendentes e o trabalho na
 fila são preservados. Os workers cujo diário ainda chega até o início restauram,
 em vez disso, a transcrição completa.
-
 
 Os recursos mais antigos sem os metadados de propriedade atuais podem também
 exigir `--profile` e `--bundle`. A adoção é preferível à destruição quando o

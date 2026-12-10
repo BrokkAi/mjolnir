@@ -5,7 +5,6 @@
 package tui
 
 import (
-	"fmt"
 	"math"
 	"strings"
 
@@ -14,11 +13,12 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // operatorAwayExplanation is Rust's EXPLANATION (prefixed: dialogs/git_identity
 // also declares EXPLANATION).
-const operatorAwayExplanation = "While you are away, an agent that asks a question or needs permission is told that you are away and asked to do other useful work first. If it asks the same thing again, the request waits for you."
+const operatorAwayExplanation l10n.Text = "While you are away, an agent that asks a question or needs permission is told that you are away and asked to do other useful work first. If it asks the same thing again, the request waits for you."
 
 // AwayArtRow is one row of the AFK art: hammer, wordmark, bolt.
 type AwayArtRow [3]string
@@ -131,11 +131,11 @@ func (d *DashboardState) OperatorAwayRequestFinished(away bool, revision uint64,
 		if current, returning := d.operatorPresence.(OperatorPresenceReturning); !away && returning && current.Revision == revision {
 			d.operatorPresence = OperatorPresenceAway{Revision: revision, Dialog: newAwayDialog()}
 		}
-		verb := "leave"
 		if away {
-			verb = "enter"
+			d.SetFailureNotice(l10n.F("Could not enter AFK mode: %v", err))
+		} else {
+			d.SetFailureNotice(l10n.F("Could not leave AFK mode: %v", err))
 		}
-		d.SetFailureNotice(fmt.Sprintf("Could not %s AFK mode: %v", verb, err))
 	}
 	// Replies cannot replace the versioned feed: a later presence revision
 	// may already describe another client's new AFK period.
@@ -221,7 +221,7 @@ func operatorAwayRender(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	inner := chat.RectInner(popup, chat.Margin{Horizontal: 2, Vertical: 1})
 	form := &dialog.form
 	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, " AFK ", chat.Title(true), true)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T(" AFK "), chat.Title(true), true)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	art := &unicodeArt
 	if chat.SymbolsFor(dashboard.config.Get().Advanced.Symbols) == core.SymbolSetAscii {
@@ -245,11 +245,11 @@ func operatorAwayRender(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if inner.Dx() >= artWidth && inner.Dy() >= 15 {
 		lines = append(lines, artLines...)
 	} else {
-		lines = append(lines, chat.StyledLine("AFK", chat.Title(true)))
+		lines = append(lines, chat.StyledLine(l10n.T("AFK"), chat.Title(true)))
 	}
 	lines = append(lines,
 		chat.RawLine(""),
-		chat.StyledLine(operatorAwayExplanation, chat.Muted()),
+		chat.StyledLine(operatorAwayExplanation.T(), chat.Muted()),
 		chat.RawLine(""),
 	)
 	var waiting []*core.SessionRecord
@@ -262,11 +262,11 @@ func operatorAwayRender(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		}
 	}
 	if len(waiting) == 0 {
-		lines = append(lines, chat.StyledLine("No sessions are waiting for you.", chat.Muted()))
+		lines = append(lines, chat.StyledLine(l10n.T("No sessions are waiting for you."), chat.Muted()))
 	} else {
 		// Left-align the list within itself, then let the centered paragraph
 		// center the block: pad every row to the widest row's width.
-		block := []chat.Line{chat.StyledLine("Waiting for you:", chat.Muted())}
+		block := []chat.Line{chat.StyledLine(l10n.T("Waiting for you:"), chat.Muted())}
 		limit := min(max(inner.Dy()/4, 1), 5)
 		for _, session := range waiting[:min(limit, len(waiting))] {
 			block = append(block, chat.StyledLine(
@@ -275,7 +275,7 @@ func operatorAwayRender(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			))
 		}
 		if len(waiting) > limit {
-			block = append(block, chat.StyledLine(fmt.Sprintf("  and %d more", len(waiting)-limit), chat.Muted()))
+			block = append(block, chat.StyledLine(l10n.Count(len(waiting)-limit, "  and %d more", "  and %d more", len(waiting)-limit), chat.Muted()))
 		}
 		// Padding past the body width would wrap a short row onto a blank line.
 		blockWidth := 0
@@ -291,7 +291,7 @@ func operatorAwayRender(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	lines = append(lines,
 		chat.RawLine(""),
-		chat.StyledLine("Close this window to come back.", chat.Muted()),
+		chat.StyledLine(l10n.T("Close this window to come back."), chat.Muted()),
 	)
 	paragraph := chat.NewParagraph(chat.TextFrom(lines...)).
 		WithAlignment(chat.AlignmentCenter).

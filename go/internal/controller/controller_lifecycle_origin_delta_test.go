@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,9 +37,6 @@ const (
 
 func originDeltaRequireUnix(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(all(test, unix))]")
-	}
 }
 
 // originDeltaChild runs the calling test alone in an exact child with its

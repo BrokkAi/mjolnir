@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -70,9 +69,6 @@ func activeLifecycleKind(state *RuntimeState, sessionID string) (lifecycleKind, 
 
 // Hard-won: #1738: parking interrupted a replacement and failed against its absent socket.
 func TestParkDeclinesActiveStartupAndWorkerReplacementWithoutCancellingThem(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -392,9 +388,6 @@ func TestAnUnparkThatHangsAfterItsInputEndsReleasesAdmissionAndCanRetry(t *testi
 // admission and lets the child take a new Unpark.
 func stalledUnparkReleasesAdmission(t *testing.T, inputEnds bool) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !inIsolatedParkedTest(t) {
 		return
 	}

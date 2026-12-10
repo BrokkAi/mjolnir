@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -159,9 +158,6 @@ func TestWorkerHandbackBlocksChildQuotaMoveBeforeStoreSync(t *testing.T) {
 // parent, in a child process of its own with its own store.
 func quotaChildMove(t *testing.T, owned bool, hasModel bool, handedBack bool) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const marker = "MJ_QUOTA_OWNED_CHILD_TEST"
 	if _, isChild := os.LookupEnv(marker); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(quotaTestsModule, t.Name())).

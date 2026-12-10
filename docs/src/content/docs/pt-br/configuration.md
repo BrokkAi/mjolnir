@@ -1,7 +1,7 @@
 ---
 title: "Referência de configuração"
 description: "Referência completa do config.toml do Mjolnir, incluindo perfis, segredos, bundles, máquinas, ambientes de execução, revisão, visualizador, caminhos e substituições por variáveis de ambiente."
-sourceHash: "ca027714f5e9"
+sourceHash: "cde0532b59e5"
 ---
 
 O Mjolnir guarda a configuração por usuário em `config.toml`. Os espaços de
@@ -24,9 +24,8 @@ importar contas de agente existentes para revisão.
 Os destinos locais padrão são fornecidos automaticamente: localhost, Podman,
 Docker e Apple container no macOS. As entradas salvas substituem os padrões
 deles. Os seletores de destino de nova sessão, de retomada e de movimentação
-verificam todos os destinos em segundo plano, incluindo a conectividade SSH e as
-credenciais e os modelos de execução da AWS. As verificações pendentes ou que
-falharam bloqueiam Avançar e mostram o motivo; pressione **prefix+shift+r** para
+verificam todos os destinos em segundo plano, incluindo a conectividade SSH. As
+verificações pendentes ou que falharam bloqueiam Avançar e mostram o motivo; pressione **prefix+shift+r** para
 verificar novamente depois de corrigir o problema.
 As verificações não iniciam serviços parados, e a inicialização faz uma
 verificação prévia final.
@@ -175,7 +174,7 @@ plano dele.
 
 A tabela opcional `[keys]` redefine a tecla de prefixo e todos os comandos que
 ela aciona. O Mjolnir segue o modelo do tmux, descrito em [Interface do
-terminal](/pt-br/terminal-surface/#prefix-key): pressione o prefixo, solte-o e
+terminal](/pt-br/terminal-surface/#tecla-de-prefixo): pressione o prefixo, solte-o e
 depois pressione uma segunda tecla. Uma edição aqui entra em vigor na próxima
 vez que o daemon recarregar o arquivo, em cerca de um segundo. A tela
 Configurações do terminal expõe o prefixo em **Interface**; edite os atalhos dos
@@ -240,20 +239,6 @@ Os atalhos padrão:
 | `open_subagents` | `prefix+shift+a` | Mostrar os subagentes da sessão selecionada |
 | `session_actions` | `prefix+.` | Abrir o menu de ações da sessão selecionada (também `.` no painel Sessões) |
 | `interrupt_turn` | `prefix+i` | Interromper o turno em execução da sessão selecionada (Esc na caixa de mensagem faz o mesmo) |
-| `split_vertical` | `prefix+v` | Abrir a sessão selecionada em um painel ao lado deste |
-| `split_horizontal` | `prefix+-` | Abrir a sessão selecionada em um painel abaixo deste |
-| `close_pane` | `prefix+x` | Fechar o painel de conversa em que você está |
-| `focus_pane_left` | `prefix+h` | Mover o teclado para o painel à esquerda |
-| `focus_pane_down` | `prefix+j` | Mover o teclado para o painel abaixo |
-| `focus_pane_up` | `prefix+k` | Mover o teclado para o painel acima |
-| `focus_pane_right` | `prefix+l` | Mover o teclado para o painel à direita |
-| `zoom` | `prefix+z` | Preencher a área de conversa com o painel em que você está ou trazer os outros de volta |
-| `last_pane` | `prefix+;` | Mover o teclado de volta para o painel em que ele estava antes |
-| `resize_mode` | `prefix+r` | Entrar no modo de redimensionamento: as teclas de seta ou `h`/`j`/`k`/`l` movem a borda do painel até Esc |
-| `swap_pane_left` | `prefix+shift+h` | Trocar o painel em que você está pelo painel à esquerda |
-| `swap_pane_down` | `prefix+shift+j` | Trocar o painel em que você está pelo painel abaixo |
-| `swap_pane_up` | `prefix+shift+k` | Trocar o painel em que você está pelo painel acima |
-| `swap_pane_right` | `prefix+shift+l` | Trocar o painel em que você está pelo painel à direita |
 | `rename_workspace` | `prefix+shift+w` | Renomear o espaço de trabalho atual na caixa de diálogo de espaços de trabalho |
 | `close_workspace` | `prefix+shift+d` | Fechar o espaço de trabalho atual pela caixa de diálogo de espaços de trabalho |
 | `suspend_session` | `prefix+shift+x` | Suspender a sessão selecionada (pergunta antes) |
@@ -268,20 +253,22 @@ Os atalhos padrão:
 | `notice_log` | sem atalho | Mostrar os últimos avisos que o rodapé informou |
 | `change_go_setup` | sem atalho | Alterar a configuração de início rápido do `mj go` |
 | `cycle_spinner` | sem atalho | Alternar o estilo do indicador de atividade |
-| `resize_pane_left` | sem atalho | Mover a borda do painel de conversa para a esquerda |
-| `resize_pane_down` | sem atalho | Mover a borda do painel de conversa para baixo |
-| `resize_pane_up` | sem atalho | Mover a borda do painel de conversa para cima |
-| `resize_pane_right` | sem atalho | Mover a borda do painel de conversa para a direita |
 
-As ações listadas como sem atalho não têm tecla padrão porque são destrutivas,
-pouco frequentes ou ajustes finos que uma tecla pressionada por engano não deve
-executar; use a paleta de comandos (`prefix+:`) ou associe-as aqui.
+As ações listadas como sem atalho não têm tecla padrão porque são destrutivas
+ou pouco frequentes, de modo que uma tecla pressionada por engano não deve
+executá-las; use a paleta de comandos (`prefix+:`) ou associe-as aqui.
 
-As teclas dos painéis de conversa seguem o herdr e o tmux; consulte [Painéis de
-conversa](/pt-br/terminal-surface/). `prefix+-` também pode ser escrito
-`prefix+minus`.
+A área principal mostra uma visualização por vez (consulte [Prioridade e a área
+de visualização da sessão](/pt-br/terminal-surface/#prioridade-e-a-área-de-visualização-da-sessão)),
+por isso os comandos de painel de conversa da antiga grade dividida foram
+descontinuados. Os campos deles (`split_vertical`, `split_horizontal`,
+`close_pane`, `focus_pane_left`, `focus_pane_down`, `focus_pane_up`,
+`focus_pane_right`, `zoom`, `last_pane`, `resize_mode`, os quatro campos
+`swap_pane_*` e os quatro campos `resize_pane_*`) continuam aceitos para que os
+arquivos existentes sejam carregados; as teclas deles apenas mostram um aviso de
+que o comando foi descontinuado.
 
-O `Config::validate` rejeita de forma fatal uma tabela `[keys]` inválida, como
+O carregamento da configuração rejeita uma tabela `[keys]` inválida, como
 qualquer outro erro de configuração, com uma exceção: um atalho que você escreve
 desloca silenciosamente um atalho padrão na mesma tecla, porque associar um
 comando a uma tecla que é o padrão de outro comando é a forma normal de mover
@@ -300,7 +287,7 @@ uma tecla.
   nunca chegaria ao comando.
 - Um atalho com prefixo cuja tecla é igual ao próprio prefixo é rejeitado,
   porque essa combinação é reservada para enviar a tecla de prefixo literal
-  (consulte [Interface do terminal](/pt-br/terminal-surface/#prefix-key)).
+  (consulte [Interface do terminal](/pt-br/terminal-surface/#tecla-de-prefixo)).
 - Dois atalhos escritos pelo usuário na mesma tecla são rejeitados com um erro
   que nomeia os dois campos, por exemplo `keys.pane_preset = "prefix+space": already bound
   by keys.help`.
@@ -326,8 +313,8 @@ title = true
 
 | Campo | Tipo TOML | Padrão | Comportamento |
 | --- | --- | --- | --- |
-| `mode` | `"off"`, `"terminal"` ou `"system"` | `"terminal"` | `terminal` toca o sino do terminal, que chega até você por SSH e por multiplexadores. `system` também publica uma notificação da área de trabalho por meio do `osascript` no macOS, do `notify-send` no Linux ou de uma notificação do PowerShell no Windows. `off` não informa nada. |
-| `bell` | booleano | `true` | Se cada notificação toca o sino do terminal. Desative-o com `mode = "system"` para ter notificações da área de trabalho silenciosas. |
+| `mode` | `"off"`, `"terminal"` ou `"system"` | `"terminal"` | `terminal` emite o sinal sonoro do terminal, que chega até você por SSH e por multiplexadores. `system` também publica uma notificação da área de trabalho por meio do `osascript` no macOS, do `notify-send` no Linux ou de uma notificação do PowerShell no Windows. `off` não informa nada. |
+| `bell` | booleano | `true` | Se cada notificação emite o sinal sonoro do terminal. Desative-o com `mode = "system"` para ter notificações da área de trabalho silenciosas. |
 | `delay_seconds` | inteiro | `2` | Por quanto tempo uma sessão precisa continuar precisando de você antes de ser informada, para que uma pergunta que o próprio agente responde fique em silêncio. |
 | `title` | booleano | `true` | Manter o título da janela do terminal mostrando as contagens, por exemplo `mj · 2 waiting · 1 unread`, independentemente de `mode`. |
 
@@ -494,7 +481,7 @@ exatamente o que cada solicitação envia e para onde.
 Com `enabled = false`:
 
 - Os workers não classificam os turnos. Um turno termina quando o harness o
-  encerra. Um turno que fica em silêncio enquanto o agente espera por uma
+  encerra. Um turno que fica inativo enquanto o agente espera por uma
   resposta continua **Trabalhando** até que o harness informe o fim do turno, e,
   depois de uma resposta, o estado da sessão segue os relatórios de tarefas em
   segundo plano do próprio harness.
@@ -582,7 +569,7 @@ Uma sessão do Claude, Codex, DSH ou OpenCode pode usar a ferramenta
 Nativos ou Mjolnir. Nativos usa a delegação do próprio harness. O OpenCode
 recebe as ferramentas como `mj-agents_spawn` e assim por diante, fica sabendo
 dos filhos concluídos no fim do turno dele (ele não tem
-direcionamento) e perde a própria ferramenta `subagent`, a menos que a escolha
+redirecionamento) e perde a própria ferramenta `subagent`, a menos que a escolha
 seja Nativos. O ambiente de execução do DSH tem subagentes próprios: o Mjolnir
 remove os plugins deles, a menos que a escolha seja Nativos, de modo que uma
 sessão Mjolnir ou Nenhum não tem uma segunda árvore de delegação. O Mjolnir
@@ -618,8 +605,9 @@ principais configuradas.
 `[[subagents.oracle]]` é opcional e independente das outras categorias: ele
 pode ser definido sem a escolha simples. Ele indica o consultor somente leitura
 por trás da ferramenta `ask_oracle`, oferecida a todas as sessões de nível
-superior, qualquer que seja a escolha de delegação delas. As antigas tabelas
-singulares `[subagents.<category>]` ainda são carregadas como listas de 1
+superior, qualquer que seja a escolha de delegação delas. Ele também é consultado para
+uma segunda opinião quando a revisão antes do push pausa em uma consulta. As
+antigas tabelas singulares `[subagents.<category>]` ainda são carregadas como listas de 1
 elemento, e as chaves removidas `[subagents.yolo.*]` / `use_same_on_all_targets`
 são ignoradas no carregamento e omitidas ao salvar.
 
@@ -639,7 +627,7 @@ execuções operacionais em várias etapas ou solução de problemas, diagnósti
 ambíguos, escolhas de design e trabalho com alto risco de bugs sutis. Escolha
 pelo escopo e pelas ramificações. Com apenas a escolha simples configurada, o
 `spawn_worker` omite `task_type`, e todos os filhos usam essa
-escolha. O pai delega o trabalho delimitado e cuida ele mesmo do trabalho mais
+escolha. A sessão principal delega o trabalho delimitado e cuida ela mesma do trabalho mais
 complexo. O Mjolnir escolhe o perfil ativado que oferece o modelo e o esforço
 desse tipo de tarefa com a maior folga de cota, ponderada pelos horários de
 renovação.
@@ -678,7 +666,7 @@ um aviso.
 | `straightforward` | tabela ou array de tabelas | não | vazio | Escolhas de modelo e de esforço opcional para o trabalho simples. |
 | `subtle` | tabela ou array de tabelas | não | vazio | Escolhas de modelo e de esforço opcional para o trabalho sutil. |
 | `oracle` | tabela ou array de tabelas | não | vazio | Escolhas de modelo e de esforço opcional para o oráculo somente leitura. |
-| `max_concurrent` | inteiro | não | `8` | Entre `1` e `64` vagas. Os workers ativos que compartilham um ambiente contam para o dono dele. Cada orquestrador ativo com ambiente próprio usa uma vaga sob o pai dele, e os workers dele contam para o limite do próprio orquestrador. Os workers ativos ociosos ocupam uma vaga. [Subagentes estacionados](/pt-br/sessions/#subagentes-estacionados), revisores e oráculos não contam. |
+| `max_concurrent` | inteiro | não | `8` | Entre `1` e `64` vagas. Os workers ativos que compartilham um ambiente contam para o dono dele. Cada orquestrador ativo com ambiente próprio usa uma vaga sob a sessão principal dele, e os workers dele contam para o limite do próprio orquestrador. Os workers ativos ociosos ocupam uma vaga. [Subagentes em repouso](/pt-br/sessions/#subagentes-em-repouso), revisores e oráculos não contam. |
 
 Um arquivo de configuração gravado antes de existir a escolha por sessão ainda
 pode ter uma chave `enabled` aqui. Ela é lida e ignorada, e um salvamento a
@@ -694,17 +682,17 @@ limite para um único modelo, como um limite semanal do Fable, conta apenas para
 esse modelo. Um perfil cobrado por uso conta como exatamente no ritmo, de modo
 que uma assinatura com cota sobrando vem primeiro. Um perfil sem cota restante
 e, depois dele, um sem relatório de cota vêm por último.
-Em caso de empate, o próprio perfil do pai vence. O `mj doctor` mostra, para
+Em caso de empate, o próprio perfil da sessão principal vence. O `mj doctor` mostra, para
 cada perfil, de onde vem a cota dele e que os subagentes podem usá-la.
 
-Um subagente termina a tarefa devolvendo o relatório à sessão que o iniciou.
+Um subagente termina a tarefa entregando o relatório à sessão que o iniciou.
 Suspender essa sessão para os subagentes dela e os remove, sem uma cópia de
-recuperação própria deles; somente a sessão pai é salva.
-O Mjolnir avisa quando um subagente ainda não fez a devolução, porque o trabalho
+recuperação própria deles; somente a sessão principal é salva.
+O Mjolnir avisa quando um subagente ainda não entregou o relatório, porque o trabalho
 que ele não relatou é perdido. A conversa de cada subagente parado continua
-pesquisável pelo Histórico de sessões (`mj sessions --session <id>`). Quando o
-pai é retomado, o agente dele é informado sobre quais subagentes foram parados
-e se cada um tinha feito a devolução, para que possa iniciá-los novamente se
+pesquisável pelo Histórico de sessões (`mj sessions --session <id>`). Quando a
+sessão principal é retomada, o agente dela é informado sobre quais subagentes foram parados
+e se cada um tinha entregado o relatório, para que possa iniciá-los novamente se
 ainda precisar do trabalho deles. Consulte
 [Sessões](/pt-br/sessions/#subagentes-e-suspensão).
 
@@ -870,8 +858,8 @@ Use `mj new --no-github-credentials` para negar a autenticação do GitHub a uma
 sessão e a todos os filhos dela no Mjolnir, incluindo oráculos e revisores. O
 payload de criação da API e a ferramenta `spawn_worker` dos filhos aceitam
 `no_github_credentials: true`.
-Um filho também pode recusar individualmente; ele não pode desfazer a recusa do
-pai.
+Um filho também pode recusar individualmente; ele não pode desfazer a recusa da
+sessão principal.
 Essa escolha é salva com a sessão e sobrevive a reinicializações, retomadas e a
 Mover.
 `--no-github-events` controla de forma independente a entrega do observador.
@@ -891,7 +879,7 @@ repositórios públicos e os dados da API ainda podem ser lidos de forma anônim
 Um destino bare compartilha os arquivos legíveis da conta Unix; essa
 configuração não isola o sistema de arquivos nem impede o uso deliberado de
 outras credenciais nessa conta. Um filho também compartilha o sistema de
-arquivos do pai.
+arquivos da sessão principal.
 O daemon ainda pode autenticar o próprio provisionamento de repositórios sem
 passar a credencial ao worker.
 
@@ -1032,8 +1020,8 @@ rede, os clones isolados e a memória do projeto.
 
 ## Máquinas `[machines.<id>]`
 
-Uma máquina é um host em que as sessões são executadas: este computador, um
-host SSH ou um modelo de execução do EC2. Ela é dona dos detalhes de conexão, do
+Uma máquina é um host em que as sessões são executadas: este computador ou um
+host SSH, incluindo um host EC2 criado com `mj ec2 create`. Ela é dona dos detalhes de conexão, do
 diretório remoto do espaço de trabalho usado pelos ambientes de execução bare e
 do cache de compilação mbx compartilhado por todos os ambientes de execução
 nela.
@@ -1276,7 +1264,7 @@ permissions = "guardian"
 
 | Campo | Tipo TOML | Obrigatório | Padrão | Validação e comportamento |
 | --- | --- | --- | --- | --- |
-| `permissions` | enum de string | somente em uma máquina SSH | `"guardian"` | `guardian` preserva as aprovações do harness; `yolo` desativa as verificações da sandbox e as verificações de aprovação. Com `yolo`, o Muse também é executado sem verificações de permissão. Não tem significado em `local`, onde o harness mantém as aprovações configuradas, nem em outras máquinas. |
+| `permissions` | enum de string | não; aceito somente em uma máquina SSH | `"guardian"` | `guardian` preserva as aprovações do harness; `yolo` desativa as verificações da sandbox e as verificações de aprovação. Com `yolo`, o Muse também é executado sem verificações de permissão. Defini-lo em `local`, onde o harness mantém as aprovações configuradas, é um erro. |
 
 O assistente de nova sessão pede um diretório de projeto absoluto existente na
 máquina do ambiente de execução. Um diretório bare local pode ser uma pasta
@@ -1313,7 +1301,7 @@ contêiner.
 | `memory` | string | não | não definido (sem substituição do modelo) | Valor de memória do ambiente de execução, por exemplo `"32g"`. A seleção por sessão pode substituí-lo. Consulte a precedência de tamanhos abaixo. |
 | `memory_hard_limit` | booleano | não | false no Docker e no Podman, true nos Apple containers e no Nitro | Exigir um orçamento conhecido com RAM suficiente para iniciar um contêiner. O Nitro usa um pool de memória fixo e exige que essa configuração continue ativada. |
 | `environment` | tabela de strings ou referências | não | vazio | Ambiente colocado dentro do contêiner do destino. Os valores aceitam as mesmas formas que os de um perfil; consulte [Segredos](#segredos-secretstoml). As chaves não podem ficar em branco nem conter `=`. |
-| `workspace_storage` | tabela | não | `{ kind = "podman-volume" }` | O Podman aceita todas as variantes. O Docker e o Apple Container rejeitam variantes que não sejam a padrão. |
+| `workspace_storage` | tabela | não | `{ kind = "podman-volume" }` | O Podman aceita todas as variantes. O Docker e o Apple container rejeitam variantes que não sejam a padrão. |
 
 O tamanho do contêiner de uma sessão vem da primeira destas opções que se
 aplicar: um tamanho informado para essa sessão (uma flag ou o seletor de
@@ -1334,10 +1322,10 @@ Comportamento das políticas de pull:
 
 - `auto` parte de uma imagem existente e só faz o pull quando ela está ausente.
   O daemon atualiza em segundo plano as tags móveis elegíveis para Podman,
-  Docker e Apple Container.
+  Docker e Apple container.
   As tags com versão, as referências por digest e as imagens locais continuam
   fixadas ou em cache.
-  O Apple Container resolve `auto` durante o provisionamento.
+  O Apple container resolve `auto` durante o provisionamento.
 - `always` e `newer` solicitam uma atualização no momento da inicialização; o
   Docker trata `newer` como `always` porque não tem um modo distinto apenas para
   versões mais novas.
@@ -1381,7 +1369,7 @@ EXAMPLE = "value"
 ```
 
 Todos os campos comuns de contêiner são aceitos, e `workspace_storage` aceita
-as três variantes do Podman. Um destino Podman local executa o Podman rootless
+as três variantes do Podman. Um destino Podman local executa o Podman sem root
 no Linux, incluindo o WSL2. No macOS, use o Docker ou o Apple container. Em uma
 máquina SSH Linux, o contêiner e qualquer volume do espaço de trabalho ficam
 nesse host, de modo que as origens dos diretórios complementares são caminhos

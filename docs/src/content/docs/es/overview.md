@@ -95,7 +95,7 @@ Mjolnir, deliberadamente, no pretende ser nada de lo siguiente:
   paquetes y archivos fuera del espacio de trabajo declarado no forman parte
   del estado duradero del destino.
 - **Un conversor de formatos de mejor esfuerzo.** Los formatos de
-  retransmisión y de recuperación no compatibles se rechazan en lugar de
+  relay y de recuperación no compatibles se rechazan en lugar de
   restaurarse parcialmente.
 
 ## Harness compatibles
@@ -174,4 +174,4 @@ Mjolnir en WSL2.
   sin restricciones o remoto.
 - Lee [Durabilidad y recuperación](/es/durability/) antes de confiar en una
   sesión para trabajo desatendido.
-- Explora las [Notificaciones](/es/notifications/), el [Tablero de uso y la cuota](/es/usage-and-quota/), la [delegación](/es/sessions/#how-mjolnir-sub-agents-work) y [GitHub Watch](/es/github-watch/).
+- Explora las [Notificaciones](/es/notifications/), el [Tablero de uso y la cuota](/es/usage-and-quota/), la [delegación](/es/sessions/#cómo-funcionan-los-subagentes-de-mjolnir) y [GitHub Watch](/es/github-watch/).

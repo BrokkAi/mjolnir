@@ -69,9 +69,6 @@ func existingDirectoryEntryCount(t *testing.T, path string) int {
 }
 
 func TestTerminalImportStreamsCleansUpAndRefusesRegistrationDuringDrain(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const child = "MJ_TEST_UPLOAD_CHILD"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		root := t.TempDir()

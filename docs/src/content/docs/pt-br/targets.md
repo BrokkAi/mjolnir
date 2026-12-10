@@ -1,7 +1,7 @@
 ---
 title: Destinos
 description: Comparar os destinos de execução locais, em contêiner, via SSH e na AWS e escolher o modelo certo de isolamento, projeto, recursos e ciclo de vida.
-sourceHash: "2588d968f7a0"
+sourceHash: "33ab8f4a008f"
 ---
 
 Um ambiente de execução é um modelo de execução nomeado em `[targets.<id>]` e
@@ -18,9 +18,10 @@ você indique ao Mjolnir outro lugar para executá-las.
 
 ## Executar em outra máquina
 
-Escolha **Adicionar máquina** e informe o endereço SSH da máquina: `user@host`
-ou um `Host` da sua configuração SSH. **Adicionar máquina** está em cada lugar
-que lista onde uma sessão pode ser executada:
+Escolha **Adicionar máquina** e informe o endereço SSH da máquina, como você
+faria depois de `ssh`: `user@host`, `host:port`, um endereço
+`ssh://user@host:port` ou um `Host` da sua configuração SSH. **Adicionar
+máquina** está em cada lugar que lista onde uma sessão pode ser executada:
 
 - no painel Destinos do dashboard, à direita da linha de título dele, e no
   menu sob o título (**Adicionar máquina…**);
@@ -30,12 +31,14 @@ que lista onde uma sessão pode ser executada:
   que diz onde a sessão é executada;
 - na paleta de comandos (**Adicionar máquina**);
 - na interface web e no aplicativo para desktop, na página Destinos e abaixo da
-  lista de destinos de Nova sessão.
+  lista de destinos de Nova sessão;
+- no aplicativo para desktop, em **Onde as sessões são executadas**, na parte
+  inferior da barra lateral, e na janela vazia.
 
 O endereço é tudo de que o Mjolnir precisa. Ele dá à máquina o nome do host
-(`builder` para `ubuntu@builder.example.com`) e preenche o host e o usuário. A
-conexão é OpenSSH simples, então as chaves, as portas e os jump hosts vêm da
-sua configuração SSH; a página da máquina em **Configurações → Máquinas** também
+(`builder` para `ubuntu@builder.example.com`) e preenche o host, o usuário e,
+quando você informa uma, a porta. A conexão é OpenSSH simples, então as chaves
+e os jump hosts vêm da sua configuração SSH; a página da máquina em **Configurações → Máquinas** também
 tem um arquivo de chave e argumentos SSH extras.
 
 O Mjolnir pergunta à máquina o que ela consegue executar assim que você informa
@@ -49,25 +52,33 @@ que você corrigir o problema.
 
 Salve, e os novos ambientes de execução aparecem no painel Destinos e nos
 assistentes. Um assistente que você deixou para adicionar a máquina abre de novo
-na etapa de destino dele. Uma máquina salva antes de responder é consultada
-novamente em segundo plano, e um aviso diz o que ela executa ou por que não
-executa nada.
+na etapa de destino dele; na interface web e no aplicativo para desktop,
+**Voltar para Nova sessão** ou **Voltar para Destinos** leva você de volta assim
+que a máquina é salva. Sempre que a configuração ganha uma máquina, por qualquer
+um desses caminhos ou por uma edição do `config.toml`, o daemon pergunta a ela,
+em segundo plano, o que ela executa, e um aviso diz o que ela executa ou por que
+não executa nada.
 
 ## Usar outro ambiente de execução neste computador
 
 Instale o Podman ou o Docker (ou o Apple container no macOS 26 com Apple
 silicon). O Mjolnir encontra o mecanismo na próxima verificação e lista um
 ambiente de execução para ele; nada precisa ser configurado. Até lá, o
-assistente de nova sessão diz que nenhum mecanismo de contêiner foi encontrado
-aqui e que basta instalar um. **prefix+s Configurações → Ambientes de execução**
+assistente de nova sessão e a página Destinos dizem que nenhum mecanismo de
+contêineres foi encontrado aqui e que basta instalar um. **Detectar ambientes de
+execução** consulta este computador e todas as máquinas de uma vez, adiciona o
+que cada um passa a executar e diz por que deixou algo de fora. Ele fica em
+**Configurações → Ambientes de execução** no terminal e na interface web e, na
+interface web e no aplicativo para desktop, também na página Destinos e abaixo
+da lista de destinos de Nova sessão. **prefix+s Configurações → Ambientes de execução**
 altera a imagem, o tamanho e as permissões de um ambiente de execução e o
 desativa.
 
 ## O que o Mjolnir verifica
 
 O Mjolnir verifica o que existe quando o dashboard inicia, cada vez que você
-abre o seletor de nova sessão ou de retomada e quando as Configurações salvam
-uma nova máquina, em segundo plano. Ele examina este computador diretamente e
+abre o seletor de nova sessão ou de retomada e quando a configuração ganha uma
+máquina, em segundo plano. Ele examina este computador diretamente e
 cada máquina SSH com uma única chamada SSH, e adiciona o que é
 novo: um ambiente de execução para cada mecanismo que uma máquina passa a
 executar (Podman, Docker, Apple container ou um worker bare), em todas as
@@ -113,9 +124,9 @@ Configurações → Ambientes de execução e
 | --- | --- | --- | --- | --- | --- | --- |
 | `bare` | `local` (máquina controladora Linux ou macOS) | nenhum | Diretório local existente, opcionalmente um clone Git isolado | não | definidos pelo host | A máquina e o diretório escolhido pelo usuário persistem; um clone gerenciado é arquivado e descartado ao suspender. |
 | `bare` | uma máquina `ssh` (host Linux remoto nomeado) | nenhum além do host/da conta | Diretório Git remoto existente, opcionalmente um clone isolado | não | definidos pelo host | O host e o diretório escolhido pelo usuário persistem; o clone gerenciado e as áreas de preparação são descartados ao suspender. |
-| `podman` | `local` (Linux ou WSL2) | contêiner rootless | Bundle | montagens copy-on-write ou somente leitura | CPU e memória | O contêiner e o armazenamento do espaço de trabalho são removidos depois de uma parada verificada. |
-| `podman` | uma máquina `ssh` Linux | contêiner rootless | Bundle | montagens copy-on-write ou somente leitura no host remoto | CPU e memória | O contêiner remoto e o armazenamento do espaço de trabalho são removidos depois de uma parada verificada. |
-| `docker` | `local` com um daemon Docker Linux (incluindo uma VM no macOS) ou uma máquina `ssh` | contêiner Docker | Bundle | visões OverlayFS copy-on-write ou somente leitura | CPU e memória | O contêiner e o volume gerenciado do espaço de trabalho são removidos depois de uma parada verificada. |
+| `podman` | `local` (Linux ou WSL2) | contêiner sem root | Bundle | montagens de cópia na gravação ou somente leitura | CPU e memória | O contêiner e o armazenamento do espaço de trabalho são removidos depois de uma parada verificada. |
+| `podman` | uma máquina `ssh` Linux | contêiner sem root | Bundle | montagens de cópia na gravação ou somente leitura no host remoto | CPU e memória | O contêiner remoto e o armazenamento do espaço de trabalho são removidos depois de uma parada verificada. |
+| `docker` | `local` com um daemon Docker Linux (incluindo uma VM no macOS) ou uma máquina `ssh` | contêiner Docker | Bundle | visões OverlayFS de cópia na gravação ou somente leitura | CPU e memória | O contêiner e o volume gerenciado do espaço de trabalho são removidos depois de uma parada verificada. |
 | `apple-container` | `local` (macOS 26+ com Apple silicon) | VM do Apple container | Bundle | montagens somente leitura | CPU e memória | O contêiner é removido depois de uma parada verificada. |
 | `apple-container` | uma máquina `ssh` (macOS 26+ com Apple silicon) | VM do Apple container no Mac remoto | Bundle | montagens somente leitura no host remoto | CPU e memória | O contêiner remoto é removido depois de uma parada verificada. |
 
@@ -312,7 +323,7 @@ para a plataforma dela. Consulte [Destinos de contêiner](/pt-br/containers/) e
 kind = "podman"
 ```
 
-O Podman rootless 4.0 ou mais recente é executado no Linux ou no WSL2. Ele é o único ambiente de execução com armazenamento do espaço de trabalho configurável:
+O Podman sem root 4.0 ou mais recente é executado no Linux ou no WSL2. Ele é o único ambiente de execução com armazenamento do espaço de trabalho configurável:
 um volume nomeado por padrão, a camada do contêiner ou um caminho do host
 gerenciado por meio de um helper fornecido pelo operador. Uma máquina com Podman
 rootful e uma conexão remota configurada manualmente não são compatíveis.
@@ -400,8 +411,8 @@ ciclo de vida.
 
 ## Bundles, clones e raízes do espaço de trabalho
 
-Os destinos gerenciados — Podman, Docker, Apple Container, Podman via SSH, Docker
-via SSH, Apple Container via SSH — clonam um bundle configurado em um novo
+Os destinos gerenciados — Podman, Docker, Apple container, Podman via SSH, Docker
+via SSH, Apple container via SSH — clonam um bundle configurado em um novo
 espaço de trabalho de sessão. `primary_repo` é o diretório de trabalho do agente,
 e cada um dos outros repositórios é uma raiz adicional de espaço de trabalho do
 ACP. Cada repositório clona a branch padrão do remoto de fetch de rede dele. Um
@@ -444,7 +455,7 @@ absoluto seguro e único e uma escolha de somente leitura. O destino padrão é
 | --- | --- | --- |
 | Podman local | Host controlador | Visão em overlay isolada do Podman. |
 | Docker local | Host controlador | Volume OverlayFS gerenciado. |
-| Apple Container | Host controlador | Rebaixada para somente leitura. |
+| Apple container | Host controlador | Rebaixada para somente leitura. |
 | Podman via SSH | Host remoto do contêiner | Visão em overlay isolada do Podman. |
 | Bare local/via SSH | — | Não compatível. |
 
@@ -465,13 +476,13 @@ Para ver quanto de CPU, memória e disco resta em cada host antes de iniciar,
 execute `mj hosts` (consulte a [referência da CLI](/pt-br/cli-reference/)); o
 painel Destinos mostra os mesmos números.
 
-Os valores `cpus` e `memory` de um destino de contêiner são valores de reserva
+Os valores `cpus` e `memory` de um destino de contêiner são valores alternativos
 do backend para as solicitações de inicialização que não fornecem uma alocação
 por sessão. O assistente do terminal não parte deles: ele começa com o tamanho
 memorizado para aquele host físico ou com uma base de 4 CPUs e 8 GiB. Marcar
 **Salvar como dimensionamento padrão** em uma nova sessão faz da escolha dessa
 sessão o tamanho memorizado para o host. O tamanho mínimo aceito é de 2 CPUs e
-4 GiB. A escolha por sessão substitui o valor de reserva. Depois,
+4 GiB. A escolha por sessão substitui o valor alternativo. Depois,
 **Configurações do contêiner** edita a mesma alocação em CPUs e GiB inteiros.
 Ela entra em vigor na próxima vez que o contêiner dessa sessão for criado. A
 capacidade do host conta o tamanho aplicado do contêiner em execução até a
@@ -482,9 +493,9 @@ bare usam o host diretamente e não têm limite de recursos do Mjolnir.
 
 Essas escolhas são controles de capacidade. O Mjolnir soma os limites de CPU e
 de memória dos contêineres ativos que compartilham um host físico, reservando um
-quinto da RAM física (no mínimo 2 GiB) para o sistema operacional. Uma alocação
-excessiva de CPU sempre gera um aviso, e a inicialização prossegue. Uma alocação
-excessiva de RAM também prossegue com um aviso no Docker e no Podman: os limites
+quinto da RAM física (no mínimo 2 GiB) para o sistema operacional. Uma sobrealocação
+de CPU sempre gera um aviso, e a inicialização prossegue. Uma sobrealocação
+de RAM também prossegue com um aviso no Docker e no Podman: os limites
 de cgroup são tetos que um
 contêiner ocioso não usa. Somente os destinos `container` da Apple tratam a RAM
 como um compromisso rígido, porque as VMs deles não devolvem ao macOS a memória
@@ -535,7 +546,7 @@ token do GitHub do controlador para o acesso ao GitHub. Consulte
 [Perfis e harness](/pt-br/profiles/).
 
 Uma entrada de ambiente do destino em string simples é passada ao mecanismo de
-contêiner como `--env`, então o contêiner a registra. Uma entrada que nomeia um
+contêineres como `--env`, então o contêiner a registra. Uma entrada que nomeia um
 segredo não é: o mecanismo nunca vê o valor dela, então o `podman inspect` e os
 registros de sessão do daemon guardam apenas a referência. O Mjolnir lê o
 segredo cada vez que um worker é iniciado e o entrega ao worker, ao harness e

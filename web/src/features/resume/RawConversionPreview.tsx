@@ -1,4 +1,5 @@
 import type { RawConversionPreview as RawConversionPreviewData } from '../../api/types';
+import { activeLocale, t, tf, tn } from '../../l10n';
 
 export function formatBytes(bytes: number | undefined): string {
   const value = Number(bytes ?? 0);
@@ -10,7 +11,13 @@ export function formatBytes(bytes: number | undefined): string {
     scaled /= 1024;
     unit += 1;
   }
-  return `${scaled < 10 && unit > 0 ? scaled.toFixed(1) : Math.round(scaled)} ${units[unit]}`;
+  const digits = scaled < 10 && unit > 0 ? 1 : 0;
+  const number = (digits ? scaled : Math.round(scaled)).toLocaleString(activeLocale(), {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+    useGrouping: false,
+  });
+  return `${number} ${units[unit]}`;
 }
 
 /** What converting a local checkout into an isolated workspace will do. */
@@ -19,43 +26,69 @@ export function RawConversionPreview({ preview }: { preview: RawConversionPrevie
   const dirty = preview.staged_files + preview.unstaged_files + preview.untracked_files;
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm">
-      <p className="font-medium text-warn">This resume converts a local checkout into an isolated workspace.</p>
+      <p className="font-medium text-warn">{t('This resume converts a local checkout into an isolated workspace.')}</p>
       <p className="text-fg">
-        Clone {preview.fetch_url} (default branch {preview.default_branch}) into {preview.destination} on{' '}
-        branch {preview.branch || 'a detached head'}; push to {push}.
+        {preview.branch
+          ? tf(
+              'Clone %s (default branch %s) into %s on branch %s; push to %s.',
+              preview.fetch_url,
+              preview.default_branch,
+              preview.destination,
+              preview.branch,
+              push,
+            )
+          : tf(
+              'Clone %s (default branch %s) into %s on a detached head; push to %s.',
+              preview.fetch_url,
+              preview.default_branch,
+              preview.destination,
+              push,
+            )}
       </p>
       {preview.capture_description ? <p className="text-xs text-warn">{preview.capture_description}</p> : <>
       <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-        <dt className="text-muted">Checkout</dt>
+        <dt className="text-muted">{t('Checkout')}</dt>
         <dd className="break-all font-mono text-fg">{preview.checkout}</dd>
-        <dt className="text-muted">Branch</dt>
-        <dd className="font-mono text-fg">{preview.branch || 'detached'}</dd>
-        <dt className="text-muted">Unpushed commits</dt>
+        <dt className="text-muted">{t('Branch')}</dt>
+        <dd className="font-mono text-fg">{preview.branch || t('detached')}</dd>
+        <dt className="text-muted">{t('Unpushed commits')}</dt>
         <dd className={preview.unpushed_commits > 0 ? 'text-warn' : 'text-fg'}>{preview.unpushed_commits}</dd>
-        <dt className="text-muted">Working tree</dt>
+        <dt className="text-muted">{t('Working tree')}</dt>
         <dd className={dirty > 0 ? 'text-warn' : 'text-fg'}>
-          {preview.staged_files} staged · {preview.unstaged_files} unstaged · {preview.untracked_files}{' '}
-          untracked ({formatBytes(preview.untracked_bytes)})
+          {tf(
+            '%d staged · %d unstaged · %d untracked (%s)',
+            preview.staged_files,
+            preview.unstaged_files,
+            preview.untracked_files,
+            formatBytes(preview.untracked_bytes),
+          )}
         </dd>
-        <dt className="text-muted">Host checkout retained</dt>
-        <dd className="text-fg">{preview.host_checkout_retained ? 'Yes' : 'No'}</dd>
+        <dt className="text-muted">{t('Host checkout retained')}</dt>
+        <dd className="text-fg">{preview.host_checkout_retained ? t('Yes') : t('No')}</dd>
       </dl>
       {preview.unpushed_commits > 0 && (
         <p className="text-xs text-warn">
-          {preview.unpushed_commits} commit{preview.unpushed_commits === 1 ? '' : 's'} travel in the
-          checkpoint. Push first when the history is large.
+          {tn(
+            preview.unpushed_commits,
+            '%d commit travels in the checkpoint. Push first when the history is large.',
+            '%d commits travel in the checkpoint. Push first when the history is large.',
+            preview.unpushed_commits,
+          )}
         </p>
       )}
       {dirty > 0 && (
         <p className="text-xs text-warn">
-          Tracked and untracked changes are copied into the container. Ignored files such as build output,
-          .env, and node_modules are not.
+          {t(
+            'Tracked and untracked changes are copied into the container. Ignored files such as build output, .env, and node_modules are not.',
+          )}
         </p>
       )}
       {preview.host_checkout_retained && (
         <p className="text-xs text-muted">
-          {preview.checkout} stays on this machine but stops tracking this session. Push the branch or move
-          the session back to bring changes home.
+          {tf(
+            '%s stays on this machine but stops tracking this session. Push the branch or move the session back to bring changes home.',
+            preview.checkout,
+          )}
         </p>
       )}
       </>}

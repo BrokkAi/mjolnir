@@ -604,16 +604,24 @@ func TestSourceStopRecoveryRestoresRunningWithoutDaemonRestart(t *testing.T) {
 	installFencedWriter(t)
 	capture := captureUnportedPanics(t)
 	skipWhenUnported(t, func() {
-		// The close-cut stand-in is a local bare session, which the
-		// container placement moves into the stand-in container.
-		loaded, channels, _ := controller.CloseCutControllerWith(t.Context(), core.SessionStateClosing, false)
+		// The close-cut stand-in is a local bare session; the container
+		// placement records it in the stand-in container instead, before
+		// it is first saved, as a Windows controller records no local bare
+		// session.
+		var root string
+		var place func(*core.SessionRecord, *core.Config)
+		if currentFencedPlacement(t) == fencedInContainer {
+			place = func(session *core.SessionRecord, config *core.Config) {
+				root = placeInStandInContainer(t, config, session)
+			}
+		}
+		loaded, channels, _ := controller.CloseCutControllerPlaced(t.Context(), core.SessionStateClosing, false, place)
 		t.Cleanup(channels.Shutdown.Close)
 		id := core.LatchRelaySession
 		session := loaded.State.Sessions.GetMut(id)
 		if session == nil {
 			t.Fatalf("the fixture has no session %s", id)
 		}
-		var root string
 		switch currentFencedPlacement(t) {
 		case fencedOnLocalBare:
 			root = filepath.Join(core.CurrentDataLayout().Root(), "workers", id)
@@ -633,7 +641,6 @@ func TestSourceStopRecoveryRestoresRunningWithoutDaemonRestart(t *testing.T) {
 			// The session keeps the fixture's bundle, a managed workspace
 			// in the container. The accepted suspend answers the probe
 			// before any checkout is read, so none is created.
-			root = placeInStandInContainer(t, &loaded.Config, session)
 			fencedMustNoError(t, "create the worker root", os.MkdirAll(root, 0o777))
 		}
 		fencedMustNoError(t, "save the lifecycle session", store.SaveLifecycleSession(session))

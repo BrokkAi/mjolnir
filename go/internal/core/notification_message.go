@@ -10,6 +10,8 @@
 
 package core
 
+import "github.com/BrokkAi/mjolnir/go/internal/l10n"
+
 // NotificationMessageFacts is what a surface knows about the session. Every
 // field is optional because each surface learns different things at
 // different times.
@@ -78,10 +80,11 @@ func NotificationMessageSources(kind NotificationKind, facts *NotificationMessag
 	return sources
 }
 
-// NotificationMessagePlaceholder is what a card says when no source yields text.
+// NotificationMessagePlaceholder is what a card says when no source yields
+// text, in the interface's language.
 func NotificationMessagePlaceholder(kind NotificationKind) string {
 	if kind == NotificationKindNeedsInput {
-		return "Waiting for your input"
+		return l10n.T("Waiting for your input")
 	}
-	return "Important update"
+	return l10n.T("Important update")
 }

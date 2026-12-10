@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -153,9 +152,6 @@ func sameHostLeftover(t *testing.T, scratch string) []string {
 
 func skipUnlessUnix(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 }
 
 func TestSameHostFetchHandsThePayloadToTheStoreWithoutLeavingASpool(t *testing.T) {

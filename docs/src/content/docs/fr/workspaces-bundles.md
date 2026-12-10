@@ -1,7 +1,7 @@
 ---
 title: Espaces de travail et bundles
 description: Organiser les sessions Mjolnir, composer des projets multidépôts, utiliser des dépôts distants Git en réseau et comprendre la mémoire persistante des projets.
-sourceHash: "022d12772f1c"
+sourceHash: "d4a1803a0727"
 ---
 
 Les espaces de travail et les bundles répondent à des problèmes différents :
@@ -62,7 +62,7 @@ mj workspaces create agents
 mj new --workspace agents --project-directory . "Review this project"
 ```
 
-Le point d'accès HTTP de création de session ne peut déduire l'espace de travail que lorsqu'il en existe
+L'endpoint HTTP de création de session ne peut déduire l'espace de travail que lorsqu'il en existe
 exactement un. Aucune des deux interfaces ne crée d'espace de travail `default` implicite pour une nouvelle
 session. Un simple `mj` crée toujours son premier espace de travail du tableau de bord à partir du nom
 du répertoire courant.
@@ -228,16 +228,16 @@ privés, Mjolnir cherche un jeton dans `GH_TOKEN`, puis `GITHUB_TOKEN`, puis
 dans GitHub CLI authentifié. Le jeton actif est injecté dans les sessions gérées
 non locales et tenu à l'écart des points de contrôle et des archives de récupération.
 
-Podman local, Docker, Podman via SSH, Docker via SSH, Apple Container et Apple
-Container sur une machine SSH maintiennent tous un cache d'objets Git en lecture seule sur
+Podman local, Docker, Podman via SSH, Docker via SSH, Apple container et Apple
+container sur une machine SSH maintiennent tous un cache d'objets Git en lecture seule sur
 l'hôte des conteneurs, sous `~/.cache/mjolnir/git`. Mjolnir actualise un miroir bare,
-crée un instantané isolé par session avec des liens physiques vers les objets immuables, et
+crée un snapshot isolé par session avec des liens physiques vers les objets immuables, et
 laisse le clone de la cible emprunter à partir de celui-ci. Si la mise en place du cache n'est pas disponible, le lancement se replie sur un
 clone réseau ordinaire.
 
 Le cache peut contenir des objets de dépôts privés et est créé avec des
 permissions réservées à l'utilisateur. Les miroirs inutilisés sont élagués après 30 jours, et l'ensemble
-des miroirs a un plafond souple de 20 GiB géré selon le principe du moins récemment utilisé. Les instantanés de session sont supprimés
+des miroirs a un plafond souple de 20 GiB géré selon le principe du moins récemment utilisé. Les snapshots de session sont supprimés
 avec leurs conteneurs.
 
 ## Chemins locaux et dépôts distants en réseau
@@ -277,7 +277,7 @@ les bundles multiracines.
 
 Les répertoires attachés ne sont pas des membres du bundle. Ce sont des ressources supplémentaires
 propres à chaque session, choisies dans l'assistant de création ou de reprise ; ils n'obtiennent pas d'origine Git
-et ont un comportement de copie sur écriture ou d'instantané propre à chaque cible. Consultez
+et ont un comportement de copie sur écriture ou de snapshot propre à chaque cible. Consultez
 [Cycle de vie des sessions](/fr/sessions/) et [Cibles](/fr/targets/).
 
 ## Mémoire persistante du projet
@@ -313,7 +313,7 @@ des outils d'historique des sessions et de provenance du code.
 et pas seulement dans la mémoire persistante du projet courant. Il utilise SQLite FTS5 avec la
 racinisation Porter ; utilisez un `*` final pour les préfixes. Passez des ID de session pour restreindre
 la recherche. `read_session` développe un résultat et parcourt page par page les messages indexés,
-y compris des décalages pour les longs messages. Les instantanés indexés peuvent être en retard sur les sessions actives ;
+y compris des décalages pour les longs messages. Les snapshots indexés peuvent être en retard sur les sessions actives ;
 les transcriptions des sous-agents ne sont pas indexées. Désactivez ces outils et la mémoire du projet
 pour une session avec `mj new --no-project-memory`.
 
@@ -321,7 +321,7 @@ Pour chaque fichier de mémoire d'un agent autre que Claude, consignez un seul f
 un frontmatter pour `name`, `description` et `metadata.type`. Ajoutez une ligne
 pointant vers chaque fichier dans `MEMORY.md`. Mettez à jour une note existante au lieu de
 la dupliquer, et supprimez les notes erronées. Claude Code conserve ses conventions
-de mémoire natives. Consultez [Limites des harness](/fr/profiles/#harness-limitations).
+de mémoire natives. Consultez [Limites des harness](/fr/profiles/#limites-des-harness).
 
 Une session peut démarrer sans rien de tout cela. `mj new --no-project-memory` (ou
 `"no_project_memory": true` dans l'API de création de session) n'ajoute aucun contexte de
@@ -340,9 +340,9 @@ racine d'espace de travail.
 
 Les fichiers de mémoire du projet sont synchronisés aux points de contrôle et ont ces limites :
 
-- aucune limite de taille pour l'instantané de la mémoire du projet ; à partir du protocole de relais 44, les arborescences
+- aucune limite de taille pour le snapshot de la mémoire du projet ; à partir du protocole de relais 44, les arborescences
   sont compressées avec gzip pour le transfert, dans la limite de trame de 8 MiB du relais ;
-- 1024 octets par chemin.
+- 1 024 octets par chemin.
 
 Les fichiers vides, les composants de chemin non sûrs, les segments de chemin cachés ou réservés et
 le parcours de liens symboliques ne sont pas synchronisés. Supprimez un fichier de la réplique de la

@@ -606,7 +606,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                 >
                   <option value="native">{tc('sub-agent policy', 'Native')}</option>
-                  <option value="mjolnir">Mjolnir</option>
+                  <option value="mjolnir">Mjolnir</option> {/* l10n-ignore: the product name */}
                   <option value="none">{tc('sub-agent policy', 'None')}</option>
                 </select>
               </label>

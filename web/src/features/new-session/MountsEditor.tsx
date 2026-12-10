@@ -31,7 +31,7 @@ export function MountsEditor({ mounts, onChange }: MountsEditorProps) {
               aria-label={tf('Mount source %d', index + 1)}
               value={mount.source}
               onChange={event => update(index, { source: event.target.value })}
-              placeholder="/host/path"
+              placeholder="/host/path" // l10n-ignore: an example path, not words
               spellCheck={false}
               className="min-w-0 rounded-md border border-line bg-bg px-2 py-1.5 text-sm text-fg placeholder:text-muted/70"
             />
@@ -42,7 +42,7 @@ export function MountsEditor({ mounts, onChange }: MountsEditorProps) {
               aria-label={tf('Mount destination %d', index + 1)}
               value={mount.destination}
               onChange={event => update(index, { destination: event.target.value })}
-              placeholder="/workspace/path"
+              placeholder="/workspace/path" // l10n-ignore: an example path, not words
               spellCheck={false}
               className="min-w-0 rounded-md border border-line bg-bg px-2 py-1.5 text-sm text-fg placeholder:text-muted/70"
             />

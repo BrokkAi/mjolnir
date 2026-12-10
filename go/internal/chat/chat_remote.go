@@ -329,7 +329,7 @@ func finishReviewerAnswer(chat *ChatState, draft *ChatElicitationDraft, result e
 	message := result.Error()
 	if strings.Contains(message, "is no longer pending") {
 		if draft != nil {
-			chat.conversationNotice("The reviewer's request had already ended (answered elsewhere, withdrawn, or expired), so this answer was not delivered.")
+			chat.conversationNotice(l10n.T("The reviewer's request had already ended (answered elsewhere, withdrawn, or expired), so this answer was not delivered."))
 		}
 		return
 	}
@@ -1524,17 +1524,17 @@ func queueChatRemoteOperation(operations *chatRemoteOperationSender, operation c
 	switch operation := operation.(type) {
 	case chatRemoteOperationPrompt:
 		chat.beginSubmission(operation.CommandID, SubmissionKindPrompt,
-			PromptPayload{Text: operation.Text, Images: slices.Clone(operation.Images), Files: slices.Clone(operation.Files)}, "Sending…")
+			PromptPayload{Text: operation.Text, Images: slices.Clone(operation.Images), Files: slices.Clone(operation.Files)}, pendingSending)
 	case chatRemoteOperationRunShell:
-		chat.beginSubmission(operation.CommandID, SubmissionKindShell, PromptPayloadText(operation.Command), "Sending…")
+		chat.beginSubmission(operation.CommandID, SubmissionKindShell, PromptPayloadText(operation.Command), pendingSending)
 	case chatRemoteOperationPlanCommand:
 		if operation.Prompt != nil {
-			chat.beginSubmission(operation.CommandID+"-prompt", SubmissionKindPrompt, PromptPayloadText(*operation.Prompt), "Changing mode…")
+			chat.beginSubmission(operation.CommandID+"-prompt", SubmissionKindPrompt, PromptPayloadText(*operation.Prompt), pendingChangingMode)
 		}
 	case chatRemoteOperationRespondElicitation:
 		if operation.PlanFollowup != nil && operation.PlanFollowup.prompt != nil {
 			chat.beginSubmission("plan-review-"+operation.Request.ID+"-feedback", SubmissionKindPrompt,
-				PromptPayloadText(*operation.PlanFollowup.prompt), "Sending answer…")
+				PromptPayloadText(*operation.PlanFollowup.prompt), pendingSendingAnswer)
 		}
 	default:
 	}

@@ -1,7 +1,7 @@
 ---
 title: Interface web
 description: Controlar as sessões duráveis do Mjolnir a partir de um navegador no computador ou do celular.
-sourceHash: "842e21cacdb9"
+sourceHash: "eb7dea75f0ab"
 ---
 
 import { Image } from 'astro:assets';
@@ -63,7 +63,7 @@ mostram a atenção, o estado do trabalho, o perfil, o destino e as ações disp
 Abra uma conversa ativa ou suspensa, renomeie-a, revise o diff dela, suspenda-a ou
 retome-a, ou destrua-a após a confirmação.
 
-**Retomar e histórico** pesquisa as sessões suspensas disponíveis, incluindo registros que um provedor
+**Retomada e histórico** pesquisa as sessões suspensas disponíveis, incluindo registros que um provedor
 arquivou anteriormente. A aba **Histórico de sessões** pesquisa o índice de histórico, lê um briefing
 salvo e restaura esse contexto em uma nova sessão. A pesquisa no índice lista apenas
 as correspondências classificadas dela e fica indisponível até que a primeira
@@ -87,7 +87,7 @@ depois ative as notificações no web app instalado.
     <a class="shot__zoom" href={notificationsShot.src} aria-label="Abrir a captura de tela em tamanho real da Prioridade no celular">
       <Image src={notificationsShot} alt="Prioridade do Mjolnir no celular com um cartão de decisão, uma notificação, filtros e o banner de ativação do Web Push por dispositivo" />
     </a>
-    <figcaption>A Prioridade reúne as solicitações e o trabalho concluído, com uma oferta de push separada para este dispositivo.</figcaption>
+    <figcaption>Prioridade reúne as solicitações e o trabalho concluído, com uma oferta de push separada para este dispositivo.</figcaption>
   </figure>
   <figure class="shot shot--phone">
     <a class="shot__zoom" href={newSessionShot.src} aria-label="Abrir a captura de tela em tamanho real de Nova sessão no celular">
@@ -122,7 +122,7 @@ O fluxo reformulado de **Nova sessão** escolhe um destino, a alocação de recu
 projeto ou bundle e o perfil antes de uma verificação prévia e de uma revisão final.
 Os destinos de contêiner permitem dimensionar CPU e memória; os destinos compatíveis
 permitem anexar diretórios do host e selecionar acesso somente leitura,
-copy-on-write ou leitura e gravação. As opções avançadas incluem o título da sessão,
+cópia na gravação ou leitura e gravação. As opções avançadas incluem o título da sessão,
 o ponto de partida no Git, a delegação, a revisão e as exclusões. As escolhas
 configuradas de subagente do Mjolnir e de Oracle podem incluir seletores de modelo e
 esforço. Uma restauração do Histórico de sessões pode selecionar o modelo e o esforço da sessão
@@ -147,7 +147,7 @@ microfone na primeira vez e só oferece o botão em uma página segura (HTTPS, o
 próprio computador do daemon). O daemon transcreve com o login do ChatGPT ou a chave
 de API da OpenAI de um perfil do Codex, ou com um mecanismo de fala que ele baixa uma
 vez e executa na própria máquina; consulte
-[O que faz a transcrição](/pt-br/terminal-surface/#what-transcribes).
+[O que faz a transcrição](/pt-br/terminal-surface/#o-que-faz-a-transcrição).
 
 O cabeçalho da conversa abre as informações da sessão e o diff dos arquivos
 alterados. A folha de subagentes e revisores dele tem as abas **Subagentes (n)** e

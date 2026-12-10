@@ -1,12 +1,12 @@
 ---
 title: Solución de problemas
 description: Diagnosticar la configuración de Mjolnir, la autenticación, el PATH, las teclas del terminal, los destinos, el acceso web, los puntos de control y la recuperación.
-sourceHash: "d4ff073e131f"
+sourceHash: "9e0cfff498e0"
 ---
 
 Empieza por el propio diagnóstico de Mjolnir. Sus comprobaciones comparten el
 mismo código de validación de la configuración y de los destinos que se usa
-durante la configuración inicial y el lanzamiento, así que sus soluciones son más
+durante la configuración inicial y el inicio, así que sus soluciones son más
 útiles que una lista de comprobación genérica de paquetes.
 
 ## El ciclo que empieza por doctor
@@ -30,7 +30,7 @@ Luego:
    ```
 
 `--smoke` va más allá de las comprobaciones estáticas de requisitos previos para
-Podman, Docker y Apple Container, en esta máquina o por SSH: lanza un contenedor
+Podman, Docker y Apple container, en esta máquina o por SSH: lanza un contenedor
 desechable, ejecuta algo en él y lo elimina. No hace una prueba de humo de un
 entorno de ejecución bare en ninguna máquina. La prueba de Docker también
 demuestra la ruta de adjuntos de OverlayFS con escritura y la limpieza.
@@ -76,9 +76,8 @@ reciente; no reduzcas a mano el valor de `version`.
 Cuando **Crear una copia de trabajo aislada** está marcada para una nueva sesión
 bare, Mjolnir crea un clon independiente. Los cambios del origen no entran en ese
 clon. Si esperabas ver archivos sin commit del directorio seleccionado,
-examínalos allí:
-
-Examina la copia de trabajo seleccionada en el destino local o remoto:
+examínalos allí, en la copia de trabajo seleccionada en el destino local o
+remoto:
 
 ```console
 git -C <project-directory> status --short --untracked-files=all
@@ -189,7 +188,7 @@ la sesión; un worker que ya está en ejecución no vuelve a leer continuamente 
 archivos de inicio del shell. Las sesiones bare en esta máquina y por SSH no
 lanzan un harness del entorno desde esta ruta: usan la versión exacta gestionada
 por Mjolnir, y los harness basados en Node reutilizan un Node.js compatible del
-host. DSH gestiona `@brokkai/dsh-acp@0.8.2` en su caché de harness y necesita
+host. DSH gestiona `@brokkai/dsh-acp@0.8.4` en su caché de harness y necesita
 Node.js 24.9 o posterior; Mjolnir proporciona un Node.js 24.22.1 gestionado
 cuando hace falta. Se puede reutilizar un `dsh-acp` compatible que ya esté en el
 `PATH`. Kimi, Grok, Muse y OpenCode también descargan y verifican sus artefactos
@@ -200,7 +199,7 @@ Las imágenes de contenedor deben exponer las herramientas necesarias en el
 `PATH` normal de la imagen. Los comandos de shell `!` que pide el agente usan
 `bash -lc`, por lo que su entorno puede diferir del entorno del worker y del
 puente. Esa diferencia explica el caso habitual en que `!which tool` funciona
-pero el lanzamiento de la sesión dice que falta la herramienta. Consulta
+pero el inicio de la sesión dice que falta la herramienta. Consulta
 [Imágenes de contenedor personalizadas](/es/custom-images/) y los campos del
 perfil en la [Referencia de configuración](/es/configuration/).
 
@@ -266,7 +265,7 @@ Luego sigue el resultado específico del destino:
   `ssh <destination> /usr/local/bin/container --version` y
   `ssh <destination> /usr/local/bin/container system status --format json`
   con el usuario configurado. Instala el paquete firmado en Apple silicon con
-  macOS 26 o posterior. Mjolnir inicia un servicio detenido en el lanzamiento. Mjolnir encuentra `container` a través del `PATH` del sistema
+  macOS 26 o posterior. Mjolnir inicia un servicio detenido en el inicio. Mjolnir encuentra `container` a través del `PATH` del sistema
   del Mac, así que no hace falta configurar el shell. Consulta
   [Apple container](/es/apple-container/).
 - **SSH Podman:** ejecuta las comprobaciones de requisitos previos y de imagen de
@@ -287,7 +286,7 @@ personalizadas](/es/custom-images/).
 Es lo esperado cuando Mjolnir detecta un sistema de archivos que no puede
 alojar con seguridad su capa superpuesta de copia en escritura, incluidos NFS,
 SMB, FUSE, los sistemas de archivos de la familia FAT y un OverlayFS ya
-superpuesto. El aviso del lanzamiento indica el sistema de archivos detectado.
+superpuesto. El aviso del inicio indica el sistema de archivos detectado.
 
 Mueve el origen a un sistema de archivos Linux local compatible si necesitas
 escribir, o mantenlo en solo lectura y escribe los resultados en el espacio de
@@ -329,7 +328,7 @@ Consulta [Interfaz web](/es/web-viewer/) para la configuración,
 ## Las exportaciones de bundles o las actualizaciones siguen esperando
 
 Las exportaciones de bundles en vivo y el reemplazo de workers requieren un
-límite de calma. Una sesión no está en calma mientras quede cualquiera de estos:
+límite sin actividad. Una sesión no se considera sin actividad mientras quede cualquiera de estos:
 
 - un prompt del usuario activo o un turno autónomo del harness;
 - un prompt o un cambio de configuración en cola;
@@ -513,7 +512,7 @@ Cuando las soluciones integradas no bastan, recopila:
   operativo, la arquitectura, el ID del perfil de harness y el ID del destino
   (consulta [Qué compilación está en ejecución](#qué-compilación-está-en-ejecución));
 - la salida más reciente de `mj doctor --json`;
-- el error exacto del lanzamiento, del punto de control, de la reanudación o del
+- el error exacto del inicio, del punto de control, de la reanudación o del
   visor; y
 - el `mj-daemon-*.log` más reciente en el subdirectorio `logs/` del directorio
   de datos de la plataforma de Mjolnir, que es el registro propio del daemon de

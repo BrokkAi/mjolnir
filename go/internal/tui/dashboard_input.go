@@ -11,7 +11,6 @@
 package tui
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ChatRegionContains is the conversation pane the pointer is over, if any.
@@ -812,9 +812,9 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 	if operation := d.sessionOperations.Get().GetShared(session.ID); operation != nil {
 		label := operation.kind.Label()
 		if cancel, ok := d.FirstKeyLabel(CommandIdCancelOperation); ok {
-			d.notices.Set(fmt.Sprintf("%s is in progress; press %s to cancel it.", label, cancel))
+			d.notices.Set(l10n.F("%s is in progress; press %s to cancel it.", label, cancel))
 		} else {
-			d.notices.Set(fmt.Sprintf("%s is in progress.", label))
+			d.notices.Set(l10n.F("%s is in progress.", label))
 		}
 		return DashboardActionNone{}
 	}
@@ -832,7 +832,7 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 		return recoverFailed(true, true)
 	}
 	if transition := d.TransitionKind(session.ID); transition != nil {
-		d.notices.Set(fmt.Sprintf("%s is in progress; select another session while it completes.", transition.Label()))
+		d.notices.Set(l10n.F("%s is in progress; select another session while it completes.", transition.Label()))
 		return DashboardActionNone{}
 	}
 	if d.TransitionFailureKind(session.ID) != nil {
