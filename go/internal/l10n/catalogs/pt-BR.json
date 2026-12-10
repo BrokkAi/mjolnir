@@ -170,6 +170,7 @@
     },
     "session operation": {
       "Destroying": "Destruição",
+      "Launch": "Inicialização",
       "Moving": "Movimentação",
       "Resuming": "Retomada",
       "Starting": "Início",
@@ -251,6 +252,9 @@
       "Thu": "qui",
       "Tue": "ter",
       "Wed": "qua"
+    },
+    "workspace": {
+      "%s (current)": "%s (atual)"
     }
   },
   "language": "pt-BR",
@@ -526,7 +530,6 @@
     "%s %s free of %s%s": "%s %s livres de %s%s",
     "%s %s is not bound": "%s %s não está atribuído",
     "%s %s is not bound; %s opens the command palette": "%s %s não está atribuído; %s abre a paleta de comandos",
-    "%s (current)": "%s (atual)",
     "%s (in place)": "%s (no local)",
     "%s (refreshing)": "%s (atualizando)",
     "%s (required)": "%s (obrigatório)",
@@ -1325,7 +1328,6 @@
     "LAST ACTIVE": "ÚLTIMA ATIVIDADE",
     "Language": "Idioma",
     "Language of the dashboard. Translation is in progress: text not yet translated stays English, and Follow the system shows English until a language is complete.": "Idioma do painel. A tradução está em andamento: o texto ainda não traduzido continua em inglês, e Seguir o sistema mostra inglês até que um idioma esteja completo.",
-    "Launch": "Inicialização",
     "Launch %s": "Inicialização %s",
     "Leave the password out of the destination: Mjolnir connects with your SSH keys.": "Tire a senha do destino: o Mjolnir se conecta com suas chaves SSH.",
     "Leave this terminal client; the daemon and its sessions keep running.": "Sair deste cliente de terminal; o daemon e suas sessões continuam em execução.",
