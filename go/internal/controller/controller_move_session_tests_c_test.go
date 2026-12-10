@@ -183,7 +183,7 @@ func stagedRunCase(t *testing.T, mode string) {
 	requireNoError(t, channels.Shutdown.Shutdown(ctx))
 	switch mode {
 	case "refused":
-		tcRequireError(t, result)
+		_ = tcRequireError(t, result)
 		if after := stagedLiveFiles(t, fixture.WorkerRoot); !reflect.DeepEqual(after, before) {
 			t.Fatal("a refused reload changed the live worker files")
 		}
@@ -244,7 +244,7 @@ func stagedRunCase(t *testing.T, mode string) {
 			}
 		}
 	case "lost-reply":
-		tcRequireError(t, result)
+		_ = tcRequireError(t, result)
 		if !operation.InPlaceState.IsFenced() {
 			t.Fatal("a lost reply must keep the fence")
 		}

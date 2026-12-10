@@ -1229,13 +1229,13 @@ func TestACommandThatOpenedAFullMasterWalksToAShardAnotherCommandAdded(t *testin
 	}
 	stillHeld := true
 	select {
-	case <-executor.holderEnd:
+	case <-executor.holderEnd: //nolint:errcheck // only whether it ended matters
 		stillHeld = false
 	default:
 	}
 	_ = executor.holder.Process.Kill()
 	if stillHeld {
-		<-executor.holderEnd
+		<-executor.holderEnd //nolint:errcheck // reaps the holder this killed
 	}
 	shards := globalShardCount(&ssh)
 

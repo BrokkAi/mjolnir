@@ -462,7 +462,10 @@ func (b *ortSessionBuilder) commitFromFile(path string) (*ortSession, error) {
 			return nil, err
 		}
 		session.outputNames = append(session.outputNames, goString(name))
-		api.call(ortAllocatorFree, uintptr(api.allocator), uintptr(name))
+		if err := api.call(ortAllocatorFree, uintptr(api.allocator), uintptr(name)); err != nil {
+			session.release()
+			return nil, err
+		}
 	}
 	return session, nil
 }

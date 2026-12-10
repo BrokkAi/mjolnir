@@ -211,7 +211,9 @@ func (s *HostState) SpawnPreparation(request uint64, sessionID string, scope Rev
 			outcome = result.Err.Error()
 		}
 		slog.Info("review preparation finished", "session_id", sessionID, "elapsed_ms", time.Since(started).Milliseconds(), "outcome", outcome)
-		sendHostEvent(events, HostEventPrepared{Request: request, Prepared: result})
+		if err := sendHostEvent(events, HostEventPrepared{Request: request, Prepared: result}); err != nil {
+			slog.Info("the review host stopped before it received the prepared review", "session_id", sessionID)
+		}
 	})
 }
 

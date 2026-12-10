@@ -22,6 +22,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -591,7 +592,7 @@ func streamRewrittenEntries(writer *zip.Writer, sourceArchive string, manifestBy
 	if err != nil {
 		return fmt.Errorf("read %s: %w", sourceArchive, err)
 	}
-	defer archive.close()
+	defer func() { _ = archive.close() }()
 	manifestDigest := digestBytes(manifestBytes)
 	sawManifest := false
 	emitted := map[int]struct{}{}
@@ -660,7 +661,7 @@ func compressedReclaimEstimate(sourceArchive string, manifest *core.ArchiveManif
 	if err != nil {
 		return 0, fmt.Errorf("read %s: %w", sourceArchive, err)
 	}
-	defer archive.close()
+	defer func() { _ = archive.close() }()
 	var removed uint64
 	for index := range planned {
 		for _, name := range planned[index].oldNames {
@@ -828,7 +829,7 @@ func spoolBundle(sourceArchive string, descriptor *core.PayloadDescriptor, cance
 	if err != nil {
 		return nil, err
 	}
-	defer archive.close()
+	defer func() { _ = archive.close() }()
 	spool, err := os.CreateTemp("", ".tmp")
 	if err != nil {
 		return nil, fmt.Errorf("create a temporary git bundle spool: %w", err)
@@ -875,7 +876,7 @@ func spoolBundle(sourceArchive string, descriptor *core.PayloadDescriptor, cance
 	return spool, nil
 }
 
-func copyBundleEntry(archive *archiveZip, path string, expectedSize uint64, expectedMode uint32, output io.Writer, whole io.Writer) (string, error) {
+func copyBundleEntry(archive *archiveZip, path string, expectedSize uint64, expectedMode uint32, output io.Writer, whole hash.Hash) (string, error) {
 	entry, err := archive.byName(path)
 	if err != nil {
 		return "", fmt.Errorf("archive is missing payload '%s': %w", path, err)

@@ -385,7 +385,9 @@ func ApplyInstanceFlag(value *string) error {
 		if err := ValidateID("instance", name); err != nil {
 			return err
 		}
-		os.Setenv(InstanceEnv, name)
+		if err := os.Setenv(InstanceEnv, name); err != nil {
+			return fmt.Errorf("set %s: %w", InstanceEnv, err)
+		}
 	}
 	if err := ValidateInstanceEnv(); err != nil {
 		return err
@@ -397,7 +399,9 @@ func ApplyInstanceFlag(value *string) error {
 	instance, _ := InstanceName()
 	if directory, ok := sessionIndexDirFor(optional(existing, hasExisting), optional(override, hasOverride),
 		withInstanceDir(defaultDataDir(), instance)); ok {
-		os.Setenv(SessionIndexEnv, directory)
+		if err := os.Setenv(SessionIndexEnv, directory); err != nil {
+			return fmt.Errorf("set %s: %w", SessionIndexEnv, err)
+		}
 	}
 	sessionIndexResolved.Store(true)
 	return nil

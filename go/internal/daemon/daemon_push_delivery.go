@@ -314,7 +314,7 @@ func pushDeliveryRun(ctx context.Context, state *RuntimeState) error {
 			deadlineTimer.Stop()
 		}
 		if !revisionsDrained {
-			<-revisionChanged
+			<-revisionChanged //nolint:errcheck // joins the stopped waiter; the next pass sees a closed feed again
 		}
 		if outcome != nil {
 			return outcome

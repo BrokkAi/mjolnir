@@ -367,7 +367,9 @@ func TestNativeSessionWaitCancelsWhileReadinessProbeIsPending(t *testing.T) {
 		started := time.Now()
 
 		_, err := WaitForNativeSession(context.Background(), probe, executor, core.HarnessKindCodex)
-		cancellation.join()
+		if _, err := cancellation.join(); err != nil {
+			t.Fatal(err)
+		}
 
 		if err == nil {
 			t.Fatal("a cancelled wait succeeded")

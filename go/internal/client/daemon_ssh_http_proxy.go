@@ -431,7 +431,7 @@ func (c *sshProvenConnection) watchIdle() {
 // stops the idle watch either way.
 func (c *sshProvenConnection) ready() bool {
 	select {
-	case <-c.idle:
+	case <-c.idle: //nolint:errcheck // data or an error alike means the upstream did not stay idle
 		return false
 	default:
 	}

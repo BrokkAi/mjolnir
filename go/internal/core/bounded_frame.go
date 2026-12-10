@@ -92,9 +92,10 @@ func ReadBoundedFrame(reader *bufio.Reader, maximumBytes int) (BoundedFrame, err
 		}
 		frame = append(frame, available[:content]...)
 		if newline >= 0 {
-			reader.Discard(content + 1)
+			// Discarding bytes already buffered cannot fail.
+			_, _ = reader.Discard(content + 1)
 			return BoundedFrameLine{Bytes: frame}, nil
 		}
-		reader.Discard(content)
+		_, _ = reader.Discard(content)
 	}
 }

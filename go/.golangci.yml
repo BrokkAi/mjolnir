@@ -14,6 +14,10 @@ linters:
       default-signifies-exhaustive: true
     gochecksumtype:
       default-signifies-exhaustive: true
+    errcheck:
+      exclude-functions:
+        # Writing to a BLAKE3 hasher cannot fail; its Write returns nil.
+        - (*lukechampine.com/blake3.Hasher).Write
     staticcheck:
       checks:
         # staticcheck's own defaults (golangci-lint leaves these out too).

@@ -7,14 +7,15 @@ package checkpoint
 
 import (
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"syscall"
+
+	"lukechampine.com/blake3"
 )
 
 // hashFileIdentity hashes the file's device and inode numbers.
-func hashFileIdentity(identity io.Writer, metadata fs.FileInfo) error {
+func hashFileIdentity(identity *blake3.Hasher, metadata fs.FileInfo) error {
 	stat, ok := metadata.Sys().(*syscall.Stat_t)
 	if !ok {
 		return errors.New("file metadata has no device and inode numbers")
@@ -32,7 +33,7 @@ func openUntrackedFile(path string) (*os.File, error) {
 
 // hashOpenedFileMode hashes the open file's mode, as Rust's
 // MetadataExt::mode gives it.
-func hashOpenedFileMode(identity io.Writer, opened fs.FileInfo) error {
+func hashOpenedFileMode(identity *blake3.Hasher, opened fs.FileInfo) error {
 	stat, ok := opened.Sys().(*syscall.Stat_t)
 	if !ok {
 		return errors.New("file metadata has no mode")

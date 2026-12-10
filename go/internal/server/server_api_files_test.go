@@ -833,7 +833,7 @@ func (b *patternBody) Read(p []byte) (int, error) {
 		}
 		b.pending = bytes.Repeat([]byte{b.fill(b.index)}, b.chunk)
 		if b.hash != nil {
-			b.hash.Write(b.pending)
+			_, _ = b.hash.Write(b.pending) // a hash's Write never fails
 		}
 		b.index++
 		b.sent += b.chunk

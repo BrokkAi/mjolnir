@@ -595,7 +595,7 @@ func (c *HttpDaemonClient) ImportSessionObserved(
 	select {
 	case <-cancel:
 		stop()
-		<-done
+		<-done //nolint:errcheck // the upload's error only reports the stop above
 		err = errUploadCancelled
 	case err = <-done:
 		// Rust's select is biased towards the cancellation.
