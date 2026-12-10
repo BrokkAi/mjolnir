@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1257,10 +1258,11 @@ func refreshHostImages(host *core.ImageHost, plan targets.ImageRefreshPlan, exec
 		if err != nil && executor.CancellationRequested() {
 			return false
 		}
-		recorder.record(hostRefreshSubject(host, refreshStepEngineStatus), err)
-		if err != nil {
+		if dockerProbeBlocksPulls(err) {
+			recorder.record(hostRefreshSubject(host, refreshStepEngineStatus), err)
 			return false
 		}
+		recorder.record(hostRefreshSubject(host, refreshStepEngineStatus), nil)
 	}
 	complete := true
 	for _, refresh := range plan.Pulls {
@@ -1294,6 +1296,27 @@ func refreshHostImages(host *core.ImageHost, plan targets.ImageRefreshPlan, exec
 		}
 	}
 	return complete && !executor.CancellationRequested()
+}
+
+// A version endpoint can be denied independently of image operations. Only
+// skip pulls when the command could not run or the daemon is unreachable.
+func dockerProbeBlocksPulls(err error) bool {
+	if err == nil {
+		return false
+	}
+	var command *daemonfeed.RefreshCommandError
+	if !errors.As(err, &command) || command.Status == nil {
+		return true
+	}
+	// A remote shell uses these statuses when it cannot invoke docker.
+	if *command.Status == 126 || *command.Status == 127 {
+		return true
+	}
+	detail := strings.ToLower(command.Cause)
+	return strings.Contains(detail, "cannot connect to the docker daemon") ||
+		strings.Contains(detail, "connection refused") ||
+		((strings.Contains(detail, ".sock") || strings.Contains(detail, "socket")) &&
+			(strings.Contains(detail, "permission denied") || strings.Contains(detail, "no such file")))
 }
 
 // imageHostGroup is the targets that share one image host.

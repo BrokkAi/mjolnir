@@ -911,7 +911,14 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			case daemonfeed.ImageRefreshReportFailed:
 				text = fmt.Sprintf("Could not pull image %s on %s: %s", report.Image, report.Host, report.Error)
 			case daemonfeed.ImageRefreshReportHostFailed:
-				text = fmt.Sprintf("Could not %s on %s: %s", report.Step, report.Host, report.Error)
+				switch report.Step {
+				case refreshStepPrepare:
+					text = l10n.F("Could not prepare the image refresh on %s: %s", report.Host, report.Error)
+				case refreshStepEngineStatus:
+					text = l10n.F("Could not check the container engine on %s: %s", report.Host, report.Error)
+				case refreshStepReconcile:
+					text = l10n.F("Could not reconcile Nitro sandbox images on %s: %s", report.Host, report.Error)
+				}
 			}
 			state.pushNotice("", text)
 		},

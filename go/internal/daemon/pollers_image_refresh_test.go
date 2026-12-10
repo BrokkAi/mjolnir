@@ -659,6 +659,33 @@ func TestDockerRefreshProbeFailureAndRecovery(t *testing.T) {
 	}
 }
 
+func TestDockerRefreshContinuesWhenVersionEndpointIsDenied(t *testing.T) {
+	a := imageRefreshOf(t, core.ImageHostLocalDocker, "first:latest")
+	b := imageRefreshOf(t, core.ImageHostLocalDocker, "second:latest")
+	var pulls []string
+	executor := &imageTestExecutor{execute: func(c *core.CommandSpec) (core.CommandOutput, error) {
+		if c.Purpose == "check Docker engine" {
+			return core.CommandOutput{Status: 1, Stderr: []byte(`request to /version denied: HTTP 403 Forbidden`)}, nil
+		}
+		if c.Purpose == a.Pull.Purpose || c.Purpose == b.Pull.Purpose {
+			pulls = append(pulls, c.Purpose)
+		}
+		return core.CommandOutput{Stdout: []byte("id")}, nil
+	}}
+	logs := &refreshLogCapture{}
+	var reports refreshReports
+	recorder := newImageRefreshRecorder(reports.record(), slog.New(logs))
+	if !refreshHostImages(&a.Host, targets.ImageRefreshPlan{Pulls: []core.ImageRefresh{a, b}}, executor, recorder) {
+		t.Fatal("version denial prevented refresh")
+	}
+	if !slices.Equal(pulls, []string{a.Pull.Purpose, b.Pull.Purpose}) {
+		t.Fatalf("pulls = %v", pulls)
+	}
+	if got := logs.take(); len(got) != 0 {
+		t.Fatalf("unexpected logs: %v", got)
+	}
+}
+
 func TestImageRefreshReportsEachFailureBeforeTheBatchFinishes(t *testing.T) {
 	var reports refreshReports
 	logs := &refreshLogCapture{}

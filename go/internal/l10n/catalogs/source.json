@@ -3541,6 +3541,11 @@
         "internal/tui/setup_machine_check.go"
       ]
     },
+    "Could not check the container engine on %s: %s": {
+      "in": [
+        "internal/daemon/daemon_process_run.go"
+      ]
+    },
     "Could not clear: %s": {
       "in": [
         "internal/tui/priority_cards.go",
@@ -3654,6 +3659,11 @@
         "internal/tui/notify.go"
       ]
     },
+    "Could not prepare the image refresh on %s: %s": {
+      "in": [
+        "internal/daemon/daemon_process_run.go"
+      ]
+    },
     "Could not read goal update: %v": {
       "in": [
         "internal/chat/chat_events.go"
@@ -3672,6 +3682,11 @@
     "Could not read this sub-agent's transcript: %s\nOpen it again to retry.": {
       "in": [
         "internal/tui/stopped_subagents.go"
+      ]
+    },
+    "Could not reconcile Nitro sandbox images on %s: %s": {
+      "in": [
+        "internal/daemon/daemon_process_run.go"
       ]
     },
     "Could not reconnect to session relay: %v": {
