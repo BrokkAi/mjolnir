@@ -66,7 +66,7 @@ func quotaPollerWithStore(t *testing.T, stored []wiretypes.ProfileQuota) (*async
 // The poller ends with the test.
 func quotaPollerWithLauncher(t *testing.T, stored []wiretypes.ProfileQuota, launcher accounts.ClaudeLauncher) (*async.WatchSender[QuotaRefreshBatch], *async.MpscReceiver[QuotaUpdate]) {
 	t.Helper()
-	profiles, updates := spawnQuotaRefresherWith(func(request *accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool) {
+	profiles, updates, _ := spawnQuotaRefresherWith(func(request *accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool) {
 		for _, report := range stored {
 			if report.ProfileID == request.ProfileID {
 				return report, true

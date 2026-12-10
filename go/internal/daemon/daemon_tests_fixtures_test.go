@@ -105,6 +105,10 @@ func startTestHTTPAPI(t *testing.T, state *RuntimeState) testHTTPAPI {
 			if err == nil {
 				err = delegationResult.Err
 			}
+			// The delegation coordinator ended its quota refresher, which
+			// runs real harness programs against the test's profile homes;
+			// the test must not remove them under it.
+			<-services.quotaRefresherStopped
 		}
 		stopped <- err
 	}()

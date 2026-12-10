@@ -212,13 +212,14 @@ func sameQuotaRequest(a, b accounts.QuotaRefreshRequest) bool {
 // probes every profile.
 //
 // The poller ends when the batch sender closes or the update receiver
-// closes.
-func SpawnQuotaRefresher(cache QuotaCacheLoader) (*async.WatchSender[QuotaRefreshBatch], *async.MpscReceiver[QuotaUpdate]) {
+// closes. The returned channel closes once it has ended: its idle
+// `codex app-server` clients are stopped and its running checks are over.
+func SpawnQuotaRefresher(cache QuotaCacheLoader) (*async.WatchSender[QuotaRefreshBatch], *async.MpscReceiver[QuotaUpdate], <-chan struct{}) {
 	return spawnQuotaRefresherWith(cache, accounts.ClaudeLauncherManaged{})
 }
 
 // [`spawn_quota_refresher`] with the program Claude grant renewals run.
-func spawnQuotaRefresherWith(cache QuotaCacheLoader, launcher accounts.ClaudeLauncher) (*async.WatchSender[QuotaRefreshBatch], *async.MpscReceiver[QuotaUpdate]) {
+func spawnQuotaRefresherWith(cache QuotaCacheLoader, launcher accounts.ClaudeLauncher) (*async.WatchSender[QuotaRefreshBatch], *async.MpscReceiver[QuotaUpdate], <-chan struct{}) {
 	profilesTx, profilesRx := async.NewWatch(QuotaRefreshBatch{})
 	updatesTx, updatesRx := async.NewMpsc[QuotaUpdate](32)
 	// Grant renewal is its own task: a slow lock, harness preparation or
@@ -230,8 +231,12 @@ func spawnQuotaRefresherWith(cache QuotaCacheLoader, launcher accounts.ClaudeLau
 		grantRenewal{launcher: launcher, gate: core.UpgradeGate()},
 		&updatesTx,
 	)
-	goLogged("the quota refresher", func() { runQuotaRefresher(cache, profilesRx, updatesTx) })
-	return profilesTx, updatesRx
+	stopped := make(chan struct{})
+	goLogged("the quota refresher", func() {
+		defer close(stopped)
+		runQuotaRefresher(cache, profilesRx, updatesTx)
+	})
+	return profilesTx, updatesRx, stopped
 }
 
 // owedStart is a re-check a refresh-all owes a profile, now that its check
