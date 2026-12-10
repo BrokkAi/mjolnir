@@ -1115,6 +1115,30 @@ func TestHostDaemonEnvironmentRestoresLoginAndPreservesInstance(t *testing.T) {
 	}
 }
 
+func TestConfigureHostDaemonEnvironmentForwardsPprofAddr(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", filepath.Join(t.TempDir(), "config"))
+	dataDir := filepath.Join(t.TempDir(), "data")
+	check(t, os.MkdirAll(dataDir, 0o755))
+	t.Setenv("MJ_DATA_DIR", dataDir)
+	login := map[string]string{"MJ_DAEMON_PPROF_ADDR": "127.0.0.1:6062"}
+
+	t.Setenv("MJ_DAEMON_PPROF_ADDR", "127.0.0.1:6061")
+	withAddr := exec.Command("mj")
+	check(t, configureHostDaemonEnvironment(withAddr, login, true))
+	if !slices.Contains(withAddr.Env, "MJ_DAEMON_PPROF_ADDR=127.0.0.1:6061") {
+		t.Fatalf("expected caller MJ_DAEMON_PPROF_ADDR, got %v", withAddr.Env)
+	}
+
+	t.Setenv("MJ_DAEMON_PPROF_ADDR", "")
+	cleared := exec.Command("mj")
+	check(t, configureHostDaemonEnvironment(cleared, login, true))
+	for _, entry := range cleared.Env {
+		if strings.HasPrefix(entry, "MJ_DAEMON_PPROF_ADDR=") {
+			t.Fatalf("expected MJ_DAEMON_PPROF_ADDR to be dropped, got %q", entry)
+		}
+	}
+}
+
 // Hard-won: 2be31d67: restart stopped the old daemon before discovering the replacement config was invalid.
 func TestAConfigurationTheNewDaemonCannotReadRefusesTheReplacement(t *testing.T) {
 	directory := t.TempDir()

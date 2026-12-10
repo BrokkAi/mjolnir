@@ -1135,7 +1135,7 @@ func configureHostDaemonEnvironment(command *exec.Cmd, loginEnvironment map[stri
 			switch name {
 			// Absence is significant too: a login script must not
 			// redirect the instance selected by this client.
-			case "MJ_CONFIG_DIR", "MJ_DATA_DIR", "MJ_INSTANCE":
+			case "MJ_CONFIG_DIR", "MJ_DATA_DIR", "MJ_INSTANCE", "MJ_DAEMON_PPROF_ADDR":
 				continue
 			}
 			environment = append(environment, name+"="+value)
@@ -1159,6 +1159,9 @@ func configureHostDaemonEnvironment(command *exec.Cmd, loginEnvironment map[stri
 	command.Env = setCommandEnv(command.Env, "MJ_DATA_DIR", data)
 	if instance, ok := os.LookupEnv("MJ_INSTANCE"); ok {
 		command.Env = setCommandEnv(command.Env, "MJ_INSTANCE", instance)
+	}
+	if address, ok := os.LookupEnv("MJ_DAEMON_PPROF_ADDR"); ok && address != "" {
+		command.Env = setCommandEnv(command.Env, "MJ_DAEMON_PPROF_ADDR", address)
 	}
 	command.Dir = data
 	return nil
