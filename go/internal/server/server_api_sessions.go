@@ -241,23 +241,44 @@ func getSession(ctx context.Context, state *serverState, r *http.Request) (*Resp
 
 // newSessionAllocation uses the same resolved default as the viewer's create
 // form, with any explicit CPU or memory overrides supplied by the caller.
-func newSessionAllocation(state *serverState, targetID string, cpus, memoryBytes *uint64) (*core.SessionResourceAllocation, error) {
+// Bundle is the request bundle's configured default size, when it sets
+// one: it outranks the target's resolved default (the viewer's snapshot
+// default is resolved without a bundle), clamped to the host totals the
+// snapshot reports. An override replaces only its own field.
+func newSessionAllocation(state *serverState, targetID string, bundle *core.HostContainerSize, cpus, memoryBytes *uint64) (*core.SessionResourceAllocation, error) {
 	snapshot := state.snapshotRx.Borrow()
 	target, err := requireLaunchableTarget(&snapshot, targetID)
 	if err != nil {
 		return nil, err
 	}
-	if target.DefaultResourceAllocation != nil {
-		if container, ok := (*target.DefaultResourceAllocation).(core.SessionResourceAllocationContainer); ok {
-			if cpus != nil {
-				container.Cpus = *cpus
-			}
-			if memoryBytes != nil {
-				container.MemoryBytes = *memoryBytes
-			}
-			allocation := core.SessionResourceAllocation(container)
-			return &allocation, nil
+	var container core.SessionResourceAllocationContainer
+	hasBase := false
+	if bundle != nil && target.ResourceAllocationKind == core.ResourceAllocationKindContainer {
+		var limits *core.HostContainerSize
+		if target.ContainerCapacity != nil {
+			total := target.ContainerCapacity.Total
+			limits = &total
+		} else {
+			limits = target.ContainerHostLimits
 		}
+		resolved := core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{Bundle: bundle, Limits: limits})
+		container = core.SessionResourceAllocationContainer{Cpus: resolved.Size.Cpus, MemoryBytes: resolved.Size.MemoryBytes}
+		hasBase = true
+	} else if target.DefaultResourceAllocation != nil {
+		if snapshotContainer, ok := (*target.DefaultResourceAllocation).(core.SessionResourceAllocationContainer); ok {
+			container = snapshotContainer
+			hasBase = true
+		}
+	}
+	if hasBase {
+		if cpus != nil {
+			container.Cpus = *cpus
+		}
+		if memoryBytes != nil {
+			container.MemoryBytes = *memoryBytes
+		}
+		allocation := core.SessionResourceAllocation(container)
+		return &allocation, nil
 	}
 	if cpus == nil && memoryBytes == nil {
 		return nil, nil
@@ -366,10 +387,6 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	default:
 		return nil, ApiFailureBadRequest("name a profile_id or model; this instance has no saved default to fall back on")
 	}
-	resourceAllocation, err := newSessionAllocation(state, targetID, request.Cpus, request.MemoryBytes)
-	if err != nil {
-		return nil, err
-	}
 	if modelSelection == nil && (request.Model != nil || request.Effort != nil) {
 		choices, err := backend.ProfileConfig(ctx, profileID, request.Model, false)
 		if err != nil {
@@ -441,6 +458,20 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	// `at` checks out the bundle's primary repository, so it needs a bundle.
 	if request.At != nil && bundleID == "" {
 		return nil, ApiFailureBadRequest("`at` requires bundle_id: it checks out the bundle's primary repository")
+	}
+	// The size default depends on the bundle this request resolved to, so
+	// it is computed here rather than beside the profile selection above.
+	// The size comes from the backend's live config read, not the async
+	// viewer snapshot: requestBundle above may just have consolidated a
+	// sized alias into the canonical bundle, and the snapshot need not
+	// have caught up with that transfer yet.
+	bundleSize, err := backend.BundleContainerSize(ctx, bundleID)
+	if err != nil {
+		return nil, ApiFailureFromError(ctx, err)
+	}
+	resourceAllocation, err := newSessionAllocation(state, targetID, bundleSize, request.Cpus, request.MemoryBytes)
+	if err != nil {
+		return nil, err
 	}
 	if bundleID != "" {
 		if failure := backend.ValidateGithubBundle(ctx, bundleID); failure != nil {
@@ -1010,13 +1041,16 @@ func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Res
 		if err := requireNamedProfile(&snapshot, request.ProfileID); err != nil {
 			return nil, err
 		}
-		defaultAllocation, err := newSessionAllocation(state, request.TargetID, nil, nil)
-		if err != nil {
+		// Refuse an unknown or unrunnable target here, before the daemon
+		// can find or create the archived project's bundle (writing
+		// bundle config) for a launch that will only fail.
+		if _, err := requireLaunchableTarget(&snapshot, request.TargetID); err != nil {
 			return nil, err
 		}
-		if resourceAllocation == nil && defaultAllocation != nil {
-			resourceAllocation = *defaultAllocation
-		}
+		// An omitted allocation stays omitted: the daemon resolves the
+		// default after it has identified the archived project's bundle,
+		// so a bundle-configured size is not pre-empted here by the
+		// target's snapshot default arriving as an explicit allocation.
 	}
 	// Once admitted, registration and the archived hand-off must finish
 	// together even if the HTTP client disconnects.

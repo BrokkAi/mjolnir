@@ -209,6 +209,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		return err
 	}
 	defer progress.Drop()
+	defer startPprofListener(ctx)()
 	startupBegan := time.Now()
 	// Before this daemon can start a checkpoint, so every checkpoint file older
 	// than this belongs to a checkpoint that no longer runs.

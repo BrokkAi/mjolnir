@@ -4,13 +4,13 @@
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│                                                                                                         │
 │ Create   Open   Filter: ________________________  ││                                                                                                         │
-│? Priority (1)                                     ││                                                                                                         │
+│? Priority                                1 session││                                                                                                         │
+│  <age>     ACP pretty name                        ││                                                                                                         │
 │hel ───────────────────────────────────────────────││                                                                                                         │
 │› ? ACP pretty name                              ⋯ ││                                                                                                         │
 │  Question  podman  codex-1                        ││                                                                                                         │
 │  │ No messages yet                                ││                                                                                                         │
 │  │                                                ││                                                                                                         │
-│                                                   ││                                                                                                         │
 │                                                   ││                                                                                                         │
 │                                                   ││                                                                                                         │
 │                                                   ││                                                                                                         │
@@ -107,13 +107,13 @@ layout: sessions=Rect { x: 0, y: 3, width: 53, height: 96 }; transcript=Rect { x
 ╰───────────────────────────────────────────────────╯│                                                                                                         │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│                                                                                                         │
 │ Create   Open   Filter: ________________________  ││                                            ✦  M J O L N I R                                             │
-│? Priority (1)                                     ││                                                                                                         │
-│hel ───────────────────────────────────────────────││                               Select a session to open its conversation.                                │
+│? Priority                                1 session││                                                                                                         │
+│  <age>     ACP pretty name                        ││                               Select a session to open its conversation.                                │
+│hel ───────────────────────────────────────────────││                                                                                                         │
 │› ? ACP pretty name                              ⋯ ││                                                                                                         │
 │  Question  podman  codex-1                        ││                                                                                                         │
 │  │ No messages yet                                ││                                                                                                         │
 │  │                                                ││                                                                                                         │
-│                                                   ││                                                                                                         │
 │                                                   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                   │╭ No conversation open ───────────────────────────────────────────────────────────────────────────────────╮
 │                                                   ││No conversation open.                                                                                    │
@@ -141,13 +141,13 @@ layout: sessions=Rect { x: 0, y: 3, width: 53, height: 27 }; transcript=Rect { x
 ╰───────────────────────────────────────────────────╯│┃ Question line 1                                                                                        │
 ╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│┃ Question line 2                                                                                        │
 │ Create   Open   Filter: ________________________  ││┃ Question line 3                                                                                        │
-│› ? Priority (1)                                   ││┃ Question line 4                                                                                        │
-│hel ───────────────────────────────────────────────││┃ Question line 5                                                                                        │
-│  ? ACP pretty name                              ⋯ ││┃ Question line 6                                                                                        │
-│  Question  podman  codex-1                        ││┃ Question line 7                                                                                        │
-│  │ No messages yet                                ││┃ Question line 8                                                                                        │
-│  │                                                ││┃ Question line 9                                                                                        │
-│                                                   ││┃ Question line 10                                                                                       │
+│› ? Priority                              1 session││┃ Question line 4                                                                                        │
+│  <age>     ACP pretty name                        ││┃ Question line 5                                                                                        │
+│hel ───────────────────────────────────────────────││┃ Question line 6                                                                                        │
+│  ? ACP pretty name                              ⋯ ││┃ Question line 7                                                                                        │
+│  Question  podman  codex-1                        ││┃ Question line 8                                                                                        │
+│  │ No messages yet                                ││┃ Question line 9                                                                                        │
+│  │                                                ││┃ Question line 10                                                                                       │
 │                                                   ││┃ Question line 11                                                                                       │
 │                                                   ││┃ Question line 12                                                                                       │
 │                                                   ││┃ Quick reply:                                                                                     Send  │
@@ -1496,10 +1496,10 @@ action: GoLaunch { recipe: GoRecipe { profile_id: "codex-1", target_id: "podman"
 ╰──────────────────────────────────────╯│Operation: Destroying                                     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│Current stage: waiting                                    │
 │ Create   Open   Filter: _____________││Elapsed: 0s · Profile: codex-1                            │
-│? Priority (1)                        ││                                                          │
+│? Priority                   1 session││                                                          │
+│  just now  ACP pretty name           ││                                                          │
 │hel ──────────────────────────────────││                                                          │
 │› × ACP pretty name Destroying · w… ⋯ ││                                                          │
-│                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
@@ -1538,13 +1538,13 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│┃ Loading form…                                                               │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Choose a path                                                               │
 │ Create   Open   Filter: _____________││┃  Go to Session   Clear & Next   Ignore Session                              │
-│› ? Priority (1)                      ││                                                                              │
+│› ? Priority                 1 session││                                                                              │
+│  <age>     ACP pretty name           ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
 │  Question  podman  codex-1           ││                                                                              │
 │  │ Choose a path                     ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1594,13 +1594,13 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sess
 ╰──────────────────────────────────────╯│┃ Could not load form: Worker unavailable. Use Go to Session to answer it     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ there.                                                                      │
 │ Create   Open   Filter: _____________││┃ Choose a path                                                               │
-│› ? Priority (1)                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
+│› ? Priority                 1 session││┃  Go to Session   Clear & Next   Ignore Session                              │
+│  <age>     ACP pretty name           ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
 │  Question  podman  codex-1           ││                                                                              │
 │  │ Choose a path                     ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1650,13 +1650,13 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sess
 ╰──────────────────────────────────────╯│┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ │Which deployment path should be used?                                    │ │
 │ Create   Open   Filter: _____________││┃ │Keep the question visible on short terminals.                            │ │
-│› ? Priority (1)                      ││┃ │                                                                         │ │
-│hel ──────────────────────────────────││┃ │Choose a path                                                            │ │
-│  ? ACP pretty name                 ⋯ ││┃ │                                                                         │ │
-│  Question  podman  codex-1           ││┃ │>                                                                        │ │
-│  │ Choose a path                     ││┃ │  Answer & Next     Previous     Cancel                                  │ │
-│  │                                   ││┃ │                                                                         │ │
-│                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
+│› ? Priority                 1 session││┃ │                                                                         │ │
+│  <age>     ACP pretty name           ││┃ │Choose a path                                                            │ │
+│hel ──────────────────────────────────││┃ │                                                                         │ │
+│  ? ACP pretty name                 ⋯ ││┃ │>                                                                        │ │
+│  Question  podman  codex-1           ││┃ │  Answer & Next     Previous     Cancel                                  │ │
+│  │ Choose a path                     ││┃ │                                                                         │ │
+│  │                                   ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │                                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
 │                                      ││                                                                              │
@@ -1696,13 +1696,13 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 ╰──────────────────────────────────────╯│┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ │Which deployment path should be used?                                    │ │
 │ Create   Open   Filter: _____________││┃ │Keep the question visible on short terminals.                            │ │
-│› ? Priority (1)                      ││┃ │                                                                         │ │
-│hel ──────────────────────────────────││┃ │Choose a path                                                            │ │
-│  ? ACP pretty name                 ⋯ ││┃ │                                                                         │ │
-│  Question  podman  codex-1           ││┃ │>                                                                        │ │
-│  │ Choose a path                     ││┃ │  Answer & Next     Previous     Cancel                                  │ │
-│  │                                   ││┃ │                                                                         │ │
-│                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
+│› ? Priority                 1 session││┃ │                                                                         │ │
+│  <age>       ACP pretty name         ││┃ │Choose a path                                                            │ │
+│hel ──────────────────────────────────││┃ │                                                                         │ │
+│  ? ACP pretty name                 ⋯ ││┃ │>                                                                        │ │
+│  Question  podman  codex-1           ││┃ │  Answer & Next     Previous     Cancel                                  │ │
+│  │ Choose a path                     ││┃ │                                                                         │ │
+│  │                                   ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │                                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
 │                                      ││                                                                              │
@@ -1742,13 +1742,13 @@ Could not dismiss 1 notification: permission denied
 ╰──────────────────────────────────────╯│┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ │Which deployment path should be used?                                    │ │
 │ Create   Open   Filter: _____________││┃ │>                                                                        │ │
-│› ? Priority (1)                      ││┃ │  Answer & Next     Previous     Cancel                                  │ │
-│hel ──────────────────────────────────││┃ │Text 1–1/4 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Al│ │
-│  ? ACP pretty name                 ⋯ ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│  Question  podman  codex-1           ││┃  Go to Session   Clear & Next   Ignore Session                              │
+│› ? Priority                 1 session││┃ │  Answer & Next     Previous     Cancel                                  │ │
+│  <age>     ACP pretty name           ││┃ │Text 1–1/4 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Al│ │
+│hel ──────────────────────────────────││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
+│  ? ACP pretty name                 ⋯ ││┃  Go to Session   Clear & Next   Ignore Session                              │
+│  Question  podman  codex-1           ││                                                                              │
 │  │ Choose a path                     ││                                                                              │
-│  │                                   ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                             │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -1765,13 +1765,13 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 ╰──────────────────────────────────────╯│┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ │Which deployment path should be used?                                    │ │
 │ Create   Open   Filter: _____________││┃ │Keep the question visible on short terminals.                            │ │
-│› ? Priority (1)                      ││┃ │                                                                         │ │
-│hel ──────────────────────────────────││┃ │>                                                                        │ │
-│  ? ACP pretty name                 ⋯ ││┃ │  Answer & Next     Previous     Cancel                                  │ │
-│  Question  podman  codex-1           ││┃ │                                                                         │ │
-│  │ Choose a path                     ││┃ │Text 1–2/4 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Al│ │
-│  │                                   ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│                                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
+│› ? Priority                 1 session││┃ │                                                                         │ │
+│  <age>     ACP pretty name           ││┃ │>                                                                        │ │
+│hel ──────────────────────────────────││┃ │  Answer & Next     Previous     Cancel                                  │ │
+│  ? ACP pretty name                 ⋯ ││┃ │                                                                         │ │
+│  Question  podman  codex-1           ││┃ │Text 1–2/4 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Al│ │
+│  │ Choose a path                     ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
+│  │                                   ││┃  Go to Session   Clear & Next   Ignore Session                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -1792,13 +1792,13 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 ╰──────────────────────────────────────╯│┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ │Which deployment path should be used?                                    │ │
 │ Create   Open   Filter: _____________││┃ │Keep the question visible on short terminals.                            │ │
-│› ? Priority (1)                      ││┃ │                                                                         │ │
-│hel ──────────────────────────────────││┃ │Choose a path                                                            │ │
-│  ? ACP pretty name                 ⋯ ││┃ │                                                                         │ │
-│  Question  podman  codex-1           ││┃ │>                                                                        │ │
-│  │ Choose a path                     ││┃ │  Answer & Next     Previous     Cancel                                  │ │
-│  │                                   ││┃ │                                                                         │ │
-│                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
+│› ? Priority                 1 session││┃ │                                                                         │ │
+│  <age>     ACP pretty name           ││┃ │Choose a path                                                            │ │
+│hel ──────────────────────────────────││┃ │                                                                         │ │
+│  ? ACP pretty name                 ⋯ ││┃ │>                                                                        │ │
+│  Question  podman  codex-1           ││┃ │  Answer & Next     Previous     Cancel                                  │ │
+│  │ Choose a path                     ││┃ │                                                                         │ │
+│  │                                   ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │                                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
 │                                      ││                                                                              │
@@ -1825,13 +1825,13 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 ╰──────────────────────────────────────╯│┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ │Which deployment path should be used?                                    │ │
 │ Create   Open   Filter: _____________││┃ │Keep the question visible on short terminals.                            │ │
-│› ? Priority (1)                      ││┃ │                                                                         │ │
-│hel ──────────────────────────────────││┃ │Choose a path                                                            │ │
-│  ? ACP pretty name                 ⋯ ││┃ │                                                                         │ │
-│  Question  podman  codex-1           ││┃ │>                                                                        │ │
-│  │ Choose a path                     ││┃ │  Answer & Next     Previous     Cancel                                  │ │
-│  │                                   ││┃ │                                                                         │ │
-│                                      ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
+│› ? Priority                 1 session││┃ │                                                                         │ │
+│  <age>     ACP pretty name           ││┃ │Choose a path                                                            │ │
+│hel ──────────────────────────────────││┃ │                                                                         │ │
+│  ? ACP pretty name                 ⋯ ││┃ │>                                                                        │ │
+│  Question  podman  codex-1           ││┃ │  Answer & Next     Previous     Cancel                                  │ │
+│  │ Choose a path                     ││┃ │                                                                         │ │
+│  │                                   ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
 │                                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
 │                                      ││                                                                              │

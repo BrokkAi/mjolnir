@@ -167,6 +167,7 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 				materialized, err := controller.ResumeSessionWithConfirmedLoss(
 					ctx, sessionID, "codex", "podman", store.SessionResumeOptions{}, nil, loss,
 					&RefusingExecutor{Value: "unexpected source probe"}, func() {},
+					nil,
 				)
 				return preflightResumeOutcome{materialized: materialized, err: err}
 			}).unpack()
@@ -300,6 +301,7 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 				materialized, err := controller.ResumeSessionWithConfirmedLoss(
 					ctx, sessionID, "codex", "podman", store.SessionResumeOptions{}, nil, lossAgain,
 					stopAtProvisioning, func() { accepted.Store(true) },
+					nil,
 				)
 				return preflightResumeOutcome{materialized: materialized, err: err}
 			}).unpack()

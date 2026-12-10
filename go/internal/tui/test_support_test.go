@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -593,6 +594,10 @@ func dashboardWithSession(session core.SessionRecord) *DashboardState {
 	state.EnvironmentOwners.Insert(sessionID, sessionID)
 	state.Sessions.Insert(session.ID, session)
 	dashboard := NewDashboardState(config(), state, map[string]wiretypes.ProfileQuota{})
+	// Pin Priority render ages relative to this fixture's fixed UpdatedAt so
+	// goldens stay stable even as the wall clock advances across day-width boundaries.
+	fixtureNow := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	dashboard.nowFunc = func() time.Time { return fixtureNow }
 	publishFixtureVerdicts(dashboard)
 	dashboard.quotaProviders.settle()
 	// This fixture represents a conversation already opened by the host.

@@ -919,6 +919,49 @@ func TestWikiRestorePreservesLegacyResponseAndReturnsOptedInRegistration(t *test
 	if !reflect.DeepEqual(requests[1].ResourceAllocation, core.SessionResourceAllocation(want)) {
 		t.Fatalf("resource allocation = %#v, want %#v", requests[1].ResourceAllocation, want)
 	}
+
+	// An omitted allocation reaches the daemon as omitted, even when the
+	// snapshot offers a target default: the daemon resolves the default
+	// after identifying the archived project's bundle, so a bundle-sized
+	// default is not pre-empted by the target's.
+	bundleBackend := &FakeBackend{}
+	bundleApp, _ := apiApp(t, bundleBackend, func(snapshot *ViewerSnapshot) {
+		for i := range snapshot.Targets {
+			if snapshot.Targets[i].ID != "podman" {
+				continue
+			}
+			limits := core.HostContainerSize{Cpus: 16, MemoryBytes: 64 << 30}
+			allocation := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 12, MemoryBytes: 48 << 30})
+			snapshot.Targets[i].ContainerHostLimits = &limits
+			snapshot.Targets[i].DefaultResourceAllocation = &allocation
+		}
+	})
+	bundleHeaders := map[string]string{"Content-Type": "application/json"}
+	for key, value := range apiBearer {
+		bundleHeaders[key] = value
+	}
+	omitted := request(bundleApp, http.MethodPost, "/api/v1/wiki/sessions/archive%2Fsession/restore", bundleHeaders, `{"profile_id":"codex-1","target_id":"podman"}`)
+	if omitted.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", omitted.Code, omitted.Body.String())
+	}
+	bundleRequests := bundleBackend.wikiRestoreRequests.All()
+	if len(bundleRequests) != 1 {
+		t.Fatalf("%d restore requests, want 1", len(bundleRequests))
+	}
+	if bundleRequests[0].ResourceAllocation != nil {
+		t.Fatalf("resource allocation = %#v, want nil (the daemon resolves the bundle-aware default)", bundleRequests[0].ResourceAllocation)
+	}
+
+	// An unknown target is refused here with a 400, before the daemon is
+	// asked to restore — so it never finds or creates the archived
+	// project's bundle (writing bundle config) for a launch that cannot run.
+	unknown := request(bundleApp, http.MethodPost, "/api/v1/wiki/sessions/archive%2Fsession/restore", bundleHeaders, `{"profile_id":"codex-1","target_id":"no-such-target"}`)
+	if unknown.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", unknown.Code, unknown.Body.String())
+	}
+	if got := len(bundleBackend.wikiRestoreRequests.All()); got != 1 {
+		t.Fatalf("%d restore requests, want 1 (no dispatch for an unknown target)", got)
+	}
 }
 
 // Hard-won: b9a90454: dashboard-created sessions were published with their IDs as titles.

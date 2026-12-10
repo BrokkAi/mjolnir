@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"sync"
@@ -159,13 +158,6 @@ func AcceptResolvedDirectory(host string, directory string, resolved core.Resolv
 	return id, project, nil
 }
 
-// projectBundlesEqual is Rust's derived PartialEq on ProjectBundle.
-func projectBundlesEqual(left, right *core.ProjectBundle) bool {
-	return left.PrimaryRepo == right.PrimaryRepo &&
-		len(left.Repositories) == len(right.Repositories) &&
-		(len(left.Repositories) == 0 || reflect.DeepEqual(left.Repositories, right.Repositories))
-}
-
 var errProjectDiscoveryCancelled = errors.New("project discovery cancelled")
 
 // reconcileConfig resolves changed TOML inputs only. Previously accepted
@@ -220,7 +212,7 @@ func reconcileConfig(config *core.Config, executor core.CommandExecutor, failure
 		var existing *core.SavedProject
 		for index := range catalog.Projects {
 			saved := &catalog.Projects[index]
-			if saved.BundleID == id && projectBundlesEqual(&saved.Project.Bundle, &bundle) {
+			if saved.BundleID == id && saved.Project.Bundle.SameRepositoryDefinition(bundle) {
 				existing = saved
 				break
 			}
@@ -297,10 +289,11 @@ func consolidateAlias(alias *store.ProjectAlias) error {
 	defer commit.Release()
 	_, _, err = core.ConfigUpdate(func(fresh *core.Config) (struct{}, error) {
 		current, ok := fresh.Bundles[alias.BundleID]
-		if !ok || !projectBundlesEqual(&current, &alias.Project.Bundle) {
+		if !ok || !current.SameRepositoryDefinition(alias.Project.Bundle) {
 			return struct{}{}, nil
 		}
-		if _, ok := fresh.Bundles[alias.CanonicalID]; !ok {
+		canonical, ok := fresh.Bundles[alias.CanonicalID]
+		if !ok {
 			view, err := store.ReadProjectCatalog()
 			if err != nil {
 				return struct{}{}, err
@@ -315,8 +308,11 @@ func consolidateAlias(alias *store.ProjectAlias) error {
 			if saved == nil {
 				return struct{}{}, errors.New("alias canonical project is missing")
 			}
-			fresh.Bundles[alias.CanonicalID] = saved.Project.Bundle
+			canonical = saved.Project.Bundle
 		}
+		// The canonical entry keeps its own size; the alias's size carries
+		// over only when the canonical has none.
+		fresh.ReplaceBundle(alias.CanonicalID, canonical, alias.BundleID)
 		delete(fresh.Bundles, alias.BundleID)
 		fresh.Images.ConsolidateBundle(alias.BundleID, alias.CanonicalID)
 		return struct{}{}, nil

@@ -923,18 +923,75 @@ func PushContentChunk(chunks *[]json.RawMessage, chunk json.RawMessage) {
 }
 
 // CoalesceContentChunks collapses runs of per-token text chunks that were
-// stored before they were merged on the way in. Rebuilds the list through
-// PushContentChunk, so it applies exactly the same merge rule and leaves
-// chunk boundaries that carry real differences (a new message ID, non-text
+// stored before they were merged on the way in. It applies PushContentChunk's
+// merge rule (textChunksMergeable) and gives the same result, leaving chunk
+// boundaries that carry real differences (a new message ID, non-text
 // content, differing metadata) where they are.
+//
+// Pushing each chunk in turn would parse and encode the run's growing text
+// once per token, which is quadratic in the length of a turn, and every load
+// of a stored transcript runs this. The rule never reads the text itself,
+// only that there is one, so the run's first chunk is held parsed, its text
+// is gathered aside, and the run is encoded once when it ends.
 func CoalesceContentChunks(chunks *[]json.RawMessage) {
 	if len(*chunks) < 2 {
 		return
 	}
 	merged := make([]json.RawMessage, 0, len(*chunks))
-	for _, chunk := range *chunks {
-		PushContentChunk(&merged, chunk)
+	var (
+		run     []json.RawMessage // the open run's chunks as stored
+		head    any               // its first chunk, parsed and reshaped as PushContentChunk reshapes it
+		content jsonvalue.Object  // head's content member
+		text    strings.Builder   // the run's text, once it has merged a chunk
+	)
+	flush := func() {
+		switch len(run) {
+		case 0:
+		case 1:
+			merged = append(merged, run[0])
+		default:
+			content.Set("text", text.String())
+			object := head.(jsonvalue.Object)
+			object.Set("content", content)
+			if encoded, err := jsonvalue.Marshal(object); err == nil {
+				merged = append(merged, encoded)
+			} else {
+				// PushContentChunk keeps a run it cannot encode apart.
+				for _, chunk := range run {
+					PushContentChunk(&merged, chunk)
+				}
+			}
+		}
+		run, head, content = nil, nil, nil
+		text.Reset()
 	}
+	for _, chunk := range *chunks {
+		next := transcriptParse(chunk)
+		if len(run) > 0 && textChunksMergeable(head, next) {
+			object := head.(jsonvalue.Object)
+			if len(run) == 1 {
+				member, _ := object.Get("content")
+				content = member.(jsonvalue.Object)
+				first, _ := content.Get("text")
+				text.WriteString(first.(string))
+			}
+			nextContent, _ := transcriptGet(next, "content")
+			addition, _ := transcriptGetStr(nextContent, "text")
+			text.WriteString(addition)
+			// The same reshaping PushContentChunk applies (Set keeps one of
+			// a repeated key), with a stand-in for the text, which the rule
+			// only needs to be a string.
+			content.Set("text", "")
+			object.Set("content", content)
+			head = object
+			run = append(run, chunk)
+			continue
+		}
+		flush()
+		run = append(run, chunk)
+		head = next
+	}
+	flush()
 	*chunks = merged
 }
 

@@ -421,7 +421,7 @@ func (a *Codex) Parse(path string) (*Session, error) {
 	// Some rollouts record an MCP call only as its end event. Those are
 	// indexed from the event, unless a `function_call` already stands for
 	// the same call - by id, or by identical arguments under another id.
-	functionCallIDs, functionCallArgs := codexFunctionCalls(lines)
+	functionCallIDs, functionCallArgs, mcpServerByCallID := codexFunctionCalls(lines)
 
 	for _, numbered := range lines {
 		ordinal, line := numbered.Ordinal, numbered.Text
@@ -503,7 +503,19 @@ func (a *Codex) Parse(path string) (*Session, error) {
 				if !ok {
 					name = "?"
 				}
-				messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: codexCallID(payload), Name: name, Args: args}))
+				callID := codexCallID(payload)
+				// Qualify once, here: from the call's own namespace, else
+				// from its duplicate end event's server by call id. A
+				// namespace-less call whose duplicate event carries a
+				// different call id keeps its bare name.
+				if namespace, ok := jsStr(jsIndex(payload, "namespace")); ok {
+					name = mjolnirQualifiedToolName(namespace, name)
+				} else if callID != nil {
+					if server, ok := mcpServerByCallID[*callID]; ok {
+						name = mjolnirQualifiedToolName(server, name)
+					}
+				}
+				messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: callID, Name: name, Args: args}))
 			case "custom_tool_call":
 				input := jsStrOr(jsIndex(payload, "input"))
 				var name string
@@ -579,6 +591,9 @@ func (a *Codex) Parse(path string) (*Session, error) {
 				name, ok := jsStr(jsPath(v, "payload", "invocation", "tool"))
 				if !ok {
 					name = "?"
+				}
+				if server, ok := jsStr(jsPath(v, "payload", "invocation", "server")); ok {
+					name = mjolnirQualifiedToolName(server, name)
 				}
 				messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: id, Name: name, Args: args}))
 				var resultValue any
@@ -1366,13 +1381,26 @@ func codexCallID(payload any) *string {
 }
 
 // codexFunctionCalls is the ids and parsed arguments of every `function_call`
-// in a rollout.
-func codexFunctionCalls(lines []NumberedLine) (map[string]bool, []any) {
+// in a rollout, and the invocation server of every `mcp_tool_call_end`
+// event by call id. The server map lets a namespace-less `function_call`
+// qualify its name from its duplicate end event wherever that event
+// falls in the rollout.
+func codexFunctionCalls(lines []NumberedLine) (map[string]bool, []any, map[string]string) {
 	ids := map[string]bool{}
 	var args []any
+	servers := map[string]string{}
 	for _, line := range lines {
 		v, ok := jsParse(line.Text)
 		if !ok {
+			continue
+		}
+		if codexEqStr(jsIndex(v, "type"), "event_msg") &&
+			codexEqStr(jsPath(v, "payload", "type"), "mcp_tool_call_end") {
+			if id, ok := jsStr(jsPath(v, "payload", "call_id")); ok {
+				if server, ok := jsStr(jsPath(v, "payload", "invocation", "server")); ok {
+					servers[id] = server
+				}
+			}
 			continue
 		}
 		if !codexEqStr(jsIndex(v, "type"), "response_item") {
@@ -1392,7 +1420,7 @@ func codexFunctionCalls(lines []NumberedLine) (map[string]bool, []any) {
 			}
 		}
 	}
-	return ids, args
+	return ids, args, servers
 }
 
 // codexMCPResultText is the text an MCP end event's result carries: its text

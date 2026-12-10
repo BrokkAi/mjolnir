@@ -1107,7 +1107,7 @@ func applyRawToWorkspace(record *core.SessionRecord, conversion *rawToWorkspaceC
 		project = &copied
 		record.Project = project
 	}
-	if !projectBundlesEqual(&project.Bundle, &conversion.project.Bundle) ||
+	if !project.Bundle.SameRepositoryDefinition(conversion.project.Bundle) ||
 		!projectIdentitiesEqual(project.Identities, conversion.project.Identities) {
 		return errors.New("the accepted project changed while preparing the checkout transition")
 	}
@@ -1122,18 +1122,6 @@ func applyRawToWorkspace(record *core.SessionRecord, conversion *rawToWorkspaceC
 	record.ProjectDirectory = nil
 	record.ManagedWorktree = nil
 	return nil
-}
-
-func projectBundlesEqual(a *core.ProjectBundle, b *core.ProjectBundle) bool {
-	return a.PrimaryRepo == b.PrimaryRepo &&
-		slices.EqualFunc(a.Repositories, b.Repositories, func(left, right core.ProjectRepository) bool {
-			return left.ID == right.ID &&
-				optionalStringsEqual(left.Github, right.Github) &&
-				optionalStringsEqual(left.MbxNamespace, right.MbxNamespace) &&
-				optionalStringsEqual(left.Local, right.Local) &&
-				core.HostPathEqual(left.Destination, right.Destination) &&
-				optionalStringsEqual(left.GitRef, right.GitRef)
-		})
 }
 
 func optionalStringsEqual(a *string, b *string) bool {

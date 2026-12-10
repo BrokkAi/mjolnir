@@ -507,6 +507,12 @@ func SetToolOutputMode(conn *store.Connection, mode ToolOutputMode) (bool, error
 		if current == mode {
 			return false, nil
 		}
+		// Resume cursors vouch for message rows written under the old mode, and
+		// the two branches below change those rows (or the way the next parse
+		// writes them) without going through indexOne.
+		if _, err := conn.Exec("UPDATE files SET resume = NULL WHERE resume IS NOT NULL"); err != nil {
+			return false, err
+		}
 		switch mode {
 		case ToolOutputModeFull:
 			// Negative change tokens cannot match filesystem metadata or
@@ -642,7 +648,11 @@ func createCacheSchemaWithTokenizer(conn store.Queryer, tokenizer string) error 
             reader     INTEGER NOT NULL DEFAULT 0,
             -- When the indexer last wrote this row; NULL from a binary
             -- without it (or before its first write).
-            indexed_at TEXT
+            indexed_at TEXT,
+            -- An adapter's opaque cursor for resuming a parse of this session.
+            -- It describes the leading message rows written in the same
+            -- transaction as this row, and is NULL on every other write path.
+            resume     BLOB
         );
         CREATE INDEX IF NOT EXISTS idx_files_session ON files(session_id);
         -- Plain transcript rows + external-content FTS. Deleting a session is
@@ -719,6 +729,15 @@ func createCacheSchemaWithTokenizer(conn store.Queryer, tokenizer string) error 
 			return err
 		}
 	}
+	hasResume, err := filesHasResume(conn)
+	if err != nil {
+		return err
+	}
+	if !hasResume {
+		if _, err := conn.Exec("ALTER TABLE files ADD COLUMN resume BLOB"); err != nil {
+			return err
+		}
+	}
 	if err := createMsgsTable(conn, tokenizer); err != nil {
 		return err
 	}
@@ -754,14 +773,25 @@ func cacheSchemaNeedsWork(conn store.Queryer) (bool, error) {
 	if !hasReader {
 		return true, nil
 	}
-	// A missing indexed_at column is repaired in place by
+	// A missing indexed_at or resume column is repaired in place by
 	// createCacheSchemaWithTokenizer's ALTER, never by a rebuild: the
 	// index stays at SchemaVersion and no row is dropped.
 	hasIndexedAt, err := filesHasIndexedAt(conn)
 	if err != nil {
 		return false, err
 	}
-	return !hasIndexedAt, nil
+	if !hasIndexedAt {
+		return true, nil
+	}
+	hasResume, err := filesHasResume(conn)
+	if err != nil {
+		return false, err
+	}
+	return !hasResume, nil
+}
+
+func filesHasResume(conn store.Queryer) (bool, error) {
+	return queryBool(conn, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('files') WHERE name = 'resume')")
 }
 
 func filesHasReader(conn store.Queryer) (bool, error) {

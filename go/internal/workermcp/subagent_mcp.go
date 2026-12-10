@@ -1097,7 +1097,7 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 		case "list_targets":
 			definition = readOnly(tool(
 				name,
-				"List enabled execution targets, their default container sizes, and recent and hourly host capacity observations.",
+				"List enabled execution targets, their default container sizes (with default_container_size_source naming the tier they came from: bundle, target, remembered or baseline), and recent and hourly host capacity observations.",
 				subagentObject("type", "object", "properties", subagentObject(), "additionalProperties", false),
 			))
 		case "close":

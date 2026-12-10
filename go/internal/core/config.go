@@ -1158,6 +1158,41 @@ func (c Config) ProfilesDiscoveryKey() string {
 // OrchestratorsConfigured is whether the orchestrator pool is configured.
 func (c Config) OrchestratorsConfigured() bool { return len(c.Subagents.Primary) > 0 }
 
+// BundleContainerSize is the default container size `[bundles.<id>]`
+// configures, read from live config so an edit applies to the next session
+// sized from it. Nil for an unknown bundle (a raw or ad-hoc project) or one
+// without a size.
+func (c Config) BundleContainerSize(bundleID string) *HostContainerSize {
+	bundle, ok := c.Bundles[bundleID]
+	if !ok {
+		return nil
+	}
+	return bundle.DefaultHostContainerSize()
+}
+
+// ReplaceBundle installs bundle as id's entry. It is the one owner for
+// writing a bundle entry that may have come from a snapshot or catalog
+// copy (which carries repositories only): when the replacement sets no
+// sizing pair, the pair already configured under id — or, on alias
+// consolidation, under a fallback id such as the alias being removed —
+// is kept, so rewriting an entry never silently drops its configured
+// cpus/memory from config.toml. A replacement that sets its own pair
+// wins outright.
+func (c *Config) ReplaceBundle(id string, bundle ProjectBundle, sizingFallbacks ...string) {
+	if c.Bundles == nil {
+		c.Bundles = map[string]ProjectBundle{}
+	}
+	if bundle.CPUs == nil && bundle.Memory == nil {
+		for _, sourceID := range append([]string{id}, sizingFallbacks...) {
+			if existing, ok := c.Bundles[sourceID]; ok && existing.CPUs != nil {
+				bundle.CPUs, bundle.Memory = existing.CPUs, existing.Memory
+				break
+			}
+		}
+	}
+	c.Bundles[id] = bundle
+}
+
 // sha256JSONHex is the lowercase hex SHA-256 of value's serde_json bytes.
 func sha256JSONHex(value any, what string) string {
 	data, err := serdeJSON(value)
