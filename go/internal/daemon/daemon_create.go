@@ -52,12 +52,40 @@ type primarySelection struct {
 
 type copiedPlacementBackend struct {
 	server.SubagentBackend
+	api        *ApiBackend
+	config     *core.Config
+	seen       map[string]struct{}
 	candidates accounts.SubagentCandidates
-	err        error
 }
 
-func (b copiedPlacementBackend) SessionProfileCandidates(context.Context) (accounts.SubagentCandidates, error) {
-	return b.candidates, b.err
+// SessionProfileCandidatesForPool discovers only new members of this pool.
+// A placement owns this cache and calls it serially while widening its draw.
+func (b *copiedPlacementBackend) SessionProfileCandidatesForPool(ctx context.Context, pool map[string]struct{}) (accounts.SubagentCandidates, error) {
+	missing := make(map[string]struct{})
+	for id := range pool {
+		if _, ok := b.seen[id]; !ok {
+			missing[id] = struct{}{}
+		}
+	}
+	if len(missing) > 0 {
+		found, err := b.api.sessionProfileCandidatesFor(ctx, b.config, missing)
+		var none *server.NoAvailableProfilesError
+		if err != nil {
+			if !errors.As(err, &none) {
+				return accounts.SubagentCandidates{}, err
+			}
+			found.Unavailable = none.Unavailable
+		}
+		if b.seen == nil {
+			b.seen = make(map[string]struct{})
+		}
+		for id := range missing {
+			b.seen[id] = struct{}{}
+		}
+		b.candidates.Offered = append(b.candidates.Offered, found.Offered...)
+		b.candidates.Unavailable = append(b.candidates.Unavailable, found.Unavailable...)
+	}
+	return b.candidates, nil
 }
 
 func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, request client.CreateSessionRequest, defaults createDefaults) (client.RegisteredSession, error) {
@@ -120,8 +148,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 				return client.RegisteredSession{}, err
 			}
 			config = current
-			candidates, candidateErr := apiBackend.sessionProfileCandidatesFor(ctx, &config)
-			placementBackend := copiedPlacementBackend{SubagentBackend: backend, candidates: candidates, err: candidateErr}
+			placementBackend := &copiedPlacementBackend{SubagentBackend: backend, api: apiBackend, config: &config}
 			selected, notice, err := server.ResolveCopiedSessionPlacementValidated(ctx, placementBackend, &config, *request.ProviderOfProfile, request.Subagents, request.TargetTemplateID, func(profileID string) error {
 				return profilecatalog.ValidateSessionSubagentPolicyFor(ctx, catalog, &config, profileID, request.Subagents, request.TargetTemplateID)
 			})

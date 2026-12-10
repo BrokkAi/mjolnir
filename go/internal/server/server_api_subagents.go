@@ -401,7 +401,15 @@ func (r poolRefusal) Error() string { return r.failure.Message }
 // target, when set, is the destination runtime: a profile whose harness
 // cannot launch there is ineligible.
 func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, matching map[string]struct{}, poolName string, subagents *core.SubagentPolicy, target core.TargetTemplate) (ProviderSessionSelection, error) {
-	candidates, err := backend.SessionProfileCandidates(ctx)
+	var candidates accounts.SubagentCandidates
+	var err error
+	if scoped, ok := backend.(interface {
+		SessionProfileCandidatesForPool(context.Context, map[string]struct{}) (accounts.SubagentCandidates, error)
+	}); ok {
+		candidates, err = scoped.SessionProfileCandidatesForPool(ctx, matching)
+	} else {
+		candidates, err = backend.SessionProfileCandidates(ctx)
+	}
 	if err != nil {
 		var none *NoAvailableProfilesError
 		if !errors.As(err, &none) {

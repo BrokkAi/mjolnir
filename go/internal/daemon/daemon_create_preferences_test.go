@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -637,5 +638,97 @@ func TestCopiedPlacementDetectsProviderFileEdit(t *testing.T) {
 	}
 	if !copiedPlacementChanged("source", profile, identity) {
 		t.Fatal("provider edit went undetected")
+	}
+}
+
+func TestCopiedPlacementDoesNotWaitForOtherProviders(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{
+		"source": core.NewHarnessProfile(core.HarnessKindKimi, t.TempDir()),
+		"other":  core.NewHarnessProfile(core.HarnessKindDsh, t.TempDir()),
+	}
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	started, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var once, releaseOnce sync.Once
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(id string) profilecatalog.ProbeRun {
+		return func(ctx context.Context) (core.ProfileConfig, error) {
+			if id == "other" {
+				defer close(finished)
+				once.Do(func() { close(started) })
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return core.ProfileConfig{}, ctx.Err()
+				}
+			}
+			model := "model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	t.Cleanup(func() {
+		releaseOnce.Do(func() { close(release) })
+		select {
+		case <-started:
+			<-finished
+		default:
+		}
+	})
+	catalog.Sync(&config)
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("unrelated discovery did not start")
+	}
+	if _, err := catalog.CapabilitiesFor(t.Context(), &config, "source"); err != nil {
+		t.Fatal(err)
+	}
+	if !state.profileCatalog.Set(catalog) {
+		t.Fatal("catalog already set")
+	}
+	api := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	api = api.WithProfileCatalog(catalog)
+	backend := &copiedPlacementBackend{SubagentBackend: &api, api: &api, config: &config}
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
+	type result struct {
+		selected server.ProviderSessionSelection
+		notice   *string
+		err      error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		selected, notice, err := server.ResolveCopiedSessionPlacementValidated(t.Context(), backend, &config, "source", &policy, "localhost", nil)
+		resultCh <- result{selected, notice, err}
+	}()
+	select {
+	case got := <-resultCh:
+		if got.err != nil || got.notice != nil || got.selected.ProfileID != "source" {
+			t.Fatalf("placement: %+v notice=%v err=%v", got.selected, got.notice, got.err)
+		}
+		got.selected.Reservation.Release()
+		if _, checked := backend.seen["other"]; checked {
+			t.Fatal("other provider was scanned")
+		}
+		releaseOnce.Do(func() { close(release) })
+		<-finished
+		all := map[string]struct{}{"source": {}, "other": {}}
+		for range 2 {
+			candidates, err := backend.SessionProfileCandidatesForPool(t.Context(), all)
+			if err != nil || len(candidates.Offered) != 2 || len(backend.seen) != 2 {
+				t.Fatalf("widened pool: candidates=%+v seen=%v err=%v", candidates, backend.seen, err)
+			}
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("same-provider placement waited for unrelated discovery")
 	}
 }

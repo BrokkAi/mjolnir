@@ -5823,9 +5823,14 @@ func (a *ApiBackend) SessionProfileCandidates(ctx context.Context) (accounts.Sub
 }
 
 // sessionProfileCandidatesFor uses the same adopted config as copied placement.
-func (a *ApiBackend) sessionProfileCandidatesFor(ctx context.Context, config *core.Config) (accounts.SubagentCandidates, error) {
+func (a *ApiBackend) sessionProfileCandidatesFor(ctx context.Context, config *core.Config, only map[string]struct{}) (accounts.SubagentCandidates, error) {
 	var ids []profilecatalog.ProfileCandidate
 	for id, profile := range config.EnabledProfiles() {
+		if only != nil {
+			if _, ok := only[id]; !ok {
+				continue
+			}
+		}
 		ids = append(ids, profilecatalog.ProfileCandidate{ID: id, Kind: profile.Kind})
 	}
 	return a.discoverProfileCandidatesFor(ctx, profileKindPairs(ids), "configured", config, true)

@@ -137,7 +137,7 @@ func TestCopiedPlacementCandidatesUseAdoptedConfigSnapshot(t *testing.T) {
 	profile.Models = []string{"new"}
 	newer.Profiles = map[string]core.HarnessProfile{"deepseek": profile, "added": core.NewHarnessProfile(core.HarnessKindKimi, t.TempDir())}
 	backend.profileCatalogField.SyncNow(t.Context(), &newer)
-	candidates, err := backend.sessionProfileCandidatesFor(t.Context(), &snapshot)
+	candidates, err := backend.sessionProfileCandidatesFor(t.Context(), &snapshot, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
