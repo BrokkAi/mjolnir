@@ -25,7 +25,7 @@
     },
     "launch availability": {
       "ready": "disponible",
-      "stale": "obsoleta",
+      "stale": "desactualizada",
       "unavailable": "no disponible",
       "unknown": "desconocida"
     },
@@ -59,7 +59,7 @@
       "none": "ninguna"
     },
     "reading": {
-      "Stale": "Obsoleta"
+      "Stale": "Desactualizada"
     },
     "recent bundle": {
       "Recent": "Reciente"
@@ -263,8 +263,8 @@
       "other": "%d revisiones se han ejecutado en esta sesión."
     },
     "%d review · Local %d%% · Stage 2 %d%% · %s": {
-      "one": "%d revisión · Local %d%% · Etapa 2 %d%% · %s",
-      "other": "%d revisiones · Local %d%% · Etapa 2 %d%% · %s"
+      "one": "%d revisión · Local %d %% · Etapa 2 %d %% · %s",
+      "other": "%d revisiones · Local %d %% · Etapa 2 %d %% · %s"
     },
     "%d reviewer": {
       "one": "%d revisor",
@@ -588,7 +588,7 @@
     "Committed CPUs": "CPU comprometidas",
     "Committed RAM": "RAM comprometida",
     "Configuration": "Configuración",
-    "Configure orchestrator models in mj's TUI Settings → Sub-agents.": "Configura los modelos de orquestador en la terminal de mj, Configuración → Subagentes.",
+    "Configure orchestrator models in mj's TUI Settings → Sub-agents.": "Configura los modelos de orquestador en el terminal de mj, Configuración → Subagentes.",
     "Confirm move": "Confirmar el traslado",
     "Confirm selection": "Confirmar la selección",
     "Confirming interrupts the active turn and checkpoints the session.": "Confirmar interrumpe el turno activo y crea un punto de control de la sesión.",
@@ -657,7 +657,7 @@
     "Could not reach the local daemon: %s": "No se pudo contactar con el daemon local: %s",
     "Could not read the Git identity: %s": "No se pudo leer la identidad de Git: %s",
     "Could not read the message: %s": "No se pudo leer el mensaje: %s",
-    "Could not refresh: %s": "No se pudo actualizar: %s",
+    "Could not refresh: %s": "No se pudo refrescar: %s",
     "Could not restart %s: %s": "No se pudo reiniciar %s: %s",
     "Could not restart: %s": "No se pudo reiniciar: %s",
     "Could not run %s: %s": "No se pudo ejecutar %s: %s",
@@ -910,7 +910,7 @@
     "Loading the briefing…": "Cargando el resumen…",
     "Loading your sessions…": "Cargando tus sesiones…",
     "Loading…": "Cargando…",
-    "Local %d%% · Stage 2 %d%% · %s": "Local %d%% · Etapa 2 %d%% · %s",
+    "Local %d%% · Stage 2 %d%% · %s": "Local %d %% · Etapa 2 %d %% · %s",
     "Local (Wolf)": "Local (Wolf)",
     "Local classifier stats": "Estadísticas del clasificador local",
     "Location": "Ubicación",
@@ -1154,14 +1154,14 @@
     "Reconnecting to the daemon…": "Reconectando con el daemon…",
     "Reconnecting…": "Reconectando…",
     "Redo": "Rehacer",
-    "Refresh": "Actualizar",
-    "Refresh capacity": "Actualizar la capacidad",
-    "Refresh capacity for %s": "Actualizar la capacidad de %s",
-    "Refresh changes": "Actualizar los cambios",
-    "Refresh quota for %s": "Actualizar la cuota de %s",
-    "Refreshed %s": "Actualizado el %s",
-    "Refreshed unknown": "Actualización: desconocida",
-    "Refreshing": "Actualizando",
+    "Refresh": "Refrescar",
+    "Refresh capacity": "Refrescar la capacidad",
+    "Refresh capacity for %s": "Refrescar la capacidad de %s",
+    "Refresh changes": "Refrescar los cambios",
+    "Refresh quota for %s": "Refrescar la cuota de %s",
+    "Refreshed %s": "Refrescado el %s",
+    "Refreshed unknown": "Refrescado: desconocido",
+    "Refreshing": "Refrescando",
     "Refuse this request once": "Rechazar esta solicitud una sola vez",
     "Relayed through the daemon stream": "Retransmitido por el flujo del daemon",
     "Reload": "Volver a cargar",
@@ -1461,7 +1461,7 @@
     "This resume keeps the session's checkout where it is.": "Esta reanudación deja la copia de trabajo de la sesión donde está.",
     "This screen could not load.": "No se pudo cargar esta pantalla.",
     "This session cannot be answered here.": "No se puede responder a esta sesión aquí.",
-    "This session cannot be resumed from the web viewer. Use the terminal to finish recovery.": "Esta sesión no se puede reanudar desde el visor web. Usa la terminal para terminar la recuperación.",
+    "This session cannot be resumed from the web viewer. Use the terminal to finish recovery.": "Esta sesión no se puede reanudar desde el visor web. Usa el terminal para terminar la recuperación.",
     "This session cannot resume on that target.": "Esta sesión no puede reanudarse en ese destino.",
     "This session cannot take messages.": "Esta sesión no puede recibir mensajes.",
     "This session cannot take prompts right now.": "Esta sesión no puede recibir prompts en este momento.",
@@ -1625,7 +1625,7 @@
     "review running": "revisión en curso",
     "reviewer": "revisor",
     "since %s": "desde %s",
-    "slack · ~%d%% unused": "holgura · ~%d%% sin usar",
+    "slack · ~%d%% unused": "holgura · ~%d %% sin usar",
     "started %s": "iniciada %s",
     "stash %s (%s)": "stash %s (%s)",
     "stopped by %s": "detenido por %s",
