@@ -199,14 +199,20 @@ func TestGlideHandbackLargeRequestsShrinkOnlyAfterSizeRefusal(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// Copy the constructor's HTTP client and transport so any
-				// client- or transport-level timeouts it configures stay active.
+				// Copy the constructor's HTTP client and effective transport so
+				// any client- or transport-level timeouts it configures stay active.
 				clientCopy := *client.client
-				if base, ok := clientCopy.Transport.(*http.Transport); ok && base != nil {
-					cloned := base.Clone()
-					cloned.DialContext = transport.DialContext
-					transport = cloned
+				baseRT := clientCopy.Transport
+				if baseRT == nil {
+					baseRT = http.DefaultTransport
 				}
+				base, ok := baseRT.(*http.Transport)
+				if !ok {
+					t.Fatalf("unexpected verdict HTTP transport %T", baseRT)
+				}
+				cloned := base.Clone()
+				cloned.DialContext = transport.DialContext
+				transport = cloned
 				clientCopy.Transport = transport
 				client.client = &clientCopy
 				completed := verdictEvidence()
