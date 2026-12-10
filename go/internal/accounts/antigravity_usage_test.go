@@ -315,9 +315,10 @@ func TestWindowsCacheEnvironmentOverridesIgnoringCase(t *testing.T) {
 	}
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	root := t.TempDir()
+	other := t.TempDir()
 	for name, env := range map[string]map[string]string{
-		"quota":       searchEnvironment(map[string]string{"localappdata": root}),
-		"antigravity": antigravityRuntimeEnvironment(t.TempDir(), map[string]string{"localappdata": root}),
+		"quota":       searchEnvironment(map[string]string{"LOCALAPPDATA": other, "localappdata": root}),
+		"antigravity": antigravityRuntimeEnvironment(t.TempDir(), map[string]string{"LOCALAPPDATA": other, "localappdata": root}),
 	} {
 		cache, err := core.ManagedHarnessCacheRoot(env)
 		if err != nil {

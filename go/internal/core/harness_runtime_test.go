@@ -212,7 +212,7 @@ func TestManagedCacheRootWindowsEnvironment(t *testing.T) {
 		t.Skip("Windows cache layout")
 	}
 	root := t.TempDir()
-	environment := map[string]string{"localappdata": root, "XDG_CACHE_HOME": "ignored"}
+	environment := map[string]string{"LOCALAPPDATA": t.TempDir(), "localappdata": root, "XDG_CACHE_HOME": "ignored"}
 	harness, err := ManagedHarnessCacheRoot(environment)
 	if err != nil {
 		t.Fatal(err)

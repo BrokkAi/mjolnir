@@ -2453,17 +2453,7 @@ func npmCommand(args []string, environment map[string]string) *exec.Cmd {
 	return harnessCommand("npm", args, environment)
 }
 func environmentPath(environment map[string]string) (string, bool) {
-	if path, ok := environment["PATH"]; ok {
-		return path, true
-	}
-	if runtime.GOOS == "windows" {
-		for key, value := range environment {
-			if strings.EqualFold(key, "PATH") {
-				return value, true
-			}
-		}
-	}
-	return "", false
+	return core.LookupEnvironment(environment, "PATH")
 }
 
 func prependPath(environment map[string]string, bin string) error {

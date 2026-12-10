@@ -2830,3 +2830,22 @@ func TestNodeZipRejectsUnsafeEntries(t *testing.T) {
 		}
 	})
 }
+
+func TestWindowsManagedNodePathUsesLastEnvironmentSpelling(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows environment keys")
+	}
+	winning := filepath.Join(t.TempDir(), "winner")
+	losing := filepath.Join(t.TempDir(), "loser")
+	bin := filepath.Join(t.TempDir(), "node")
+	environment := map[string]string{"PATH": losing, "Path": winning}
+	if err := prependPath(environment, bin); err != nil {
+		t.Fatal(err)
+	}
+	if want := bin + string(os.PathListSeparator) + winning; environment["PATH"] != want {
+		t.Fatalf("PATH = %q, want %q", environment["PATH"], want)
+	}
+	if _, ok := environment["Path"]; ok {
+		t.Fatal("duplicate Path remained")
+	}
+}

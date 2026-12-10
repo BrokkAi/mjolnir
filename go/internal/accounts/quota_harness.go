@@ -7,6 +7,7 @@ package accounts
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -85,21 +86,7 @@ func commandText(command string) (string, error) {
 // CommandSpec applies its environment in key order; Windows folds aliases,
 // so the last spelling wins there too.
 func quotaEnvironmentValue(environment map[string]string, name string) (string, bool) {
-	var (
-		selected string
-		value    string
-		found    bool
-	)
-	for key, candidate := range environment {
-		matches := key == name
-		if runtime.GOOS == "windows" {
-			matches = strings.EqualFold(key, name)
-		}
-		if matches && (!found || key > selected) {
-			selected, value, found = key, candidate, true
-		}
-	}
-	if found {
+	if value, found := core.LookupEnvironment(environment, name); found {
 		return value, true
 	}
 	return os.LookupEnv(name)
@@ -141,7 +128,8 @@ func searchEnvironment(environment map[string]string) map[string]string {
 			search[name] = value
 		}
 	}
-	for name, value := range environment {
+	for _, name := range slices.Sorted(maps.Keys(environment)) {
+		value, _ := core.LookupEnvironment(environment, name)
 		if runtime.GOOS == "windows" {
 			for existing := range search {
 				if strings.EqualFold(existing, name) {

@@ -93,6 +93,24 @@ func ManagedHarnessManifestForInstall(harness HarnessKind, installID string) Man
 	return ManagedHarnessManifest{schema: 1, harness: harness, installID: installID}
 }
 
+// LookupEnvironment returns the value a child process receives. On Windows,
+// duplicate case-insensitive names use the lexicographically last spelling,
+// matching the sorted environment passed to process creation.
+func LookupEnvironment(environment map[string]string, name string) (string, bool) {
+	if runtime.GOOS != "windows" {
+		value, ok := environment[name]
+		return value, ok
+	}
+	var selected, value string
+	var found bool
+	for key, candidate := range environment {
+		if strings.EqualFold(key, name) && (!found || key > selected) {
+			selected, value, found = key, candidate, true
+		}
+	}
+	return value, found
+}
+
 // ManagedHarnessCacheRoot resolves the shared managed-harness cache root from
 // the target environment.
 //
@@ -118,13 +136,7 @@ func ManagedNodeCacheRoot(environment map[string]string) (string, error) {
 
 func managedCacheBase(environment map[string]string) (string, error) {
 	if runtime.GOOS == "windows" {
-		var base string
-		for k, v := range environment {
-			if strings.EqualFold(k, "LocalAppData") {
-				base = v
-				break
-			}
-		}
+		base, _ := LookupEnvironment(environment, "LocalAppData")
 		if !filepath.IsAbs(base) {
 			return "", fmt.Errorf("managed harness cache needs an absolute LocalAppData: %s", base)
 		}

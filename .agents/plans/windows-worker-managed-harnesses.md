@@ -25,6 +25,7 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Surprises & Discoveries
 
+- Review round 2: a shared deterministic environment lookup matches child process ordering for duplicate Windows key spellings; quota overlays and Node PATH use it.
 - Review round 1: quota environment overlays now replace inherited Windows keys case-insensitively, including Antigravity; the Windows checksum fixture explicitly checks its zip and node.exe layout.
 - The existing cache-root API accepted only XDG/HOME strings, so it could not honor the supplied Windows environment; all callers now pass their environment map, including the account quota lookup.
 
