@@ -596,7 +596,7 @@ mj new --workspace eval --bundle product --target builder \
   modification ; appliquez-la à une session en cours d'exécution avec
   `mj restart` ou à une session arrêtée avec `mj resume`. Un serveur doit être
   installé sur la cible de la session. Consultez
-  [Serveurs MCP](/fr/profiles/#mcp-servers).
+  [Serveurs MCP](/fr/profiles/#serveurs-mcp).
 - `mj ui` modifie ce qu'affiche un tableau de bord ouvert, comme si vous aviez
   appuyé sur les touches : un agent à qui vous demandez d'« agrandir le volet
   Profils » ou de « couper la sonnerie » peut ainsi le faire pour vous. `pane`

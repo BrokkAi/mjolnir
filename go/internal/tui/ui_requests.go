@@ -12,10 +12,10 @@ package tui
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -36,7 +36,7 @@ func (d *DashboardState) ApplyUIRequest(request wiretypes.UiRequest) DashboardAc
 	}
 	if d.ModalOpen() {
 		who := d.uiRequester(&request)
-		d.SetNotice(who + " asked to change the dashboard; that happens when this dialog closes.")
+		d.SetNotice(l10n.F("%s asked to change the dashboard; that happens when this dialog closes.", who))
 	}
 	d.heldUIRequests = append(d.heldUIRequests, request)
 	for len(d.heldUIRequests) > heldUIRequests {
@@ -80,24 +80,24 @@ func (d *DashboardState) runUIRequest(request *wiretypes.UiRequest) DashboardAct
 		var label string
 		switch action.Pane {
 		case wiretypes.UiPaneSessions:
-			pane, label = SupportPaneSessions, "Sessions"
+			pane, label = SupportPaneSessions, l10n.T("Sessions")
 		case wiretypes.UiPaneTargets:
-			pane, label = SupportPaneTargets, "Targets"
+			pane, label = SupportPaneTargets, l10n.T("Targets")
 		default:
-			pane, label = SupportPaneQuota, "Profiles"
+			pane, label = SupportPaneQuota, l10n.T("Profiles")
 		}
 		var sizeLabel string
 		switch action.Size {
 		case core.PaneSizeMinimized:
-			sizeLabel = "minimized"
+			sizeLabel = l10n.Tc("pane size", "minimized")
 		case core.PaneSizeStandard:
-			sizeLabel = "standard"
+			sizeLabel = l10n.Tc("pane size", "standard")
 		default:
-			sizeLabel = "maximized"
+			sizeLabel = l10n.Tc("pane size", "maximized")
 		}
 		d.SetPaneSize(pane, action.Size)
 		who := d.uiRequester(request)
-		d.SetNotice(fmt.Sprintf("%s set the %s pane to %s.", who, label, sizeLabel))
+		d.SetNotice(l10n.F("%s set the %s pane to %s.", who, label, sizeLabel))
 		return DashboardActionNone{}
 	case wiretypes.UiActionStageSettings:
 		return d.stageRequestedSettings(request)
@@ -105,7 +105,7 @@ func (d *DashboardState) runUIRequest(request *wiretypes.UiRequest) DashboardAct
 		session := d.state.Get().Sessions.GetShared(action.SessionID)
 		if session == nil {
 			who := d.uiRequester(request)
-			d.SetNotice(fmt.Sprintf(
+			d.SetNotice(l10n.F(
 				"%s asked to show session %s, which this dashboard does not list.", who, action.SessionID,
 			))
 			return DashboardActionNone{}
@@ -118,14 +118,15 @@ func (d *DashboardState) runUIRequest(request *wiretypes.UiRequest) DashboardAct
 	return DashboardActionNone{}
 }
 
-// uiRequester is who asked, as the notice names them.
+// uiRequester is who asked, as the notice names them: the subject that
+// begins each of the notices above.
 func (d *DashboardState) uiRequester(request *wiretypes.UiRequest) string {
 	if request.FromSessionID != nil {
 		if session := d.state.Get().Sessions.GetShared(*request.FromSessionID); session != nil {
-			return "The agent in " + sessionName(session)
+			return l10n.F("The agent in %s", sessionName(session))
 		}
 	}
-	return "An agent"
+	return l10n.T("An agent")
 }
 
 func (d *DashboardState) stageRequestedSettings(request *wiretypes.UiRequest) DashboardAction {
@@ -138,11 +139,11 @@ func (d *DashboardState) stageRequestedSettings(request *wiretypes.UiRequest) Da
 	for _, edit := range action.Edits {
 		listed = append(listed, edit.Dotted()+" = "+uiRequestValueText(edit.Value))
 	}
-	notice := fmt.Sprintf(
+	notice := l10n.F(
 		"%s staged %s. Review and press Save to keep, or Esc to discard.", who, strings.Join(listed, ", "),
 	)
 	if err := d.beginStagedSettings(action.Edits, notice); err != nil {
-		d.SetNotice(fmt.Sprintf("%s asked to change settings, but %v", who, err))
+		d.SetNotice(l10n.F("%s asked to change settings, but %v", who, err))
 	}
 	return DashboardActionNone{}
 }

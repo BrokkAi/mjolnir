@@ -21,11 +21,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func incompleteSubagentNotice(task string, index int) string {
-	return fmt.Sprintf("Choose a model for %s entry %d, or remove it.", client.Label(task), index+1)
+	return l10n.F("Choose a model for %s entry %d, or remove it.", client.Label(task), index+1)
 }
 
 // archiveAfterDaysFromDraft is the `archive_after_days` a draft holds: the
@@ -427,7 +428,7 @@ func (d *SetupDialog) applyPending(path []string) error {
 // effects. A nil choice applies the input's text.
 func (d *SetupDialog) applyValue(path []string, input *EditorInput, choice *any) error {
 	if d.buildCacheFieldUserManaged(path) {
-		return errors.New("This machine's mbx installation owns its budgets. Mjolnir does not modify them.")
+		return errors.New(l10n.T("This machine's mbx installation owns its budgets. Mjolnir does not modify them."))
 	}
 	edited := editorInputText(chat.NewTextInput())
 	if input != nil {
@@ -596,7 +597,7 @@ func (d *SetupDialog) save(capabilities *core.ProfileCapabilitiesSnapshot) Dashb
 	// while the save is in flight adds runtimes to the draft, not to the
 	// saved file.
 	d.savedDraft = setupValueClone(d.draft)
-	notice := "Saving settings…"
+	notice := l10n.T("Saving settings…")
 	d.notice = &notice
 	encoded, err := json.Marshal(config)
 	if err != nil {
@@ -668,7 +669,7 @@ func setupConfigEqual(a, b core.Config) bool {
 func (d *SetupDialog) openReview(dashboard *DashboardState) DashboardAction {
 	config, err := client.ConfigFromDraft(d.draft)
 	if err != nil {
-		notice := fmt.Sprintf("Fix the invalid settings draft before opening Code Review: %s", err.Error())
+		notice := l10n.F("Fix the invalid settings draft before opening Code Review: %s", err.Error())
 		d.notice = &notice
 		d.form = chat.NewDialog[SetupControl]()
 		d.prepare()
@@ -732,7 +733,7 @@ func (d *SetupDialog) createManagedProfileAndLogin(capabilities *core.ProfileCap
 	}
 	state := *d.managedSetup
 	if state < 0 || state >= len(managedSetupHarnesses) {
-		notice := "Choose an agent to set up."
+		notice := l10n.T("Choose an agent to set up.")
 		d.notice = &notice
 		return DashboardActionNone{}
 	}
@@ -748,7 +749,7 @@ func (d *SetupDialog) createManagedProfileAndLogin(capabilities *core.ProfileCap
 	setupValueInsert(&profile, nil, "home", home)
 	setupValueInsert(&d.draft, []string{"profiles"}, profileID, profile)
 	d.managedSetup = nil
-	notice := fmt.Sprintf("Created %s. Next, Mjolnir prepares it and opens sign-in.", kind.DisplayName())
+	notice := l10n.F("Created %s. Next, Mjolnir prepares it and opens sign-in.", kind.DisplayName())
 	d.notice = &notice
 	d.pendingLogin = &profileID
 	return d.save(capabilities)

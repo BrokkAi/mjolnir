@@ -5,13 +5,14 @@
 package tui
 
 import (
-	"fmt"
 	"iter"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -189,7 +190,7 @@ func (d *DashboardState) notificationCardText(sessionID string, level AttentionL
 		len(detail.pendingElicitations) == 0 &&
 		detail.questionMessage == nil)
 	if loading && missingContent {
-		return "loading…"
+		return l10n.T("loading…")
 	}
 	return d.notificationMessage(sessionID, level)
 }
@@ -254,12 +255,12 @@ func (d *DashboardState) notificationMessage(sessionID string, level AttentionLe
 				}
 				if locatedRead != nil {
 					if locatedRead.status == TranscriptHydrationLoading {
-						return "loading…"
+						return l10n.T("loading…")
 					}
 					if locatedRead.text != nil {
 						return *locatedRead.text
 					}
-					return "message not available"
+					return l10n.T("message not available")
 				}
 			case core.NotificationMessageSourceLastAgentMessage:
 				if detail != nil && detail.lastAgentMessage != nil {
@@ -272,19 +273,19 @@ func (d *DashboardState) notificationMessage(sessionID string, level AttentionLe
 		if session := d.state.Get().Sessions.GetShared(sessionID); session != nil && session.LastError != nil {
 			return *session.LastError
 		}
-		return "Session failed"
+		return l10n.T("Session failed")
 	case AttentionLevelUnreachable:
-		return "The session's worker cannot be reached."
+		return l10n.T("The session's worker cannot be reached.")
 	case AttentionLevelUnread:
 		if detail != nil && detail.unreadInterruptions > 0 {
-			return "Work was interrupted"
+			return l10n.T("Work was interrupted")
 		}
 	default:
 	}
 	if detail != nil && detail.lastAgentMessage != nil {
 		return *detail.lastAgentMessage
 	}
-	return "Finished"
+	return l10n.T("Finished")
 }
 
 // notifyReviewViews yields each review view by reference, for
@@ -321,8 +322,7 @@ func (d *DashboardState) ReportSessionUnreachable(sessionID string) {
 	if _, reported := d.unreachableNotices[sessionID]; reported {
 		return
 	}
-	name := d.sessionNoticeName(sessionID)
-	text := name + " cannot be reached. The log has the worker's details."
+	text := l10n.F("Session %s cannot be reached. The log has the worker's details.", d.sessionNoticeTitle(sessionID))
 	d.SetNotice(text)
 	if d.unreachableNotices == nil {
 		d.unreachableNotices = map[string]string{}
@@ -351,20 +351,19 @@ func (d *DashboardState) ReportSessionReachable(sessionID string) {
 		return
 	}
 	delete(d.unreachableNotices, sessionID)
-	name := d.sessionNoticeName(sessionID)
-	d.ReplaceNoticeIf(text, name+" is reachable again.")
+	d.ReplaceNoticeIf(text, l10n.F("Session %s is reachable again.", d.sessionNoticeTitle(sessionID)))
 }
 
 // ReportOpenFailure reports that a session could not be opened, naming it,
 // so a failure from a restored pane says which of its sessions it was
 // about.
 func (d *DashboardState) ReportOpenFailure(sessionID string, errorText string) {
-	name := d.sessionNoticeName(sessionID)
-	detach := ""
+	name := d.sessionNoticeTitle(sessionID)
 	if key, ok := d.FirstKeyLabel(CommandIdQuitDetach); ok {
-		detach = " " + key + " quits."
+		d.SetNotice(l10n.F("Could not open Session %s: %s. Press Enter in Sessions to retry, or select another session. %s quits.", name, errorText, key))
+		return
 	}
-	d.SetNotice(fmt.Sprintf("Could not open %s: %s. Press Enter in Sessions to retry, or select another session.%s", name, errorText, detach))
+	d.SetNotice(l10n.F("Could not open Session %s: %s. Press Enter in Sessions to retry, or select another session.", name, errorText))
 }
 
 // sessionHasNoWorker reports whether sessionID is not running and no
@@ -419,7 +418,13 @@ func (d *DashboardState) ReleaseSuspendedPane(pane PaneId, sessionID string) {
 // sessionNoticeName is "Session" and the shared notice name, cut to fit a
 // notice. See core's StateState.SessionNoticeName.
 func (d *DashboardState) sessionNoticeName(sessionID string) string {
-	return "Session " + FitSessionName(d.state.Get().SessionNoticeName(sessionID), NoticeNameCells)
+	return l10n.F("Session %s", d.sessionNoticeTitle(sessionID))
+}
+
+// sessionNoticeTitle is the shared notice name alone, cut to fit a notice,
+// for a sentence that says "Session" itself so a translation can word it.
+func (d *DashboardState) sessionNoticeTitle(sessionID string) string {
+	return FitSessionName(d.state.Get().SessionNoticeName(sessionID), NoticeNameCells)
 }
 
 // TerminalTitle is the terminal title the host should show: `mj` alone when
@@ -447,20 +452,23 @@ func (d *DashboardState) TerminalTitle() (string, bool) {
 		default:
 		}
 	}
-	title := "mj"
-	for _, count := range []struct {
-		count int
-		word  string
-	}{
-		{failed, "failed"},
-		{unreachable, "unreachable"},
-		{waiting, "waiting"},
-		{important, "important"},
-		{unread, "unread"},
-	} {
-		if count.count > 0 {
-			title += fmt.Sprintf(" · %d %s", count.count, count.word)
-		}
+	// Each count is its own message: a language may make the word agree
+	// with the number.
+	parts := []string{"mj"}
+	if failed > 0 {
+		parts = append(parts, l10n.Count(failed, "%d failed", "%d failed", failed))
 	}
-	return title, true
+	if unreachable > 0 {
+		parts = append(parts, l10n.Count(unreachable, "%d unreachable", "%d unreachable", unreachable))
+	}
+	if waiting > 0 {
+		parts = append(parts, l10n.Count(waiting, "%d waiting", "%d waiting", waiting))
+	}
+	if important > 0 {
+		parts = append(parts, l10n.Count(important, "%d important", "%d important", important))
+	}
+	if unread > 0 {
+		parts = append(parts, l10n.Count(unread, "%d unread", "%d unread", unread))
+	}
+	return strings.Join(parts, " · "), true
 }
