@@ -588,9 +588,11 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		if view != nil && view.Materialized != nil {
 			materialized = view.Materialized.Get()
 		}
+		session.LastAgentTextAtMs = nil
 		session.LastActivityAtMs = nil
 		if materialized != nil {
 			session.LastActivityAtMs = clonedPointer(materialized.LastActivityAtMs)
+			session.LastAgentTextAtMs = clonedPointer(materialized.LastAgentTextAtMs)
 		}
 		session.QueuedPrompts = nil
 		if materialized != nil {
