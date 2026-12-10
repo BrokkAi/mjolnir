@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -49,10 +50,14 @@ var pluralNames = [pluralForms]string{
 // catalogFile is a catalog as it is stored. A message's value is its
 // translation, or for a counted message an object of plural category to
 // translation.
+//
+// A message used in a context (Tc) is written under "contexts", by context
+// and then by message.
 type catalogFile struct {
-	Language string                     `json:"language"`
-	Name     string                     `json:"name"`
-	Messages map[string]json.RawMessage `json:"messages"`
+	Language string                                `json:"language"`
+	Name     string                                `json:"name"`
+	Messages map[string]json.RawMessage            `json:"messages"`
+	Contexts map[string]map[string]json.RawMessage `json:"contexts"`
 }
 
 // catalogs is every language's catalog, in tag order. The files are part of
@@ -105,7 +110,16 @@ func parseCatalog(data []byte) (*catalog, error) {
 		messages: make(map[Text]string, len(file.Messages)),
 		forms:    map[Text][pluralForms]string{},
 	}
-	for key, raw := range file.Messages {
+	entries := maps.Clone(file.Messages)
+	if entries == nil {
+		entries = map[string]json.RawMessage{}
+	}
+	for context, messages := range file.Contexts {
+		for message, raw := range messages {
+			entries[context+contextSeparator+message] = raw
+		}
+	}
+	for key, raw := range entries {
 		var text string
 		if json.Unmarshal(raw, &text) == nil {
 			parsed.messages[Text(key)] = text

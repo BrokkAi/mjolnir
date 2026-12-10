@@ -1,4 +1,10 @@
 {
+  "contexts": {
+    "sub-agent policy": {
+      "Native": "Nativos",
+      "None": "Nenhum"
+    }
+  },
   "language": "pt-BR",
   "messages": {
     " · %d of %d working": " · %d de %d trabalhando",
@@ -102,7 +108,6 @@
     "Move the selected session, and its sub-agents, to another workspace, after you confirm.": "Mover a sessão selecionada, e seus subagentes, para outro espaço de trabalho, depois da sua confirmação.",
     "Move this decision behind the others on the Priority Decisions tab.": "Mover esta decisão para trás das outras na aba Decisões de Prioridade.",
     "Move…": "Mover…",
-    "Native": "Nativos",
     "Native agents are owned by their parent session": "Agentes nativos pertencem à sessão pai",
     "Next card": "Próximo cartão",
     "Next message": "Próxima mensagem",
@@ -113,7 +118,6 @@
     "No active workspace": "Nenhum espaço de trabalho ativo",
     "No dismissible notification is active": "Não há notificação ativa que possa ser dispensada",
     "No matching command": "Nenhum comando correspondente",
-    "None": "Nenhum",
     "Nothing to cancel": "Nada a cancelar",
     "Open": "Abrir",
     "Open every running session, in every workspace, on one list. The tabs to its right list the sessions that can be resumed, imported, or restored from the search index.": "Abrir todas as sessões em execução, de todos os espaços de trabalho, em uma única lista. As abas à direita listam as sessões que podem ser retomadas, importadas ou restauradas a partir do índice de pesquisa.",

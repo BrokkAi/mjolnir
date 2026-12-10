@@ -24,35 +24,78 @@ import (
 // Text is an English message shown to a person, or a format string for one.
 type Text string
 
-// T is message in the active language.
-func T(message Text) string {
-	if catalog := active.Load(); catalog != nil {
-		if text := catalog.messages[message]; text != "" {
+// contextSeparator joins a context and a message into one catalog key, as
+// gettext does; a catalog file writes such a message under "contexts".
+const contextSeparator = "\x04"
+
+// Localizer translates into one language. The package functions translate
+// into the process's active language, which is right for anything this
+// process draws for its own user. Code that draws for someone else — the
+// daemon rendering a browser's settings page — takes a Localizer for that
+// person's language instead, so no request changes another's language.
+type Localizer struct {
+	// catalog is nil for English.
+	catalog *catalog
+}
+
+// Current is the translator of the process's active language.
+func Current() Localizer { return Localizer{catalog: active.Load()} }
+
+// For is the translator of a language; one without a catalog is English.
+func For(language Language) Localizer {
+	for _, catalog := range catalogs() {
+		if catalog.language == language {
+			return Localizer{catalog: catalog}
+		}
+	}
+	return Localizer{}
+}
+
+// Language is the language l translates into.
+func (l Localizer) Language() Language {
+	if l.catalog == nil {
+		return English
+	}
+	return l.catalog.language
+}
+
+// T is message in l's language.
+func (l Localizer) T(message Text) string {
+	if l.catalog != nil {
+		if text := l.catalog.messages[message]; text != "" {
 			return text
 		}
 	}
 	return string(message)
 }
 
-// T is the message in the active language. It is for a message held in a
-// table, which must be translated where it is drawn: the table outlives a
-// change of language.
-func (message Text) T() string { return T(message) }
-
-// F formats args with format in the active language.
-func F(format Text, args ...any) string {
-	return fmt.Sprintf(T(format), args...)
+// Tc is message in l's language, as it reads in context. A context tells
+// apart two uses of the same English that another language words
+// differently: "None" for a policy and for a list of files may need two
+// genders. The context is never shown.
+func (l Localizer) Tc(context string, message Text) string {
+	if l.catalog != nil {
+		if text := l.catalog.messages[Text(context+contextSeparator+string(message))]; text != "" {
+			return text
+		}
+	}
+	return string(message)
 }
 
-type integer interface {
-	~int | ~int8 | ~int16 | ~int32 | ~int64 |
-		~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~uintptr
+// F formats args with format in l's language.
+func (l Localizer) F(format Text, args ...any) string {
+	return fmt.Sprintf(l.T(format), args...)
+}
+
+// Fc formats args with format in l's language, as it reads in context.
+func (l Localizer) Fc(context string, format Text, args ...any) string {
+	return fmt.Sprintf(l.Tc(context, format), args...)
 }
 
 // Count formats args with the form of a message that agrees with n: one for
 // English's singular, other for its plural, and in another language whichever
 // of its plural forms n takes. n is not formatted unless it is also in args.
-func Count[N integer](n N, one, other Text, args ...any) string {
+func (l Localizer) Count(n int64, one, other Text, args ...any) string {
 	if n < 0 {
 		n = -n
 	}
@@ -60,15 +103,52 @@ func Count[N integer](n N, one, other Text, args ...any) string {
 	if n == 1 {
 		form = string(one)
 	}
-	if catalog := active.Load(); catalog != nil {
-		forms := catalog.forms[one]
-		if translated := forms[pluralForm(catalog.tag, uint64(n))]; translated != "" {
+	if l.catalog != nil {
+		forms := l.catalog.forms[one]
+		if translated := forms[pluralForm(l.catalog.tag, uint64(n))]; translated != "" {
 			form = translated
 		} else if translated := forms[plural.Other]; translated != "" {
 			form = translated
 		}
 	}
 	return fmt.Sprintf(form, args...)
+}
+
+// T is message in the active language.
+func T(message Text) string { return Current().T(message) }
+
+// T is the message in the active language. It is for a message held in a
+// table, which must be translated where it is drawn: the table outlives a
+// change of language.
+func (message Text) T() string { return T(message) }
+
+// Tc is message in the active language, as it reads in context (see
+// Localizer.Tc).
+func Tc(context string, message Text) string { return Current().Tc(context, message) }
+
+// F formats args with format in the active language.
+func F(format Text, args ...any) string { return Current().F(format, args...) }
+
+// Fc formats args with format in the active language, as it reads in
+// context.
+func Fc(context string, format Text, args ...any) string {
+	return Current().Fc(context, format, args...)
+}
+
+type integer interface {
+	~int | ~int8 | ~int16 | ~int32 | ~int64 |
+		~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~uintptr
+}
+
+// Count is Localizer.Count in the active language, for any integer type.
+func Count[N integer](n N, one, other Text, args ...any) string {
+	// A count past the range of int64 takes the plural form of the largest
+	// int64, which every language's rules treat as they treat n.
+	count := int64(n)
+	if n > 0 && count < 0 {
+		count = 1<<63 - 1
+	}
+	return Current().Count(count, one, other, args...)
 }
 
 // pluralForm is the CLDR plural category a whole number takes in a language.
@@ -189,13 +269,7 @@ func apply() {
 	if state.choice == "" || state.choice == Auto {
 		chosen = fromEnvironment(state.environment)
 	}
-	for _, catalog := range catalogs() {
-		if catalog.language == chosen {
-			active.Store(catalog)
-			return
-		}
-	}
-	active.Store(nil)
+	active.Store(For(chosen).catalog)
 }
 
 // fromEnvironment is the first locale the environment prefers that one of

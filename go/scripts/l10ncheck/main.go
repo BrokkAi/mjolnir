@@ -38,14 +38,17 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 
 	"golang.org/x/tools/go/packages"
 )
 
 const (
 	l10nPackage = "github.com/BrokkAi/mjolnir/go/internal/l10n"
-	catalogDir  = "internal/l10n/catalogs"
-	sourceFile  = "source.json"
+	// contextSeparator joins a context and a message, as l10n.Tc does.
+	contextSeparator = "\x04"
+	catalogDir       = "internal/l10n/catalogs"
+	sourceFile       = "source.json"
 )
 
 // entry is one message of the source.
@@ -174,10 +177,34 @@ func (c *collector) call(pkg *packages.Package, path string, call *ast.CallExpr,
 		return
 	}
 	function := callee(info, call)
-	if function == nil || function.Pkg() == nil || function.Pkg().Path() != l10nPackage {
+	// The package's own wrappers pass their parameters on.
+	if function == nil || function.Pkg() == nil || function.Pkg().Path() != l10nPackage || pkg.PkgPath == l10nPackage {
 		return
 	}
 	switch function.Name() {
+	case "Tc", "Fc":
+		if len(call.Args) < 2 {
+			return
+		}
+		context := info.Types[call.Args[0]]
+		message, isText := textConstant(info, call.Args[1])
+		if context.Value == nil || context.Value.Kind() != constant.String || !isText {
+			c.problems[fmt.Sprintf("%s: l10n.%s needs its context and message as constants", at(), function.Name())] = true
+			return
+		}
+		name := constant.StringVal(context.Value)
+		if name == "" || strings.Contains(name, contextSeparator) {
+			c.problems[fmt.Sprintf("%s: the context %q must be a nonempty name", at(), name)] = true
+			return
+		}
+		handled[call.Args[1]] = true
+		e := c.entry(name+contextSeparator+message, path)
+		e.plain = true
+		if function.Name() == "Fc" && !call.Ellipsis.IsValid() {
+			if want := argumentCount(message); want != len(call.Args)-2 {
+				c.problems[fmt.Sprintf("%s: the format %q takes %d arguments and the call passes %d", at(), message, want, len(call.Args)-2)] = true
+			}
+		}
 	case "F":
 		if len(call.Args) == 0 {
 			return
@@ -304,7 +331,7 @@ func (c *collector) reconcile(update bool) ([]string, error) {
 		}
 		source[key] = described
 	}
-	sourceBytes, err := encode(map[string]any{"messages": source})
+	sourceBytes, err := encode(nest(source))
 	if err != nil {
 		return nil, err
 	}
@@ -332,12 +359,21 @@ func (c *collector) reconcile(update bool) ([]string, error) {
 			return nil, err
 		}
 		var file struct {
-			Language string         `json:"language"`
-			Name     string         `json:"name"`
-			Messages map[string]any `json:"messages"`
+			Language string                    `json:"language"`
+			Name     string                    `json:"name"`
+			Messages map[string]any            `json:"messages"`
+			Contexts map[string]map[string]any `json:"contexts"`
 		}
 		if err := json.Unmarshal(existing, &file); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if file.Messages == nil {
+			file.Messages = map[string]any{}
+		}
+		for context, messages := range file.Contexts {
+			for message, value := range messages {
+				file.Messages[context+contextSeparator+message] = value
+			}
 		}
 		messages := map[string]any{}
 		var added, removed []string
@@ -361,7 +397,9 @@ func (c *collector) reconcile(update bool) ([]string, error) {
 				removed = append(removed, key)
 			}
 		}
-		rewritten, err := encode(map[string]any{"language": file.Language, "name": file.Name, "messages": messages})
+		catalog := nest(messages)
+		catalog["language"], catalog["name"] = file.Language, file.Name
+		rewritten, err := encode(catalog)
 		if err != nil {
 			return nil, err
 		}
@@ -372,10 +410,10 @@ func (c *collector) reconcile(update bool) ([]string, error) {
 		sort.Strings(added)
 		sort.Strings(removed)
 		for _, key := range added {
-			differences = append(differences, fmt.Sprintf("%s: lacks %q", label, key))
+			differences = append(differences, fmt.Sprintf("%s: lacks %s", label, describe(key)))
 		}
 		for _, key := range removed {
-			differences = append(differences, fmt.Sprintf("%s: has %q, which the source no longer has", label, key))
+			differences = append(differences, fmt.Sprintf("%s: has %s, which the source no longer has", label, describe(key)))
 		}
 		if len(added)+len(removed) == 0 {
 			differences = append(differences, label+" is not in the canonical layout")
@@ -390,6 +428,33 @@ func (c *collector) reconcile(update bool) ([]string, error) {
 		return nil, nil
 	}
 	return differences, nil
+}
+
+// nest is the file form of a set of entries: plain messages under
+// "messages", and messages used in a context under "contexts", by context.
+func nest(entries map[string]any) map[string]any {
+	messages := map[string]any{}
+	contexts := map[string]map[string]any{}
+	for key, value := range entries {
+		context, message, found := strings.Cut(key, contextSeparator)
+		if !found {
+			messages[key] = value
+			continue
+		}
+		if contexts[context] == nil {
+			contexts[context] = map[string]any{}
+		}
+		contexts[context][message] = value
+	}
+	return map[string]any{"messages": messages, "contexts": contexts}
+}
+
+// describe names a catalog key for a person.
+func describe(key string) string {
+	if context, message, found := strings.Cut(key, contextSeparator); found {
+		return fmt.Sprintf("%q in the context %q", message, context)
+	}
+	return fmt.Sprintf("%q", key)
 }
 
 // encode is the one layout of a catalog file: keys sorted, two-space
