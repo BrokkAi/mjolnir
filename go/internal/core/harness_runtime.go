@@ -818,6 +818,20 @@ type HarnessPin struct {
 	DisplayVersion string
 	Entrypoint     string
 	CLIEntrypoint  string
+	// LazyHelpers are the base names of executables this harness spawns
+	// lazily for itself (on first use, after its session is configured),
+	// from inside this install. The work-facts scan trusts only these
+	// names as provenance that a late process is the harness's own; an
+	// agent shell can exec any other installed binary (a nested
+	// `codex exec`) and that stays the agent's work.
+	LazyHelpers []string
+}
+
+// LazyHelperExecutables are the declared lazy-helper executable base
+// names for this harness (see HarnessPin.LazyHelpers); nil for harnesses
+// with none known.
+func (kind HarnessKind) LazyHelperExecutables() []string {
+	return Pin(kind).LazyHelpers
 }
 
 func Pin(kind HarnessKind) HarnessPin {
@@ -832,7 +846,9 @@ func Pin(kind HarnessKind) HarnessPin {
 		return HarnessPin{InstallID: "muse-native-1.4.28-R10562.1", DisplayVersion: "Muse Code 1.4.28-R10562.1 (native ACP)", Entrypoint: "bin/muse", CLIEntrypoint: "bin/muse"}
 	case HarnessKindCodex:
 		// pkg2: require a runnable CLI even when npm reports success.
-		return HarnessPin{InstallID: "brokkai-codex-acp-1.15.1_codex-0.170.0_pkg2", DisplayVersion: "@brokkai/codex-acp 1.15.1 + codex 0.170.0", Entrypoint: "node_modules/.bin/codex-acp", CLIEntrypoint: CodexCLIEntrypoint}
+		// LazyHelpers: codex spawns its code-mode host beside the CLI on
+		// the first exec tool call, long after configuration.
+		return HarnessPin{InstallID: "brokkai-codex-acp-1.15.1_codex-0.170.0_pkg2", DisplayVersion: "@brokkai/codex-acp 1.15.1 + codex 0.170.0", Entrypoint: "node_modules/.bin/codex-acp", CLIEntrypoint: CodexCLIEntrypoint, LazyHelpers: []string{"codex-code-mode-host"}}
 	case HarnessKindClaude:
 		// pkg2 approved the native install script. pkg3 requires the
 		// installed CLI to run before issuing a receipt.

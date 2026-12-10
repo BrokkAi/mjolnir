@@ -461,6 +461,7 @@ type fakeChild struct {
 // mu guards the plain fields; the counters and flags Rust keeps in atomics
 // are atomics here too. No call holds mu across a gate or another call.
 type fakeEnvironment struct {
+	ReviewEnvironmentDefaults
 	mu                         sync.Mutex
 	children                   []fakeChild
 	childRelations             []ReviewerChildRelation
@@ -708,6 +709,66 @@ func (e *fakeEnvironment) ReviewRefusal(string) error {
 		return nil
 	}
 	return errors.New(*e.reviewRefusal)
+}
+
+func (e *fakeEnvironment) RespondReviewCheckinDecision(in store.RespondDecisionInput, state *core.TurnReviewState) (store.RespondDecisionOutcome, error) {
+	if state != nil {
+		if err := e.SaveState(in.SessionID, state); err != nil {
+			return store.RespondDecisionOutcome{}, err
+		}
+	}
+	return store.RespondDecisionOutcome{}, nil
+}
+func (e *fakeEnvironment) CommitSupervisorCheckin(session string, state *core.TurnReviewState) ([]string, error) {
+	updated := cloneTurnReviewState(*state)
+	roots := updated.RecordSupervisorCheckinRoots()
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	if err := e.SaveState(session, &updated); err != nil {
+		return nil, err
+	}
+	return roots, nil
+}
+func (e *fakeEnvironment) DeliverVerdict(session, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (map[string]core.ReviewChainState, error) {
+	updated := cloneTurnReviewState(*state)
+	chains := make(map[string]core.ReviewChainState)
+	for i, event := range events {
+		if body, ok := event.Body.(core.MailboxEventBodyReviewVerdict); ok {
+			if findings, ok := body.Verdict.(core.ReviewVerdictFindings); ok && findings.Evidence.Checkin != nil && findings.Evidence.ChainRound != nil {
+				prior, exists := updated.ReviewChains[body.Repository]
+				if !exists || prior.Round != *findings.Evidence.ChainRound || !prior.IsArmed() {
+					findings.Evidence.Checkin = nil
+					findings.Evidence.CheckinDecisionIDs = nil
+					body.Verdict = findings
+					event.Body = body
+					events[i] = event
+					continue
+				}
+				id := core.ReviewCheckinDecisionID(reviewID, body.Repository)
+				target := core.ReviewCheckinTargetUser
+				findings.Evidence.CheckinDecisionIDs = map[string]string{body.Repository: id}
+				body.Verdict = findings
+				event.Body = body
+				events[i] = event
+				if chain, ok := updated.ReviewChains[body.Repository]; ok && chain.Round == *findings.Evidence.ChainRound && chain.IsArmed() {
+					chain.CheckinDecisionID = &id
+					chain.CheckinTarget = &target
+					updated.ReviewChains[body.Repository] = chain
+					chains[body.Repository] = chain
+				}
+			}
+		}
+	}
+	if err := e.CloseReview(session, reviewID, &updated, resolution); err != nil {
+		return nil, err
+	}
+	for _, event := range events {
+		if err := e.EnqueueVerdict(session, &event); err != nil {
+			return nil, err
+		}
+	}
+	return chains, nil
 }
 
 // EnqueueVerdict implements ReviewEnvironment.

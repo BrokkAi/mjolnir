@@ -953,6 +953,22 @@ func (r *RuntimeState) subagentReportParentIDs() []string {
 	})
 }
 
+// The parents with a child that is not cleanly stopped whose own session may
+// have a worker running. Such a parent holds a queue of messages to its
+// children that no store write records, so its reports are reconciled on
+// every sweep, not only when a child's stored inputs change.
+func (r *RuntimeState) subagentReportLiveParentIDs() []string {
+	return withOwner(r, func(owner *runtimeStateOwner) []string {
+		var live []string
+		for parent := range owner.indexes.reportParents.Keys() {
+			if record, found := owner.controller().State.Sessions.Get(parent); found && recordMayBeRunning(record.State) {
+				live = append(live, parent)
+			}
+		}
+		return live
+	})
+}
+
 // A record publication is visible before its writer reply. Refreshing at
 // this boundary ensures every decision observes that publication together
 // with control ownership, even before the background subscriber wakes up.

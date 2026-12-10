@@ -999,6 +999,19 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 					options := "When you form options, look for: a structural change that removes the whole category of recurring findings by design, not one more patch per case; a simpler design that accepts a stated limitation in rare corner cases; paths that are almost the same and could become one shared path; and a clean subset that could be pushed first while the tricky pieces keep iterating."
 					switch *evidence.Checkin {
 					case ReviewCheckinTargetUser:
+						if len(evidence.CheckinDecisionIDs) != 0 {
+							roots := make([]string, 0, len(evidence.CheckinDecisionIDs))
+							for root := range evidence.CheckinDecisionIDs {
+								roots = append(roots, root)
+							}
+							slices.Sort(roots)
+							cards := make([]string, 0, len(roots))
+							for _, root := range roots {
+								cards = append(cards, fmt.Sprintf("%s: %s", root, evidence.CheckinDecisionIDs[root]))
+							}
+							footer = fmt.Sprintf("%s the user answers the check-in card. Freeze edits to the paused roots. %s Enrich each existing card using `append_decision_context` with recurring findings and your recommendation: %s. Continue independent work on other worktrees, subagents, or disjoint tasks while waiting.", prefix, options, strings.Join(cards, "; "))
+							break
+						}
 						footer = fmt.Sprintf("%s the user replies. Do not patch further or start a redesign on your own. Review the recurring findings across rounds. %s Report the evidence and options to the user (even if you judge a design rethink is required), ask for approval on how to proceed, and end your turn with that report (an answer to a question tool does not resume reviews).", prefix, options)
 					case ReviewCheckinTargetParent:
 						footer = fmt.Sprintf("%s your parent replies. Do not patch further or start a redesign on your own. Wait for or close any running workers. %s Summarize the recurring findings, evidence, and recommendation (even if you judge a design rethink is required), and call `handback` to check in with your parent agent for approval.", prefix, options)

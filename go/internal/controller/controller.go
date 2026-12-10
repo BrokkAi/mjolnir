@@ -340,7 +340,7 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 			return "", QuickBundleFailureInvalidSource{Value: err}
 		}
 		if old, ok := previous[id]; ok {
-			if current, found := config.Bundles[id]; !found || !reflect.DeepEqual(current, old) {
+			if current, found := config.Bundles[id]; !found || !current.SameRepositoryDefinition(old) {
 				accepted, err := mjimport.Snapshot(&old, projectCatalogExecutor(), true)
 				if err != nil {
 					return "", err
@@ -407,7 +407,7 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 					}
 				}
 			}
-			config.Bundles[canonical] = cloneBundle(saved.Bundle)
+			config.ReplaceBundle(canonical, cloneBundle(saved.Bundle), id)
 			delete(config.Bundles, id)
 			config.Images.ConsolidateBundle(id, canonical)
 			if !preserveSaved {
@@ -553,7 +553,7 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 			}
 		}
 		bundle.Repositories = repositories
-		config.Bundles[existing] = bundle
+		config.ReplaceBundle(existing, bundle)
 		return existing, nil
 	}
 
@@ -581,10 +581,10 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		_, used := updated.Bundles[candidate]
 		return used
 	})
-	updated.Bundles[bundleID] = core.ProjectBundle{
+	updated.ReplaceBundle(bundleID, core.ProjectBundle{
 		PrimaryRepo:  primaryRepo,
 		Repositories: repositories,
-	}
+	})
 	if err := updated.Validate(); err != nil {
 		return "", err
 	}

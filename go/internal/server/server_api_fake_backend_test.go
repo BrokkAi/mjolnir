@@ -390,8 +390,10 @@ type FakeBackend struct {
 	// dashboardBackend, when set, is the DashboardBackend instead of the
 	// profile backend fake (Go-only: a test that needs the dashboard
 	// operations answered).
-	dashboardBackend     DashboardBackend
-	bundleCalls          *async.MpscSender[BundleCall]
+	dashboardBackend DashboardBackend
+	bundleCalls      *async.MpscSender[BundleCall]
+	// bundleSizes is the live-config sizes BundleContainerSize answers.
+	bundleSizes          map[string]*core.HostContainerSize
 	purgeCalls           *async.MpscSender[PurgeCall]
 	wikiRestoreRequests  recorder[client.WikiRestoreRequest]
 	nativeHistoryCursors recorder[*NativeAgentHistoryCursor]
@@ -614,6 +616,10 @@ func (b *FakeBackend) PurgeUntracked(ctx context.Context, request PurgeUntracked
 		return InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure]{}, unavailable()
 	}
 	return result, nil
+}
+
+func (b *FakeBackend) BundleContainerSize(ctx context.Context, bundleID string) (*core.HostContainerSize, error) {
+	return b.bundleSizes[bundleID], nil
 }
 
 func (b *FakeBackend) WikiRestore(ctx context.Context, request client.WikiRestoreRequest) (*client.RegisteredSession, error) {

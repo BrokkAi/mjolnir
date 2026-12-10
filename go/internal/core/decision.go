@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -133,6 +134,53 @@ type DecisionCard struct {
 // Round-3 design-fragility check-in gate.
 func (c DecisionCard) IsReviewCheckin() bool {
 	return c.Kind == DecisionCardKindReviewCheckin
+}
+
+func ReviewCheckinDecisionID(reviewID, root string) string {
+	sum := sha256.Sum256([]byte(reviewID + "\x00" + root))
+	return fmt.Sprintf("dec_review_%x", sum[:8])
+}
+
+func ReviewCheckinDefaultOptions() []DecisionOption {
+	return []DecisionOption{
+		{ID: "continue", Label: "Continue", Consequence: "Continue fixing findings on the current approach."},
+		{ID: "redesign", Label: "Redesign", Consequence: "Pause and simplify or redesign the approach."},
+		{ID: "subset", Label: "Push a clean subset", Consequence: "Push a clean subset first while tricky pieces iterate."},
+	}
+}
+
+func ValidateDecisionResponse(c DecisionCard, kind DecisionResponseKind, optionID, note string, resolvedAtMs int64) (MailboxEvent, error) {
+	switch kind {
+	case DecisionResponseKindOption:
+		found := false
+		for _, o := range c.Options {
+			if o.ID == optionID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return MailboxEvent{}, fmt.Errorf("invalid option")
+		}
+	case DecisionResponseKindNote:
+		if optionID != "" || strings.TrimSpace(note) == "" {
+			return MailboxEvent{}, fmt.Errorf("invalid note")
+		}
+	case DecisionResponseKindDismiss:
+		if c.IsReviewCheckin() {
+			return MailboxEvent{}, fmt.Errorf("invalid dismissal: review check-in cards cannot be dismissed")
+		}
+		if optionID != "" || note != "" {
+			return MailboxEvent{}, fmt.Errorf("invalid dismissal")
+		}
+	default:
+		return MailboxEvent{}, fmt.Errorf("invalid response kind")
+	}
+	event := DecisionResponseMailboxEvent(c, kind, optionID, note, resolvedAtMs)
+	if err := ValidateDecisionResponseBudget(event); err != nil {
+		return MailboxEvent{}, err
+	}
+	return event, nil
 }
 
 // decisionHiddenSessionStates are the session states whose open cards are

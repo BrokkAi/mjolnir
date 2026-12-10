@@ -857,9 +857,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions · /needle × ─────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: needle ___  1 more ││                                                                                            │
 │? Syncing session index…                    ││                                                                                            │
-│? Priority (1)                              ││                                                                                            │
+│? Priority                         1 session││                                                                                            │
+│  <age>     unrelated title                 ││                                                                                            │
 │No sessions match · Esc clears the filter   ││                                                                                            │
-│                                            ││                                                                                            │
 │                                            ││                                                                                            │
 │                                            ││                                      ✦  M J O L N I R                                      │
 │                                            ││                                                                                            │
@@ -899,7 +899,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                                      │
 │New Open    1 more││                                                                                                                      │
 │? Syncing session…││                                                                                                                      │
-│? Priority (1)    ││                                                                                                                      │
+│? Priority       1││                                                                                                                      │
 │No sessions match ││                                                                                                                      │
 │· Esc clears the  ││                                                                                                                      │
 │filter            ││                                                                                                                      │
@@ -983,7 +983,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                                      │
 │New Open    1 more││                                                                                                                      │
 │? Syncing session…││                                                                                                                      │
-│? Priority (1)    ││                                                                                                                      │
+│? Priority       1││                                                                                                                      │
 │No sessions match ││                                                                                                                      │
 │· Esc clears the  ││       ╭ × Resume · 1/3 profile (cross-harness supported) ────────────────────────────────╮                           │
 │filter            ││       │                                                                                  │                           │

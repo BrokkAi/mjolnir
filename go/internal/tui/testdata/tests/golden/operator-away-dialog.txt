@@ -5,21 +5,21 @@
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
 │? Prior  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
-│hel ───  │                                                                              │         │
-│  ? Exp  │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
-│  Quest  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │         │
-│  │ Cho  │                       ║     ██████  █████   █████     ╱━━                    │         │
-│  │      │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
-│         │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
-│  ? Cla  │                                                                              │         │
-│  Quest  │   While you are away, an agent that asks a question or needs permission is   │         │
-│  │ I n  │  told that you are away and asked to do other useful work first. If it asks  │         │
-│  │      │               the same thing again, the request waits for you.               │         │
+│  5m ag  │                                                                              │         │
+│hel ───  │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
+│  ? Exp  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │         │
+│  Quest  │                       ║     ██████  █████   █████     ╱━━                    │         │
+│  │ Cho  │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
+│  │      │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
 │         │                                                                              │         │
-│  ○ Ord  │                             Waiting for you:                                 │  ───────╯
-│  Idle   │                               Explicit question                              │  ───────╮
-│  │ I n  │                               Classifier failure                             │         │
-│  │      │                               Classifier question                            │  en.    │
+│  ? Cla  │   While you are away, an agent that asks a question or needs permission is   │         │
+│  Quest  │  told that you are away and asked to do other useful work first. If it asks  │         │
+│  │ I n  │               the same thing again, the request waits for you.               │         │
+│  │      │                                                                              │         │
+│         │                             Waiting for you:                                 │  ───────╯
+│  ○ Ord  │                               Explicit question                              │  ───────╮
+│  Idle   │                               Classifier failure                             │         │
+│  │ I n  │                               Classifier question                            │  en.    │
 ╰───────  │                                                                              │  ───────╯
 ╭ Target  │                        Close this window to come back.                       │   ▁   ▄ ╮
 │  Host   │                                                                              │         │
@@ -38,21 +38,21 @@
 ╭ Sessio                                                                                           │
 │ Create                                                                                           │
 │? Prior  ╭ ×  AFK  ─────────────────────────────────────────────────────────────────────╮         │
-│hel ───  │                                                                              │         │
-│  ○ Exp  │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
-│  Idle   │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │         │
-│  │ I n  │                       ║     ██████  █████   █████     ╱━━                    │         │
-│  │      │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
-│         │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
-│  ? Cla  │                                                                              │         │
-│  Quest  │   While you are away, an agent that asks a question or needs permission is   │         │
-│  │ I n  │  told that you are away and asked to do other useful work first. If it asks  │         │
-│  │      │               the same thing again, the request waits for you.               │         │
+│  5m ag  │                                                                              │         │
+│hel ───  │                    ▟█████▙  ▄████▄  ██████  ██   ██     ╱╱                   │         │
+│  ○ Exp  │                    ▜█████▛  ██  ██  ██      ██  ██     ╱╱                    │         │
+│  Idle   │                       ║     ██████  █████   █████     ╱━━                    │         │
+│  │ I n  │                       ║     ██  ██  ██      ██  ██     ╱╱                    │         │
+│  │      │                       ▀     ██  ██  ██      ██   ██   ╱╱                     │         │
 │         │                                                                              │         │
-│  ○ Ord  │                             Waiting for you:                                 │  ───────╯
-│  Idle   │                               Classifier failure                             │  ───────╮
-│  │ I n  │                               Classifier question                            │         │
-│  │      │                                                                              │  en.    │
+│  ? Cla  │   While you are away, an agent that asks a question or needs permission is   │         │
+│  Quest  │  told that you are away and asked to do other useful work first. If it asks  │         │
+│  │ I n  │               the same thing again, the request waits for you.               │         │
+│  │      │                                                                              │         │
+│         │                             Waiting for you:                                 │  ───────╯
+│  ○ Ord  │                               Classifier failure                             │  ───────╮
+│  Idle   │                               Classifier question                            │         │
+│  │ I n  │                                                                              │  en.    │
 ╰───────  │                        Close this window to come back.                       │  ───────╯
 ╭ Target  │                                                                              │   ▁   ▄ ╮
 │  Host   │                                                                              │         │
@@ -104,21 +104,21 @@
 + Sessio                                                                                           |
 | Create                                                                                           |
 |? Prior  + x  AFK  ---------------------------------------------------------------------+         |
-|hel ---  |                                                                              |         |
-|  ? Exp  |                    .=====.  /####\  ######  ##   ##     //                   |         |
-|  Quest  |                    '==+=='  ##  ##  ##      ##  ##     //                    |         |
-|  | Cho  |                       |     ######  #####   #####     /==                    |         |
-|  |      |                       |     ##  ##  ##      ##  ##     //                    |         |
-|         |                      [_]    ##  ##  ##      ##   ##   //                     |         |
-|  ? Cla  |                                                                              |         |
-|  Quest  |   While you are away, an agent that asks a question or needs permission is   |         |
-|  | I n  |  told that you are away and asked to do other useful work first. If it asks  |         |
-|  |      |               the same thing again, the request waits for you.               |         |
+|  5m ag  |                                                                              |         |
+|hel ---  |                    .=====.  /####\  ######  ##   ##     //                   |         |
+|  ? Exp  |                    '==+=='  ##  ##  ##      ##  ##     //                    |         |
+|  Quest  |                       |     ######  #####   #####     /==                    |         |
+|  | Cho  |                       |     ##  ##  ##      ##  ##     //                    |         |
+|  |      |                      [_]    ##  ##  ##      ##   ##   //                     |         |
 |         |                                                                              |         |
-|  - Ord  |                             Waiting for you:                                 |  -------+
-|  Idle   |                               Explicit question                              |  -------+
-|  | I n  |                               Classifier failure                             |         |
-|  |      |                               Classifier question                            |  en.    |
+|  ? Cla  |   While you are away, an agent that asks a question or needs permission is   |         |
+|  Quest  |  told that you are away and asked to do other useful work first. If it asks  |         |
+|  | I n  |               the same thing again, the request waits for you.               |         |
+|  |      |                                                                              |         |
+|         |                             Waiting for you:                                 |  -------+
+|  - Ord  |                               Explicit question                              |  -------+
+|  Idle   |                               Classifier failure                             |         |
+|  | I n  |                               Classifier question                            |  en.    |
 +-------  |                                                                              |  -------+
 + Target  |                        Close this window to come back.                       |   -   = +
 |  Host   |                                                                              |         |

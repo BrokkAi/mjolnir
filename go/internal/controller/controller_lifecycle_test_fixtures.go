@@ -87,10 +87,7 @@ func StoppedPodmanCleanupController(sessionID string) Controller {
 		WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: volume},
 	}
 	config := core.DefaultConfig()
-	if config.Bundles == nil {
-		config.Bundles = map[string]core.ProjectBundle{}
-	}
-	config.Bundles[session.BundleID] = store.LocalBundle("/project")
+	config.ReplaceBundle(session.BundleID, store.LocalBundle("/project"))
 	if config.Targets == nil {
 		config.Targets = map[string]core.TargetTemplate{}
 	}

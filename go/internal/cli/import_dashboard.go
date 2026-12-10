@@ -425,7 +425,7 @@ func resolveBackgroundImportBundle(config *core.Config, transcript *mjimport.Cla
 	case mjimport.BundleResolutionExisting:
 		bundleID = string(resolved)
 	case mjimport.BundleResolutionSynthesized:
-		config.Bundles[resolved.ID] = resolved.Bundle
+		config.ReplaceBundle(resolved.ID, resolved.Bundle)
 		bundleID = resolved.ID
 	}
 	managedWorktree := core.ManagedWorktreeOptions{}
@@ -552,7 +552,7 @@ func importSessionFromProfile(
 		return nil, err
 	}
 	if imported.RemappedBundle != nil {
-		ctrl.Config.Bundles[imported.BundleID] = *imported.RemappedBundle
+		ctrl.Config.ReplaceBundle(imported.BundleID, *imported.RemappedBundle)
 	}
 	session := ctrl.State.Sessions.GetMut(imported.SessionID)
 	if session == nil {

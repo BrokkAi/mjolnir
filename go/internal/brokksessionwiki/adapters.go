@@ -148,6 +148,37 @@ func ParseSessionKey(adapter Adapter, key string) (*Session, error) {
 	return session, nil
 }
 
+// ResumableAdapter is a shared-store Adapter that can parse a session from
+// where its last committed index left off.
+type ResumableAdapter interface {
+	Adapter
+	// ParseKeyResuming parses key. committed is the cursor stored with the
+	// key's committed index rows, or nil. It returns the session (with
+	// KeptMessages set when it resumed) and the cursor to store with the
+	// rows written for it, or nil for none. The cursor is opaque to the
+	// indexer and is stored in the same transaction as the rows it
+	// describes, so a cursor the adapter is handed always matches the rows.
+	ParseKeyResuming(key string, committed []byte) (*Session, []byte, error)
+}
+
+// ParseSessionKeyResuming is ParseSessionKey for an adapter that can resume.
+// An adapter that cannot parses in full and stores no cursor.
+func ParseSessionKeyResuming(adapter Adapter, key string, committed []byte) (*Session, []byte, error) {
+	resumable, ok := adapter.(ResumableAdapter)
+	if !ok {
+		session, err := ParseSessionKey(adapter, key)
+		return session, nil, err
+	}
+	session, cursor, err := resumable.ParseKeyResuming(key, committed)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Only the messages after the kept rows are folded. A resumable adapter
+	// must keep the kept part free of unpaired tool call and result parts.
+	FoldToolParts(session)
+	return session, cursor, nil
+}
+
 // rootScope is the ReconcileScope for an adapter pinned to root: every key
 // under that directory, as a path prefix.
 func rootScope(root *string) (string, bool) {

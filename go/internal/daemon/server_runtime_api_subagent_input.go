@@ -672,14 +672,22 @@ func (a *ApiBackend) sessionMessageStartupReceipt(ctx context.Context, target st
 // worker queue is unknown while the parent has no session actor or its
 // actor has no snapshot yet; see [`InputProgress::queue_known`].
 func (a *ApiBackend) subagentInputProgress(ctx context.Context, parent string) (inputProgress, error) {
+	return a.subagentInputProgressAmong(ctx, parent, nil)
+}
+
+// subagentInputProgressAmong is subagentInputProgress with the mailbox's
+// part read for the given children only, or for every child when among is
+// nil. Each child's part is read from its own rows, so a child left out
+// only goes missing from the result.
+func (a *ApiBackend) subagentInputProgressAmong(ctx context.Context, parent string, among []string) (inputProgress, error) {
 	snapshot, found, err := a.subagentQueueSnapshot(ctx, parent)
 	if err != nil {
 		return inputProgress{}, err
 	}
 	if !found {
-		return a.inputProgressWithMailbox(ctx, parent, nil)
+		return a.inputProgressAmong(ctx, parent, nil, among)
 	}
-	return a.inputProgressWithMailbox(ctx, parent, &snapshot)
+	return a.inputProgressAmong(ctx, parent, &snapshot, among)
 }
 
 func (a *ApiBackend) subagentQueueSnapshot(ctx context.Context, parent string) (core.ManagedSessionSnapshot, bool, error) {
@@ -705,6 +713,12 @@ func (a *ApiBackend) subagentQueueSnapshot(ctx context.Context, parent string) (
 }
 
 func (a *ApiBackend) inputProgressWithMailbox(ctx context.Context, parent string, snapshot *core.ManagedSessionSnapshot) (inputProgress, error) {
+	return a.inputProgressAmong(ctx, parent, snapshot, nil)
+}
+
+// inputProgressAmong reads the mailbox's part for among, or for every child
+// of parent when among is nil.
+func (a *ApiBackend) inputProgressAmong(ctx context.Context, parent string, snapshot *core.ManagedSessionSnapshot, among []string) (inputProgress, error) {
 	// The snapshot that scheduled these tools includes preceding requests.
 	// The actor publishes completion updates; forcing a sync here would
 	// race the lease used to deliver those very completions.
@@ -721,9 +735,12 @@ func (a *ApiBackend) inputProgressWithMailbox(ctx context.Context, parent string
 		if err != nil {
 			return mailboxStatus{}, err
 		}
-		children, err := store.ListSubagentIDs(parent)
-		if err != nil {
-			return mailboxStatus{}, err
+		children := among
+		if children == nil {
+			children, err = store.ListSubagentIDs(parent)
+			if err != nil {
+				return mailboxStatus{}, err
+			}
 		}
 		projected := make(map[string][]store.ProjectedMailboxDelivery, len(children))
 		for _, child := range children {

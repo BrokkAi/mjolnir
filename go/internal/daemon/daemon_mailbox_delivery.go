@@ -241,7 +241,18 @@ func reconcileDurableState(ctx context.Context, state *RuntimeState, stop contex
 	// Lifecycle recovery can settle a finish after startup reconciliation.
 	// Rebuild missing events from durable state on the same bounded sweep
 	// that retries their delivery, including after a missed completion update.
-	for _, parent := range state.subagentReportParentIDs() {
+	// A parent needs a look when a child's stored inputs changed since the
+	// child was last checked, or when its own worker may hold a queue the
+	// store does not show.
+	changed, workErr, taskErr := mailboxBlocking(ctx, store.UncheckedSubagentReportParents)
+	if taskErr != nil {
+		return fmt.Errorf("unchecked sub-agent report listing task failed: %w", taskErr)
+	}
+	if workErr != nil {
+		return workErr
+	}
+	parents := slices.Compact(slices.Sorted(slices.Values(append(changed, state.subagentReportLiveParentIDs()...))))
+	for _, parent := range parents {
 		if stop.Err() != nil {
 			return nil
 		}

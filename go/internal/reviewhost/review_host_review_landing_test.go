@@ -448,7 +448,7 @@ func TestPendingLandingOpenOverlaysComposeWithoutDisturbingLiveStateOnFailure(t 
 	// a supervisor check-in clears the armed flag on /workspace/a, repo b advances its base
 	// (dropping the legacy unscoped decline), and repo b records a newer chain and decline.
 	part := &host.ReviewState[session].Part
-	host.dispatch(t.Context(), HostEventRecordSupervisorCheckin{SessionID: session})
+	part.RecordSupervisorCheckin()
 	part.AdvanceReviewBases([]string{"/workspace/b"})
 	part.ReviewChains["/workspace/b"] = core.ReviewChainState{Round: 2, LastHeadCommit: &headB2}
 	part.DeclineFindings([]core.ReviewOverride{addedB}, []string{"/workspace/b"})

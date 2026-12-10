@@ -115,3 +115,28 @@ func TestOperatorBackDecisionWireAndRender(t *testing.T) {
 		t.Fatal(cardText)
 	}
 }
+
+func TestReviewCheckinResponseDeliveryBudget(t *testing.T) {
+	card := DecisionCard{Kind: DecisionCardKindReviewCheckin, DecisionID: "dec_test", Options: ReviewCheckinDefaultOptions()}
+	for _, tc := range []struct {
+		kind         DecisionResponseKind
+		option, note string
+	}{
+		{DecisionResponseKindDismiss, "", ""},
+		{DecisionResponseKindOption, "missing", ""},
+		{DecisionResponseKindNote, "", " "},
+		{DecisionResponseKindNote, "", strings.Repeat("x", RelayCommandByteBudget)},
+	} {
+		if _, err := ValidateDecisionResponse(card, tc.kind, tc.option, tc.note, 1); err == nil {
+			t.Fatalf("accepted invalid response: %s", tc.kind)
+		}
+	}
+	event, err := ValidateDecisionResponse(card, DecisionResponseKindOption, "continue", "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, ok := event.Body.(MailboxEventBodySessionMessage)
+	if !ok || body.From.Type != SenderUser {
+		t.Fatalf("response is not trusted user mail: %#v", event.Body)
+	}
+}
