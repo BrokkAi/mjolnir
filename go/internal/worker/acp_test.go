@@ -633,8 +633,12 @@ func acpTestsAcceptWithin(listener *net.TCPListener, bound time.Duration) (net.C
 	if err := listener.SetDeadline(time.Now().Add(bound)); err != nil {
 		return nil, err
 	}
-	defer listener.SetDeadline(time.Time{})
-	return listener.Accept()
+	connection, err := listener.Accept()
+	if clearErr := listener.SetDeadline(time.Time{}); clearErr != nil && err == nil {
+		_ = connection.Close()
+		return nil, clearErr
+	}
+	return connection, err
 }
 
 // acpTestsGo runs a fake bridge on its own goroutine and reports when it has

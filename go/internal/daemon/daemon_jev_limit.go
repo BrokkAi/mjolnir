@@ -74,7 +74,7 @@ func publishNotices(ctx context.Context, state *RuntimeState, cancellation conte
 		stopWaiting()
 		stopLocal()
 		if !revisionsDrained {
-			<-revisionChanged
+			<-revisionChanged //nolint:errcheck // joins the stopped waiter; the next pass sees a closed feed again
 		}
 		if cancellation.Err() != nil || revisionsClosed {
 			return

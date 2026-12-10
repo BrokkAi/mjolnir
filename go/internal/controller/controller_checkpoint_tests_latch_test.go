@@ -949,7 +949,7 @@ func TestEndingTheCheckpointLatchReturnsTheConnectionToItsActor(t *testing.T) {
 			select {
 			case <-ctx.Done():
 			case <-time.After(120 * time.Second):
-				os.Stderr.WriteString("the checkpoint latch never returned its connection\n")
+				_, _ = os.Stderr.WriteString("the checkpoint latch never returned its connection\n")
 				os.Exit(101)
 			}
 		}()

@@ -303,7 +303,7 @@ func waitForDescendantExit(t *testing.T, pid int, failure string) {
 		}
 		if time.Now().After(deadline) {
 			// Do not leave the fixture behind when the regression fails.
-			syscall.Kill(pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
 			t.Fatal(failure)
 		}
 		time.Sleep(10 * time.Millisecond)

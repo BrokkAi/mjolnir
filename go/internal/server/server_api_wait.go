@@ -331,7 +331,9 @@ func waitForTurn(ctx context.Context, state *serverState, sessionID string, requ
 		var result WaitResponse
 		var failure error
 		select {
-		case <-changedDone:
+		// An error means the actor stopped, which the next pass rereads like
+		// any other change.
+		case <-changedDone: //nolint:errcheck // a stopped actor is a change too
 			// The change was consumed here: this pass is its wake-up.
 			changed.cancel()
 			changed = nil

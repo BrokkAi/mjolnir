@@ -489,7 +489,7 @@ func (r *RuntimeState) waitLifecyclePreemption(ctx context.Context, yieldsToDrai
 	select {
 	case <-drained:
 		stopWait()
-		<-finished
+		<-finished //nolint:errcheck // the wait this stopped; the refusal is the outcome
 		return handoffNotStartedRefusal()
 	case err := <-finished:
 		select {

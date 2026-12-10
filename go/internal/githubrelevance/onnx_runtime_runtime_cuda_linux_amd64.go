@@ -37,7 +37,8 @@ func probeCUDA() (missing []string, driver bool) {
 	libraries := []uintptr{handle}
 	defer func() {
 		for _, library := range libraries {
-			purego.Dlclose(library)
+			// A failed dlclose only leaves the library loaded.
+			_ = purego.Dlclose(library)
 		}
 	}()
 	for _, name := range cudaSonames {
@@ -61,7 +62,8 @@ func discoverGPUDevices() []core.GuardianGpuDevice {
 	if err != nil {
 		return nil
 	}
-	defer purego.Dlclose(library)
+	// A failed dlclose only leaves the library loaded.
+	defer func() { _ = purego.Dlclose(library) }()
 	for _, symbol := range []string{"cuInit", "cuDeviceGetCount", "cuDeviceGet", "cuDeviceGetName"} {
 		if _, err := purego.Dlsym(library, symbol); err != nil {
 			return nil

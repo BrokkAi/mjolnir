@@ -79,7 +79,7 @@ func TestACreateWaitsForTheInFlightPullOfItsImage(t *testing.T) {
 	case outcome = <-launched:
 	case <-time.After(5 * time.Second):
 		launch.once.Do(func() { close(release) })
-		<-finished
+		<-finished //nolint:errcheck // joins the goroutine before failing
 		<-launched
 		t.Fatal("launch did not report waiting for the image pull")
 	}

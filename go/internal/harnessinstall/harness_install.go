@@ -1607,7 +1607,8 @@ func downloadVerifiedAsync(ctx context.Context, rawURL, destination, expected st
 	case err = <-result:
 	case <-cancellation.Done():
 		cancel()
-		<-result
+		// Wait only until nothing writes destination.
+		<-result //nolint:errcheck // the cancellation supersedes the download's result
 		err = core.PreparationCancelled{}
 	}
 	if err != nil {

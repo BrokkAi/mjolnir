@@ -597,8 +597,8 @@ func TestRetiringADefinitionCancelsProbesAndPreservesItsReplacement(t *testing.T
 	// against yield_now); this gives its goroutine a short real time, which
 	// is longer than a turn, to pass the running owner.
 	select {
-	case <-queued:
-		t.Fatal("queued probe passed the running owner")
+	case err := <-queued:
+		t.Fatalf("queued probe passed the running owner (%v)", err)
 	case <-time.After(20 * time.Millisecond):
 	}
 	cancel()

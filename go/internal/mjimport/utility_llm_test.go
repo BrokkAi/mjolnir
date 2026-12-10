@@ -45,7 +45,8 @@ func TestKimiUtilityUsesProfileAuthEndpointAndHeadersWithoutARuntime(t *testing.
 		}
 		mu.Unlock()
 		writer.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(writer, `{"data":[{"id":"kimi-k2.5"}]}`)
+		// A failed write reaches the client as a short body.
+		_, _ = fmt.Fprint(writer, `{"data":[{"id":"kimi-k2.5"}]}`)
 	}))
 	defer server.Close()
 	home := t.TempDir()

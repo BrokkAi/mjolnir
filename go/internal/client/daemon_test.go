@@ -270,7 +270,9 @@ func TestCancelledRequestCannotReuseACompleteOrPartialResponse(t *testing.T) {
 		case <-received:
 		}
 		cancel()
-		<-result
+		if err := <-result; err == nil {
+			t.Fatalf("prefix %d: the cancelled request succeeded", prefix)
+		}
 		close(release)
 		wait()
 		_, err := client.Request(context.Background(), DaemonActionPing{})

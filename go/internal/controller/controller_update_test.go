@@ -770,8 +770,9 @@ func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t 
 	}()
 	<-started
 	premature := false
+	var prematureResult error
 	select {
-	case <-finished:
+	case prematureResult = <-finished:
 		premature = true
 	case <-time.After(100 * time.Millisecond):
 	}
@@ -789,7 +790,7 @@ func TestReleaseUpgradeWaitsForInstallationLockBeforeSweepingOrReplacingFiles(t 
 	}
 
 	if premature {
-		t.Fatal("the installation finished while another updater held the lock")
+		t.Fatalf("the installation finished while another updater held the lock (result %v)", prematureResult)
 	}
 	requireNoError(t, oldExecutableErr)
 	requireNoError(t, oldWorkerErr)
