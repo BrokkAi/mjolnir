@@ -170,6 +170,11 @@ func TestRawImportsOfferWorktreeChoiceAndReportDirtySourceChanges(t *testing.T) 
 	if rerunInIsolatedChild(t, "MJ_TEST_IMPORT_WORKTREE_CHOICE") {
 		return
 	}
+	// This process runs this test alone. With the fixtures on, the store
+	// closes a connection it read through instead of keeping it idle, as in
+	// every package that tests against a store; Windows cannot remove a store
+	// that is still open with the test's directory.
+	core.EnableTestFixtures()
 	directory := t.TempDir()
 	root := filepath.Join(directory, "project")
 	if err := os.Mkdir(root, 0o755); err != nil {

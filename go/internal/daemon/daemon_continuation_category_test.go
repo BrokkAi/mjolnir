@@ -35,7 +35,7 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 	}
 	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
 	parent.ProjectDirectory = &checkout
-	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "parent")}
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot("parent")}
 	if err := store.SaveSession(&parent); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestQuotaMovePreservesTheChildsStoredCategory(t *testing.T) {
 		child.HarnessKind = core.HarnessKindClaude
 		child.LastProfile = "source"
 		child.ProjectDirectory = &checkout
-		child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, spec.id)}
+		child.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(spec.id)}
 		relation := runtimeTestSubagent(spec.id, "parent")
 		if err := store.RegisterSubagentWithStartup(&child, &relation, nil, nil, spec.category, false); err != nil {
 			t.Fatal(err)

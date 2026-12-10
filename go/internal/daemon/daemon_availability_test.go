@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -117,7 +118,12 @@ func TestACompletedAvailabilityCheckRefreshesTheEngineInstallationFact(t *testin
 		t.Fatal("docker is missing from an empty directory")
 	}
 
-	executable := filepath.Join(bin, "docker")
+	// The engine is looked up under the host's executable extensions.
+	name := "docker"
+	if runtime.GOOS == "windows" {
+		name = "docker.exe"
+	}
+	executable := filepath.Join(bin, name)
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}

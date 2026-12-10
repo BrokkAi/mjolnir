@@ -13,7 +13,30 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+// recordedAbsolute is whether a path a harness recorded is absolute. The text
+// belongs to the machine the harness ran on, which is this one or a POSIX
+// session target, so `/repo` is absolute on a Windows host as well.
+func recordedAbsolute(path string) bool {
+	return core.IsAbsoluteOnHostOrTarget(path)
+}
+
+// recordedJoin is name under a directory a harness recorded, joined with the
+// separator that directory is spelled with and not this machine's: `\` only
+// for a directory spelled with `\` alone.
+func recordedJoin(directory, name string) string {
+	separator := "/"
+	if !strings.Contains(directory, "/") && strings.Contains(directory, `\`) {
+		separator = `\`
+	}
+	if directory == "" || strings.HasSuffix(directory, separator) {
+		return directory + name
+	}
+	return directory + separator + name
+}
 
 // StoreKey is one session of a shared store: its stable key, which doubles
 // as the session's stored path, and its change token.

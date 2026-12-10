@@ -70,7 +70,7 @@ func TestPreflightCopiesCompleteUnmanagedHomesAndRefusesCollisions(t *testing.T)
 		t.Fatalf("blockers = %q", preflight.Preconditions.Blockers)
 	}
 	if !slices.ContainsFunc(preflight.DataEntries, func(entry ClassifiedEntry) bool {
-		return entry.Path == "sessions/one/attachments.deleted" &&
+		return core.PathEqual(entry.Path, "sessions/one/attachments.deleted") &&
 			entry.Classification == core.Classification{Kind: core.ClassificationKnown, Action: core.MigrateActionCopy}
 	}) {
 		t.Fatalf("data entries = %+v", preflight.DataEntries)

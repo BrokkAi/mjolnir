@@ -288,6 +288,22 @@ func importIsNotFound(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT)
 }
 
+// importDirectoryAbsent is whether reading the directory at path failed with
+// err because nothing is there, which callers read as an empty store. A file
+// standing where the directory belongs is not that: on Unix it fails with
+// ENOTDIR, but Go on Windows gives ENOTDIR the number of
+// ERROR_PATH_NOT_FOUND, so there the path is asked whether it exists.
+func importDirectoryAbsent(path string, err error) bool {
+	if !importIsNotFound(err) {
+		return false
+	}
+	if runtime.GOOS != "windows" {
+		return true
+	}
+	_, statErr := os.Lstat(path)
+	return importIsNotFound(statErr)
+}
+
 // The importJSON helpers read a value decoded by jsonvalue.Parse as
 // serde_json's Value accessors do.
 
