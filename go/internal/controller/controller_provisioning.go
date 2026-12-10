@@ -1501,22 +1501,7 @@ func launchFailureText(config *core.Config, profileID string, detail string, ret
 	if !ok {
 		return detail
 	}
-	// The worker puts the failure before the bridge's stderr tail.
-	cause, _, _ := strings.Cut(detail, "\n")
-	cause = strings.TrimSuffix(cause, "\r")
-	typed := strings.Contains(cause, fmt.Sprintf("initialize ACP bridge (%s):", core.PromptAuthRequiredMarker)) ||
-		strings.Contains(cause, fmt.Sprintf("create ACP session (%s):", core.PromptAuthRequiredMarker))
-	// Older workers flatten ACP responses without a code. Only the known
-	// signatures from the ACP error itself merit credential guidance.
-	reported := false
-	for _, marker := range []string{"initialize ACP bridge: ", "create ACP session: ", "ACP protocol failed: "} {
-		if _, after, found := strings.Cut(cause, marker); found {
-			reported = core.TextReportsAuthFailure(after) ||
-				(profile.Kind == core.HarnessKindMuse && strings.HasPrefix(after, "Muse Code is not logged in"))
-			break
-		}
-	}
-	if !typed && !reported {
+	if !core.HarnessStartupReportsAuthFailure(profile.Kind, detail) {
 		return detail
 	}
 	updateKey := func(envKey string) string {

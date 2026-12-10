@@ -20,7 +20,7 @@ import (
 type loginPlan struct{}
 
 // prepareLogin refuses a requested ACP method, which needs a Unix host.
-func prepareLogin(ctx context.Context, profileID string, profile *core.HarnessProfile, options LoginOptions, before *string, stored bool) (*loginPlan, bool, error) {
+func prepareLogin(ctx context.Context, profileID string, profile *core.HarnessProfile, options LoginOptions) (*loginPlan, bool, error) {
 	if options.Method != nil {
 		return nil, false, errors.New("--method requires a Unix host")
 	}

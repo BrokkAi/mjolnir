@@ -2763,6 +2763,36 @@ func (h HarnessProfile) EnsureReady(id string) error {
 	return nil
 }
 
+// apiKeyRequirement is the API key the profile authenticates with, when it
+// needs one: who reads it and the variable that carries it.
+func (h HarnessProfile) apiKeyRequirement(provider *CodexProvider) (source, envKey string, needsKey bool) {
+	if key, ok := h.Kind.APIKeyVariable(); ok {
+		return h.Kind.DisplayName(), key, true
+	}
+	if provider != nil {
+		if custom := provider.Custom(); custom != nil && custom.EnvKey != nil {
+			return h.DescribeCodexConfig(), *custom.EnvKey, true
+		}
+	}
+	return "", "", false
+}
+
+// MissingAPIKey reports whether EnsureReady refuses the profile because the
+// API key it authenticates with is supplied nowhere: a missing login rather
+// than a misconfiguration. ready checks the key before anything it does not
+// share with this, so a true answer names the refusal EnsureReady returns.
+func (h HarnessProfile) MissingAPIKey() bool {
+	if h.Environment.EnsureResolved() != nil {
+		return false
+	}
+	provider, err := h.CodexProvider()
+	if err != nil {
+		return false
+	}
+	_, envKey, needsKey := h.apiKeyRequirement(provider)
+	return needsKey && !h.SuppliesAPIKey(envKey)
+}
+
 func (h HarnessProfile) ready(id string) error {
 	if err := h.Environment.EnsureResolved(); err != nil {
 		return err
@@ -2771,15 +2801,7 @@ func (h HarnessProfile) ready(id string) error {
 	if err != nil {
 		return err
 	}
-	var source, envKey string
-	needsKey := false
-	if key, ok := h.Kind.APIKeyVariable(); ok {
-		source, envKey, needsKey = h.Kind.DisplayName(), key, true
-	} else if provider != nil {
-		if custom := provider.Custom(); custom != nil && custom.EnvKey != nil {
-			source, envKey, needsKey = h.DescribeCodexConfig(), *custom.EnvKey, true
-		}
-	}
+	source, envKey, needsKey := h.apiKeyRequirement(provider)
 	if needsKey && !h.SuppliesAPIKey(envKey) {
 		if h.Kind == HarnessKindDsh {
 			return fmt.Errorf(

@@ -2696,7 +2696,14 @@ func (p *ProfileLogin) send(event PassEvent) {
 	}
 }
 
-func (p *ProfileLogin) adopt(ctx context.Context, target *core.CredentialSyncTarget, data []byte) (core.CredentialInstall, error) {
+func (p *ProfileLogin) adopt(ctx context.Context, target *core.CredentialSyncTarget, data []byte) (installed core.CredentialInstall, err error) {
+	// Deferred before the unlock, so the observer runs once the decision
+	// lock is released.
+	defer func() {
+		if err == nil && installed.Installed {
+			reportLoginAdopted(target.ProfileID)
+		}
+	}()
 	unlock, err := p.lockDecision(ctx)
 	if err != nil {
 		return core.CredentialInstall{}, err
@@ -2706,7 +2713,7 @@ func (p *ProfileLogin) adopt(ctx context.Context, target *core.CredentialSyncTar
 	if err != nil {
 		return core.CredentialInstall{}, err
 	}
-	installed, err := login.Access.installIfNewer(ctx, target.Harness, data)
+	installed, err = login.Access.installIfNewer(ctx, target.Harness, data)
 	if err != nil {
 		return core.CredentialInstall{}, err
 	}
@@ -3304,7 +3311,7 @@ func (j *CredentialSyncJob) Refuse(err error) {
 
 // AdoptCopiedLogin: canonical adoption uses the same locked file/Keychain path
 // as ordinary sync.
-func AdoptCopiedLogin(ctx context.Context, profile *core.HarnessProfile, data []byte) (bool, error) {
+func AdoptCopiedLogin(ctx context.Context, profileID string, profile *core.HarnessProfile, data []byte) (bool, error) {
 	if !core.CopiedLoginCustody(profile.Kind, core.LoginSchemeOf(profile.AuthScheme())).HoldsPullableCopy() {
 		return false, errors.New("profile no longer uses a native login")
 	}
@@ -3326,7 +3333,34 @@ func AdoptCopiedLogin(ctx context.Context, profile *core.HarnessProfile, data []
 		core.Reconcile(&installed.Snapshot, &incoming) != core.SyncActionPush {
 		return false, errors.New("canonical login cannot be ordered against the retired grant; retaining the source copy")
 	}
+	if installed.Installed {
+		reportLoginAdopted(profileID)
+	}
 	return installed.Installed, nil
+}
+
+// loginAdoptionObserver is told the profile id each time a session's copied
+// login is installed as that profile's canonical login: a credential-sync
+// pull, a Move's retired login, or a parked sub-agent's harvest. Every such
+// install goes through ProfileLogin.adopt or AdoptCopiedLogin, which report
+// it here after releasing their locks.
+var loginAdoptionObserver atomic.Pointer[func(profileID string)]
+
+// SetLoginAdoptionObserver installs the process's observer of adopted
+// logins; nil removes it. The daemon installs one that tells its profile
+// catalog.
+func SetLoginAdoptionObserver(observer func(profileID string)) {
+	if observer == nil {
+		loginAdoptionObserver.Store(nil)
+		return
+	}
+	loginAdoptionObserver.Store(&observer)
+}
+
+func reportLoginAdopted(profileID string) {
+	if observer := loginAdoptionObserver.Load(); observer != nil {
+		(*observer)(profileID)
+	}
 }
 
 // DrainRetiredLogins matches receipts against daemon-owned Move authority,
@@ -3389,7 +3423,7 @@ func DrainRetiredLogins(ctx context.Context, relay *RelayClient, pending []core.
 			err := func() error {
 				switch plan {
 				case core.ReceiptPlanAdopt:
-					installed, err := AdoptCopiedLogin(ctx, sourceProfile, login.Bytes)
+					installed, err := AdoptCopiedLogin(ctx, auth.SourceProfileID, sourceProfile, login.Bytes)
 					if err != nil {
 						return err
 					}

@@ -3800,6 +3800,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Credentials for profile %s were removed.": {
+      "in": [
+        "internal/accounts/harness_login.go"
+      ]
+    },
     "Ctrl+] cancels · Ctrl+Q quits": {
       "in": [
         "internal/tui/login_terminal.go"
@@ -5758,6 +5763,11 @@
         "internal/tui/setup_previews.go"
       ]
     },
+    "Mjolnir could not read the stored credentials of profile %s to tell whether they changed.": {
+      "in": [
+        "internal/accounts/harness_login.go"
+      ]
+    },
     "Mjolnir guardian": {
       "in": [
         "internal/client/settings_schema.go"
@@ -6384,6 +6394,11 @@
     "Not set": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Note: could not notify daemon of credential change: %v": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Nothing has been reported yet.": {

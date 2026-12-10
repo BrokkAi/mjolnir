@@ -688,8 +688,8 @@ func TestADisabledProfileRetriesAFailureOnlyWhenRequestedAgain(t *testing.T) {
 		reported := func() (retryable bool, ongoing bool) {
 			in, unlock := catalog.lock()
 			defer unlock()
-			retryable, ongoing = in.reportedFailures[key]
-			return retryable, ongoing
+			report, ongoing := in.reportedFailures[key]
+			return report.kind == failureTransient, ongoing
 		}
 		if retryable, ongoing := reported(); !ongoing || !retryable {
 			t.Fatalf("the failure episode is %v, %v; want a retryable one", retryable, ongoing)

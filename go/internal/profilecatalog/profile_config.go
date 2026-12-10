@@ -647,6 +647,24 @@ func (DiscoveryUnsupported) Error() string {
 	return "this machine runs no local Mjolnir worker, so it cannot discover the profile's models and efforts before a session starts"
 }
 
+// DiscoveryLoginRefused is discovery the harness refused because the
+// profile's login is missing, expired, revoked or rejected. Only a changed
+// login can make it succeed, so the catalog waits for the daemon, which owns
+// every credential write, to report one (ProfileCatalog.
+// NotifyCredentialsChanged) rather than retrying on a timer. It wraps the
+// worker failure, whose cause and diagnostics it keeps.
+type DiscoveryLoginRefused struct{ Err error }
+
+func (e DiscoveryLoginRefused) Error() string { return e.Err.Error() }
+
+func (e DiscoveryLoginRefused) Unwrap() error { return e.Err }
+
+// DiscoveryNeedsLogin reports whether err is a discovery the harness refused
+// for the profile's login: DiscoveryLoginRefused anywhere in its chain.
+func DiscoveryNeedsLogin(err error) bool {
+	return errors.As(err, new(DiscoveryLoginRefused))
+}
+
 // probeFailure is a worker failure. It carries the worker's diagnostics
 // separately from its client-visible cause.
 type probeFailure struct {
@@ -681,6 +699,11 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 		return core.ProfileConfig{}, DiscoveryUnsupported{}
 	}
 	if err := profile.EnsureReady(profileID); err != nil {
+		// A key supplied nowhere is a missing login: only a changed one
+		// helps. Any other readiness failure stays transient.
+		if profile.MissingAPIKey() {
+			return core.ProfileConfig{}, DiscoveryLoginRefused{Err: err}
+		}
 		return core.ProfileConfig{}, err
 	}
 	root, err := os.MkdirTemp("", ".tmp")
@@ -757,10 +780,14 @@ func probeProfile(profileID string, profile *core.HarnessProfile, environment ma
 		// The worker's stderr is its log, which may hold raw harness output;
 		// it stays here. What reaches a client is the cause the worker
 		// printed on stdout.
-		return core.ProfileConfig{}, &probeFailure{
+		failure := &probeFailure{
 			message:     discoveryFailureSummary(output.Stdout, output.Stderr),
 			diagnostics: diagnostics,
 		}
+		if core.HarnessStartupReportsAuthFailure(profile.Kind, failure.message) {
+			return core.ProfileConfig{}, DiscoveryLoginRefused{Err: failure}
+		}
+		return core.ProfileConfig{}, failure
 	}
 	var choices core.ProfileConfig
 	if err := json.Unmarshal(output.Stdout, &choices); err != nil {

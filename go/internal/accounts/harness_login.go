@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // LoginOptions are the options for the harness login driver. The zero value
@@ -35,40 +36,41 @@ type LoginOptions struct {
 
 // Login runs login with the caller's terminal standard streams. Call it in
 // a terminal-owning process, never directly on the daemon event loop. It
-// returns the login command's exit code.
-func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, options LoginOptions) (int, error) {
+// returns the login command's exit code and whether stored credentials
+// changed, which may be true alongside an error that came after the write.
+func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, options LoginOptions) (int, bool, error) {
 	if options.SetupToken {
-		if err := storeClaudeSetupToken(ctx, profileID, profile); err != nil {
-			return 0, err
-		}
-		return 0, nil
+		// A token stored before its verification failed is still a change.
+		changed, err := storeClaudeSetupToken(ctx, profileID, profile)
+		return 0, changed, err
 	}
 	// OpenCode keeps its logins in its database, so its fingerprint is the
 	// logins read from there, and a live session reloads to take them up.
 	_, stored := profile.AuthScheme().(core.AuthSchemeNativeLoginStore)
 	before, err := profileCredentialFingerprint(profile)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	plan, signedIn, err := prepareLogin(ctx, profileID, profile, options, before, stored)
+	plan, signedIn, err := prepareLogin(ctx, profileID, profile, options)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if signedIn {
-		return 0, nil
+		changed, err := reportLoginChange(profileID, profile, before, stored, true)
+		return 0, changed, err
 	}
 	defer plan.release()
 
 	configuredProgram, arguments, err := core.LoginCommand(profile)
 	if err != nil {
-		return 0, fmt.Errorf("profile %q: %w", profileID, err)
+		return 0, false, fmt.Errorf("profile %q: %w", profileID, err)
 	}
 	environment := plan.environment(profile)
 	arguments = plan.arguments(profile, arguments, environment)
 	program := plan.program(configuredProgram, environment)
 	fmt.Printf("Running `%s %s` against %s.\n", program, strings.Join(arguments, " "), profile.Home)
 	if core.PreparationCancellation(ctx).Err() != nil {
-		return 0, errors.New("login cancelled")
+		return 0, false, errors.New("login cancelled")
 	}
 	var removed []string
 	if !profile.Kind.KeepsLoginInHome(core.HarnessHostCurrent()) {
@@ -77,7 +79,7 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 	command := loginCommand(program, arguments, loginInheritedEnvironment(environment, removed))
 	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := core.SpawnChild(command); err != nil {
-		return 0, fmt.Errorf("run `%s %s` for profile %s: %w",
+		return 0, false, fmt.Errorf("run `%s %s` for profile %s: %w",
 			program, strings.Join(arguments, " "), profileID, loginSpawnError(err, program, profile.Kind, profileID))
 	}
 	waited := make(chan error, 1)
@@ -88,28 +90,29 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 	case waitErr = <-waited:
 	case <-cancellation.Done():
 		if err := command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			return 0, fmt.Errorf("stop login command: %w", err)
+			return 0, false, fmt.Errorf("stop login command: %w", err)
 		}
 		<-waited //nolint:errcheck // the wait reports the kill above
-		return 0, errors.New("login cancelled")
+		return 0, false, errors.New("login cancelled")
 	case <-ctx.Done():
 		_ = command.Process.Kill()
 		<-waited //nolint:errcheck // the wait reports the kill above
-		return 0, ctx.Err()
+		return 0, false, ctx.Err()
 	}
 	var exit *exec.ExitError
 	if waitErr != nil && !errors.As(waitErr, &exit) {
-		return 0, waitErr
+		return 0, false, waitErr
 	}
 
-	if err := reportLoginChange(profileID, profile, before, stored); err != nil {
-		return 0, err
-	}
 	code := command.ProcessState.ExitCode()
 	if code < 0 {
 		code = 1
 	}
-	return code, nil
+	changed, err := reportLoginChange(profileID, profile, before, stored, code == 0)
+	if err != nil {
+		return 0, false, err
+	}
+	return code, changed, nil
 }
 
 func configuredLoginEnvironment(profile *core.HarnessProfile) map[string]string {
@@ -214,7 +217,17 @@ func profileCredentialFingerprint(profile *core.HarnessProfile) (*string, error)
 		fingerprint := core.CredentialFingerprint(logins)
 		return &fingerprint, nil
 	}
-	snapshot, _, err := core.ReadCredentialFile(profile.Kind, profile.AuthenticationMarker())
+	path := profile.AuthenticationMarker()
+	if profile.Kind == core.HarnessKindKimi {
+		environment := loginAmbientEnvironment()
+		maps.Copy(environment, configuredLoginEnvironment(profile))
+		runtime, err := KimiRuntimeAuthResolve(profile.Home, environment)
+		if err != nil {
+			return nil, err
+		}
+		path = runtime.CredentialsPath
+	}
+	snapshot, _, err := core.ReadCredentialFile(profile.Kind, path)
 	if err != nil {
 		return nil, err
 	}
@@ -224,20 +237,33 @@ func profileCredentialFingerprint(profile *core.HarnessProfile) (*string, error)
 	return &snapshot.Fingerprint, nil
 }
 
-func reportLoginChange(profileID string, profile *core.HarnessProfile, before *string, stored bool) error {
+// reportLoginChange tells the person whether the login changed the profile's
+// stored credentials, and returns whether it did. Where the fingerprint
+// reads the store itself (a login file or database), the two readings
+// decide, a login absent from both included. Where it cannot (a macOS
+// Keychain login), the change is unknown: a login that succeeded may have
+// changed it, one that failed is taken not to have.
+func reportLoginChange(profileID string, profile *core.HarnessProfile, before *string, stored bool, succeeded bool) (bool, error) {
 	after, err := profileCredentialFingerprint(profile)
 	if err != nil {
-		return err
+		return false, err
 	}
+	if _, keychain := profile.Kind.LoginStore(core.HarnessHostCurrent(), profile.Home).(core.HarnessLoginStoreMacKeychain); keychain && !stored {
+		fmt.Println(l10n.F("Mjolnir could not read the stored credentials of profile %s to tell whether they changed.", profileID))
+		return succeeded, nil
+	}
+	changed := !quotaEqualOptional(after, before)
 	switch {
-	case after != nil && !quotaEqualOptional(after, before) && stored:
+	case changed && after == nil:
+		fmt.Println(l10n.F("Credentials for profile %s were removed.", profileID))
+	case changed && stored:
 		fmt.Printf("Credentials updated for profile %s. Live sessions reload with them within about a minute, once idle, while the Mjolnir daemon is running.\n", profileID)
-	case after != nil && !quotaEqualOptional(after, before):
+	case changed:
 		fmt.Printf("Credentials updated for profile %s. Live sessions pick them up within about a minute while the Mjolnir daemon is running.\n", profileID)
 	default:
 		fmt.Printf("Credentials for profile %s are unchanged.\n", profileID)
 	}
-	return nil
+	return changed, nil
 }
 
 // loginSpawnError says which program is missing and how to get it, rather
@@ -261,9 +287,12 @@ func loginSpawnError(err error, program string, kind core.HarnessKind, profileID
 // container's turn dies. `claude setup-token` mints a one-year token that
 // never rotates, and Claude Code reads it from `CLAUDE_CODE_OAUTH_TOKEN`
 // ahead of the credentials file, so there is nothing left to race.
-func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.HarnessProfile) error {
+//
+// changed is whether the stored token differs from the one stored before,
+// also when an error after the write is returned.
+func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.HarnessProfile) (changed bool, err error) {
 	if profile.Kind != core.HarnessKindClaude {
-		return fmt.Errorf("--setup-token applies to Claude profiles only; profile %s is a %s profile", profileID, profile.Kind.DisplayName())
+		return false, fmt.Errorf("--setup-token applies to Claude profiles only; profile %s is a %s profile", profileID, profile.Kind.DisplayName())
 	}
 	tokenPath := core.ClaudeOauthTokenPath(profileID)
 
@@ -274,41 +303,48 @@ func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.
 	output, err := core.RunCapturingStdoutCancellable(ctx, command)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
-			return loginSpawnError(fs.ErrNotExist, program, core.HarnessKindClaude, profileID)
+			return false, loginSpawnError(fs.ErrNotExist, program, core.HarnessKindClaude, profileID)
 		}
-		return err
+		return false, err
 	}
 	if !output.Status.Success() {
-		return fmt.Errorf("`claude setup-token` exited with %s for profile %s", loginExitStatus(output.Status), profileID)
+		return false, fmt.Errorf("`claude setup-token` exited with %s for profile %s", loginExitStatus(output.Status), profileID)
 	}
 
 	stdout, err := loginFromUTF8(output.Stdout)
 	if err != nil {
-		return fmt.Errorf("`claude setup-token` printed non-UTF-8 output: %w", err)
+		return false, fmt.Errorf("`claude setup-token` printed non-UTF-8 output: %w", err)
 	}
 	token, ok := extractSetupToken(stdout)
 	if !ok {
-		return fmt.Errorf("`claude setup-token` printed no token for profile %s", profileID)
+		return false, fmt.Errorf("`claude setup-token` printed no token for profile %s", profileID)
 	}
+	// A token that cannot be read, before or after, is unknown rather than
+	// unchanged; it never stops the new one from being stored. Once stored
+	// it is the profile's token, so changed travels with a verification
+	// failure below too.
+	previous, hadPrevious, previousErr := core.ReadClaudeOauthToken(tokenPath)
 	if err := core.WriteClaudeOauthToken(tokenPath, []byte(token)); err != nil {
-		return err
+		return false, err
 	}
+	current, _, currentErr := core.ReadClaudeOauthToken(tokenPath)
+	changed = previousErr != nil || currentErr != nil || !hadPrevious || previous != current
 
 	verifyEnvironment := maps.Clone(environment)
 	verifyEnvironment[core.ClaudeOauthTokenEnv] = token
 	command = loginCommand(program, []string{"auth", "status"}, loginInheritedEnvironment(verifyEnvironment, nil))
 	verified, err := core.RunCapturingStdoutCancellable(ctx, command)
 	if err != nil {
-		return fmt.Errorf("run `claude auth status`: %w", err)
+		return changed, fmt.Errorf("run `claude auth status`: %w", err)
 	}
 	if !verified.Status.Success() {
-		return fmt.Errorf(
+		return changed, fmt.Errorf(
 			"the stored token did not authenticate: `claude auth status` exited with %s. The token is at %s; remove it to go back to the synced credentials file.",
 			loginExitStatus(verified.Status), tokenPath,
 		)
 	}
 	if method, ok := reportedAuthMethod(verified.Stdout); ok && method != "oauth_token" {
-		return fmt.Errorf(
+		return changed, fmt.Errorf(
 			"Claude Code authenticated with %q rather than the stored token. The token is at %s; remove it to go back to the synced credentials file.",
 			method, tokenPath,
 		)
@@ -316,7 +352,7 @@ func storeClaudeSetupToken(ctx context.Context, profileID string, profile *core.
 
 	fmt.Printf("Stored a long-lived Claude token for profile %s at %s.\n", profileID, tokenPath)
 	fmt.Printf("New and resumed sessions of this profile run with %s set, so they no longer race the host over a rotating login.\n", core.ClaudeOauthTokenEnv)
-	return nil
+	return changed, nil
 }
 
 // reportedAuthMethod is how `claude auth status` says it authenticated, when

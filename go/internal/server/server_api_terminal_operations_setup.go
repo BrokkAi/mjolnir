@@ -35,6 +35,7 @@ type SetupOperations interface {
 	RefreshQuota(ctx context.Context) error
 	SetQuotaPreferred(ctx context.Context, request client.SetQuotaPreferredRequest) error
 	ProbeQuotaProfiles(ctx context.Context, request client.ProbeQuotaProfilesRequest) error
+	NotifyCredentialsChanged(ctx context.Context, request client.CredentialsChangedRequest) error
 	SubagentOptions(ctx context.Context, request client.SubagentOptionsRequest) (core.SubagentOptions, error)
 	SetupWarmProfileCapabilities(ctx context.Context, request client.WarmProfileCapabilitiesRequest) error
 	RenameProfile(ctx context.Context, request client.RenameProfileRequest) error
@@ -66,6 +67,7 @@ type SetupOperations interface {
 //	/terminal/quota/probe => POST probe_quota_profiles
 //	/terminal/subagent-options => POST subagent_options
 //	/terminal/profile-capabilities/warm => POST warm_profile_capabilities
+//	/setup/profiles/credentials-changed => POST credentials_changed
 //	/setup/profiles/rename => POST rename_profile
 //	/setup/targets/rename => POST rename_target
 func setupRoutes() *Router {
@@ -90,6 +92,7 @@ func setupRoutes() *Router {
 		Route(http.MethodPost, "/terminal/quota/probe", probeQuotaProfiles).
 		Route(http.MethodPost, "/terminal/subagent-options", setupSubagentOptions).
 		Route(http.MethodPost, "/terminal/profile-capabilities/warm", warmProfileCapabilities).
+		Route(http.MethodPost, "/setup/profiles/credentials-changed", credentialsChanged).
 		Route(http.MethodPost, "/setup/profiles/rename", renameProfile).
 		Route(http.MethodPost, "/setup/targets/rename", renameTarget)
 }
@@ -373,6 +376,23 @@ func renameTarget(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	return runAdmittedMutation(ctx, state, "target rename", func(ctx context.Context) (*Response, error) {
 		if err := backend.RenameTarget(ctx, request); err != nil {
+			return nil, err
+		}
+		return JSONResponse(http.StatusOK, nil), nil
+	})
+}
+
+func credentialsChanged(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	request, err := ExtractJSON[client.CredentialsChangedRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	return runAdmittedMutation(ctx, state, "credentials changed", func(ctx context.Context) (*Response, error) {
+		if err := backend.NotifyCredentialsChanged(ctx, request); err != nil {
 			return nil, err
 		}
 		return JSONResponse(http.StatusOK, nil), nil

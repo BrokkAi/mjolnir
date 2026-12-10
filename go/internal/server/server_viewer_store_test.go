@@ -234,6 +234,7 @@ func TestMigratedTerminalRoutesRejectBrowserAndExternalBearerBeforeJson(t *testi
 			{http.MethodGet, "/api/v1/terminal/api-credential"},
 			{http.MethodGet, "/api/v1/terminal/web-viewer/access"},
 			{http.MethodPost, "/api/v1/setup/save"},
+			{http.MethodPost, "/api/v1/setup/profiles/credentials-changed"},
 			{http.MethodPost, "/api/v1/setup/profiles/rename"},
 			{http.MethodPost, "/api/v1/setup/targets/rename"},
 			{http.MethodPost, "/api/v1/recovery/destroy"},

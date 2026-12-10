@@ -469,7 +469,7 @@ func (c *Controller) harvestStoppedLogin(ctx context.Context, sessionID string, 
 		slog.Debug("no staged native login to pull", "session_id", sessionID, "reason", fmt.Sprintf("%T", decision.Reason))
 		return false, nil
 	case core.HarvestAdopt:
-		return sessionruntime.AdoptCopiedLogin(ctx, &profile, bytes)
+		return sessionruntime.AdoptCopiedLogin(ctx, session.LastProfile, &profile, bytes)
 	}
 	panic("unclassified harvest decision")
 }

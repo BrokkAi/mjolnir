@@ -305,6 +305,10 @@ func newPolicy(state *RuntimeState, manager *sessionruntime.SessionManagerContro
 		}) == nil
 	})
 	health.Unlock()
+	// A session's login installed as its profile's (a credential-sync pull,
+	// a Move's retired login, a parked sub-agent's harvest): discovery the
+	// old login failed is worth one more probe.
+	sessionruntime.SetLoginAdoptionObserver(catalog.NotifyCredentialsChanged)
 	catalogReports := &profilecatalog.QuotaReports{Reports: accounts.QuotaReportMap{}}
 	catalog.SetQuotaReports(catalogReports)
 	rejected := state.rejectedLogins
@@ -657,6 +661,13 @@ func (p *policy) Quota(update QuotaUpdate) {
 	switch update := update.(type) {
 	case QuotaUpdateClaudeGrant:
 		request := update.Request
+		// The daemon renewed the login, or saw it replaced (a sign-in or
+		// another daemon's renewal). The write happened whether or not the
+		// result below may still update quotas and rejections, so discovery
+		// the old login failed is told first, unconditionally.
+		if _, renewed := update.Check.(accounts.ClaudeGrantCheckRenewed); renewed || update.LoginChanged {
+			p.catalog.NotifyCredentialsChanged(request.ProfileID)
+		}
 		// A result belongs to the exact configured request and refusal
 		// it started with. A newer failure must win over this completion.
 		known := slices.ContainsFunc(p.batch.Profiles, func(current accounts.QuotaRefreshRequest) bool {
@@ -713,6 +724,7 @@ func (p *policy) Quota(update QuotaUpdate) {
 		if outcome.CredentialsChanged {
 			p.state.mailboxWake.wakeUnchecked()
 			p.credentials.Handle.SyncProfileNow(profileID, nil)
+			p.catalog.NotifyCredentialsChanged(profileID)
 		}
 		accepted := func() bool {
 			reports := p.reports.Lock()

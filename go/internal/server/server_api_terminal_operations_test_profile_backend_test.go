@@ -465,3 +465,7 @@ func (b *profileBackend) SetSessionContainerSettings(ctx context.Context, sessio
 func (*profileBackend) RespondDecision(context.Context, store.RespondDecisionInput) (store.RespondDecisionOutcome, error) {
 	panic("unexpected RespondDecision")
 }
+
+func (b *profileBackend) NotifyCredentialsChanged(ctx context.Context, request client.CredentialsChangedRequest) error {
+	return nil
+}

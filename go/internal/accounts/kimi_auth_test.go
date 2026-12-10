@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestGlobalKimiConfigUsesTheCLIScopedCredentialSlot(t *testing.T) {
@@ -107,5 +109,32 @@ func TestAFreshOauthTokenIsReadWithoutRefreshing(t *testing.T) {
 	}
 	if string(stored) != original {
 		t.Fatalf("credentials changed: %s", stored)
+	}
+}
+
+func TestKimiLoginFingerprintUsesDeploymentCredentials(t *testing.T) {
+	home := t.TempDir()
+	env := map[string]string{"KIMI_CODE_BASE_URL": "https://example.com/v1", "KIMI_CODE_OAUTH_HOST": "https://auth.example.com"}
+	profile := &core.HarnessProfile{Kind: core.HarnessKindKimi, Home: home, Environment: core.EnvironmentFromMap(env)}
+	runtime, err := KimiRuntimeAuthResolve(home, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(runtime.CredentialsPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(runtime.CredentialsPath, []byte(`{"access_token":"before"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := profileCredentialFingerprint(profile)
+	if err != nil || before == nil {
+		t.Fatalf("before fingerprint = %v, error = %v", before, err)
+	}
+	if err := os.WriteFile(runtime.CredentialsPath, []byte(`{"access_token":"after"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := profileCredentialFingerprint(profile)
+	if err != nil || after == nil || *after == *before {
+		t.Fatalf("after fingerprint = %v, error = %v; before = %v", after, err, before)
 	}
 }

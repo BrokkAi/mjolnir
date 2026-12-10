@@ -397,3 +397,10 @@ func (p *prerequisiteExecutor) ExecuteCleanupWithTimeout(command *core.CommandSp
 func (p *prerequisiteExecutor) CancellationRequested() bool {
 	return p.value.IsCancelled()
 }
+
+func (r *RuntimeState) NotifyCredentialsChanged(ctx context.Context, request client.CredentialsChangedRequest) error {
+	if catalog, ok := r.profileCatalog.Get(); ok {
+		catalog.NotifyCredentialsChanged(request.ProfileID)
+	}
+	return nil
+}

@@ -236,7 +236,7 @@ func TestHeadlessDaemonLoginStreamsCodexDeviceAuth(t *testing.T) {
 	}
 	acpWriteScript(filepath.Dir(bridgePath), filepath.Base(bridgePath), acpBridgeScript(t, root, `[{"id":"chat-gpt","name":"ChatGPT"}]`))
 	acpWriteScript(filepath.Dir(cliPath), filepath.Base(cliPath),
-		"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/argv\"\necho 'https://auth.openai.com/codex/device CODE-1234'\n")
+		"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/argv\"\necho 'https://auth.openai.com/codex/device CODE-1234'\nif [ -z \"$MJ_TEST_NO_CREDENTIAL\" ]; then printf credential > \"$CODEX_HOME/auth.json\"; fi\n")
 	acpWriteManifest(t, install, core.HarnessKindCodex)
 	executable, err := os.Executable()
 	if err != nil {
@@ -266,6 +266,9 @@ func TestHeadlessDaemonLoginStreamsCodexDeviceAuth(t *testing.T) {
 	if !strings.Contains(text, "no desktop browser") {
 		t.Fatalf("%s", text)
 	}
+	if strings.Count(text, "Credentials for profile device-test are unchanged.") != 2 {
+		t.Fatalf("want the repeated and the store-nothing logins reported unchanged: %s", text)
+	}
 }
 
 // TestDaemonLoginChild is the subprocess fixture for the daemon terminal
@@ -283,12 +286,27 @@ func TestDaemonLoginChild(t *testing.T) {
 	environment["PATH"] = filepath.Join(root, "tools") + ":/usr/bin:/bin"
 	profile := core.NewHarnessProfile(core.HarnessKindCodex, root)
 	profile.Environment = core.EnvironmentFromMap(environment)
-	code, err := Login(t.Context(), "device-test", &profile, LoginOptions{})
+	code, changed, err := Login(t.Context(), "device-test", &profile, LoginOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code != 0 {
-		t.Fatalf("exit code %d", code)
+	if code != 0 || !changed {
+		t.Fatalf("exit code %d, changed %v", code, changed)
+	}
+	code, changed, err = Login(t.Context(), "device-test", &profile, LoginOptions{})
+	if err != nil || code != 0 || changed {
+		t.Fatalf("second login: code %d, changed %v, err %v", code, changed, err)
+	}
+	if err := os.Remove(filepath.Join(root, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	environment["MJ_TEST_NO_CREDENTIAL"] = "1"
+	profile.Environment = core.EnvironmentFromMap(environment)
+	// A file store the login left absent, before and after, is known
+	// unchanged, so it must not wake discovery.
+	code, changed, err = Login(t.Context(), "device-test", &profile, LoginOptions{})
+	if err != nil || code != 0 || changed {
+		t.Fatalf("login that stored nothing: code %d, changed %v, err %v", code, changed, err)
 	}
 }
 

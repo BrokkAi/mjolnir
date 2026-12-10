@@ -40,6 +40,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -3019,11 +3020,16 @@ func loginInner(ctx context.Context, args loginArgs) error {
 	if !ok {
 		return fmt.Errorf("unknown profile %s; configured profiles: %s", core.RustDebugString(profileID), profileIDs(&config))
 	}
-	status, err := accounts.Login(ctx, profileID, &profile, accounts.LoginOptions{
+	status, changed, err := accounts.Login(ctx, profileID, &profile, accounts.LoginOptions{
 		SetupToken: args.setupToken,
 		CLI:        args.cli,
 		Method:     args.method,
 	})
+	// A login can fail after it stored credentials (a setup token whose
+	// verification failed); the daemon is told of the write either way.
+	if changed {
+		notifyCredentialsChanged(ctx, profileID)
+	}
 	if err != nil {
 		return err
 	}
@@ -3031,6 +3037,26 @@ func loginInner(ctx context.Context, args loginArgs) error {
 		os.Exit(status)
 	}
 	return nil
+}
+
+// notifyCredentialsChanged tells a running daemon of this instance that
+// profileID's stored credentials changed, so discovery that failed for the
+// old login is probed again. It never starts or replaces a daemon: login
+// runs on the daemon host, including inside a dashboard terminal, and reads
+// the instance metadata directly so placement cannot redirect it.
+func notifyCredentialsChanged(ctx context.Context, profileID string) {
+	metadata, err := client.ReadMetadata()
+	if err == nil {
+		var daemon *client.DaemonClient
+		daemon, err = client.DaemonClientConnect(ctx, metadata)
+		if err == nil {
+			defer daemon.Close()
+			err = daemon.NotifyCredentialsChanged(ctx, profileID)
+		}
+	}
+	if _, stopped := client.DaemonNotRunningOf(err); err != nil && !stopped {
+		fmt.Fprintln(os.Stderr, l10n.F("Note: could not notify daemon of credential change: %v", err))
+	}
 }
 
 // profileIDs is the enabled profiles' ids, comma separated.

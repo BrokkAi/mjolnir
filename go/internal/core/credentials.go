@@ -889,6 +889,30 @@ func TextReportsAuthFailure(text string) bool {
 	return containsAuthFailureSignature(text)
 }
 
+// HarnessStartupReportsAuthFailure reports whether a worker's harness
+// startup failure says the harness refused the profile's login: the worker
+// marks an ACP `auth_required` startup response (or a known auth failure in
+// one) as PromptAuthRequiredMarker on the failed step, and older workers
+// that flatten the response keep only the known signatures from the ACP
+// error itself. Only the first line is read, because the worker puts the
+// failure before the bridge's stderr tail. Anything else, such as an I/O or
+// network failure, is not a refused login.
+func HarnessStartupReportsAuthFailure(kind HarnessKind, detail string) bool {
+	cause, _, _ := strings.Cut(detail, "\n")
+	cause = strings.TrimSuffix(cause, "\r")
+	if strings.Contains(cause, fmt.Sprintf("initialize ACP bridge (%s):", PromptAuthRequiredMarker)) ||
+		strings.Contains(cause, fmt.Sprintf("create ACP session (%s):", PromptAuthRequiredMarker)) {
+		return true
+	}
+	for _, marker := range []string{"initialize ACP bridge: ", "create ACP session: ", "ACP protocol failed: "} {
+		if _, after, found := strings.Cut(cause, marker); found {
+			return TextReportsAuthFailure(after) ||
+				(kind == HarnessKindMuse && strings.HasPrefix(after, "Muse Code is not logged in"))
+		}
+	}
+	return false
+}
+
 // authFailureErrorKinds are error kinds a harness names beside a failed turn
 // when the provider rejected its login. Codex sends `codexErrorInfo:
 // "unauthorized"` (R14-1), and a turn's diagnostic keeps that kind as its

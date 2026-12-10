@@ -281,3 +281,13 @@ func (c *HttpDaemonClient) RenameTarget(ctx context.Context, oldID, newID string
 	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/setup/targets/rename", RenameTargetRequest{OldID: oldID, NewID: newID})
 	return err
 }
+
+// CredentialsChangedRequest identifies the profile whose login was updated.
+type CredentialsChangedRequest struct {
+	ProfileID string `json:"profile_id"`
+}
+
+func (c *HttpDaemonClient) NotifyCredentialsChanged(ctx context.Context, profileID string) error {
+	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/setup/profiles/credentials-changed", CredentialsChangedRequest{ProfileID: profileID})
+	return err
+}

@@ -30,7 +30,7 @@ type loginPlan struct {
 
 // prepareLogin tries the ACP sign-in unless the command-line login was asked
 // for. True when it signed the profile in, and nothing is left to run.
-func prepareLogin(ctx context.Context, profileID string, profile *core.HarnessProfile, options LoginOptions, before *string, stored bool) (*loginPlan, bool, error) {
+func prepareLogin(ctx context.Context, profileID string, profile *core.HarnessProfile, options LoginOptions) (*loginPlan, bool, error) {
 	plan := &loginPlan{}
 	if options.CLI && profile.Kind == core.HarnessKindAntigravity {
 		pinned, err := locatePinnedCLI(ctx, profile)
@@ -50,9 +50,6 @@ func prepareLogin(ctx context.Context, profileID string, profile *core.HarnessPr
 		case acpLoginOutcomeSignedIn:
 			plan.release()
 			fmt.Printf("Signed in to profile %s through the ACP method %s.\n", profileID, outcome.Method)
-			if err := reportLoginChange(profileID, profile, before, stored); err != nil {
-				return nil, false, err
-			}
 			return nil, true, nil
 		case acpLoginOutcomeDeviceAuth:
 			fmt.Println("Using device-code sign-in because this machine has no desktop browser.")

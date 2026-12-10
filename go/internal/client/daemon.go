@@ -3441,3 +3441,16 @@ func init() {
 	wiretypes.DaemonRegister(UnmarshalTerminalInputJSON)
 	wiretypes.DaemonRegister(UnmarshalTerminalOutputJSON)
 }
+
+func (c *DaemonClient) NotifyCredentialsChanged(ctx context.Context, profileID string) error {
+	endpoint, err := resolveEndpointState(ctx, c)
+	if err != nil {
+		return err
+	}
+	if endpoint == nil {
+		return errors.New(missingEndpoint)
+	}
+	// This best-effort notification must never start or replace a daemon.
+	api := httpDaemonClientWithEndpoint(*endpoint, nil, false)
+	return api.NotifyCredentialsChanged(ctx, profileID)
+}
