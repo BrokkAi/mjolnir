@@ -97,17 +97,18 @@ func UnmarshalReviewVerdict(data []byte) (ReviewVerdict, error) {
 type ReviewCheckinTarget string
 
 const (
+	ReviewCheckinTargetCard   ReviewCheckinTarget = "card"
 	ReviewCheckinTargetUser   ReviewCheckinTarget = "user"
 	ReviewCheckinTargetParent ReviewCheckinTarget = "parent"
 )
 
 func (t *ReviewCheckinTarget) UnmarshalText(text []byte) error {
 	switch value := ReviewCheckinTarget(text); value {
-	case ReviewCheckinTargetUser, ReviewCheckinTargetParent:
+	case ReviewCheckinTargetCard, ReviewCheckinTargetUser, ReviewCheckinTargetParent:
 		*t = value
 		return nil
 	}
-	return serdeUnknownVariant(string(text), "user", "parent")
+	return serdeUnknownVariant(string(text), "card", "user", "parent")
 }
 
 // ReviewPassEvidence is legacy lane evidence retained so persisted pending

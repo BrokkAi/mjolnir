@@ -3,6 +3,7 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 
@@ -79,9 +80,9 @@ type reviewDeliveryResult struct {
 	chains  map[string]core.ReviewChainState
 }
 
-func DeliverReviewVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (bool, map[string]core.ReviewChainState, error) {
+func DeliverReviewVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, supportsCheckinCard bool) (bool, map[string]core.ReviewChainState, error) {
 	result, err := submitDatabaseWrite("deliver review verdict", func(conn *Connection) (reviewDeliveryResult, error) {
-		return deliverReviewVerdictWith(conn, sessionID, reviewID, state, resolution, events)
+		return deliverReviewVerdictWith(conn, sessionID, reviewID, state, resolution, events, supportsCheckinCard)
 	})
 	if err == nil {
 		NotifyMailboxTargetChanged(sessionID)
@@ -92,7 +93,7 @@ func DeliverReviewVerdict(sessionID, reviewID string, state *core.TurnReviewStat
 	return result.changed, result.chains, err
 }
 
-func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (reviewDeliveryResult, error) {
+func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, supportsCheckinCard bool) (reviewDeliveryResult, error) {
 	var result reviewDeliveryResult
 	tx, err := conn.BeginWith(TransactionImmediate)
 	if err != nil {
@@ -122,18 +123,35 @@ func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, stat
 				} else {
 					target := core.ReviewCheckinTargetUser
 					findings.Evidence.CheckinDecisionIDs = nil
-					if subagent != nil && subagent.HandbackTool {
+					if subagent == nil && supportsCheckinCard {
+						target = core.ReviewCheckinTargetCard
+					} else if subagent != nil && subagent.HandbackTool {
 						target = core.ReviewCheckinTargetParent
 					}
 					var cardID *string
-					if !existing && subagent == nil && findings.Evidence.ChainRound != nil {
-						card, err := upsertReviewCheckinCardTx(tx, sessionID, reviewID, body.Repository, *findings.Evidence.ChainRound, findings.Synthesis)
-						if err != nil {
+					if existing {
+						// A previously queued verdict is immutable. Keep its gate consistent
+						// with the instructions the worker may already have received.
+						var encoded string
+						if err := tx.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=?1 AND target_session_id=?2", event.Key, sessionID).Scan(&encoded); err != nil {
 							return result, err
 						}
-						cardID = &card.DecisionID
-						findings.Evidence.CheckinDecisionIDs = map[string]string{body.Repository: card.DecisionID}
-						result.changed = true
+						var prior core.MailboxEvent
+						if err := json.Unmarshal([]byte(encoded), &prior); err != nil {
+							return result, fmt.Errorf("decode existing review verdict: %w", err)
+						}
+						if priorBody, ok := prior.Body.(core.MailboxEventBodyReviewVerdict); ok {
+							if priorFindings, ok := priorBody.Verdict.(core.ReviewVerdictFindings); ok && priorFindings.Evidence.Checkin != nil {
+								target = *priorFindings.Evidence.Checkin
+								if id := priorFindings.Evidence.CheckinDecisionIDs[body.Repository]; id != "" {
+									cardID = &id
+								}
+							}
+						}
+					}
+					if existing && chain.CheckinTarget != nil {
+						target = *chain.CheckinTarget
+						cardID = chain.CheckinDecisionID
 					}
 					if chain, exists := updated.ReviewChains[body.Repository]; exists && findings.Evidence.ChainRound != nil && chain.Round == *findings.Evidence.ChainRound && chain.IsArmed() {
 						chain.CheckinDecisionID = cardID

@@ -22,6 +22,7 @@ import type {
   SettingsPage,
   SettingsRow,
 } from '../../api/types';
+import { t, tc, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '../../stores/useUiStore';
 import { GuardianStatsCard } from './GuardianStatsCard';
@@ -56,10 +57,10 @@ type TextSettingRow = SettingsRow & {
   number: boolean;
 };
 
-const THEMES: { value: Theme; label: string }[] = [
-  { value: 'system', label: 'System' },
-  { value: 'dark', label: 'Dark' },
-  { value: 'light', label: 'Light' },
+const THEMES: { value: Theme; label: () => string }[] = [
+  { value: 'system', label: () => tc('theme', 'System') },
+  { value: 'dark', label: () => tc('theme', 'Dark') },
+  { value: 'light', label: () => tc('theme', 'Light') },
 ];
 
 function describe(error: unknown): string {
@@ -126,7 +127,7 @@ function pageAdd(page: SettingsPage): SettingsAddView | null {
   return {
     label: record.label,
     named: record.named === true,
-    prompt: typeof record.prompt === 'string' ? record.prompt : 'Name',
+    prompt: typeof record.prompt === 'string' ? record.prompt : t('Name'),
   };
 }
 
@@ -390,7 +391,7 @@ function SettingRowView({
           />
         );
       case 'hidden':
-        return <TextControl row={{ ...row, control: 'text', value: '', placeholder: 'Hidden · type to replace', number: false }} hidden disabled={disabled} onSet={text => onEdit({ kind: 'set', path: row.path, text })} onClearError={() => onClearError(row.path)} />;
+        return <TextControl row={{ ...row, control: 'text', value: '', placeholder: t('Hidden · type to replace'), number: false }} hidden disabled={disabled} onSet={text => onEdit({ kind: 'set', path: row.path, text })} onClearError={() => onClearError(row.path)} />;
       case 'read_only':
         return <span className="min-w-0 break-words text-sm text-muted">{row.text}</span>;
       default:
@@ -414,8 +415,8 @@ function ThemePreference() {
   const setTheme = useUiStore(state => state.setTheme);
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-sm font-medium">Theme</p>
-      <div role="radiogroup" aria-label="Theme preference" className="grid grid-cols-3 gap-1 rounded-lg bg-raised p-1">
+      <p className="text-sm font-medium">{t('Theme')}</p>
+      <div role="radiogroup" aria-label={t('Theme preference')} className="grid grid-cols-3 gap-1 rounded-lg bg-raised p-1">
         {THEMES.map(option => (
           <button
             key={option.value}
@@ -427,7 +428,7 @@ function ThemePreference() {
               theme === option.value ? 'bg-surface text-fg shadow-sm' : 'text-muted hover:text-fg'
             }`}
           >
-            {option.label}
+            {option.label()}
           </button>
         ))}
       </div>
@@ -439,11 +440,11 @@ function ThemePreference() {
 function returnLabel(route: Route): string {
   switch (route.name) {
     case 'new':
-      return 'Back to New session';
+      return t('Back to New session');
     case 'targets':
-      return 'Back to Targets';
+      return t('Back to Targets');
     default:
-      return 'Back';
+      return t('Back');
   }
 }
 
@@ -630,9 +631,11 @@ export default function SettingsView({ path }: SettingsViewProps) {
     const askingWhat = edit.kind !== 'action'
       ? null
       : edit.id === MACHINE_TEST_ACTION
-        ? `Asking ${editPage[1] ?? 'the machine'} what it can run…`
+        ? editPage[1]
+          ? tf('Asking %s what it can run…', editPage[1])
+          : t('Asking the machine what it can run…')
         : edit.id === DETECT_RUNTIMES_ACTION
-          ? 'Asking this computer and every machine what they can run…'
+          ? t('Asking this computer and every machine what they can run…')
           : null;
     setAsking(askingWhat);
     setError(null);
@@ -740,7 +743,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
         setSubagentOptions(result.subagent_options);
         setReviewerOptions(result.reviewer_options);
         setResetFields(value => value + 1);
-        setNotice('Changes discarded.');
+        setNotice(t('Changes discarded.'));
         if (JSON.stringify(result.page.path) !== JSON.stringify(currentPath)) {
           navigate({ name: 'settings', path: result.page.path });
         }
@@ -756,7 +759,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
     void enqueue(async valid => {
       try {
         if (Object.keys(fieldErrorsRef.current).length) {
-          setError('Fix the rejected settings before saving.');
+          setError(t('Fix the rejected settings before saving.'));
           return;
         }
         const currentPath = pageRef.current?.path ?? [];
@@ -770,7 +773,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
         applyPage(saved.page);
         fieldErrorsRef.current = {};
         setFieldErrors({});
-        const savedMessage = saved.warnings?.length ? `Settings saved. ${saved.warnings.join(' ')}` : 'Settings saved.';
+        const savedMessage = saved.warnings?.length ? tf('Settings saved. %s', saved.warnings.join(' ')) : t('Settings saved.');
         setNotice(savedMessage);
         pushToast(saved.warnings?.length ? 'info' : 'success', savedMessage);
         if (JSON.stringify(saved.page.path) !== JSON.stringify(currentPath)) {
@@ -786,9 +789,9 @@ export default function SettingsView({ path }: SettingsViewProps) {
   if (loading) {
     return (
       <section className="mx-auto flex max-w-2xl flex-col gap-3 p-4" aria-busy="true">
-        <h2 className="text-lg font-semibold tracking-tight">Settings</h2>
+        <h2 className="text-lg font-semibold tracking-tight">{t('Settings')}</h2>
         <p role="status" className="flex items-center gap-2 text-sm text-muted">
-          <LoaderCircle className="size-4 animate-spin" aria-hidden /> Loading settings…
+          <LoaderCircle className="size-4 animate-spin" aria-hidden /> {t('Loading settings…')}
         </p>
       </section>
     );
@@ -797,16 +800,16 @@ export default function SettingsView({ path }: SettingsViewProps) {
   if (loadError && (!document || !page)) {
     return (
       <section className="mx-auto flex max-w-2xl flex-col gap-3 p-4">
-        <h2 className="text-lg font-semibold tracking-tight">Settings</h2>
+        <h2 className="text-lg font-semibold tracking-tight">{t('Settings')}</h2>
         <p role="alert" className="rounded-lg bg-danger/10 p-2.5 text-sm text-danger">
-          Could not load settings: {loadError}
+          {tf('Could not load settings: %s', loadError)}
         </p>
         <button
           type="button"
           onClick={() => setLoadNonce(value => value + 1)}
           className="h-10 self-start rounded-lg bg-accent px-3 text-sm font-semibold text-accent-fg"
         >
-          Try again
+          {t('Try again')}
         </button>
       </section>
     );
@@ -816,12 +819,12 @@ export default function SettingsView({ path }: SettingsViewProps) {
 
   const actions = pageActions(page);
   const add = pageAdd(page);
-  const breadcrumb = page.breadcrumb.length ? page.breadcrumb : ['Settings'];
+  const breadcrumb = page.breadcrumb.length ? page.breadcrumb : [t('Settings')];
   const lastCrumb = breadcrumb.length - 1;
 
   return (
     <section className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-3 pb-6 sm:p-4">
-      <nav aria-label="Breadcrumb">
+      <nav aria-label={t('Breadcrumb')}>
         <ol className="flex flex-wrap items-center gap-1 text-xs text-muted">
           {breadcrumb.map((crumb, index) => {
             const target = page.path.slice(0, index);
@@ -855,7 +858,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
       {page.help && <p className="text-xs text-muted">{page.help}</p>}
 
       {page.notices?.length ? (
-        <ul className="flex flex-col gap-1.5" aria-label="Notices">
+        <ul className="flex flex-col gap-1.5" aria-label={t('Notices')}>
           {page.notices.map((text, index) => (
             <li
               key={`${text}-${index}`}
@@ -887,7 +890,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
 
       {pageLoading && (
         <p role="status" className="flex items-center gap-2 text-xs text-muted">
-          <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> Loading page…
+          <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> {t('Loading page…')}
         </p>
       )}
 
@@ -958,7 +961,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
       {page.path.length === 1 && page.path[0] === 'guardian' && pathKey === JSON.stringify(page.path) && <GuardianStatsCard />}
 
       {add && (
-        <section aria-label="Add entry" className="flex flex-col gap-2">
+        <section aria-label={t('Add entry')} className="flex flex-col gap-2">
           <AddEntryControl
             add={add}
             disabled={busy || pageLoading}
@@ -975,7 +978,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
           onClick={() => void runEdit({ kind: 'remove', path: page.path })}
           className="h-10 self-start rounded-lg border border-danger/40 px-3 text-sm font-medium text-danger hover:bg-danger/10 disabled:opacity-50"
         >
-          Remove this entry
+          {t('Remove this entry')}
         </button>
       )}
 
@@ -986,7 +989,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
             className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-3.5"
           >
             <h3 id="appearance-account-heading" className="text-sm font-semibold">
-              Appearance and account
+              {t('Appearance and account')}
             </h3>
             <ThemePreference />
             <button
@@ -994,7 +997,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
               onClick={() => void signOut()}
               className="h-10 self-start rounded-lg border border-line px-3 text-sm font-medium text-muted hover:bg-raised hover:text-fg"
             >
-              Sign out
+              {t('Sign out')}
             </button>
           </section>
           <GitIdentityCard />
@@ -1004,7 +1007,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
 
       {dirty && (
         <footer className="sticky bottom-0 z-10 -mx-3 flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface/95 p-3 backdrop-blur sm:-mx-4 sm:px-4">
-          <p className="text-sm font-medium text-warn">Unsaved changes</p>
+          <p className="text-sm font-medium text-warn">{t('Unsaved changes')}</p>
           <div className="flex gap-2">
             <button
               type="button"
@@ -1013,7 +1016,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
               className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-line px-3 text-sm font-medium text-fg hover:bg-raised disabled:opacity-50"
             >
               <RotateCcw className="size-4" aria-hidden />
-              Discard
+              {t('Discard')}
             </button>
             <button
               type="button"
@@ -1026,7 +1029,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
               ) : (
                 <Save className="size-4" aria-hidden />
               )}
-              Save
+              {t('Save')}
             </button>
           </div>
         </footer>

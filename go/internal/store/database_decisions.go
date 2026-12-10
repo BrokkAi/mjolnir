@@ -9,7 +9,6 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
-	"unicode/utf8"
 )
 
 // decisionCardsWriteRevision moves every time a decision write commits, so a
@@ -128,6 +127,17 @@ func ProposeDecision(in ProposeDecisionInput) (ProposeDecisionOutcome, error) {
 	return submitDatabaseWrite("propose decision", func(c *Connection) (ProposeDecisionOutcome, error) { return proposeDecisionWith(c, in) })
 }
 func proposeDecisionWith(conn *Connection, in ProposeDecisionInput) (ProposeDecisionOutcome, error) {
+	return proposeDecisionWithGate(conn, in, "", 0, nil, false)
+}
+
+// ProposeReviewCheckinDecision atomically creates a check-in card and saves its gate.
+func ProposeReviewCheckinDecision(in ProposeDecisionInput, root string, round uint32, state *core.TurnReviewState) (ProposeDecisionOutcome, error) {
+	return submitDatabaseWrite("propose review check-in", func(conn *Connection) (ProposeDecisionOutcome, error) {
+		return proposeDecisionWithGate(conn, in, root, round, state, true)
+	})
+}
+
+func proposeDecisionWithGate(conn *Connection, in ProposeDecisionInput, root string, round uint32, state *core.TurnReviewState, checkin bool) (ProposeDecisionOutcome, error) {
 	return decisionTx(conn, func(tx *Transaction) (ProposeDecisionOutcome, error) {
 		var out ProposeDecisionOutcome
 		if strings.TrimSpace(in.RequestID) == "" {
@@ -171,6 +181,11 @@ func proposeDecisionWith(conn *Connection, in ProposeDecisionInput) (ProposeDeci
 				return out, err
 			}
 			out.Card = core.DecisionCard{DecisionID: id, SessionID: in.SessionID, Status: core.DecisionCardStatusOpen, CreatedAtMs: now, UpdatedAtMs: now, Headline: p.Headline, Recommendation: p.Recommendation, Summary: p.Summary, Options: p.Options, Evidence: p.Evidence, ContextQA: p.ContextQA}
+			if checkin {
+				out.Card.Kind = core.DecisionCardKindReviewCheckin
+				out.Card.ReviewRoot = root
+				out.Card.ReviewRound = round
+			}
 			opts, err := encode(p.Options)
 			if err != nil {
 				return out, err
@@ -186,13 +201,27 @@ func proposeDecisionWith(conn *Connection, in ProposeDecisionInput) (ProposeDeci
 			if err = core.ValidateDecisionCardSize(out.Card); err != nil {
 				return out, err
 			}
+			if checkin {
+				if _, err = withdrawReviewCheckinCardsWith(tx, in.SessionID, []string{root}); err != nil {
+					return out, err
+				}
+			}
 			seq, err := nextDecisionChangeSeq(tx)
 			if err != nil {
 				return out, err
 			}
-			_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,headline,recommendation,summary,options_json,evidence_json,context_qa_json,proposed_away_period) VALUES (?1,?2,'open',?3,?11,?4,?5,?6,?7,?8,?9,?10)`, id, in.SessionID, now, p.Headline, p.Recommendation, p.Summary, opts, ev, qa, proposedAwayPeriod, seq)
+			var reviewRoot, reviewRound any
+			if checkin {
+				reviewRoot, reviewRound = root, round
+			}
+			_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,headline,recommendation,summary,options_json,evidence_json,context_qa_json,proposed_away_period,kind,review_root,review_round) VALUES (?1,?2,'open',?3,?11,?4,?5,?6,?7,?8,?9,?10,?14,?12,?13)`, id, in.SessionID, now, p.Headline, p.Recommendation, p.Summary, opts, ev, qa, proposedAwayPeriod, seq, reviewRoot, reviewRound, out.Card.Kind)
 			if err != nil {
 				return out, err
+			}
+			if state != nil {
+				if err = saveTurnReviewStateWith(tx, in.SessionID, state); err != nil {
+					return out, err
+				}
 			}
 		} else {
 			return out, err
@@ -276,7 +305,7 @@ func withdrawDecisionWith(conn *Connection, session, id string) (WithdrawDecisio
 			return out, err
 		}
 		if c.IsReviewCheckin() {
-			return out, fmt.Errorf("review check-in cards are owned by the review gate and cleared automatically when answered or the review chain advances")
+			return out, fmt.Errorf("review check-in cards must be withdrawn through the review gate")
 		}
 		if c.Status == core.DecisionCardStatusAnswered {
 			return WithdrawDecisionOutcome{Status: "already_answered", Card: c}, nil
@@ -290,6 +319,46 @@ func withdrawDecisionWith(conn *Connection, session, id string) (WithdrawDecisio
 			_, err = tx.Exec("UPDATE decision_cards SET status='withdrawn',resolved_at_ms=?1,change_seq=?3 WHERE decision_id=?2", now, id, seq)
 			if err != nil {
 				return out, err
+			}
+			c.Status = core.DecisionCardStatusWithdrawn
+			c.ResolvedAtMs = &now
+		}
+		return WithdrawDecisionOutcome{Status: "withdrawn", Card: c}, nil
+	})
+}
+
+// WithdrawReviewCheckinDecision atomically withdraws the card and saves its gate.
+func WithdrawReviewCheckinDecision(sessionID, decisionID string, state *core.TurnReviewState) (WithdrawDecisionOutcome, error) {
+	return submitDatabaseWrite("withdraw review check-in", func(conn *Connection) (WithdrawDecisionOutcome, error) {
+		return withdrawReviewCheckinDecisionWith(conn, sessionID, decisionID, state)
+	})
+}
+
+func withdrawReviewCheckinDecisionWith(conn *Connection, sessionID, decisionID string, state *core.TurnReviewState) (WithdrawDecisionOutcome, error) {
+	return decisionTx(conn, func(tx *Transaction) (WithdrawDecisionOutcome, error) {
+		c, err := readDecision(tx, sessionID, decisionID)
+		if err != nil {
+			return WithdrawDecisionOutcome{}, err
+		}
+		if !c.IsReviewCheckin() {
+			return WithdrawDecisionOutcome{}, fmt.Errorf("decision is not a review check-in")
+		}
+		if c.Status == core.DecisionCardStatusAnswered {
+			return WithdrawDecisionOutcome{Status: "already_answered", Card: c}, nil
+		}
+		if c.Status == core.DecisionCardStatusOpen {
+			now := core.EpochMillis()
+			seq, err := nextDecisionChangeSeq(tx)
+			if err != nil {
+				return WithdrawDecisionOutcome{}, err
+			}
+			if _, err = tx.Exec("UPDATE decision_cards SET status='withdrawn',resolved_at_ms=?1,change_seq=?2 WHERE decision_id=?3", now, seq, decisionID); err != nil {
+				return WithdrawDecisionOutcome{}, err
+			}
+			if state != nil {
+				if err = saveTurnReviewStateWith(tx, sessionID, state); err != nil {
+					return WithdrawDecisionOutcome{}, err
+				}
 			}
 			c.Status = core.DecisionCardStatusWithdrawn
 			c.ResolvedAtMs = &now
@@ -641,108 +710,6 @@ func LoadDecisionCard(sessionID, decisionID string) (core.DecisionCard, error) {
 		return c, err
 	}
 	return c, tx.Commit()
-}
-
-// UpsertReviewCheckinCard opens a gate card, superseding earlier rounds.
-func UpsertReviewCheckinCard(sessionID, reviewID, root string, round uint32, synthesis string) (core.DecisionCard, error) {
-	return submitDatabaseWrite("upsert review check-in", func(conn *Connection) (core.DecisionCard, error) {
-		return upsertReviewCheckinCardWith(conn, sessionID, reviewID, root, round, synthesis)
-	})
-}
-
-func upsertReviewCheckinCardWith(conn *Connection, sessionID, reviewID, root string, round uint32, synthesis string) (core.DecisionCard, error) {
-	return decisionTx(conn, func(tx *Transaction) (core.DecisionCard, error) {
-		return upsertReviewCheckinCardTx(tx, sessionID, reviewID, root, round, synthesis)
-	})
-}
-
-// reviewCheckinInitialCardBytes reserves half of core.MaxElicitationBytes
-// (64 KiB, enforced on the serialized DecisionCard JSON by
-// core.ValidateDecisionCardSize) for the initial check-in card so follow-up
-// append_decision_context calls keep headroom even when synthesis contains
-// JSON-escaped characters such as <, >, or &.
-const reviewCheckinInitialCardBytes = core.MaxElicitationBytes / 2
-
-func fitReviewCheckinSynthesis(card core.DecisionCard, synthesis string, maxBytes int) string {
-	trimPrefix := func(n int) string {
-		for n > 0 && n < len(synthesis) && !utf8.RuneStart(synthesis[n]) {
-			n--
-		}
-		return synthesis[:n]
-	}
-	fits := func(n int) bool {
-		prefix := trimPrefix(n)
-		if strings.TrimSpace(prefix) != "" {
-			card.Evidence = []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: prefix}}
-		} else {
-			card.Evidence = nil
-		}
-		b, err := json.Marshal(card)
-		return err == nil && len(b) <= maxBytes
-	}
-	if fits(len(synthesis)) {
-		return synthesis
-	}
-	lo, hi := 0, len(synthesis)
-	for lo < hi {
-		mid := lo + (hi-lo+1)/2
-		if fits(mid) {
-			lo = mid
-		} else {
-			hi = mid - 1
-		}
-	}
-	return trimPrefix(lo)
-}
-
-func upsertReviewCheckinCardTx(tx *Transaction, sessionID, reviewID, root string, round uint32, synthesis string) (core.DecisionCard, error) {
-	id := core.ReviewCheckinDecisionID(reviewID, root)
-	c, err := readDecision(tx, sessionID, id)
-	if err == nil {
-		return c, nil
-	}
-	if err != sql.ErrNoRows {
-		return c, err
-	}
-	if _, err = withdrawReviewCheckinCardsWith(tx, sessionID, []string{root}); err != nil {
-		return core.DecisionCard{}, err
-	}
-	now := core.EpochMillis()
-	headline := fmt.Sprintf("Review design check-in: %s (round %d)", root, round)
-	options := core.ReviewCheckinDefaultOptions()
-	synthesis = fitReviewCheckinSynthesis(core.DecisionCard{
-		DecisionID:  id,
-		SessionID:   sessionID,
-		Status:      core.DecisionCardStatusOpen,
-		CreatedAtMs: now,
-		UpdatedAtMs: now,
-		Headline:    headline,
-		Options:     options,
-		Kind:        core.DecisionCardKindReviewCheckin,
-		ReviewRoot:  root,
-		ReviewRound: round,
-	}, synthesis, reviewCheckinInitialCardBytes)
-	opts, err := encode(options)
-	if err != nil {
-		return c, err
-	}
-	var evidence []core.DecisionEvidenceBlock
-	if strings.TrimSpace(synthesis) != "" {
-		evidence = append(evidence, core.DecisionEvidenceMarkdown{Text: synthesis})
-	}
-	ev, err := encode(evidence)
-	if err != nil {
-		return c, err
-	}
-	seq, err := nextDecisionChangeSeq(tx)
-	if err != nil {
-		return c, err
-	}
-	_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,headline,options_json,evidence_json,kind,review_root,review_round) VALUES (?1,?2,'open',?3,?4,?5,?6,?7,'review_checkin',?8,?9)`, id, sessionID, now, seq, headline, opts, ev, root, round)
-	if err != nil {
-		return c, err
-	}
-	return readDecision(tx, sessionID, id)
 }
 
 func withdrawReviewCheckinCardsWith(tx *Transaction, sessionID string, roots []string) (int, error) {

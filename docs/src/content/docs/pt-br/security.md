@@ -70,7 +70,7 @@ arquivo corresponde a um digest SHA-256 fixado no build do Mjolnir. A
 solicitação de download não leva nenhum áudio nem conteúdo de sessão. Os
 arquivos ficam no diretório de cache do Mjolnir, em `speech/`; excluir esse
 diretório faz com que o próximo ditado os baixe novamente. Consulte
-[Ditado por voz](/pt-br/terminal-surface/#voice-dictation).
+[Ditado por voz](/pt-br/terminal-surface/#ditado-por-voz).
 
 O [GitHub Watch](/pt-br/github-watch/) descreve a consulta periódica à API do GitHub para issues e pull requests observados.
 

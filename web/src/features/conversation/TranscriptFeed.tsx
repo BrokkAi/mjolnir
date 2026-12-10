@@ -13,6 +13,7 @@ import type { ConversationScroll } from './useConversationScroll';
 import { ToolDetailBody, useToolDetail } from './ToolCard';
 import { TranscriptRow } from './TranscriptRow';
 import { TranscriptDayProvider, TranscriptTimestamp } from './TranscriptTimestamp';
+import { t, tc, tf } from '../../l10n';
 
 /**
  * The single transcript scroller. Nothing here positions itself with inline
@@ -30,27 +31,27 @@ export interface TranscriptFeedProps {
   onLoadEarlier: () => void;
 }
 
-const HISTORY_ROLE_LABEL: Record<string, string> = {
-  User: 'You',
-  user: 'You',
-  Agent: 'Assistant',
-  agent: 'Assistant',
-  Message: 'Message',
-  message: 'Message',
-  Thought: 'Thinking',
-  thought: 'Thinking',
-  Tool: 'Tool',
-  tool: 'Tool',
-  Plan: 'Plan',
-  plan: 'Plan',
-  PlanProposal: 'Plan proposal',
-  plan_proposal: 'Plan proposal',
-  System: 'System',
-  system: 'System',
+const HISTORY_ROLE_LABEL: Record<string, () => string> = {
+  User: () => t('You'),
+  user: () => t('You'),
+  Agent: () => t('Assistant'),
+  agent: () => t('Assistant'),
+  Message: () => t('Message'),
+  message: () => t('Message'),
+  Thought: () => t('Thinking'),
+  thought: () => t('Thinking'),
+  Tool: () => t('Tool'),
+  tool: () => t('Tool'),
+  Plan: () => t('Plan'),
+  plan: () => t('Plan'),
+  PlanProposal: () => t('Plan proposal'),
+  plan_proposal: () => t('Plan proposal'),
+  System: () => t('System'),
+  system: () => t('System'),
 };
 
 function historyRoleLabel(item: HistoryEntry): string {
-  return item.label || HISTORY_ROLE_LABEL[item.role] || item.role;
+  return item.label || HISTORY_ROLE_LABEL[item.role]?.() || item.role;
 }
 
 interface HistoryRowProps {
@@ -112,7 +113,7 @@ function HistoryRow({ item, sessionId, onBeforeExpand }: HistoryRowProps) {
             }}
             className="min-h-6 rounded bg-raised px-1.5 py-0.5 text-fg hover:bg-line/60"
           >
-            {detailOpen ? 'Hide detail' : 'Full detail'}
+            {detailOpen ? t('Hide detail') : t('Full detail')}
           </button>
         )}
         <TranscriptTimestamp ms={item.recorded_at_ms} className="ml-auto tabular-nums" />
@@ -127,20 +128,20 @@ function HistoryRow({ item, sessionId, onBeforeExpand }: HistoryRowProps) {
           {loading && (
             <p className="flex items-center gap-2 text-xs text-muted" role="status">
               <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
-              Loading full tool output…
+              {t('Loading full tool output…')}
             </p>
           )}
           {error && (
             <div className="rounded-md border border-danger/40 bg-danger/10 p-2">
               <p role="alert" className="text-[12px] text-danger">
-                Could not load the full tool output: {error}
+                {tf('Could not load the full tool output: %s', error)}
               </p>
               <button
                 type="button"
                 onClick={retry}
                 className="mt-1 rounded border border-line bg-surface px-2 py-1 text-[12px] text-fg"
               >
-                Try again
+                {t('Try again')}
               </button>
             </div>
           )}
@@ -157,7 +158,7 @@ function PendingPromptRow({ prompt }: { prompt: PendingLocalPrompt }) {
       <article className="max-w-[85%] min-w-0 rounded-2xl rounded-br-sm border border-line border-r-2 border-r-accent/40 bg-raised/70 px-3 py-2 opacity-90">
         <header className="mb-0.5 flex items-center justify-end gap-1.5 text-[10.5px] text-muted">
           <Clock className="size-3" aria-hidden />
-          <span className="font-medium">Sending…</span>
+          <span className="font-medium">{t('Sending…')}</span>
         </header>
         <p className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-fg">{prompt.text}</p>
       </article>
@@ -168,7 +169,7 @@ function PendingPromptRow({ prompt }: { prompt: PendingLocalPrompt }) {
 function EmptyFeed() {
   return (
     <div className="flex flex-col items-center gap-2 px-4 py-16 text-center text-sm text-muted">
-      <p>No messages yet. The first message will appear here.</p>
+      <p>{t('No messages yet. The first message will appear here.')}</p>
     </div>
   );
 }
@@ -210,12 +211,12 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
                 className="inline-flex min-h-8 items-center gap-2 rounded-full border border-line bg-surface px-3 py-1 text-xs font-medium text-muted hover:text-fg disabled:opacity-60"
               >
                 {cached.loadingOlder && <LoaderCircle className="size-3 animate-spin" aria-hidden />}
-                {cached.loadingOlder ? 'Loading earlier messages…' : 'Load earlier messages'}
+                {cached.loadingOlder ? t('Loading earlier messages…') : t('Load earlier messages')}
               </button>
             </div>
           )}
           {older.length > 0 && (
-            <section aria-label="Earlier messages" className="mb-2 flex flex-col gap-2 border-b border-line/60 pb-2">
+            <section aria-label={t('Earlier messages')} className="mb-2 flex flex-col gap-2 border-b border-line/60 pb-2">
               {older.map(item => (
                 <HistoryRow
                   key={item.stable_id}
@@ -261,13 +262,13 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
             ) : (
               <ArrowDown className="size-3.5 text-accent" aria-hidden />
             )}
-            <span>Jump to bottom</span>
+            <span>{t('Jump to bottom')}</span>
             {scroll.streaming ? (
-              <span className="rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] text-accent">Streaming</span>
+              <span className="rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] text-accent">{t('Streaming')}</span>
             ) : scroll.hasNew ? (
-              <span className="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-accent-fg">New</span>
+              <span className="rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-semibold text-accent-fg">{tc('new messages', 'New')}</span>
             ) : scroll.paused ? (
-              <span className="rounded-full bg-raised px-1.5 py-0.5 text-[10px] text-muted">Reading</span>
+              <span className="rounded-full bg-raised px-1.5 py-0.5 text-[10px] text-muted">{t('Reading')}</span>
             ) : null}
           </button>
         </div>

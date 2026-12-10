@@ -20,6 +20,7 @@ import { notificationsIgnored } from '@/features/notifications/notificationsLogi
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
+import { t, tf } from '@/l10n';
 import { useDesktop, type SessionMenuAnchor } from './store';
 import { Button } from './ui';
 
@@ -56,8 +57,8 @@ export function SessionMenuButton({ sessionId, from, size, className, tabStop = 
     <button
       type="button"
       tabIndex={tabStop ? undefined : -1}
-      title="Session actions"
-      aria-label="Session actions"
+      title={t('Session actions')}
+      aria-label={t('Session actions')}
       aria-haspopup="menu"
       aria-expanded={open}
       data-session-menu={`${from}:${sessionId}`}
@@ -99,11 +100,12 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
   const ui = useUiStore.getState();
   const capabilities = session.capabilities;
   const transitioning = Boolean(session.transitioning || session.verdict.transition);
-  const run = (action: ControllerAction, failure: string) =>
+  /** Run an action; `failure` says what went wrong in a sentence that holds the reason. */
+  const run = (action: ControllerAction, failure: (reason: string) => string) =>
     void useSessionStore
       .getState()
       .dispatchAction(action)
-      .catch(error => useUiStore.getState().pushToast('error', `${failure}: ${describeError(error)}`));
+      .catch(error => useUiStore.getState().pushToast('error', failure(describeError(error))));
   const modal = (kind: 'rename' | 'change-workspace' | 'container-settings' | 'suspend' | 'destroy') =>
     useLifecycleModal.getState().openModal({ kind, sessionId: id });
   const mainId = ui.route.name === 'conversation' ? ui.route.sessionId : null;
@@ -115,54 +117,54 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
     // What the header of an open conversation already shows as buttons.
     row
       ? [
-          mainId !== null && mainId !== id && desktop.splitId !== id && { id: 'split', label: 'Open in split view', icon: <Columns2 size={14} />, run: () => desktop.open(id, true) },
+          mainId !== null && mainId !== id && desktop.splitId !== id && { id: 'split', label: t('Open in split view'), icon: <Columns2 size={14} />, run: () => desktop.open(id, true) },
           {
-            id: 'changes', label: 'Show changes', icon: <FileDiff size={14} />,
+            id: 'changes', label: t('Show changes'), icon: <FileDiff size={14} />,
             run: () => {
               desktop.open(id);
               desktop.set({ panel: 'changes' });
             },
           },
           session.lifecycle === 'suspended' && capabilities.resume && session.workspace_id
-            ? { id: 'resume', label: 'Resume…', icon: <Play size={14} />, run: () => ui.navigate({ name: 'resume', workspaceId: session.workspace_id ?? '', sessionId: id }) }
+            ? { id: 'resume', label: t('Resume…'), icon: <Play size={14} />, run: () => ui.navigate({ name: 'resume', workspaceId: session.workspace_id ?? '', sessionId: id }) }
             : undefined,
         ]
       : [],
     [
-      capabilities.open && !transitioning && { id: 'review', label: 'Start review', icon: <Eye size={14} />, run: () => run({ action: 'start-review', session_id: id }, 'Could not start a review') },
+      capabilities.open && !transitioning && { id: 'review', label: t('Start review'), icon: <Eye size={14} />, run: () => run({ action: 'start-review', session_id: id }, reason => tf('Could not start a review: %s', reason)) },
       // Refresh reloads the conversation on screen, which a row's session may not be.
       !row && {
-        id: 'refresh', label: 'Refresh', icon: <RefreshCw size={14} />,
+        id: 'refresh', label: t('Refresh'), icon: <RefreshCw size={14} />,
         run: () => {
           const store = useSessionStore.getState();
           if (store.sessionsById[id]?.detail === false) void store.ensureSessionDetail(id).catch(() => {});
           void useTranscriptStore.getState().syncConversation(id, { force: true });
         },
       },
-      dismissal && { id: 'dismiss', label: 'Dismiss notification', icon: <CheckCheck size={14} />, run: () => run({ action: 'dismiss-notification', session_id: id, target: dismissal }, 'Could not dismiss the notification') },
+      dismissal && { id: 'dismiss', label: t('Dismiss notification'), icon: <CheckCheck size={14} />, run: () => run({ action: 'dismiss-notification', session_id: id, target: dismissal }, reason => tf('Could not dismiss the notification: %s', reason)) },
       // A summary row does not say whether the session is ignored, so it offers neither direction.
       session.detail !== false && {
         id: 'ignore',
-        label: ignored ? 'Stop ignoring notifications' : 'Ignore notifications',
+        label: ignored ? t('Stop ignoring notifications') : t('Ignore notifications'),
         icon: ignored ? <Bell size={14} /> : <BellOff size={14} />,
-        run: () => run({ action: 'set-session-notifications-ignored', session_id: id, ignored: !ignored }, 'Could not change notifications'),
+        run: () => run({ action: 'set-session-notifications-ignored', session_id: id, ignored: !ignored }, reason => tf('Could not change notifications: %s', reason)),
       },
     ],
     [
-      session.lifecycle === 'live' && capabilities.open && { id: 'push', label: 'Push branch…', icon: <Upload size={14} />, run: () => desktop.set({ pushBranchFor: id }) },
+      session.lifecycle === 'live' && capabilities.open && { id: 'push', label: t('Push branch…'), icon: <Upload size={14} />, run: () => desktop.set({ pushBranchFor: id }) },
       capabilities.move_session && session.verdict.move_session === 'ready' && session.workspace_id
-        ? { id: 'move', label: 'Move to another target…', icon: <MoveRight size={14} />, run: () => ui.navigate({ name: 'move', workspaceId: session.workspace_id ?? '', sessionId: id }) }
+        ? { id: 'move', label: t('Move to another target…'), icon: <MoveRight size={14} />, run: () => ui.navigate({ name: 'move', workspaceId: session.workspace_id ?? '', sessionId: id }) }
         : undefined,
-      capabilities.rename && { id: 'rename', label: 'Rename…', icon: <Pencil size={14} />, run: () => modal('rename') },
-      capabilities.change_workspace && session.verdict.change_workspace === 'ready' && { id: 'workspace', label: 'Change workspace…', icon: <FolderInput size={14} />, run: () => modal('change-workspace') },
-      capabilities.container_settings && session.lifecycle === 'live' && { id: 'container', label: 'Container settings…', icon: <SlidersHorizontal size={14} />, run: () => modal('container-settings') },
+      capabilities.rename && { id: 'rename', label: t('Rename…'), icon: <Pencil size={14} />, run: () => modal('rename') },
+      capabilities.change_workspace && session.verdict.change_workspace === 'ready' && { id: 'workspace', label: t('Change workspace…'), icon: <FolderInput size={14} />, run: () => modal('change-workspace') },
+      capabilities.container_settings && session.lifecycle === 'live' && { id: 'container', label: t('Container settings…'), icon: <SlidersHorizontal size={14} />, run: () => modal('container-settings') },
     ],
     [
-      capabilities.restart && session.verdict.restart === 'ready' && { id: 'restart', label: 'Restart', icon: <RotateCcw size={14} />, run: () => run({ action: 'restart', session_id: id }, 'Could not restart') },
-      capabilities.suspend && session.lifecycle === 'live' && { id: 'suspend', label: 'Suspend…', icon: <PauseCircle size={14} />, run: () => modal('suspend') },
-      capabilities.destroy && { id: 'destroy', label: 'Destroy…', icon: <Trash2 size={14} />, danger: true, run: () => modal('destroy') },
+      capabilities.restart && session.verdict.restart === 'ready' && { id: 'restart', label: t('Restart'), icon: <RotateCcw size={14} />, run: () => run({ action: 'restart', session_id: id }, reason => tf('Could not restart: %s', reason)) },
+      capabilities.suspend && session.lifecycle === 'live' && { id: 'suspend', label: t('Suspend…'), icon: <PauseCircle size={14} />, run: () => modal('suspend') },
+      capabilities.destroy && { id: 'destroy', label: t('Destroy…'), icon: <Trash2 size={14} />, danger: true, run: () => modal('destroy') },
     ],
-    [{ id: 'copy', label: 'Copy session ID', icon: <Copy size={14} />, run: () => void copySessionId(id) }],
+    [{ id: 'copy', label: t('Copy session ID'), icon: <Copy size={14} />, run: () => void copySessionId(id) }],
   ];
   return groups.map(group => group.filter((item): item is MenuItem => Boolean(item))).filter(group => group.length > 0);
 }
@@ -185,7 +187,7 @@ function PushBranchDialog({ session, onClose }: { session: SessionRow; onClose: 
         method: 'POST',
         json: { kind: 'branch', branch: branch.trim() },
       });
-      useUiStore.getState().pushToast('success', `Pushed ${result.branch} to ${result.remote}.`);
+      useUiStore.getState().pushToast('success', tf('Pushed %s to %s.', result.branch, result.remote));
       onClose();
     } catch (failure) {
       setError(describeError(failure));
@@ -196,7 +198,7 @@ function PushBranchDialog({ session, onClose }: { session: SessionRow; onClose: 
     <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[16vh]" onMouseDown={onClose}>
       <form
         role="dialog"
-        aria-label="Push branch"
+        aria-label={t('Push branch')}
         className="h-fit w-[440px] rounded-lg border border-line bg-surface p-4 shadow-2xl"
         onMouseDown={event => event.stopPropagation()}
         onSubmit={event => {
@@ -204,24 +206,24 @@ function PushBranchDialog({ session, onClose }: { session: SessionRow; onClose: 
           void push();
         }}
       >
-        <h2 className="text-[15px] font-semibold">Push branch</h2>
+        <h2 className="text-[15px] font-semibold">{t('Push branch')}</h2>
         <p className="mt-1 truncate text-[12px] text-muted">{session.title || session.id}</p>
         <p className="mt-1 text-[12px] text-muted">
-          Pushes the session's committed work to this branch on the repository's push remote. Uncommitted changes stay in the session.
+          {t("Pushes the session's committed work to this branch on the repository's push remote. Uncommitted changes stay in the session.")}
         </p>
         <input
           autoFocus
           value={branch}
           onChange={event => setBranch(event.target.value)}
-          placeholder="Branch name, for example fix/login"
-          aria-label="Branch name"
+          placeholder={t('Branch name, for example fix/login')}
+          aria-label={t('Branch name')}
           className="mt-3 h-8 w-full rounded border border-line bg-bg px-2 font-mono text-[12px] outline-none focus:border-accent"
         />
         {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
         <div className="mt-3 flex justify-end gap-2">
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t('Cancel')}</Button>
           <button type="submit" disabled={busy || !branch.trim()} className="inline-flex h-7 items-center gap-1.5 rounded bg-accent px-3 text-[12px] font-medium text-accent-fg disabled:opacity-50">
-            {busy && <LoaderCircle size={13} className="animate-spin" aria-hidden />} Push
+            {busy && <LoaderCircle size={13} className="animate-spin" aria-hidden />} {t('Push')}
           </button>
         </div>
       </form>
@@ -310,7 +312,7 @@ function Popup({ menu, session }: { menu: SessionMenuAnchor; session: SessionRow
       <div
         ref={box}
         role="menu"
-        aria-label={`Actions for ${session.title || session.id}`}
+        aria-label={tf('Actions for %s', session.title || session.id)}
         // A press on the title or a divider must not take the focus off the items.
         onMouseDown={event => event.preventDefault()}
         style={{ left: place?.left ?? 0, top: place?.top ?? 0, maxHeight: `calc(100vh - ${2 * EDGE}px)` }}

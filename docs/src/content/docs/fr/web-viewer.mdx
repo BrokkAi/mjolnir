@@ -1,7 +1,7 @@
 ---
 title: Interface web
 description: Piloter les sessions durables de Mjolnir depuis un navigateur de bureau ou un téléphone.
-sourceHash: "46cc16e848f5"
+sourceHash: "842e21cacdb9"
 ---
 
 import { Image } from 'astro:assets';
@@ -101,8 +101,12 @@ installée.
 capacité. Son bouton **Ajouter une machine** ouvre Paramètres → Machines, où une destination SSH
 comme `user@host` ajoute un autre ordinateur sur lequel exécuter des sessions. La
 machine est aussitôt interrogée sur ce qu'elle peut exécuter, et **Tester** sur sa page l'interroge de nouveau.
-Nouvelle session propose le même lien sous sa liste de cibles et, après l'enregistrement,
-**Retour à Nouvelle session** y ramène. **Quota** affiche les limites des profils
+Son bouton **Détecter les environnements d'exécution** ouvre Paramètres → Environnements d'exécution et demande à cet ordinateur et
+à chaque machine ce qu'ils peuvent exécuter, ajoute ce qui est nouveau et indique, une ligne par élément,
+pourquoi quelque chose a été écarté. Nouvelle session propose les deux liens sous sa liste de cibles
+et, après l'enregistrement, **Retour à Nouvelle session** y ramène. Nouvelle session commence
+sur votre cible par défaut enregistrée, ou sur cet ordinateur, lorsqu'elle peut exécuter une session,
+et sinon sur la première cible qui le peut. **Quota** affiche les limites des profils
 et les fenêtres de réinitialisation. **Tableau de bord d'utilisation**
 est disponible depuis le tiroir de navigation ; il affiche le rythme des fournisseurs, les rôles
 dépliables, le coût estimé et une chronologie d'utilisation sur 24 heures avec sélection. Consultez

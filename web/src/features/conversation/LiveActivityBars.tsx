@@ -5,6 +5,7 @@ import type { ViewerSession } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { describeError, formatSince } from './format';
+import { t, tc, tf } from '../../l10n';
 
 /**
  * Non-intrusive strips between the transcript and the composer for work that is
@@ -17,6 +18,9 @@ import { describeError, formatSince } from './format';
 export interface LiveActivityBarsProps {
   session: ViewerSession;
 }
+
+/** Stands for the verdict text in its translated `label: text`, which is drawn in its own colour. */
+const VERDICT_MARK = '\u0000';
 
 function SectionHeading({ icon, children }: { icon: ReactNode; children: ReactNode }) {
   return (
@@ -66,23 +70,28 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
   };
 
   if (shells.length === 0 && tasks.length === 0 && queued.length === 0 && !review) return null;
+  const [beforeVerdict, afterVerdict = ''] = review?.verdict
+    ? tf('%s: %s', review.verdict.kind || t('verdict'), VERDICT_MARK).split(VERDICT_MARK)
+    : [];
 
   return (
     <div className="border-b border-line bg-surface" data-testid="live-activity-bars">
       <div className="mx-auto w-full max-w-3xl divide-y divide-line/60 px-3">
         {review && (
           <section className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5 text-[11.5px]">
-            <SectionHeading icon={<ListOrdered className="size-3.5" aria-hidden />}>Review</SectionHeading>
+            <SectionHeading icon={<ListOrdered className="size-3.5" aria-hidden />}>{tc('turn review', 'Review')}</SectionHeading>
             <span className="rounded-full border border-line bg-raised px-1.5 py-0.5 text-[10.5px] text-fg">
               {review.status}
             </span>
             {review.verdict && (
               <span className={review.verdict.kind === 'failed' ? 'text-danger' : 'text-fg'} title={review.verdict.text}>
-                {review.verdict.kind || 'verdict'}: <span className="text-muted">{review.verdict.text}</span>
+                {beforeVerdict}
+                <span className="text-muted">{review.verdict.text}</span>
+                {afterVerdict}
               </span>
             )}
             {review.roles?.map((role, index) => {
-              const label = `${role.label}: ${role.state}`;
+              const label = tf('%s: %s', role.label, role.state);
               return role.child_session_id ? (
                 <button
                   key={`${role.label}:${index}`}
@@ -104,7 +113,7 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
                 onClick={() => openReviewer(review.child_session_id as string)}
                 className="rounded-full border border-accent/40 bg-accent/10 px-2 py-0.5 text-[10.5px] text-accent hover:bg-accent/20"
               >
-                Open review conversation
+                {t('Open review conversation')}
               </button>
             )}
           </section>
@@ -113,7 +122,7 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
         {queued.length > 0 && (
           <section className="py-1.5">
             <SectionHeading icon={<ListOrdered className="size-3.5" aria-hidden />}>
-              Queued prompts ({queued.length})
+              {tf('Queued prompts (%d)', queued.length)}
             </SectionHeading>
             <ul className="mt-1 space-y-1">
               {queued.map((prompt, index) => {
@@ -127,7 +136,7 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
                       </span>
                       <button
                         type="button"
-                        aria-label={`Remove queued prompt ${index + 1}`}
+                        aria-label={tf('Remove queued prompt %d', index + 1)}
                         disabled={Boolean(pending[key])}
                         onClick={() =>
                           void run(key, () =>
@@ -158,7 +167,7 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
         {shells.length > 0 && (
           <section className="py-1.5">
             <SectionHeading icon={<SquareTerminal className="size-3.5" aria-hidden />}>
-              Shells ({shells.length})
+              {tf('Shells (%d)', shells.length)}
             </SectionHeading>
             <ul className="mt-1 space-y-1">
               {shells.map(shell => {
@@ -174,7 +183,7 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
                       {elapsed && <span className="shrink-0 text-[10.5px] tabular-nums text-muted">{elapsed}</span>}
                       <button
                         type="button"
-                        aria-label={`Cancel shell: ${shell.command}`}
+                        aria-label={tf('Cancel shell: %s', shell.command)}
                         disabled={Boolean(pending[key])}
                         onClick={() =>
                           void run(key, () =>
@@ -187,7 +196,7 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
                         }
                         className="shrink-0 rounded border border-line px-2 py-0.5 text-[11px] text-danger hover:bg-raised disabled:opacity-50"
                       >
-                        Cancel
+                        {t('Cancel')}
                       </button>
                     </div>
                     {errors[key] && (
@@ -215,7 +224,7 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
                 className={`size-3.5 shrink-0 transition-transform ${tasksOpen ? 'rotate-90' : ''}`}
               />
               <Ban className="size-3.5" aria-hidden />
-              Background tasks ({tasks.length})
+              {tf('Background tasks (%d)', tasks.length)}
             </button>
             {tasksOpen && (
               <ul className="mt-1 space-y-1">
@@ -233,7 +242,7 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
                         {task.can_stop ? (
                           <button
                             type="button"
-                            aria-label={`Stop background task: ${task.command}`}
+                            aria-label={tf('Stop background task: %s', task.command)}
                             disabled={Boolean(pending[key])}
                             onClick={() =>
                               void run(key, () =>
@@ -245,10 +254,10 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
                             }
                             className="shrink-0 rounded border border-line px-2 py-0.5 text-[11px] text-danger hover:bg-raised disabled:opacity-50"
                           >
-                            {pending[key] ? 'Stopping…' : 'Stop'}
+                            {pending[key] ? t('Stopping…') : t('Stop')}
                           </button>
                         ) : (
-                          <span className="shrink-0 text-[10.5px] text-muted">Stop unavailable</span>
+                          <span className="shrink-0 text-[10.5px] text-muted">{t('Stop unavailable')}</span>
                         )}
                       </div>
                       {errors[key] && (
