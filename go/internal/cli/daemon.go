@@ -329,7 +329,7 @@ func startupNoticeInterval() time.Duration {
 
 // startupTiming permits individual waits to use shorter clocks in tests.
 type startupTiming struct {
-	notice, refresh, prewarm, release time.Duration
+	notice, prewarm, release time.Duration
 }
 
 func (t startupTiming) noticeDelay() time.Duration {
@@ -337,12 +337,6 @@ func (t startupTiming) noticeDelay() time.Duration {
 		return t.notice
 	}
 	return startNoticeDelay
-}
-func (t startupTiming) refreshInterval() time.Duration {
-	if t.refresh != 0 {
-		return t.refresh
-	}
-	return startupNoticeInterval()
 }
 func (t startupTiming) prewarmLead() time.Duration {
 	if t.prewarm != 0 {
@@ -524,7 +518,7 @@ func acquireStartLock(ctx context.Context, path string, shared bool, timings ...
 		now := time.Now()
 		if !now.Before(noticeAt) {
 			startupNotice(sharedHandoffNotice(blockers.refresh(ctx, runningDaemonBlockers)))
-			noticeAt = now.Add(timing.refreshInterval())
+			noticeAt = now.Add(startupNoticeInterval())
 		} else if !now.Before(prewarmAt) {
 			blockers.ensureStarted(ctx, runningDaemonBlockers)
 		}
@@ -3992,7 +3986,7 @@ func askForHandoff(ctx context.Context, owner *client.DaemonMetadata, timings ..
 		}
 		for {
 			startupNotice(upgradeWaitNotice(blockers.refresh(waiting, query)))
-			if sleepContext(waiting, timing.refreshInterval()) != nil {
+			if sleepContext(waiting, startupNoticeInterval()) != nil {
 				return
 			}
 		}

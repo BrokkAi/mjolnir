@@ -306,7 +306,7 @@ func TestStartupLockRetriesAndAbortsItsPendingBlockerQuery(t *testing.T) {
 	}
 	noticeTestLock.Lock()
 	defer noticeTestLock.Unlock()
-	timing := startupTiming{notice: 200 * time.Millisecond, prewarm: 50 * time.Millisecond}
+	timing := startupTiming{notice: 500 * time.Millisecond, prewarm: 400 * time.Millisecond}
 	ctx := context.Background()
 	path := core.CurrentDataLayout().DaemonStartLock()
 	held, err := acquireStartGuard(ctx, path)
@@ -732,7 +732,7 @@ func TestSplashRefreshesBlockersEachSecondForReplacingAndQueuedClients(t *testin
 	if rerunInIsolatedChild(t, "MJ_TEST_LIVE_HANDOFF_NOTICES") {
 		return
 	}
-	timing := startupTiming{notice: 200 * time.Millisecond, refresh: 80 * time.Millisecond, prewarm: 50 * time.Millisecond}
+	timing := startupTiming{notice: 550 * time.Millisecond, prewarm: 450 * time.Millisecond}
 	noticeTestLock.Lock()
 	defer noticeTestLock.Unlock()
 	// A live daemon owns the store; the handoff treats a free store as a
