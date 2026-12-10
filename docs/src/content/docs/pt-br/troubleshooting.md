@@ -1,7 +1,7 @@
 ---
 title: Solução de problemas
 description: Diagnosticar a configuração inicial, a autenticação, o PATH, as teclas do terminal, os destinos, o acesso web, os pontos de controle e a recuperação do Mjolnir.
-sourceHash: "d4ff073e131f"
+sourceHash: "9e0cfff498e0"
 ---
 
 Comece pelo diagnóstico do próprio Mjolnir. As verificações dele usam o mesmo
@@ -77,9 +77,8 @@ diminua o valor de `version` manualmente.
 Quando **Criar cópia de trabalho isolada** está marcada para uma nova sessão
 bare, o Mjolnir cria um clone independente. As alterações da origem não entram
 nesse clone. Se você esperava ver arquivos sem commit do diretório
-selecionado, inspecione-os lá:
-
-Inspecione a cópia de trabalho selecionada no destino local ou remoto:
+selecionado, inspecione-os lá, na cópia de trabalho selecionada no destino
+local ou remoto:
 
 ```console
 git -C <project-directory> status --short --untracked-files=all
@@ -188,7 +187,7 @@ sessão; um worker já em execução não relê continuamente os arquivos de
 inicialização do shell. As sessões bare nesta máquina e via SSH não iniciam um
 harness do ambiente a partir desse caminho: elas usam exatamente a versão
 gerenciada pelo Mjolnir, e os harness baseados em Node reutilizam um Node.js
-compatível do host. O DSH gerencia o `@brokkai/dsh-acp@0.8.2` no cache de
+compatível do host. O DSH gerencia o `@brokkai/dsh-acp@0.8.4` no cache de
 harness dele e precisa do Node.js 24.9 ou mais recente; o Mjolnir fornece um
 Node.js 24.22.1 gerenciado quando necessário. Um `dsh-acp` compatível que já
 esteja no `PATH` pode ser reutilizado. Kimi, Grok, Muse e OpenCode também

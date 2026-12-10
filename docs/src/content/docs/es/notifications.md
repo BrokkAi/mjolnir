@@ -1,14 +1,14 @@
 ---
 title: Prioridad y tarjetas de decisión
 description: Clasificar las tarjetas de decisión y las notificaciones en Prioridad, con Web Push y el modo ausente.
-sourceHash: "5344cb290eeb"
+sourceHash: "01f06d609a98"
 ---
 
 Mjolnir reúne las decisiones y la atención de las sesiones en **Prioridad**, en el tablero del terminal y en la [interfaz web](/es/web-viewer/). **Actividad** es un flujo cronológico desplazable, con lo más reciente primero, de tarjetas de decisión, notificaciones, formularios, actualizaciones importantes y fallos, todos completamente desplegados; en caso de empate, las tarjetas de decisión van antes que las notificaciones. **Decisiones** muestra las tarjetas de decisión abiertas completamente desplegadas y agrupadas por sesión, con las flechas Anterior y Siguiente para pasar de una a otra. Las preguntas en prosa no relacionadas siguen visibles junto a las tarjetas abiertas.
 
 ## Tarjetas de decisión
 
-Los agentes de nivel superior usan `propose_decision` para presentar un titular inmutable y de una a nueve opciones etiquetadas con sus consecuencias, una recomendación con criterio propio, Markdown estructurado y tablas comparativas, y preguntas y respuestas de contexto precargadas con citas. `append_decision_context` agrega pruebas o preguntas y respuestas sin cambiar las opciones; `withdraw_decision` retira una tarjeta. Los subagentes gestionados y los orquestadores no reciben estas herramientas: consultan con su agente principal.
+Los agentes de nivel superior usan `propose_decision` para presentar un titular inmutable y de una a nueve opciones etiquetadas con sus consecuencias, una recomendación con criterio propio, Markdown estructurado y tablas comparativas, y preguntas y respuestas de contexto precargadas con citas. `append_decision_context` agrega pruebas o preguntas y respuestas sin cambiar las opciones; `withdraw_decision` retira una tarjeta. Para una consulta de revisión en pausa, el agente propone una tarjeta con opciones adaptadas a los hallazgos; si la retira, la revisión sigue en pausa hasta que se responde a una tarjeta que la sustituya. Los subagentes gestionados y los orquestadores no reciben estas herramientas: consultan con su agente principal.
 
 Elige una opción, envía una respuesta rápida en línea o descarta una tarjeta que lo permita. La respuesta entra en el buzón duradero de la sesión como entrada de confianza del usuario: llega a un agente en ejecución en su siguiente límite entre herramientas cuando hay hooks configurados, o despierta de inmediato a una sesión inactiva. Los agentes pueden seguir con trabajo independiente mientras decides. Las tarjetas de decisión funcionan con independencia del clasificador de turnos GLiDE.
 
@@ -48,7 +48,7 @@ Web Push envía una notificación al navegador o al dispositivo cuando una sesi�
 
 Web Push requiere un contexto de navegador seguro, las API Notifications y Push del navegador y un service worker activo. Usa HTTPS; el navegador puede considerar seguro el HTTP sin cifrar en loopback solo en ese mismo dispositivo, así que no hará segura la conexión de un teléfono remoto. Un certificado HTTPS de Tailscale o un certificado TLS configurado explícitamente proporciona HTTPS a los dispositivos remotos. En iOS, abre el sitio en Safari, usa **Añadir a pantalla de inicio** y activa las notificaciones desde la aplicación web instalada.
 
-Una notificación push abre la sesión correspondiente en la interfaz web. Si Prioridad ya está abierta, el clic la enfoca y navega dentro de la aplicación, de modo que se conserva un borrador sin enviar.
+Una notificación push abre la sesión correspondiente en la interfaz web. Si la interfaz web ya está abierta, el clic la enfoca y navega dentro de la aplicación, de modo que se conserva un borrador sin enviar.
 
 ## Silenciamiento, privacidad y solución de problemas
 

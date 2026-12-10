@@ -1,7 +1,7 @@
 ---
 title: Espacios de trabajo y bundles
 description: Organizar las sesiones de Mjolnir, componer proyectos de varios repositorios, usar remotos de Git en red y comprender la memoria persistente del proyecto.
-sourceHash: "022d12772f1c"
+sourceHash: "d4a1803a0727"
 ---
 
 Los espacios de trabajo y los bundles resuelven problemas distintos:
@@ -228,7 +228,7 @@ privados, Mjolnir busca un token en `GH_TOKEN`, luego en `GITHUB_TOKEN` y luego 
 la GitHub CLI autenticada. El token activo se inyecta en las sesiones gestionadas
 no locales y se mantiene fuera de los puntos de control y de los archivos de recuperación.
 
-Podman local, Docker, Podman por SSH, Docker por SSH, Apple Container y Apple
+Podman local, Docker, Podman por SSH, Docker por SSH, Apple container y Apple
 Container en una máquina SSH mantienen todos una caché de objetos de Git de solo lectura en el
 host del contenedor, en `~/.cache/mjolnir/git`. Mjolnir actualiza un espejo bare,
 crea una instantánea aislada por sesión con objetos inmutables enlazados con enlaces duros y

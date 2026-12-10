@@ -1,7 +1,7 @@
 ---
 title: Referência da API HTTP
 description: Conduzir sessões do Mjolnir a partir de outro programa com as rotas /api/v1 documentadas, a autenticação por token bearer e os subcomandos mj construídos sobre elas.
-sourceHash: "a1c18876723d"
+sourceHash: "df25fca49d10"
 ---
 
 O daemon do Mjolnir serve uma API HTTP documentada ao lado do visualizador web.
@@ -1312,13 +1312,14 @@ o visualizador não listam. O `mj new` da CLI sempre indica o espaço de trabalh
 dele. `GET /api/v1/workspaces` e `POST /api/v1/workspaces` são as rotas para
 escolher de forma deliberada.
 
-O `close` é aceito enquanto o provisionamento ou outra operação de ciclo de
-vida está em andamento. Ele cancela o trabalho que pode ser cancelado, impede o
-prompt inicial, espera que a operação antiga libere a posse e depois faz a
-limpeza. Os closes repetidos se juntam à mesma operação. O `wait` de uma
-sessão em suspensão retorna `stopped`, inclusive quando uma inicialização
-anterior falhou. Os erros de limpeza continuam visíveis no estado da sessão. Um
-close cuja reinicialização do worker falha deixa a sessão em `error`, com a
+A suspensão (`POST /api/v1/sessions/{session_id}/suspend`) é aceita enquanto o
+provisionamento ou outra operação de ciclo de vida está em andamento. Ela
+cancela o trabalho que pode ser cancelado, impede o prompt inicial, espera que
+a operação antiga libere a posse e depois faz a limpeza. As suspensões
+repetidas se juntam à mesma operação. O `wait` de uma sessão em suspensão
+retorna `stopped`, inclusive quando uma inicialização anterior falhou. Os erros
+de limpeza continuam visíveis no estado da sessão. Uma suspensão cuja
+reinicialização do worker falha deixa a sessão em `error`, com a
 falha registrada no estado dela. Tente a suspensão novamente depois de resolver o erro. Use `mj destroy` somente quando quiser descartar o ambiente e a cópia de recuperação.
 
 A CLI e o `mj api-info` sondam o suporte à API e obtêm as credenciais pelo controle autenticado. Um

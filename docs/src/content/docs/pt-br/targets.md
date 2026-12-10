@@ -1,7 +1,7 @@
 ---
 title: Destinos
 description: Comparar os destinos de execução locais, em contêiner, via SSH e na AWS e escolher o modelo certo de isolamento, projeto, recursos e ciclo de vida.
-sourceHash: "2588d968f7a0"
+sourceHash: "33ab8f4a008f"
 ---
 
 Um ambiente de execução é um modelo de execução nomeado em `[targets.<id>]` e
@@ -18,9 +18,10 @@ você indique ao Mjolnir outro lugar para executá-las.
 
 ## Executar em outra máquina
 
-Escolha **Adicionar máquina** e informe o endereço SSH da máquina: `user@host`
-ou um `Host` da sua configuração SSH. **Adicionar máquina** está em cada lugar
-que lista onde uma sessão pode ser executada:
+Escolha **Adicionar máquina** e informe o endereço SSH da máquina, como você
+faria depois de `ssh`: `user@host`, `host:port`, um endereço
+`ssh://user@host:port` ou um `Host` da sua configuração SSH. **Adicionar
+máquina** está em cada lugar que lista onde uma sessão pode ser executada:
 
 - no painel Destinos do dashboard, à direita da linha de título dele, e no
   menu sob o título (**Adicionar máquina…**);
@@ -30,12 +31,14 @@ que lista onde uma sessão pode ser executada:
   que diz onde a sessão é executada;
 - na paleta de comandos (**Adicionar máquina**);
 - na interface web e no aplicativo para desktop, na página Destinos e abaixo da
-  lista de destinos de Nova sessão.
+  lista de destinos de Nova sessão;
+- no aplicativo para desktop, em **Onde as sessões são executadas**, na parte
+  inferior da barra lateral, e na janela vazia.
 
 O endereço é tudo de que o Mjolnir precisa. Ele dá à máquina o nome do host
-(`builder` para `ubuntu@builder.example.com`) e preenche o host e o usuário. A
-conexão é OpenSSH simples, então as chaves, as portas e os jump hosts vêm da
-sua configuração SSH; a página da máquina em **Configurações → Máquinas** também
+(`builder` para `ubuntu@builder.example.com`) e preenche o host, o usuário e,
+quando você informa uma, a porta. A conexão é OpenSSH simples, então as chaves
+e os jump hosts vêm da sua configuração SSH; a página da máquina em **Configurações → Máquinas** também
 tem um arquivo de chave e argumentos SSH extras.
 
 O Mjolnir pergunta à máquina o que ela consegue executar assim que você informa
@@ -49,25 +52,33 @@ que você corrigir o problema.
 
 Salve, e os novos ambientes de execução aparecem no painel Destinos e nos
 assistentes. Um assistente que você deixou para adicionar a máquina abre de novo
-na etapa de destino dele. Uma máquina salva antes de responder é consultada
-novamente em segundo plano, e um aviso diz o que ela executa ou por que não
-executa nada.
+na etapa de destino dele; na interface web e no aplicativo para desktop,
+**Voltar para Nova sessão** ou **Voltar para Destinos** leva você de volta assim
+que a máquina é salva. Sempre que a configuração ganha uma máquina, por qualquer
+um desses caminhos ou por uma edição do `config.toml`, o daemon pergunta a ela,
+em segundo plano, o que ela executa, e um aviso diz o que ela executa ou por que
+não executa nada.
 
 ## Usar outro ambiente de execução neste computador
 
 Instale o Podman ou o Docker (ou o Apple container no macOS 26 com Apple
 silicon). O Mjolnir encontra o mecanismo na próxima verificação e lista um
 ambiente de execução para ele; nada precisa ser configurado. Até lá, o
-assistente de nova sessão diz que nenhum mecanismo de contêiner foi encontrado
-aqui e que basta instalar um. **prefix+s Configurações → Ambientes de execução**
+assistente de nova sessão e a página Destinos dizem que nenhum mecanismo de
+contêiner foi encontrado aqui e que basta instalar um. **Detectar ambientes de
+execução** consulta este computador e todas as máquinas de uma vez, adiciona o
+que cada um passa a executar e diz por que deixou algo de fora. Ele fica em
+**Configurações → Ambientes de execução** no terminal e na interface web e, na
+interface web e no aplicativo para desktop, também na página Destinos e abaixo
+da lista de destinos de Nova sessão. **prefix+s Configurações → Ambientes de execução**
 altera a imagem, o tamanho e as permissões de um ambiente de execução e o
 desativa.
 
 ## O que o Mjolnir verifica
 
 O Mjolnir verifica o que existe quando o dashboard inicia, cada vez que você
-abre o seletor de nova sessão ou de retomada e quando as Configurações salvam
-uma nova máquina, em segundo plano. Ele examina este computador diretamente e
+abre o seletor de nova sessão ou de retomada e quando a configuração ganha uma
+máquina, em segundo plano. Ele examina este computador diretamente e
 cada máquina SSH com uma única chamada SSH, e adiciona o que é
 novo: um ambiente de execução para cada mecanismo que uma máquina passa a
 executar (Podman, Docker, Apple container ou um worker bare), em todas as
@@ -400,8 +411,8 @@ ciclo de vida.
 
 ## Bundles, clones e raízes do espaço de trabalho
 
-Os destinos gerenciados — Podman, Docker, Apple Container, Podman via SSH, Docker
-via SSH, Apple Container via SSH — clonam um bundle configurado em um novo
+Os destinos gerenciados — Podman, Docker, Apple container, Podman via SSH, Docker
+via SSH, Apple container via SSH — clonam um bundle configurado em um novo
 espaço de trabalho de sessão. `primary_repo` é o diretório de trabalho do agente,
 e cada um dos outros repositórios é uma raiz adicional de espaço de trabalho do
 ACP. Cada repositório clona a branch padrão do remoto de fetch de rede dele. Um
@@ -444,7 +455,7 @@ absoluto seguro e único e uma escolha de somente leitura. O destino padrão é
 | --- | --- | --- |
 | Podman local | Host controlador | Visão em overlay isolada do Podman. |
 | Docker local | Host controlador | Volume OverlayFS gerenciado. |
-| Apple Container | Host controlador | Rebaixada para somente leitura. |
+| Apple container | Host controlador | Rebaixada para somente leitura. |
 | Podman via SSH | Host remoto do contêiner | Visão em overlay isolada do Podman. |
 | Bare local/via SSH | — | Não compatível. |
 
