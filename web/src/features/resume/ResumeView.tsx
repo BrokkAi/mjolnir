@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { t } from '../../l10n';
 import { SuspendedSessions } from './SuspendedSessions';
 import { WikiPanel } from './WikiPanel';
 
@@ -22,14 +23,14 @@ export default function ResumeView({ workspaceId, sessionId, wikiId }: ResumeVie
   return (
     <section className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-4">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight text-fg">Resume &amp; History</h1>
+        <h1 className="text-lg font-semibold tracking-tight text-fg">{t('Resume & History')}</h1>
         <p className="mt-0.5 text-xs text-muted">
-          Bring a stopped session back, or restore a conversation from session history.
+          {t('Bring a stopped session back, or restore a conversation from session history.')}
         </p>
       </div>
       <div
         role="tablist"
-        aria-label="Resume sections"
+        aria-label={t('Resume sections')}
         className="grid grid-cols-2 gap-1 rounded-lg border border-line bg-raised p-1"
       >
         <button
@@ -41,7 +42,7 @@ export default function ResumeView({ workspaceId, sessionId, wikiId }: ResumeVie
             tab === 'suspended' ? 'bg-accent text-accent-fg' : 'text-muted hover:text-fg'
           }`}
         >
-          Suspended sessions
+          {t('Suspended sessions')}
         </button>
         <button
           type="button"
@@ -52,7 +53,7 @@ export default function ResumeView({ workspaceId, sessionId, wikiId }: ResumeVie
             tab === 'wiki' ? 'bg-accent text-accent-fg' : 'text-muted hover:text-fg'
           }`}
         >
-          Session history
+          {t('Session history')}
         </button>
       </div>
       {tab === 'suspended' ? (

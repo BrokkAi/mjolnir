@@ -578,7 +578,7 @@ para esta sesión:
 `reviewers` establece las opciones de revisor. `off` desactiva la revisión para
 la sesión. Cuando se omite `review`, la sesión sigue la configuración global de
 revisores. Consulta la
-[configuración por sesión](/es/turn-review/#per-session-settings).
+[configuración por sesión](/es/turn-review/#configuración-por-sesión).
 
 `no_project_memory` (booleano, `false` de forma predeterminada) inicia la sesión
 sin memoria del proyecto: no se agrega nada de la memoria del proyecto del

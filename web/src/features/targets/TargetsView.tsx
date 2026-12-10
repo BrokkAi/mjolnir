@@ -7,6 +7,7 @@ import {
   MemoryStick,
   Plus,
   RefreshCw,
+  ScanSearch,
   Server,
   ShieldAlert,
   XCircle,
@@ -23,7 +24,7 @@ import type {
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { NoContainerEngine } from '../../components/NoContainerEngine';
-import { activeLocale } from '../../l10n';
+import { activeLocale, t, tc, tf, tn } from '../../l10n';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type TargetsViewProps = Record<string, never>;
@@ -46,11 +47,16 @@ const TONE_TEXT: Record<Tone, string> = {
   muted: 'text-muted',
 };
 
-const STORAGE: Record<StorageCondition, { label: string; tone: Tone; fill: number }> = {
-  ok: { label: 'OK', tone: 'ok', fill: 100 },
-  low: { label: 'Low', tone: 'warn', fill: 40 },
-  full: { label: 'Full', tone: 'danger', fill: 8 },
+const STORAGE: Record<StorageCondition, { label: () => string; tone: Tone; fill: number }> = {
+  ok: { label: () => tc('storage condition', 'OK'), tone: 'ok', fill: 100 },
+  low: { label: () => tc('storage condition', 'Low'), tone: 'warn', fill: 40 },
+  full: { label: () => tc('storage condition', 'Full'), tone: 'danger', fill: 8 },
 };
+
+/** A percentage as the active language writes one. */
+function percentText(value: number): string {
+  return tf('%s%%', value.toLocaleString(activeLocale()));
+}
 
 export function formatBytes(bytes: number | undefined): string {
   if (bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '—';
@@ -62,7 +68,7 @@ export function formatBytes(bytes: number | undefined): string {
     unit += 1;
   }
   const rounded = unit === 0 || value >= 10 ? Math.round(value) : Math.round(value * 10) / 10;
-  return `${rounded} ${units[unit]}`;
+  return `${rounded.toLocaleString(activeLocale(), { useGrouping: false })} ${units[unit]}`;
 }
 
 function formatTime(epochSeconds: number | undefined): string | undefined {
@@ -88,7 +94,7 @@ export function Meter({
     <div className="flex flex-col gap-1">
       <div className="flex items-baseline justify-between gap-2 text-xs">
         <span className="text-muted">{label}</span>
-        <span className="tabular-nums text-fg">{detail ?? `${percent}%`}</span>
+        <span className="tabular-nums text-fg">{detail ?? percentText(percent)}</span>
       </div>
       <div
         role="progressbar"
@@ -108,7 +114,7 @@ function AvailabilityBadge({ verdict }: { verdict: AvailabilityVerdict }) {
   if (verdict.status === 'available') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-ok/10 px-2 py-0.5 text-xs font-medium text-ok">
-        <CheckCircle2 className="size-3" aria-hidden /> Available
+        <CheckCircle2 className="size-3" aria-hidden /> {tc('target availability', 'Available')}
       </span>
     );
   }
@@ -118,13 +124,13 @@ function AvailabilityBadge({ verdict }: { verdict: AvailabilityVerdict }) {
         className="inline-flex items-center gap-1 rounded-full bg-danger/10 px-2 py-0.5 text-xs font-medium text-danger"
         title={verdict.reason}
       >
-        <XCircle className="size-3" aria-hidden /> Missing
+        <XCircle className="size-3" aria-hidden /> {tc('target availability', 'Missing')}
       </span>
     );
   }
   return (
     <span className="inline-flex items-center gap-1 rounded-full bg-raised px-2 py-0.5 text-xs font-medium text-muted">
-      <CircleHelp className="size-3" aria-hidden /> Unknown
+      <CircleHelp className="size-3" aria-hidden /> {tc('target availability', 'Unknown')}
     </span>
   );
 }
@@ -144,22 +150,22 @@ function ContainerCapacity({ capacity }: { capacity: HostContainerCapacity }) {
   return (
     <div className="flex flex-col gap-2 rounded-lg bg-raised/60 p-2.5">
       <div className="flex items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wide text-muted">
-        <span>Container capacity</span>
+        <span>{t('Container capacity')}</span>
         {!complete && (
           <span className="flex items-center gap-1 font-normal normal-case text-warn">
-            <AlertTriangle className="size-3" aria-hidden /> Incomplete
+            <AlertTriangle className="size-3" aria-hidden /> {t('Incomplete')}
           </span>
         )}
       </div>
       <Meter
-        label="Committed CPUs"
+        label={t('Committed CPUs')}
         value={committed.cpus}
         max={total.cpus}
-        detail={`${committed.cpus} / ${total.cpus} total`}
+        detail={tf('%d / %d total', committed.cpus, total.cpus)}
         tone={total.cpus > 0 && committed.cpus >= total.cpus ? 'danger' : 'accent'}
       />
       <Meter
-        label="Committed RAM"
+        label={t('Committed RAM')}
         value={committed.memory_bytes}
         max={total.memory_bytes}
         detail={`${formatBytes(committed.memory_bytes)} / ${formatBytes(total.memory_bytes)}`}
@@ -169,19 +175,19 @@ function ContainerCapacity({ capacity }: { capacity: HostContainerCapacity }) {
       />
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
         <div className="flex justify-between gap-2">
-          <dt className="text-muted">Reserved CPUs</dt>
+          <dt className="text-muted">{t('Reserved CPUs')}</dt>
           <dd className="tabular-nums">{reserved.cpus}</dd>
         </div>
         <div className="flex justify-between gap-2">
-          <dt className="text-muted">Remaining CPUs</dt>
+          <dt className="text-muted">{t('Remaining CPUs')}</dt>
           <dd className="tabular-nums">{remaining.cpus}</dd>
         </div>
         <div className="flex justify-between gap-2">
-          <dt className="text-muted">Reserved RAM</dt>
+          <dt className="text-muted">{t('Reserved RAM')}</dt>
           <dd className="tabular-nums">{formatBytes(reserved.memory_bytes)}</dd>
         </div>
         <div className="flex justify-between gap-2">
-          <dt className="text-muted">Remaining RAM</dt>
+          <dt className="text-muted">{t('Remaining RAM')}</dt>
           <dd className="tabular-nums">{formatBytes(remaining.memory_bytes)}</dd>
         </div>
       </dl>
@@ -199,12 +205,12 @@ function StorageMeter({ storage }: { storage: ViewerTargetStorage }) {
           {storage.machine && <p className="truncate text-xs text-muted">{storage.machine}</p>}
         </div>
         <Chip tone={condition.tone}>
-          <HardDrive className="size-3" aria-hidden /> {condition.label}
+          <HardDrive className="size-3" aria-hidden /> {condition.label()}
         </Chip>
       </div>
       <div
         role="progressbar"
-        aria-label={`${storage.mount} storage`}
+        aria-label={tf('%s storage', storage.mount)}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={condition.fill}
@@ -216,8 +222,8 @@ function StorageMeter({ storage }: { storage: ViewerTargetStorage }) {
         />
       </div>
       <p className="text-xs tabular-nums text-fg">
-        {formatBytes(storage.available_bytes)} available
-        <span className="text-muted"> · {formatBytes(storage.reserved_bytes)} reserved</span>
+        {tf('%s available', formatBytes(storage.available_bytes))}
+        <span className="text-muted"> · {tf('%s reserved', formatBytes(storage.reserved_bytes))}</span>
       </p>
       {storage.detail && <p className={`text-xs ${TONE_TEXT[condition.tone]}`}>{storage.detail}</p>}
     </div>
@@ -248,9 +254,9 @@ function HostCapacityCard({
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap justify-end gap-1">
-          {capacity.refreshing && <Chip tone="warn">Refreshing</Chip>}
-          {capacity.stale && <Chip tone="warn">Stale</Chip>}
-          {capacity.has_error && <Chip tone="danger">Probe failed</Chip>}
+          {capacity.refreshing && <Chip tone="warn">{t('Refreshing')}</Chip>}
+          {capacity.stale && <Chip tone="warn">{tc('capacity reading', 'Stale')}</Chip>}
+          {capacity.has_error && <Chip tone="danger">{t('Probe failed')}</Chip>}
         </div>
       </div>
 
@@ -265,13 +271,13 @@ function HostCapacityCard({
               label="CPU"
               value={capacity.cpu_percent}
               max={100}
-              detail={`${capacity.cpu_percent}%`}
+              detail={percentText(capacity.cpu_percent)}
               tone={capacity.cpu_percent >= 90 ? 'danger' : capacity.cpu_percent >= 75 ? 'warn' : 'ok'}
             />
           )}
           {capacity.memory_used_bytes !== undefined && capacity.memory_total_bytes !== undefined && (
             <Meter
-              label="Memory"
+              label={t('Memory')}
               value={capacity.memory_used_bytes}
               max={capacity.memory_total_bytes}
               detail={`${formatBytes(capacity.memory_used_bytes)} / ${formatBytes(capacity.memory_total_bytes)}`}
@@ -292,25 +298,25 @@ function HostCapacityCard({
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
         {capacity.logical_cores !== undefined && (
           <div className="flex items-center justify-between gap-2">
-            <dt className="text-muted">Logical cores</dt>
+            <dt className="text-muted">{t('Logical cores')}</dt>
             <dd className="tabular-nums">{capacity.logical_cores}</dd>
           </div>
         )}
         {capacity.virtual_machines !== undefined && (
           <div className="flex items-center justify-between gap-2">
-            <dt className="text-muted">Virtual machines</dt>
+            <dt className="text-muted">{t('Virtual machines')}</dt>
             <dd className="tabular-nums">{capacity.virtual_machines}</dd>
           </div>
         )}
         {capacity.disk_total_bytes !== undefined && (
           <div className="flex items-center justify-between gap-2">
-            <dt className="text-muted">Disk</dt>
+            <dt className="text-muted">{t('Disk')}</dt>
             <dd className="tabular-nums">{formatBytes(capacity.disk_total_bytes)}</dd>
           </div>
         )}
         {capacity.sampled_at_epoch_seconds !== undefined && (
           <div className="flex items-center justify-between gap-2">
-            <dt className="text-muted">Sampled</dt>
+            <dt className="text-muted">{t('Sampled')}</dt>
             <dd className="tabular-nums">{formatTime(capacity.sampled_at_epoch_seconds)}</dd>
           </div>
         )}
@@ -320,7 +326,7 @@ function HostCapacityCard({
 
       {capacity.storage?.length ? (
         <div className="flex flex-col gap-2">
-          <h4 className="text-xs font-semibold uppercase tracking-wide text-muted">Storage</h4>
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-muted">{t('Storage')}</h4>
           <div className="grid gap-2 sm:grid-cols-2">
             {capacity.storage.map(storage => (
               <StorageMeter key={`${storage.machine ?? ''}:${storage.mount}`} storage={storage} />
@@ -338,10 +344,10 @@ function HostCapacityCard({
               disabled={refreshing}
               onClick={() => onRefresh(targetId)}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line px-2.5 text-xs font-medium text-fg hover:bg-raised disabled:opacity-50"
-              aria-label={`Refresh capacity for ${targetId}`}
+              aria-label={tf('Refresh capacity for %s', targetId)}
             >
               <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} aria-hidden />
-              Refresh capacity
+              {t('Refresh capacity')}
             </button>
           ))}
         </div>
@@ -374,7 +380,7 @@ function TargetCard({ target }: { target: ViewerTarget }) {
 
       {target.availability.status === 'missing' && (
         <p className="rounded-lg bg-danger/10 p-2 text-xs text-danger" role="alert">
-          <span className="font-semibold">Unavailable: </span>
+          <span className="font-semibold">{t('Unavailable: ')}</span>
           {target.availability.reason}
         </p>
       )}
@@ -386,37 +392,43 @@ function TargetCard({ target }: { target: ViewerTarget }) {
           </Chip>
         )}
         {target.yolo && <Chip tone="warn">YOLO</Chip>}
-        {target.default_candidate && <Chip tone="accent">Default candidate</Chip>}
-        {target.subagents_configured && <Chip>Sub-agents</Chip>}
-        {target.oracle_configured && <Chip>Oracle</Chip>}
+        {target.default_candidate && <Chip tone="accent">{t('Default candidate')}</Chip>}
+        {target.subagents_configured && <Chip>{t('Sub-agents')}</Chip>}
+        {target.oracle_configured && <Chip>{t('Oracle')}</Chip>}
         {target.runtime_missing && (
           <Chip tone="danger">
-            <AlertTriangle className="size-3" aria-hidden /> Runtime missing
+            <AlertTriangle className="size-3" aria-hidden /> {t('Runtime missing')}
           </Chip>
         )}
       </div>
 
       <dl className="flex flex-col gap-1 text-xs">
         <div className="flex justify-between gap-2">
-          <dt className="text-muted">Container host limits</dt>
+          <dt className="text-muted">{t('Container host limits')}</dt>
           <dd className="text-right tabular-nums">
             {limits
-              ? `${limits.cpus} CPUs · ${formatBytes(limits.memory_bytes)} RAM`
+              ? tn(limits.cpus, '%d CPU · %s RAM', '%d CPUs · %s RAM', limits.cpus, formatBytes(limits.memory_bytes))
               : defaultAllocation
-                ? `${defaultAllocation.cpus} CPUs · ${formatBytes(defaultAllocation.memory_bytes)} default`
-                : 'Not reported'}
+                ? tn(
+                    defaultAllocation.cpus,
+                    '%d CPU · %s default',
+                    '%d CPUs · %s default',
+                    defaultAllocation.cpus,
+                    formatBytes(defaultAllocation.memory_bytes),
+                  )
+                : t('Not reported')}
           </dd>
         </div>
         <div className="flex justify-between gap-2">
-          <dt className="text-muted">Remembered container size</dt>
+          <dt className="text-muted">{t('Remembered container size')}</dt>
           <dd className="text-right tabular-nums">
             {remembered
-              ? `${remembered.cpus} CPUs · ${formatBytes(remembered.memory_bytes)} RAM`
-              : 'None'}
+              ? tn(remembered.cpus, '%d CPU · %s RAM', '%d CPUs · %s RAM', remembered.cpus, formatBytes(remembered.memory_bytes))
+              : tc('container size', 'None')}
           </dd>
         </div>
         <div className="flex justify-between gap-2">
-          <dt className="text-muted">Allocation</dt>
+          <dt className="text-muted">{t('Allocation')}</dt>
           <dd className="text-right">{target.resource_allocation_kind}</dd>
         </div>
       </dl>
@@ -425,8 +437,13 @@ function TargetCard({ target }: { target: ViewerTarget }) {
         <div className="flex items-start gap-1.5 text-xs text-muted">
           <MemoryStick className="mt-0.5 size-3.5 shrink-0" aria-hidden />
           <span>
-            Containers on this target may use up to {target.container_host_limits.cpus} CPUs and{' '}
-            {formatBytes(target.container_host_limits.memory_bytes)} RAM.
+            {tn(
+              target.container_host_limits.cpus,
+              'Containers on this target may use up to %d CPU and %s RAM.',
+              'Containers on this target may use up to %d CPUs and %s RAM.',
+              target.container_host_limits.cpus,
+              formatBytes(target.container_host_limits.memory_bytes),
+            )}
           </span>
         </div>
       )}
@@ -436,7 +453,7 @@ function TargetCard({ target }: { target: ViewerTarget }) {
       {target.container_capacity && <ContainerCapacity capacity={target.container_capacity} />}
       {target.requires_project_directory && (
         <p className="flex items-center gap-1.5 text-xs text-muted">
-          <Server className="size-3.5" aria-hidden /> Requires a project directory.
+          <Server className="size-3.5" aria-hidden /> {t('Requires a project directory.')}
         </p>
       )}
     </article>
@@ -447,8 +464,8 @@ function AvailabilityNotes() {
   const notes = useSessionStore(state => state.meta?.target_availability_notes);
   if (!notes?.length) return null;
   return (
-    <section aria-label="Availability notes" className="rounded-xl border border-line bg-surface p-3.5">
-      <h2 className="mb-2 text-sm font-semibold">Availability notes</h2>
+    <section aria-label={t('Availability notes')} className="rounded-xl border border-line bg-surface p-3.5">
+      <h2 className="mb-2 text-sm font-semibold">{t('Availability notes')}</h2>
       <ul className="flex flex-col gap-2">
         {notes.map((note, index) => (
           <li key={`${note.text}-${index}`} className="flex items-start gap-2 text-xs">
@@ -457,7 +474,7 @@ function AvailabilityNotes() {
                 note.routine ? 'bg-raised text-muted' : 'bg-warn/10 text-warn'
               }`}
             >
-              {note.routine ? 'Routine' : 'Attention'}
+              {note.routine ? t('Routine') : t('Attention')}
             </span>
             <span>
               <span className="text-fg">{note.text}</span>
@@ -474,6 +491,7 @@ export default function TargetsView(_props: TargetsViewProps) {
   const meta = useSessionStore(state => state.meta);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const addMachine = useUiStore(state => state.addMachine);
+  const detectRuntimes = useUiStore(state => state.detectRuntimes);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -501,9 +519,9 @@ export default function TargetsView(_props: TargetsViewProps) {
   if (!meta) {
     return (
       <section className="mx-auto flex max-w-3xl flex-col gap-3 p-4" aria-busy="true">
-        <h2 className="text-lg font-semibold tracking-tight">Targets</h2>
+        <h2 className="text-lg font-semibold tracking-tight">{t('Targets')}</h2>
         <p className="text-sm text-muted" role="status">
-          Loading targets…
+          {t('Loading targets…')}
         </p>
       </section>
     );
@@ -513,14 +531,15 @@ export default function TargetsView(_props: TargetsViewProps) {
     <section className="mx-auto flex w-full max-w-4xl flex-col gap-3 p-3 pb-6 sm:p-4">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold tracking-tight">Targets</h2>
+          <h2 className="text-lg font-semibold tracking-tight">{t('Targets')}</h2>
           <p className="text-xs text-muted">
-            {targets.length} target{targets.length === 1 ? '' : 's'} · {counts.available} available
-            {counts.missing > 0 ? ` · ${counts.missing} missing` : ''}
+            {tn(targets.length, '%d target', '%d targets', targets.length)} · {tn(counts.available, '%d available', '%d available', counts.available)}
+            {counts.missing > 0 ? ` · ${tn(counts.missing, '%d missing', '%d missing', counts.missing)}` : ''}
           </p>
           <p className="mt-1 max-w-prose text-xs text-muted">
-            Sessions run on this computer or on any machine you can SSH to, directly or in its Podman or Docker.
-            Adding a machine lists what it can run here.
+            {t(
+              'Sessions run on this computer or on any machine you can SSH to, directly or in its Podman or Docker. Adding a machine lists what it can run here; Detect runtimes adds one installed since.',
+            )}
           </p>
           {meta.no_container_engine && <NoContainerEngine />}
         </div>
@@ -533,7 +552,15 @@ export default function TargetsView(_props: TargetsViewProps) {
             className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-line px-3 text-sm font-semibold text-fg hover:bg-raised"
           >
             <Plus className="size-4" aria-hidden />
-            Add machine
+            {t('Add machine')}
+          </button>
+          <button
+            type="button"
+            onClick={() => detectRuntimes({ name: 'targets' })}
+            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-line px-3 text-sm font-semibold text-fg hover:bg-raised"
+          >
+            <ScanSearch className="size-4" aria-hidden />
+            {t('Detect runtimes')}
           </button>
           <button
             type="button"
@@ -542,7 +569,7 @@ export default function TargetsView(_props: TargetsViewProps) {
             className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-3 text-sm font-semibold text-accent-fg disabled:opacity-50"
           >
             <RefreshCw className={`size-4 ${busy === 'check' ? 'animate-spin' : ''}`} aria-hidden />
-            Check availability
+            {t('Check availability')}
           </button>
         </div>
       </header>
@@ -557,11 +584,11 @@ export default function TargetsView(_props: TargetsViewProps) {
 
       <section aria-labelledby="host-capacity-heading" className="flex flex-col gap-2">
         <h2 id="host-capacity-heading" className="flex items-center gap-1.5 text-sm font-semibold">
-          <Cpu className="size-4 text-muted" aria-hidden /> Host capacity
+          <Cpu className="size-4 text-muted" aria-hidden /> {t('Host capacity')}
         </h2>
         {capacity.length === 0 ? (
           <p className="rounded-xl border border-line bg-surface p-3.5 text-sm text-muted">
-            No host capacity has been sampled yet.
+            {t('No host capacity has been sampled yet.')}
           </p>
         ) : (
           <div className="grid gap-3 lg:grid-cols-2">
@@ -581,11 +608,11 @@ export default function TargetsView(_props: TargetsViewProps) {
 
       <section aria-labelledby="target-list-heading" className="flex flex-col gap-2">
         <h2 id="target-list-heading" className="flex items-center gap-1.5 text-sm font-semibold">
-          <Server className="size-4 text-muted" aria-hidden /> Targets
+          <Server className="size-4 text-muted" aria-hidden /> {t('Targets')}
         </h2>
         {targets.length === 0 ? (
           <p className="rounded-xl border border-line bg-surface p-3.5 text-sm text-muted">
-            No targets are configured.
+            {t('No targets are configured.')}
           </p>
         ) : (
           <div className="grid gap-3 lg:grid-cols-2">

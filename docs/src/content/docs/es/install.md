@@ -149,7 +149,7 @@ GOOS=linux GOARCH=arm64 MJ_GO_PACKAGES=./cmd/mj-worker MJ_GO_OUTPUT=go/bin/linux
 cp go/bin/linux-arm64/mj-worker go/bin/mj-worker-aarch64-unknown-linux-musl
 ```
 
-Para destinos x86_64, usa `GOARCH=amd64` y el nombre `mj-worker-x86_64-unknown-linux-musl`. La [referencia de configuración](/es/configuration/#process-and-path-overrides) trata la ruta del worker y las anulaciones de las descargas verificadas.
+Para destinos x86_64, usa `GOARCH=amd64` y el nombre `mj-worker-x86_64-unknown-linux-musl`. La [referencia de configuración](/es/configuration/#sustituciones-de-procesos-y-rutas) trata la ruta del worker y las anulaciones de las descargas verificadas.
 
 El programa auxiliar de dictado es un módulo aparte y la única parte que necesita un compilador de C:
 

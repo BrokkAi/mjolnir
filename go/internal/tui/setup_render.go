@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // settingGutter is the indent in front of every setting row.
@@ -73,8 +74,8 @@ func preferredSize(draft any) SetupSize {
 	// dialog is as wide as the widest page body plus that column. Back and
 	// the commit sit in the footer row instead and take no width here.
 	column := 0
-	for _, label := range []string{"Add", "Add machine", "Create", "Remove", "Detect profiles", "Detect runtimes", "Use default", "Apply"} {
-		column = max(column, chat.RawLine(label).Width()+4)
+	for _, label := range []l10n.Text{"Add", "Add machine", "Create", "Remove", "Detect profiles", "Detect runtimes", "Apply"} {
+		column = max(column, chat.RawLine(label.T()).Width()+4)
 	}
 	column += chat.ButtonColumnBodyGap
 	maxWidth += column
@@ -114,9 +115,9 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 	form := &dialog.form
 	form.BeginFrame()
 	_, comboOpen := dialog.combo.OpenID()
-	title := dismissibleModalTitle(&form.Form, popup, "Settings", chat.Title(true), !dialog.saving && !comboOpen)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Settings"), chat.Title(true), !dialog.saving && !comboOpen)
 	frame.RenderWidget(
-		chat.Modal().WithTitle(title).WithTitleBottom(chat.RawLine(" ↑/↓ move · Enter apply/open · Tab moves · Esc back ")),
+		chat.Modal().WithTitle(title).WithTitleBottom(chat.RawLine(l10n.T(" ↑/↓ move · Enter apply/open · Tab moves · Esc back "))),
 		popup,
 	)
 	top := inner.Min.Y
@@ -234,7 +235,7 @@ func renderCombo(frame *chat.Frame, bounds uv.Rectangle, field uv.Rectangle, con
 		selected,
 		expanded,
 		!open || openID == control.id,
-		" values · ↑/↓ select · Tab/Enter accept ",
+		l10n.T(" values · ↑/↓ select · Tab/Enter accept "),
 		chat.PopupSideBelow,
 		chat.ComboBoxDefaultMaxVisibleRows,
 		&form.Form,
@@ -287,14 +288,14 @@ func renderControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rectangle, d
 			}
 			if client.IsBuildCacheField(control.path, "enabled") {
 				if preview := dialog.currentBuildCachePreview(); preview != nil {
-					effective := "Effective: On"
+					effective := l10n.T("Effective: On")
 					if preview.OffReason != nil {
-						effective = "Effective: Off"
+						effective = l10n.T("Effective: Off")
 					}
 					notes = append(notes, chat.StyledLine(effective, chat.Muted()))
 				}
 				if reason, ok := dialog.mbxUnavailable(); ok {
-					notes = append(notes, chat.WrapLines([]chat.Line{chat.StyledLine("mbx: "+reason, chat.Muted())}, body.Dx())...)
+					notes = append(notes, chat.WrapLines([]chat.Line{chat.StyledLine(l10n.F("mbx: %s", reason), chat.Muted())}, body.Dx())...)
 				}
 			}
 			if key == "archive_after_days" {
@@ -309,9 +310,11 @@ func renderControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rectangle, d
 				}
 			}
 			if form.IsFocused(control.id) {
-				help := client.Help(control.path)
-				if help != "Enter opens or edits a setting. Changes stay in this draft until you save." &&
-					help != client.PageHelp(dialog.path, dialog.draft) {
+				// A setting without help of its own would repeat the
+				// generic hint, and one whose help is the page's would
+				// repeat the page.
+				help, specific := client.SpecificHelp(control.path)
+				if specific && help != client.PageHelp(dialog.path, dialog.draft) {
 					notes = append(notes, chat.WrapLines([]chat.Line{chat.StyledLine(help, chat.Muted())}, body.Dx())...)
 				}
 			}
@@ -321,7 +324,7 @@ func renderControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rectangle, d
 	}
 	tail := dialog.buildCachePolicyLines()
 	if dialog.buildCacheUserManaged() {
-		tail = append(tail, "This machine's mbx installation owns its budgets. Mjolnir does not modify them.")
+		tail = append(tail, l10n.T("This machine's mbx installation owns its budgets. Mjolnir does not modify them."))
 	}
 	if stats, ok := dialog.buildCacheStatsLine(); ok {
 		tail = append(tail, stats)
@@ -389,7 +392,7 @@ func renderControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rectangle, d
 			}
 			if slices.Equal(dialog.path, []string{"machines"}) {
 				if _, ok := machineWithoutRuntimeNote(dashboard, dialog, key); ok {
-					summary = "No runtime  ›"
+					summary = l10n.T("No runtime") + "  ›"
 				}
 			}
 			frame.RenderWidget(chat.StyledLine(summary, chat.Muted()), fieldArea)
@@ -466,17 +469,17 @@ func guardianMulDivRound(value, scale, total uint64) uint64 {
 func guardianStatsLines(state GuardianStatsState, width int) []chat.Line {
 	lines := []chat.Line{
 		chat.RawLine(""),
-		chat.StyledLine("Local classifier stats", chat.Muted().Add(chat.ModifierBold)),
+		chat.StyledLine(l10n.T("Local classifier stats"), chat.Muted().Add(chat.ModifierBold)),
 	}
 	var stats core.GuardianStats
 	switch state := state.(type) {
 	case GuardianStatsStateIdle, GuardianStatsStateLoading:
-		return append(lines, chat.RawLine("Loading Guardian stats…"))
+		return append(lines, chat.RawLine(l10n.T("Loading Guardian stats…")))
 	case GuardianStatsStateFailed:
-		return append(lines, chat.WrapLines([]chat.Line{chat.RawLine("Guardian stats: " + state.message)}, width)...)
+		return append(lines, chat.WrapLines([]chat.Line{chat.RawLine(l10n.F("Guardian stats: %s", state.message))}, width)...)
 	case GuardianStatsStateLoaded:
 		if state.stats.TotalReviews == 0 {
-			return append(lines, chat.RawLine("No Guardian reviews recorded yet."))
+			return append(lines, chat.RawLine(l10n.T("No Guardian reviews recorded yet.")))
 		}
 		stats = state.stats
 	}
@@ -484,10 +487,11 @@ func guardianStatsLines(state GuardianStatsState, width int) []chat.Line {
 		if scored == 0 || p50 == nil || average == nil {
 			return "—"
 		}
-		return fmt.Sprintf("p50 %d ms · avg %.0f ms", *p50, *average)
+		return l10n.F("p50 %d ms · avg %.0f ms", *p50, *average)
 	}
 	local := guardianPercent(stats.LocalReviews, stats.TotalReviews)
-	summary := fmt.Sprintf("%d reviews · Local %d%% · Stage 2 %d%% · %s",
+	summary := l10n.Count(stats.TotalReviews, "%d review · Local %d%% · Stage 2 %d%% · %s",
+		"%d reviews · Local %d%% · Stage 2 %d%% · %s",
 		stats.TotalReviews, local, 100-local,
 		latency(stats.LocalScored, stats.P50LocalLatencyMs, stats.AvgLocalLatencyMs))
 	lines = append(lines, chat.WrapLines([]chat.Line{chat.RawLine(summary)}, width)...)
@@ -500,16 +504,17 @@ func guardianStatsLines(state GuardianStatsState, width int) []chat.Line {
 	stage2Style := chat.Style{}.Foreground(palette.Warning)
 	lines = append(lines, chat.LineFrom(
 		chat.StyledSpan(localGlyph, localStyle),
-		chat.RawSpan(" Local (Wolf)  "),
+		chat.RawSpan(" "+l10n.T("Local (Wolf)")+"  "),
 		chat.StyledSpan(stage2Glyph, stage2Style),
-		chat.RawSpan(" Stage 2"),
+		chat.RawSpan(" "+l10n.T("Stage 2")),
 	))
 	for _, provider := range stats.Providers {
 		if provider.TotalReviews == 0 {
 			continue
 		}
 		local := guardianPercent(provider.LocalReviews, provider.TotalReviews)
-		details := fmt.Sprintf("%s · %d reviews · Local %d%% · Stage 2 %d%% · %s",
+		details := l10n.Count(provider.TotalReviews, "%s · %d review · Local %d%% · Stage 2 %d%% · %s",
+			"%s · %d reviews · Local %d%% · Stage 2 %d%% · %s",
 			provider.DisplayName, provider.TotalReviews, local, 100-local,
 			latency(provider.LocalScored, provider.P50LocalLatencyMs, provider.AvgLocalLatencyMs))
 		lines = append(lines, chat.WrapLines([]chat.Line{chat.RawLine(details)}, width)...)
@@ -590,7 +595,7 @@ func renderSubagentControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rect
 	}
 	if count == 0 {
 		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText("  No agents configured. Choose Add to add one.")).
+			chat.NewParagraph(chat.RawText("  "+l10n.T("No agents configured. Choose Add to add one."))).
 				WithWrap(chat.Wrap{Trim: false}).
 				WithStyle(chat.Muted()),
 			body,
@@ -638,7 +643,7 @@ func renderSubagentControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rect
 	inline := body.Dx() >= 60
 	if inline {
 		const indexWidth = 4
-		const removeWidth = 10
+		removeWidth := chat.RawLine(l10n.T("Remove")).Width() + 4
 		const effortWidth = 28
 		const gap = 1
 		modelWidth := max(body.Dx()-(indexWidth+effortWidth+removeWidth+gap*2), 0)
@@ -668,12 +673,12 @@ func renderSubagentControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rect
 		header := viewport.Row(0, 1)
 		headerStyle := chat.Muted().Add(chat.ModifierBold)
 		frame.RenderWidget(
-			chat.StyledLine("Model", headerStyle),
+			chat.StyledLine(l10n.T("Model"), headerStyle),
 			uv.Rect(header.Min.X+indexWidth, header.Min.Y, min(modelWidth, max(header.Dx()-indexWidth, 0)), header.Dy()),
 		)
 		effortX := header.Min.X + indexWidth + modelWidth + gap
 		frame.RenderWidget(
-			chat.StyledLine("Effort", headerStyle),
+			chat.StyledLine(l10n.T("Effort"), headerStyle),
 			uv.Rect(effortX, header.Min.Y, min(effortWidth, max(header.Max.X-effortX, 0)), header.Dy()),
 		)
 		for _, block := range blocks {
@@ -691,7 +696,7 @@ func renderSubagentControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rect
 			} else {
 				frame.RenderWidget(chat.StyledLine("—", chat.Muted()), effortArea)
 			}
-			removeButton(removeArea, block.entry.remove.id, "Remove")
+			removeButton(removeArea, block.entry.remove.id, l10n.T("Remove"))
 			for i, note := range block.notes {
 				frame.RenderWidget(note, viewport.Row(block.start+1+i, 1))
 			}
@@ -739,7 +744,15 @@ func renderSubagentControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rect
 		break
 	}
 	viewport := form.Viewport(body, at, focusedBlock)
-	labelWidth := min(12, body.Dx())
+	// The label column fits the widest label in this language.
+	labelWidth := 12
+	for _, block := range blocks {
+		index := block.entry.index + 1
+		labelWidth = max(labelWidth,
+			chat.RawLine(l10n.F("  %d model", index)).Width()+1,
+			chat.RawLine(l10n.F("  %d effort", index)).Width()+1)
+	}
+	labelWidth = min(labelWidth, body.Dx())
 	labelled := func(rowIndex int, label string, control *SettingControl) {
 		row := viewport.Row(rowIndex, 1)
 		labelArea := uv.Rect(row.Min.X, row.Min.Y, min(labelWidth, row.Dx()), row.Dy())
@@ -748,14 +761,14 @@ func renderSubagentControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rect
 		renderSubagentValue(frame, bounds, fieldArea, control, dialog, form, &expanded)
 	}
 	for _, block := range blocks {
-		labelled(block.modelRow, fmt.Sprintf("  %d model", block.entry.index+1), block.entry.model)
+		labelled(block.modelRow, l10n.F("  %d model", block.entry.index+1), block.entry.model)
 		for i, note := range block.notes {
 			frame.RenderWidget(note, viewport.Row(block.modelRow+1+i, 1))
 		}
 		if block.entry.effort != nil && block.effortRow != nil {
-			labelled(*block.effortRow, fmt.Sprintf("  %d effort", block.entry.index+1), block.entry.effort)
+			labelled(*block.effortRow, l10n.F("  %d effort", block.entry.index+1), block.entry.effort)
 		}
-		removeButton(viewport.Row(block.removeRow, 1), block.entry.remove.id, fmt.Sprintf("Remove %d", block.entry.index+1))
+		removeButton(viewport.Row(block.removeRow, 1), block.entry.remove.id, l10n.F("Remove %d", block.entry.index+1))
 	}
 	return expanded, nil
 }
@@ -767,15 +780,15 @@ func renderSetupSearch(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangle
 	}
 	form := &dialog.form
 	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, "Settings", chat.Title(true), !dialog.saving)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Settings"), chat.Title(true), !dialog.saving)
 	frame.RenderWidget(
 		chat.Modal().WithTitle(title).WithTitle(
-			chat.StyledLine(fmt.Sprintf(" %s ", counted(len(search.matches), "setting", "settings")), chat.Muted()).RightAligned(),
+			chat.StyledLine(" "+l10n.Count(len(search.matches), "%d setting", "%d settings", len(search.matches))+" ", chat.Muted()).RightAligned(),
 		),
 		popup,
 	)
 	frame.RenderWidget(
-		chat.NewParagraph(chat.RawText("Search every setting by name, by what it does, or by its value. Esc returns to the list.")).
+		chat.NewParagraph(chat.RawText(l10n.T("Search every setting by name, by what it does, or by its value. Esc returns to the list."))).
 			WithWrap(chat.Wrap{Trim: false}).
 			WithStyle(chat.Muted()),
 		uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), 2),
@@ -783,13 +796,13 @@ func renderSetupSearch(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangle
 	query := uv.Rect(inner.Min.X, inner.Min.Y+2, inner.Dx(), 1)
 	chat.TextFieldRender(frame, query, &search.input, &form.Form, SetupControlSearch)
 	if search.input.IsEmpty() {
-		frame.RenderWidget(chat.StyledLine("Type to filter…", chat.Muted().Add(chat.ModifierItalic)), query)
+		frame.RenderWidget(chat.StyledLine(l10n.T("Type to filter…"), chat.Muted().Add(chat.ModifierItalic)), query)
 	}
 	footerRow := chat.DialogShellLayout(inner, 0).Actions
 	top := inner.Min.Y + 4
 	results := uv.Rect(inner.Min.X, top, inner.Dx(), max(footerRow.Min.Y-top, 1))
 	if len(search.matches) == 0 {
-		frame.RenderWidget(chat.RawLine("No matching setting"), results)
+		frame.RenderWidget(chat.RawLine(l10n.T("No matching setting")), results)
 		form.Register(SetupControlResults, chat.ControlKindChoiceList{Len: 0, Selected: 0}, results, false)
 	} else {
 		rows := make([]chat.Line, 0, len(search.matches))
@@ -822,25 +835,25 @@ func splitPage(form *chat.Dialog[SetupControl], area uv.Rectangle, actions []cha
 func managedHarnessDescription(kind core.HarnessKind) string {
 	switch kind {
 	case core.HarnessKindCodex:
-		return "ChatGPT subscription or an OpenAI-compatible provider"
+		return l10n.T("ChatGPT subscription or an OpenAI-compatible provider")
 	case core.HarnessKindClaude:
-		return "Claude Pro, Max, Team, or an Anthropic API key"
+		return l10n.T("Claude Pro, Max, Team, or an Anthropic API key")
 	case core.HarnessKindKimi:
-		return "Kimi Code subscription"
+		return l10n.T("Kimi Code subscription")
 	case core.HarnessKindGrok:
-		return "Grok Build subscription"
+		return l10n.T("Grok Build subscription")
 	case core.HarnessKindMuse:
-		return "Meta account through the muse-acp bridge; container use is supported"
+		return l10n.T("Meta account through the muse-acp bridge; container use is supported")
 	case core.HarnessKindMuseNative:
-		return "Meta account through Muse Code's own `muse acp` server; container use is supported"
+		return l10n.T("Meta account through Muse Code's own `muse acp` server; container use is supported")
 	case core.HarnessKindOpenCode:
-		return "OpenCode provider login or an API key"
+		return l10n.T("OpenCode provider login or an API key")
 	case core.HarnessKindDsh:
-		return "DeepSeek API key"
+		return l10n.T("DeepSeek API key")
 	case core.HarnessKindAntigravity:
-		return "Google OAuth login"
+		return l10n.T("Google OAuth login")
 	case core.HarnessKindMcode:
-		return "MiniMax OAuth login"
+		return l10n.T("MiniMax OAuth login")
 	}
 	panic("unknown harness kind " + string(kind))
 }
@@ -848,15 +861,15 @@ func managedHarnessDescription(kind core.HarnessKind) string {
 func renderManagedSetup(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangle, dialog *SetupDialog) {
 	form := &dialog.form
 	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, " Set up a managed agent ", chat.Title(true), !dialog.saving)
+	title := dismissibleModalTitle(&form.Form, popup, " "+l10n.T("Set up a managed agent")+" ", chat.Title(true), !dialog.saving)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
-	intro := chat.NewParagraph(chat.RawText("Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow.")).
+	intro := chat.NewParagraph(chat.RawText(l10n.T("Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow."))).
 		WithWrap(chat.Wrap{Trim: false}).
 		WithStyle(chat.Muted())
 	introHeight := intro.LineCount(inner.Dx())
 	frame.RenderWidget(intro, uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), introHeight))
 	footer := chat.DialogShellLayout(inner, 0).Actions
-	guidance := chat.NewParagraph(chat.RawText("Where it runs is chosen when you create a session. Use a local Podman, Docker, or Apple container when you want the agent isolated from your normal host account.")).
+	guidance := chat.NewParagraph(chat.RawText(l10n.T("Where it runs is chosen when you create a session. Use a local Podman, Docker, or Apple container when you want the agent isolated from your normal host account."))).
 		WithWrap(chat.Wrap{Trim: false}).
 		WithStyle(chat.Muted())
 	guidanceHeight := guidance.LineCount(inner.Dx())

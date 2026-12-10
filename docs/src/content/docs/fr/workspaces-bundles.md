@@ -52,7 +52,7 @@ Un script n'a pas besoin du tableau de bord. `mj workspaces list` affiche les
 espaces de travail, et `mj workspaces create <name>` en crée un — ou sélectionne celui
 qui porte déjà ce nom : il peut donc être exécuté sans risque avant chaque session. Les deux
 sont des clients minces de `GET` et `POST /api/v1/workspaces` ; consultez la
-[référence de l'API HTTP](/fr/api-reference/#list-workspaces).
+[référence de l'API HTTP](/fr/api-reference/#lister-les-espaces-de-travail).
 
 `mj new` utilise l'espace de travail du répertoire de projet, ou l'unique espace de travail,
 lorsqu'aucun espace de travail n'est nommé. Une instance neuve n'en a aucun ; créez-en d'abord un :
@@ -321,7 +321,7 @@ Pour chaque fichier de mémoire d'un agent autre que Claude, consignez un seul f
 un frontmatter pour `name`, `description` et `metadata.type`. Ajoutez une ligne
 pointant vers chaque fichier dans `MEMORY.md`. Mettez à jour une note existante au lieu de
 la dupliquer, et supprimez les notes erronées. Claude Code conserve ses conventions
-de mémoire natives. Consultez [Limites des harness](/fr/profiles/#harness-limitations).
+de mémoire natives. Consultez [Limites des harness](/fr/profiles/#limites-des-harness).
 
 Une session peut démarrer sans rien de tout cela. `mj new --no-project-memory` (ou
 `"no_project_memory": true` dans l'API de création de session) n'ajoute aucun contexte de

@@ -49,7 +49,7 @@ desta versão mantêm o `/workspace` compartilhado. Os arquivos que o Git ignora
 tudo o que está fora da cópia de trabalho não são levados, e uma cópia de
 trabalho sem remoto de rede não pode se tornar um espaço de trabalho de
 contêiner. Consulte
-[Retomar uma sessão local em um contêiner](/pt-br/sessions/#resume-a-local-session-into-a-container).
+[Retomar uma sessão local em um contêiner](/pt-br/sessions/#retomar-uma-sessão-local-em-um-contêiner).
 
 Suspender uma sessão primeiro grava e verifica um arquivo de recuperação e
 depois remove exatamente aquele contêiner. Nenhum espaço de trabalho mutável da
@@ -189,7 +189,7 @@ não compatíveis produzem um erro de preservação antes de parar o worker.
 
 Use `mj upgrade-container --session <id>` para visualizar, adicione
 `--acknowledge-writable-layer-loss` para colocar na fila ou use `--cancel` para
-cancelar uma solicitação pendente. A [API HTTP](/pt-br/api-reference/#container-upgrades)
+cancelar uma solicitação pendente. A [API HTTP](/pt-br/api-reference/#upgrades-de-contêiner)
 expõe a mesma semântica de visualização, confirmação e cancelamento.
 
 ## Escolher um ambiente de execução na interface

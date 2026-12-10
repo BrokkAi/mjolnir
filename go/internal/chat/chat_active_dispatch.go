@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // HandleEvent applies one terminal event and reports what it asked for.
@@ -233,7 +234,7 @@ func (c *ActiveChat) dispatchEarlierHistory() {
 func (c *ActiveChat) commandID(prefix string) (string, bool) {
 	commandID, err := client.NewCommandID(prefix)
 	if err != nil {
-		c.SetNotice(fmt.Sprintf("Could not identify the command: %v", err))
+		c.SetNotice(l10n.F("Could not identify the command: %v", err))
 		return "", false
 	}
 	return commandID, true
@@ -263,7 +264,7 @@ func (c *ActiveChat) dispatch(action ChatAction) ChatEventOutcome {
 		c.submittingFiles = nil
 		if len(images) > 0 && !c.promptImagesSupported {
 			restoreUnsentPrompt(c.ChatState, PromptPayload{Text: action.Text, Images: images, Files: files})
-			c.SetNotice(imageCapabilityNotice)
+			c.SetNotice(imageCapabilityNotice.T())
 			return ChatEventOutcomeHandled{}
 		}
 		commandID, ok := c.commandID("prompt")
@@ -410,7 +411,7 @@ func (c *ActiveChat) dispatch(action ChatAction) ChatEventOutcome {
 		}, c.ChatState)
 	case ChatActionOpenLink:
 		url := action.URL
-		c.SetNotice(fmt.Sprintf("Opening %s in the browser…", url))
+		c.SetNotice(l10n.F("Opening %s in the browser…", url))
 		updates := c.chatIo
 		// The launcher can wait on the browser process, so it runs on its
 		// own goroutine rather than on the event loop.
@@ -423,19 +424,19 @@ func (c *ActiveChat) dispatch(action ChatAction) ChatEventOutcome {
 			}
 		}()
 	case ChatActionCopyLink:
-		notice := fmt.Sprintf("Copied %s · only http and https links open in the browser", action.URL)
+		notice := l10n.F("Copied %s · only http and https links open in the browser", action.URL)
 		return ChatEventOutcomeCopyText{Text: action.URL, Notice: notice}
 	case ChatActionPasteFromClipboard:
 		c.DispatchComposerAction(ChatActionPasteFromClipboard{})
 	case ChatActionToggleVoice:
 		if cancel := c.voiceCancel; cancel != nil {
-			command, notice := VoiceCommandCancel, "Cancelling dictation…"
+			command, notice := VoiceCommandCancel, l10n.T("Cancelling dictation…")
 			if !c.voiceFinishing {
 				c.voiceFinishing = true
-				command, notice = VoiceCommandFinish, "Finishing dictation… click the microphone again to cancel"
+				command, notice = VoiceCommandFinish, l10n.T("Finishing dictation… click the microphone again to cancel")
 			}
 			if err := cancel.Send(command); err != nil {
-				c.SetNotice(fmt.Sprintf("Dictation worker stopped: %v", err))
+				c.SetNotice(l10n.F("Dictation worker stopped: %v", err))
 			} else {
 				c.SetNotice(notice)
 			}
@@ -444,7 +445,7 @@ func (c *ActiveChat) dispatch(action ChatAction) ChatEventOutcome {
 			c.voiceCancel = cancel
 			c.voiceFinishing = false
 			c.voiceActive = true
-			c.SetNotice("Starting microphone… click it again to transcribe")
+			c.SetNotice(l10n.T("Starting microphone… click it again to transcribe"))
 			preferredProfile := ""
 			if c.context != nil {
 				preferredProfile = c.context.Session.LastProfile

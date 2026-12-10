@@ -535,8 +535,6 @@ func (s SettingsText) notices(path []string) []string {
 		return []string{s.loc.T("Detect profiles and managed setup run in the terminal: open Settings › Agent Profiles in mj.")}
 	case settingsPathIs(path, "profiles", "*"):
 		return []string{s.loc.F("To sign this profile in, save it, then run `mj login --profile %s` in a terminal.", path[1])}
-	case settingsPathIs(path, "targets"):
-		return []string{s.loc.T("Detect runtimes runs in the terminal: open Settings › Runtimes in mj.")}
 	case len(path) >= 3 && path[0] == "machines" && path[2] == "build_cache":
 		return []string{s.loc.T("Build cache settings change in the terminal Settings, which inspects this machine's mbx installation first.")}
 	case settingsPathIs(path, "review"):
@@ -727,6 +725,11 @@ func (s SettingsText) RenderPage(draft any, path []string) (SettingsPage, error)
 	var actions []SettingsAction
 	if isReview {
 		actions = []SettingsAction{{ID: "review.autoconfigure", Label: s.loc.T("Autoconfigure")}}
+	}
+	// The Runtimes page asks this computer and every machine in the draft
+	// what they can run.
+	if slices.Equal(path, []string{"targets"}) {
+		actions = append(actions, SettingsAction{ID: DetectRuntimesAction, Label: "Detect runtimes"})
 	}
 	// A machine's page asks the machine itself whether it answers and what
 	// it can run.

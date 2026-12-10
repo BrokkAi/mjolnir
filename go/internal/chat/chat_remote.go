@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -57,7 +58,7 @@ func (s *ChatState) deferredFormResultDrafts() []ChatElicitationDraft {
 			role := *answer.Draft.reviewerRole
 			draft.reviewerRole = &role
 		}
-		draft.form.setResponseError("Answer was not sent: " + message)
+		draft.form.setResponseError(l10n.F("Answer was not sent: %s", message))
 		drafts = append(drafts, draft)
 	}
 	return drafts
@@ -437,32 +438,32 @@ func (chatRemoteOperationRespondElicitation) isChatRemoteOperation() {}
 func chatRemoteOperationFeedback(operation chatRemoteOperation) (key, text string, ok bool) {
 	switch operation := operation.(type) {
 	case chatRemoteOperationRemoveQueuedPrompt:
-		return "remove:" + operation.ID, "Removing queued prompt…", true
+		return "remove:" + operation.ID, l10n.T("Removing queued prompt…"), true
 	case chatRemoteOperationGoalControl:
-		return "goal:" + operation.Action.AsStr(), "Updating goal…", true
+		return "goal:" + operation.Action.AsStr(), l10n.T("Updating goal…"), true
 	case chatRemoteOperationSetConfig:
-		return "config:" + operation.Key, "Changing " + operation.Key + "…", true
+		return "config:" + operation.Key, l10n.F("Changing %s…", operation.Key), true
 	case chatRemoteOperationPlanCommand:
-		return "plan:" + operation.CommandID, "Changing plan mode…", true
+		return "plan:" + operation.CommandID, l10n.T("Changing plan mode…"), true
 	case chatRemoteOperationCancel:
 		var text string
 		switch operation.Intent {
 		case TurnControlIntentCancel:
-			text = "Interrupting turn…"
+			text = l10n.T("Interrupting turn…")
 		case TurnControlIntentSteer:
-			text = "Steering turn…"
+			text = l10n.T("Steering turn…")
 		case TurnControlIntentApplyQueued:
-			text = "Applying queued input…"
+			text = l10n.T("Applying queued input…")
 		default:
 			panic(fmt.Sprintf("unclassified TurnControlIntent %d", operation.Intent))
 		}
 		return "turn-control", text, true
 	case chatRemoteOperationReviewerAnswer:
 		if operation.Draft != nil {
-			return reviewerAnswerKey(operation.Draft.reviewerRole, operation.Draft.request()), "Sending reviewer answer…", true
+			return reviewerAnswerKey(operation.Draft.reviewerRole, operation.Draft.request()), l10n.T("Sending reviewer answer…"), true
 		}
 	case chatRemoteOperationRespondElicitation:
-		return "answer:" + operation.Request.ID, "Sending answer…", true
+		return "answer:" + operation.Request.ID, l10n.T("Sending answer…"), true
 	default:
 	}
 	return "", "", false
@@ -1033,7 +1034,9 @@ func enqueueChatRemoteOperation(
 		if len(normalized) > 0 {
 			view := session.View()
 			if view.Snapshot == nil || !view.Snapshot.Operational.Get().AcceptsPromptImages() {
-				publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: normalized, Files: files, Err: errors.New(imageCapabilityNotice)})
+				// The refusal becomes a conversation notice, which the transcript
+				// stores, so it stays in English (see conversationNotice).
+				publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: normalized, Files: files, Err: errors.New(string(imageCapabilityNotice))})
 				return
 			}
 		}
@@ -1363,7 +1366,7 @@ func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordO
 			chat.setTranscriptLoading(false)
 		} else {
 			chat.setTranscriptLoading(false)
-			chat.setConnectionNotice("Connection failed: " + result.Err.Error())
+			chat.setConnectionNotice(l10n.F("Connection failed: %s", result.Err.Error()))
 		}
 	case chatRemoteResultPrompt:
 		if result.Err == nil {
@@ -1446,10 +1449,10 @@ func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordO
 			delete(chat.operationFeedback, "turn-control")
 		}
 		if result.Err != nil {
-			notice := result.Intent.failureNotice(result.Err.Error())
+			notice := result.Intent.failureNotice(l10n.Current(), result.Err.Error())
 			chat.turnControlError = &notice
 			chat.turnControlDialogOpen = result.Intent != TurnControlIntentCancel
-			chat.conversationNotice(result.Intent.failureNotice(result.Err.Error()))
+			chat.conversationNotice(result.Intent.failureNotice(l10n.For(l10n.English), result.Err.Error()))
 		}
 	case chatRemoteResultReviewerAnswer:
 		finishReviewerAnswer(chat, result.Draft, result.Err)
@@ -1464,7 +1467,7 @@ func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordO
 		}
 		chat.finishSubmission(feedback, false)
 		if !result.Answered {
-			chat.restoreFailedElicitation(result.Request, "Answer was not sent: "+result.Err.Error())
+			chat.restoreFailedElicitation(result.Request, l10n.F("Answer was not sent: %s", result.Err.Error()))
 		}
 		if result.Answered {
 			chat.conversationNotice("Answer sent; follow-up failed: " + result.Err.Error())
@@ -1508,7 +1511,7 @@ func queueChatRemoteOperation(operations *chatRemoteOperationSender, operation c
 	default:
 	}
 	if retrying && !admitted {
-		chat.SetNotice("The session command queue could not accept the resend; try again")
+		chat.SetNotice(l10n.T("The session command queue could not accept the resend; try again"))
 		return
 	}
 	feedbackKey, feedbackText, hasFeedback := chatRemoteOperationFeedback(operation)
@@ -1550,7 +1553,7 @@ func queueChatRemoteOperation(operations *chatRemoteOperationSender, operation c
 	if hasFeedback {
 		delete(chat.operationFeedback, feedbackKey)
 	}
-	const queueFull = "session command queue is full"
+	queueFull := l10n.T("session command queue is full")
 	switch operation := operation.(type) {
 	case chatRemoteOperationPrompt:
 		chat.finishSubmission(operation.CommandID, false)
@@ -1577,14 +1580,14 @@ func queueChatRemoteOperation(operations *chatRemoteOperationSender, operation c
 		finishReviewerAnswer(chat, operation.Draft, errors.New(queueFull))
 	case chatRemoteOperationRespondElicitation:
 		chat.finishSubmission("plan-review-"+operation.Request.ID+"-feedback", false)
-		chat.restoreFailedElicitation(operation.Request, "Answer was not sent: "+queueFull)
+		chat.restoreFailedElicitation(operation.Request, l10n.F("Answer was not sent: %s", queueFull))
 	case chatRemoteOperationCancel:
 		chat.turnControlSubmitting = false
 		chat.turnControlAwaitingState = nil
-		notice := operation.Intent.failureNotice(queueFull)
+		notice := operation.Intent.failureNotice(l10n.Current(), queueFull)
 		chat.turnControlError = &notice
 		chat.turnControlDialogOpen = operation.Intent == TurnControlIntentSteer
 	case chatRemoteOperationSync, chatRemoteOperationRecordNotice:
 	}
-	chat.SetNotice("The session command queue is full; the command was not sent")
+	chat.SetNotice(l10n.T("The session command queue is full; the command was not sent"))
 }

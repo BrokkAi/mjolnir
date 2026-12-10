@@ -1,7 +1,7 @@
 ---
 title: Cibles
 description: Comparer les cibles d'exécution locales, conteneur, SSH et AWS, et choisir le bon modèle d'isolation, de projet, de ressources et de cycle de vie.
-sourceHash: "2588d968f7a0"
+sourceHash: "16e33c9e7aa4"
 ---
 
 Un environnement d'exécution est un modèle d'exécution nommé sous
@@ -20,7 +20,8 @@ jusqu'à ce que vous indiquiez à Mjolnir un autre endroit où les exécuter.
 ## Exécuter sur une autre machine
 
 Choisissez **Ajouter une machine** et saisissez la destination SSH de la
-machine : `user@host`, ou un `Host` de votre configuration SSH.
+machine, comme vous le feriez après `ssh` : `user@host`, `host:port`, une
+adresse `ssh://user@host:port` ou un `Host` de votre configuration SSH.
 **Ajouter une machine** se trouve à chaque endroit qui liste où une session peut
 s'exécuter :
 
@@ -35,9 +36,10 @@ s'exécuter :
   la liste des cibles de Nouvelle session.
 
 La destination est tout ce dont Mjolnir a besoin. Il nomme la machine d'après
-l'hôte (`builder` pour `ubuntu@builder.example.com`) et renseigne l'hôte et
-l'utilisateur. La connexion passe par OpenSSH standard : les clés, les ports et
-les hôtes de rebond proviennent donc de votre configuration SSH ; la page de la
+l'hôte (`builder` pour `ubuntu@builder.example.com`) et renseigne l'hôte,
+l'utilisateur et, lorsque vous en indiquez un, le port. La connexion passe par
+OpenSSH standard : les clés et les hôtes de rebond proviennent donc de votre
+configuration SSH ; la page de la
 machine dans **Paramètres → Machines** propose aussi un fichier de clé et des
 arguments SSH supplémentaires.
 
@@ -52,25 +54,28 @@ fois le problème corrigé.
 
 Enregistrez, et les nouveaux environnements d'exécution apparaissent dans le
 volet Cibles et dans les assistants. Un assistant que vous avez quitté pour
-ajouter la machine se rouvre à son étape de cible. Une machine enregistrée avant
-d'avoir répondu est interrogée de nouveau en arrière-plan, et un avis indique ce
-qu'elle exécute ou pourquoi elle n'exécute rien.
+ajouter la machine se rouvre à son étape de cible ; dans l'interface web et
+l'application de bureau, **Retour à Nouvelle session** ou **Retour à Cibles**
+vous y ramène une fois la machine enregistrée. Chaque fois que la configuration
+gagne une machine, par l'un de ces moyens ou par une modification de
+`config.toml`, le démon lui demande en arrière-plan ce qu'elle exécute, et un
+avis indique ce qu'elle exécute ou pourquoi elle n'exécute rien.
 
 ## Utiliser un autre environnement d'exécution sur cet ordinateur
 
 Installez Podman ou Docker (ou Apple container sur macOS 26 avec Apple silicon).
 Mjolnir trouve le moteur lors de sa prochaine vérification et liste un
 environnement d'exécution pour lui ; rien n'est à configurer. D'ici là,
-l'assistant de nouvelle session indique qu'aucun moteur de conteneurs n'a été
-trouvé ici et qu'il suffit d'en installer un. **prefix+s Paramètres →
+l'assistant de nouvelle session et la page Cibles indiquent qu'aucun moteur de
+conteneurs n'a été trouvé ici et qu'il suffit d'en installer un. **prefix+s Paramètres →
 Environnements d'exécution** modifie l'image, la taille et les autorisations
 d'un environnement d'exécution, et permet d'en désactiver un.
 
 ## Ce que Mjolnir vérifie
 
 Mjolnir vérifie ce qui est présent au démarrage du tableau de bord, à chaque
-ouverture du sélecteur de nouvelle session ou de reprise, et lorsque Paramètres
-enregistre une nouvelle machine, en arrière-plan. Il examine directement cet
+ouverture du sélecteur de nouvelle session ou de reprise, et lorsque la
+configuration gagne une machine, en arrière-plan. Il examine directement cet
 ordinateur et chaque machine SSH avec un seul appel SSH, et ajoute ce qui est
 nouveau : un environnement d'exécution pour chaque moteur qu'une machine
 exécute nouvellement (Podman, Docker, Apple container ou un worker bare), sur
@@ -173,7 +178,7 @@ isolation est cette même relecture, avec le bac à sable maintenu activé.
 Codex, Claude Code, Grok Build, Muse Code et Antigravity apportent leur propre
 gardien sur les cibles sans isolation. Le gardien de Claude Code est son mode
 Auto, sauf si le profil règle
-[`claude_permission_mode`](/fr/profiles/#choose-claudes-permission-mode) sur
+[`claude_permission_mode`](/fr/profiles/#choisir-le-mode-dautorisation-de-claude) sur
 Accepter les modifications ou Manuel. Kimi Code demande avant d'utiliser des
 outils selon ses règles d'autorisation, OpenCode demande avant chaque appel
 d'outil susceptible d'atteindre l'extérieur de l'espace de travail (un hook que

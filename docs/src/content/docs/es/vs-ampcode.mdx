@@ -1,0 +1,200 @@
+---
+title: Mjolnir frente a Amp
+description: "Seis razones para elegir Mjolnir en lugar de Amp: el bucle del agente y su registro son tuyos, ejecutas los harness nativos en lugar de una reimplementación, agrupas todas tus suscripciones, mueves las sesiones entre cualquier host, tienes aislamiento en contenedores de forma predeterminada y la revisión es obligatoria antes del push."
+sourceHash: "8e73d42f6750"
+---
+
+Amp es un agente de código alojado. Los servidores de Amp ejecutan el bucle del agente y envían las
+solicitudes al modelo de cada hilo, incluidos los hilos que inicias en la CLI local;
+tu portátil, un runner o un orb solo ejecutan las llamadas a herramientas que deciden los servidores
+de Amp ([seguridad de Amp](https://ampcode.com/security)).
+Mjolnir es un plano de control que ejecutas tú mismo. Maneja los agentes de código nativos
+que ya usas, en hosts que son tuyos, con las suscripciones que ya pagas.
+
+## Lo que Amp hace mejor que Mjolnir
+
+**Amp está hecho para equipos.** Los hilos se comparten y se pueden buscar en todo un
+espacio de trabajo, y Amp añade documentos de edición conjunta, chat de equipo, llamadas de voz y vídeo,
+SSO, SCIM, registros de auditoría, límites de gasto por usuario e integraciones con Slack,
+Linear, GitLab, Google y Microsoft 365. Mjolnir está hecho para un ingeniero
+que ejecuta muchos agentes y no hace nada de esto. Si lo que necesitas es colaboración en equipo,
+elige Amp.
+
+**Amp también te aloja cosas:** máquinas en la nube para agentes que no necesitan
+configuración, vistas previas en vivo de la aplicación que ejecuta un agente, alojamiento permanente para
+las aplicaciones terminadas, Macs gestionados para compilaciones de iOS y aplicaciones nativas de escritorio y móviles.
+
+Si eres un ingeniero que quiere controlar sus propios agentes, hosts y
+suscripciones, estos son los motivos para usar Mjolnir.
+
+---
+
+## Deberías pasarte a Mjolnir si…
+
+### 1. Quieres que el agente y su registro sean tuyos
+
+Incluso en la CLI local, el bucle del agente se ejecuta en los servidores de Amp: la CLI ejecuta
+las herramientas que pide Amp Server y devuelve los resultados
+([seguridad de Amp](https://ampcode.com/security)). Todas las solicitudes al modelo, incluidas
+las que se facturan a tus propias claves o suscripciones, se envían desde los servidores de Amp
+([enrutamiento de modelos](https://ampcode.com/docs/customize/model-routing)). Una suscripción de Claude vinculada
+ejecuta Claude Code en los servidores de Amp
+([selector de modelos](https://ampcode.com/docs/model-selector)).
+
+Los orbs autoalojados llevan las herramientas a tu hardware, no el agente. Los
+servidores de Amp siguen ejecutando el bucle del agente y enviando las solicitudes al modelo, y el orb devuelve
+el contenido de los archivos que lee el agente, la salida de los comandos y los diffs
+([orbs autoalojados](https://ampcode.com/docs/orbs/self-hosted)), que Amp
+guarda con el hilo en Google Cloud
+([seguridad de Amp](https://ampcode.com/security)). La CLI de Amp es de código cerrado
+([licencia](https://unpkg.com/@ampcode/cli/LICENSE.md)).
+
+Mjolnir mantiene el controlador, su base de datos, los puntos de control y el historial de sesiones en
+tu portátil o en otra máquina que gestionas tú, y las sesiones se ejecutan en hosts que son tuyos,
+incluidas las VM de EC2 a las que desbordas. Cada agente habla con su propio proveedor de modelos
+con tu cuenta, exactamente igual que lo haría sin Mjolnir; Mjolnir no se interpone.
+El único otro tráfico que envía una instalación predeterminada es el del
+clasificador de atención y el de la comprobación de actualizaciones, y cada uno se puede desactivar
+([Qué sale de esta máquina](/es/security/#qué-sale-de-esta-máquina-de-forma-predeterminada)).
+Mjolnir es gratuito y de código abierto bajo GPL-3.0.
+
+### 2. Quieres los harness reales, no una reimplementación
+
+Amp es un único agente con un selector de modelos.
+
+Mjolnir ejecuta Claude Code, Codex, Antigravity, Kimi Code, Grok Build, Muse Code,
+OpenCode y DSH tal como son, así que tus agentes obtienen las herramientas con las que se
+entrenaron para trabajar mejor. Después cubre los huecos entre ellos: [memoria de
+proyecto](/es/workspaces-bundles/) compartida entre todos los harness, el guardián de Mjolnir
+revisando las solicitudes de permiso en los hosts bare y herramientas de `mj-util` como `monitor`,
+`web_fetch` y trabajos cron locales del worker.
+
+Como Mjolnir trabaja con sesiones nativas, tu historial va contigo:
+
+- **Historial de sesiones entre herramientas:** busca sesiones anteriores de los ocho
+  harness, incluidas las que ejecutaste fuera de Mjolnir. Los agentes también buscan en él,
+  a través del servidor MCP `mj-memory` ([Sesiones](/es/sessions/#historial-de-sesiones)).
+- **Importación:** `mj import` convierte una sesión que iniciaste directamente en cualquiera de los
+  ocho harness en una sesión de Mjolnir que puedes reanudar en cualquier destino
+  ([Importar](/es/sessions/#importar-una-sesión-nativa-de-un-harness)).
+
+### 3. Pagas más de una suscripción
+
+Amp puede facturar los modelos a suscripciones vinculadas como Claude, ChatGPT o
+SuperGrok, o a tus propias claves de API. Las prueba en un orden fijo (conexiones
+personales, luego conexiones del espacio de trabajo y luego créditos de Amp) y cambia a
+otra suscripción del mismo plan cuando una alcanza su límite, pero no
+elige según la cuota restante
+([enrutamiento de modelos](https://ampcode.com/docs/customize/model-routing)). La búsqueda web,
+la lectura de páginas web y la voz siempre usan créditos de Amp
+([selector de modelos](https://ampcode.com/docs/model-selector)), y los subagentes
+Task se ejecutan con el modelo y el esfuerzo de la sesión padre
+([modelos y subagentes](https://ampcode.com/docs/models-and-subagents)).
+
+Mjolnir trata todos los planes de Claude, Codex, Antigravity, Kimi, Grok, Muse, OpenCode y
+DeepSeek que tienes como un único grupo ([Uso y cuota](/es/usage-and-quota/)):
+
+- **Enrutamiento según la cuota:** Mjolnir sigue las ventanas de 5 horas y semanales y el ritmo
+  de consumo de cada cuenta, e inicia el trabajo nuevo en la que está en mejor estado.
+- **Movimiento automático en las paradas por cuota:** cuando una sesión alcanza un límite de suscripción,
+  se mueve sin cambiar de host a otra cuenta del mismo harness, conservando su contenedor,
+  sus archivos y su conversación. Si no hay ninguna cuenta libre, se reanuda después del restablecimiento.
+- **Funciones de subagente:** los hijos son `straightforward` (un modelo más barato para
+  trabajo acotado como compilaciones, pruebas y ediciones mecánicas) o `subtle` (un
+  modelo de frontera para diseño y cambios en varios archivos), y cada uno va a la
+  cuenta que tenga más cuota. En nuestras pruebas comparativas,
+  [dejar que Opus dirija subagentes más baratos de otros proveedores](https://blog.slopcop.com/a-cheapskates-guide-to-coding-with-expensive-models/)
+  redujo el gasto alrededor de un 60% sin pérdida de calidad, a costa de aproximadamente el doble de
+  tiempo real en las tareas delegadas.
+
+### 4. Quieres mover el trabajo entre máquinas
+
+[Change Orb](https://ampcode.com/news/orb-cleanup) de Amp mueve un hilo de
+un orb a otro (de otro proveedor o de otro tamaño), trasladando los cambios de Git sin commit
+y una carpeta de copia de seguridad.
+
+Mjolnir mueve cualquier sesión entre cualquiera de los hosts que conectes: tu portátil, máquinas
+de compilación por SSH, instancias EC2, contenedores locales o remotos
+([Durabilidad y recuperación](/es/durability/)):
+
+- **Mover entre hosts:** Mjolnir guarda un punto de control del estado de Git de la sesión y de la
+  sesión nativa del harness, y luego la reconstruye en el nuevo host.
+- **Mover sin cambiar de host:** cambia la sesión a otro perfil o harness en el
+  mismo host, conservando la copia de trabajo y las cachés de compilación.
+- **Los turnos sobreviven a los reinicios:** en cada host, `mj-worker` es dueño de la cola de prompts,
+  el turno activo, las preguntas pendientes y las revisiones en curso, así que reiniciar o
+  actualizar el daemon nunca hace perder un turno.
+- **Suspender y exportar:** al suspender se escribe un archivo verificado de la sesión
+  antes de que desaparezca el contenedor, y puedes seguir exportando sus commits como bundle
+  de Git después de que el host haya desaparecido.
+- **`mj ec2` integrado:** crea, ajusta y destruye hosts en la nube desde Mjolnir cuando
+  las máquinas locales se quedan sin CPU o memoria ([AWS EC2](/es/aws/)).
+
+### 5. Quieres aislamiento de forma predeterminada, en tu propio hardware
+
+En tu portátil o en un runner, Amp ejecuta las herramientas con tu usuario del sistema operativo
+sin pedir aprobación de forma predeterminada ([herramientas](https://ampcode.com/docs/tools)),
+y los hilos de un runner pueden usar los archivos, las credenciales y los inicios de sesión de ese usuario
+([runners](https://ampcode.com/docs/cli/runners)). Para tener aislamiento necesitas un
+orb: los orbs alojados se cobran por uso ([precios](https://ampcode.com/pricing)), y
+los orbs autoalojados te obligan a ejecutar el proveedor de orbs de Amp en tu infraestructura
+con un despachador para tu plataforma
+([orbs autoalojados](https://ampcode.com/docs/orbs/self-hosted)).
+
+Mjolnir ejecuta cada sesión gestionada en un contenedor desechable con Podman,
+Docker o Apple container, en local o por SSH, y lo aprovisiona por ti
+([Contenedores](/es/containers/)). Cada sesión obtiene un clon independiente sin ninguna
+conexión de Git con la copia de trabajo de tu host, y los contenedores siguen iniciándose rápido:
+
+- **Caché de objetos de Git compartida:** los clones nuevos toman prestados los objetos de un
+  espejo común a todo el host en lugar de volver a descargar el repositorio.
+- **Caché de compilación `mbx` compartida:** las dependencias de Cargo compiladas se comparten entre
+  contenedores mediante reflinks, en lugar de costar decenas de gigabytes y diez
+  minutos por contenedor. Consulta
+  [Infrastructure for Agentic Rust](https://blog.slopcop.com/infrastructure-for-agentic-rust/).
+
+### 6. Quieres que la revisión sea obligatoria antes del push
+
+Amp eliminó `amp review` y dejó obsoletas las comprobaciones de revisión de proyecto, que según dice
+«often made reviews worse»; ahora sugiere pedir a Amp una revisión con un prompt o
+automatizar `amp -x` con un script ([revisión](https://ampcode.com/docs/review)). Nada garantiza
+que se haya hecho una revisión.
+
+Mjolnir integra la revisión en el bucle del agente ([Revisión de código](/es/turn-review/)):
+
+- **Tus suscripciones, varias familias de modelos:** configura hasta tres
+  revisores (o haz clic en **Configurar automáticamente**) y combina proveedores para que una familia
+  de modelos distinta compruebe el código del autor.
+- **Resultados medidos:** en [nuestra prueba comparativa de 70 diffs](https://blog.slopcop.com/sol-6-2-is-god-tier-at-code-review/),
+  Sol 6.2/medium + Terra 6.1/xhigh en Mjolnir obtuvo 222 hallazgos confirmados por
+  $0.28 en 111 segundos, frente a los 117 por $1.00 en 147 segundos de Greptile.
+- **Obligatoria antes del push:** los agentes reciben `request_review`, `override_review` y
+  `set_baseline` a través del servidor MCP `mj-review`, y el hook pre-push de Git de Mjolnir
+  rechaza los commits sin revisar, con exenciones automáticas para los cambios que son solo
+  de documentación y las fusiones de upstream sin conflictos.
+
+---
+
+## Comparación rápida
+
+| | Amp | Mjolnir |
+| --- | --- | --- |
+| **Colaboración en equipo** | Hilos compartidos, documentos, chat, llamadas, SSO, SCIM, registros de auditoría | Ninguna; hecho para un ingeniero que ejecuta muchos agentes |
+| **Dónde se ejecuta el agente** | En los servidores de Amp, para cada hilo; las herramientas se ejecutan en local, en un runner o en un orb | El harness nativo en tu host o contenedor; el controlador en una máquina que gestionas tú |
+| **Código fuente** | Código cerrado | GPL-3.0 |
+| **Harness** | El agente de Amp con un selector de modelos | Ocho harness nativos con sus propias herramientas y configuración, más memoria y herramientas compartidas |
+| **Historial** | Hilos de Amp | Historial de sesiones entre harness, incluidas las sesiones nativas ejecutadas fuera de Mjolnir; `mj import` |
+| **Varias suscripciones** | Orden de enrutamiento fijo; cambia a otra suscripción del mismo plan al llegar a su límite | Enrutamiento según la cuota, movimiento automático en las paradas por cuota, funciones de subagente enrutadas según la cuota |
+| **Mover el trabajo** | Hilos de orb entre proveedores de orbs; conserva los cambios de Git y una carpeta de copia de seguridad | Cualquier sesión entre cualquiera de los hosts conectados; el cambio de perfil o de harness sin cambiar de host conserva las cachés; los turnos sobreviven a los reinicios del daemon |
+| **Aislamiento** | Sin aprobaciones de forma predeterminada en el host; el aislamiento requiere un orb | Contenedores de forma predeterminada, con cachés de Git y de compilación compartidas |
+| **Revisión de código** | `amp review` eliminado; pídela con un prompt o automatízala tú mismo | Hasta tres revisores de distintos proveedores, impuestos por un hook pre-push |
+
+## ¿Todo listo para cambiar?
+
+1. [Instala Mjolnir](/es/install/) y sigue el [Inicio rápido](/es/quickstart/).
+2. Ejecuta `mj` para descubrir tus perfiles existentes de Claude Code, Codex, Antigravity, Kimi,
+   Grok, Muse, OpenCode o DSH, y usa `mj import` para traer una
+   sesión que iniciaste directamente en cualquiera de ellos.
+3. Agrega un entorno de ejecución de contenedores ([Podman](/es/podman/), [Docker](/es/docker/) o
+   [Apple container](/es/apple-container/)) o un host [SSH](/es/ssh/) / [EC2](/es/aws/).
+4. Haz clic en **Configurar automáticamente** en **Configuración → Revisión de código**.

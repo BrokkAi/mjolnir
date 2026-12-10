@@ -14,23 +14,24 @@
 package tui
 
 import (
-	"fmt"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // gitIdentityExplanation is Rust's EXPLANATION, renamed for operator_away's
 // EXPLANATION in the same package.
-const gitIdentityExplanation = "Git on this host has no commit author, so sessions cannot commit. " +
+const gitIdentityExplanation l10n.Text = "Git on this host has no commit author, so sessions cannot commit. " +
 	"Mjolnir saves this to your global Git configuration."
 
-const gitIdentityUnsetNotice = "Git on this host has no commit author, so sessions cannot commit; start a new session to set one."
+const gitIdentityUnsetNotice l10n.Text = "Git on this host has no commit author, so sessions cannot commit; start a new session to set one."
 
-const gitIdentitySkippedNotice = "Sessions cannot commit until Git has an identity; Mjolnir will ask again next start."
+const gitIdentitySkippedNotice l10n.Text = "Sessions cannot commit until Git has an identity; Mjolnir will ask again next start."
 
 // GitIdentityGateKind is where a GitIdentityGate stands.
 type GitIdentityGateKind uint8
@@ -185,10 +186,10 @@ func (d *DashboardState) holdForGitIdentity(resume GitIdentityResume) DashboardA
 	switch d.gitIdentityGate.Kind {
 	case GitIdentityGateUnchecked:
 		d.gitIdentityGate = GitIdentityGate{Kind: GitIdentityGateChecking, Resume: resume}
-		d.SetNotice("Checking the Git identity on this host…")
+		d.SetNotice(l10n.T("Checking the Git identity on this host…"))
 		return DashboardActionCheckGitIdentity{}
 	case GitIdentityGateChecking:
-		d.SetNotice("Still checking the Git identity on this host…")
+		d.SetNotice(l10n.T("Still checking the Git identity on this host…"))
 		return DashboardActionNone{}
 	default:
 		return nil
@@ -223,11 +224,11 @@ func (d *DashboardState) ApplyGitIdentityCheck(identity client.GitIdentity, err 
 			// The user moved on while Git was read; the dialog does not open
 			// over their work, and the request still runs.
 			d.gitIdentityGate = GitIdentityGate{Kind: GitIdentityGateUnchecked}
-			d.SetNotice(gitIdentityUnsetNotice)
+			d.SetNotice(gitIdentityUnsetNotice.T())
 			d.resumeAfterGitIdentity(resume)
 		}
 	default:
-		d.SetFailureNotice(fmt.Sprintf("Could not read the Git identity on this host: %s", err))
+		d.SetFailureNotice(l10n.F("Could not read the Git identity on this host: %s", err))
 		d.settleGitIdentity(resume)
 	}
 }
@@ -245,7 +246,7 @@ func (d *DashboardState) ApplyGitIdentitySave(identity client.GitIdentity, err e
 		if identity.Email != nil {
 			email = *identity.Email
 		}
-		d.SetNotice(fmt.Sprintf("Git identity saved: %s <%s>", name, email))
+		d.SetNotice(l10n.F("Git identity saved: %s <%s>", name, email))
 		if saving {
 			d.mode = ModeDashboard{}
 			d.settleGitIdentity(open.resume)
@@ -260,7 +261,7 @@ func (d *DashboardState) ApplyGitIdentitySave(identity client.GitIdentity, err e
 		open.error = &message
 		return
 	}
-	d.SetFailureNotice(fmt.Sprintf("Could not save the Git identity: %s", err))
+	d.SetFailureNotice(l10n.F("Could not save the Git identity: %s", err))
 }
 
 // TakeGitIdentityFollowup is the new-session action a settled identity check
@@ -285,7 +286,7 @@ func (d *DashboardState) resumeAfterGitIdentity(resume GitIdentityResume) {
 		// opened something else meanwhile is told how to continue.
 		if _, dashboard := d.mode.(ModeDashboard); !dashboard {
 			if d.gitIdentityGate.Kind == GitIdentityGateSettled {
-				d.SetNotice("Git identity checked; start the new session again.")
+				d.SetNotice(l10n.T("Git identity checked; start the new session again."))
 			}
 			return
 		}
@@ -337,7 +338,7 @@ func (d *DashboardState) handleGitIdentityEvent(event tea.Msg, dialog GitIdentit
 	}
 	if skip {
 		d.mode = ModeDashboard{}
-		d.SetNotice(gitIdentitySkippedNotice)
+		d.SetNotice(gitIdentitySkippedNotice.T())
 		d.settleGitIdentity(dialog.resume)
 		return DashboardActionNone{}
 	}
@@ -350,29 +351,37 @@ func renderGitIdentityDialog(frame *chat.Frame, area uv.Rectangle, dialog *GitId
 	inner := chat.RectInner(popup, chat.Margin{Horizontal: 1, Vertical: 1})
 	form := &dialog.form
 	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, "Set up Git identity", chat.Title(true), !dialog.saving)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Set up Git identity"), chat.Title(true), !dialog.saving)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	row := func(offset, height int) uv.Rectangle {
 		return uv.Rect(inner.Min.X, inner.Min.Y+offset, inner.Dx(), min(height, max(inner.Dy()-offset, 0)))
 	}
 	frame.RenderWidget(
-		chat.NewParagraph(chat.RawText(gitIdentityExplanation)).
+		chat.NewParagraph(chat.RawText(gitIdentityExplanation.T())).
 			WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)).
 			WithWrap(chat.Wrap{Trim: true}),
 		row(0, 3),
 	)
-	for _, field := range []struct {
+	fields := []struct {
 		offset int
 		label  string
 		input  *chat.TextInput
 		id     GitIdentityControl
 	}{
-		{4, "Name:  ", &dialog.name, GitIdentityControlName},
-		{5, "Email: ", &dialog.email, GitIdentityControlEmail},
-	} {
+		{4, l10n.T("Name:"), &dialog.name, GitIdentityControlName},
+		{5, l10n.T("Email:"), &dialog.email, GitIdentityControlEmail},
+	}
+	// Both fields start one column after the wider label, whatever the
+	// language makes that.
+	fieldStart := 0
+	for _, field := range fields {
+		fieldStart = max(fieldStart, chat.RawLine(field.label).Width()+1)
+	}
+	for _, field := range fields {
 		rect := row(field.offset, 1)
-		labelWidth := min(len(field.label), rect.Dx())
-		frame.RenderWidget(chat.RawLine(field.label), uv.Rect(rect.Min.X, rect.Min.Y, labelWidth, rect.Dy()))
+		labelWidth := min(fieldStart, rect.Dx())
+		label := field.label + strings.Repeat(" ", max(fieldStart-chat.RawLine(field.label).Width(), 0))
+		frame.RenderWidget(chat.RawLine(label), uv.Rect(rect.Min.X, rect.Min.Y, labelWidth, rect.Dy()))
 		chat.TextFieldRender(
 			frame,
 			uv.Rect(rect.Min.X+labelWidth, rect.Min.Y, rect.Dx()-labelWidth, rect.Dy()),
@@ -383,7 +392,7 @@ func renderGitIdentityDialog(frame *chat.Frame, area uv.Rectangle, dialog *GitId
 	}
 	var status *chat.Line
 	if dialog.saving {
-		line := chat.StyledLine("Saving Git identity…", chat.Muted())
+		line := chat.StyledLine(l10n.T("Saving Git identity…"), chat.Muted())
 		status = &line
 	} else if dialog.error != nil {
 		line := chat.StyledLine(*dialog.error, chat.Style{}.Foreground(chat.ThemePalette().Warning))
@@ -398,8 +407,8 @@ func renderGitIdentityDialog(frame *chat.Frame, area uv.Rectangle, dialog *GitId
 	}
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), footerHeight)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[GitIdentityControl]{
-		{ID: GitIdentityControlSkip, Label: "Skip", Enabled: !dialog.saving},
-		{ID: GitIdentityControlSave, Label: "Save", Enabled: !dialog.saving},
+		{ID: GitIdentityControlSkip, Label: l10n.T("Skip"), Enabled: !dialog.saving},
+		{ID: GitIdentityControlSave, Label: l10n.T("Save"), Enabled: !dialog.saving},
 	})
 	form.EndFrame(GitIdentityControlName)
 }

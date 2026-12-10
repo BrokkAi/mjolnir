@@ -7,7 +7,6 @@ package workerstaging
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -151,9 +150,6 @@ func TestOracleLaunchRequiresATopLevelSessionAndAnEffectiveChoice(t *testing.T) 
 }
 
 func TestSkipsStaleAndUnstampedCandidatesAndReportsThemWhenNoneMatch(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1300: fails on a Windows controller")
-	}
 	directory := t.TempDir()
 	controller := filepath.Join(directory, "target/debug/mj")
 	stale := filepath.Join(filepath.Dir(controller), "mj-worker-x86_64-unknown-linux-musl")

@@ -1,3 +1,5 @@
+import { activeLocale } from '../l10n';
+
 export const GIB = 1024 ** 3;
 
 /** Bytes as a GiB number without trailing zeros: 4 GiB -> "4", 4.5 GiB -> "4.5". */
@@ -5,6 +7,14 @@ export function formatGiB(bytes: number): string {
   const value = Number(bytes);
   if (!Number.isFinite(value) || value <= 0) return '0';
   return String(Number((value / GIB).toFixed(4)));
+}
+
+/** `formatGiB` for reading, with the active language's decimal mark; an input field keeps `formatGiB`. */
+export function displayGiB(bytes: number): string {
+  return Number(formatGiB(bytes)).toLocaleString(activeLocale(), {
+    maximumFractionDigits: 4,
+    useGrouping: false,
+  });
 }
 
 /** A decimal GiB amount typed by the user, in bytes; `null` when it is not a plain decimal. */

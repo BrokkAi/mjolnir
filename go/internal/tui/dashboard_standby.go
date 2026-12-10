@@ -11,6 +11,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -176,7 +177,7 @@ func (d *DashboardState) sessionFailureText(sessionID string) string {
 	if session := d.state.Get().Sessions.GetShared(sessionID); session != nil && session.LastError != nil {
 		return *session.LastError
 	}
-	return "The session's worker is no longer running."
+	return l10n.T("The session's worker is no longer running.")
 }
 
 func (d *DashboardState) stoppedNotificationRow(sessionID string) bool {
@@ -189,20 +190,23 @@ func (d *DashboardState) stoppedNotificationRow(sessionID string) bool {
 // it with Enter when the record can be resumed, and dismiss or destroy it
 // from its actions menu.
 func (d *DashboardState) stoppedFailureGuidance(sessionID string) string {
-	actions := "its actions menu has"
-	if keys := d.keyLabels(CommandIdSessionActions); len(keys) > 0 {
-		actions = keys[0] + " opens its actions"
-	}
-	actions += ": Dismiss notification or Destroy session"
 	unresumable := false
 	if session := d.state.Get().Sessions.GetShared(sessionID); session != nil {
 		_, unresumable = unresumableReason(session.State)
 	}
 	enter := d.keyLabels(CommandIdOpenSession)
-	if unresumable || len(enter) == 0 {
-		return "In Sessions, " + actions + "."
+	resumes := !unresumable && len(enter) > 0
+	keys := d.keyLabels(CommandIdSessionActions)
+	switch {
+	case resumes && len(keys) > 0:
+		return l10n.F("In Sessions, %s resumes it; %s opens its actions: Dismiss notification or Destroy session.", enter[0], keys[0])
+	case resumes:
+		return l10n.F("In Sessions, %s resumes it; its actions menu has: Dismiss notification or Destroy session.", enter[0])
+	case len(keys) > 0:
+		return l10n.F("In Sessions, %s opens its actions: Dismiss notification or Destroy session.", keys[0])
+	default:
+		return l10n.T("In Sessions, its actions menu has: Dismiss notification or Destroy session.")
 	}
-	return "In Sessions, " + enter[0] + " resumes it; " + actions + "."
 }
 
 // NoticeNamingWorkspace makes a daemon notice about a session in another
@@ -217,7 +221,7 @@ func (d *DashboardState) NoticeNamingWorkspace(sessionID string, text string) st
 		return text
 	}
 	name := d.workspaceDisplayName(session.WorkspaceID)
-	return "In workspace " + name + ": " + text
+	return l10n.F("In workspace %s: %s", name, text)
 }
 
 // TransitionFailureKind is the durable transition that failed before it

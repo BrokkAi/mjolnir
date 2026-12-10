@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"strings"
 
@@ -176,6 +177,9 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 	}
 	if err := link.AskSaved(ctx, OperationRequestFinishOverride{}); err != nil {
 		return nil, err
+	}
+	for _, root := range sortedRoots(findings.Trees) {
+		slog.Info("push review overridden", "session_id", sessionID, "review_id", findings.ReviewID, "root", root, "override_count", len(overrides), "base_moved", baseMoved)
 	}
 	covered := []any{}
 	for _, root := range sortedRoots(findings.Trees) {

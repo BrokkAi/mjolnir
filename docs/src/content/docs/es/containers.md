@@ -49,7 +49,7 @@ creó antes de esta versión conservan el `/workspace` compartido. Los archivos
 que Git ignora y todo lo que está fuera de la copia de trabajo no se trasladan,
 y una copia de trabajo sin remoto de red no puede convertirse en un espacio de
 trabajo de contenedor. Consulta
-[Reanudar una sesión local en un contenedor](/es/sessions/#resume-a-local-session-into-a-container).
+[Reanudar una sesión local en un contenedor](/es/sessions/#reanudar-una-sesión-local-en-un-contenedor).
 
 Suspender una sesión primero escribe y verifica un archivo de recuperación y
 luego elimina exactamente ese contenedor. Ningún espacio de trabajo mutable de

@@ -36,7 +36,7 @@ renuncias: un turno solo termina cuando el harness lo termina, de modo que un
 turno que se queda en silencio mientras el agente te espera sigue en
 **Trabajando** hasta que el harness informa del final del turno; la recuperación
 de cuota no se ejecuta. Consulta
-[Configuración](/es/configuration/#hosted-jev-service-jev).
+[Configuración](/es/configuration/#servicio-jev-alojado-jev).
 
 El código fuente del proxy está en `services/jev-proxy/`. No escribe los cuerpos
 de las solicitudes en los registros y limita las solicitudes por dirección IP de
@@ -73,7 +73,7 @@ digest SHA-256 fijado en la compilación de Mjolnir. La solicitud de descarga no
 lleva audio ni contenido de las sesiones. Los archivos se quedan en el
 directorio de caché de Mjolnir, en `speech/`; borrar ese directorio hace que el
 siguiente dictado los vuelva a descargar. Consulta
-[Dictado por voz](/es/terminal-surface/#voice-dictation).
+[Dictado por voz](/es/terminal-surface/#dictado-por-voz).
 
 [GitHub Watch](/es/github-watch/) describe el sondeo de la API de GitHub para las issues y pull requests vigiladas.
 
@@ -171,7 +171,7 @@ coincide, y tanto el `opencode.json` de un proyecto como el
 eso Mjolnir establece la aprobación de OpenCode en el documento que proporciona
 en último lugar, para que una regla general posterior no pueda ocultarla. Los
 archivos preparados forman parte de la
-[lista de permitidos de la preparación de perfiles](/es/profiles/#what-a-sessions-staged-home-holds),
+[lista de permitidos de la preparación de perfiles](/es/profiles/#qué-contiene-el-directorio-personal-preparado-de-una-sesión),
 así que el ajuste llega a todas las sesiones. Un harness que no tiene ni un
 archivo de configuración para comandos (DSH) ni opciones de herramientas
 limitadas a la sesión mantiene, en cambio, su aprobación en el límite de ACP.
@@ -288,7 +288,7 @@ Una revisión utilitaria usa la cuota o la facturación del perfil utilitario
 seleccionado. Una revisión por ACP usa el perfil de la sesión. Establece
 `mjolnir_guardian = false` en cualquier perfil para que las solicitudes de
 permiso pendientes abran directamente el formulario de permiso.
-Consulta [Desactivar el guardián de Mjolnir](/es/profiles/#turn-off-the-mjolnir-guardian).
+Consulta [Desactivar el guardián de Mjolnir](/es/profiles/#desactivar-el-guardián-de-mjolnir).
 
 Un guardián no es un sandbox. Juzga cada acción a partir de las pruebas que
 tiene, y un modelo puede equivocarse. Para repositorios que no son de confianza,
@@ -490,7 +490,7 @@ contenedores y por SSH. Lo que recibe una sesión depende del perfil:
   retirarlas se traslada automáticamente a un worker actual cuando está
   inactiva, y entonces se le retiran.
   Mjolnir nunca recurre a las credenciales del host, y el resto de la
-  sincronización de la sesión (token de GitHub, skills, inicios de sesión) continúa. Consulta [Limitar las credenciales de AWS que reciben las sesiones](/es/profiles/#limiting-the-aws-credentials-sessions-receive).
+  sincronización de la sesión (token de GitHub, skills, inicios de sesión) continúa. Consulta [Limitar las credenciales de AWS que reciben las sesiones](/es/profiles/#limitar-las-credenciales-de-aws-que-reciben-las-sesiones).
 
 Esto solo se aplica a las sesiones que reciben credenciales sincronizadas. Una
 sesión local sin aislamiento lee directamente los archivos de AWS del host, una

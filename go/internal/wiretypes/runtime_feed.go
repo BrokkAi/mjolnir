@@ -1082,11 +1082,14 @@ func (m RuntimeMetadata) MarshalJSON() ([]byte, error) {
 	if *value.LaunchRecency.Get() == nil {
 		value.LaunchRecency = core.NewSharedSnapshot([]LaunchRecency{})
 	}
-	encoded, err := FeedMarshalJSON(value)
-	if err != nil {
-		return nil, err
+	wrapped := struct {
+		plain
+		ContainerSizes *core.SnapshotMap[string, core.HostContainerSize] `json:"container_sizes,omitempty"`
+	}{plain: value}
+	if !value.ContainerSizes.IsEmpty() {
+		wrapped.ContainerSizes = &value.ContainerSizes
 	}
-	return feedOmitEmptyMembers(encoded, "container_sizes")
+	return FeedMarshalJSON(wrapped)
 }
 
 // RuntimeHostCapacity is one host or fleet and whether the daemon owes it a

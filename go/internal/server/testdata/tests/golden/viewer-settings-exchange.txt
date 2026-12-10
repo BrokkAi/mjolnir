@@ -1066,7 +1066,7 @@
                   "oracle"
                 ],
                 "label": "Oracle",
-                "help": "For read-only tricky questions that the primary agent isn't sure about.",
+                "help": "Optional. Read-only advisor for hard questions, and consulted for a second opinion when before-push review pauses at a check-in.",
                 "control": "page",
                 "summary": "0 entries"
               }
@@ -1182,7 +1182,7 @@
                   "oracle"
                 ],
                 "label": "Oracle",
-                "help": "For read-only tricky questions that the primary agent isn't sure about.",
+                "help": "Optional. Read-only advisor for hard questions, and consulted for a second opinion when before-push review pauses at a check-in.",
                 "control": "page",
                 "summary": "0 entries"
               }
@@ -1530,7 +1530,7 @@
                   "oracle"
                 ],
                 "label": "Oracle",
-                "help": "For read-only tricky questions that the primary agent isn't sure about.",
+                "help": "Optional. Read-only advisor for hard questions, and consulted for a second opinion when before-push review pauses at a check-in.",
                 "control": "page",
                 "summary": "0 entries"
               }
@@ -3081,7 +3081,7 @@
                   "oracle"
                 ],
                 "label": "Oracle",
-                "help": "Pour les questions délicates en lecture seule sur lesquelles l'agent principal a un doute.",
+                "help": "Facultatif. Conseiller en lecture seule pour les questions difficiles, consulté pour un second avis quand la relecture avant le push s'arrête pour un point d'étape.",
                 "control": "page",
                 "summary": "0 entrée"
               }

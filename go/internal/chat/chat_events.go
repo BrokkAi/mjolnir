@@ -4,7 +4,6 @@ package chat
 
 import (
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"slices"
 
@@ -13,6 +12,7 @@ import (
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -213,7 +213,7 @@ func (s *ChatState) applySessionUpdateAt(seq uint64, recordedAtMs *int64, update
 	changed, err := s.goalState.Apply(&parsed)
 	switch {
 	case err != nil:
-		s.SetNotice(fmt.Sprintf("Could not read goal update: %v", err))
+		s.SetNotice(l10n.F("Could not read goal update: %v", err))
 	case changed:
 		s.rebuildCommandChoices()
 	}

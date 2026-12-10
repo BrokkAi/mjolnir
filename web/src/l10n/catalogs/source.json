@@ -1,5 +1,89 @@
 {
   "contexts": {
+    "capacity reading": {
+      "Stale": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      }
+    },
+    "checkpoint": {
+      "None": {
+        "in": [
+          "web/src/features/conversation/SessionInfoSheet.tsx"
+        ]
+      },
+      "Present": {
+        "in": [
+          "web/src/features/conversation/SessionInfoSheet.tsx"
+        ]
+      },
+      "none": {
+        "in": [
+          "desktop/src/app/SidePanel.tsx"
+        ]
+      },
+      "present": {
+        "in": [
+          "desktop/src/app/SidePanel.tsx"
+        ]
+      }
+    },
+    "container size": {
+      "None": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      }
+    },
+    "current workspace": {
+      "Current": {
+        "in": [
+          "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+        ]
+      }
+    },
+    "decision option": {
+      "Recommended": {
+        "in": [
+          "web/src/features/elicitation/ElicitationField.tsx",
+          "web/src/features/notifications/DecisionCardItem.tsx"
+        ]
+      }
+    },
+    "file list": {
+      "None": {
+        "in": [
+          "web/src/features/lifecycle/SuspendDialog.tsx"
+        ]
+      }
+    },
+    "launch availability": {
+      "ready": {
+        "in": [
+          "web/src/features/new-session/NewSessionView.tsx",
+          "web/src/features/resume/SuspendedSessions.tsx"
+        ]
+      },
+      "stale": {
+        "in": [
+          "web/src/features/new-session/NewSessionView.tsx",
+          "web/src/features/resume/SuspendedSessions.tsx"
+        ]
+      },
+      "unavailable": {
+        "in": [
+          "web/src/features/new-session/NewSessionView.tsx",
+          "web/src/features/resume/SuspendedSessions.tsx"
+        ]
+      },
+      "unknown": {
+        "in": [
+          "web/src/features/new-session/NewSessionView.tsx",
+          "web/src/features/resume/SuspendedSessions.tsx"
+        ]
+      }
+    },
     "navigation": {
       "Primary": {
         "in": [
@@ -7,34 +91,1682 @@
         ]
       }
     },
+    "new messages": {
+      "New": {
+        "in": [
+          "web/src/features/conversation/TranscriptFeed.tsx"
+        ]
+      }
+    },
+    "plan step": {
+      "Completed": {
+        "in": [
+          "web/src/features/conversation/TranscriptRow.tsx"
+        ]
+      },
+      "In progress": {
+        "in": [
+          "web/src/features/conversation/TranscriptRow.tsx"
+        ]
+      },
+      "Pending": {
+        "in": [
+          "web/src/features/conversation/TranscriptRow.tsx"
+        ]
+      }
+    },
+    "prompt history scope": {
+      "All": {
+        "in": [
+          "web/src/features/conversation/PromptHistoryModal.tsx"
+        ]
+      }
+    },
+    "push URLs": {
+      "none": {
+        "in": [
+          "web/src/features/new-session/NewSessionView.tsx"
+        ]
+      }
+    },
+    "recent bundle": {
+      "Recent": {
+        "in": [
+          "web/src/features/new-session/NewSessionView.tsx"
+        ]
+      }
+    },
+    "session group": {
+      "Needs you": {
+        "in": [
+          "desktop/src/app/Sidebar.tsx"
+        ]
+      },
+      "Quiet": {
+        "in": [
+          "desktop/src/app/Sidebar.tsx"
+        ]
+      },
+      "Suspended": {
+        "in": [
+          "desktop/src/app/Sidebar.tsx"
+        ]
+      },
+      "Unread": {
+        "in": [
+          "desktop/src/app/Sidebar.tsx"
+        ]
+      },
+      "Working": {
+        "in": [
+          "desktop/src/app/Sidebar.tsx"
+        ]
+      }
+    },
+    "session notice": {
+      "Launch": {
+        "in": [
+          "web/src/features/conversation/SessionInfoSheet.tsx"
+        ]
+      },
+      "Move": {
+        "in": [
+          "web/src/features/conversation/SessionInfoSheet.tsx"
+        ]
+      },
+      "Review": {
+        "in": [
+          "web/src/features/conversation/SessionInfoSheet.tsx"
+        ]
+      }
+    },
+    "session state": {
+      "Closed": {
+        "in": [
+          "web/src/features/dashboard/SessionCard.tsx"
+        ]
+      },
+      "Failed": {
+        "in": [
+          "web/src/features/conversation/ConversationHeader.tsx",
+          "web/src/features/dashboard/SessionCard.tsx",
+          "web/src/features/notifications/notificationsLogic.ts"
+        ]
+      },
+      "Live": {
+        "in": [
+          "web/src/features/conversation/ConversationHeader.tsx",
+          "web/src/features/dashboard/SessionCard.tsx"
+        ]
+      }
+    },
+    "show message": {
+      "Read": {
+        "in": [
+          "web/src/features/notifications/NotificationItem.tsx"
+        ]
+      }
+    },
+    "sign in": {
+      "Enter": {
+        "in": [
+          "web/src/features/auth/LoginView.tsx"
+        ]
+      }
+    },
+    "storage condition": {
+      "Full": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      },
+      "Low": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      },
+      "OK": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      }
+    },
+    "sub-agent policy": {
+      "Native": {
+        "in": [
+          "web/src/features/move/MoveView.tsx",
+          "web/src/features/new-session/NewSessionView.tsx"
+        ]
+      },
+      "None": {
+        "in": [
+          "web/src/features/move/MoveView.tsx",
+          "web/src/features/new-session/NewSessionView.tsx"
+        ]
+      }
+    },
+    "sub-agent state": {
+      "cancelled": {
+        "in": [
+          "desktop/src/app/SidePanel.tsx"
+        ]
+      },
+      "completed": {
+        "in": [
+          "desktop/src/app/SidePanel.tsx"
+        ]
+      },
+      "disconnected": {
+        "in": [
+          "desktop/src/app/SidePanel.tsx"
+        ]
+      },
+      "failed": {
+        "in": [
+          "desktop/src/app/SidePanel.tsx"
+        ]
+      },
+      "running": {
+        "in": [
+          "desktop/src/app/SidePanel.tsx"
+        ]
+      }
+    },
+    "target availability": {
+      "Available": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      },
+      "Missing": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      },
+      "Unknown": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      }
+    },
     "theme": {
       "Dark": {
         "in": [
-          "web/src/components/shell/NavContent.tsx"
+          "desktop/src/app/Chrome.tsx",
+          "web/src/components/shell/NavContent.tsx",
+          "web/src/features/settings/SettingsView.tsx"
         ]
       },
       "Light": {
         "in": [
-          "web/src/components/shell/NavContent.tsx"
+          "desktop/src/app/Chrome.tsx",
+          "web/src/components/shell/NavContent.tsx",
+          "web/src/features/settings/SettingsView.tsx"
         ]
       },
       "System": {
         "in": [
-          "web/src/components/shell/NavContent.tsx"
+          "desktop/src/app/Chrome.tsx",
+          "web/src/components/shell/NavContent.tsx",
+          "web/src/features/settings/SettingsView.tsx"
+        ]
+      }
+    },
+    "turn review": {
+      "Review": {
+        "in": [
+          "web/src/features/conversation/LiveActivityBars.tsx"
         ]
       }
     }
   },
   "messages": {
+    " (required)": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    " · %d attached directory": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ],
+      "other": " · %d attached directories"
+    },
+    "%d / %d total": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "%d CPU and %s GiB RAM": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
+      ],
+      "other": "%d CPUs and %s GiB RAM"
+    },
+    "%d CPU · %s RAM": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ],
+      "other": "%d CPUs · %s RAM"
+    },
+    "%d CPU · %s default": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ],
+      "other": "%d CPUs · %s default"
+    },
+    "%d account": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ],
+      "other": "%d accounts"
+    },
+    "%d agent": {
+      "in": [
+        "desktop/src/app/Sidebar.tsx"
+      ],
+      "other": "%d agents"
+    },
+    "%d available": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ],
+      "other": "%d available"
+    },
+    "%d awaiting you": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ],
+      "other": "%d awaiting you"
+    },
+    "%d changed": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ],
+      "other": "%d changed"
+    },
+    "%d commit travels in the checkpoint. Push first when the history is large.": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ],
+      "other": "%d commits travel in the checkpoint. Push first when the history is large."
+    },
+    "%d decision": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ],
+      "other": "%d decisions"
+    },
+    "%d file changed. Pick one above to read its diff.": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ],
+      "other": "%d files changed. Pick one above to read its diff."
+    },
+    "%d keep-dir entry (%s)": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ],
+      "other": "%d keep-dir entries (%s)"
+    },
+    "%d line": {
+      "in": [
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ],
+      "other": "%d lines"
+    },
+    "%d linked": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ],
+      "other": "%d linked"
+    },
+    "%d message": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ],
+      "other": "%d messages"
+    },
+    "%d missing": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ],
+      "other": "%d missing"
+    },
     "%d needs attention": {
       "in": [
         "web/src/components/shell/NavContent.tsx"
       ],
       "other": "%d need attention"
     },
+    "%d needs you": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ],
+      "other": "%d need you"
+    },
+    "%d nested repository": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ],
+      "other": "%d nested repositories"
+    },
+    "%d of %d": {
+      "in": [
+        "web/src/features/elicitation/ElicitationDock.tsx",
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "%d of %d bundle": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ],
+      "other": "%d of %d bundles"
+    },
+    "%d other item needs you.": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ],
+      "other": "%d other items need you."
+    },
+    "%d pending question": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ],
+      "other": "%d pending questions"
+    },
+    "%d queued": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ],
+      "other": "%d queued"
+    },
+    "%d queued command": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ],
+      "other": "%d queued commands"
+    },
+    "%d queued prompt": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ],
+      "other": "%d queued prompts"
+    },
+    "%d review": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ],
+      "other": "%d reviews"
+    },
+    "%d review has run on this session.": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ],
+      "other": "%d reviews have run on this session."
+    },
+    "%d review · Local %d%% · Stage 2 %d%% · %s": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ],
+      "other": "%d reviews · Local %d%% · Stage 2 %d%% · %s"
+    },
+    "%d reviewer": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ],
+      "other": "%d reviewers"
+    },
+    "%d session": {
+      "in": [
+        "desktop/src/app/Chrome.tsx",
+        "web/src/features/dashboard/DashboardView.tsx"
+      ],
+      "other": "%d sessions"
+    },
+    "%d staged · %d unstaged · %d untracked (%s)": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "%d sub-agent": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ],
+      "other": "%d sub-agents"
+    },
+    "%d sub-agent has not handed back; suspending stops it.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "%d sub-agents have not handed back; suspending stops them."
+    },
+    "%d sub-agent will not be handed back.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ],
+      "other": "%d sub-agents will not be handed back."
+    },
+    "%d suspended session": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ],
+      "other": "%d suspended sessions"
+    },
+    "%d target": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ],
+      "other": "%d targets"
+    },
+    "%d unanswered": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ],
+      "other": "%d unanswered"
+    },
+    "%d untracked": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ],
+      "other": "%d untracked"
+    },
+    "%d untracked file": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ],
+      "other": "%d untracked files"
+    },
+    "%d untracked item will not be kept": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "%d untracked items will not be kept"
+    },
+    "%d untracked item will stay in the raw checkout": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "%d untracked items will stay in the raw checkout"
+    },
+    "%d waiting": {
+      "in": [
+        "desktop/src/app/Sidebar.tsx"
+      ],
+      "other": "%d waiting"
+    },
+    "%d working": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ],
+      "other": "%d working"
+    },
+    "%dd": {
+      "in": [
+        "desktop/src/app/model.ts"
+      ]
+    },
+    "%dd ago": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
+      ],
+      "other": "%dd ago"
+    },
+    "%dd%sh": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "%dh": {
+      "in": [
+        "desktop/src/app/model.ts"
+      ]
+    },
+    "%dh ago": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
+      ],
+      "other": "%dh ago"
+    },
+    "%dh%sm": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "%dm": {
+      "in": [
+        "desktop/src/app/model.ts",
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%dm %ds": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%dm ago": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
+      ],
+      "other": "%dm ago"
+    },
+    "%dm%ss": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "%ds": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "%ds ago": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "%ds ago"
+    },
+    "%s (current)": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "%s (nested repository)": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "%s (nested repository, unreadable)": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "%s (unreadable)": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "%s B": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s CPU · %s": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "%s GB": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s KB": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s MB": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s Press Enter to start a new shell.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
+    "%s TB": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s allows at most %d selection.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ],
+      "other": "%s allows at most %d selections."
+    },
+    "%s available": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "%s does not match the required format.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s is not one of the offered options.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s is required when it answers the question.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s is required.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be a URI.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be a YYYY-MM-DD date.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be a number.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be a whole number.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be an RFC 3339 date-time.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be an email address.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be at least %d character.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ],
+      "other": "%s must be at least %d characters."
+    },
+    "%s must be at least %v.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be at most %d character.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ],
+      "other": "%s must be at most %d characters."
+    },
+    "%s must be at most %v.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be between %v and %v.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s needs at least %d selection.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ],
+      "other": "%s needs at least %d selections."
+    },
+    "%s or %s": {
+      "in": [
+        "desktop/src/app/Away.tsx"
+      ]
+    },
+    "%s reserved": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "%s runs a shell command in this session": {
+      "in": [
+        "web/src/features/conversation/CommandPalette.tsx"
+      ]
+    },
+    "%s stays on this machine but stops tracking this session. Push the branch or move the session back to bring changes home.": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "%s storage": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "%s suggestions": {
+      "in": [
+        "web/src/features/new-session/PathInput.tsx"
+      ]
+    },
+    "%s via %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "%s · %s on %s": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
+    "%s · %s vCPU · %s": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "%s · folder": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "%s · repository": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "%s · transitioning": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "%s%%": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "%s, collapse": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "%s, expand": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "%s: %d%% used": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "%s: %s": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
+    "%s: %s tracks missing remote %s. Set its tracking remote to %s.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "%s: Local %d, Stage 2 %d reviews": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
+    "%s: conflict resolution is discarded.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "%s: fetch %s · %s · push %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "%ss": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "(no later history)": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "(transitioning)": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "+ Create bundle from repository": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "1 · Target": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "2 · Project": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "3 · Account": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "4 · Preflight and launch": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "A container upgrade is in progress.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "A managed checkout is only offered for a directory target where the daemon supports it.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "A session could not be started": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "A turn was running when this check ran. Select \"Interrupt active work\" below to stop active work, or leave it unchecked to suspend only if idle.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "AFK": {
+      "in": [
+        "desktop/src/app/Away.tsx"
+      ]
+    },
+    "Access": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Acknowledge every repository with uncommitted changes.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Acknowledge the checkout conversion to resume.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Actions for %s": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Actions for the session on screen": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Activity": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Activity (%d)": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Add Mjolnir on another computer": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "Add and test": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "Add entry": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Add machine": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx",
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Add machine…": {
+      "in": [
+        "desktop/src/app/App.tsx",
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/Pages.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Add mount": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Additional mounts": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Address": {
+      "in": [
+        "desktop/src/app/Pages.tsx",
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Advanced options": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "After the destination is provisioned": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Agents": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "All caught up": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "All suspended sessions": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "All workspaces": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Allocation": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Answer": {
+      "in": [
+        "web/src/features/elicitation/ElicitationDock.tsx"
+      ]
+    },
+    "Answer sent.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Answer the highlighted field before continuing.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Answer the highlighted fields before submitting.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Anyone who scans this can run your sessions. Do not share a screenshot of it.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Anywhere": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Appearance and account": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Apply queued": {
+      "in": [
+        "web/src/features/conversation/turnControls.ts"
+      ]
+    },
+    "Approve": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Approve runs this tool call. Skip refuses this one call and leaves the turn running. Deny stops the turn.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Archived session": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Asking %s what it can run…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Asking the daemon…": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Asking the machine what it can run…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Asking this computer and every machine what they can run…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Assistant": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
+    "At": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "At (commit)": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "At least %v.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "At most %v.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "Attach file": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Attach image": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Attached directories": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Attached host directories are available for this target.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Attachments": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Attention": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/notifications/notificationsLogic.ts",
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Auto (%s)": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Auto (%s) · Resolving…": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Auto (%s) → %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Auto (Primary)": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Automatic review: before every push": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Automatic review: off": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Availability is the daemon's last check.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Availability notes": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "Back": {
       "in": [
-        "web/src/components/shell/MobileHeader.tsx"
+        "desktop/src/app/Pages.tsx",
+        "web/src/components/shell/MobileHeader.tsx",
+        "web/src/features/elicitation/ElicitationSheet.tsx",
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Back to %s": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Back to New session": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Back to Targets": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Back to parent conversation": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Back to parent conversation: %s": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Back to search": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Back to settings": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Back to the conversation (Esc)": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "Background tasks (%d)": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Base": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Between %v and %v.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "Binary file; no text diff.": {
+      "in": [
+        "desktop/src/app/DiffView.tsx"
+      ]
+    },
+    "Branch": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "Branch name": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Branch name, for example fix/login": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Breadcrumb": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Brief": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Bring a stopped session back, or restore a conversation from session history.": {
+      "in": [
+        "web/src/features/resume/ResumeView.tsx"
+      ]
+    },
+    "Browse folder": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Bundle": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "By project": {
+      "in": [
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "By target": {
+      "in": [
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "CPU cores": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "CPU exceeds the %d CPU on this host.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ],
+      "other": "CPU exceeds the %d CPUs on this host."
+    },
+    "CPU must be a whole number of at least %d.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "CPUs": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "CPUs must be a positive whole number.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Cancel": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/conversation/LiveActivityBars.tsx",
+        "web/src/features/elicitation/ElicitationSheet.tsx",
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/lifecycle/DestroyDialog.tsx",
+        "web/src/features/lifecycle/RenameDialog.tsx",
+        "web/src/features/lifecycle/SuspendDialog.tsx",
+        "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+      ]
+    },
+    "Cancel checkpoint": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel cleanup": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel create": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel destroy": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel move": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel operation": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel resume": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel shell: %s": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Cancel stop": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel suspend": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel upgrade": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Cannot suspend until these blockers are resolved": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Change workspace": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/lifecycle/SessionActionModal.tsx",
+        "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+      ]
+    },
+    "Change workspace…": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Changed files": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Changes": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Changes appear once the session is live.": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Changes discarded.": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Changes, review and agents (%s)": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Check again": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Check availability": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Check the project and target, then retry. Details are in the daemon logs.": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Checked before the move": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Checking response": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Checking the destination…": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Checking the workspace…": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Checking this project…": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Checkout": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "Checkpoint": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Checkpointing": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Choose a destination profile and target.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Choose a profile and a compatible target.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Choose a project directory to run the preflight.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Choose a project to run the preflight.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Choose a recent project…": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Choose a saved project or create a bundle from a repository.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Choose where the session runs.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Cleaning up": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Click to open. Alt-click opens beside the current session.": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Clone %s (default branch %s) into %s on a detached head; push to %s.": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "Clone %s (default branch %s) into %s on branch %s; push to %s.": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "Close": {
+      "in": [
+        "desktop/src/app/Pages.tsx",
+        "desktop/src/app/PhoneDialog.tsx",
+        "web/src/features/conversation/OverlaySheet.tsx",
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Close dialog": {
+      "in": [
+        "web/src/features/lifecycle/ModalFrame.tsx"
+      ]
+    },
+    "Close elicitation": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Close panel": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Close this pane": {
+      "in": [
+        "desktop/src/app/Conversation.tsx"
+      ]
+    },
+    "Closing": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Code": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx",
+        "web/src/features/auth/LoginView.tsx"
+      ]
+    },
+    "Collapse %s accounts": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Collapse preview": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "Command palette": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Commands": {
+      "in": [
+        "web/src/features/conversation/CommandPalette.tsx"
+      ]
+    },
+    "Committed CPUs": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Committed RAM": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Configuration": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Configure orchestrator models in mj's TUI Settings → Sub-agents.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Confirm move": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Confirm selection": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Confirming interrupts the active turn and checkpoints the session.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Connect": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "Connecting to %s…": {
+      "in": [
+        "desktop/src/app/App.tsx"
       ]
     },
     "Connection connecting": {
@@ -72,24 +1804,1234 @@
         "web/src/components/shell/MobileHeader.tsx"
       ]
     },
+    "Connections…": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Container capacity": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Container host limits": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Container image replacement": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Container replacement pending.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Container settings": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Container settings saved for the next creation.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Container settings…": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Container size is committed on the host before the session starts.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Container upgrade cancellation requested.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Container: %d CPU · %s GiB RAM": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ],
+      "other": "Container: %d CPUs · %s GiB RAM"
+    },
+    "Containers on this target may use up to %d CPU and %s RAM.": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ],
+      "other": "Containers on this target may use up to %d CPUs and %s RAM."
+    },
     "Conversation": {
       "in": [
         "web/src/components/shell/routeMeta.ts"
       ]
     },
+    "Copied": {
+      "in": [
+        "web/src/components/MarkdownContent.tsx"
+      ]
+    },
+    "Copied the address.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Copied the code.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Copy": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx",
+        "web/src/components/MarkdownContent.tsx"
+      ]
+    },
+    "Copy code": {
+      "in": [
+        "web/src/components/MarkdownContent.tsx"
+      ]
+    },
+    "Copy on write": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Copy session ID": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Copy the address": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Copy the code": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Copy-on-write": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Could not change notifications: %s": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Could not copy session ID %s: %s": {
+      "in": [
+        "web/src/components/copySessionId.ts"
+      ]
+    },
+    "Could not copy the address.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Could not copy the code.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Could not dismiss the notification: %s": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Could not end AFK: %s": {
+      "in": [
+        "desktop/src/app/Away.tsx"
+      ]
+    },
+    "Could not go AFK: %s": {
+      "in": [
+        "desktop/src/app/Away.tsx"
+      ]
+    },
     "Could not load Mjolnir: %s": {
       "in": [
-        "web/src/App.tsx"
+        "web/src/App.tsx",
+        "web/src/stores/useSessionStore.ts"
+      ]
+    },
+    "Could not load prompt history: %s": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Could not load provider groups: %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Could not load settings: %s": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Could not load the diff: %s": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Could not load the full tool output: %s": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx",
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Could not load the parent session: %s": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Could not load the question: %s": {
+      "in": [
+        "web/src/features/notifications/InlineElicitationCard.tsx"
       ]
     },
     "Could not load the translation: %s": {
       "in": [
+        "desktop/src/app/App.tsx",
         "web/src/App.tsx"
+      ]
+    },
+    "Could not load this session: %s": {
+      "in": [
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Could not open a terminal: %s": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
+    "Could not reach the Mjolnir daemon: %s": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Could not read the Git identity: %s": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "Could not read the message: %s": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Could not refresh: %s": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Could not restart %s: %s": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Could not restart: %s": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Could not save the Git identity: %s": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "Could not select an account: %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Could not sign out: %s": {
+      "in": [
+        "web/src/stores/useSessionStore.ts"
+      ]
+    },
+    "Could not start a review: %s": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Could not start recording: %s": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "Could not transcribe the recording: %s": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "Create a workspace first: run `mj workspaces create <name>`.": {
+      "in": [
+        "desktop/src/app/App.tsx",
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "Create an isolated managed checkout": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Create bundle": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Created": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Ctrl/Cmd+Enter submits.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "Daemon": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Decision": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Decision navigation": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Decisions": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Decisions (%d)": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Decline": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Default candidate": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Default for the target": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Delegation": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Delete bundle %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Delivery may already have occurred; retrying can deliver it twice.": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Deny": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Derived from the project": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Destination": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Destination checks": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Destination defaults": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Destroy": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Destroy session": {
+      "in": [
+        "web/src/features/lifecycle/DestroyDialog.tsx",
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Destroying": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Destroy…": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Details": {
+      "in": [
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
+    "Detect runtimes": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx",
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Detect runtimes…": {
+      "in": [
+        "desktop/src/app/Chrome.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Dictate": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Dictation is unavailable: %s.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "Diff": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Diff base": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Direct pull from the source": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Direct push to the destination": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Direct transfer, or the daemon stream when the hosts cannot reach each other": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Disable plan mode": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Disabled": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Discard": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Discard all untracked and suspend": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Discard queued work and start idle": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Discard recording": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Discard them": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Discard workspace Git changes and save the conversation history only. Resuming starts from a fresh checkout.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Discover projects": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Disk": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Dismiss": {
       "in": [
-        "web/src/components/shell/ToastContainer.tsx"
+        "web/src/components/shell/ToastContainer.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Dismiss error": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Dismiss launch failure": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Dismiss notice": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Dismiss notification": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Draft not saved — will retry when online": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "EC2: %s (%d vCPU · %s GiB RAM)": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ],
+      "other": "EC2: %s (%d vCPUs · %s GiB RAM)"
+    },
+    "Earlier messages": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Effort": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx",
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Elicitation": {
+      "in": [
+        "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
+    "Email": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "Enable plan mode": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Enable the oracle tool": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Enabled": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "End AFK": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "End AFK: questions go to you again (Enter or Esc)": {
+      "in": [
+        "desktop/src/app/Away.tsx"
+      ]
+    },
+    "End AFK: questions go to you again.": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "End this shell": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
+    "Ending AFK…": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Enter a Git URL, GitHub owner/repository, or a checkout path.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Enter a folder to browse.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Enter both CPUs and memory, or leave both empty for the target default.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Enter the six-digit code shown by %s or in the dashboard’s Web viewer dialog.": {
+      "in": [
+        "web/src/features/auth/LoginView.tsx"
+      ]
+    },
+    "Estimated transfer: %d bytes of session state, %d bytes of keep directory, %d bytes of Git delta.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Estimated transfer: %d bytes of session state, %d bytes of keep directory.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Every attached directory needs a host path and a destination.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Every attached directory needs a source and a destination.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Existing checkpoint (%s), unverified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Existing checkpoint (%s), verified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Existing checkpoint from %s (%s), unverified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Existing checkpoint from %s (%s), verified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Existing checkpoint from %s, unverified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Existing checkpoint from %s, verified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Existing checkpoint unverified": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Existing checkpoint unverified · %d minute old": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ],
+      "other": "Existing checkpoint unverified · %d minutes old"
+    },
+    "Existing checkpoint verified": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Existing checkpoint verified · %d minute old": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ],
+      "other": "Existing checkpoint verified · %d minutes old"
+    },
+    "Existing checkpoint, unverified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Existing checkpoint, verified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Expand": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Expand %s accounts": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Expand preview": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "Failed": {
+      "in": [
+        "desktop/src/app/model.ts"
+      ]
+    },
+    "Fetching session detail": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "Files": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Filter bundles or repositories…": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Filter sessions": {
+      "in": [
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "Filtered to %s": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Find what this computer and every machine can run now": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "Finish the project and resource choices above.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Fix the rejected settings before saving.": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Fix: %s": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Folder path": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Form waiting": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "From %s / %s to %s / %s.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Full detail": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Full output is unavailable": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Git has no complete commit author on this host, so sessions may be unable to commit. Set one below.": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "Git identity": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "Git identity saved.": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "Git start point": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Git tracking needs repair before this project can launch.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Go AFK": {
+      "in": [
+        "desktop/src/app/Away.tsx",
+        "desktop/src/app/Chrome.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Go AFK (%s). %s": {
+      "in": [
+        "desktop/src/app/Away.tsx"
+      ]
+    },
+    "Go AFK: %s": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Going AFK…": {
+      "in": [
+        "desktop/src/app/Away.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Group sessions": {
+      "in": [
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "Group sessions by attention (inbox)": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Group sessions by project": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Group sessions by target": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Hidden · type to replace": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Hide": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Hide detail": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Hide form message": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Hide full message": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Hide sub-agents": {
+      "in": [
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "Hide the terminal (%s)": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
+    "Hide value": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "History": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "History index synced.": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Host capacity": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Host capacity is not available; the daemon still enforces its provisioning limits.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Host checkout retained": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "Host directory": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Host limit: %d CPU and %s RAM per container.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ],
+      "other": "Host limit: %d CPUs and %s RAM per container."
+    },
+    "Host: %s · left: %s.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Host: %s. RAM left is unavailable until the capacity probe answers.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "How to set it up": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "I installed it myself": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "I understand %s has uncommitted changes": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "I understand that state in the container's writable layer, including manually installed packages, may be lost, and that a checkpoint does not preserve the whole environment.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "I understand the active turn is interrupted and the session is checkpointed before it moves.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "I understand these Git operations will be aborted.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "I understand these untracked files, nested repositories, stashes and keep files will be discarded.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "I understand this checkout will move into an isolated workspace.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "I updated it myself": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "I'm back": {
+      "in": [
+        "desktop/src/app/Away.tsx"
+      ]
+    },
+    "Idle": {
+      "in": [
+        "desktop/src/app/model.ts",
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "If environment cleanup fails, the session is still removed and a warning reports any resources that may remain. This cannot be undone.": {
+      "in": [
+        "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Ignore notifications": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Ignored files are never kept.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Important": {
+      "in": [
+        "desktop/src/app/model.ts",
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
+      ]
+    },
+    "Important update": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "In place: only the harness and profile are replaced. The environment and workspace stay.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "In-flight %s in %s.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "In-progress Git operations will be aborted": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Inactive": {
+      "in": [
+        "desktop/src/app/model.ts"
+      ]
+    },
+    "Inbox": {
+      "in": [
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "Incomplete": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Info": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Inherit configuration": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Input": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Input needed": {
+      "in": [
+        "web/src/features/elicitation/ElicitationDock.tsx",
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Install Mjolnir": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Installer output": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Installing…": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Interrupt": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx",
+        "web/src/features/conversation/SteeringNotice.tsx",
+        "web/src/features/conversation/turnControls.ts"
+      ]
+    },
+    "Interrupt & suspend": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Interrupt active work": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Interrupt all": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Interrupt this turn; queued input stays ordered.": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Jump to a session or run a command": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Jump to bottom": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Keep directory files": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Keep only commits reachable from At and Diff base": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Keep queued": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Keep-directory transfer": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Keyboard shortcuts": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Keyboard shortcuts (%s)": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Launch": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Launch failed": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Launch failures": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Leave a page": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Lifecycle": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Live sub-agents are stopped before the source closes. The session is told which when it resumes.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Load earlier": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "Load earlier messages": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Load-balanced across configured primary models.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Loading": {
@@ -98,9 +3040,214 @@
         "web/src/components/shell/RouteOutlet.tsx"
       ]
     },
+    "Loading Guardian stats…": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
     "Loading Mjolnir…": {
       "in": [
         "web/src/App.tsx"
+      ]
+    },
+    "Loading conversation…": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "Loading delegation choices…": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Loading diff…": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Loading earlier messages…": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Loading full tool output…": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx",
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Loading launch options": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Loading message…": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Loading native agent history…": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "Loading page…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Loading question…": {
+      "in": [
+        "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
+    "Loading session details…": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "web/src/features/conversation/ConversationView.tsx",
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Loading sessions…": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Loading session…": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx",
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Loading settings…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Loading targets…": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Loading the archived session…": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Loading the briefing…": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Loading your sessions…": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Loading…": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx",
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "Local %d%% · Stage 2 %d%% · %s": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
+    "Local (Wolf)": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
+    "Local classifier stats": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
+    "Location": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Logical cores": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Looking for Mjolnir on this computer…": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Managed by policy: %s": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Memory": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Memory (GiB)": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Memory exceeds the %s GiB on this host.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Memory must be a positive number of GiB.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Memory must be at least %s GiB.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Message": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx",
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
+    "Message not available.": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Message the agent…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Microphone access was refused. Allow it for this app in your system or browser settings, then try again.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "Mjolnir cannot compute the RAM left on this host because a live container has no recorded size.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Mjolnir is upgrading. Your requests will go through when it is back.": {
@@ -113,9 +3260,137 @@
         "web/src/components/shell/RouteOutlet.tsx"
       ]
     },
+    "Mjolnir on %s": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "Mjolnir on other computers": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "Mjolnir on this computer is older than this app, so the app cannot sign in to it. Updating downloads the latest release from GitHub and replaces the %s command in your user account. It does not need administrator rights. Your sessions keep running.": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Mjolnir this window shows: choose to switch to Mjolnir on another computer": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Model": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "web/src/features/conversation/Composer.tsx",
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "More actions": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "More configuration": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "More entries exist; keep typing to narrow them.": {
+      "in": [
+        "web/src/features/new-session/PathInput.tsx"
+      ]
+    },
+    "More entries exist; narrow the folder path.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Mount %d access": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Mount %d destination": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Mount %d source": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Mount access %d": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Mount destination %d": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Mount source %d": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
     "Move session": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/lifecycle/WorkspacePickerDialog.tsx",
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Move to another target…": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Move…": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Moving": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Moving %s.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Moving to another target keeps the session id and transcript. Installed packages and files outside the declared workspace are not migrated when the environment is rebuilt.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Moving to another workspace keeps the session id and transcript. Installed packages and files outside the declared workspace are not migrated when the environment is rebuilt.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Name": {
+      "in": [
+        "desktop/src/app/Pages.tsx",
+        "web/src/features/settings/GitIdentityCard.tsx",
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Name, for example forge": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "Native sub-agents (%d)": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
     "Navigation": {
@@ -124,14 +3399,331 @@
         "web/src/components/shell/NavigationDrawer.tsx"
       ]
     },
+    "Needs configuration repair": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Needs input": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
+      ]
+    },
+    "Needs recovery": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Needs your answer": {
+      "in": [
+        "desktop/src/app/model.ts"
+      ]
+    },
+    "Nested repositories": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Network sources": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "New": {
+      "in": [
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
     "New session": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "desktop/src/app/App.tsx",
+        "desktop/src/app/Chrome.tsx",
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "New session (%s)": {
+      "in": [
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "New session…": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Next": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Next session in the sidebar": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Next ›": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "No": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx",
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "No GitHub events": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "No Guardian reviews recorded yet.": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
+    "No Podman or Docker on this computer. Install one to run sessions in containers here.": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "No additional directories are attached.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "No archived sessions match this search.": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "No bundles found.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "No compatible targets": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "No container engine was found on this computer. Install Podman or Docker to run sessions in a container here; its runtime is then listed.": {
+      "in": [
+        "web/src/components/NoContainerEngine.tsx"
+      ]
+    },
+    "No container sizing recorded.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "No daemon found on this computer.": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "No decisions waiting": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "No differences in %s.": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "No differences in the changed files.": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "No history available yet.": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "No host capacity has been sampled yet.": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "No matching passages.": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "No messages yet. The first message will appear here.": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "No microphone was found.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "No paths reported.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "No profiles configured": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx",
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "No project": {
+      "in": [
+        "desktop/src/app/model.ts"
+      ]
+    },
+    "No project memory": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "No prompts found.": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "No provider returned for %s.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "No recovery copy is saved; only the session history can be resumed.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "No review has run on this session.": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "No reviewers yet": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "No session matches “%s”.": {
+      "in": [
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "No sessions are waiting for you.": {
+      "in": [
+        "desktop/src/app/Away.tsx"
+      ]
+    },
+    "No sessions here yet": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "No sessions yet": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "No sessions yet. Start one with New.": {
+      "in": [
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "No sub-agents or reviewers.": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "No sub-agents yet": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "No suspended sessions in this workspace.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "No suspended sessions.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "No targets are configured.": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "No targets configured": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "No tracked changes for this file.": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "No tracked changes.": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "No workspaces are available.": {
+      "in": [
+        "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+      ]
+    },
+    "Not compatible with this session: %s.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Not connected": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Not reported": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Nothing is waiting for you. Start a new session or check on a workspace.": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Nothing matches.": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Nothing needs you right now.": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Notices": {
       "in": [
-        "web/src/components/shell/ToastContainer.tsx"
+        "web/src/components/shell/ToastContainer.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Off": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Offline. Showing the last state received.": {
@@ -139,15 +3731,294 @@
         "web/src/components/shell/UpgradeBanner.tsx"
       ]
     },
+    "Older prompts are not shown.": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "On that machine, %s prints the web viewer address and the viewer code. The address must be reachable from here; the code is asked for when you connect.": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "On this computer:": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "One per line: owner/repo, https://…, or /path/to/checkout": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Only for targets that open an existing directory": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Only untracked or binary files changed; there is no diff to show.": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Open": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Open Session ↗": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Open Workspaces": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Open beside the current session (Alt-click)": {
+      "in": [
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "Open conversation": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/NotificationItem.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Open in split view": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "Open in the browser": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
     "Open menu": {
       "in": [
         "web/src/components/shell/MobileHeader.tsx"
       ]
     },
+    "Open on phone": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Open on your phone": {
+      "in": [
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Open on your phone…": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Open priority": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Open quota": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Open review conversation": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Open settings": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Open targets": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Open usage": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Operator away is on. New questions are skipped once so the agent can keep moving; they still wait here for you.": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Options": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Or open the address on any device and type the code.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Oracle": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Oracle effort": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Oracle model": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Oracle preference": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Orchestrators": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Other / Custom answer": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx",
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Override container size": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Parent conversation": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Parked": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Peek transcript": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Permanently remove this session, its environment, and its recovery archive. Work held only in the environment will be lost. This also destroys its sub-agents.": {
+      "in": [
+        "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Permission": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Phone": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Pick a prompt to put back in the composer": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Pick one from the sidebar, or press J and K to move through them.": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Pick where the work runs and what it starts from. Nothing launches until you confirm.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Plan": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
+    "Plan mode": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Plan proposal": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
+    "Point your phone's camera at the code. It opens the Web UI already signed in: the same sessions, live, with notifications.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Preflight passed. This project is ready to launch.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Preparation": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Prepare move": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Preparing is read-only. Nothing is stopped or provisioned until you confirm.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Previous move %s.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Previous move %s: %s": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Previous session in the sidebar": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
     "Priority": {
       "in": [
+        "desktop/src/app/Chrome.tsx",
         "web/src/components/shell/NavContent.tsx",
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Priority views": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Priority, %d needs attention": {
@@ -156,10 +4027,198 @@
       ],
       "other": "Priority, %d need attention"
     },
+    "Probe failed": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Profile": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx",
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Profile (subscription)": {
+      "in": [
+        "desktop/src/app/Conversation.tsx"
+      ]
+    },
+    "Profile default": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Project": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Project bundles": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Project directory": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Project directory (optional)": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Project, title, or message text": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Prompt history": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Prompt history scope": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Provider unavailable · retrying in %s": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Publication": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Push": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Push branch": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Push branch…": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Pushed %s to %s.": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Pushes the session's committed work to this branch on the repository's push remote. Uncommitted changes stay in the session.": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "QR code that signs a phone in to the Web UI": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Question waiting": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/elicitation/ElicitationDock.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
+    "Queue choice locked to %s: the previous destination already admitted it.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Queued prompts (%d)": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Quick Reply": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
     "Quota": {
       "in": [
+        "desktop/src/app/Chrome.tsx",
         "web/src/components/shell/NavContent.tsx",
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Quota limit · reset time unknown": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Quota limit · resumes %s": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Raw checkout is kept in place; untracked files and unsupported Git state do not travel with the snapshot.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Read only": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Read-only": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Read-write": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Read/write": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Reading": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Reading the Git identity…": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "Recent directories": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Reconnected.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
+    "Reconnecting to the daemon…": {
+      "in": [
+        "desktop/src/terminal/main.ts"
       ]
     },
     "Reconnecting…": {
@@ -167,51 +4226,1424 @@
         "web/src/components/shell/UpgradeBanner.tsx"
       ]
     },
+    "Refresh": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/conversation/SessionDiffSheet.tsx",
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
+    "Refresh capacity": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Refresh capacity for %s": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Refresh changes": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Refreshing": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Refuse this request once": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Relayed through the daemon stream": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
     "Reload Mjolnir": {
       "in": [
         "web/src/components/shell/RouteOutlet.tsx"
       ]
     },
+    "Remaining CPUs": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Remaining RAM": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Remember this size for this host": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Remembered container size": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Remove": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "Remove %s": {
+      "in": [
+        "desktop/src/app/Pages.tsx",
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Remove mount %d": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Remove queued prompt": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Remove queued prompt %d": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Remove the failed attachment before sending.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Remove this entry": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Rename": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/lifecycle/RenameDialog.tsx"
+      ]
+    },
+    "Rename session": {
+      "in": [
+        "web/src/features/lifecycle/RenameDialog.tsx",
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Rename…": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Repair Git tracking before launching.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Repair tracking and recheck": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Replace additional mounts": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Repository": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Repository source": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Requires a project directory.": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Reserved CPUs": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Reserved RAM": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Resource overrides": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Resource sizing": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Resources": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Restart": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Restart agent": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Restore": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Restore session": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Restored the archived session.": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Restoring starts a new session that opens with a summary of this archived conversation.": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
     "Resume": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "desktop/src/app/Conversation.tsx",
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Resume & History": {
+      "in": [
+        "web/src/features/resume/ResumeView.tsx"
+      ]
+    },
+    "Resume a suspended session…": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Resume sections": {
+      "in": [
+        "web/src/features/resume/ResumeView.tsx"
+      ]
+    },
+    "Resume session": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/NotificationItem.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Resume target": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Resume the session to answer.": {
+      "in": [
+        "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
+    "Resume…": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Resuming": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Resuming %s.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Retained mounts": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Retained mounts: %s": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Retry": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "web/src/features/conversation/ConversationView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx",
+        "web/src/features/notifications/NotificationItem.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Retry check": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Retry project catalog": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Retry queued prompt": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Review": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Review again": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Review and opt-outs": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Review check-in": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Review check-in · Round %d": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Review findings": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Review mode": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Review on push": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Review: %s": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Reviewer": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
       ]
     },
     "Reviewers": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Reviewers (%d)": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "Reviewing": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Routine": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Run queued work after the destination is ready": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Run sessions on another computer you can SSH to": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "Run them after resuming": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Runtime missing": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Runtimes": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "Same host — no network transfer": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Sampled": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Save": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Save Git identity": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "Save a recovery copy and release the environment. You can resume this session later.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Save as a project in the catalog": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Save container settings": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Search": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Search bundles": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Search hits for “%s”": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Search prompts": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Search session history": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Search sessions and commands": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Searching the archive…": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Select %d to %d.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "Select a session": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Select a session to open a shell in its working directory.": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
+    "Select a session.": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Select at least %d.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "Select at most %d.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "Selected bundle": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Send": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Sending answer…": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Sending…": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Session": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/PromptHistoryModal.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Session ID copied": {
+      "in": [
+        "web/src/components/copySessionId.ts"
+      ]
+    },
+    "Session actions": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Session destroyed.": {
+      "in": [
+        "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Session details": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Session diff": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Session history": {
+      "in": [
+        "web/src/features/resume/ResumeView.tsx"
+      ]
+    },
+    "Session history results": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Session info": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Session launch requested.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Session moved to another workspace.": {
+      "in": [
+        "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+      ]
+    },
+    "Session name": {
+      "in": [
+        "web/src/features/lifecycle/RenameDialog.tsx"
+      ]
+    },
+    "Session renamed.": {
+      "in": [
+        "web/src/features/lifecycle/RenameDialog.tsx"
+      ]
+    },
+    "Session suspension requested.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Session title": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Sessions": {
       "in": [
+        "desktop/src/app/Sidebar.tsx",
         "web/src/components/shell/NavContent.tsx"
+      ]
+    },
+    "Sessions commit as this host's global Git author.": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "Sessions run on this computer or on any machine you can SSH to, directly or in its Podman or Docker. Adding a machine lists what it can run here; Detect runtimes adds one installed since.": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Sessions run on this computer. They can also run on any computer you can SSH to, or you can use Mjolnir that is already running on another computer.": {
+      "in": [
+        "desktop/src/app/App.tsx"
       ]
     },
     "Settings": {
       "in": [
         "web/src/components/shell/NavContent.tsx",
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Settings (%s)": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Settings saved.": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Settings saved. %s": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Shell command (!command)…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Shell command · runs in this session": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Shell commands are not available in this session right now.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Shell commands are unavailable": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Shell commands cannot carry attachments.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Shells (%d)": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Show all files": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Show changes": {
+      "in": [
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Show form message": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Show full message": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Show keyboard shortcuts": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Show review": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Show session info": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Show sub-agents": {
+      "in": [
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "Show the QR code and address that open these sessions on a phone": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Show the sessions of Mjolnir on another computer in this window": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "Show value": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "Showing %s. Show all files": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
       ]
     },
     "Sign out": {
       "in": [
-        "web/src/components/shell/NavContent.tsx"
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Signing in…": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Skip": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx",
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Skip large .mj/keep paths that the destination should not copy. Changing this list prepares the move again.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Skip path": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Some untracked files could not be read, so their contents cannot be verified before discarding. Suspending requires discarding all untracked files across this session (all repositories and linked worktrees), including files changed or added since this check.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Source": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Source directories must exist on the selected target's host.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Source sizing retained": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Split view (%s)": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Stage 2": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
+    "Start a new session in this workspace to see it here.": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Start an agent on a project. It keeps running when this window closes.": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Start or stop dictation": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Start review": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Start with notifications ignored": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Starting": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Starting Mjolnir…": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Starting a shell…": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
+    "Starting dictation…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "State": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Status: %s": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Steer": {
+      "in": [
+        "web/src/features/conversation/turnControls.ts"
+      ]
+    },
+    "Steering failed; the prompt remains queued.": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Steering…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Step %d of %d": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Stop": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Stop background task: %s": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Stop dictation and insert the text": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Stop ignoring notifications": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Stop running turns, monitors, or queued work instead of refusing.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Stop unavailable": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Stopping": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Stopping…": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Storage": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Straightforward effort": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Straightforward model": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Streaming": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
+    "Sub-agent of %s": {
+      "in": [
+        "desktop/src/app/Conversation.tsx"
+      ]
+    },
+    "Sub-agent policy": {
+      "in": [
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Sub-agents": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Sub-agents & reviewers": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "Sub-agents (%d)": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "Sub-agents and reviewers": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Sub-agents and reviewers (%d)": {
+      "in": [
+        "desktop/src/app/Conversation.tsx"
+      ]
+    },
+    "Sub-agents and reviewers, %d active": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ],
+      "other": "Sub-agents and reviewers, %d active"
+    },
+    "Sub-agents not handed back": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Submit": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Subtle effort": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Subtle model": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Suspend": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Suspend preflight": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Suspend session": {
+      "in": [
+        "web/src/features/lifecycle/SessionActionModal.tsx",
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Suspend with history only": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Suspend without a checkpoint": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Suspended": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "desktop/src/app/model.ts",
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Suspended sessions": {
+      "in": [
+        "web/src/features/resume/ResumeView.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Suspended — resume to answer": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
+    "Suspending": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Suspending also suspends %d child with their own environment and drops their untracked files.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "Suspending also suspends %d children with their own environments and drops their untracked files."
+    },
+    "Suspend…": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Switch to Mjolnir on another computer…": {
+      "in": [
+        "desktop/src/app/App.tsx",
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Switch…": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "Sync failed: %s": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Sync finished.": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Sync index": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Sync started.": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "System": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
+    "Target": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Target image %s": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Target the session runs on": {
+      "in": [
+        "desktop/src/app/Conversation.tsx"
       ]
     },
     "Targets": {
       "in": [
+        "desktop/src/app/Chrome.tsx",
         "web/src/components/shell/NavContent.tsx",
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Terminal": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
+    "Terminal (%s)": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Terminal for %s": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
+    "That code is not correct. Check the six digits and try again.": {
+      "in": [
+        "web/src/features/auth/LoginView.tsx"
+      ]
+    },
+    "That shell has ended.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
+    "The Web UI could not start on %s: %s": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "The Web UI is running, but only this computer can reach it. A phone needs it served over HTTPS at an address it can reach.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "The Web UI is starting…": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "The code is printed by `mj daemon status` on the daemon's machine.": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "The daemon can isolate this directory into a session-owned checkout.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "The daemon cannot serve this conversation right now. It recovers when the session is live.": {
+      "in": [
+        "desktop/src/app/Conversation.tsx"
+      ]
+    },
+    "The daemon cannot serve this conversation right now. It will recover when the session is live.": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "The daemon decides the route when the move starts": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "The daemon is downloading its speech model (about %d MB). This dictation is transcribed when that finishes.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "The daemon that runs your sessions is starting. The first start, and the first after an update, can take a minute while it brings its data up to date.": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "The destination uses a different harness or model service. Harness-private state is rebuilt from the canonical transcript.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "The destination's default sizing was applied because no size was chosen.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "The directory must exist on the selected target's host.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "The existing checkpoint is deleted with the session, so it cannot be used to resume.": {
+      "in": [
+        "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "The first dictation downloads a speech model to the daemon's machine (about %d MB, once). This one is transcribed when that finishes.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "The head does not descend from the base commit.": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "The index is updating; results may be incomplete.": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "The keep directory holds %s that will not be saved on suspend.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "The quickest way is Tailscale: with MagicDNS and HTTPS certificates turned on for your tailnet, Mjolnir serves the Web UI to your other devices by itself, and this window shows a code to scan.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "The recording failed.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "The server reports that this replacement is not currently available.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "The server returned an invalid session detail row": {
+      "in": [
+        "web/src/stores/useSessionStore.ts"
+      ]
+    },
+    "The session failed.": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "The session needs you.": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "The session reported an error.": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "The shell exited with status %d.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
+    "The shell exited.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
+    "The source is unavailable. The move recovers its saved data without starting the old harness.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "The target did not report container host limits.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "The target does not advertise an oracle; the choice is left to the profile.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "The target image is not cached yet.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
     "Theme": {
       "in": [
-        "web/src/components/shell/NavContent.tsx"
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Theme preference": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Theme: %s": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "These repositories have local changes. Acknowledge each to launch anyway; uncommitted work stays in the existing checkout.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Thinking": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
+    "This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet. Installing downloads the latest release from GitHub and places the %s command in your user account. It does not need administrator rights.": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "This asks for more RAM than the %s GiB left on the host; it can still start.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "This computer": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "This conversation is moving between states. The transcript resumes automatically.": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "This daemon does not serve terminals. Update Mjolnir on its machine.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
+    "This daemon is too old for dictation. Update Mjolnir on its machine.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "This daemon is too old to show its phone sign-in here. Update Mjolnir on its machine, or run `mj daemon status` there for the address and code.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "This host has %s GiB of RAM left; choose less.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "This host sets the Git author per repository directory. Sessions use each repository's configured identity, so a global value saved here is only a fallback.": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "This index was written by an older daemon. Run Sync to rebuild it.": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "This message is truncated.": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "This parent session is no longer available.": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "This question is no longer waiting.": {
+      "in": [
+        "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
+    "This request has no fields. Approve it to continue.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "This request offers no one-time rejection.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "This resume converts a local checkout into an isolated workspace.": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "This resume keeps the session's checkout where it is.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
     "This screen could not load.": {
@@ -219,9 +5651,403 @@
         "web/src/components/shell/RouteOutlet.tsx"
       ]
     },
+    "This session cannot be answered here.": {
+      "in": [
+        "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
+    "This session cannot be resumed from the web viewer. Use the terminal to finish recovery.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "This session cannot resume on that target.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "This session cannot take messages.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "This session cannot take prompts right now.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "This session failed and may need a retry.": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "This session failed to launch.": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "This session has not changed any files.": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "This session has not started any sub-agents.": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "This session has stopped. Its stored history is shown read-only.": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "This session is no longer available, so the action cannot be prepared.": {
+      "in": [
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "This session is no longer in the snapshot.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "This session is not accepting messages right now.": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "This session is not live.": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "web/src/features/conversation/Composer.tsx",
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "This session is not running, so there is nowhere to open a shell.": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
+    "This session is not running, so there is nowhere to open a shell. Resume it first.": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
+    "This session is starting. The conversation appears once it is live.": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "This session is suspended, so its working tree is not loaded. Resume it to see its changes.": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "This session is suspended.": {
+      "in": [
+        "desktop/src/app/Conversation.tsx"
+      ]
+    },
+    "This session is suspended. Resume it from its workspace to continue the conversation.": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "This session is suspending. Its conversation is paused.": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "This session is transitioning…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "This session needs a person.": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "This session no longer exists.": {
+      "in": [
+        "desktop/src/app/Conversation.tsx"
+      ]
+    },
+    "This target allows at most %d CPU per container.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ],
+      "other": "This target allows at most %d CPUs per container."
+    },
+    "This target allows at most %s RAM per container.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "This target does not use container sizing; the session's allocation is cleared.": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "This target reports %s allocation rather than container sizing. Changing these fields may be refused by the server.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "This target runs directly in a directory on its host.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "This transcript has no restorable conversation content.": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "This window shows the sessions of one Mjolnir at a time. Connect to Mjolnir running on another computer to see and run its sessions here.": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "To run this Mjolnir's sessions on another computer you can SSH to, add that computer instead.": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "Toggle changes, review and agents": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Toggle sidebar": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Toggle sidebar (%s)": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Toggle split view": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Toggle terminal": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Too many incorrect codes. Wait a moment and try again.": {
+      "in": [
+        "web/src/features/auth/LoginView.tsx"
+      ]
+    },
+    "Tool": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
+    "Tool %s": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool call": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool done": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool failed": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool pending": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool permission": {
+      "in": [
+        "web/src/features/elicitation/ElicitationDock.tsx"
+      ]
+    },
+    "Tool permission request": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Tool permission requested": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Tool running": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tracked and untracked changes are copied into the container. Ignored files such as build output, .env, and node_modules are not.": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "Tracked files (%d)": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Transcribing…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Transfer route": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Transitioning": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
     "Try again": {
       "in": [
-        "web/src/App.tsx"
+        "desktop/src/app/App.tsx",
+        "desktop/src/app/Conversation.tsx",
+        "web/src/App.tsx",
+        "web/src/features/conversation/ConversationView.tsx",
+        "web/src/features/conversation/SessionDiffSheet.tsx",
+        "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/conversation/ToolCard.tsx",
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Type the command after “!”.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Unavailable: ": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Uncommitted changes found": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Unconfirmed": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Unknown": {
+      "in": [
+        "desktop/src/app/model.ts"
+      ]
+    },
+    "Unlock Mjolnir": {
+      "in": [
+        "web/src/features/auth/LoginView.tsx"
+      ]
+    },
+    "Unpublished commits and uncommitted local changes are excluded from the isolated workspace; only commits reachable from the published remote are used.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Unpushed commits": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "Unreachable": {
+      "in": [
+        "desktop/src/app/model.ts",
+        "web/src/features/notifications/notificationsLogic.ts"
+      ]
+    },
+    "Unread": {
+      "in": [
+        "desktop/src/app/model.ts"
+      ]
+    },
+    "Unsaved changes": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Untracked files (%d of %d)": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Untracked files (%d)": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Untracked stashes": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Up": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Update Mjolnir": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Updated": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Updated %s": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Updating…": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Upgrade container": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Uploading": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Usage": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
       ]
     },
     "Usage Dashboard": {
@@ -230,9 +6056,398 @@
         "web/src/components/shell/routeMeta.ts"
       ]
     },
+    "Use Mjolnir on another computer…": {
+      "in": [
+        "desktop/src/app/App.tsx"
+      ]
+    },
+    "Use saved choice (%s)": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Use the destination's default resource sizing": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Use the launch default": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Use the selected provider's default": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "View Activity (%d)": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Virtual machines": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Wait for every attachment to finish uploading.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Waiting for the destination check.": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Waiting for the transcript…": {
+      "in": [
+        "desktop/src/app/Conversation.tsx",
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "Waiting for you": {
+      "in": [
+        "desktop/src/app/Away.tsx"
+      ]
+    },
+    "Waiting for your input": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "When not typing": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "When the workspace can be retained, applying changed settings requires replacing the container. Otherwise the settings apply the next time a new environment is created.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "When this session delegates work, its children appear here.": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Where sessions run": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "While you are away, an agent that asks a question or needs permission is told that you are away and asked to do other useful work first. If it asks the same thing again, the request waits for you.": {
+      "in": [
+        "web/src/features/notifications/operatorPresence.ts"
+      ]
+    },
+    "Withhold GitHub credentials": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Working": {
+      "in": [
+        "desktop/src/app/model.ts",
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Working tree": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "Working tree changes": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Workspace": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+      ]
+    },
     "Workspaces": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Yes": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx",
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "You": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
+    "You are signed out of this daemon.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
+    "[file attachment]": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "[image attachment]": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "and %d more": {
+      "in": [
+        "desktop/src/app/Away.tsx",
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "and %d more"
+    },
+    "archived": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "base": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "binary": {
+      "in": [
+        "desktop/src/app/DiffView.tsx",
+        "desktop/src/app/SidePanel.tsx",
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "code": {
+      "in": [
+        "web/src/components/MarkdownContent.tsx"
+      ]
+    },
+    "connected": {
+      "in": [
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "deleted": {
+      "in": [
+        "desktop/src/app/DiffView.tsx"
+      ]
+    },
+    "destination default": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "detached": {
+      "in": [
+        "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "exit %d": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "failed": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "in review": {
+      "in": [
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "just now": {
+      "in": [
+        "web/src/features/notifications/notificationsLogic.ts"
+      ]
+    },
+    "new": {
+      "in": [
+        "desktop/src/app/DiffView.tsx"
+      ]
+    },
+    "new file": {
+      "in": [
+        "web/src/features/conversation/UnifiedDiffView.tsx"
+      ]
+    },
+    "not loaded": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "now": {
+      "in": [
+        "desktop/src/app/model.ts"
+      ]
+    },
+    "p50 %s · avg %s": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
+    "parent": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "plan mode": {
+      "in": [
+        "desktop/src/app/Conversation.tsx"
+      ]
+    },
+    "reconnecting…": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "relative keep path to skip": {
+      "in": [
+        "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "renamed": {
+      "in": [
+        "desktop/src/app/DiffView.tsx"
+      ]
+    },
+    "review running": {
+      "in": [
+        "desktop/src/app/Conversation.tsx"
+      ]
+    },
+    "reviewer": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx",
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "since %s": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "started %s": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "stash %s (%s)": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "sub-agent": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx",
+        "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "the clipboard is not available in this browser context": {
+      "in": [
+        "web/src/components/copySessionId.ts"
+      ]
+    },
+    "this computer": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "tool": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "trimmed": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "truncated": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx",
+        "web/src/features/conversation/UnifiedDiffView.tsx"
+      ]
+    },
+    "unauthorized": {
+      "in": [
+        "web/src/api/client.ts"
+      ]
+    },
+    "unavailable": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "unknown time": {
+      "in": [
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "untracked": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "upgrading…": {
+      "in": [
+        "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "verdict": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "working tree": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "· chat %s": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "… %d earlier message omitted": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ],
+      "other": "… %d earlier messages omitted"
+    },
+    "… %d later message omitted": {
+      "in": [
+        "web/src/features/resume/WikiPanel.tsx"
+      ],
+      "other": "… %d later messages omitted"
+    },
+    "‹ Previous": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "● working": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     }
   }
