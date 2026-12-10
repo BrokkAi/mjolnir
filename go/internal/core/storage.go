@@ -502,6 +502,11 @@ type ReviewChainState struct {
 	CheckedInRound      uint32  `json:"checked_in_round"`
 	LastCountedReviewID *string `json:"last_counted_review_id,omitempty"`
 	LastCountedArmed    bool    `json:"last_counted_armed,omitempty"`
+	// LastHeadCommit is the commit the latest counted findings review
+	// captured. The next review asks the worker whether it has landed on the
+	// remote default branch, which resets this chain. Nil for rows saved
+	// before the worker reported heads.
+	LastHeadCommit *string `json:"last_head_commit,omitempty"`
 }
 
 // IsArmed reports whether enough rounds have passed since the last check-in
@@ -656,6 +661,29 @@ func (s *TurnReviewState) RecordFindingsRound(roots []string, reviewID string) {
 			chain.LastCountedReviewID = &reviewID
 			chain.LastCountedArmed = chain.IsArmed()
 		}
+		s.ReviewChains[root] = chain
+	}
+}
+
+// RecordChainHeads records the commit each root's latest counted findings
+// review reported at HEAD. A review the chain has already superseded records
+// nothing, so a replayed older verdict cannot replace a newer head. A nil
+// reviewID records the heads unconditionally, for an override whose recapture
+// changed the commit without changing the tree.
+func (s *TurnReviewState) RecordChainHeads(heads map[string]string, reviewID *string) {
+	for root, head := range heads {
+		if head == "" {
+			continue
+		}
+		chain, ok := s.ReviewChains[root]
+		if !ok {
+			continue
+		}
+		if reviewID != nil && (chain.LastCountedReviewID == nil || *chain.LastCountedReviewID != *reviewID) {
+			continue
+		}
+		commit := head
+		chain.LastHeadCommit = &commit
 		s.ReviewChains[root] = chain
 	}
 }

@@ -173,11 +173,12 @@ func prepareBlocking(ctx context.Context, work func() error) error {
 }
 
 // Prepare gathers everything a review needs that only the database and the
-// worker can answer.
+// worker can answer. chainHeads is the commit each tracked review chain last
+// reported; the worker checks whether it landed on the remote default branch.
 //
 // The caller cancels preparation by cancelling ctx. The error is a
 // StartRefusal.
-func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, environment ReviewEnvironment, sessionID string, config core.ReviewConfig, stages *PreparationStages, scope ReviewScope, defaultBase bool) (prepared Prepared, failure error) {
+func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, environment ReviewEnvironment, sessionID string, config core.ReviewConfig, stages *PreparationStages, scope ReviewScope, defaultBase bool, chainHeads map[string]string) (prepared Prepared, failure error) {
 	{
 		stage := stages.enter(sessionID, "checking the session's project source")
 		err := prepareBlocking(ctx, func() error { return environment.ReviewRefusal(sessionID) })
@@ -236,10 +237,16 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 	// reviewer, and capture refusals go straight back to the caller.
 	stage = stages.enter(sessionID, "capturing the change set through the worker")
 	outcome, err := afterBackgroundWork(ctx, control.SessionGate, sessionID, deadline, func(ctx context.Context) (client.ReviewerOutcome, error) {
-		return handle.Reviewer(ctx, client.ReviewerActionCaptureDelta{
+		action := client.ReviewerActionCaptureDelta{
 			Repositories: repositories,
 			DefaultBase:  defaultBase && protocol >= core.RelayStackedReviewProtocol,
-		})
+		}
+		// An older worker cannot decode the field, so it is sent only to one
+		// that reports the heads back.
+		if protocol >= core.RelayReviewLandingProtocol && len(chainHeads) > 0 {
+			action.ChainHeads = chainHeads
+		}
+		return handle.Reviewer(ctx, action)
 	})
 	stage.release()
 	if err != nil {
@@ -250,6 +257,12 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 		return Prepared{}, StartRefusal(Unexpected(async.Result[client.ReviewerOutcome]{Value: outcome}))
 	}
 	captured := delta.Repositories
+	landed := map[string]string{}
+	for _, root := range delta.LandedRoots {
+		if head := chainHeads[root]; head != "" {
+			landed[root] = head
+		}
+	}
 	if len(captured) == 0 || !slices.ContainsFunc(captured, func(delta core.RepoDelta) bool { return !sameOptional(delta.BaseCommit, delta.HeadCommit) }) {
 		message := "nothing to review because base == HEAD"
 		if slices.ContainsFunc(captured, func(delta core.RepoDelta) bool { return delta.Stacked != nil }) {
@@ -264,6 +277,7 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 			// No reviewer process starts for a turn with nothing to review.
 			Reviewers:  []ReviewerIdentity{{}},
 			Captured:   captured,
+			Landed:     landed,
 			Background: background,
 		}, nil
 	}
@@ -332,6 +346,7 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 		BriefWriter:  briefWriter,
 		BriefSkipped: briefSkipped,
 		Captured:     captured,
+		Landed:       landed,
 		Background:   background,
 	}, nil
 }

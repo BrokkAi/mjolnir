@@ -740,3 +740,76 @@ func TestLegacyRelayCaptureOfStackedBranchUsesDefaultBase(t *testing.T) {
 		}
 	}
 }
+
+func TestACaptureReportsLandingForTheChainHeadsItChecks(t *testing.T) {
+	ctx := context.Background()
+	tempRoot := reviewCaptureTestRoot(t)
+	origin := filepath.Join(tempRoot, "origin.git")
+	root := filepath.Join(tempRoot, "root")
+	if err := os.Mkdir(origin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	testSupportGit(origin, "init", "--bare", "-q", "-b", "main")
+	reviewCaptureTestRepository(t, root, "main")
+	testSupportGit(root, "remote", "add", "origin", origin)
+	reviewCaptureTestWrite(t, filepath.Join(root, "tracked.rs"), "base\n")
+	testSupportGit(root, "add", "tracked.rs")
+	testSupportGit(root, "commit", "-qm", "base")
+	testSupportGit(root, "push", "-q", "origin", "main")
+	testSupportGit(root, "remote", "set-head", "origin", "main")
+	session := "landing-test"
+	if _, err := workerreview.EnsureSessionStartHead(checkpoint.SystemGit{}, root, session); err != nil {
+		t.Fatal(err)
+	}
+	// A reviewed commit that has landed on the default branch.
+	reviewCaptureTestWrite(t, filepath.Join(root, "tracked.rs"), "landed\n")
+	testSupportGit(root, "commit", "-qam", "landed")
+	landed := testSupportGit(root, "rev-parse", "HEAD")
+	testSupportGit(root, "push", "-q", "origin", "main")
+
+	relayDirectory := filepath.Join(tempRoot, "relay")
+	if err := os.Mkdir(relayDirectory, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	capture := newTestReviewCapture(t, session, root, relayDirectory)
+	// Before a new commit exists after landing, capture falls back to the
+	// session start and still covers landed, so it is not reported as landed.
+	atLanded := reviewCaptureCapture(nil)
+	atLanded.ChainHeads = map[string]string{root: landed}
+	atLandedResult, err := capture.Handle(ctx, atLanded)
+	if err != nil {
+		t.Fatalf("at landed head: %v", err)
+	}
+	if delta := atLandedResult.(core.RelayResponseBodyOk).Payload.(core.RelayResponsePayloadReviewDelta); len(delta.LandedRoots) != 0 {
+		t.Fatalf("at landed head: landed roots %v, want empty", delta.LandedRoots)
+	}
+
+	// Committed work after it that has not been pushed.
+	reviewCaptureTestWrite(t, filepath.Join(root, "tracked.rs"), "unpushed\n")
+	testSupportGit(root, "commit", "-qam", "unpushed")
+	unpushed := testSupportGit(root, "rev-parse", "HEAD")
+	for _, scenario := range []struct {
+		name  string
+		heads map[string]string
+		want  []string
+	}{
+		{"landed", map[string]string{root: landed}, []string{root}},
+		{"unpushed", map[string]string{root: unpushed}, nil},
+		{"no heads", nil, nil},
+	} {
+		request := reviewCaptureCapture(nil)
+		request.ChainHeads = scenario.heads
+		result, err := capture.Handle(ctx, request)
+		if err != nil {
+			t.Fatalf("%s: %v", scenario.name, err)
+		}
+		ok, isOk := result.(core.RelayResponseBodyOk)
+		delta, isDelta := ok.Payload.(core.RelayResponsePayloadReviewDelta)
+		if !isOk || !isDelta {
+			t.Fatalf("%s: unexpected response %#v", scenario.name, result)
+		}
+		if !slices.Equal(delta.LandedRoots, scenario.want) {
+			t.Fatalf("%s: landed roots %v, want %v", scenario.name, delta.LandedRoots, scenario.want)
+		}
+	}
+}

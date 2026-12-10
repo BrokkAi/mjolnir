@@ -30,10 +30,15 @@ type SessionRow struct {
 	// LastActive is when the session last had a message; nil where it was
 	// not read (and then left out of JSON).
 	LastActive *string
-	MsgCount   int64
-	Kind       string
-	Preview    *string
-	Summary    *string
+	// IndexedAt is when the indexer last wrote this session's files row;
+	// nil where it was not read or is unknown (a row written before the
+	// column existed). MarshalJSON does not carry it: only the history
+	// responses expose it.
+	IndexedAt *string
+	MsgCount  int64
+	Kind      string
+	Preview   *string
+	Summary   *string
 	// Tags is the comma-joined user tags, serialized as a string array.
 	Tags     *string
 	Archived bool

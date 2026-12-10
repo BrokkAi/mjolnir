@@ -757,6 +757,13 @@ type SubagentToolActionSendInput struct {
 	Message        string `json:"message"`
 }
 
+// SubagentControlRequestSlots is how many control requests (every
+// sub-agent tool call except spawns) a worker's sub-agent socket runs at
+// once; it refuses more as a full queue. A multi-recipient send_message
+// keeps its fan-out within it so a large batch waits for its own earlier
+// sends instead of being refused.
+const SubagentControlRequestSlots = 32
+
 // SubagentToolActionSendMessage: persisted requests from older workers use
 // this action and its historical child_session_id field for the target.
 // New MCP calls expose session_id, which is mapped here so stored requests

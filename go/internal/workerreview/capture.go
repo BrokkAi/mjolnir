@@ -585,6 +585,75 @@ func defaultBranch(runner checkpoint.GitCommandRunner, root string) (*string, er
 	return nil, nil
 }
 
+// CommitLandedOnRemoteDefault reports whether revision is part of origin's
+// confirmed default branch (refs/remotes/origin/HEAD) as last fetched locally
+// and is already excluded from capture's diff range. It reads only local refs
+// and does not fetch; without refs/remotes/origin/HEAD it returns (false, nil)
+// rather than guessing between origin/main and origin/master, and an empty,
+// option-like, or unreachable revision returns (false, nil).
+func CommitLandedOnRemoteDefault(runner checkpoint.GitCommandRunner, root, revision string, capture PushCapture) (bool, error) {
+	if revision == "" || strings.HasPrefix(revision, "-") || capture.HeadCommit == "" {
+		return false, nil
+	}
+	ref, err := originHeadDefault(runner, root)
+	if err != nil || ref == nil {
+		return false, err
+	}
+	resolved, err := resolveCommit(runner, root, revision)
+	if err != nil || resolved == nil {
+		return false, err
+	}
+	landed, err := isAncestor(runner, root, *resolved, *ref)
+	if err != nil || !landed {
+		return false, err
+	}
+	return commitExcludedFromCapture(runner, root, *resolved, capture)
+}
+
+// commitExcludedFromCapture prevents clearing declined findings when capture
+// includes any commit shared with commit's history outside its already-excluded
+// baseline (for example re-reviewing HEAD, an ancestor, or a merged sibling
+// branch right after landing when capture falls back to the session-start
+// base). Every shared commit in the DAG lies at or below a maximal common
+// ancestor returned by `git merge-base --all`.
+func commitExcludedFromCapture(runner checkpoint.GitCommandRunner, root, commit string, capture PushCapture) (bool, error) {
+	output, err := captureRun(runner, root, []string{"merge-base", "--all", commit, capture.HeadCommit})
+	if err != nil {
+		return false, err
+	}
+	switch output.Status {
+	case 0:
+	case 1:
+		return true, nil
+	default:
+		return false, fmt.Errorf("find shared commits: %s", captureLossy(output.Stderr))
+	}
+	var excluded []string
+	if base := capture.Base.BaseCommit(); base != nil {
+		excluded = append(excluded, *base)
+	}
+	if capture.Delta.PushReviewWarning == nil {
+		excluded = append(excluded, capture.Delta.MergedIn...)
+	}
+	for _, shared := range strings.Fields(string(output.Stdout)) {
+		covered := false
+		for _, boundary := range excluded {
+			inBoundary, err := isAncestor(runner, root, shared, boundary)
+			if err != nil {
+				return false, err
+			}
+			if inBoundary {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func treeOf(runner checkpoint.GitCommandRunner, root, commit string) (string, error) {
 	return checkedGitText(runner, root, []string{"rev-parse", "--verify", commit + "^{tree}"})
 }

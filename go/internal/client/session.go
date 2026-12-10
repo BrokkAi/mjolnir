@@ -60,6 +60,10 @@ type ReviewerActionCaptureDelta struct {
 	// Repositories is nil for every repository.
 	Repositories *[]string `json:"repositories,omitempty" serde:"default"`
 	DefaultBase  bool      `json:"default_base,omitempty" serde:"default"`
+	// ChainHeads is the commit each tracked review chain last reported at
+	// HEAD, for a worker that can check whether it landed on the remote
+	// default branch. Nil for a worker that predates it.
+	ChainHeads map[string]string `json:"chain_heads,omitempty" serde:"default"`
 }
 
 type ReviewerActionRecordReviewed struct {
@@ -158,6 +162,9 @@ type ReviewerOutcome interface {
 
 type ReviewerOutcomeDelta struct {
 	Repositories []core.RepoDelta `json:"repositories"`
+	// LandedRoots are the captured roots whose tracked head commit has
+	// landed on the remote default branch. Absent from old workers.
+	LandedRoots []string `json:"landed_roots,omitempty" serde:"default"`
 }
 
 type ReviewerOutcomeBaselineAdvanced struct{}
