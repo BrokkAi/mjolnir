@@ -173,7 +173,7 @@ règle qui correspond, et le `opencode.json` d'un projet comme le
 affirme donc l'approbation d'OpenCode dans le document qu'il fournit en dernier,
 afin qu'une règle générale ultérieure ne puisse pas la masquer. Les fichiers
 préparés font partie de la
-[liste d'autorisation de préparation des profils](/fr/profiles/#what-a-sessions-staged-home-holds),
+[liste d'autorisation de préparation des profils](/fr/profiles/#ce-que-contient-le-répertoire-personnel-préparé-dune-session),
 de sorte que le paramètre atteint chaque session. Un harness qui n'a ni fichier
 de configuration pour les commandes (DSH) ni options d'outils limitées à la
 session garde plutôt son approbation au niveau d'ACP.
@@ -290,7 +290,7 @@ Une relecture utilitaire utilise le quota ou la facturation du profil utilitaire
 choisi. Une relecture ACP utilise le profil de la session. Définissez
 `mjolnir_guardian = false` sur n'importe quel profil pour que les demandes
 d'autorisation en attente ouvrent directement le formulaire d'autorisation.
-Consultez [Désactiver le gardien de Mjolnir](/fr/profiles/#turn-off-the-mjolnir-guardian).
+Consultez [Désactiver le gardien de Mjolnir](/fr/profiles/#désactiver-le-gardien-de-mjolnir).
 
 Un gardien n'est pas un bac à sable. Il juge chaque action d'après les éléments
 dont il dispose, et un modèle peut se tromper. Pour les dépôts non fiables,
@@ -492,7 +492,7 @@ conteneur et SSH. Ce que reçoit une session dépend du profil :
   ce retrait est déplacée automatiquement vers un worker actuel lorsqu'elle est
   inactive, et ses identifiants sont alors retirés.
   Mjolnir ne se rabat jamais sur les identifiants de l'hôte, et les autres
-  synchronisations de la session (jeton GitHub, skills, connexions) continuent. Consultez [Limiter les identifiants AWS que reçoivent les sessions](/fr/profiles/#limiting-the-aws-credentials-sessions-receive).
+  synchronisations de la session (jeton GitHub, skills, connexions) continuent. Consultez [Limiter les identifiants AWS que reçoivent les sessions](/fr/profiles/#limiter-les-identifiants-aws-que-reçoivent-les-sessions).
 
 Cela ne s'applique qu'aux sessions qui reçoivent des identifiants synchronisés.
 Une session locale sans isolation lit directement les fichiers AWS de l'hôte,

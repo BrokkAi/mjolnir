@@ -543,7 +543,7 @@ les enregistrements du stockage de la CLI DSH et les sessions de l'IDE Antigravi
 importations Muse conservent leurs ID de session natifs et prennent en charge le déplacement de l'espace de travail. Muse
 accepte une seule racine d'espace de travail.
 
-La vue Importation et `mj import` lisent le répertoire personnel de chaque profil activé. Une session que Mjolnir exécute écrit son historique natif dans son propre répertoire personnel préparé, sur cette machine comme sur toute autre cible : elle n'apparaît donc jamais dans la vue Importation, et la commande de reprise propre à votre harness, comme `codex resume` ou `claude --resume`, ne la liste pas non plus. Retrouvez-la dans l'onglet **Mjolnir** ou **Archivées**. Consultez [Historique des sessions natives](/fr/profiles/#native-session-history).
+La vue Importation et `mj import` lisent le répertoire personnel de chaque profil activé. Une session que Mjolnir exécute écrit son historique natif dans son propre répertoire personnel préparé, sur cette machine comme sur toute autre cible : elle n'apparaît donc jamais dans la vue Importation, et la commande de reprise propre à votre harness, comme `codex resume` ou `claude --resume`, ne la liste pas non plus. Retrouvez-la dans l'onglet **Mjolnir** ou **Archivées**. Consultez [Historique des sessions natives](/fr/profiles/#historique-des-sessions-natives).
 
 Pour les scripts, choisissez un UUID natif précis ou la session la plus récente :
 
