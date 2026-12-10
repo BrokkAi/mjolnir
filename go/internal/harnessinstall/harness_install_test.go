@@ -2674,6 +2674,7 @@ func TestBakedNodeReceiptAndPathSkipSubprocessesAndWrites(t *testing.T) {
 // symlink must record the real directory, and an unresolvable path
 // records none rather than a root the kernel would never report.
 func TestResolvedInstallRootFollowsSymlinksAndRefusesMissingPaths(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
 	root := t.TempDir()
 	real := filepath.Join(root, "real-cache")
 	if err := os.MkdirAll(real, 0o755); err != nil {
