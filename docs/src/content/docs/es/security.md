@@ -1,7 +1,7 @@
 ---
 title: Límites de seguridad
 description: Comprender las políticas de ejecución, las credenciales y los datos copiados, los clones de Git por red, los directorios adjuntos y la autenticación del visor web.
-sourceHash: "a7d9c349e49e"
+sourceHash: "dc5785868e0e"
 ---
 
 Mjolnir da a los agentes de código la capacidad de ejecutar comandos. Por eso,
@@ -631,6 +631,14 @@ con su propio entorno, y conserva el último megabyte de su salida para un visor
 que se conecte más tarde; nada de ello entra en la transcripción. El shell
 termina cuando un visor lo termina o la sesión se detiene, no cuando el visor se
 desconecta.
+
+La aplicación de escritorio en el propio equipo del daemon se convierte en un
+visor con la sesión iniciada sin el código de seis dígitos: ejecuta
+`mj daemon endpoint`, que imprime la dirección local del daemon y la credencial
+de loopback que acepta esa dirección, e intercambia esa credencial por una
+cookie de visor. La credencial de loopback ya permite todo lo que puede hacer un
+visor, así que la cookie no añade ningún acceso. La aplicación solo conserva la
+cookie, y solo en su proceso principal.
 
 La interfaz web personal está activada de forma predeterminada.
 `mj daemon status` imprime su URL y un código de inicio de sesión de seis
