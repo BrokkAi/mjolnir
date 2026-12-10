@@ -1,18 +1,21 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { activeLanguage, configureLanguage, registerCatalog } from '../l10n';
 import { PSEUDO_LANGUAGE, pseudoCatalog, pseudoText } from '../l10n/__tests__/pseudo';
 import { useSessionStore } from '../stores/useSessionStore';
 import { useTranscriptStore } from '../stores/useTranscriptStore';
 import { useUiStore } from '../stores/useUiStore';
-import { FakeEventSource, flush, jsonResponse, liveRow, mockFetch, snapshot } from '../test-utils';
+import { FakeEventSource, flush, jsonResponse, liveRow, loadScreens, mockFetch, snapshot } from '../test-utils';
 
 // The viewer drawn in the pseudo-language (src/l10n/__tests__/pseudo.ts): every
 // message of the catalogs is marked, so a word left outside the marks is text
 // that bypassed the catalogs. The names and numbers the fixtures supply are
 // data, not messages, and are listed here.
-const DATA = ['Fix the build', 'Mjolnir', 'Session one', 'alpha-profile'];
+// The row liveRow supplies names its profile, target and place (p1, t1, local).
+const DATA = ['Fix the build', 'Mjolnir', 'Session one', 'alpha-profile', 'p1', 't1', 'local'];
+// The usage chart labels its hours with the clock, in the browser's format ("10 PM").
+const CLOCK = /\b\d{1,2}(?::\d{2})? ?(?:AM|PM)\b/g;
 
 const HOUR = 3_600_000;
 const start = Math.floor(Date.now() / HOUR) * HOUR - 23 * HOUR;
@@ -38,6 +41,8 @@ const usage = {
   quota_usage: [{ profile: 'alpha-profile', consumed_basis_points: 100, covered_seconds: 6048, monthly_price_usd: 100, partial: false }],
 };
 
+beforeAll(loadScreens, 60_000);
+
 beforeEach(() => {
   FakeEventSource.reset();
   vi.stubGlobal('EventSource', FakeEventSource);
@@ -56,7 +61,7 @@ afterEach(async () => {
 
 /** The text a person reads outside the marks of a message: what is left once every `[…]` group, innermost first, and every known fixture value is removed. */
 function outsideTheMarks(text: string): string {
-  let rest = text;
+  let rest = text.replace(CLOCK, '');
   for (const value of DATA) rest = rest.split(value).join('');
   for (let previous = ''; previous !== rest; ) {
     previous = rest;
