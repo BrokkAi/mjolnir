@@ -168,6 +168,19 @@ func nativeAgentReplayStaging(connection Queryer, owner string) (int64, error) {
 	return staging, err
 }
 
+// clearNativeAgentReplayStaging drops an open replay without committing
+// it: its staging rows and its marker go, so later native-agent updates
+// route to the committed generation again. This is the disconnect abort;
+// the over-history live-baseline install reuses it when the baseline cut
+// skips the replay's own commit/disconnect events.
+func clearNativeAgentReplayStaging(connection Queryer, owner string) error {
+	if _, err := connection.Exec("DELETE FROM native_agents WHERE owner=?1 AND staging=1", owner); err != nil {
+		return err
+	}
+	_, err := connection.Exec("DELETE FROM native_agent_replay WHERE owner=?1", owner)
+	return err
+}
+
 func applyNativeAgentEvent(connection Queryer, owner string, relay *core.RelayEvent) error {
 	observation, ok := relay.Observation.(core.RelayObservationNativeAgent)
 	if !ok {
@@ -238,10 +251,7 @@ func applyNativeAgentEvent(connection Queryer, owner string, relay *core.RelayEv
 		}
 		return nil
 	case core.NativeAgentEventDisconnected:
-		if _, err := connection.Exec("DELETE FROM native_agents WHERE owner=?1 AND staging=1", owner); err != nil {
-			return err
-		}
-		if _, err := connection.Exec("DELETE FROM native_agent_replay WHERE owner=?1", owner); err != nil {
+		if err := clearNativeAgentReplayStaging(connection, owner); err != nil {
 			return err
 		}
 		views, err := loadNativeAgentsFrom(connection, owner, 0)

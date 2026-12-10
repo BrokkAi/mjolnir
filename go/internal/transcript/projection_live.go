@@ -124,6 +124,19 @@ func AdvanceMaterializedSessionPastUnreadableHistory(existing *core.Materialized
 		return core.MaterializedSession{}, err
 	}
 	if active != nil {
+		// Settle what the skipped completion would have settled, with the
+		// fold's own settlement: foreground tools in the turn fail and
+		// open streams close, so nothing stays marked in progress waiting
+		// for an event that will never arrive.
+		index := NewProjectionIndex(&projection)
+		var settlement core.MaterializedSessionMutation
+		settleEvent := &core.RelayEvent{Ordinal: state.LatestOrdinal, RecordedAtMs: now}
+		turnStart := index.promptStart(active)
+		settleForegroundTools(index, &settlement, &turnStart, settleEvent)
+		closeStreams(index, &settlement, now)
+		if err := applyTranscriptMutations(&projection, index, state.LatestOrdinal, settlement.Transcript); err != nil {
+			return core.MaterializedSession{}, err
+		}
 		projection.ActiveTurn = nil
 		start := active.TurnStartPosition
 		projection.LastTurnOutcome = &core.MaterializedTurnOutcome{

@@ -2802,6 +2802,18 @@ func installLiveSessionBaselineWithGuard(tx *sql.Tx, materialized *core.Material
 		return false, nil
 	}
 	cursor := core.RelayCursor{Ordinal: baseline.State.LatestOrdinal, Digest: baseline.State.LatestDigest}
+	if guard.overHistory {
+		// The cut skips any replay commit/disconnect the worker journal
+		// held, so reconcile the persisted replay phase with the baseline
+		// here: drop the old marker and staging rows first. A baseline
+		// replay then reopens staging below (replace, not merge); none
+		// leaves later updates routing to the committed generation the
+		// seeding below installs. The before-history install opens no
+		// replay to reconcile and is unchanged.
+		if err := clearNativeAgentReplayStaging(tx, materialized.SessionID); err != nil {
+			return false, err
+		}
+	}
 	if err := seedAdoptedNativeAgents(tx, materialized.SessionID, baseline.State.NativeAgents, &cursor, 0); err != nil {
 		return false, err
 	}

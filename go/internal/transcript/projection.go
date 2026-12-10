@@ -508,26 +508,16 @@ func ApplyCommittedProjectionEventIndexed(current *core.MaterializedSession, ind
 	return applyCommittedProjectionEventInner(current, event, mutation, index)
 }
 
-// applyCommittedProjectionEventInner applies mutation; index is nil when
-// the caller keeps no ProjectionIndex.
-func applyCommittedProjectionEventInner(current *core.MaterializedSession, event *core.RelayEvent, mutation core.MaterializedSessionMutation, index *ProjectionIndex) error {
-	if err := core.ValidateRelayEvent(current.AppliedEventOrdinal, current.AppliedEventDigest, event); err != nil {
-		return err
-	}
-	if mutation.Execution != nil {
-		current.Execution = *mutation.Execution
-	}
-	if mutation.SessionTitle != nil {
-		current.SessionTitle = *mutation.SessionTitle
-	}
-	if mutation.Configuration != nil {
-		current.Configuration = *mutation.Configuration
-	}
-	for _, itemMutation := range mutation.Transcript {
+// applyTranscriptMutations applies transcript upserts and removes at
+// ordinal, keeping index (when non-nil) in step. It is the one place a
+// committed projection's transcript changes, shared by event application
+// and the unreadable-history cut's settlement.
+func applyTranscriptMutations(current *core.MaterializedSession, index *ProjectionIndex, ordinal uint64, mutations []core.TranscriptMutation) error {
+	for _, itemMutation := range mutations {
 		switch change := itemMutation.(type) {
 		case core.TranscriptMutationUpsert:
 			item := change.Item
-			if err := item.Validate(event.Ordinal); err != nil {
+			if err := item.Validate(ordinal); err != nil {
 				return err
 			}
 			existingPosition := -1
@@ -596,6 +586,27 @@ func applyCommittedProjectionEventInner(current *core.MaterializedSession, event
 				})
 			}
 		}
+	}
+	return nil
+}
+
+// applyCommittedProjectionEventInner applies mutation; index is nil when
+// the caller keeps no ProjectionIndex.
+func applyCommittedProjectionEventInner(current *core.MaterializedSession, event *core.RelayEvent, mutation core.MaterializedSessionMutation, index *ProjectionIndex) error {
+	if err := core.ValidateRelayEvent(current.AppliedEventOrdinal, current.AppliedEventDigest, event); err != nil {
+		return err
+	}
+	if mutation.Execution != nil {
+		current.Execution = *mutation.Execution
+	}
+	if mutation.SessionTitle != nil {
+		current.SessionTitle = *mutation.SessionTitle
+	}
+	if mutation.Configuration != nil {
+		current.Configuration = *mutation.Configuration
+	}
+	if err := applyTranscriptMutations(current, index, event.Ordinal, mutation.Transcript); err != nil {
+		return err
 	}
 	if mutation.QueuedPrompts != nil {
 		current.QueuedPrompts = *mutation.QueuedPrompts

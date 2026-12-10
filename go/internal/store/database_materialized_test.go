@@ -3,6 +3,7 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -224,20 +225,78 @@ func TestLiveBaselineOverHistoryInstallsOnlyOverTheExpectedCursor(t *testing.T) 
 	existing := core.MaterializedSessionEmpty("over-history")
 	existing.AppliedEventOrdinal = 2
 	existing.AppliedEventDigest = EventDigest(2)
-	existing.Transcript = []*core.TranscriptItem{{
-		StableID:        "system:warning:before",
-		Position:        1,
-		CreatedAtMs:     10,
-		LastChangedAtMs: 10,
-		Body:            core.TranscriptBodySystem{Text: "warning: before"},
-	}}
+	existing.ActiveTurn = &core.MaterializedTurn{CommandID: "turn-1", TurnStartPosition: 2, StartedAtMs: 20}
+	existing.Transcript = []*core.TranscriptItem{
+		{
+			StableID:        "system:warning:before",
+			Position:        1,
+			CreatedAtMs:     10,
+			LastChangedAtMs: 10,
+			Body:            core.TranscriptBodySystem{Text: "warning: before"},
+		},
+		{
+			StableID:                  "agent:stream",
+			Position:                  2,
+			LatestContentEventOrdinal: dtPtr(uint64(2)),
+			CreatedAtMs:               20,
+			LastChangedAtMs:           20,
+			Body:                      core.TranscriptBodyAgent{Chunks: []json.RawMessage{dtAgentText(t, "partial")}, Streaming: true},
+		},
+		{
+			StableID:        "thought:stream",
+			Position:        2,
+			CreatedAtMs:     20,
+			LastChangedAtMs: 20,
+			Body:            core.TranscriptBodyThought{Chunks: []json.RawMessage{dtAgentText(t, "reasoning")}, Streaming: true},
+		},
+		{
+			StableID:        "tool:call-1",
+			Position:        2,
+			CreatedAtMs:     20,
+			LastChangedAtMs: 20,
+			Body:            core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"call-1","title":"Read","kind":"read","status":"in_progress"}`))},
+		},
+	}
 	if err := SaveMaterializedSessionTo(path, &existing); err != nil {
 		t.Fatal(err)
+	}
+	// A native-agent replay the stored projection left open: marker plus a
+	// staging row the baseline does not carry. The cut skips its commit, so
+	// the install must clear it rather than keep routing to staging.
+	staleChild := core.NativeAgent{
+		OwnerSessionID: "over-history",
+		SessionID:      "stale-child",
+		Name:           "stale",
+		Task:           "work",
+		Capabilities:   core.NativeAgentCapabilities{},
+		State:          core.NativeAgentStateRunning,
+	}
+	{
+		connection, err := open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = connection.Close() }()
+		if _, err := connection.Exec("INSERT INTO native_agent_replay(owner) VALUES (?1)", "over-history"); err != nil {
+			t.Fatal(err)
+		}
+		staleCursor := core.RelayCursor{Ordinal: 2, Digest: EventDigest(2)}
+		if err := seedAdoptedNativeAgents(connection, "over-history", []core.NativeAgent{staleChild}, &staleCursor, 1); err != nil {
+			t.Fatal(err)
+		}
 	}
 	snapshot := core.NewRelaySnapshot("over-history")
 	state := snapshot.OperationalState()
 	state.LatestOrdinal = 3
 	state.LatestDigest = EventDigest(3)
+	state.NativeAgents = []core.NativeAgent{{
+		OwnerSessionID: "over-history",
+		SessionID:      "committed-child",
+		Name:           "committed",
+		Task:           "work",
+		Capabilities:   core.NativeAgentCapabilities{},
+		State:          core.NativeAgentStateCompleted,
+	}}
 	baseline := core.LiveSessionBaseline{
 		State:                   state,
 		DeliveredInitialPrompts: []core.LiveQueuedCommand{},
@@ -267,10 +326,60 @@ func TestLiveBaselineOverHistoryInstallsOnlyOverTheExpectedCursor(t *testing.T) 
 	if stored.AppliedEventOrdinal != 3 || stored.AppliedEventDigest != EventDigest(3) {
 		t.Fatalf("installed cursor = %d/%s, want 3/%s", stored.AppliedEventOrdinal, stored.AppliedEventDigest, EventDigest(3))
 	}
-	if len(stored.Transcript) != 2 || stored.Transcript[0].StableID != "system:warning:before" {
+	if len(stored.Transcript) != 5 || stored.Transcript[0].StableID != "system:warning:before" {
 		t.Fatalf("existing transcript not kept: %+v", stored.Transcript)
 	}
-	notice := stored.Transcript[1]
+	byID := map[string]*core.TranscriptItem{}
+	for _, item := range stored.Transcript {
+		byID[item.StableID] = item
+	}
+	// Closing the skipped turn settles what its completion would have: the
+	// open streams close and the foreground tool fails.
+	if body, ok := byID["agent:stream"].Body.(core.TranscriptBodyAgent); !ok || body.Streaming {
+		t.Fatalf("agent stream = %#v, want settled", byID["agent:stream"].Body)
+	}
+	if body, ok := byID["thought:stream"].Body.(core.TranscriptBodyThought); !ok || body.Streaming {
+		t.Fatalf("thought stream = %#v, want settled", byID["thought:stream"].Body)
+	}
+	if body, ok := byID["tool:call-1"].Body.(core.TranscriptBodyTool); !ok {
+		t.Fatalf("tool body = %#v", byID["tool:call-1"].Body)
+	} else if status, found := body.Call.RawStatus(); !found || status != "failed" {
+		t.Fatalf("tool status = %q (found=%v), want failed", status, found)
+	}
+	if stored.ActiveTurn != nil {
+		t.Fatalf("active turn = %+v, want closed", stored.ActiveTurn)
+	}
+	// The stale replay is gone: no marker, no staging rows, and the
+	// baseline's committed child is seeded at the committed generation.
+	{
+		connection, err := open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = connection.Close() }()
+		staging, err := nativeAgentReplayStaging(connection, "over-history")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if staging != 0 {
+			t.Fatal("stale replay marker survived the over-history install")
+		}
+		var stagingRows int
+		if err := connection.QueryRow("SELECT count(*) FROM native_agents WHERE owner=?1 AND staging=1", "over-history").Scan(&stagingRows); err != nil {
+			t.Fatal(err)
+		}
+		if stagingRows != 0 {
+			t.Fatalf("stale staging rows survived: %d", stagingRows)
+		}
+		var committedRows int
+		if err := connection.QueryRow("SELECT count(*) FROM native_agents WHERE owner=?1 AND staging=0 AND child='committed-child'", "over-history").Scan(&committedRows); err != nil {
+			t.Fatal(err)
+		}
+		if committedRows != 1 {
+			t.Fatalf("baseline committed child rows = %d, want 1", committedRows)
+		}
+	}
+	notice := stored.Transcript[len(stored.Transcript)-1]
 	if notice.StableID != "system:unreadable-history-skipped:3-3" || notice.Position != 3 {
 		t.Fatalf("notice = %+v", notice)
 	}
