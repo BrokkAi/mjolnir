@@ -1000,10 +1000,10 @@ func persistLegacyReviewTo(path string, reviewers []core.SubagentChoice, disable
 // models config selects under one lock. A Settings draft uses this same
 // path without becoming the live configuration.
 func (c *ProfileCatalog) Ensure(config *core.Config) {
-	c.ensureProfiles(config, true, nil)
+	c.ensureProfiles(config, nil)
 }
 
-func (c *ProfileCatalog) ensureProfiles(config *core.Config, refreshLive bool, requested *string) {
+func (c *ProfileCatalog) ensureProfiles(config *core.Config, requested *string) {
 	ensured := cloneConfig(config)
 	shared := &ensured
 	var started []startedAttempt
@@ -1026,13 +1026,8 @@ func (c *ProfileCatalog) ensureProfiles(config *core.Config, refreshLive bool, r
 		for _, model := range shared.SelectedModels(id) {
 			wanted[model] = true
 		}
-		// Muse catalogues change server-side without a managed-pin bump, so
-		// a retained entry hides models and efforts people expect. Every
-		// warm pass re-probes a Muse profile instead of keeping its entries;
-		// reads below never serve them either.
-		live := profile.Kind.IsMuse()
 		if def, ok := in.definitions[identity]; ok {
-			if (!live || !refreshLive) && def.cancellation.Err() == nil {
+			if def.cancellation.Err() == nil {
 				// Keep successful entries and the in-flight attempt. A
 				// failed owner's next retry uses refreshed credentials.
 				modelsChanged := true
@@ -1050,27 +1045,13 @@ func (c *ProfileCatalog) ensureProfiles(config *core.Config, refreshLive bool, r
 				}
 				continue
 			}
-			if !live {
-				for key, e := range in.entries {
-					if key.identity == identity && e.kind != entryReady {
-						delete(in.entries, key)
-					}
-				}
-			}
-		}
-		in.publication = nil
-		if live {
-			// End the previous owner's supervisors so only the fresh attempt
-			// below can publish for this identity.
-			if def, ok := in.definitions[identity]; ok {
-				def.cancel()
-			}
-			for key := range in.entries {
-				if key.identity == identity {
+			for key, e := range in.entries {
+				if key.identity == identity && e.kind != entryReady {
 					delete(in.entries, key)
 				}
 			}
 		}
+		in.publication = nil
 		cancellation, cancel := context.WithCancel(c.cancellation)
 		def := definition{id: id, config: shared, cancellation: cancellation, cancel: cancel}
 		key := newCacheKey(identity, nil)
@@ -1854,37 +1835,21 @@ func (c *ProfileCatalog) fetchUnrestricted(ctx context.Context, config *core.Con
 	if err != nil {
 		return core.ProfileConfig{}, err
 	}
-	live := profile.Kind.IsMuse()
-	// A live read has its own fresh-probe admission in fetchLive.
-	// Re-ensuring an adopted definition would retire that owner and discard
-	// the default entry that model-specific reads depend on.
 	identity := profile.CapabilitiesKey(id)
 	// A retired owner (its profile changed, or was enabled or disabled) is
 	// no owner: claim a fresh one.
-	in, unlock := c.lock()
-	def, owned := in.definitions[identity]
-	owned = owned && def.cancellation.Err() == nil
-	unlock()
-	if !live || !owned {
-		c.ensureProfiles(config, true, &id)
-	}
+	c.ensureProfiles(config, &id)
 	key := newCacheKey(identity, model)
-	in, unlock = c.lock()
-	def, ok := in.definitions[key.identity]
+	in, unlock := c.lock()
+	_, ok := in.definitions[key.identity]
 	unlock()
 	if !ok {
 		return core.ProfileConfig{}, errors.New("profile definition retired")
 	}
-	revisions := c.subscribe()
-	defer revisions.close()
-	if live {
-		return c.fetchLive(ctx, key, key.modelOption(), def.cancellation, revisions)
-	}
 	return c.fetchSettled(ctx, config, id, key.modelOption())
 }
 
-// fetchSettled: admission checks configured choices against the warm owner,
-// including Muse.
+// fetchSettled: admission checks configured choices against the warm owner.
 func (c *ProfileCatalog) fetchSettled(ctx context.Context, config *core.Config, id string, model *string) (core.ProfileConfig, error) {
 	profile, err := config.NamedProfile(id)
 	if err != nil {
@@ -1892,8 +1857,8 @@ func (c *ProfileCatalog) fetchSettled(ctx context.Context, config *core.Config, 
 	}
 	identity := profile.CapabilitiesKey(id)
 	// Claim and reuse under the same lock, so concurrent first readers
-	// cannot replace each other's Muse owner. Only warm passes refresh it.
-	c.ensureProfiles(config, false, &id)
+	// cannot replace each other's owner. Only warm passes refresh it.
+	c.ensureProfiles(config, &id)
 	if !profile.Enabled {
 		// Background work never probes a disabled profile, so the request
 		// that names one retries its failures and re-probes its expired
@@ -1972,84 +1937,6 @@ func (c *ProfileCatalog) fetchSettled(ctx context.Context, config *core.Config, 
 			return core.ProfileConfig{}, ctx.Err()
 		}
 	}
-}
-
-// fetchLive reads a Muse profile live instead of serving a retained entry.
-// New models and effort tiers appear server-side at any time, so a retained
-// answer is never served: every read probes the harness that actually
-// runs. An in-flight probe is still joined so concurrent readers share it,
-// and failures are served as-is so a broken harness keeps the supervisor's
-// backoff instead of being hammered on every read. The supervisor still
-// publishes each result, so the snapshot converges.
-func (c *ProfileCatalog) fetchLive(ctx context.Context, key cacheKey, model *string, cancellation context.Context, revisions *revisionReceiver) (core.ProfileConfig, error) {
-	stopped := func() error {
-		// Rust's biased select: shutdown is the owning cause when both
-		// tokens are ready.
-		if c.cancellation.Err() != nil {
-			return errors.New("profile discovery cancelled by daemon shutdown")
-		}
-		return errors.New("profile definition retired")
-	}
-	if model != nil {
-		// Efforts are discovered against the default catalogue; wait for it
-		// the way a shared reader would.
-		waited := false
-		for {
-			in, unlock := c.lock()
-			defaultEntry, ok := in.entries[newCacheKey(key.identity, nil)]
-			unlock()
-			if ok && defaultEntry.kind == entryReady {
-				break
-			}
-			if ok && defaultEntry.kind == entryFailed {
-				return core.ProfileConfig{}, failedEntryError(defaultEntry.err, defaultEntry.refusal, defaultEntry.retryAt, !waited)
-			}
-			waited = true
-			if c.cancellation.Err() != nil || cancellation.Err() != nil {
-				return core.ProfileConfig{}, stopped()
-			}
-			select {
-			case <-c.cancellation.Done():
-				return core.ProfileConfig{}, stopped()
-			case <-cancellation.Done():
-				return core.ProfileConfig{}, stopped()
-			case <-revisions.changed:
-				revisions.caughtUp()
-			case <-ctx.Done():
-				return core.ProfileConfig{}, ctx.Err()
-			}
-		}
-	}
-	in, unlock := c.lock()
-	var attempt *probeAttempt
-	started := false
-	existing, ok := in.entries[key]
-	switch {
-	case ok && existing.kind == entryPending:
-		attempt = existing.attempt
-	case ok && existing.kind == entryFailed:
-		unlock()
-		return core.ProfileConfig{}, failedEntryError(existing.err, existing.refusal, existing.retryAt, true)
-	default:
-		def := in.definitions[key.identity]
-		attempt = c.attempt(&def, key.modelOption())
-		in.publication = nil
-		in.entries[key] = entry{kind: entryPending, attempt: attempt}
-		started = true
-	}
-	unlock()
-	if started {
-		c.spawn(key, attempt)
-		c.publish()
-	}
-	outcome, failure, ok := attempt.wait(ctx)
-	if !ok {
-		return core.ProfileConfig{}, ctx.Err()
-	}
-	if failure != nil {
-		return core.ProfileConfig{}, failedEntryError(failure.message, failure.refusal, nil, false)
-	}
-	return cloneChoices(outcome.choices), nil
 }
 
 // failedEntryError is the error a reader returns for a failed entry. A
@@ -2186,8 +2073,7 @@ func (c *ProfileCatalog) ModelOffer(id string) core.ModelOffer {
 // CachedModelEfforts is the efforts profile id offers for model when a
 // completed discovery of that model, or of the default model it is, already
 // holds them, including a confirmed empty list; false is unknown. Never
-// starts a probe. Muse is always unknown: its catalogue is read live because
-// the service changes it, so a retained answer can be stale.
+// starts a probe.
 func (c *ProfileCatalog) CachedModelEfforts(id string, model string) ([]core.SessionConfigChoice, bool) {
 	in, unlock := c.lock()
 	defer unlock()
@@ -2196,9 +2082,6 @@ func (c *ProfileCatalog) CachedModelEfforts(id string, model string) ([]core.Ses
 	}
 	profile, err := in.live.NamedProfile(id)
 	if err != nil {
-		return nil, false
-	}
-	if profile.Kind.IsMuse() {
 		return nil, false
 	}
 	identity := profile.CapabilitiesKey(id)
