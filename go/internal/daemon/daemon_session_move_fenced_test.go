@@ -1,10 +1,11 @@
 // Port of `RuntimeState::move_test_runtime` and the inline test module
 // `fenced_recovery_tests` of mj-daemon/src/daemon/session_move.rs.
 //
-// Almost every test here saves a fenced in-place Move through the controller's
-// `in_place_fixture`, `in_place_operation` and `source_recovery_operation`
-// (mj-controller's move_session/test_fixtures.rs), whose bodies are not ported
-// yet: such a test skips, naming the stub, until they are. A stub reached
+// Almost every test here saves a fenced in-place Move of the session
+// fencedRecordedSource records, through the controller's `in_place_operation`
+// and `source_recovery_operation` (mj-controller's
+// move_session/test_fixtures.rs). A test that reaches a stub of a unit not
+// ported yet skips, naming the stub, until it is. A stub reached
 // inside a lifecycle goroutine cannot be caught by `skipWhenUnported`; the
 // two tests that run the controller's own recovery watch the daemon's log for
 // that panic instead (`captureUnportedPanics`).
@@ -119,19 +120,43 @@ func fencedInPlaceFixture(t *testing.T) controller.InPlaceFixture {
 	return controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
 }
 
+// fencedRecordedSource records the session an in-place Move moves, as
+// `in_place_fixture` does, for a test that reaches only the store and the
+// daemon's recovery bookkeeping: running on the Move's source profile, with
+// both of the Move's profiles configured. Rust uses `in_place_fixture` itself,
+// which also stages a local bare worker these tests never start. The session
+// is in a Docker container instead, a target a Windows controller runs too
+// (#1291); nothing here reaches it.
+func fencedRecordedSource(t *testing.T) controller.Controller {
+	t.Helper()
+	container, err := core.ResourceName(core.LatchRelaySession)
+	fencedMustNoError(t, "name the session's container", err)
+	session := store.CheckpointTestSession(core.LatchRelaySession)
+	session.HarnessKind = core.HarnessKindClaude
+	session.LastProfile = controller.InPlaceSourceProfile
+	session.TargetTemplateID = "docker"
+	session.Target = core.TargetLocatorLocalDocker{ContainerID: container}
+	session.State = core.SessionStateRunning
+	fencedSaveSession(t, &session)
+	config := core.DefaultConfig()
+	home := t.TempDir()
+	config.Profiles[controller.InPlaceSourceProfile] = core.NewHarnessProfile(core.HarnessKindClaude, filepath.Join(home, "source"))
+	config.Profiles[controller.InPlaceDestinationProfile] = core.NewHarnessProfile(core.HarnessKindClaude, filepath.Join(home, "destination"))
+	config.Targets["docker"] = core.TargetTemplateLocalDocker{ContainerTemplate: core.ContainerTemplate{
+		Image:            core.DefaultSessionImage,
+		PullPolicy:       core.ImagePullPolicyAuto,
+		WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{},
+	}}
+	state := core.NewStateState()
+	state.Sessions.Insert(core.LatchRelaySession, session)
+	return controller.Controller{Config: config, State: state}
+}
+
 // fencedSaveFencedMove is `save_fenced_move`.
 func fencedSaveFencedMove(t *testing.T, phase core.MovePhase, queueAdmissionStarted bool) core.MoveOperation {
 	t.Helper()
-	fixture := fencedInPlaceFixture(t)
-	source := fixture.Controller.State.Sessions.GetShared(core.LatchRelaySession)
-	if source == nil {
-		t.Fatalf("the fixture has no session %s", core.LatchRelaySession)
-	}
-	session := *source
-	if err := store.SaveSession(&session); err != nil {
-		t.Fatalf("save the session: %v", err)
-	}
-	operation := controller.InPlaceOperation(&fixture.Controller, controller.InPlaceDestinationProfile)
+	source := fencedRecordedSource(t)
+	operation := controller.InPlaceOperation(&source, controller.InPlaceDestinationProfile)
 	operation.Phase = phase
 	operation.QueueAdmissionStarted = queueAdmissionStarted
 	operation.InPlaceState.FenceDispatch("store-1")
@@ -382,8 +407,8 @@ func TestSourceStopRecoveryIgnoresHistoricalMovesAndRetainedSnapshots(t *testing
 	}
 	installFencedWriter(t)
 	skipWhenUnported(t, func() {
-		fixture := fencedInPlaceFixture(t)
-		session := *fixture.Controller.State.Sessions.GetShared(core.LatchRelaySession)
+		source := fencedRecordedSource(t)
+		session := *source.State.Sessions.GetShared(core.LatchRelaySession)
 		session.State = core.SessionStateClosing
 		fencedSaveSession(t, &session)
 		operation := controller.SourceRecoveryOperation(&session)
@@ -466,11 +491,11 @@ func TestSourceStopRecoveryStaleTimerPreservesNewMove(t *testing.T) {
 	}
 	installFencedWriter(t)
 	skipWhenUnported(t, func() {
-		fixture := fencedInPlaceFixture(t)
-		session := *fixture.Controller.State.Sessions.GetShared(core.LatchRelaySession)
+		source := fencedRecordedSource(t)
+		session := *source.State.Sessions.GetShared(core.LatchRelaySession)
 		session.State = core.SessionStateClosing
 		fencedSaveSession(t, &session)
-		operation := controller.InPlaceOperation(&fixture.Controller, controller.InPlaceDestinationProfile)
+		operation := controller.InPlaceOperation(&source, controller.InPlaceDestinationProfile)
 		operation.OperationID = "move-new"
 		operation.InPlace = false
 		operation.Phase = core.MovePhaseCapturing
@@ -504,11 +529,11 @@ func TestSourceStopRecoveryRetriesAndDormantCancelWakesIt(t *testing.T) {
 	}
 	installFencedWriter(t)
 	skipWhenUnported(t, func() {
-		fixture := fencedInPlaceFixture(t)
-		session := *fixture.Controller.State.Sessions.GetShared(core.LatchRelaySession)
+		source := fencedRecordedSource(t)
+		session := *source.State.Sessions.GetShared(core.LatchRelaySession)
 		session.State = core.SessionStateClosing
 		fencedSaveSession(t, &session)
-		operation := controller.InPlaceOperation(&fixture.Controller, controller.InPlaceDestinationProfile)
+		operation := controller.InPlaceOperation(&source, controller.InPlaceDestinationProfile)
 		operation.InPlace = false
 		operation.Phase = core.MovePhaseCapturing
 		operation.Error = fencedString("unreachable source")
