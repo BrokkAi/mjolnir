@@ -6984,15 +6984,11 @@
     "Priority": {
       "in": [
         "internal/tui/actions.go",
+        "internal/tui/priority_view.go",
         "internal/tui/render_sessions.go"
       ]
     },
-    "Priority (%d)": {
-      "in": [
-        "internal/tui/priority_view.go"
-      ]
-    },
-    "Priority (%d) clearing…": {
+    "Priority · clearing…": {
       "in": [
         "internal/tui/priority_view.go"
       ]

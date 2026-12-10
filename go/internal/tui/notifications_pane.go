@@ -29,6 +29,7 @@ import (
 // their submission feedback. Make one with newNotificationsPane (Rust's
 // Default).
 type NotificationsPane struct {
+	scrollbar chat.ScrollbarDrag
 	// priority is the tabs, and each tab's active card and scroll.
 	priority priorityState
 	skipped  []SkippedCard

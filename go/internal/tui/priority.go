@@ -241,8 +241,20 @@ func (d *DashboardState) PriorityTab() PriorityTab {
 
 // SetPriorityTab shows a tab. Each tab keeps its own active card and scroll.
 func (d *DashboardState) SetPriorityTab(tab PriorityTab) {
+	if d.notifications.priority.tab != tab {
+		d.notifications.scrollbar.Clear()
+	}
 	d.notifications.priority.tab = tab
 	d.notifications.decisions.qaArmed = false
+}
+
+func (d *DashboardState) scrollPriorityTo(offset int) {
+	state := d.notifications.priority.current()
+	state.scroll = max(offset, 0)
+	state.scrollPending = true
+	state.reveal = false
+	state.revealInput = false
+	d.focus = FocusNotifications
 }
 
 // PriorityWaiting is how many cards want the person, whatever the tab: the
