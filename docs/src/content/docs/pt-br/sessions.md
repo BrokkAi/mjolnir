@@ -51,7 +51,7 @@ Uma sessão que está trabalhando, iniciando, sendo suspensa ou que já foi lida
 
 Cada aba de espaço de trabalho traz o símbolo mais urgente entre as próprias sessões e quantas delas estão sinalizadas, como em `Default !2`. Uma aba sem nada sinalizado não traz nenhum indicador. Um título de projeto recolhido e um painel Sessões minimizado trazem o mesmo indicador.
 
-`prefix+o` abre a próxima sessão que precisa de você, nessa ordem, e troca de espaço de trabalho quando a próxima está em outra aba. `prefix+a` marca todas as sessões como lidas, o que limpa apenas o motivo `✓`; perguntas, falhas e sessões inacessíveis continuam sinalizadas. Consulte [Sessões que precisam de você](/pt-br/terminal-surface/#sessions-that-need-you).
+`prefix+o` abre a próxima sessão que precisa de você, nessa ordem, e troca de espaço de trabalho quando a próxima está em outra aba. `prefix+a` marca todas as sessões como lidas, o que limpa apenas o motivo `✓`; perguntas, falhas e sessões inacessíveis continuam sinalizadas. Consulte [Sessões que precisam de você](/pt-br/terminal-surface/#sessões-que-precisam-de-você).
 
 Uma sessão parada cuja falha precisa de você permanece em Sessões até que você a retome, dispense a notificação ou a destrua. `prefix+o` seleciona a linha dela. Enter a retoma, e `.` abre as ações dela, que incluem **Dispensar a notificação** e **Destruir a sessão**.
 
