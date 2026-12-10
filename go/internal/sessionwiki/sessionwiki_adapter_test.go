@@ -832,6 +832,83 @@ func TestProjectedTranscriptRendersCompactedMjolnirToolsFromSpilledDetail(t *tes
 	}
 }
 
+// A compacted mj row before a context reset is never read: its missing
+// spill cannot fail indexing, and only retained rows index. The same
+// unreadable spill on a retained row still fails.
+func TestProjectedTranscriptSkipsDetailReadsBeforeContextBoundary(t *testing.T) {
+	defer SkipWhileBrokkSessionwikiUnported(t)
+	build := func(sessionID string, boundary bool) *MjolnirAdapter {
+		t.Helper()
+		directory := t.TempDir()
+		path := filepath.Join(directory, "mj.sqlite3")
+		record := store.TestSession(sessionID, "project")
+		if err := store.SaveSessionTo(path, &record); err != nil {
+			t.Fatalf("save the session: %v", err)
+		}
+		padding := strings.Repeat("padding ", 800)
+		transcriptItems := []*core.TranscriptItem{{
+			StableID: "tool:fetch", Position: 1, CreatedAtMs: 1000, LastChangedAtMs: 1000,
+			Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(
+				`{"toolCallId":"c1","title":"mcp__mj-agents__fetch","kind":"other","status":"completed","rawInput":{"session_id":"0123456789abcdef","path":"/repo/x","instructions":"` + padding + `"}}`))},
+		}}
+		position := uint64(1)
+		if boundary {
+			position++
+			transcriptItems = append(transcriptItems, &core.TranscriptItem{
+				StableID: core.ContextBoundaryPrefix + "clear-1", Position: position,
+				CreatedAtMs: int64(position) * 1000, LastChangedAtMs: int64(position) * 1000,
+				Body: core.TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"cleared"}`)}},
+			})
+		}
+		position++
+		transcriptItems = append(transcriptItems, &core.TranscriptItem{
+			StableID: "item:after", Position: position, LatestContentEventOrdinal: &position,
+			CreatedAtMs: int64(position) * 1000, LastChangedAtMs: int64(position) * 1000,
+			Body: core.TranscriptBodyAgent{Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"after reset"}}`)}},
+		})
+		projection := core.MaterializedSessionEmpty(sessionID)
+		projection.AppliedEventOrdinal = position
+		projection.AppliedEventDigest = strings.Repeat("a", 64)
+		projection.Transcript = transcriptItems
+		if err := store.SaveMaterializedSessionTo(path, &projection); err != nil {
+			t.Fatalf("save the projection: %v", err)
+		}
+		spilled, err := store.SpillAndTrimSettledToolsThroughFrom(path, sessionID, position)
+		if err != nil {
+			t.Fatalf("spill settled tools: %v", err)
+		}
+		if len(spilled) != 1 {
+			t.Fatalf("spilled %d rows, want the fetch row", len(spilled))
+		}
+		frame := filepath.Join(directory, "tool-details", sessionID+".mjtd")
+		if err := os.Remove(frame); err != nil {
+			t.Fatalf("remove the spill frame: %v", err)
+		}
+		adapter := adapterTestAdapterWithLive(directory, sessionID, map[string]int64{sessionID: 1})
+		adapter.databasePath = &path
+		return adapter
+	}
+
+	adapter := build("mj-before-boundary", true)
+	indexed, err := adapter.projectedTranscript("mj-before-boundary")
+	if err != nil {
+		t.Fatalf("projecting past a reset hid the row: %v", err)
+	}
+	var texts []string
+	for _, message := range indexed.messages {
+		texts = append(texts, message.Text)
+	}
+	if want := []string{"after reset"}; !reflect.DeepEqual(texts, want) {
+		t.Fatalf("got %q, want %q", texts, want)
+	}
+
+	adapter = build("mj-after-boundary", false)
+	if _, err := adapter.projectedTranscript("mj-after-boundary"); err == nil ||
+		!strings.Contains(err.Error(), "tool:fetch") {
+		t.Fatalf("retained unreadable spill error = %v, want an error naming tool:fetch", err)
+	}
+}
+
 func TestATrimmedToolRowShowsTheUnwrappedErrorMessage(t *testing.T) {
 	defer SkipWhileBrokkSessionwikiUnported(t)
 	call := json.RawMessage(`{"toolCallId":"c1","title":"Run mcp_mj-agents_fetch","kind":"other","status":"failed","rawInput":{"session_id":"0123456789abcdef","path":"/repo/x"},"content":[{"type":"content","content":{"type":"text","text":"{\n  \"message\": \"backend exploded\",\n  \"is_error\": true\n}"}}]}`)

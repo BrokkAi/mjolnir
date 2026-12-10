@@ -13,26 +13,15 @@ import (
 const sessionIDPrefixLength = 8
 
 // mjolnirSummaryTool is the Mjolnir MCP tool a summary names, when the
-// summary path may render it through the allowlist: an `mj-agents` or
-// `mj-review` tool in any harness spelling, or a bare tool name that only
-// Mjolnir has. Other `mj-*` servers (mj-memory, mj-util) keep the generic
-// rendering.
+// summary path may render it through the allowlist: only a name carrying
+// the `mj-agents` or `mj-review` server, in any harness spelling. A bare
+// tool name could be any server's (`fetch`, `request_review`), so it
+// keeps the generic rendering, as do the other `mj-*` servers
+// (mj-memory, mj-util).
 func mjolnirSummaryTool(name string) (core.MjolnirMCPTool, bool) {
-	if tool, _, ok := core.ParseMjolnirMCPToolTitle(name); ok {
-		if tool.Server == core.SubagentMCPServer || tool.Server == core.ReviewMCPServer {
-			return tool, true
-		}
-		return core.MjolnirMCPTool{}, false
-	}
-	token, _, _, ok := core.ToolTitleToken(name)
-	if !ok {
-		return core.MjolnirMCPTool{}, false
-	}
-	switch token {
-	case "spawn_orchestrator", "spawn_worker", "handback", "ask_oracle", "read_remote":
-		return core.MjolnirMCPTool{Server: core.SubagentMCPServer, Tool: token}, true
-	case "request_review", "override_review", "set_baseline":
-		return core.MjolnirMCPTool{Server: core.ReviewMCPServer, Tool: token}, true
+	if tool, _, ok := core.ParseMjolnirMCPToolTitle(name); ok &&
+		(tool.Server == core.SubagentMCPServer || tool.Server == core.ReviewMCPServer) {
+		return tool, true
 	}
 	return core.MjolnirMCPTool{}, false
 }

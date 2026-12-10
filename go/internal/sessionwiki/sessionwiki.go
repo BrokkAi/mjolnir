@@ -388,16 +388,13 @@ func (a *MjolnirAdapter) checkpointedTranscript(sessionID string) (indexedTransc
 		}
 		index.plain(item.Position, item.CreatedAtMs, role, text, notice)
 	}
-	if index.err != nil {
-		return indexedTranscript{}, index.err
-	}
 	return index.finish(snapshot.Session.SessionTitle, func(records []core.CanonicalTerminalOutput, call *acp.ToolCall) (string, bool) {
 		terminals := make([]core.TerminalOutputRecord, len(records))
 		for i := range records {
 			terminals[i] = core.TerminalOutputRecordFromCanonical(&records[i])
 		}
 		return fillToolOutput(call, terminals)
-	}), nil
+	})
 }
 
 // projectedTranscript is the conversation of a session, read from the
@@ -573,12 +570,9 @@ func projectedTranscriptOfFrom(projection *core.MaterializedSession, databasePat
 		_, notice := item.Body.(core.TranscriptBodySystem)
 		index.plain(item.Position, item.CreatedAtMs, role, text, notice)
 	}
-	if index.err != nil {
-		return indexedTranscript{}, index.err
-	}
 	return index.finish(projection.SessionTitle, func(records []core.TerminalOutputRecord, call *acp.ToolCall) (string, bool) {
 		return fillToolOutput(call, records)
-	}), nil
+	})
 }
 
 func userMessage(content []json.RawMessage) (brokksessionwiki.Role, string) {
@@ -606,6 +600,16 @@ type legacyTool struct {
 	call     acp.ToolCall
 }
 
+// pendingDetail is a retention-compacted mj-agents/mj-review row whose
+// spilled full body is read in finish(), and only when the row survives
+// the final context boundary.
+type pendingDetail struct {
+	index    int
+	stableID string
+	item     *core.TranscriptItem
+	tool     core.MjolnirMCPTool
+}
+
 // transcriptIndex visits each item once. Legacy tools with terminal links
 // are resolved after visiting the last item because standalone close-time
 // output can follow the call it belongs to. Modern summaries are complete at
@@ -615,14 +619,14 @@ type transcriptIndex[R core.TerminalRecord] struct {
 	contextStart uint64
 	terminals    *core.TerminalOutputs[R]
 	legacyTools  []legacyTool
+	// pendingDetails are the mj rows awaiting their spilled detail in
+	// finish(), resolved like legacyTools.
+	pendingDetails []pendingDetail
 	// sessionID and databasePath identify the store spilled tool detail
 	// is read from for retention-compacted mj-agents/mj-review rows; a nil
-	// databasePath means no detail reads. err is the first detail
-	// read failure, reported by the caller instead of an index built from
-	// a summary that silently dropped the call's identifiers.
+	// databasePath means no detail reads.
 	sessionID    string
 	databasePath *string
-	err          error
 }
 
 // newTranscriptIndex is Rust's TranscriptIndex::default.
@@ -693,9 +697,9 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	// tool name with the call's raw input as its arguments, so the shared
 	// allowlist renderer can keep only identifier fields. Settled rows are
 	// usually retention-compacted (rawInput gone); for those, the full
-	// body spilled beside the row carries it. A missing detail (a legacy
-	// trimmed row) is normal and indexes title-only; a read failure is
-	// recorded for the caller to report.
+	// body spilled beside the row carries it, read in finish() only for
+	// rows in the retained context. A missing detail (a legacy trimmed
+	// row) is normal and indexes title-only.
 	var mjTool core.MjolnirMCPTool
 	isMj := false
 	if title != nil {
@@ -705,37 +709,7 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 		}
 	}
 	rawInput := member("rawInput")
-	var detailCall *acp.ToolCall
-	var detailRawOutput any
-	if isMj && presentation != nil && presentation.DetailTrimmed && rawInput == nil && x.err == nil {
-		body, derr := x.readToolDetail(item)
-		if derr != nil {
-			x.err = fmt.Errorf("read the stored tool detail of session %s item %s: %w", x.sessionID, stableID, derr)
-		} else if body != nil {
-			if toolBody, ok := body.(core.TranscriptBodyTool); ok {
-				detailValue := toolBody.Call.Value()
-				if detailParsed, perr := jsonvalue.Parse(detailValue); perr == nil {
-					if object, ok := detailParsed.(jsonvalue.Object); ok {
-						rawInput, _ = object.Get("rawInput")
-						detailRawOutput, _ = object.Get("rawOutput")
-					}
-				}
-				var decoded acp.ToolCall
-				if json.Unmarshal(detailValue, &decoded) == nil {
-					detailCall = &decoded
-				}
-			}
-		}
-	}
-	sendMessage := isMj && mjTool.Server == core.SubagentMCPServer && mjTool.Tool == "send_message"
-	marshalValue := func(v any) string {
-		encoded, err := jsonvalue.Marshal(v)
-		if err != nil {
-			// Every value parsed from stored JSON encodes.
-			panic(fmt.Sprintf("encode tool value: %v", err))
-		}
-		return string(encoded)
-	}
+	needsDetail := isMj && presentation != nil && presentation.DetailTrimmed && rawInput == nil
 	name := "other"
 	if kind, ok := member("kind").(string); ok {
 		name = kind
@@ -744,63 +718,26 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	if isMj {
 		name = mjTool.Server + "." + mjTool.Tool
 		args = jsonvalue.Object{}
-		if rawInput != nil {
-			args = rawInput
-			// Codex ACP wraps the arguments in an envelope:
-			// {"server":…,"tool":…,"arguments":{…}}.
-			if object, ok := rawInput.(jsonvalue.Object); ok {
-				_, hasServer := object.Get("server")
-				_, hasTool := object.Get("tool")
-				arguments, hasArguments := object.Get("arguments")
-				if hasServer && hasTool && hasArguments {
-					if _, isObject := arguments.(jsonvalue.Object); isObject {
-						args = arguments
-					}
-				}
-			}
-		}
 	}
 	summary := brokksessionwiki.ToolSummary{
 		Name: name,
 		Args: args,
 	}
-	// A successful send_message's outcome (status/via) lives in its
-	// output, which the settled branches below do not surface from
-	// rawOutput. mjResult is the first candidate result text that
-	// actually yields an outcome, applied after the switch.
-	mjResult := ""
-	if sendMessage {
+	// Inline mj rows apply their raw input and outcome candidates after
+	// the switch; detail-needing rows defer both to finish().
+	var mjCandidates []string
+	if isMj && !needsDetail {
 		// The full call, decoded when the branches below left it
 		// undecoded: a settled inline row with a title and a compact
 		// presentation keeps its result only in content.
-		full := detailCall
-		if full == nil {
-			full = call
-		}
+		full := call
 		if full == nil {
 			var decoded acp.ToolCall
 			if json.Unmarshal(value, &decoded) == nil {
 				full = &decoded
 			}
 		}
-		var candidates []string
-		if detailRawOutput != nil {
-			candidates = append(candidates, marshalValue(detailRawOutput))
-		}
-		if rawOutput := member("rawOutput"); rawOutput != nil {
-			candidates = append(candidates, marshalValue(rawOutput))
-		}
-		if full != nil {
-			if output := transcript.ToolOutput(full, nil); output != "" {
-				candidates = append(candidates, output)
-			}
-		}
-		for _, candidate := range candidates {
-			if _, ok := brokksessionwiki.SendMessageOutcomeText(candidate); ok {
-				mjResult = candidate
-				break
-			}
-		}
+		mjCandidates = mjolnirResultCandidates(member("rawOutput"), full)
 	}
 	if settled {
 		switch {
@@ -837,9 +774,10 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 			setToolOutput(&summary, "", status == "failed" || outcome.IsError())
 		}
 	}
-	if sendMessage && summary.IsError != nil && !*summary.IsError && mjResult != "" {
-		summary.Result = mjResult
+	if isMj && !needsDetail {
+		applyMjolnirSummary(&summary, mjTool, rawInput, mjCandidates)
 	}
+	messageIndex := len(x.messages)
 	x.messages = append(x.messages, positionedMessage{
 		position: position,
 		message: brokksessionwiki.Message{
@@ -849,6 +787,69 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 			Tool: &brokksessionwiki.ToolEventSummary{Summary: summary},
 		},
 	})
+	if needsDetail {
+		x.pendingDetails = append(x.pendingDetails, pendingDetail{
+			index: messageIndex, stableID: stableID, item: item, tool: mjTool,
+		})
+	}
+}
+
+// applyMjolnirSummary puts a Mjolnir MCP call's raw input (unwrapped from
+// the Codex ACP envelope when present) on its summary as Args, and the
+// first outcome-yielding candidate as Result for a successful
+// send_message. Shared by the inline rows in tool() and the deferred
+// detail rows in finish().
+func applyMjolnirSummary(summary *brokksessionwiki.ToolSummary, tool core.MjolnirMCPTool, rawInput any, candidates []string) {
+	summary.Args = jsonvalue.Object{}
+	if rawInput != nil {
+		summary.Args = rawInput
+		// Codex ACP wraps the arguments in an envelope:
+		// {"server":…,"tool":…,"arguments":{…}}.
+		if object, ok := rawInput.(jsonvalue.Object); ok {
+			_, hasServer := object.Get("server")
+			_, hasTool := object.Get("tool")
+			arguments, hasArguments := object.Get("arguments")
+			if hasServer && hasTool && hasArguments {
+				if _, isObject := arguments.(jsonvalue.Object); isObject {
+					summary.Args = arguments
+				}
+			}
+		}
+	}
+	if tool.Server == core.SubagentMCPServer && tool.Tool == "send_message" &&
+		summary.IsError != nil && !*summary.IsError {
+		for _, candidate := range candidates {
+			if _, ok := brokksessionwiki.SendMessageOutcomeText(candidate); ok {
+				summary.Result = candidate
+				break
+			}
+		}
+	}
+}
+
+// mjolnirResultCandidates is the ordered result texts an outcome may
+// come from: the serialized raw output, then the call's shown output.
+func mjolnirResultCandidates(rawOutput any, full *acp.ToolCall) []string {
+	var candidates []string
+	if rawOutput != nil {
+		candidates = append(candidates, mustMarshalToolValue(rawOutput))
+	}
+	if full != nil {
+		if output := transcript.ToolOutput(full, nil); output != "" {
+			candidates = append(candidates, output)
+		}
+	}
+	return candidates
+}
+
+// mustMarshalToolValue encodes a value parsed from stored JSON, which
+// always encodes.
+func mustMarshalToolValue(v any) string {
+	encoded, err := jsonvalue.Marshal(v)
+	if err != nil {
+		panic(fmt.Sprintf("encode tool value: %v", err))
+	}
+	return string(encoded)
 }
 
 // readToolDetail reads one row's spilled full tool body. A nil body and
@@ -861,9 +862,11 @@ func (x *transcriptIndex[R]) readToolDetail(item *core.TranscriptItem) (core.Tra
 	return store.ReadStoredToolDetailFrom(*x.databasePath, x.sessionID, item)
 }
 
-// finish resolves the legacy tools with legacyOutput and keeps the messages
-// after the last context boundary.
-func (x *transcriptIndex[R]) finish(title *string, legacyOutput func(records []R, call *acp.ToolCall) (string, bool)) indexedTranscript {
+// finish resolves the legacy tools with legacyOutput and the deferred
+// mj details, and keeps the messages after the last context boundary. A
+// detail read failure for a retained row is reported; rows this context
+// reset hid are never read.
+func (x *transcriptIndex[R]) finish(title *string, legacyOutput func(records []R, call *acp.ToolCall) (string, bool)) (indexedTranscript, error) {
 	inContext := func(position uint64) bool { return x.contextStart == 0 || position > x.contextStart }
 	for i := range x.legacyTools {
 		legacy := &x.legacyTools[i]
@@ -874,6 +877,42 @@ func (x *transcriptIndex[R]) finish(title *string, legacyOutput func(records []R
 		if event, ok := entry.message.Tool.(*brokksessionwiki.ToolEventSummary); ok {
 			output, isError := legacyOutput(x.terminals.ForTool(legacy.stableID), &legacy.call)
 			setToolOutput(&event.Summary, output, isError)
+			entry.message.Text = brokksessionwiki.RenderSummary(&event.Summary)
+		}
+	}
+	for i := range x.pendingDetails {
+		pending := &x.pendingDetails[i]
+		entry := &x.messages[pending.index]
+		if !inContext(entry.position) {
+			continue
+		}
+		body, err := x.readToolDetail(pending.item)
+		if err != nil {
+			return indexedTranscript{}, fmt.Errorf("read the stored tool detail of session %s item %s: %w", x.sessionID, pending.stableID, err)
+		}
+		if body == nil {
+			continue
+		}
+		toolBody, ok := body.(core.TranscriptBodyTool)
+		if !ok {
+			continue
+		}
+		detailValue := toolBody.Call.Value()
+		var rawInput, detailRawOutput any
+		if detailParsed, perr := jsonvalue.Parse(detailValue); perr == nil {
+			if object, ok := detailParsed.(jsonvalue.Object); ok {
+				rawInput, _ = object.Get("rawInput")
+				detailRawOutput, _ = object.Get("rawOutput")
+			}
+		}
+		var detailCall *acp.ToolCall
+		var decoded acp.ToolCall
+		if json.Unmarshal(detailValue, &decoded) == nil {
+			detailCall = &decoded
+		}
+		if event, ok := entry.message.Tool.(*brokksessionwiki.ToolEventSummary); ok {
+			applyMjolnirSummary(&event.Summary, pending.tool, rawInput,
+				mjolnirResultCandidates(detailRawOutput, detailCall))
 			entry.message.Text = brokksessionwiki.RenderSummary(&event.Summary)
 		}
 	}
@@ -890,7 +929,7 @@ func (x *transcriptIndex[R]) finish(title *string, legacyOutput func(records []R
 			messages = append(messages, entry.message)
 		}
 	}
-	return indexedTranscript{messages: messages, title: title, lastActivity: lastActivity}
+	return indexedTranscript{messages: messages, title: title, lastActivity: lastActivity}, nil
 }
 
 func fillToolOutput(call *acp.ToolCall, terminals []core.TerminalOutputRecord) (string, bool) {

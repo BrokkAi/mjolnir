@@ -19,71 +19,70 @@ func TestMjolnirToolSummariesRenderAllowlistedIdentifiers(t *testing.T) {
 	}
 	cases := []struct {
 		server, tool, args, want string
-		bare                     bool
 	}{
 		{core.SubagentMCPServer, "spawn_orchestrator",
 			`{"task_name":"plan-x","target":"remote-1","repos":["r1","r2"],"instructions":"SENTINEL-INSTRUCTIONS"}`,
-			"mj-agents.spawn_orchestrator(plan-x, remote-1, r1, r2)", true},
+			"mj-agents.spawn_orchestrator(plan-x, remote-1, r1, r2)"},
 		{core.SubagentMCPServer, "spawn_worker",
 			`{"task_name":"fix-parser","task_type":"straightforward","working_directory":"/repo/sub","instructions":"SENTINEL-INSTRUCTIONS"}`,
-			"mj-agents.spawn_worker(fix-parser, straightforward, /repo/sub)", true},
+			"mj-agents.spawn_worker(fix-parser, straightforward, /repo/sub)"},
 		{core.SubagentMCPServer, "fetch",
 			`{"session_id":"0123456789abcdef","path":"/tmp/out.txt","ls":true,"instructions":"SENTINEL-INSTRUCTIONS"}`,
-			"mj-agents.fetch(01234567, /tmp/out.txt, ls)", false},
+			"mj-agents.fetch(01234567, /tmp/out.txt, ls)"},
 		{core.SubagentMCPServer, "fetch",
 			`{"session_id":"0123456789abcdef","path":"/tmp/out.txt"}`,
-			"mj-agents.fetch(01234567, /tmp/out.txt)", false},
+			"mj-agents.fetch(01234567, /tmp/out.txt)"},
 		{core.SubagentMCPServer, "read_remote",
 			`{"session_id":"0123456789abcdef","path":"/repo/big.go","start_line":120,"end_line":240,"byte_offset":999999,"instructions":"SENTINEL-INSTRUCTIONS"}`,
-			"mj-agents.read_remote(01234567, /repo/big.go, 120, 240)", true},
+			"mj-agents.read_remote(01234567, /repo/big.go, 120, 240)"},
 		{core.SubagentMCPServer, "read_remote",
 			`{"session_id":"0123456789abcdef","path":"/repo/big.go","start_line":"120","byte_offset":999999}`,
-			"mj-agents.read_remote(01234567, /repo/big.go)", true},
+			"mj-agents.read_remote(01234567, /repo/big.go)"},
 		{core.SubagentMCPServer, "close",
 			`{"child_session_id":"abcdef0123456789","instructions":"SENTINEL-INSTRUCTIONS"}`,
-			"mj-agents.close(abcdef01)", false},
+			"mj-agents.close(abcdef01)"},
 		{core.SubagentMCPServer, "append_decision_context",
 			`{"decision_id":"dec-1","evidence":[{"type":"markdown","text":"SENTINEL-EVIDENCE"}]}`,
-			"mj-agents.append_decision_context(dec-1)", false},
+			"mj-agents.append_decision_context(dec-1)"},
 		{core.SubagentMCPServer, "withdraw_decision",
 			`{"decision_id":"dec-2","instructions":"SENTINEL-INSTRUCTIONS"}`,
-			"mj-agents.withdraw_decision(dec-2)", false},
+			"mj-agents.withdraw_decision(dec-2)"},
 		{core.SubagentMCPServer, "list_agents",
 			`{"instructions":"SENTINEL-INSTRUCTIONS"}`,
-			"mj-agents.list_agents()", false},
+			"mj-agents.list_agents()"},
 		{core.SubagentMCPServer, "list_targets",
 			`{"instructions":"SENTINEL-INSTRUCTIONS"}`,
-			"mj-agents.list_targets()", false},
+			"mj-agents.list_targets()"},
 		{core.SubagentMCPServer, "propose_decision",
 			`{"headline":"SENTINEL-HEADLINE","options":[{"label":"x"}]}`,
-			"mj-agents.propose_decision()", false},
+			"mj-agents.propose_decision()"},
 		{core.SubagentMCPServer, "handback",
 			`{"message":"SENTINEL-REPORT"}`,
-			"mj-agents.handback()", true},
+			"mj-agents.handback()"},
 		{core.SubagentMCPServer, "ask_oracle",
 			`{"message":"SENTINEL-ORACLE"}`,
-			"mj-agents.ask_oracle()", true},
+			"mj-agents.ask_oracle()"},
 		{core.SubagentMCPServer, "bogus_tool",
 			`{"message":"SENTINEL-UNKNOWN","path":"/sentinel-unknown"}`,
-			"mj-agents.bogus_tool()", false},
+			"mj-agents.bogus_tool()"},
 		{core.ReviewMCPServer, "request_review",
 			`{"paths":["/repo/a","/repo/b"],"base":"default","instructions":"SENTINEL-INSTRUCTIONS"}`,
-			"mj-review.request_review(/repo/a, /repo/b, base=default)", true},
+			"mj-review.request_review(/repo/a, /repo/b, base=default)"},
 		{core.ReviewMCPServer, "request_review",
 			`{"paths":["/repo/a"]}`,
-			"mj-review.request_review(/repo/a)", true},
+			"mj-review.request_review(/repo/a)"},
 		{core.ReviewMCPServer, "set_baseline",
 			`{"path":"/repo/a","commit":"abc1234","instructions":"SENTINEL-INSTRUCTIONS"}`,
-			"mj-review.set_baseline(/repo/a, abc1234)", true},
+			"mj-review.set_baseline(/repo/a, abc1234)"},
 		{core.ReviewMCPServer, "override_review",
 			`{"path":"/repo/a","overrides":[{"finding":"SENTINEL-FINDING","reason":"SENTINEL-REASON"},{"finding":"x","reason":"y"}]}`,
-			"mj-review.override_review(/repo/a, 2 overrides)", true},
+			"mj-review.override_review(/repo/a, 2 overrides)"},
 		{core.ReviewMCPServer, "override_review",
 			`{"overrides":[{"finding":"SENTINEL-FINDING","reason":"SENTINEL-REASON"}]}`,
-			"mj-review.override_review(1 override)", true},
+			"mj-review.override_review(1 override)"},
 		{core.ReviewMCPServer, "bogus_tool",
 			`{"message":"SENTINEL-UNKNOWN"}`,
-			"mj-review.bogus_tool()", false},
+			"mj-review.bogus_tool()"},
 	}
 	for _, c := range cases {
 		underscore := strings.ReplaceAll(c.server, "-", "_")
@@ -102,9 +101,6 @@ func TestMjolnirToolSummariesRenderAllowlistedIdentifiers(t *testing.T) {
 		if c.tool != "bogus_tool" {
 			// dsh-acp's spaced spelling resolves only known tools.
 			spellings = append(spellings, "mcp  "+c.server+"  "+strings.ReplaceAll(c.tool, "_", " "))
-		}
-		if c.bare {
-			spellings = append(spellings, c.tool)
 		}
 		for _, name := range spellings {
 			summary := summaryOf(name, summaryJSON(t, c.args), summaryStrPtr("done"), summaryBoolPtr(false))
@@ -132,6 +128,12 @@ func TestOtherMjolnirServersKeepGenericRendering(t *testing.T) {
 	// qualifies it: `fetch` without its server renders as it always has.
 	summary = summaryOf("fetch", summaryJSON(t, `{"path":"/x"}`), summaryStrPtr("done"), summaryBoolPtr(false))
 	if got, want := RenderSummary(&summary), "→ fetch(/x) ⇒ ok · 1 line"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	// A foreign server's colliding tool name is not relabeled: only a
+	// name carrying the mj-agents/mj-review server renders allowlisted.
+	summary = summaryOf("request_review", summaryJSON(t, `{"paths":["/github/repo"],"base":"default"}`), summaryStrPtr("done"), summaryBoolPtr(false))
+	if got, want := RenderSummary(&summary), "→ request_review(default) ⇒ ok · 1 line"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	// dsh-acp's spaced spelling carries its path argument in the title;
