@@ -211,6 +211,12 @@ func TestReadCodexProviderCacheTracksContentsAndClones(t *testing.T) {
 	if _, err = ReadCodexProvider(home, &overlay); err == nil {
 		t.Fatal("expected parse error")
 	}
+	codexProviderCache.RLock()
+	_, errCached := codexProviderCache.entries[makeCodexProviderCacheKey(home, &overlay)]
+	codexProviderCache.RUnlock()
+	if errCached {
+		t.Fatal("parse error must not be cached")
+	}
 	write(base, "model_provider = \"openai\"\n")
 	p, err = ReadCodexProvider(home, &overlay)
 	if err != nil || p.ID() != "ollama" {
@@ -227,18 +233,19 @@ func TestReadCodexProviderCacheTracksContentsAndClones(t *testing.T) {
 	if secretCached {
 		t.Fatal("inline bearer token provider must not be cached")
 	}
-	if err := os.Remove(over); err != nil {
-		t.Fatal(err)
-	}
 	otherHome := t.TempDir()
 	write(filepath.Join(otherHome, "config.toml"), "model_provider = \"ollama\"\n")
 	if _, err = ReadCodexProvider(otherHome, nil); err != nil {
 		t.Fatal(err)
 	}
+	RetainCodexProviderCache(map[string]HarnessProfile{
+		"other": {Kind: HarnessKindCodex, Home: otherHome},
+	})
 	codexProviderCache.RLock()
-	_, removedStillCached := codexProviderCache.entries[codexProviderCacheKey{home: home, hasOverlay: true, overlay: overlay}]
+	_, removedStillCached := codexProviderCache.entries[makeCodexProviderCacheKey(home, &overlay)]
+	_, keptStillCached := codexProviderCache.entries[codexProviderCacheKey{home: otherHome}]
 	codexProviderCache.RUnlock()
-	if removedStillCached {
-		t.Fatal("removed overlay remained cached after subsequent cache write")
+	if removedStillCached || !keptStillCached {
+		t.Fatalf("retain mismatch: removed=%v kept=%v", removedStillCached, keptStillCached)
 	}
 }

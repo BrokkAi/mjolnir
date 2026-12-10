@@ -479,21 +479,27 @@ type codexProviderCacheKey struct {
 }
 
 type codexProviderCacheEntry struct {
-	gen            uint64
 	hasBase        bool
 	baseSum        [32]byte
 	hasOverlayText bool
 	overlaySum     [32]byte
 	desc           string
 	provider       *CodexProvider
-	err            error
 }
 
 var codexProviderCache = struct {
 	sync.RWMutex
-	nextGen uint64
-	entries map[codexProviderCacheKey]codexProviderCacheEntry
+	retainGen uint64
+	entries   map[codexProviderCacheKey]codexProviderCacheEntry
 }{entries: make(map[codexProviderCacheKey]codexProviderCacheEntry)}
+
+func makeCodexProviderCacheKey(home string, overlay *string) codexProviderCacheKey {
+	key := codexProviderCacheKey{home: home, hasOverlay: overlay != nil}
+	if overlay != nil {
+		key.overlay = *overlay
+	}
+	return key
+}
 
 func codexProviderHasInlineSecret(p *CodexProvider) bool {
 	if p == nil {
@@ -509,47 +515,26 @@ func codexProviderHasInlineSecret(p *CodexProvider) bool {
 	}
 }
 
-func codexProviderSourcePresent(key codexProviderCacheKey) bool {
-	path := filepath.Join(key.home, "config.toml")
-	if key.hasOverlay {
-		path = filepath.Join(key.home, key.overlay+OverlaySuffix)
-	}
-	_, err := os.Stat(path)
-	return !errors.Is(err, fs.ErrNotExist)
-}
-
 func deleteCodexProviderCacheKey(key codexProviderCacheKey) {
 	codexProviderCache.Lock()
 	delete(codexProviderCache.entries, key)
 	codexProviderCache.Unlock()
 }
 
-func pruneMissingCodexProviderCacheKeys(skip codexProviderCacheKey) {
-	type candidate struct {
-		key codexProviderCacheKey
-		gen uint64
-	}
-	codexProviderCache.RLock()
-	var candidates []candidate
-	for k, v := range codexProviderCache.entries {
-		if k != skip {
-			candidates = append(candidates, candidate{key: k, gen: v.gen})
+// RetainCodexProviderCache drops cached entries for Codex profiles no longer
+// present in profiles, tying cache lifetime to the installed configuration.
+func RetainCodexProviderCache(profiles map[string]HarnessProfile) {
+	keep := make(map[codexProviderCacheKey]struct{}, len(profiles))
+	for _, profile := range profiles {
+		if profile.Kind == HarnessKindCodex {
+			keep[makeCodexProviderCacheKey(profile.Home, profile.CodexProfile)] = struct{}{}
 		}
-	}
-	codexProviderCache.RUnlock()
-	var stale []candidate
-	for _, c := range candidates {
-		if !codexProviderSourcePresent(c.key) {
-			stale = append(stale, c)
-		}
-	}
-	if len(stale) == 0 {
-		return
 	}
 	codexProviderCache.Lock()
-	for _, c := range stale {
-		if current, ok := codexProviderCache.entries[c.key]; ok && current.gen == c.gen {
-			delete(codexProviderCache.entries, c.key)
+	codexProviderCache.retainGen++
+	for key := range codexProviderCache.entries {
+		if _, ok := keep[key]; !ok {
+			delete(codexProviderCache.entries, key)
 		}
 	}
 	codexProviderCache.Unlock()
@@ -590,10 +575,11 @@ func cloneCodexProvider(p *CodexProvider) *CodexProvider {
 }
 
 func ReadCodexProvider(home string, overlay *string) (*CodexProvider, error) {
-	key := codexProviderCacheKey{home: home, hasOverlay: overlay != nil}
-	if overlay != nil {
-		key.overlay = *overlay
-	}
+	key := makeCodexProviderCacheKey(home, overlay)
+	codexProviderCache.RLock()
+	startGen := codexProviderCache.retainGen
+	cached, ok := codexProviderCache.entries[key]
+	codexProviderCache.RUnlock()
 	files, err := ConfigFilesRead(home, overlay)
 	if err != nil {
 		deleteCodexProviderCacheKey(key)
@@ -607,37 +593,25 @@ func ReadCodexProvider(home string, overlay *string) (*CodexProvider, error) {
 		entry.hasOverlayText = true
 		entry.overlaySum = sha256.Sum256([]byte(*files.Overlay.Text))
 	}
-	if (!key.hasOverlay && !entry.hasBase) || (key.hasOverlay && !entry.hasOverlayText) {
-		deleteCodexProviderCacheKey(key)
-		text, err := files.Layer(home)
-		if err != nil || text == nil {
-			return nil, err
-		}
-		return ParseConfig(*text, entry.desc)
-	}
-	codexProviderCache.RLock()
-	cached, ok := codexProviderCache.entries[key]
-	codexProviderCache.RUnlock()
 	if ok && entry.hasBase == cached.hasBase && entry.baseSum == cached.baseSum && entry.hasOverlayText == cached.hasOverlayText && entry.overlaySum == cached.overlaySum && entry.desc == cached.desc {
-		return cloneCodexProvider(cached.provider), cached.err
+		return cloneCodexProvider(cached.provider), nil
 	}
 	text, err := files.Layer(home)
 	var provider *CodexProvider
 	if err == nil && text != nil {
 		provider, err = ParseConfig(*text, entry.desc)
 	}
-	if codexProviderHasInlineSecret(provider) {
+	if err != nil || (!key.hasOverlay && !entry.hasBase) || (key.hasOverlay && !entry.hasOverlayText) || codexProviderHasInlineSecret(provider) {
 		deleteCodexProviderCacheKey(key)
 		return provider, err
 	}
-	entry.provider, entry.err = cloneCodexProvider(provider), err
+	entry.provider = cloneCodexProvider(provider)
 	codexProviderCache.Lock()
-	codexProviderCache.nextGen++
-	entry.gen = codexProviderCache.nextGen
-	codexProviderCache.entries[key] = entry
+	if codexProviderCache.retainGen == startGen {
+		codexProviderCache.entries[key] = entry
+	}
 	codexProviderCache.Unlock()
-	pruneMissingCodexProviderCacheKeys(key)
-	return cloneCodexProvider(provider), err
+	return cloneCodexProvider(provider), nil
 }
 
 // ParseConfig parses the text of a Codex `config.toml`. path names it in
