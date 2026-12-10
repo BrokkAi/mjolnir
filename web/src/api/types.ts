@@ -2087,3 +2087,27 @@ export interface SessionUsageReport {
   quota_projections?: { profile_id: string; window_label: string; is_short_window?: boolean; is_weekly_window?: boolean; remaining_percent: number; resets_at_epoch_seconds: number | null; observed_pct_per_hour: number | null; sustainable_pct_per_hour: number | null; pace_ratio: number | null; projected_exhaustion_epoch_seconds: number | null }[];
   cost_usd_ticks: CostUsdTicks;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Phone access and dictation (signed-in viewers only)                        */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * How another device reaches this daemon's Web UI (`client.WebViewerAccess`,
+ * externally tagged). `Ready.qr_login_url` signs a device in by itself and is
+ * present only when the Web UI is served over HTTPS; `viewer_code` is the
+ * six-digit code the sign-in page asks for.
+ */
+export type WebViewerAccess =
+  | 'Starting'
+  | {
+      Ready: {
+        viewer_url: string;
+        viewer_code: string;
+        qr_login_url: string | null;
+        /** Why the Web UI is not reachable from other devices, when it is not. */
+        fallback_reason: string | null;
+      };
+    }
+  | { Failed: { address: string; message: string; port_conflict: boolean } }
+  | { Unavailable: string };

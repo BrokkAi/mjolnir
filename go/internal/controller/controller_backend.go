@@ -7,6 +7,8 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +20,48 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+// SessionTerminalProcess is the process that gives a person an interactive
+// login shell in the session's working directory at its target, ready to be
+// started on a pseudo-terminal. An SSH target's process runs as one session
+// on the shared connection, which executor opens when it is not up; nothing
+// here reads the process's output, so the session carries no start marker.
+func (c *Controller) SessionTerminalProcess(sessionID string, executor core.CommandExecutor) (*exec.Cmd, error) {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil, errors.New("session is missing")
+	}
+	if session.Target == nil {
+		return nil, errors.New("target is still starting")
+	}
+	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
+	if err != nil {
+		return nil, err
+	}
+	launch, err := c.currentWorkerLaunchConfig(sessionID, &backend)
+	if err != nil {
+		return nil, err
+	}
+	command, err := core.LocatorTerminalCommand(&backend, sessionID, launch.Cwd)
+	if err != nil {
+		return nil, err
+	}
+	var walk core.SshWalk
+	leased, err := command.OpenSSHSessionWithoutMarker(executor, &walk)
+	if err != nil {
+		return nil, err
+	}
+	process := buildStdCommand(leased.Command())
+	// The agent the person's own login session is using, as every other ssh
+	// child of the daemon gets.
+	if socket, ok := core.SSHChildSocket(leased.Command()); ok {
+		if process.Env == nil {
+			process.Env = os.Environ()
+		}
+		process.Env = append(process.Env, "SSH_AUTH_SOCK="+socket)
+	}
+	return process, nil
+}
 
 // Inspect the actual execution checkout in a background worker.
 func (c *Controller) SessionWorkingContext(sessionID string, executor core.CommandExecutor) (string, string, error) {

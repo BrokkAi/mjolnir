@@ -2,7 +2,7 @@
 // operating-system integration. Everything about sessions lives in the
 // renderer and the daemon; this file owns only what a browser tab cannot do.
 
-import { app, BrowserWindow, ipcMain, Menu, net, Notification, protocol, safeStorage, session, shell, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, net, Notification, protocol, safeStorage, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { autoUpdater } from 'electron-updater';
@@ -103,10 +103,20 @@ const CONTENT_TYPES: Record<string, string> = {
 
 // The same policy the daemon serves its viewer with: nothing inline, nothing
 // from another origin. Daemon calls are same-origin because they go through
-// this protocol.
+// this protocol. The one addition is that the window may frame its own pages,
+// which is how it embeds the terminal.
 const CONTENT_SECURITY_POLICY =
   "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; " +
-  "connect-src 'self'; media-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  "connect-src 'self'; media-src 'self' blob:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+// The terminal frame draws with xterm.js, which writes inline styles, so it
+// is a document of its own with its own policy: the window, which renders
+// transcripts and tool output, keeps the strict one. Inline styles can load
+// nothing here either, since images and fonts are same-origin only.
+const TERMINAL_DOCUMENT = 'terminal.html';
+const TERMINAL_CONTENT_SECURITY_POLICY =
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; " +
+  "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 async function serveRenderer(pathname: string): Promise<Response> {
   const relative = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1));
@@ -117,7 +127,7 @@ async function serveRenderer(pathname: string): Promise<Response> {
     return new Response(new Uint8Array(body), {
       headers: {
         'content-type': CONTENT_TYPES[extname(file)] ?? 'application/octet-stream',
-        'content-security-policy': CONTENT_SECURITY_POLICY,
+        'content-security-policy': relative === TERMINAL_DOCUMENT ? TERMINAL_CONTENT_SECURITY_POLICY : CONTENT_SECURITY_POLICY,
         'x-content-type-options': 'nosniff',
         // Hashed bundles never change; the page itself is read fresh.
         'cache-control': relative.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-store',
@@ -199,6 +209,8 @@ function buildMenu(): Menu {
         { type: 'separator' },
         // macOS keeps Settings in the application menu.
         ...(mac ? [] : [settings, { type: 'separator' } as MenuItemConstructorOptions]),
+        { label: 'Open on Your Phone…', click: command('phone') },
+        { type: 'separator' },
         mac ? { role: 'close' } : { role: 'quit' },
       ],
     },
@@ -210,6 +222,8 @@ function buildMenu(): Menu {
         { label: 'Toggle Sidebar', accelerator: 'CmdOrCtrl+B', click: command('toggle-sidebar') },
         { label: 'Toggle Changes Panel', accelerator: 'CmdOrCtrl+D', click: command('toggle-panel') },
         { label: 'Toggle Split View', accelerator: 'CmdOrCtrl+\\', click: command('toggle-split') },
+        { label: 'Toggle Terminal', accelerator: 'Ctrl+`', click: command('toggle-terminal') },
+        { label: 'Start or Stop Dictation', accelerator: 'CmdOrCtrl+Shift+M', click: command('dictate') },
         { type: 'separator' },
         { role: 'resetZoom' },
         { role: 'zoomIn' },
@@ -326,6 +340,13 @@ function registerIpc(): void {
   ipcMain.on('mj:attention', (_event, count: unknown) => {
     if (typeof count === 'number' && Number.isFinite(count)) app.setBadgeCount(Math.max(0, Math.floor(count)));
   });
+  ipcMain.on('mj:terminal-focus', (_event, focused: unknown) => {
+    // While the terminal has the keyboard, Ctrl+D, Ctrl+B, Ctrl+K and Ctrl+N
+    // are the shell's, not the menu's. macOS needs none of this: its menu
+    // shortcuts use Command, which a shell does not, and copy and paste there
+    // are menu shortcuts the terminal must keep.
+    if (process.platform !== 'darwin') window?.webContents.setIgnoreMenuShortcuts(focused === true);
+  });
   ipcMain.on('mj:notify', (_event, input: unknown) => {
     const { title, body, sessionId } = (input ?? {}) as { title?: unknown; body?: unknown; sessionId?: unknown };
     if (typeof title !== 'string' || typeof body !== 'string' || typeof sessionId !== 'string') return;
@@ -383,7 +404,14 @@ if (!app.requestSingleInstanceLock()) {
     // the microphone. Everything else a page could ask for is refused.
     const allowed = new Set(['clipboard-read', 'clipboard-sanitized-write', 'notifications', 'media']);
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => {
-      callback(contents.getURL().startsWith(APP_ORIGIN + '/') && allowed.has(permission));
+      const granted = contents.getURL().startsWith(APP_ORIGIN + '/') && allowed.has(permission);
+      // macOS asks the person once whether this app may use the microphone;
+      // until they answer yes, granting it to the page records silence.
+      if (granted && permission === 'media' && process.platform === 'darwin') {
+        void systemPreferences.askForMediaAccess('microphone').then(callback, () => callback(false));
+        return;
+      }
+      callback(granted);
     });
     registerIpc();
     Menu.setApplicationMenu(buildMenu());
