@@ -2148,12 +2148,12 @@ type RelaySnapshot struct {
 	MailboxHookLease *MailboxHookLease `json:"mailbox_hook_lease,omitempty"`
 	// Recently delivered event keys and their journal ordinals. Pending keys
 	// remain represented by PendingMailboxEvents until delivery. Child finish
-	// report keys are pinned outside the RelayRetryIDRetention window until
+	// report keys with pin IDs are pinned outside the RelayRetryIDRetention window until
 	// a FinishedKeysRetired observation releases them.
 	DeliveredMailboxEventKeys map[string]uint64 `json:"delivered_mailbox_event_keys,omitempty"`
 	// Delivered child finish report keys the daemon has settled, sorted. They
 	// age out of the rolling window like ordinary keys. A snapshot without
-	// this field pins every delivered finish key.
+	// this field leaves identified finish keys pinned.
 	ReleasedFinishedKeys []string          `json:"released_finished_keys,omitempty"`
 	FinishedKeyPins      map[string]string `json:"finished_key_pins,omitempty"`
 	// Mailbox context already claimed for a prompt that has not yet reached

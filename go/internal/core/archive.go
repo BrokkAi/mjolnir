@@ -1330,12 +1330,12 @@ type CanonicalMailbox struct {
 	// DeliveredEventKeys are recently delivered event keys and the journal
 	// ordinal of their delivery. A producer that retries one is acknowledged
 	// without a second delivery; this is the worker's only deduplication
-	// record for mail. Child finish report keys stay here, outside the
+	// record for mail. Identified child finish report keys stay here, outside the
 	// RelayRetryIDRetention window, until the daemon retires them.
 	DeliveredEventKeys map[string]uint64 `json:"delivered_event_keys,omitempty"`
 	// ReleasedFinishedKeys are the delivered child finish report keys the
 	// daemon has already settled, sorted; they age out with the rolling
-	// window. Absent in older archives, which pin every delivered finish key.
+	// window. Absent in older archives, whose ID-less finishes use the rolling window.
 	ReleasedFinishedKeys []string          `json:"released_finished_keys,omitempty"`
 	FinishedKeyPins      map[string]string `json:"finished_key_pins,omitempty"`
 	// PromptContexts is mail already rendered into the hidden context of a
@@ -1465,7 +1465,7 @@ func (m *CanonicalMailbox) Validate() error {
 	if !slices.IsSorted(m.ReleasedFinishedKeys) || len(slices.Compact(slices.Clone(m.ReleasedFinishedKeys))) != len(m.ReleasedFinishedKeys) {
 		return errors.New("archived mailbox released finish keys are not sorted and unique")
 	}
-	if RollingDeliveredMailboxKeyCount(m.DeliveredEventKeys)+len(m.ReleasedFinishedKeys) > RelayRetryIDRetention {
+	if RollingDeliveredMailboxKeyCount(m.DeliveredEventKeys, m.FinishedKeyPins, m.ReleasedFinishedKeys) > RelayRetryIDRetention {
 		return errors.New("archived mailbox retains more unpinned delivered keys than a worker keeps")
 	}
 	for _, commandID := range slices.Sorted(maps.Keys(m.PromptContexts)) {

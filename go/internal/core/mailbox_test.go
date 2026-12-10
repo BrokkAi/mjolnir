@@ -550,3 +550,65 @@ func TestFinishedPinBatchEvictionKeepsAliasesAndOldestOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestClearedAndLegacyFinishReceiptsUseRollingRetention(t *testing.T) {
+	snapshot := NewRelaySnapshot("clear-finish")
+	const legacy = "subagent-finished-legacy"
+	const pending = "subagent-finished-pending"
+	const leased = "subagent-finished-leased"
+	const pinned = "subagent-finished-pinned"
+	snapshot.DeliveredMailboxEventKeys = map[string]uint64{legacy: 1, pinned: 1}
+	snapshot.FinishedKeyPins = map[string]string{pinned: "pin-1"}
+	snapshot.PendingMailboxEvents = []MailboxEvent{{Key: pending}}
+	snapshot.MailboxHookLease = &MailboxHookLease{LeaseID: "lease", Events: []MailboxEvent{{Key: leased}}}
+	applyContextCleared(&snapshot, &RelayCommandOutcomeContextCleared{NativeSessionID: "new"}, 2)
+	for _, key := range []string{pending, leased, legacy} {
+		if _, ok := snapshot.DeliveredMailboxEventKeys[key]; !ok {
+			t.Fatalf("%s was not deduplicated", key)
+		}
+	}
+	if !snapshot.HasPinnedFinishedKeys() || len(snapshot.PinnedFinishedKeys()) != 1 {
+		t.Fatal("identified pin missing")
+	}
+	for i := 0; i < RelayRetryIDRetention; i++ {
+		retainDeliveredMailboxEventKeys(&snapshot, []string{fmt.Sprintf("ordinary-%04d", i)}, uint64(i+3))
+	}
+	for _, key := range []string{pending, leased, legacy} {
+		if _, ok := snapshot.DeliveredMailboxEventKeys[key]; ok {
+			t.Fatalf("ID-less %s did not expire", key)
+		}
+	}
+	if _, ok := snapshot.DeliveredMailboxEventKeys[pinned]; !ok {
+		t.Fatal("identified pin expired")
+	}
+	if got := snapshot.MatchingFinishedKeyPins([]FinishedKeyPin{{EventKey: pinned, PinID: "wrong"}}); len(got) != 0 {
+		t.Fatal("mismatched pin matched")
+	}
+	keys := snapshot.MatchingFinishedKeyPins([]FinishedKeyPin{{EventKey: pinned, PinID: "pin-1"}})
+	if len(keys) != 1 {
+		t.Fatal("matching pin refused")
+	}
+	snapshot.ApplyFinishedKeysRetired(keys)
+	if _, ok := snapshot.DeliveredMailboxEventKeys[pinned]; ok {
+		t.Fatal("retired oldest pin did not expire")
+	}
+}
+
+func TestArchivedMailboxCountsIDLessFinishedReceipts(t *testing.T) {
+	mailbox := CanonicalMailbox{DeliveredEventKeys: map[string]uint64{}, FinishedKeyPins: map[string]string{}}
+	for i := 0; i < RelayRetryIDRetention+1; i++ {
+		mailbox.DeliveredEventKeys[fmt.Sprintf("subagent-finished-%04d", i)] = uint64(i + 1)
+	}
+	if err := mailbox.Validate(); err == nil {
+		t.Fatal("oversized rolling ID-less receipts accepted")
+	}
+	key := "subagent-finished-0000"
+	mailbox.FinishedKeyPins[key] = "pin-1"
+	if err := mailbox.Validate(); err != nil {
+		t.Fatalf("identified pin counted in rolling window: %v", err)
+	}
+	mailbox.ReleasedFinishedKeys = []string{key}
+	if err := mailbox.Validate(); err == nil {
+		t.Fatal("released pin not counted in rolling window")
+	}
+}

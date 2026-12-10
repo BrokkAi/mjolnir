@@ -72,17 +72,13 @@ func releasedFinishedKeySet(keys []string) map[string]struct{} {
 // its original delivery ordinal like any other key.
 func trimDeliveredMailboxEventKeys(snapshot *RelaySnapshot, released map[string]struct{}) {
 	delivered := snapshot.DeliveredMailboxEventKeys
-	pinned := func(key string) bool {
-		_, isReleased := released[key]
-		return IsSubagentFinishedKey(key) && !isReleased
-	}
 	type candidate struct {
 		key     string
 		ordinal uint64
 	}
 	var rolling []candidate
 	for key, ordinal := range delivered {
-		if !pinned(key) {
+		if !isRetirableFinishedPin(key, snapshot.FinishedKeyPins, released) {
 			rolling = append(rolling, candidate{key, ordinal})
 		}
 	}
@@ -120,14 +116,23 @@ func trimDeliveredMailboxEventKeys(snapshot *RelaySnapshot, released map[string]
 	snapshot.ReleasedFinishedKeys = kept
 }
 
-// RollingDeliveredMailboxKeyCount counts the delivered keys that are not
-// child finish report keys. A worker's rolling window holds these plus its
-// released finish keys, and together they never exceed
-// RelayRetryIDRetention.
-func RollingDeliveredMailboxKeyCount(delivered map[string]uint64) int {
+// isRetirableFinishedPin is the single rule for keys pinned outside the
+// rolling window. ID-less legacy and cleared receipts age out normally.
+func isRetirableFinishedPin(key string, pins map[string]string, released map[string]struct{}) bool {
+	if !IsSubagentFinishedKey(key) || pins[key] == "" {
+		return false
+	}
+	_, done := released[key]
+	return !done
+}
+
+// RollingDeliveredMailboxKeyCount counts every delivered key not pinned
+// outside the rolling retention window.
+func RollingDeliveredMailboxKeyCount(delivered map[string]uint64, pins map[string]string, releasedKeys []string) int {
+	released := releasedFinishedKeySet(releasedKeys)
 	count := 0
 	for key := range delivered {
-		if !IsSubagentFinishedKey(key) {
+		if !isRetirableFinishedPin(key, pins, released) {
 			count++
 		}
 	}
@@ -135,14 +140,11 @@ func RollingDeliveredMailboxKeyCount(delivered map[string]uint64) int {
 }
 
 func (s *RelaySnapshot) isActiveFinishedPin(key, id string, released map[string]struct{}) bool {
-	if id == "" || !IsSubagentFinishedKey(key) {
+	if s.FinishedKeyPins[key] != id || !isRetirableFinishedPin(key, s.FinishedKeyPins, released) {
 		return false
 	}
-	if _, ok := s.DeliveredMailboxEventKeys[key]; !ok {
-		return false
-	}
-	_, done := released[key]
-	return !done
+	_, present := s.DeliveredMailboxEventKeys[key]
+	return present
 }
 
 // HasPinnedFinishedKeys reports whether any identified finish is still pinned.
@@ -278,8 +280,7 @@ func (s *RelaySnapshot) ApplyFinishedKeysRetired(eventKeys []string) {
 	changed := false
 	for _, key := range eventKeys {
 		_, present := s.DeliveredMailboxEventKeys[key]
-		_, already := released[key]
-		if present && !already && IsSubagentFinishedKey(key) {
+		if present && isRetirableFinishedPin(key, s.FinishedKeyPins, released) {
 			released[key] = struct{}{}
 			changed = true
 		}

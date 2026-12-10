@@ -1334,6 +1334,7 @@ func applyContextCleared(snapshot *RelaySnapshot, cleared *RelayCommandOutcomeCo
 		}
 		snapshot.MailboxHookLease = nil
 	}
+	// Cleared, unobserved mail has no delivery pin and uses the rolling window.
 	retainDeliveredMailboxEventKeys(snapshot, discardedKeys, ordinal)
 	snapshot.MailboxPromptContexts = nil
 	snapshot.FrozenPromptContexts = nil
