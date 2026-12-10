@@ -320,3 +320,27 @@ func TestStartupPruneAndLiveReconcilePreserveConcurrentNewMoves(t *testing.T) {
 		}
 	})
 }
+
+// A handoff can interrupt before a parked source starts its checkpoint worker.
+func TestInterruptedParkedCrossTargetCaptureResumesWithoutCheckpoint(t *testing.T) {
+	operation := sampleCurrentOp(core.MovePhaseCapturing)
+	operation.DestinationTarget = nil
+	core.MoveMachineStep(&operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindCaptureStarted})
+	if operation.Checkpoint != nil || operation.SourceSnapshot != nil || operation.RecoverySession != nil {
+		t.Fatal("fixture unexpectedly has a captured source")
+	}
+	session := core.SessionRecord{State: core.SessionStateParked}
+	continuation := core.MoveMachineRecover(core.RecoveryImage{Operation: &operation, Session: &core.RecoverySession{Record: &session}}).Continuation
+	if continuation == nil || *continuation != core.RecoveryContinuationResumeCapture {
+		t.Fatalf("parked capture continuation = %v, want resume capture", continuation)
+	}
+	operation.CancellationRequested = true
+	if got := core.RecoveryContinuationOf(&operation, session.State); got != core.RecoveryContinuationRecoverCapture {
+		t.Fatalf("cancelled parked capture continuation = %v", got)
+	}
+	operation.CancellationRequested = false
+	operation.InPlace = true
+	if got := core.RecoveryContinuationOf(&operation, session.State); got != core.RecoveryContinuationRecoverCapture {
+		t.Fatalf("in-place parked capture continuation = %v", got)
+	}
+}

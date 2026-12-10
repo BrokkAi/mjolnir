@@ -506,14 +506,6 @@ func resolveMoveDestinationSize(source *core.SessionRecord, selection *core.Move
 	return true
 }
 
-// crossTargetMoveCapturesSource is the one answer to which source states a
-// cross-target Move inventories, accepts and captures from the source
-// target. A Parked standalone orchestrator keeps its environment, so it is
-// inventoried and captured through target commands without a live relay.
-func crossTargetMoveCapturesSource(state core.SessionState) bool {
-	return state == core.SessionStateRunning || state == core.SessionStateDisconnected || state == core.SessionStateParked
-}
-
 // Whether the destination's size is the default this Move resolved.
 //
 // A preparation resolves it for a request that names none. A retry reaches

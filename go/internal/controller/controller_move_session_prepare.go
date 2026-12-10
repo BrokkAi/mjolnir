@@ -458,7 +458,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	var suspendPreflight *core.SuspendPreflight
 	var skipKeepSizes []core.SkipKeepSize
 	if !keepsWorkspace &&
-		crossTargetMoveCapturesSource(source.State) &&
+		core.CrossTargetMoveCapturesSource(source.State) &&
 		source.Target != nil {
 		keep, err := c.moveKeepSelection(source, &selection, executor)
 		var preflight core.SuspendPreflight
@@ -644,7 +644,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		checked.StopsSubagents = prepared.StopsSubagents
 		source := *c.State.Sessions.Index(id)
 		if !checked.InPlace && !checked.SourceUnavailable && source.Target != nil &&
-			crossTargetMoveCapturesSource(source.State) {
+			core.CrossTargetMoveCapturesSource(source.State) {
 			if checked.SuspendPreflight == nil {
 				return none, errors.New("Move could not inventory the source checkout; restore access and prepare Move again")
 			}

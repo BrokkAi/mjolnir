@@ -1013,7 +1013,7 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, preparation *core.MovePreparation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay *MoveSourceRelay) error {
 	id := operation.Selection.SessionID
 	capturedNow := false
-	if crossTargetMoveCapturesSource(c.State.Sessions.Index(id).State) &&
+	if core.CrossTargetMoveCapturesSource(c.State.Sessions.Index(id).State) &&
 		operation.DestinationTarget == nil {
 		// Cross-target Move stops child sessions before source capture.
 		if err := executor.BeginResumableWork(); err != nil {
