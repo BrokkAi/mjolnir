@@ -1,0 +1,121 @@
+// AFK requests against snapshots that arrive late, coalesced, or from a
+// presence change another client made.
+
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SnapshotMetadata } from '../../../api/types';
+import { useSessionStore } from '../../../stores/useSessionStore';
+import { metadata, mockFetch } from '../../../test-utils';
+import { noteFrameActivity, setOperatorAway, useOperatorActivity, useOperatorAway } from '../operatorPresence';
+
+function signIn(overrides: Partial<SnapshotMetadata>) {
+  useSessionStore.getState().handleSignedOut();
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata(overrides), sessionsById: {} });
+}
+
+/** What the stream does with a metadata delta. */
+function publish(patch: Partial<SnapshotMetadata>) {
+  act(() => useSessionStore.setState(state => ({ meta: { ...(state.meta as SnapshotMetadata), ...patch } })));
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('operator presence', () => {
+  it('keeps a snapshot from before the return from reopening AFK, and opens the next period', async () => {
+    signIn({ operator_away: true, operator_away_revision: 4 });
+    mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    const { result } = renderHook(() => useOperatorAway());
+    expect(result.current.away).toBe(true);
+
+    await act(async () => {
+      expect(await setOperatorAway(false)).toBeNull();
+    });
+    expect(result.current.away).toBe(false);
+    // Published before the daemon applied the return.
+    publish({ operator_away: true, operator_away_revision: 4, revision: 9 });
+    expect(result.current.away).toBe(false);
+    publish({ operator_away: false, operator_away_revision: 5, revision: 10 });
+    expect(result.current.away).toBe(false);
+    // Auto-AFK or another client starts a new period.
+    publish({ operator_away: true, operator_away_revision: 6, revision: 11 });
+    expect(result.current.away).toBe(true);
+
+    // The return and the next period can reach this client as one delta.
+    await act(async () => {
+      await setOperatorAway(false);
+    });
+    publish({ operator_away: true, operator_away_revision: 8, revision: 14 });
+    expect(result.current.away).toBe(true);
+  });
+
+  // An older daemon publishes no presence revision.
+  it.each([30, undefined])('sends a return pressed while going AFK is still in flight once that settles (revision %s)', async revision => {
+    signIn({ operator_away: false, operator_away_revision: revision });
+    const answers: (() => void)[] = [];
+    const fetchMock = mockFetch({
+      '/api/v1/actions': () => new Promise<Response>(resolve => answers.push(() => resolve(new Response(null, { status: 202 })))),
+    });
+    const { result } = renderHook(() => useOperatorAway());
+    const sent = () => fetchMock.calls.map(call => JSON.parse(String(call.init?.body)) as { away: boolean });
+
+    let going!: Promise<string | null>;
+    let back!: Promise<string | null>;
+    act(() => {
+      going = setOperatorAway(true);
+      back = setOperatorAway(false);
+    });
+    expect(result.current.away).toBe(true);
+    expect(sent().map(action => action.away)).toEqual([true]);
+    await act(async () => {
+      answers.shift()!();
+      await going;
+    });
+    // The snapshot showing the AFK period has not arrived yet.
+    await vi.waitFor(() => expect(sent().map(action => action.away)).toEqual([true, false]));
+    await act(async () => {
+      answers.shift()!();
+      expect(await back).toBeNull();
+    });
+    expect(result.current.away).toBe(false);
+  });
+
+  it('reports activity again after a report fails, as across a daemon restart', async () => {
+    signIn({ auto_afk_minutes: 5, operator_away: false, operator_away_revision: 40 });
+    const answers = [500, 202];
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: answers.shift() ?? 202 }) });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    renderHook(() => useOperatorActivity());
+
+    act(() => noteFrameActivity());
+    await vi.waitFor(() => expect(fetchMock.calls).toHaveLength(1));
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
+    act(() => noteFrameActivity());
+    await vi.waitFor(() => expect(fetchMock.calls).toHaveLength(2), { timeout: 3000 });
+    expect(JSON.parse(String(fetchMock.calls[1].init?.body))).toEqual({ action: 'record-operator-activity' });
+    warn.mockRestore();
+  });
+
+  it('shows AFK again, with the reason, when the daemon refuses the return', async () => {
+    signIn({ operator_away: true, operator_away_revision: 20 });
+    mockFetch({ '/api/v1/actions': () => new Response('presence store unavailable', { status: 500 }) });
+    const { result } = renderHook(() => useOperatorAway());
+
+    let failure: string | null = null;
+    await act(async () => {
+      failure = await setOperatorAway(false);
+    });
+    expect(failure).toBeTruthy();
+    expect(result.current.away).toBe(true);
+    expect(result.current.pending).toBeNull();
+    expect(result.current.error).toEqual({ away: false, message: failure });
+    // Another client ends this period and a new one starts: the old refusal
+    // is not this period's.
+    publish({ operator_away: false, operator_away_revision: 21 });
+    publish({ operator_away: true, operator_away_revision: 22 });
+    expect(result.current.away).toBe(true);
+    expect(result.current.error).toBeNull();
+  });
+});

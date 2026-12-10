@@ -65,10 +65,14 @@ func (d *SetupDialog) actions() []chat.ButtonSpec[SetupControl] {
 	}
 	if collection {
 		// The projects page creates a bundle rather than adding a bare
-		// entry, so its button says what it makes.
+		// entry, so its button says what it makes. So does the machines
+		// page, whose button the dashboard's own Add machine opens.
 		addLabel := "Add"
-		if slices.Equal(d.path, []string{"bundles"}) {
+		switch {
+		case slices.Equal(d.path, []string{"bundles"}):
 			addLabel = "Create"
+		case slices.Equal(d.path, []string{"machines"}):
+			addLabel = "Add machine"
 		}
 		actions = append(actions, setupButton(SetupControlAdd, addLabel, interactive))
 	}

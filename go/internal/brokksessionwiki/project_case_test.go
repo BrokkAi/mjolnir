@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -24,6 +25,19 @@ func caseInsensitive(t *testing.T, dir string) bool {
 	}
 	_, err := os.Stat(filepath.Join(dir, "caseprobe"))
 	return err == nil
+}
+
+// skipUnlessRespelled skips a test of the respelling where ProjectKey does
+// none: on a case-sensitive filesystem, and on Windows, whose drive paths it
+// leaves as recorded (onDiskCase).
+func skipUnlessRespelled(t *testing.T, base string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("ProjectKey leaves a Windows drive path as recorded")
+	}
+	if !caseInsensitive(t, base) {
+		t.Skipf("%s is case-sensitive", base)
+	}
 }
 
 // caseScratch is a canonical scratch directory. SESSIONWIKI_CASE_DIR lets a
@@ -51,9 +65,7 @@ func TestACaseVariantOfAnExistingDirectoryTakesItsOnDiskCase(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(base, "MyProject/APO"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if !caseInsensitive(t, base) {
-		t.Skipf("%s is case-sensitive", base)
-	}
+	skipUnlessRespelled(t, base)
 	variant := fmt.Sprintf("%s/myproject/apo", base)
 	if got, want := ProjectKey(variant), fmt.Sprintf("%s/MyProject/APO", base); got != want {
 		t.Fatalf("got %q, want %q", got, want)
@@ -117,9 +129,7 @@ func TestOpeningAnIndexRespellsVariantsRecordedBeforeTheFix(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(base, "MyProject/APO"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if !caseInsensitive(t, base) {
-		t.Skipf("%s is case-sensitive", base)
-	}
+	skipUnlessRespelled(t, base)
 	t.Setenv("SESSIONWIKI_DATA", t.TempDir())
 	conn, err := Open()
 	if err != nil {
@@ -166,9 +176,7 @@ func TestAVariantWrittenAfterThePassIsRespelledOnTheNextOpen(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(base, "MyProject/APO"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if !caseInsensitive(t, base) {
-		t.Skipf("%s is case-sensitive", base)
-	}
+	skipUnlessRespelled(t, base)
 	t.Setenv("SESSIONWIKI_DATA", t.TempDir())
 	// The first open checks an existing row and records how far it got.
 	conn, err := Open()

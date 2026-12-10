@@ -15,13 +15,21 @@ import (
 )
 
 // committedTestWriter starts a writer on path for one test, without
-// installing it for the process.
+// installing it for the process, and stops it when the test ends: a running
+// writer holds the store open, and Windows cannot remove an open file with
+// the test's directory. Shutdown answers nil the second time, so a test may
+// also stop the writer itself and read the result.
 func committedTestWriter(t *testing.T, path string) *DatabaseWriterOwner {
 	t.Helper()
 	owner, err := startDatabaseWriterAt(path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := owner.Shutdown(); err != nil {
+			t.Errorf("stop the database writer: %v", err)
+		}
+	})
 	return owner
 }
 

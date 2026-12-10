@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { SquareTerminal, Trash2, X } from 'lucide-react';
 import { useSessionStore } from '@/stores/useSessionStore';
+import { noteFrameActivity } from '@/features/notifications/operatorPresence';
 import { bridge } from './bridge';
 import { projectOf } from './model';
 import { useDesktop } from './store';
@@ -53,6 +54,7 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
       if (event.data.event === 'toggle') set({ terminalOpen: false });
       else if (event.data.event === 'focus') bridge?.setTerminalFocus(true);
       else if (event.data.event === 'blur') bridge?.setTerminalFocus(false);
+      else if (event.data.event === 'input') noteFrameActivity();
       // The frame ended its shell, which the trash button asked it to do.
       // The drawer closes with it; opening it again starts a new shell.
       else if (event.data.event === 'ended' && typeof event.data.sessionId === 'string') {

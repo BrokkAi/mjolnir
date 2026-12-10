@@ -41,6 +41,7 @@ func subagentParkInChild(t *testing.T) bool {
 // bare target under `root`, with a report it handed back.
 func registerParkChild(t *testing.T, root string) {
 	t.Helper()
+	skipWithoutLocalBareFixture(t, "#1291: local bare fixture; a Windows controller runs no local bare sessions")
 	parent := store.CheckpointTestSession("parent-1")
 	requireNoError(t, store.SaveSession(&parent))
 	child := store.CheckpointTestSession(core.LatchRelaySession)

@@ -160,10 +160,15 @@ open it beside the current one. Both stay live.
   </a>
 </figure>
 
-**Session actions.** The **…** menu on a conversation starts a review, pushes
-the session's commits to a branch, moves the session to another target, and
-renames, restarts, suspends or destroys it. Each action appears only when the
-daemon says the session can take it.
+**Session actions.** Every session has a **…** menu: on its row in the sidebar
+when the pointer is over it, and on its conversation. Right-clicking a row
+opens the same menu. It starts a review, dismisses the session's notification
+or ignores its notifications, pushes the session's commits to a branch, moves
+the session to another target, and renames, restarts, suspends or destroys it.
+A row's menu acts on that row's session without opening it, so you can work
+through the inbox from the sidebar; it also opens the session beside the
+current one, shows its changes, and resumes it when it is suspended. Each
+action appears only when the daemon says the session can take it.
 
 **Everything else.** New session, Resume, Notifications, Targets, Quota, Usage
 and Settings are the Web UI's screens, opened from the title bar or the command
@@ -191,6 +196,8 @@ The QR code is a credential: anyone who scans it can run your sessions. See
 | `Ctrl`/`⌘` `K` | Command palette: jump to a session or run a command |
 | `J` / `K` | Next and previous session in the sidebar |
 | `N` | New session |
+| `.` | Actions menu of the session you are looking at |
+| `Shift` `F10` or the menu key | Actions menu of the sidebar row that has the keyboard focus (Windows and Linux) |
 | `Ctrl`/`⌘` `B` | Show or hide the sidebar |
 | `Ctrl`/`⌘` `D` | Show or hide the side panel |
 | `Ctrl`/`⌘` `\` | Split view on or off |
@@ -198,10 +205,22 @@ The QR code is a credential: anyone who scans it can run your sessions. See
 | `Ctrl`/`⌘` `Shift` `M` | Start or stop dictation |
 | `Ctrl`/`⌘` `,` | Settings |
 | `Ctrl`/`⌘` `/` | This list, in the app |
+| `Ctrl`/`⌘` `L` | Go AFK |
 | `Esc` | Close a screen and return to the conversation |
 
 The single-letter keys apply when the cursor is not in a text field. The **?**
 button at the right of the title bar shows the same list.
+
+## Going AFK
+
+**Go AFK** in the title bar (or `Ctrl`/`⌘` `L`, or the command palette) tells
+your agents you are away: one that asks a question or needs permission is
+asked to do other useful work first, and if it asks again the request waits
+for you. While you are away a screen covers the window and lists the sessions
+waiting for you, however AFK was turned on: from this window, another client,
+`mj daemon afk on`, or [auto-AFK](/notifications/#going-afk). Press `Enter` or
+`Esc`, or click **I'm back**, to return. Any key or click in the window counts
+as activity for auto-AFK.
 
 ## Notifications
 

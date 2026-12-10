@@ -370,13 +370,19 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 	for index := range events {
 		event := &events[index]
 		if err := core.ValidateRelayEvent(cursor.Ordinal, cursor.Digest, event); err != nil {
-			return client.RelayAttachment{}, fmt.Errorf("verify relay attachment event chain: %w", err)
+			return client.RelayAttachment{}, &RelayEventVerificationError{
+				Ordinal: event.Ordinal,
+				Err:     fmt.Errorf("verify relay attachment event chain: %w", err),
+			}
 		}
 		cursor.Ordinal = event.Ordinal
 		cursor.Digest = event.Digest
 	}
 	if cursor.Ordinal != throughOrdinal || cursor.Digest != throughDigest {
-		return client.RelayAttachment{}, errors.New("relay attachment frontier does not match its event chain")
+		return client.RelayAttachment{}, &RelayEventVerificationError{
+			Ordinal: throughOrdinal,
+			Err:     errors.New("relay attachment frontier does not match its event chain"),
+		}
 	}
 	c.latestOrdinal = state.Get().LatestOrdinal
 	c.latestDigest = state.Get().LatestDigest
@@ -412,7 +418,7 @@ func catchUpFromAttachment(afterOrdinal uint64, afterDigest string, first client
 		ThroughDigest:  first.ThroughDigest,
 	}, &previous, &frontier)
 	if err != nil {
-		return RelayCatchUp{}, err
+		return RelayCatchUp{}, &RelayEventVerificationError{Ordinal: frontier.Ordinal, Err: err}
 	}
 	return RelayCatchUp{State: first.State, Frontier: frontier, FirstPage: firstPage}, nil
 }
@@ -429,11 +435,15 @@ func (c *RelayClient) NextCatchUpPage(ctx context.Context, previous *core.RelayC
 	if err != nil {
 		return RelayEventPage{}, err
 	}
-	return ClipCatchUpPage(RelayEventPage{
+	page, err := ClipCatchUpPage(RelayEventPage{
 		Events:         attachment.Events,
 		ThroughOrdinal: attachment.ThroughOrdinal,
 		ThroughDigest:  attachment.ThroughDigest,
 	}, previous, frontier)
+	if err != nil {
+		return RelayEventPage{}, &RelayEventVerificationError{Ordinal: frontier.Ordinal, Err: err}
+	}
+	return page, nil
 }
 
 func (c *RelayClient) Acknowledge(ctx context.Context, throughOrdinal uint64, throughDigest string) (core.RelayCursor, error) {
@@ -1956,6 +1966,16 @@ func (c *RelayClient) ReserveSuspendIdle(ctx context.Context, commandID string) 
 		}
 	}
 	return 0, nil, errors.New("relay returned an unexpected suspend reservation response")
+}
+
+// CheckpointBarrierReadyOn is whether an operational state publishes a
+// ready checkpoint barrier for commandID: the barrier is held and its
+// ready cursor is published, so work admitted behind it cannot start. An
+// accepted ReserveIdle alone does not prove this; the worker publishes
+// readiness once the barrier actually holds.
+func CheckpointBarrierReadyOn(operational *core.RelayOperationalState, commandID string) bool {
+	return operational.CheckpointBarrier != nil && *operational.CheckpointBarrier == commandID &&
+		operational.CheckpointReady != nil
 }
 
 func (c *RelayClient) ReserveIdle(ctx context.Context, commandID string, unrequested bool) (bool, error) {

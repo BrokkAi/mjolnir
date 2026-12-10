@@ -5,6 +5,8 @@ package worker
 import (
 	"encoding/json"
 	"io"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -27,12 +29,21 @@ func (t *checkpointTrickle) Read(buffer []byte) (int, error) {
 // delivers it, including a spec longer than a pipe buffer, and resolves the
 // same paths a spec file does.
 func TestARestoreSpecLongerThanAPipeBufferArrivesWholeOverStdin(t *testing.T) {
-	long := "/workspace/" + strings.Repeat("nested/", 12_000)
+	// The spec's paths are this host's: a drive letter makes them absolute
+	// on Windows.
+	host := func(path string) string {
+		if runtime.GOOS == "windows" {
+			return `C:` + filepath.FromSlash(path)
+		}
+		return path
+	}
+	long := host("/workspace/" + strings.Repeat("nested/", 12_000))
+	archive := host("/var/lib/hel/workers/restore.hel.zip")
 	body, err := json.Marshal(map[string]any{
-		"archive_path":            "/var/lib/hel/workers/restore.hel.zip",
-		"workspace_root":          "/workspace",
-		"relay_root":              "/var/lib/hel/workers/session",
-		"harness_home":            "/home/dev/.codex",
+		"archive_path":            archive,
+		"workspace_root":          host("/workspace"),
+		"relay_root":              host("/var/lib/hel/workers/session"),
+		"harness_home":            host("/home/dev/.codex"),
 		"restore_repositories":    true,
 		"restore_native":          true,
 		"queue_policy":            "restore",
@@ -51,7 +62,7 @@ func TestARestoreSpecLongerThanAPipeBufferArrivesWholeOverStdin(t *testing.T) {
 	if parsed.PrimaryRepositoryRoot == nil || *parsed.PrimaryRepositoryRoot != long {
 		t.Fatalf("primary repository root %v", parsed.PrimaryRepositoryRoot)
 	}
-	if parsed.ArchivePath != "/var/lib/hel/workers/restore.hel.zip" {
+	if parsed.ArchivePath != archive {
 		t.Fatal(parsed.ArchivePath)
 	}
 	if !parsed.RestoreRepositories || !parsed.RestoreNative {

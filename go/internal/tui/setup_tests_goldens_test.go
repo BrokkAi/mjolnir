@@ -409,11 +409,12 @@ func TestGoldenMachinesWithoutRuntimes(t *testing.T) {
 	dashboard.BeginSetup()
 	setupChoose(t, dashboard, "machines")
 	dashboard.HandleKey(key('a'))
-	dashboard.HandlePaste("builder")
+	appendSetupState(&output, "Add machine asks for the SSH destination", dashboard, 140, 34)
+	// The destination is all a machine needs: it names the machine after
+	// the host and fills in the host and the user.
+	dashboard.HandlePaste("dev@builder.example.test")
 	dashboard.HandleKey(key(tea.KeyEnter))
-	setupChoose(t, dashboard, "host")
-	dashboard.HandlePaste("builder.example.test")
-	dashboard.HandleKey(key(tea.KeyEnter))
+	appendSetupState(&output, "the destination names the machine and fills in its host and user", dashboard, 140, 34)
 	setupActivate(t, dashboard, SetupControlBack)
 	appendSetupState(&output, "machines without a runtime say why", dashboard, 140, 34)
 

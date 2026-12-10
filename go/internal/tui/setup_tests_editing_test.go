@@ -22,6 +22,13 @@ func TestSetupAddsARemoteRuntimeAndReportsInvalidFieldsWithoutLosingTheDraft(t *
 	dashboard.HandleKey(key('a'))
 	dashboard.HandlePaste("builder")
 	dashboard.HandleKey(key(tea.KeyEnter))
+	// The destination filled in the host. Emptied, it is the invalid field
+	// the save reports.
+	setupChoose(t, dashboard, "host")
+	for range "builder" {
+		dashboard.HandleKey(key(tea.KeyBackspace))
+	}
+	dashboard.HandleKey(key(tea.KeyEnter))
 	action := dashboard.HandleKey(setupCtrl('s'))
 	save, ok := action.(DashboardActionSaveSetup)
 	if !ok {

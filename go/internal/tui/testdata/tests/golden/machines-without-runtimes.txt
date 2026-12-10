@@ -1,17 +1,17 @@
-=== machines without a runtime say why (140x34) ===
+=== Add machine asks for the SSH destination (140x34) ===
 ╭ Workspaces ───────                                                                                                    ───────────────────╮
 │ default                                                                                                                                  │
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
-│ Create   Open   Fi  │ Add an SSH host or EC2 launch template; saving one adds its runtimes. Its runtimes share its │                     │
-│○ Priority           │ build cache settings.                                                                        │                     │
+│ Create   Open   Fi  │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
+│○ Priority           │ its build cache settings.                                                                    │                     │
 │                     │                                                                                              │                     │
-│hel ───────────────  │   nas                             No runtime  ›                                        Add   │                     │
-│› ■ ACP pretty name  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out. Check            │                     │
-│  Stopped  podman    │ that nas is up.                                                                              │                     │
-│  │ No messages yet  │   local                           1 setting  ›                                               │                     │
-│  │                  │   builder                         No runtime  ›                                              │                     │
-│                     │ Save it; opening New session then finds what it can run and adds those runtimes.             │                     │
+│hel ───────────────  │ SSH destination: user@host, or a Host from your SSH config                           Apply   │                     │
+│› ■ ACP pretty name  │                                                                                              │                     │
+│  Stopped  podman    │                                                                                              │                     │
+│  │ No messages yet  │                                                                                              │                     │
+│  │                  │                                                                                              │                     │
+│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -24,7 +24,79 @@
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │         Add machine │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │   Back                                                                                       │                     │
+│                     ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯                     │
+╰───────────────────                                                                                                    ───────────────────╯
+Enter open · / searc                                                                                                     : / ? palette
+
+=== the destination names the machine and fills in its host and user (140x34) ===
+╭ Workspaces ───────                                                                                                    ───────────────────╮
+│ default                                                                                                                                  │
+╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
+╭ Sessions ─────────  │ Settings › Machines › builder                                                                │                     │
+│ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
+│○ Priority           │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│hel ───────────────  │ Type                              SSH host ▾                                        Remove   │                     │
+│› ■ ACP pretty name  │ SSH host                          builder.example.test                                       │                     │
+│  Stopped  podman    │ SSH username                      dev                                                        │                     │
+│  │ No messages yet  │ SSH key file                      Default                                                    │                     │
+│  │                  │   SSH arguments                   0 entries  ›                                               │                     │
+│                     │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │                     │
+│                     │   Build caches                    Enabled by default · automatic budget  ›                   │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ───────────────────╮
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │         Add machine │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │                     │
+│                     │ Resolving the build cache defaults on the machine…                                           │                     │
+│                     │   Back     Save and Close                                                                    │                     │
+│                     ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯                     │
+╰───────────────────                                                                                                    ───────────────────╯
+Enter open · / searc                                                                                                     : / ? palette
+
+=== machines without a runtime say why (140x34) ===
+╭ Workspaces ───────                                                                                                    ───────────────────╮
+│ default                                                                                                                                  │
+╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
+╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
+│ Create   Open   Fi  │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
+│○ Priority           │ its build cache settings.                                                                    │                     │
+│                     │                                                                                              │                     │
+│hel ───────────────  │   nas                             No runtime  ›                                Add machine   │                     │
+│› ■ ACP pretty name  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out.                  │                     │
+│  Stopped  podman    │ Check that nas is up.                                                                        │                     │
+│  │ No messages yet  │   local                           1 setting  ›                                               │                     │
+│  │                  │   builder                         No runtime  ›                                              │                     │
+│                     │ Save it; opening New session then finds what it can run and adds those                       │                     │
+│                     │ runtimes.                                                                                    │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ───────────────────╮
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
@@ -60,7 +132,7 @@ Enter open · / searc                                                           
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
+│                     │                                                                                              │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │ Added runtimes: builder, builder-docker. 2 were left out; Detection results says why. Review │                     │
@@ -96,7 +168,7 @@ Enter open · / searc                                                           
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
+│                     │                                                                                              │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
@@ -132,7 +204,7 @@ Enter open · / searc                                                           
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
+│                     │                                                                                              │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │ Added runtimes: builder, builder-docker. 2 were left out; Detection results says why. Review │                     │
@@ -147,12 +219,12 @@ Enter open · / searc                                                           
 │ default                                                                                                                                  │
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
-│ Create   Open   Fi  │ Add an SSH host or EC2 launch template; saving one adds its runtimes. Its runtimes share its │                     │
-│○ Priority           │ build cache settings.                                                                        │                     │
+│ Create   Open   Fi  │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
+│○ Priority           │ its build cache settings.                                                                    │                     │
 │                     │                                                                                              │                     │
-│hel ───────────────  │   nas                             No runtime  ›                                        Add   │                     │
-│› ■ ACP pretty name  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out. Check            │                     │
-│  Stopped  podman    │ that nas is up.                                                                              │                     │
+│hel ───────────────  │   nas                             No runtime  ›                                Add machine   │                     │
+│› ■ ACP pretty name  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out.                  │                     │
+│  Stopped  podman    │ Check that nas is up.                                                                        │                     │
 │  │ No messages yet  │   local                           1 setting  ›                                               │                     │
 │  │                  │   builder                         7 settings  ›                                              │                     │
 │                     │                                                                                              │                     │
@@ -168,7 +240,7 @@ Enter open · / searc                                                           
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
+│                     │                                                                                              │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │

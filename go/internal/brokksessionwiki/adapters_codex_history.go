@@ -403,7 +403,8 @@ func (a *CodexHistory) ParseKey(key string) (*Session, error) {
 
 	var cwd *string
 	subagent := false
-	if home, ok := codexParent(db); ok {
+	// The registry is beside the history database, a path on this machine.
+	if home, ok := kgParent(db); ok {
 		if state, ok := codexNewest(home, "state_"); ok {
 			if registryCwd, registrySubagent, ok := codexThreadRegistry(state, thread); ok {
 				cwd, subagent = registryCwd, registrySubagent
@@ -427,23 +428,6 @@ func (a *CodexHistory) ParseKey(key string) (*Session, error) {
 		RawCwd:                 rawCwd,
 		OperationalEditedPaths: dedupRawPaths(append([]string(nil), touched...)),
 	}, nil
-}
-
-// codexParent is Path::parent: the path without its last component, absent
-// for a root.
-func codexParent(path string) (string, bool) {
-	trimmed := strings.TrimRight(path, "/")
-	if trimmed == "" {
-		return "", false
-	}
-	i := strings.LastIndexByte(trimmed, '/')
-	switch {
-	case i < 0:
-		return "", true
-	case i == 0:
-		return "/", true
-	}
-	return trimmed[:i], true
 }
 
 // codexTimestampMillis is `DateTime::from_timestamp_millis`: none for a time chrono

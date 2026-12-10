@@ -429,7 +429,8 @@ func currentConditionFailure(runtimeArg *wiretypes.RuntimeProjection, id string)
 	if view == nil || view.Error == nil {
 		return false
 	}
-	return view.Error.Kind == wiretypes.ViewErrorKindTargetMissing || view.Error.Kind == wiretypes.ViewErrorKindProjectionIntegrity
+	return view.Error.Kind == wiretypes.ViewErrorKindTargetMissing || view.Error.Kind == wiretypes.ViewErrorKindProjectionIntegrity ||
+		view.Error.Kind == wiretypes.ViewErrorKindUnverifiedEvents
 }
 
 func failedReview(reviews []*wiretypes.RuntimeReviewView) bool {

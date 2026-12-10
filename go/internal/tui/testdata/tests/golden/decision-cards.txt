@@ -50,7 +50,7 @@
 │                                      │││      No new service; p99 is 4 ms slower.                                    ▼
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -111,7 +111,7 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view �
 │                                      │││                                                                             ▼
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -172,7 +172,7 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view �
 │                                      │││                                                                             ▼
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -233,7 +233,7 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view �
 │                                      │││                                     ▼
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU  RAM                                             │
+│  Host / fleet  Targets  CPU  RAM                                 Add machine │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                     │
@@ -278,7 +278,7 @@ Alt+g session · Ctrl+Enter send · Alt+n next │ ctrl+b then : / ? palette
 │  │                                   ││                                                                              ▼
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │  ? Older question                  ⋯ │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Question  podman [6]  codex-1       ││  Host / fleet  Targets  CPU  RAM                                             │
+│  Question  podman [6]  codex-1       ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │  │                                   │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │

@@ -944,6 +944,8 @@ export interface DecisionCard {
 export interface SnapshotMetadata {
   decision_cards?: DecisionCard[];
   operator_away: boolean;
+  /** Counts presence changes; absent from daemons older than this field. */
+  operator_away_revision?: number;
   auto_afk_minutes: number;
   profile_capabilities: ProfileCapabilitiesSnapshot;
   last_subagent_policies: Record<string, SubagentPolicy>;

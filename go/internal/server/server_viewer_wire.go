@@ -28,13 +28,14 @@ var internedFields = [5]string{
 }
 
 // metadataFields are the snapshot members that are not sessions.
-var metadataFields = [21]string{
+var metadataFields = [22]string{
 	"profile_capabilities",
 	"last_subagent_policies",
 	"last_oracle_choices",
 	"oracle_configured",
 	"orchestrators_configured",
 	"operator_away",
+	"operator_away_revision",
 	"auto_afk_minutes",
 	"subagents_configured",
 	"revision",
@@ -127,6 +128,7 @@ type WireRow struct {
 // order (serde's struct order).
 type snapshotMetadata struct {
 	OperatorAway            bool                              `json:"operator_away"`
+	OperatorAwayRevision    uint64                            `json:"operator_away_revision"`
 	AutoAfkMinutes          uint32                            `json:"auto_afk_minutes"`
 	ProfileCapabilities     *core.ProfileCapabilitiesSnapshot `json:"profile_capabilities"`
 	LastSubagentPolicies    map[string]core.SubagentPolicy    `json:"last_subagent_policies"`
@@ -203,6 +205,7 @@ func wireSnapshot(snapshot *ViewerSnapshot, cursor *wiretypes.RuntimeCursor, ser
 func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64) (jsonvalue.Object, error) {
 	return serdeObject(snapshotMetadata{
 		OperatorAway:            snapshot.OperatorAway,
+		OperatorAwayRevision:    snapshot.OperatorAwayRevision,
 		AutoAfkMinutes:          snapshot.AutoAfkMinutes,
 		ProfileCapabilities:     snapshot.ProfileCapabilities.Get(),
 		LastSubagentPolicies:    snapshot.LastSubagentPolicies,

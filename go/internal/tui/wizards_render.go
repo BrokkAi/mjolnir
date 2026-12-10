@@ -133,6 +133,15 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 	return targetTable(rows), help, selectedRow
 }
 
+// targetStepActions is the actions before Next on the target step, in New
+// session and in Resume and Move alike. The table lists only where a session
+// can run today; Add machine… is how another computer gets onto it.
+func targetStepActions() []chat.ButtonSpec[WizardControl] {
+	return []chat.ButtonSpec[WizardControl]{
+		{ID: WizardControlAddMachine, Label: "Add machine…", Enabled: true},
+	}
+}
+
 // wizardsSortedTargetIDs is the configured target ids in BTreeMap order.
 func wizardsSortedTargetIDs(config *core.Config) []string {
 	ids := make([]string, 0, len(config.Targets))
@@ -477,13 +486,14 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		help = append(help, missingProfileHelp(dashboard)...)
 	}
 	nextEnabled := true
-	var sideActions []chat.ButtonSpec[WizardControl]
+	var sideActions, moreActions []chat.ButtonSpec[WizardControl]
 	var emptyHint *string
 	switch wizard.step {
 	case WizardStepProfile:
 		nextEnabled = wizard.ProfileAdvanceEnabled(dashboard)
 	case WizardStepTarget:
 		nextEnabled = targetAdvanceEnabled(dashboard, wizard)
+		moreActions = targetStepActions()
 	case WizardStepBundle:
 		// Without a bundle there is nothing to review; the pinned action is
 		// the only way forward.
@@ -511,6 +521,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 			control:     control,
 			nextEnabled: nextEnabled,
 			sideActions: sideActions,
+			moreActions: moreActions,
 			emptyHint:   emptyHint,
 		},
 		form,
@@ -1558,6 +1569,10 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		// title the index kept is shown beside the choices.
 		help = append([]chat.Line{pickerHelp("Restoring: " + wizard.title)}, help...)
 	}
+	var moreActions []chat.ButtonSpec[WizardControl]
+	if wizard.step == WizardStepTarget {
+		moreActions = targetStepActions()
+	}
 	renderPicker(
 		frame,
 		area,
@@ -1570,6 +1585,7 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			selected:    selected,
 			control:     control,
 			nextEnabled: wizard.step != WizardStepTarget || targetAdvanceEnabled(dashboard, wizard),
+			moreActions: moreActions,
 		},
 		form,
 		surfaces,

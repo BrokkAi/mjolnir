@@ -36,8 +36,8 @@ interface Frame {
   live_from?: number;
 }
 
-/** What the frame tells the window around it. */
-export type TerminalFrameEvent = 'focus' | 'blur' | 'toggle' | 'ended';
+/** What the frame tells the window around it. `input` is trusted input, which counts as presence for auto-AFK. */
+export type TerminalFrameEvent = 'focus' | 'blur' | 'toggle' | 'input' | 'ended';
 
 const TERMINAL_ID_HEADER = 'x-mjolnir-terminal-id';
 /** Bytes of input per request: a paste is sent as several in-order requests, not one large body. */
@@ -346,6 +346,10 @@ new ResizeObserver(() => {
 }).observe(host);
 
 terminal.textarea?.addEventListener('focus', () => tell('focus'));
+// Input here never reaches the window's document, where auto-AFK listens.
+for (const type of ['pointerdown', 'keydown', 'paste'] as const) {
+  document.addEventListener(type, event => event.isTrusted && tell('input'), { capture: true, passive: true });
+}
 terminal.textarea?.addEventListener('blur', () => tell('blur'));
 window.addEventListener('message', event => {
   if (event.origin !== location.origin) return;

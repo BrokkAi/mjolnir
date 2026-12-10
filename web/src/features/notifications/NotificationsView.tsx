@@ -1,5 +1,7 @@
 // Priority: Decision Cards and every session that needs the person in one
 // newest-first feed, with AFK and this device's push controls in the header.
+// The shell reports activity for auto-AFK; `operatorPresence` owns the AFK
+// request so this button and the desktop app's controls agree.
 
 import { CheckCircle2 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
@@ -9,6 +11,7 @@ import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
 import { NotificationItem } from './NotificationItem';
+import { AFK_EXPLANATION, setOperatorAway, useOperatorAway } from './operatorPresence';
 import {
   decisionSessionGroups,
   dismissalTarget,
@@ -23,67 +26,6 @@ import {
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type NotificationsViewProps = Record<string, never>;
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-/** Report trusted presence, throttled, only while auto-AFK is active. */
-function useOperatorActivity(enabled: boolean): void {
-  useEffect(() => {
-    if (!enabled) return;
-    let lastSent = 0;
-    let inFlight = false;
-    let dirty = false;
-    let failed = false;
-    let timer: number | undefined;
-
-    function schedule() {
-      if (!dirty || inFlight || failed || timer !== undefined) return;
-      const wait = Math.max(0, 1000 - (Date.now() - lastSent));
-      timer = window.setTimeout(() => {
-        timer = undefined;
-        send();
-      }, wait);
-    }
-
-    function send() {
-      if (!dirty || inFlight || failed) return;
-      if (navigator.onLine === false) return;
-      dirty = false;
-      inFlight = true;
-      lastSent = Date.now();
-      useSessionStore
-        .getState()
-        .dispatchAction({ action: 'record-operator-activity' })
-        .catch(() => {
-          // A failed background signal must not surface once per keystroke.
-          failed = true;
-        })
-        .finally(() => {
-          inFlight = false;
-          schedule();
-        });
-    }
-
-    const observe = (event: Event) => {
-      if (!event.isTrusted || failed) return;
-      dirty = true;
-      schedule();
-    };
-
-    const types = ['pointerdown', 'keydown', 'paste', 'input'] as const;
-    for (const type of types) {
-      document.addEventListener(type, observe, { capture: true, passive: true });
-    }
-    return () => {
-      for (const type of types) {
-        document.removeEventListener(type, observe, { capture: true });
-      }
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-  }, [enabled]);
-}
 
 const ENTRY = '[data-priority-entry]';
 /** The least of a restored entry that must stay inside the scrollport. */
@@ -165,25 +107,11 @@ export default function NotificationsView(_props: NotificationsViewProps) {
 
   const [accepted, setAccepted] = useState<Record<string, AcceptedDismissal>>({});
   const [muted, setMuted] = useState<Record<string, boolean>>({});
-  const [afkPending, setAfkPending] = useState<boolean | null>(null);
-  const [afkError, setAfkError] = useState<string | null>(null);
-  const mounted = useRef(true);
   const rootRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLDivElement>(null);
   const activeDecisionId = useUiStore(state => state.activeDecisionId);
   const setActiveDecisionId = useUiStore(state => state.setActiveDecisionId);
   useRememberedScroll(rootRef, tab, navRef);
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  useOperatorActivity(
-    Boolean(meta && meta.auto_afk_minutes > 0 && meta.operator_away !== true),
-  );
 
   const rows = useMemo<SessionRow[]>(
     () =>
@@ -301,21 +229,8 @@ export default function NotificationsView(_props: NotificationsViewProps) {
     return () => document.removeEventListener('keydown', onKey);
   }, [tab, stepDecision, orderedDecisions.length]);
 
-  const away = afkPending ?? meta?.operator_away === true;
-
-  const toggleAway = async () => {
-    if (afkPending !== null) return;
-    const next = !away;
-    setAfkPending(next);
-    setAfkError(null);
-    try {
-      await dispatchAction({ action: 'set-operator-away', away: next });
-    } catch (error) {
-      if (mounted.current) setAfkError(messageOf(error));
-    } finally {
-      if (mounted.current) setAfkPending(null);
-    }
-  };
+  const { away, pending: afkPending, error: afkError } = useOperatorAway();
+  const toggleAway = () => setOperatorAway(!away);
 
   const onDismiss = useCallback(
     async (row: SessionRow) => {
@@ -367,6 +282,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
             onClick={() => void toggleAway()}
             disabled={afkPending !== null}
             aria-pressed={away}
+            title={away ? 'End AFK: questions go to you again.' : `Go AFK: ${AFK_EXPLANATION}`}
             className={`min-h-11 rounded-lg border px-4 text-sm font-semibold disabled:opacity-60 ${
               away
                 ? 'border-warn/60 bg-warn/15 text-warn'
@@ -390,7 +306,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
         )}
         {afkError && (
           <p role="alert" className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-[13px] text-danger">
-            {afkError}
+            {afkError.message}
           </p>
         )}
         <PushBanner />

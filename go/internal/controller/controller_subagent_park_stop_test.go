@@ -394,6 +394,7 @@ func TestOnlyAFullTargetIsRewrittenAndABareOneReadsNoContainerCounts(t *testing.
 
 // Hard-won: #1633: parking a Codex sub-agent discarded a refreshed login in its staged home before the next unpark overwrote it.
 func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.T) {
+	skipWithoutLocalBareFixture(t, "#1291: local bare fixture; a Windows controller runs no local bare sessions")
 	if !subagentParkInChild(t) {
 		return
 	}

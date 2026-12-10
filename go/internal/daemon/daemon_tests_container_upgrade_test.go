@@ -469,7 +469,7 @@ func TestRecoveredContainerReplacementKeepsCommitAuthorityAfterFailure(t *testin
 	if saved.State != core.SessionStateRunning {
 		t.Fatalf("state = %v, want Running", saved.State)
 	}
-	if background, err := store.CurrentBackgroundSession(saved); err != nil || background != nil {
+	if background, err := store.CurrentBackgroundSession(saved, false); err != nil || background != nil {
 		t.Fatalf("current background session = %+v (%v), want none", background, err)
 	}
 	executor := &controller.RefusingExecutor{Value: "background recovery accessed retained upgrade storage"}

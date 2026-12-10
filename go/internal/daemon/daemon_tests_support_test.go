@@ -10,6 +10,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +55,24 @@ func isolatedTestStore(t *testing.T, module string) bool {
 func startupPromptTestStore(t *testing.T) bool {
 	t.Helper()
 	return isolatedTestStore(t, daemonTestsModule)
+}
+
+// skipWithoutLocalBareFixture skips a test whose fixture is a local bare
+// session with a worker root on this machine. A local bare worker root is a
+// POSIX path on every controller, and a Windows controller runs no local
+// bare sessions, so it can hold no such fixture.
+func skipWithoutLocalBareFixture(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
+	}
+}
+
+// unstartedLocalBareRoot is the worker root of a local bare session that a
+// test records but never starts: nothing is read or written under it, so it
+// is a POSIX path, which every controller accepts for a local bare session.
+func unstartedLocalBareRoot(sessionID string) string {
+	return "/workers/" + sessionID
 }
 
 // skipWhenUnported skips the test when body reaches a stub of a unit that has

@@ -5,6 +5,7 @@ import { selectedWorkspaceId } from '@/stores/selectors';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { buildTree, lastActivityMs, projectOf, rank, relativeAge, snippet, targetKind, type Tree } from './model';
+import { openSessionMenuAt, SessionMenuButton, useSessionMenuOpen } from './SessionMenu';
 import { useDesktop, useFocusedSessionId, type GroupBy } from './store';
 import { AttentionGlyph, TargetIcon } from './ui';
 
@@ -97,6 +98,7 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
   const collapsed = useDesktop(state => state.collapsed);
   const groupBy = useDesktop(state => state.groupBy);
   const splitId = useDesktop(state => state.splitId);
+  const menuOpen = useSessionMenuOpen(row.id, 'row');
   const focusedId = useFocusedSessionId();
   const mainId = useUiStore(state => (state.route.name === 'conversation' ? state.route.sessionId : null));
   const { open, setCollapsed } = useDesktop.getState();
@@ -118,12 +120,17 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
         data-session={row.id}
         aria-current={selected ? 'true' : undefined}
         onClick={event => open(row.id, event.altKey)}
+        onContextMenu={event => {
+          event.preventDefault();
+          openSessionMenuAt(event, row.id);
+        }}
         onKeyDown={event => {
-          if (event.key === 'Enter') open(row.id);
+          // A key pressed on a control inside the row belongs to that control.
+          if (event.key === 'Enter' && event.target === event.currentTarget) open(row.id);
         }}
         style={{ paddingLeft: 8 + depth * 18 }}
-        className={`group relative flex cursor-pointer gap-2 border-l-2 py-1.5 pr-2 outline-none ${
-          selected ? 'border-accent bg-raised' : shown ? 'border-line bg-raised/50' : 'border-transparent hover:bg-raised/60'
+        className={`group relative flex cursor-pointer gap-2 border-l-2 py-1.5 pr-2 outline-none focus-visible:bg-raised/60 ${
+          selected ? 'border-accent bg-raised' : shown ? 'border-line bg-raised/50' : menuOpen ? 'border-transparent bg-raised/60' : 'border-transparent hover:bg-raised/60'
         }`}
       >
         {kids.length > 0 ? (
@@ -150,7 +157,7 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
             <span className={`truncate ${urgent || row.attention === 'unread' ? 'font-semibold text-fg' : 'text-fg/90'}`}>
               {row.title || row.id}
             </span>
-            <span className="ml-auto shrink-0 text-[11px] text-muted group-hover:invisible">
+            <span className={`ml-auto shrink-0 text-[11px] text-muted ${menuOpen ? 'invisible' : 'group-hover:invisible'}`}>
               {relativeAge(lastActivityMs(row), now)}
             </span>
           </div>
@@ -175,18 +182,25 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
             {row.verdict.review_working && <span>· in review</span>}
           </div>
         </div>
-        <button
-          type="button"
-          title="Open beside the current session (Alt-click)"
-          aria-label="Open in split view"
-          onClick={event => {
-            event.stopPropagation();
-            open(row.id, true);
-          }}
-          className="absolute right-1.5 top-1.5 hidden rounded bg-surface p-0.5 text-muted hover:text-fg group-hover:block"
-        >
-          <Columns2 size={13} />
-        </button>
+        {/* The row's handles take the place of its age while the pointer is on it. They are not tab
+            stops, because one that had the focus would vanish with it when the pointer left: the
+            keyboard opens the same menu with the context-menu key on a focused row. */}
+        <div className={`absolute right-1.5 top-1.5 items-center gap-0.5 rounded bg-surface ${menuOpen ? 'flex' : 'hidden group-hover:flex'}`}>
+          <button
+            type="button"
+            tabIndex={-1}
+            title="Open beside the current session (Alt-click)"
+            aria-label="Open in split view"
+            onClick={event => {
+              event.stopPropagation();
+              open(row.id, true);
+            }}
+            className="rounded p-0.5 text-muted hover:text-fg"
+          >
+            <Columns2 size={13} />
+          </button>
+          <SessionMenuButton sessionId={row.id} from="row" size={13} tabStop={false} className="rounded p-0.5 hover:text-fg" />
+        </div>
       </div>
       {!folded && kids.map(kid => <Row key={kid.id} row={kid} tree={tree} depth={depth + 1} now={now} meta={meta} />)}
     </>

@@ -171,7 +171,9 @@ func TestMuseNativeSearchAndImportAgreeOnTheXdgRoot(t *testing.T) {
 		if resolved, err := brokksessionwiki.CanonicalizeAsRecorded(path); err == nil {
 			return resolved
 		}
-		return path
+		// A root that does not exist yet is compared as a path, whichever
+		// separators joined it.
+		return filepath.Clean(path)
 	}
 	if canonical(indexRoot) != canonical(importRoot) {
 		t.Errorf("native search and import must agree on Muse's XDG data directory on every OS: %q and %q", indexRoot, importRoot)

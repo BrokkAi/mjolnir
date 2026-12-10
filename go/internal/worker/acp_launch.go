@@ -893,7 +893,8 @@ func writeStagedRules(path string, rules []string) error {
 // relative directory or the filesystem root fails visibly instead of
 // granting writes elsewhere.
 func directoryWriteRule(directory string) (string, error) {
-	if _, hasParent := workerRuntimePathParent(directory); !filepath.IsAbs(directory) || !hasParent {
+	// A root is its own parent on every platform (`/`, `C:\`).
+	if clean := filepath.Clean(directory); !filepath.IsAbs(directory) || filepath.Dir(clean) == clean {
 		return "", fmt.Errorf("an Antigravity additional directory must be an absolute path below the filesystem root: %s", directory)
 	}
 	joined := directory
