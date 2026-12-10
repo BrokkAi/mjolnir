@@ -197,7 +197,7 @@ func TestCancellingOrFailingToSaveAThemeKeepsTheActiveColors(t *testing.T) {
 	if !ok {
 		t.Fatalf("%#v", action)
 	}
-	dashboard.SetupSaved(save.Generation, core.Config{}, fmt.Errorf("disk full"))
+	dashboard.SetupSaved(save.Generation, core.Config{}, false, fmt.Errorf("disk full"))
 	if !setupConfigEqual(*dashboard.config.Get(), original) {
 		t.Fatal("a failed save changed the configuration")
 	}
@@ -544,7 +544,7 @@ func TestDisablingASelectedModelsProfileWarnsAndDefersRefusalToMergedSave(t *tes
 	if !loaded.Profiles["grok1"].Enabled {
 		t.Fatal("a refused save leaves the profile enabled")
 	}
-	dashboard.SetupSaved(action.Generation, core.Config{}, err)
+	dashboard.SetupSaved(action.Generation, core.Config{}, false, err)
 	dialog = setupDialog(t, dashboard)
 	if want := fmt.Sprintf("Could not save: %s", err.Error()); dialog.notice == nil || *dialog.notice != want {
 		t.Fatalf("notice %v, want %q", dialog.notice, want)
