@@ -168,9 +168,6 @@ func TestWindowsClipboardRoundTripPreservesLargeUnicodeText(t *testing.T) {
 }
 
 func TestDecodesPNGPayloadLargerThanAPipeBuffer(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses cat")
-	}
 	encodedPNG := noisyPNG(t)
 	if len(encodedPNG) <= 64*1024 {
 		t.Fatalf("fixture PNG is only %d bytes", len(encodedPNG))
@@ -181,7 +178,12 @@ func TestDecodesPNGPayloadLargerThanAPipeBuffer(t *testing.T) {
 	if err := os.WriteFile(fixture, helperOutput, 0o600); err != nil {
 		t.Fatalf("write clipboard helper fixture: %v", err)
 	}
-	command := core.NewCommandSpec("cat", []string{fixture}).WithPurpose("test large clipboard image helper")
+	// The helper's output, played by cat in a POSIX shell.
+	shell, err := core.POSIXShell()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := core.NewCommandSpec(shell, []string{"-c", `cat -- "$1"`, "clipboard-helper", fixture}).WithPurpose("test large clipboard image helper")
 	output, err := core.CancellableProcessExecutorWithTimeout(3 * time.Second).Execute(&command)
 	if err != nil {
 		t.Fatalf("large clipboard helper should finish: %v", err)
