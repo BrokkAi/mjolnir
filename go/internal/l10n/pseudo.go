@@ -99,6 +99,11 @@ var pseudoAccents = strings.NewReplacer(
 // format directives and escapes untouched. Every character it adds is one
 // cell wide.
 func pseudoText(message string) string {
+	// A message that wraps an error ends with ": %w" in every language
+	// (core.ErrorChain splits the chain there), so the marks go before it.
+	if head, wrapped := strings.CutSuffix(message, ": %w"); wrapped {
+		return pseudoText(head) + ": %w"
+	}
 	body := strings.TrimSpace(message)
 	if body == "" {
 		return message

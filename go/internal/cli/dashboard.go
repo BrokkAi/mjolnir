@@ -25,8 +25,6 @@ package cli
 import (
 	"cmp"
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -46,6 +44,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -232,9 +231,9 @@ func shutdownWaitNotice(blockers []string) *string {
 	case 0:
 		return nil
 	case 1:
-		notice = fmt.Sprintf("Waiting for %s to complete before exiting", blockers[0])
+		notice = l10n.F("Waiting for %s to complete before exiting", blockers[0])
 	default:
-		notice = fmt.Sprintf("Waiting for %d operations to complete before exiting", len(blockers))
+		notice = l10n.F("Waiting for %d operations to complete before exiting", len(blockers))
 	}
 	return &notice
 }
@@ -349,11 +348,11 @@ func finishShutdownSave(label string, deadline time.Time, save func(ctx context.
 		select {
 		case result = <-done:
 		default:
-			return fmt.Errorf("The daemon did not acknowledge %s before exit; the save may still complete", label)
+			return l10n.Errorf("The daemon did not acknowledge %s before exit; the save may still complete", label)
 		}
 	}
 	if result != nil {
-		return fmt.Errorf("Could not save %s before exit: %w", label, result)
+		return l10n.Errorf("Could not save %s before exit: %w", label, result)
 	}
 	return nil
 }
@@ -1015,11 +1014,11 @@ func (c *dashboardContext) beginShutdown(detached bool) {
 // not blockers.
 func (c *dashboardContext) refreshShutdownNotice() bool {
 	if c.composerDrafts.isSaving() {
-		c.dashboard.SetNotice("Saving drafts…")
+		c.dashboard.SetNotice(l10n.T("Saving drafts…"))
 		return false
 	}
 	if c.readReceipts.isSaving() {
-		c.dashboard.SetNotice("Saving read status…")
+		c.dashboard.SetNotice(l10n.T("Saving read status…"))
 		return false
 	}
 	if notice := shutdownWaitNotice(c.criticalOperations.Blockers()); notice != nil {
@@ -1119,7 +1118,7 @@ func (c *dashboardContext) spawnReadReceipt(sessionID string, through uint64) {
 func (c *dashboardContext) finishReadReceipt(sessionID string, through uint64, failure error) {
 	next, retry := c.readReceipts.complete(sessionID, through, failure)
 	if failed, ok := c.readReceipts.failures[sessionID]; ok {
-		c.dashboard.SetNotice(fmt.Sprintf("Could not save read status for %s: %s", c.sessionNoticeName(sessionID), failed))
+		c.dashboard.SetNotice(l10n.F("Could not save read status for %s: %s", c.sessionNoticeName(sessionID), failed))
 	}
 	if retry {
 		c.spawnReadReceipt(sessionID, next)
@@ -1318,7 +1317,7 @@ func (c *dashboardContext) discardComposer(sessionID string) {
 	if recoveries, ok := c.pendingDraftRecoveries[sessionID]; ok {
 		delete(c.pendingDraftRecoveries, sessionID)
 		for _, recovery := range recoveries {
-			recovery.finish(c.dashboard, errors.New("the session was removed"))
+			recovery.finish(c.dashboard, l10n.Errorf("the session was removed"))
 		}
 	}
 }
@@ -1594,8 +1593,29 @@ const daemonRunningAgainNotice = "Mjolnir daemon is running again."
 // shown inside a count of stacked failures.
 func showDaemonReattached(dashboard *tui.DashboardState) {
 	if !replaceStaleDaemonFailure(dashboard) {
-		dashboard.SetNotice(daemonRunningAgainNotice)
+		dashboard.SetNotice(l10n.T(daemonRunningAgainNotice))
 	}
+}
+
+// readsAs reports whether notice is message in some language. A notice keeps
+// the language it was posted in, and the language can change while it shows.
+func readsAs(notice string, message l10n.Text) bool {
+	for _, language := range l10n.Languages() {
+		if l10n.For(language).T(message) == notice {
+			return true
+		}
+	}
+	return false
+}
+
+// endsAs reports whether notice ends with message in some language.
+func endsAs(notice string, message l10n.Text) bool {
+	for _, language := range l10n.Languages() {
+		if strings.HasSuffix(notice, l10n.For(language).T(message)) {
+			return true
+		}
+	}
+	return false
 }
 
 // replaceStaleDaemonFailure replaces a "daemon unavailable" or "daemon not
@@ -1606,18 +1626,10 @@ func replaceStaleDaemonFailure(dashboard *tui.DashboardState) bool {
 	if !ok {
 		return false
 	}
-	stale := false
-	for _, failure := range []string{
-		daemonUnavailableNotice,
-		// A request that hit the stopped daemon reports this error text.
-		client.DaemonNotRunningMessage,
-	} {
-		if strings.HasSuffix(current, failure) {
-			stale = true
-			break
-		}
-	}
-	return stale && dashboard.ReplaceNoticeIf(current, daemonRunningAgainNotice)
+	// A request that hit the stopped daemon reports its error text, which
+	// stays as the client wrote it.
+	stale := endsAs(current, daemonUnavailableNotice) || strings.HasSuffix(current, client.DaemonNotRunningMessage)
+	return stale && dashboard.ReplaceNoticeIf(current, l10n.T(daemonRunningAgainNotice))
 }
 
 // reconcileDaemonFailure keeps the bar true to the keep-alive's current
@@ -1645,7 +1657,7 @@ func expireDaemonRunningAgain(notices chat.Notices, since **time.Time, now time.
 	if shownAt == nil {
 		return false
 	}
-	if current, ok := notices.Current(); !ok || current != daemonRunningAgainNotice {
+	if current, ok := notices.Current(); !ok || !readsAs(current, daemonRunningAgainNotice) {
 		*since = nil
 		return false
 	}
@@ -1657,5 +1669,5 @@ func expireDaemonRunningAgain(notices chat.Notices, since **time.Time, now time.
 }
 
 func resumeProgressNotice(sessionName, profileID, targetID string) string {
-	return fmt.Sprintf("Preparing %s: verifying checkpoint, provisioning %s, and restoring %s…", sessionName, targetID, profileID)
+	return l10n.F("Preparing %s: verifying checkpoint, provisioning %s, and restoring %s…", sessionName, targetID, profileID)
 }

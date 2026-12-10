@@ -32,6 +32,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -87,7 +88,7 @@ func report[T any](operation string, updates *async.Unbounded[T], update T) {
 func blockingResult[T any](operation string, value T, err, joinErr error) (T, error) {
 	var zero T
 	if joinErr != nil {
-		failure := fmt.Errorf("%s task failed: %w", operation, joinErr)
+		failure := l10n.Errorf("%s task failed: %w", operation, joinErr)
 		slog.Warn("dashboard background operation panicked", "operation", operation, "error", failure.Error())
 		return zero, failure
 	}
@@ -314,12 +315,12 @@ func spawnAsyncJob[T any](
 		case outcome.status == taskAborted:
 			return
 		case outcome.status == taskTimedOut:
-			err = fmt.Errorf(
+			err = l10n.Errorf(
 				"%s: the daemon did not acknowledge the save within %d seconds; it may still complete. Reconnect to verify the saved state",
 				label, int64(timeout/time.Second),
 			)
 		case outcome.joinErr != nil:
-			err = fmt.Errorf("%s task failed: %w", label, outcome.joinErr)
+			err = l10n.Errorf("%s task failed: %w", label, outcome.joinErr)
 		default:
 			value, err = outcome.value, outcome.err
 		}
@@ -512,7 +513,7 @@ func spawnWorkspaceCreate(
 ) *dashboardTask {
 	return spawnWorkspaceManagementOperation(
 		generation,
-		"creating workspace",
+		l10n.T("creating workspace"),
 		updates,
 		&tracker,
 		func(ctx context.Context) (workspaceManagementResult, error) {
@@ -541,7 +542,7 @@ func spawnWorkspaceRename(
 ) *dashboardTask {
 	return spawnWorkspaceManagementOperation(
 		generation,
-		"renaming workspace",
+		l10n.T("renaming workspace"),
 		updates,
 		&tracker,
 		func(ctx context.Context) (workspaceManagementResult, error) {
@@ -611,7 +612,7 @@ func spawnWorkspaceDraftRecovery(
 ) *dashboardTask {
 	return spawnWorkspaceManagementOperation(
 		generation,
-		"reading workspace draft",
+		l10n.T("reading workspace draft"),
 		updates,
 		&tracker,
 		func(ctx context.Context) (workspaceManagementResult, error) {
@@ -658,7 +659,7 @@ func spawnWorkspaceDraftDiscard(
 	discardUpdates := updates
 	return spawnWorkspaceManagementOperation(
 		generation,
-		"discarding workspace drafts",
+		l10n.T("discarding workspace drafts"),
 		updates,
 		&tracker,
 		func(ctx context.Context) (workspaceManagementResult, error) {
@@ -671,11 +672,9 @@ func spawnWorkspaceDraftDiscard(
 				var message string
 				switch {
 				case single:
-					message = "Draft discarded."
-				case count == 1:
-					message = "Discarded 1 draft."
+					message = l10n.T("Draft discarded.")
 				default:
-					message = fmt.Sprintf("Discarded %d drafts.", count)
+					message = l10n.Count(count, "Discarded %d draft.", "Discarded %d drafts.", count)
 				}
 				_ = discardUpdates.Send(dashboardIoUpdateWorkspaceManagement{
 					generation: generation,
@@ -761,7 +760,7 @@ func spawnCancellableHTTP[T any](
 	wait:
 		for {
 			if cancelled.Load() {
-				err = errors.New("operation cancelled")
+				err = l10n.Errorf("operation cancelled")
 				break wait
 			}
 			select {
@@ -785,7 +784,7 @@ func spawnFirstRunSetup(updates *async.Unbounded[dashboardIoUpdate], tracker cli
 	progress := updates
 	return spawnCancellableIO(
 		tracker,
-		"first-run setup",
+		l10n.T("first-run setup"),
 		updates,
 		func(_ *atomic.Bool) (*[]string, error) {
 			// The daemon owns its configuration and its environment. In
@@ -830,7 +829,7 @@ func spawnFirstRunSetup(updates *async.Unbounded[dashboardIoUpdate], tracker cli
 					// failed setup.
 					problems, err := daemonClient.RunDoctor(ctx)
 					if err != nil {
-						problems = []string{fmt.Sprintf("Could not check prerequisites: %s. Run `mj doctor` to check them.", err.Error())}
+						problems = []string{l10n.F("Could not check prerequisites: %s. Run `mj doctor` to check them.", err.Error())}
 					}
 					return &problems, nil
 				})
@@ -889,9 +888,9 @@ func spawnSetupDiscovery(
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
-	label := "detecting runtimes"
+	label := l10n.T("detecting runtimes")
 	if scope == tui.DetectScopeProfiles {
-		label = "detecting agent profiles"
+		label = l10n.T("detecting agent profiles")
 	}
 	return spawnCancellableIO(
 		tracker,
@@ -933,7 +932,7 @@ func spawnSetupSave(
 ) *dashboardTask {
 	return spawnCriticalAsync(
 		tracker,
-		"saving setup",
+		l10n.T("saving setup"),
 		updates,
 		saveAckTimeout,
 		func(ctx context.Context) (core.Config, error) {
@@ -957,7 +956,7 @@ func spawnQuotaPreferredSave(
 ) *dashboardTask {
 	return spawnCriticalAsync(
 		tracker,
-		"saving load-balancing preference",
+		l10n.T("saving load-balancing preference"),
 		updates,
 		saveAckTimeout,
 		func(ctx context.Context) (struct{}, error) {
@@ -978,7 +977,7 @@ func spawnSpinnerStyleSave(
 ) *dashboardTask {
 	return spawnCriticalIO(
 		tracker,
-		"saving spinner style",
+		l10n.T("saving spinner style"),
 		updates,
 		func() (core.Config, error) {
 			return blockOnResult(func(ctx context.Context) (core.Config, error) {
@@ -1008,7 +1007,7 @@ func spawnProjectSourceResolution(
 	reportedSessionID := sessionID
 	return spawnCancellableIO(
 		tracker,
-		fmt.Sprintf("resolving project for %s", sessionName),
+		l10n.F("resolving project for %s", sessionName),
 		updates,
 		func(_ *atomic.Bool) (core.ProjectSourceIdentity, error) {
 			return blockOnResult(func(ctx context.Context) (core.ProjectSourceIdentity, error) {
@@ -1079,7 +1078,7 @@ func spawnLifecycleOperation(
 ) {
 	sessionID, sessionName, kind, cancelled, updates := request.sessionID, request.sessionName, request.kind, request.cancelled, request.updates
 	submission := lifecycleSubmission{guard: tracker.Begin(
-		fmt.Sprintf("submitting %s for session %s", strings.ToLower(kind.Label()), sessionName),
+		l10n.F("submitting %s for session %s", strings.ToLower(kind.Label()), sessionName),
 	)}
 	// Rust returns no handle, so nothing can abort this task.
 	spawnDetached("spawnLifecycleOperation", func() struct{} {
@@ -1093,7 +1092,7 @@ func spawnLifecycleOperation(
 		case outcome.joinErr != nil:
 			update.failure = &dashboardLifecycleFailure{
 				kind:    dashboardLifecycleFailed,
-				message: fmt.Sprintf("session lifecycle operation task failed: %s", outcome.joinErr.Error()),
+				message: l10n.F("session lifecycle operation task failed: %s", outcome.joinErr.Error()),
 			}
 		case outcome.err != nil:
 			failure := dashboardLifecycleFailureFrom(outcome.err)
@@ -1136,7 +1135,7 @@ func spawnMaterializedSessionProjection(
 		})
 		<-permits
 		if outcome.joinErr != nil {
-			err = fmt.Errorf("session projection task failed: %w", outcome.joinErr)
+			err = l10n.Errorf("session projection task failed: %w", outcome.joinErr)
 		} else {
 			prepared := outcome.value
 			detail = &prepared
@@ -1268,7 +1267,7 @@ func spawnStoredSessionSummary(
 					return tui.PreparedMaterializedSessionSummary{}, err
 				}
 				if summary == nil {
-					return tui.PreparedMaterializedSessionSummary{}, fmt.Errorf("session %s has no stored projection", sessionID)
+					return tui.PreparedMaterializedSessionSummary{}, l10n.Errorf("session %s has no stored projection", sessionID)
 				}
 				// Only CPU preparation needs a blocking thread. Acquiring one
 				// while awaiting the connection can starve its metadata read.
@@ -1277,7 +1276,7 @@ func spawnStoredSessionSummary(
 				})
 				value, joinErr := prepared.Join(ctx)
 				if joinErr != nil {
-					return tui.PreparedMaterializedSessionSummary{}, fmt.Errorf("prepare stored session summary task failed: %w", joinErr)
+					return tui.PreparedMaterializedSessionSummary{}, l10n.Errorf("prepare stored session summary task failed: %w", joinErr)
 				}
 				return value, nil
 			},
@@ -1310,7 +1309,7 @@ func spawnDashboardRename(
 ) {
 	spawnCriticalAsync(
 		tracker,
-		fmt.Sprintf("renaming session %s", sessionName),
+		l10n.F("renaming session %s", sessionName),
 		updates,
 		saveAckTimeout,
 		func(ctx context.Context) (string, error) {
@@ -1333,7 +1332,7 @@ func spawnDashboardNotificationsIgnored(
 ) {
 	spawnCriticalAsync(
 		tracker,
-		fmt.Sprintf("changing notification setting for %s", sessionName),
+		l10n.F("changing notification setting for %s", sessionName),
 		updates,
 		saveAckTimeout,
 		func(ctx context.Context) (struct{}, error) {
@@ -1357,7 +1356,7 @@ func spawnDashboardChangeWorkspace(
 ) {
 	spawnCriticalAsync(
 		tracker,
-		fmt.Sprintf("moving session %s to a workspace", sessionName),
+		l10n.F("moving session %s to a workspace", sessionName),
 		updates,
 		saveAckTimeout,
 		func(ctx context.Context) (struct{}, error) {
@@ -1386,7 +1385,7 @@ func spawnConfigRename(
 	what, oldID, newID, profile := request.what, request.oldID, request.newID, request.profile
 	spawnCriticalAsync(
 		tracker,
-		fmt.Sprintf("renaming %s", what),
+		l10n.F("renaming %s", what),
 		updates,
 		saveAckTimeout,
 		func(ctx context.Context) (dashboardMetadata, error) {
@@ -1488,7 +1487,7 @@ func spawnDashboardContainerSettings(
 	sessionID := request.sessionID
 	spawnCriticalAsync(
 		tracker,
-		fmt.Sprintf("saving container settings for %s", sessionName),
+		l10n.F("saving container settings for %s", sessionName),
 		updates,
 		saveAckTimeout,
 		func(ctx context.Context) (containerSettingsOutcome, error) {
@@ -1553,7 +1552,7 @@ func spawnTerminalDraftPersist(
 	sessionID, sessionName := session.id, session.name
 	return spawnCriticalAsync(
 		tracker,
-		fmt.Sprintf("saving draft for %s", sessionName),
+		l10n.F("saving draft for %s", sessionName),
 		updates,
 		saveAckTimeout,
 		func(ctx context.Context) (struct{}, error) {
@@ -1579,7 +1578,7 @@ func spawnReadReceiptPersist(
 	sessionID, sessionName := session.id, session.name
 	spawnCriticalAsync(
 		tracker,
-		fmt.Sprintf("saving read status for %s", sessionName),
+		l10n.F("saving read status for %s", sessionName),
 		updates,
 		saveAckTimeout,
 		func(ctx context.Context) (uint64, error) {
@@ -1632,7 +1631,7 @@ func spawnCreateBundle(
 ) {
 	spawnAsyncJob(
 		&tracker,
-		"creating project",
+		l10n.T("creating project"),
 		updates,
 		60*time.Second,
 		func(ctx context.Context) (createdBundleUpdate, error) {
@@ -1658,7 +1657,7 @@ func spawnRemoveBundle(
 	removed := bundleID
 	spawnCriticalAsync(
 		tracker,
-		"removing project",
+		l10n.T("removing project"),
 		updates,
 		60*time.Second,
 		func(ctx context.Context) (struct{}, error) {
@@ -1680,7 +1679,7 @@ func spawnImportedSessionApply(
 ) {
 	spawnCriticalAsync(
 		tracker,
-		"saving imported session",
+		l10n.T("saving imported session"),
 		updates,
 		saveAckTimeout,
 		func(ctx context.Context) (importedDashboardSessionApply, error) {
@@ -1695,11 +1694,11 @@ func spawnImportedSessionApply(
 					return importedDashboardSessionApply{}, err
 				}
 				if published == nil {
-					return importedDashboardSessionApply{}, errors.New("imported session disappeared")
+					return importedDashboardSessionApply{}, l10n.Errorf("imported session disappeared")
 				}
 				bundle, ok := imported.controller.Config.Bundles[published.Record.BundleID]
 				if !ok {
-					return importedDashboardSessionApply{}, errors.New("import worker did not return its session bundle")
+					return importedDashboardSessionApply{}, errors.New("import worker did not return its session bundle") //l10n:ignore internal invariant that never reaches a person
 				}
 				delete(imported.controller.Config.Bundles, published.Record.BundleID)
 				return importedDashboardSessionApply{
@@ -1804,7 +1803,7 @@ func spawnDashboardCreateSession(
 	tracker client.CriticalOperationTracker,
 ) {
 	cancelled := new(atomic.Bool)
-	guard := tracker.BeginCancellable("creating session", cancelled)
+	guard := tracker.BeginCancellable(l10n.T("creating session"), cancelled)
 	// Rust returns no handle, so nothing can wait on this job.
 	spawnDetachedBlocking("spawnDashboardCreateSession", func() struct{} {
 		defer guard.Release()
@@ -1816,7 +1815,7 @@ func spawnDashboardCreateSession(
 		registered, err := func() (*registeredDashboardSession, error) {
 			if goSave != nil {
 				if err := core.GoPreferencesSaveRecipe(core.GoPreferencesPath(), goSave.directory, goSave.recipe, goSave.global); err != nil {
-					return nil, fmt.Errorf("save fast-start setup; session has not been started: %w", err)
+					return nil, l10n.Errorf("save fast-start setup; session has not been started: %w", err)
 				}
 			}
 			// The new-session preflight reads configuration and runs git in
@@ -1837,13 +1836,13 @@ func spawnDashboardCreateSession(
 						repairs:  repairs,
 						retry:    action,
 					}}); err != nil {
-						return nil, fmt.Errorf("dashboard closed during remote repair preparation: %w", err)
+						return nil, fmt.Errorf("dashboard closed during remote repair preparation: %w", err) //l10n:ignore the dashboard is gone, so nobody reads it
 					}
 					return nil, nil
 				}
 			}
 			if cancelled.Load() {
-				return nil, errors.New("operation cancelled")
+				return nil, l10n.Errorf("operation cancelled")
 			}
 			title := ""
 			if create.ProfileID != "" {
@@ -2016,7 +2015,7 @@ func followCreateWait(
 		}
 		if watched.Err() != nil {
 			if cancelled.Load() {
-				return nil, errors.New("operation cancelled")
+				return nil, l10n.Errorf("operation cancelled")
 			}
 			return nil, ctx.Err()
 		}
@@ -2035,7 +2034,7 @@ func followCreateWait(
 		case <-watched.Done():
 			timer.Stop()
 			if cancelled.Load() {
-				return nil, errors.New("operation cancelled")
+				return nil, l10n.Errorf("operation cancelled")
 			}
 			return nil, ctx.Err()
 		}
@@ -2169,7 +2168,7 @@ func followWikiSync(
 		return err
 	}
 	if status.Target == nil {
-		return errors.New("sync request returned no target")
+		return errors.New("sync request returned no target") //l10n:ignore internal invariant that never reaches a person
 	}
 	target := *status.Target
 	for {
@@ -2184,7 +2183,7 @@ func followWikiSync(
 			return err
 		}
 		if next.Epoch != status.Epoch {
-			return errors.New("session index daemon changed; reopen to sync again")
+			return l10n.Errorf("session index daemon changed; reopen to sync again")
 		}
 		status = next
 	}
@@ -2242,7 +2241,7 @@ func spawnWikiBrief(wikiID string, updates *async.Unbounded[dashboardIoUpdate]) 
 				return "", err
 			}
 			if brief == nil {
-				return "", fmt.Errorf("no indexed session %s", wikiID)
+				return "", l10n.Errorf("no indexed session %s", wikiID)
 			}
 			return *brief, nil
 		})
@@ -2292,7 +2291,7 @@ func spawnDashboardRestoreSession(
 	tracker client.CriticalOperationTracker,
 ) {
 	cancelled := new(atomic.Bool)
-	guard := tracker.BeginCancellable("restoring archived session", cancelled)
+	guard := tracker.BeginCancellable(l10n.T("restoring archived session"), cancelled)
 	// Rust returns no handle, so nothing can wait on this job.
 	spawnDetachedBlocking("spawnDashboardRestoreSession", func() struct{} {
 		defer guard.Release()
@@ -2357,7 +2356,7 @@ func machineRequest[T any](
 		})
 		if err != nil && abandoned.Load() {
 			var zero T
-			return zero, errors.New("machine request cancelled")
+			return zero, l10n.Errorf("machine request cancelled")
 		}
 		return value, err
 	})

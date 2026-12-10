@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -53,7 +54,7 @@ const (
 // answer from every surface, including a pane that has never opened a chat.
 func applyChatToggle(dashboard *tui.DashboardState, activeChat *chat.ActiveChat, toggle chatToggle) {
 	if activeChat == nil {
-		dashboard.SetNotice("No conversation is open.")
+		dashboard.SetNotice(l10n.T("No conversation is open."))
 		return
 	}
 	switch toggle {
@@ -70,7 +71,7 @@ func applyChatToggle(dashboard *tui.DashboardState, activeChat *chat.ActiveChat,
 // menu's Copy session ID. The clipboard gets the full ID; the notice names
 // the short form the rest of the dashboard uses.
 func copiedSessionIDNotice(sessionID string) string {
-	return fmt.Sprintf("Copied session ID %s", core.ShortID(sessionID))
+	return l10n.F("Copied session ID %s", core.ShortID(sessionID))
 }
 
 // actionDaemonRequest runs request against the daemon client connect
@@ -122,7 +123,7 @@ func awaitSessionLifecycle(admission lifecycleSubmission, request client.Session
 }
 
 func startSuspension(c *dashboardContext, sessionID string, consent core.SuspendConsent) {
-	c.dashboard.SetNotice(fmt.Sprintf("Suspending %s…", c.sessionNoticeName(sessionID)))
+	c.dashboard.SetNotice(l10n.F("Suspending %s…", c.sessionNoticeName(sessionID)))
 	request := c.beginLifecycleOperation(sessionID, tui.SessionOperationKindSuspending)
 	if operation := c.lifecycleOperations[sessionID]; operation != nil {
 		kept := consent
@@ -157,7 +158,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionSetOperatorAway:
 		away := action.Away
 		revision := c.dashboard.OperatorPresenceRevision()
-		spawnCriticalAsync(c.criticalOperations, "changing operator presence", c.dashboardIoTx, 30*time.Second,
+		spawnCriticalAsync(c.criticalOperations, l10n.T("changing operator presence"), c.dashboardIoTx, 30*time.Second,
 			func(ctx context.Context) (struct{}, error) {
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (struct{}, error) {
 					return struct{}{}, api.SetOperatorAway(ctx, away)
@@ -180,7 +181,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		})
 	case tui.DashboardActionSaveGitIdentity:
 		name, email := action.Name, action.Email
-		spawnCriticalAsync(c.criticalOperations, "saving the Git identity", c.dashboardIoTx, saveAckTimeout,
+		spawnCriticalAsync(c.criticalOperations, l10n.T("saving the Git identity"), c.dashboardIoTx, saveAckTimeout,
 			func(ctx context.Context) (client.GitIdentity, error) {
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.GitIdentity, error) {
 					return api.SetGitIdentity(ctx, name, email)
@@ -190,7 +191,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 				return dashboardIoUpdateGitIdentitySaved{identity: identity, err: err}
 			})
 	case tui.DashboardActionCopyNativeSessionId:
-		if err := c.copyText(action.NativeSessionID, "Copied session ID"); err != nil {
+		if err := c.copyText(action.NativeSessionID, l10n.T("Copied session ID")); err != nil {
 			return err
 		}
 	case tui.DashboardActionCopySessionId:
@@ -214,9 +215,9 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			workspaceID, _ := c.dashboard.ActiveWorkspaceID()
 			retry := tui.DashboardAction(tui.DashboardActionGoLaunch{Recipe: action.Recipe})
 			recipe := action.Recipe
-			c.dashboard.SetNotice("Preparing session…")
+			c.dashboard.SetNotice(l10n.T("Preparing session…"))
 			config := c.controller.Config
-			spawnCriticalIO(c.criticalOperations, "preparing fast-start session", c.dashboardIoTx,
+			spawnCriticalIO(c.criticalOperations, l10n.T("preparing fast-start session"), c.dashboardIoTx,
 				func() (core.GoRecipe, error) { return resolveGoRecipe(&config, directory, recipe) },
 				func(resolved core.GoRecipe, err error) dashboardIoUpdate {
 					return dashboardIoUpdateGoPrepared{workspaceID: workspaceID, retry: retry, recipe: resolved, err: err}
@@ -267,7 +268,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		// Every dismissal is sent at once with its own deadline, so a slow
 		// session cannot discard the others' results; all come back in one
 		// update.
-		guard := c.criticalOperations.Begin("notification dismissals")
+		guard := c.criticalOperations.Begin(l10n.T("notification dismissals"))
 		updates := c.dashboardIoTx
 		dismissals := action.Dismissals
 		core.Spawn(func() struct{} {
@@ -282,7 +283,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 					defer cancel()
 					ordinal, err := requestNotificationDismissal(requestCtx, dismissal.First, dismissal.Second)
 					if err != nil && errors.Is(requestCtx.Err(), context.DeadlineExceeded) {
-						err = fmt.Errorf("the daemon did not acknowledge the dismissal within %d seconds; it may still complete", int(deadline.Seconds()))
+						err = l10n.Errorf("the daemon did not acknowledge the dismissal within %d seconds; it may still complete", int(deadline.Seconds()))
 					}
 					results[index] = notificationDismissalResult{sessionID: dismissal.First, target: dismissal.Second, ordinal: ordinal, err: err}
 				}()
@@ -317,9 +318,9 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		// command reaches only a conversation this terminal has open.
 		var notice string
 		if open := c.chats[action.SessionID]; open == nil {
-			notice = "Open the conversation to interrupt its turn."
+			notice = l10n.T("Open the conversation to interrupt its turn.")
 		} else if !open.InterruptTurn() {
-			notice = "No turn to interrupt."
+			notice = l10n.T("No turn to interrupt.")
 		}
 		if notice != "" {
 			c.dashboard.SetNotice(notice)
@@ -362,10 +363,10 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		inputContext := c.dashboard.PathInputContext()
 		session, ok := c.controller.State.Sessions.Get(action.SessionID)
 		if !ok {
-			return errors.New("Session no longer exists")
+			return l10n.Errorf("Session no longer exists")
 		}
 		targetID, source := session.TargetTemplateID, action.Source
-		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, "resolving attached directory", c.dashboardIoTx,
+		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.T("resolving attached directory"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (string, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (string, error) {
 					return api.ResolveContainerPath(ctx, targetID, source)
@@ -378,7 +379,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionResolveSetupPath:
 		generation, draft, path, value, machine := action.Generation, action.Draft, action.Path, action.Value, action.Machine
 		requested := value
-		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, "resolving setup path", c.dashboardIoTx,
+		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.T("resolving setup path"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (string, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (string, error) {
 					return api.ResolveSetupPath(ctx, machine, requested)
@@ -392,7 +393,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		// A stale answer is dropped by its key, so the job is not tied to
 		// the path-input job that a later edit would cancel.
 		generation, key, machine := action.Generation, action.Key, action.Machine
-		spawnCancellableIOWithToken(c.criticalOperations, "previewing the build cache", c.dashboardIoTx,
+		spawnCancellableIOWithToken(c.criticalOperations, l10n.T("previewing the build cache"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (client.BuildCacheAvailability, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.BuildCacheAvailability, error) {
 					return api.PreviewBuildCache(ctx, machine)
@@ -414,14 +415,14 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			return nil
 		}
 		generation, key, machineID, machine := action.Generation, action.Key, action.MachineID, action.Machine
-		spawnCancellableIOWithToken(c.criticalOperations, "installing mbx", c.dashboardIoTx,
+		spawnCancellableIOWithToken(c.criticalOperations, l10n.T("installing mbx"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (mbxInstallCompletion, error) {
 				var completion mbxInstallCompletion
 				installed, err := machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (string, error) {
 					return api.InstallMbx(ctx, machine)
 				})
 				if err != nil {
-					failure := fmt.Sprintf("mbx installation interrupted — run Install again: %s", err)
+					failure := l10n.F("mbx installation interrupted — run Install again: %s", err)
 					completion.installError = &failure
 				} else {
 					completion.install = installed
@@ -441,7 +442,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			func(completion mbxInstallCompletion, err error) dashboardIoUpdate {
 				if err != nil {
 					failure := err.Error()
-					skipped := "preview refresh was skipped because the background task failed"
+					skipped := l10n.T("preview refresh was skipped because the background task failed")
 					completion = mbxInstallCompletion{installError: &failure, previewError: &skipped}
 				}
 				update := dashboardIoUpdateMbxInstalled{
@@ -497,7 +498,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		c.controllerChanged = true
 		c.requestQuotaRefresh()
 		spawnCapacityRefreshRequest(c.dashboardIoTx)
-		c.dashboard.SetNotice(quotaRefreshNotice)
+		c.dashboard.SetNotice(l10n.T(quotaRefreshNotice))
 	case tui.DashboardActionLoadWebAccess, tui.DashboardActionRecoverWebViewer, tui.DashboardActionInspectWebListener:
 		spawnWebRequest(c, action)
 	case tui.DashboardActionRestartDaemon:
@@ -541,7 +542,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		if refresh, ok := action.(tui.DashboardActionRefreshProjects); ok {
 			retry = refresh.Retry
 		}
-		c.dashboard.SetNotice("Refreshing recent projects…")
+		c.dashboard.SetNotice(l10n.T("Refreshing recent projects…"))
 		historyTx := c.dashboardIoTx
 		var pickerContext *string
 		if picker, ok := c.dashboard.ProjectCatalogContext(); ok {
@@ -563,7 +564,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 				// Publish the history before requesting discovery. A late
 				// history snapshot cannot erase locations discovery adds.
 				if sendErr := historyTx.Send(dashboardIoUpdateMountHistory{context: historyContext, history: history, err: err}); sendErr != nil {
-					return core.ProjectCatalogView{}, errors.New("dashboard closed during project refresh")
+					return core.ProjectCatalogView{}, errors.New("dashboard closed during project refresh") //l10n:ignore the dashboard is gone, so nobody reads it
 				}
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.ProjectCatalogView, error) {
 					view, err := api.ProjectCatalog(ctx, true, retry)
@@ -590,7 +591,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionCheckProjectDirectories:
 		for _, path := range action.Paths {
 			reported := path
-			label := fmt.Sprintf("checking project directory %s", path)
+			label := l10n.F("checking project directory %s", path)
 			spawnCancellableIO(c.criticalOperations, label, c.dashboardIoTx,
 				func(cancelled *atomic.Bool) (*bool, error) {
 					checked, err := machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) ([]wiretypes.DaemonPair[string, bool], error) {
@@ -612,7 +613,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionTestTarget:
 		targetID := action.TargetID
 		reportedID := targetID
-		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, fmt.Sprintf("testing target %s", targetID), c.dashboardIoTx,
+		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.F("testing target %s", targetID), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (struct{}, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (struct{}, error) {
 					return struct{}{}, api.TestTarget(ctx, targetID)
@@ -629,14 +630,14 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		}
 	case tui.DashboardActionRenameProfile:
 		spawnConfigRename(configRenameRequest{
-			what:    fmt.Sprintf("profile %s to %s", action.OldID, action.NewID),
+			what:    l10n.F("profile %s to %s", action.OldID, action.NewID),
 			oldID:   action.OldID,
 			newID:   action.NewID,
 			profile: true,
 		}, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionRenameTarget:
 		spawnConfigRename(configRenameRequest{
-			what:    fmt.Sprintf("target %s to %s", action.OldID, action.NewID),
+			what:    l10n.F("target %s to %s", action.OldID, action.NewID),
 			oldID:   action.OldID,
 			newID:   action.NewID,
 			profile: false,
@@ -644,7 +645,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionPasteFromClipboard:
 		if !c.clipboardReadInFlight {
 			c.clipboardReadInFlight = true
-			c.dashboard.SetNotice("Reading clipboard…")
+			c.dashboard.SetNotice(l10n.T("Reading clipboard…"))
 			spawnClipboardRead(c.dashboard.PasteTarget(), c.dashboardIoTx)
 		}
 	case tui.DashboardActionMarkAllRead:
@@ -671,7 +672,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionLoadArchivedHits:
 		spawnWikiHits(action.WikiID, action.Query, action.UserOnly, c.dashboardIoTx)
 	case tui.DashboardActionRestoreArchivedSession:
-		c.dashboard.SetNotice("Restoring the archived session…")
+		c.dashboard.SetNotice(l10n.T("Restoring the archived session…"))
 		spawnDashboardRestoreSession(client.WikiRestoreRequest{
 			WikiID:             action.WikiID,
 			WorkspaceID:        action.WorkspaceID,
@@ -683,7 +684,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		}, action, c.dashboardIoTx, c.lifecycleUpdatesTx, c.criticalOperations)
 	case tui.DashboardActionImportSession:
 		if _, ok := c.dashboard.ActiveWorkspaceID(); !ok {
-			c.dashboard.SetNotice("Select a workspace before importing a session.")
+			c.dashboard.SetNotice(l10n.T("Select a workspace before importing a session."))
 		} else {
 			c.startImport(pendingDashboardImport{
 				profileID:       action.ProfileID,
@@ -694,20 +695,20 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionCancelImport:
 		if active := c.activeImport; active != nil {
 			active.cancelled.Store(true)
-			c.dashboard.UpdateImportProgress(1, nil, "Cancelling upload…")
+			c.dashboard.UpdateImportProgress(1, nil, l10n.T("Cancelling upload…"))
 		}
 	case tui.DashboardActionConfirmImportBundle:
 		pending := c.pendingImport
 		c.pendingImport = nil
 		if pending == nil {
 			c.dashboard.FinishImport()
-			c.dashboard.SetNotice("Import confirmation expired.")
+			c.dashboard.SetNotice(l10n.T("Import confirmation expired."))
 			return nil
 		}
 		if action.Accepted {
 			if _, ok := c.dashboard.ActiveWorkspaceID(); !ok {
 				c.dashboard.FinishImport()
-				c.dashboard.SetNotice("Select a workspace before importing a session.")
+				c.dashboard.SetNotice(l10n.T("Select a workspace before importing a session."))
 			} else {
 				projectRoot := action.ProjectRoot
 				c.startImport(*pending, dashboardImportSafety{
@@ -718,7 +719,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			}
 		} else {
 			c.dashboard.FinishImport()
-			c.dashboard.SetNotice("Import cancelled; no Mjolnir files were changed.")
+			c.dashboard.SetNotice(l10n.T("Import cancelled; no Mjolnir files were changed."))
 		}
 	case tui.DashboardActionNotificationReply:
 		c.startupPrompts.enqueue(
@@ -751,7 +752,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			c.criticalOperations,
 		)
 	case tui.DashboardActionRenameSession:
-		c.dashboard.SetNotice("Renaming session…")
+		c.dashboard.SetNotice(l10n.T("Renaming session…"))
 		sessionName := c.sessionNoticeName(action.SessionID)
 		spawnDashboardRename(action.SessionID, sessionName, action.Title, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionSetSessionNotificationsIgnored:
@@ -760,14 +761,14 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionSetQuotaPreferredProfile:
 		spawnQuotaPreferredSave(action.ProfileID, action.Preferred, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionProbeQuotaProfile:
-		c.dashboard.SetNotice(fmt.Sprintf("Refreshing %s's quota…", action.ProfileID))
+		c.dashboard.SetNotice(l10n.F("Refreshing %s's quota…", action.ProfileID))
 		spawnQuotaProbeRequest(action.ProfileID, c.dashboardIoTx)
 	case tui.DashboardActionChangeWorkspace:
-		c.dashboard.SetNotice("Moving session…")
+		c.dashboard.SetNotice(l10n.T("Moving session…"))
 		sessionName := c.sessionNoticeName(action.SessionID)
 		spawnDashboardChangeWorkspace(action.SessionID, sessionName, action.WorkspaceID, action.WorkspaceName, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionSaveContainerSettings:
-		c.dashboard.SetNotice("Saving container size and mounts…")
+		c.dashboard.SetNotice(l10n.T("Saving container size and mounts…"))
 		sessionName := c.sessionNoticeName(action.SessionID)
 		// A nil allocation is Rust's None, which the request keeps as a nil
 		// pointer rather than a pointer to a nil allocation.
@@ -784,7 +785,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		}, sessionName, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionDiscoverProjects:
 		pickerContext, request := action.Context, action.Request
-		cancelled := spawnCancellableHTTP(c.criticalOperations, "finding projects", c.dashboardIoTx,
+		cancelled := spawnCancellableHTTP(c.criticalOperations, l10n.T("finding projects"), c.dashboardIoTx,
 			func(ctx context.Context) (core.ProjectDiscovery, error) {
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.ProjectDiscovery, error) {
 					return api.DiscoverProjects(ctx, request)
@@ -798,7 +799,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		inputContext := c.dashboard.PathInputContext()
 		host, kind, prefix := action.Host, action.Kind, action.Prefix
 		prefixForWork := prefix
-		cancelled := spawnCancellableHTTP(c.criticalOperations, "completing path", c.dashboardIoTx,
+		cancelled := spawnCancellableHTTP(c.criticalOperations, l10n.T("completing path"), c.dashboardIoTx,
 			func(ctx context.Context) (core.PathCompletion, error) {
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.PathCompletion, error) {
 					return api.CompletePath(ctx, host, prefixForWork, kind)
@@ -810,10 +811,10 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		c.trackCompletion(cancelled)
 	case tui.DashboardActionValidateMountSource:
 		inputContext := c.dashboard.PathInputContext()
-		c.dashboard.SetNotice("Checking attached directory…")
+		c.dashboard.SetNotice(l10n.T("Checking attached directory…"))
 		targetID, source := action.TargetTemplateID, action.Source
 		requested := source
-		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, "validating attached directory", c.dashboardIoTx,
+		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.T("validating attached directory"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (client.MountValidation, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.MountValidation, error) {
 					return api.ValidateMountSource(ctx, targetID, requested)
@@ -824,10 +825,10 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			})
 		c.trackPathInput(cancelled)
 	case tui.DashboardActionValidateSessionMounts:
-		c.dashboard.SetNotice("Checking attached directories…")
+		c.dashboard.SetNotice(l10n.T("Checking attached directories…"))
 		generation := c.dashboard.SessionPreflightGeneration()
 		targetID, mounts, launch := action.TargetTemplateID, action.Mounts, action.Launch
-		spawnCancellableIO(c.criticalOperations, "validating session directories", c.dashboardIoTx,
+		spawnCancellableIO(c.criticalOperations, l10n.T("validating session directories"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (client.SessionMountValidation, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.SessionMountValidation, error) {
 					return api.ValidateSessionMounts(ctx, targetID, mounts)
@@ -841,11 +842,11 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionConfirmRawConversion:
 		startPreflightedSessionLaunch(c, action.Launch, action.Receipt)
 	case tui.DashboardActionReplaceResumeRepositoryOrigin:
-		c.dashboard.SetNotice("Checking replacement origin…")
+		c.dashboard.SetNotice(l10n.T("Checking replacement origin…"))
 		submittedRepositoryID := action.RepositoryID
 		generation := c.dashboard.SessionPreflightGeneration()
 		sessionID, repositoryID, replacement, launch := action.SessionID, action.RepositoryID, action.Replacement, action.Launch
-		spawnCancellableIO(c.criticalOperations, fmt.Sprintf("updating repository for %s", c.sessionNoticeName(sessionID)), c.dashboardIoTx,
+		spawnCancellableIO(c.criticalOperations, l10n.F("updating repository for %s", c.sessionNoticeName(sessionID)), c.dashboardIoTx,
 			func(*atomic.Bool) (resumeRepositoryPreflightApply, error) {
 				ctx := context.Background()
 				preflight, err := actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (core.ResumeRepositorySourcePreflight, error) {
@@ -861,7 +862,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			})
 	case tui.DashboardActionValidateProjectDirectory:
 		inputContext := c.dashboard.PathInputContext()
-		c.dashboard.SetNotice("Checking project directory…")
+		c.dashboard.SetNotice(l10n.T("Checking project directory…"))
 		targetID, directory := action.TargetTemplateID, action.Directory
 		requested := directory
 		type projectValidation struct {
@@ -869,7 +870,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			options        core.ManagedWorktreeOptions
 			reviewTurnsOff bool
 		}
-		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, "validating project directory", c.dashboardIoTx,
+		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.T("validating project directory"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (projectValidation, error) {
 				preflight, err := machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.PreflightNew, error) {
 					return api.ValidateProjectDirectory(ctx, targetID, requested)
@@ -878,7 +879,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 					return projectValidation{}, err
 				}
 				if preflight.ProjectDirectory == nil {
-					return projectValidation{}, errors.New("bare preflight returned no directory")
+					return projectValidation{}, errors.New("bare preflight returned no directory") //l10n:ignore internal invariant that never reaches a person
 				}
 				return projectValidation{
 					resolved:       *preflight.ProjectDirectory,
@@ -900,7 +901,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionPreflightCreateSession:
 		startCreateSessionPreflight(c, action.Launch)
 	case tui.DashboardActionRepairRepositoryRemotes:
-		c.dashboard.SetNotice("Repairing Git tracking…")
+		c.dashboard.SetNotice(l10n.T("Repairing Git tracking…"))
 		var generation *uint64
 		if _, preflight := action.Retry.(tui.DashboardActionPreflightCreateSession); preflight {
 			current := c.dashboard.SessionPreflightGeneration()
@@ -911,7 +912,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			c.dashboard.BeginRemoteSessionPreflight(*generation)
 		}
 		bundleID, repairs, retry := action.BundleID, action.Repairs, action.Retry
-		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, "repairing Git tracking", c.dashboardIoTx,
+		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.T("repairing Git tracking"), c.dashboardIoTx,
 			func(*atomic.Bool) (struct{}, error) {
 				ctx := context.Background()
 				return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (struct{}, error) {
@@ -927,7 +928,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionCreateSession:
 		startSessionLaunch(c, action)
 	case tui.DashboardActionPreviewContainerUpgrade:
-		c.dashboard.SetNotice("Checking container upgrade…")
+		c.dashboard.SetNotice(l10n.T("Checking container upgrade…"))
 		updates := c.dashboardIoTx
 		sessionID, upgradeOnly := action.SessionID, action.UpgradeOnly
 		core.Spawn(func() struct{} {
@@ -942,7 +943,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		})
 	case tui.DashboardActionUpgradeContainer:
 		updates := c.dashboardIoTx
-		guard := c.criticalOperations.Begin("submitting container upgrade")
+		guard := c.criticalOperations.Begin(l10n.T("submitting container upgrade"))
 		request := action.Request
 		core.Spawn(func() struct{} {
 			ctx := context.Background()
@@ -960,7 +961,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		}
 		profileID, targetID := session.LastProfile, session.TargetTemplateID
 		request := c.beginLifecycleOperation(action.SessionID, tui.SessionOperationKindResuming)
-		c.dashboard.SetNotice("Restarting session…")
+		c.dashboard.SetNotice(l10n.T("Restarting session…"))
 		sessionID, acknowledge := action.SessionID, action.AcknowledgeContainerRecreation
 		spawnLifecycleOperation(request, c.criticalOperations, func(_ *atomic.Bool, admission lifecycleSubmission) (daemonfeed.LifecycleSuccess, error) {
 			if _, err := awaitSessionLifecycle(admission, client.SessionLifecycleRequestRestart{
@@ -984,7 +985,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		}
 		startPreparedMove(c, action)
 	case tui.DashboardActionCancelMove:
-		c.dashboard.SetNotice(fmt.Sprintf("Cancelling the move for %s…", c.sessionNoticeName(action.SessionID)))
+		c.dashboard.SetNotice(l10n.F("Cancelling the move for %s…", c.sessionNoticeName(action.SessionID)))
 		updates := c.dashboardIoTx
 		sessionID, operationID := action.SessionID, action.OperationID
 		core.Spawn(func() struct{} {
@@ -1057,7 +1058,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionSuspend:
 		startSuspension(c, action.SessionID, action.Consent)
 	case tui.DashboardActionCreateBundle:
-		c.dashboard.SetNotice("Preparing project…")
+		c.dashboard.SetNotice(l10n.T("Preparing project…"))
 		spawnCreateBundle(action.Sources, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionRemoveBundle:
 		spawnRemoveBundle(action.BundleID, c.dashboardIoTx, c.criticalOperations)
@@ -1095,7 +1096,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			report("cancelling a lifecycle operation", updates, dashboardIoUpdate(dashboardIoUpdateLifecycleCancellation{sessionID: daemonSessionID, err: err}))
 			return struct{}{}
 		})
-		c.dashboard.SetNotice(fmt.Sprintf("Cancelling %s for %s…", strings.ToLower(action.Kind.Label()), c.sessionNoticeName(action.SessionID)))
+		c.dashboard.SetNotice(l10n.F("Cancelling %s for %s…", strings.ToLower(action.Kind.Label()), c.sessionNoticeName(action.SessionID)))
 	}
 	return nil
 }
@@ -1106,10 +1107,10 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 	sessionID := action.SessionID
 	preparation := c.dashboard.TakeMovePreparation(sessionID)
 	if preparation == nil {
-		c.dashboard.SetFailureNotice("Move confirmation expired; prepare the move again.")
+		c.dashboard.SetFailureNotice(l10n.T("Move confirmation expired; prepare the move again."))
 		return
 	}
-	c.dashboard.SetNotice(fmt.Sprintf("Moving %s…", c.sessionNoticeName(sessionID)))
+	c.dashboard.SetNotice(l10n.F("Moving %s…", c.sessionNoticeName(sessionID)))
 	operationID := preparation.OperationID
 	c.startupPrompts.beginMove(sessionID, &operationID)
 	request := c.beginLifecycleOperation(sessionID, tui.SessionOperationKindMoving)
@@ -1127,7 +1128,7 @@ func startPreparedMove(c *dashboardContext, action tui.DashboardActionMoveSessio
 				return nil, err
 			}
 			if outcome.Outcome == "failed" || outcome.Outcome == "cancelled" {
-				return nil, fmt.Errorf("move %s: %s", outcome.Outcome, moveOutcomeDetail(outcome))
+				return nil, moveOutcomeError(outcome, nil)
 			}
 			return daemonfeed.LifecycleSuccessMoved{Outcome: outcome}, nil
 		})
@@ -1142,7 +1143,7 @@ func startMoveRetry(c *dashboardContext, operation core.MoveOperation) {
 		c.dashboard.BeginMoveRecovery(operation)
 		return
 	}
-	c.dashboard.SetNotice(fmt.Sprintf("Retrying move for %s…", c.sessionNoticeName(sessionID)))
+	c.dashboard.SetNotice(l10n.F("Retrying move for %s…", c.sessionNoticeName(sessionID)))
 	c.startupPrompts.beginMove(sessionID, nil)
 	request := c.beginLifecycleOperation(sessionID, tui.SessionOperationKindMoving)
 	c.dashboard.SetStandbyMoveOrigin(sessionID, composerMoveOrigin(&c.startupPrompts, sessionID))
@@ -1175,7 +1176,7 @@ func startMoveRetry(c *dashboardContext, operation core.MoveOperation) {
 				return nil, err
 			}
 			if outcome.Outcome == "failed" || outcome.Outcome == "cancelled" {
-				return nil, fmt.Errorf("move retry %s (operation %s): %s", outcome.Outcome, operationID, moveOutcomeDetail(outcome))
+				return nil, moveOutcomeError(outcome, &operationID)
 			}
 			return daemonfeed.LifecycleSuccessMoved{Outcome: outcome}, nil
 		})
@@ -1188,7 +1189,23 @@ func moveOutcomeDetail(outcome core.MoveOutcome) string {
 	if outcome.Error != nil {
 		return *outcome.Error
 	}
-	return "no further details"
+	return l10n.T("no further details")
+}
+
+// moveOutcomeError is the error of a move that failed or was cancelled; a
+// retry names the operation it retried.
+func moveOutcomeError(outcome core.MoveOutcome, retriedOperation *string) error {
+	detail := moveOutcomeDetail(outcome)
+	switch {
+	case retriedOperation == nil && outcome.Outcome == "cancelled":
+		return l10n.Errorf("move cancelled: %s", detail)
+	case retriedOperation == nil:
+		return l10n.Errorf("move failed: %s", detail)
+	case outcome.Outcome == "cancelled":
+		return l10n.Errorf("move retry cancelled (operation %s): %s", *retriedOperation, detail)
+	default:
+		return l10n.Errorf("move retry failed (operation %s): %s", *retriedOperation, detail)
+	}
 }
 
 // composerMoveOrigin is the move a standby composer's prompts wait for.
@@ -1240,12 +1257,12 @@ func submitAndFollowMove(
 			cancelDone()
 			if timedOut {
 				// Rust's timeout error reads "deadline has elapsed".
-				return core.MoveOutcome{}, fmt.Errorf("request move cancellation: %w", errors.New("deadline has elapsed"))
+				return core.MoveOutcome{}, l10n.Errorf("request move cancellation: %w", errors.New("deadline has elapsed")) //l10n:ignore the cause, as Rust's timeout error read it
 			}
 			if err != nil {
 				return core.MoveOutcome{}, err
 			}
-			return core.MoveOutcome{}, fmt.Errorf("move cancellation requested for %s", sessionID)
+			return core.MoveOutcome{}, l10n.Errorf("move cancellation requested for %s", sessionID)
 		}
 		select {
 		case result := <-done:
@@ -1299,7 +1316,7 @@ func resumeLaunchDestination(action tui.DashboardAction) (sessionID string, targ
 	if resume, ok := action.(tui.DashboardActionResumeSession); ok {
 		return resume.SessionID, resume.TargetTemplateID, nil
 	}
-	return "", "", errors.New("repository preflight did not receive a resume launch")
+	return "", "", errors.New("repository preflight did not receive a resume launch") //l10n:ignore internal invariant that never reaches a person
 }
 
 func startResumeRepositoryPreflight(c *dashboardContext, launch tui.DashboardAction) error {
@@ -1308,7 +1325,7 @@ func startResumeRepositoryPreflight(c *dashboardContext, launch tui.DashboardAct
 	if err != nil {
 		return err
 	}
-	c.dashboard.SetNotice("Checking checkpoint repository history…")
+	c.dashboard.SetNotice(l10n.T("Checking checkpoint repository history…"))
 	spawnIO("checking checkpoint repositories", c.dashboardIoTx,
 		func() (resumeRepositoryPreflightApply, error) {
 			ctx := context.Background()
@@ -1338,7 +1355,7 @@ func startCreateSessionPreflight(c *dashboardContext, launch tui.DashboardAction
 	}
 	target, ok := c.controller.Config.Targets[create.TargetTemplateID]
 	if !ok {
-		failCreateSessionPreflight(c, fmt.Sprintf("unknown target template %q", create.TargetTemplateID))
+		failCreateSessionPreflight(c, l10n.F("unknown target template %q", create.TargetTemplateID))
 		return
 	}
 	if core.IsBareProjectTarget(target) {
@@ -1360,7 +1377,7 @@ func startCreateSessionPreflight(c *dashboardContext, launch tui.DashboardAction
 	generation := c.dashboard.SessionPreflightGeneration()
 	c.cancelSessionPreflight()
 	c.dashboard.BeginRemoteSessionPreflight(generation)
-	cancelled := spawnCancellableHTTP(c.criticalOperations, "resolving session repositories", c.dashboardIoTx,
+	cancelled := spawnCancellableHTTP(c.criticalOperations, l10n.T("resolving session repositories"), c.dashboardIoTx,
 		func(ctx context.Context) (remotePreflightOutcome, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (remotePreflightOutcome, error) {
 				preflight, err := api.PreflightNewSession(ctx, &request)
@@ -1404,14 +1421,14 @@ func startSessionLaunchWithRepositoryPreflight(c *dashboardContext, action tui.D
 		_, workspaceAvailable = c.dashboard.ActiveWorkspaceID()
 	}
 	if !workspaceAvailable {
-		c.dashboard.SetNotice("Select a workspace before starting a session.")
+		c.dashboard.SetNotice(l10n.T("Select a workspace before starting a session."))
 		return
 	}
 	switch launch := action.(type) {
 	case tui.DashboardActionCreateSession:
 		// Rust debug_asserts that a create launch carries no repository
 		// preflight; only a confirmed raw conversion of a resume has one.
-		c.dashboard.SetNotice(tui.DashboardActionAnnotateLaunchNotice(launch, "Preparing session launch…"))
+		c.dashboard.SetNotice(tui.DashboardActionAnnotateLaunchNotice(launch, l10n.T("Preparing session launch…")))
 		var goSave *goRecipeSave
 		if remembered := c.dashboard.RememberGoLaunch(launch); remembered != nil {
 			goSave = &goRecipeSave{directory: remembered.Directory, recipe: remembered.Recipe, global: remembered.SaveAsDefault}
@@ -1514,18 +1531,18 @@ func (c *dashboardContext) beginLifecycleOperation(sessionID string, kind tui.Se
 func spawnDaemonRestart(c *dashboardContext) {
 	updates := c.dashboardIoTx
 	cancelled := new(atomic.Bool)
-	guard := c.criticalOperations.BeginCancellable("restarting the Mjolnir daemon", cancelled)
-	c.dashboard.SetNotice("Restarting the Mjolnir daemon...")
+	guard := c.criticalOperations.BeginCancellable(l10n.T("restarting the Mjolnir daemon"), cancelled)
+	c.dashboard.SetNotice(l10n.T("Restarting the Mjolnir daemon..."))
 	core.Spawn(func() struct{} {
 		update := dashboardIoUpdateDaemonRestarted{}
 		restarted, err := restartDaemonCancellable(context.Background(), cancelled)
 		switch {
 		case err != nil:
-			update.err = fmt.Errorf("Could not restart the Mjolnir daemon: %w", err)
+			update.err = l10n.Errorf("Could not restart the Mjolnir daemon: %w", err)
 		case restarted.RunsThisBuild != nil && *restarted.RunsThisBuild:
-			update.sentence = fmt.Sprintf("Mjolnir daemon restarted as PID %d, running this build.", restarted.Pid)
+			update.sentence = l10n.F("Mjolnir daemon restarted as PID %d, running this build.", restarted.Pid)
 		default:
-			update.sentence = fmt.Sprintf("Mjolnir daemon restarted as PID %d.", restarted.Pid)
+			update.sentence = l10n.F("Mjolnir daemon restarted as PID %d.", restarted.Pid)
 		}
 		if err := updates.Send(update); err != nil {
 			slog.Warn("daemon restart outcome dropped because the surface closed", "error", err)
@@ -1544,13 +1561,13 @@ func spawnDaemonRestart(c *dashboardContext) {
 // start.
 func spawnDaemonPlacement(c *dashboardContext) {
 	updates := c.dashboardIoTx
-	guard := c.criticalOperations.Begin("moving the Mjolnir daemon")
-	c.dashboard.SetNotice("Moving the Mjolnir daemon where Settings say...")
+	guard := c.criticalOperations.Begin(l10n.T("moving the Mjolnir daemon"))
+	c.dashboard.SetNotice(l10n.T("Moving the Mjolnir daemon where Settings say..."))
 	core.Spawn(func() struct{} {
-		update := dashboardIoUpdateDaemonRestarted{sentence: "The Mjolnir daemon runs where Settings say."}
+		update := dashboardIoUpdateDaemonRestarted{sentence: l10n.T("The Mjolnir daemon runs where Settings say.")}
 		daemonClient, err := ConnectOrStart(context.Background())
 		if err != nil {
-			update = dashboardIoUpdateDaemonRestarted{err: fmt.Errorf("Could not move the Mjolnir daemon: %w", err)}
+			update = dashboardIoUpdateDaemonRestarted{err: l10n.Errorf("Could not move the Mjolnir daemon: %w", err)}
 		} else {
 			daemonClient.Close()
 		}
@@ -1635,13 +1652,13 @@ func spawnWebRequest(c *dashboardContext, action tui.DashboardAction) {
 		}
 		err := result
 		if joinErr != nil {
-			err = fmt.Errorf("web viewer request task failed: %w", joinErr)
+			err = l10n.Errorf("web viewer request task failed: %w", joinErr)
 		}
 		if err == nil {
 			return struct{}{}
 		}
-		message := fmt.Sprintf("Could not complete the web viewer request: %s", err)
-		slog.Warn("web viewer request failed", "error", message)
+		message := l10n.F("Could not complete the web viewer request: %s", err)
+		slog.Warn("web viewer request failed", "error", err)
 		var update dashboardIoUpdate = dashboardIoUpdateWebAccessError{generation: generation, message: message}
 		if inspecting {
 			update = dashboardIoUpdateWebListeners{generation: generation, err: errors.New(message)}
@@ -1655,7 +1672,7 @@ func lifecycleMoveOutcome(reply client.LifecycleCompletion) (core.MoveOutcome, e
 	if outcome, ok := reply.(client.LifecycleCompletionMoveOutcome); ok {
 		return outcome.Outcome, nil
 	}
-	return core.MoveOutcome{}, errors.New("daemon returned an unexpected move reply")
+	return core.MoveOutcome{}, l10n.Errorf("daemon returned an unexpected move reply")
 }
 
 func spawnNotificationDismissal(c *dashboardContext, action tui.DashboardAction) {
@@ -1665,7 +1682,7 @@ func spawnNotificationDismissal(c *dashboardContext, action tui.DashboardAction)
 	}
 	tracker := c.criticalOperations
 	sessionID, target := dismissal.SessionID, dismissal.Target
-	spawnAsyncJob(&tracker, "notification dismissal", c.dashboardIoTx, 30*time.Second,
+	spawnAsyncJob(&tracker, l10n.T("notification dismissal"), c.dashboardIoTx, 30*time.Second,
 		func(ctx context.Context) (uint64, error) { return requestNotificationDismissal(ctx, sessionID, target) },
 		func(ordinal uint64, err error) dashboardIoUpdate {
 			return dashboardIoUpdateNotificationDismissed{sessionID: sessionID, target: target, ordinal: ordinal, err: err}
