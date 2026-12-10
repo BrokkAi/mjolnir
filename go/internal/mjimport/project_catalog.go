@@ -300,7 +300,8 @@ func consolidateAlias(alias *store.ProjectAlias) error {
 		if !ok || !projectBundlesEqual(&current, &alias.Project.Bundle) {
 			return struct{}{}, nil
 		}
-		if _, ok := fresh.Bundles[alias.CanonicalID]; !ok {
+		canonical, ok := fresh.Bundles[alias.CanonicalID]
+		if !ok {
 			view, err := store.ReadProjectCatalog()
 			if err != nil {
 				return struct{}{}, err
@@ -315,8 +316,11 @@ func consolidateAlias(alias *store.ProjectAlias) error {
 			if saved == nil {
 				return struct{}{}, errors.New("alias canonical project is missing")
 			}
-			fresh.ReplaceBundle(alias.CanonicalID, saved.Project.Bundle, alias.BundleID)
+			canonical = saved.Project.Bundle
 		}
+		// The canonical entry keeps its own size; the alias's size carries
+		// over only when the canonical has none.
+		fresh.ReplaceBundle(alias.CanonicalID, canonical, alias.BundleID)
 		delete(fresh.Bundles, alias.BundleID)
 		fresh.Images.ConsolidateBundle(alias.BundleID, alias.CanonicalID)
 		return struct{}{}, nil
