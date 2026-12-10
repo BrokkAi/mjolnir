@@ -245,11 +245,16 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 				staged = &refresherStagedSources{inputs: inputs, staged: observed}
 			}
 			stagedNow := staged.staged
+			stagedChanged := credentialInstalled == nil || credentialInstalled.staged != staged
+			if stagedChanged && credentialInstalled != nil && credentialInstalled.staged != nil && core.ValueEqual(credentialInstalled.staged.staged, stagedNow) {
+				credentialInstalled.staged = staged
+				stagedChanged = false
+			}
 			if credentialInstalled == nil ||
 				credentialInstalled.inputs != inputs ||
 				!maps.Equal(credentialInstalled.schemes, auth.schemes) ||
 				!credentialInstalled.closing.equal(closing) ||
-				credentialInstalled.staged != staged {
+				stagedChanged {
 				credentialsKey := credentialKey{
 					inputs:  inputs,
 					schemes: maps.Clone(auth.schemes),
