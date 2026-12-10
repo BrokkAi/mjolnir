@@ -263,3 +263,44 @@ func TestQuotaPreferredEndpointDispatchesProfileAndFlagToSetupBackend(t *testing
 		t.Fatalf("preferred profiles = %+v, want %+v", got, want)
 	}
 }
+
+// The desktop app signs in on its own computer without the six-digit code:
+// the loopback credential earns a viewer cookie, which then opens what only a
+// signed-in viewer may open (here Settings). Nothing weaker earns one: not an
+// agent's API token, not another viewer's cookie, and not no credential.
+func TestTheLoopbackCredentialAloneEarnsAViewerSession(t *testing.T) {
+	server := apiOptionsWithClientState(t, &FakeBackend{}, nil, absentPreferencesPath(t), nil)
+	server.options.SetLoopbackToken("terminal-token")
+	app := serve(server.options)
+	viewer := loginCookie(t, app)
+	for _, refused := range []map[string]string{
+		{"Authorization": "Bearer test-api-token"},
+		{"Cookie": viewer},
+		{},
+	} {
+		response := request(app, http.MethodPost, "/api/v1/terminal/viewer-session", refused, "")
+		if response.Code < 400 {
+			t.Fatalf("with %v: status = %d, want a refusal", refused, response.Code)
+		}
+		// A viewer's own cookie is renewed on any authenticated request; that
+		// is the same viewer, not a new one.
+		issued, _, _ := strings.Cut(response.Header().Get("Set-Cookie"), ";")
+		if viewerID := func(cookie string) string { id, _, _ := strings.Cut(cookie, "."); return id }; issued != "" && viewerID(issued) != viewerID(refused["Cookie"]) {
+			t.Fatalf("with %v: a refused request was given viewer cookie %q", refused, issued)
+		}
+	}
+	response := request(app, http.MethodPost, "/api/v1/terminal/viewer-session", map[string]string{"Authorization": "Bearer terminal-token"}, "")
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
+	cookie, _, _ := strings.Cut(response.Header().Get("Set-Cookie"), ";")
+	if cookie == "" {
+		t.Fatal("no session cookie")
+	}
+	if settings := request(app, http.MethodGet, "/api/v1/settings", map[string]string{"Cookie": cookie}, ""); settings.Code == http.StatusUnauthorized || settings.Code == http.StatusForbidden {
+		t.Fatalf("the issued cookie did not open Settings: %d %s", settings.Code, settings.Body.String())
+	}
+	if settings := request(app, http.MethodGet, "/api/v1/settings", map[string]string{"Authorization": "Bearer terminal-token"}, ""); settings.Code != http.StatusUnauthorized {
+		t.Fatalf("Settings without a cookie answered %d, want 401: the control is not testing the cookie", settings.Code)
+	}
+}

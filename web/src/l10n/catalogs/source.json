@@ -1,0 +1,239 @@
+{
+  "contexts": {
+    "navigation": {
+      "Primary": {
+        "in": [
+          "web/src/components/shell/BottomNav.tsx"
+        ]
+      }
+    },
+    "theme": {
+      "Dark": {
+        "in": [
+          "web/src/components/shell/NavContent.tsx"
+        ]
+      },
+      "Light": {
+        "in": [
+          "web/src/components/shell/NavContent.tsx"
+        ]
+      },
+      "System": {
+        "in": [
+          "web/src/components/shell/NavContent.tsx"
+        ]
+      }
+    }
+  },
+  "messages": {
+    "%d needs attention": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx"
+      ],
+      "other": "%d need attention"
+    },
+    "Back": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Connection connecting": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Connection idle": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Connection live": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Connection offline": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Connection paused": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Connection reconnecting": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Connection upgrading": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Conversation": {
+      "in": [
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Could not load Mjolnir: %s": {
+      "in": [
+        "web/src/App.tsx"
+      ]
+    },
+    "Could not load the translation: %s": {
+      "in": [
+        "web/src/App.tsx"
+      ]
+    },
+    "Dismiss": {
+      "in": [
+        "web/src/components/shell/ToastContainer.tsx"
+      ]
+    },
+    "Loading": {
+      "in": [
+        "web/src/App.tsx",
+        "web/src/components/shell/RouteOutlet.tsx"
+      ]
+    },
+    "Loading Mjolnir…": {
+      "in": [
+        "web/src/App.tsx"
+      ]
+    },
+    "Mjolnir is upgrading. Your requests will go through when it is back.": {
+      "in": [
+        "web/src/components/shell/UpgradeBanner.tsx"
+      ]
+    },
+    "Mjolnir may have been upgraded since this page opened. Reloading loads the new version.": {
+      "in": [
+        "web/src/components/shell/RouteOutlet.tsx"
+      ]
+    },
+    "Move session": {
+      "in": [
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Navigation": {
+      "in": [
+        "web/src/components/shell/DesktopSidebar.tsx",
+        "web/src/components/shell/NavigationDrawer.tsx"
+      ]
+    },
+    "New session": {
+      "in": [
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Notices": {
+      "in": [
+        "web/src/components/shell/ToastContainer.tsx"
+      ]
+    },
+    "Offline. Showing the last state received.": {
+      "in": [
+        "web/src/components/shell/UpgradeBanner.tsx"
+      ]
+    },
+    "Open menu": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Priority": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Priority, %d needs attention": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ],
+      "other": "Priority, %d need attention"
+    },
+    "Quota": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Reconnecting…": {
+      "in": [
+        "web/src/components/shell/UpgradeBanner.tsx"
+      ]
+    },
+    "Reload Mjolnir": {
+      "in": [
+        "web/src/components/shell/RouteOutlet.tsx"
+      ]
+    },
+    "Resume": {
+      "in": [
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Reviewers": {
+      "in": [
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Sessions": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx"
+      ]
+    },
+    "Settings": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Sign out": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx"
+      ]
+    },
+    "Sub-agents": {
+      "in": [
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Targets": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Theme": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx"
+      ]
+    },
+    "This screen could not load.": {
+      "in": [
+        "web/src/components/shell/RouteOutlet.tsx"
+      ]
+    },
+    "Try again": {
+      "in": [
+        "web/src/App.tsx"
+      ]
+    },
+    "Usage Dashboard": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Workspaces": {
+      "in": [
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    }
+  }
+}
