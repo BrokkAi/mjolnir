@@ -403,8 +403,8 @@ vérifie dans le conteneur qu'elle a la version attendue, puis la renomme à son
 emplacement avant d'installer le lanceur Cargo de mbx. La copie est actualisée
 chaque fois que le worker de la session est démarré, mis à niveau ou restauré,
 de sorte qu'une mise à niveau de mbx sur l'hôte atteint une session en cours
-d'exécution à son prochain redémarrage de ce type ; une compilation en cours
-conserve l'exécutable qu'elle a déjà ouvert. Si le mbx natif est absent ou trop
+d'exécution à son prochain redémarrage de ce type ; un build en cours
+conserve l'exécutable qu'il a déjà ouvert. Si le mbx natif est absent ou trop
 ancien, la session s'exécute sans le cache. Rien n'est synchronisé entre les
 hôtes, et Mjolnir n'exécute jamais le ramasse-miettes de mbx : le mbx propre à
 l'hôte et la collecte automatique dans les conteneurs sont les seuls collecteurs.
@@ -444,7 +444,7 @@ conteneurs :
 | Activé | Activé lorsque l'hôte dispose d'un mbx compatible et que le système de fichiers du cache prend en charge les reflinks. |
 | Répertoire du cache | Le répertoire indiqué par la configuration mbx de l'hôte. Un mbx absent ou trop ancien n'obtient pas de cache de repli. |
 | Limite de taille du cache | La configuration mbx propre à l'hôte. Configurez les limites sur la machine avec mbx. |
-| Autorisations de compilation simultanées | Le paramètre de planificateur mbx de l'hôte, partagé par toutes les compilations de la machine. |
+| Autorisations de compilation simultanées | Le paramètre de planificateur mbx de l'hôte, partagé par tous les builds de la machine. |
 | Budget mémoire d'admission des compilations | Le paramètre de planificateur mbx de l'hôte. Il pondère l'admission des compilations simultanées ; ce n'est pas un plafond de mémoire strict. |
 
 Les deux contrôles du planificateur se trouvent sous

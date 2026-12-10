@@ -46,7 +46,7 @@ que vous rattachez — votre ordinateur portable, des machines Linux via SSH ou 
   [mémoire de projet](/fr/workspaces-bundles/) canonique est préparée dans chaque session et
   fusionnée en trois points entre les sessions, les harness et les hôtes.
 - **Déplacer des sessions entre hôtes (ou de profil sur place) :** démarrez une tâche sur votre
-  ordinateur portable, puis **Déplacez** la même session logique vers une puissante machine de compilation SSH ou un
+  ordinateur portable, puis **Déplacez** la même session logique vers une puissante machine de build SSH ou un
   hôte EC2. Un déplacement vers un autre hôte capture un point de contrôle de l'état Git et
   reconstruit la session sur le nouvel hôte ; un déplacement sur place, sur le même hôte,
   interrompt le tour actif pour changer de profil ou de harness tout en conservant intacts la
@@ -143,7 +143,7 @@ Mjolnir traite vos abonnements comme un seul pool et en tire jusqu'au dernier ce
   ce qui est soit du gaspillage (si l'opérateur ne donne aucune consigne), soit fastidieux
   (s'il en donne). Mjolnir répartit plutôt
   les sous-agents entre des rôles explicites **`straightforward`** (modèle rapide et bon marché pour l'exploration
-  délimitée, les compilations, les tests et les modifications mécaniques) et **`subtle`** (modèle
+  délimitée, les builds, les tests et les modifications mécaniques) et **`subtle`** (modèle
   de pointe pour l'implémentation sur plusieurs fichiers et la conception ambiguë), plus un
   conseiller **`oracle`** facultatif en lecture seule. Le parent fait un choix sémantique
   clair ; Mjolnir dirige chaque enfant vers l'abonnement admissible qui a le
@@ -171,14 +171,14 @@ Mjolnir traite vos abonnements comme un seul pool et en tire jusqu'au dernier ce
 
 <figure class="shot">
   <a class="shot__zoom" href={usageDashboardShot.src} aria-label="Ouvrir la capture d'écran du tableau de bord d'utilisation de Mjolnir en taille réelle">
-    <Image src={usageDashboardShot} alt="Tableau de bord d'utilisation de l'interface web de Mjolnir montrant les barres de rythme de plusieurs fournisseurs, les réservoirs de quota restant, les parts dépliées des rôles principal et sous-agent avec les coûts d'API estimés, et une chronologie interactive sur 24 heures." />
+    <Image src={usageDashboardShot} alt="Tableau de bord d'utilisation de l'interface web de Mjolnir montrant les barres de rythme de plusieurs fournisseurs, les soldes de quota restant, les parts dépliées des rôles principal et sous-agent avec les coûts d'API estimés, et une chronologie interactive sur 24 heures." />
   </a>
-  <figcaption>Le tableau de bord d'utilisation de Mjolnir suit le rythme des fournisseurs, les réservoirs restants, les dépenses des rôles principal et sous-agent, et une chronologie sur 24 heures avec sélection, pour tous vos abonnements.</figcaption>
+  <figcaption>Le tableau de bord d'utilisation de Mjolnir suit le rythme des fournisseurs, les soldes restants, les dépenses des rôles principal et sous-agent, et une chronologie sur 24 heures avec sélection, pour tous vos abonnements.</figcaption>
 </figure>
 
 ### 4. Vous voulez gagner du temps et de l'argent avec une relecture BYOK
 
-Les produits hébergés de relecture de code par IA facturent 1 $ ou plus par diff ou des abonnements par poste élevés, et
+Les produits hébergés de relecture de code par IA facturent $1 ou plus par diff ou des abonnements par poste élevés, et
 [la relecture humaine ligne par ligne des PR générées par des agents ne passe pas à l'échelle](https://blog.slopcop.com/its-time-to-rip-off-the-band-aid-and-stop-performing-code-reviews/) dès que vous
 exécutez plusieurs sessions. T3 Code vous donne une jolie interface de diff et de PR et un guide de relecture
 à la demande, mais ce sont des outils pour les agents de 2025.
@@ -192,9 +192,9 @@ Mjolnir intègre directement dans la boucle de l'agent une **relecture de code a
   de note de relations pour le contexte d'appels et d'état entre fichiers.
 - **Plus rapide, moins cher, et détecte plus de bogues :** dans [notre benchmark sur 70 diffs](https://blog.slopcop.com/sol-6-2-is-god-tier-at-code-review/), l'association
   **Sol 6.2/medium + Terra 6.1/xhigh** dans Mjolnir a trouvé **222 constats
-  confirmés pour 0,28 $ en 111 s** (et le mode rapide `Sol 6.2/low + Terra 6.1/high`
-  **165 constats pour 0,20 $ en 55 s**), contre **117 constats
-  pour 1,00 $ en 147 s** pour Greptile. Les relecteurs s'exécutent simultanément et transmettent les constats partiels
+  confirmés pour $0,28 en 111 s** (et le mode rapide `Sol 6.2/low + Terra 6.1/high`
+  **165 constats pour $0,20 en 55 s**), contre **117 constats
+  pour $1,00 en 147 s** pour Greptile. Les relecteurs s'exécutent simultanément et transmettent les constats partiels
   à l'agent principal dès que le relecteur le plus rapide a terminé.
 - **Imposée avant le push, pas laissée à la bonne volonté :** les harness pris en charge reçoivent
   `request_review`, `override_review` et `set_baseline` via le MCP `mj-review`,
@@ -269,7 +269,7 @@ sans extraction fragile de l'affichage :
 | **Applications de bureau et mobiles** | Bureau Electron + applications natives iOS et Android | [Application de bureau](/fr/desktop/) Electron, tableau de bord du terminal, et [interface web](/fr/web-viewer/) pour navigateur/PWA avec Web Push chiffré |
 | **État et synchronisation multi-hôte** | `statev2.sqlite` isolé par hôte ; la recherche n'interroge que les hôtes en ligne ; les fils restent sur un seul hôte | Stockage central du démon + [mémoire de projet](/fr/workspaces-bundles/) partagée ; **Déplacer** entre hôtes avec point de contrôle ; `mj ec2` intégré |
 | **Durabilité aux redémarrages** | Redémarrer le serveur T3 interrompt les tours actifs | Le `mj-worker` côté hôte garde actifs les tours, les files, les questions et les relectures à travers les redémarrages et mises à niveau du démon |
-| **Isolation et vitesse de compilation** | Arbres de travail Git + bacs à sable des fournisseurs sur l'hôte | Conteneurs Podman, Docker et Apple jetables avec clones indépendants, cache partagé des objets Git et cache de compilation `mbx` partagé |
+| **Isolation et vitesse de build** | Arbres de travail Git + bacs à sable des fournisseurs sur l'hôte | Conteneurs Podman, Docker et Apple jetables avec clones indépendants, cache partagé des objets Git et cache de compilation `mbx` partagé |
 | **Abonnements multiples** | proxy externe (`CLIProxyAPI`) ; les attentes de réinitialisation restent sur le même compte | Répartition de charge intégrée tenant compte du quota, sondes sur incident 429, déplacement automatique sur place, tableau de bord d'utilisation, et parité des outils et de la mémoire entre harness |
 | **Sous-agents** | `delegate_task` avec choix explicite du fournisseur et du modèle | Rôles sémantiques avec une répartition de charge élaborée |
 | **Relecture de code** | Interface de PR/diff pensée pour les humains + guide de relecture | Relecteurs BYOK multi-fournisseurs en parallèle (jusqu'à 3), imposés par un hook Git pre-push (`mj-review`) |

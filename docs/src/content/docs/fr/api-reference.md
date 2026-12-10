@@ -91,7 +91,7 @@ tâche global qu'aucun profil activé ne propose.
 
 | Statut | Signification |
 | --- | --- |
-| `400` | La requête était mal formée : un prompt vide, un délai hors de l'intervalle 1–3600 secondes, un chemin de fichier absolu ou contenant `..`. |
+| `400` | La requête était mal formée : un prompt vide, un délai hors de l'intervalle 1–3 600 secondes, un chemin de fichier absolu ou contenant `..`. |
 | `401` | Aucun bearer token et aucun cookie de visionneuse valide. |
 | `404` | Aucune session de ce type, ou aucune transcription enregistrée pour elle. |
 | `409` | La session ne peut pas faire cela maintenant : pas de capacité de prompt, pas de cible active, un tour encore en cours, aucun commit à mettre dans un bundle, aucune base enregistrée pour un diff, aucun dépôt distant de push configuré. |
@@ -477,7 +477,7 @@ de postérieur, puis extrait `at`. L'espace de travail contient alors :
 - l'historique complet jusqu'à `at` et `base` : les deux commits et chaque
   commit, arbre et blob ancêtre, avec leurs véritables ID d'objet. Il n'est pas superficiel. `base` n'a pas besoin d'être un ancêtre de `at` ; il est conservé comme la référence
   `refs/mj/base`.
-- la `branch` que vous avez nommée, ou un HEAD détaché.
+- la `branch` que vous avez nommée, ou une HEAD détachée.
 - aucun dépôt distant `origin`, aucune branche de suivi distante, aucune
   étiquette ni aucune autre référence.
 
@@ -1754,11 +1754,11 @@ Tous les chemins ci-dessous sont relatifs à `/api/v1`. Ces routes acceptent l'a
 | `POST /workspaces/{id}/touch` | Marque l'espace de travail comme récemment utilisé ; renvoie 204. |
 | `POST /workspaces/{id}/close` | Suspend les sessions membres et ferme l'espace de travail, en renvoyant 204 une fois la fermeture terminée (ou une erreur si la suspension d'une session membre échoue). |
 | `DELETE /workspaces/{id}/close` | Annule une fermeture en cours ; renvoie 204. |
-| `GET /workspaces/drafts` | Authentification du terminal requise. Renvoie les groupes de brouillons des espaces de travail. |
-| `POST /workspaces/{id}/drafts/discard` | Authentification du terminal requise. Le JSON `{"draft_id":null}` abandonne tous les brouillons détachés de l'espace de travail ; fournissez un ID pour n'en abandonner qu'un. Renvoie `{"count":N}`. |
-| `GET /drafts/{id}` | Authentification du terminal requise. Renvoie `session_id`, `text` et une `revision` nullable. |
-| `PUT /sessions/{id}/terminal-draft` | Authentification du terminal requise. Champs JSON `client_id`, `owner_pid`, `revision` et `draft` ; renvoie 204. |
-| `POST /sessions/{id}/read-receipt` | Authentification du terminal requise. Champs JSON `client_id`, `workspace_id` et `through` ; renvoie `{"ordinal":N}`. Consultez [notifications](/fr/notifications/). |
+| `GET /workspaces/drafts` | Authentification du terminal obligatoire. Renvoie les groupes de brouillons des espaces de travail. |
+| `POST /workspaces/{id}/drafts/discard` | Authentification du terminal obligatoire. Le JSON `{"draft_id":null}` abandonne tous les brouillons détachés de l'espace de travail ; fournissez un ID pour n'en abandonner qu'un. Renvoie `{"count":N}`. |
+| `GET /drafts/{id}` | Authentification du terminal obligatoire. Renvoie `session_id`, `text` et une `revision` nullable. |
+| `PUT /sessions/{id}/terminal-draft` | Authentification du terminal obligatoire. Champs JSON `client_id`, `owner_pid`, `revision` et `draft` ; renvoie 204. |
+| `POST /sessions/{id}/read-receipt` | Authentification du terminal obligatoire. Champs JSON `client_id`, `workspace_id` et `through` ; renvoie `{"ordinal":N}`. Consultez [notifications](/fr/notifications/). |
 | `GET /profiles/login-errors` | Renvoie les erreurs de connexion des profils. |
 | `GET /profiles/{id}/subagent-options` | Requête `model` facultative ; renvoie les options de modèle et d'effort des sous-agents pour un profil. |
 | `GET /wiki/search` | `q` et `limit` facultatifs ; renvoie une page de recherche dans l'index de l'historique. |

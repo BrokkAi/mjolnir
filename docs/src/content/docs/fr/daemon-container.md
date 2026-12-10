@@ -76,7 +76,7 @@ les harness dans le conteneur du démon et configure le volume. Utilisez
 mj login --profile codex
 ```
 
-Lorsque le placement en conteneur est activé, `mj login` et les vérifications
+Lorsque l'emplacement en conteneur est activé, `mj login` et les vérifications
 de prérequis de `mj doctor` s'exécutent à l'intérieur du conteneur du démon,
 avec les répertoires personnel, de données et de configuration pointant vers
 le volume.
@@ -98,7 +98,7 @@ modifications de l'hôte. Rien d'autre de l'hôte n'est visible.
 
 ## Revenir à l'hôte
 
-`host` et `docker`/`podman` sont des placements différents, avec des
+`host` et `docker`/`podman` sont des emplacements différents, avec des
 répertoires de données différents. Revenir à l'hôte n'est pas nécessaire pour
 un usage normal. Si vous le faites, considérez le volume comme la source de
 vérité et copiez ou exportez ce dont vous avez besoin avant de démarrer un
