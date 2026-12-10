@@ -1323,8 +1323,43 @@ func (a *ApiBackend) handbackReview(ctx context.Context, requester string, reque
 	return a.exports.ChildReview(ctx, requester), true, nil
 }
 
+// logSubagentToolCall writes the one line every executed session tool call
+// leaves in the daemon log: the tool, the calling session, how long the daemon
+// took and whether it succeeded. It is the single place for this, so a tool
+// added to the dispatch is logged without further work. Tool calls are made by
+// models, a few per turn at most, so Info is the level; the line carries no
+// arguments and no result, which can hold prompts, messages and file text.
+// A call that returns a stored result executes nothing and is not logged here.
+func logSubagentToolCall(sessionID string, request *core.SubagentToolRequest, started time.Time, outcome any, outcomeErr error) {
+	attributes := []any{
+		"tool", core.SubagentToolActionToolName(request.Action),
+		"session_id", sessionID,
+		"request_id", request.RequestID,
+		"duration_ms", time.Since(started).Milliseconds(),
+	}
+	if outcomeErr != nil {
+		attributes = append(attributes, "outcome", "error", "error", errorChainText(outcomeErr))
+	} else {
+		attributes = append(attributes, "outcome", "ok")
+		// A listing's size says how much work it did; the other tools return
+		// no collection worth counting.
+		if _, isListing := request.Action.(core.SubagentToolActionListAgents); isListing {
+			if listing, ok := outcome.(jsonvalue.Object); ok {
+				if agents, found := listing.Get("agents"); found {
+					if entries, ok := agents.([]any); ok {
+						attributes = append(attributes, "agents", len(entries))
+					}
+				}
+			}
+		}
+	}
+	slog.Info("session tool call", attributes...)
+}
+
 func (a *ApiBackend) executeSubagentToolPrepared(ctx context.Context, parentSessionID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation, handbackReview *childReview, peerAccepted core.PeerEvidence, peerEventKey *string) core.SubagentToolResult {
+	started := time.Now()
 	outcome, outcomeErr := a.executeSubagentToolInner(ctx, parentSessionID, &request, prepared, handbackReview, peerAccepted, peerEventKey)
+	logSubagentToolCall(parentSessionID, &request, started, outcome, outcomeErr)
 	var childSessionID, kind string
 	switch action := request.Action.(type) {
 	case core.SubagentToolActionSendInput:
