@@ -1486,6 +1486,31 @@ func TestReplaceBundlePreservesConfiguredSizing(t *testing.T) {
 	}
 }
 
+func TestSameRepositoryDefinitionIgnoresSizingButNotDestinationSpelling(t *testing.T) {
+	repo := ProjectRepository{ID: "app", Destination: "src/repo"}
+	bundle := ProjectBundle{
+		PrimaryRepo:  "app",
+		Repositories: []ProjectRepository{repo},
+		CPUs:         configTestPtr("8"),
+		Memory:       configTestPtr("16g"),
+	}
+	// A sizing-only difference (a snapshot/catalog copy carries no
+	// cpus/memory) is the same repository definition.
+	sizeless := bundle
+	sizeless.CPUs, sizeless.Memory = nil, nil
+	if !bundle.SameRepositoryDefinition(sizeless) {
+		t.Fatal("a sizing-only difference must be the same repository definition")
+	}
+	// Destinations compare literally, as the catalog key hashes them:
+	// `src/repo` and `src//repo` are different definitions even though
+	// they clean to the same path.
+	respelled := sizeless
+	respelled.Repositories = []ProjectRepository{{ID: "app", Destination: "src//repo"}}
+	if bundle.SameRepositoryDefinition(respelled) {
+		t.Fatal("src/repo vs src//repo must not be the same repository definition")
+	}
+}
+
 func TestBundleConfigRoundTripRemovesHTTPUserinfoAndKeepsSSHUser(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	config := configTestSampleConfig()

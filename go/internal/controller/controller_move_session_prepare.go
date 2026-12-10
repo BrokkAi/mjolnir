@@ -310,8 +310,16 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	// destination record -- so it is never put back to the unresolved
 	// request.
 	sizedByDestinationDefault := moveSizeIsDestinationDefault(resolvedByDefault, previous)
-	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(target), moveRequestedAllocation(source, &selection)); err != nil {
+	requested := moveRequestedAllocation(source, &selection)
+	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(target), requested); err != nil {
 		return none, err
+	}
+	// A destination default resolved now was clamped to the host's totals,
+	// so it gets the same floor a new launch or a sizeless resume does.
+	if resolvedByDefault && requested != nil {
+		if err := requested.ValidateMinimumUsefulContainer(); err != nil {
+			return none, err
+		}
 	}
 	// Preparation is where a Move is decided, and only an accepted Move
 	// logs its decision, so a refused preparation would otherwise say

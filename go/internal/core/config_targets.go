@@ -263,6 +263,7 @@ func (p ProjectBundle) DefaultHostContainerSize() *HostContainerSize {
 // memory sizing pair. It is the one comparison for "same bundle
 // definition": catalog and snapshot copies carry repositories only, so
 // whole-struct equality would report a difference on sizing alone.
+// Destinations compare literally, as the catalog key hashes them.
 func (p ProjectBundle) SameRepositoryDefinition(other ProjectBundle) bool {
 	if p.PrimaryRepo != other.PrimaryRepo || len(p.Repositories) != len(other.Repositories) {
 		return false
@@ -272,7 +273,7 @@ func (p ProjectBundle) SameRepositoryDefinition(other ProjectBundle) bool {
 			optionalStringValuesEqual(left.Github, right.Github) &&
 			optionalStringValuesEqual(left.MbxNamespace, right.MbxNamespace) &&
 			optionalStringValuesEqual(left.Local, right.Local) &&
-			HostPathEqual(left.Destination, right.Destination) &&
+			left.Destination == right.Destination &&
 			optionalStringValuesEqual(left.GitRef, right.GitRef)
 	})
 }

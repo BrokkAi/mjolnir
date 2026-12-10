@@ -71,6 +71,62 @@ func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 	}
 }
 
+// A cross-target Move that clears its size takes the destination's
+// default, clamped to the destination host's published totals (the
+// limits the daemon passes in). When those totals are below the launch
+// minimum, preparation must refuse with the minimum-size error a new
+// launch gets, instead of sealing a size nobody can run.
+func TestMoveClearingSizeOntoBelowMinimumHostIsRefused(t *testing.T) {
+	checkpointTestsRequireUnix(t)
+	if !taInChild(t, "MJ_MOVE_MINIMUM_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	installIsolatedWriter(t)
+	dir := t.TempDir()
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	config.Targets["bare"] = core.TargetTemplateLocalBare{}
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{
+		ContainerTemplate: containerTarget("ghcr.io/example/dev:latest", core.ImagePullPolicyAuto),
+	}
+	session := store.CheckpointTestSession("clear-size")
+	session.State = core.SessionStateRunning
+	session.LastProfile = "codex"
+	session.TargetTemplateID = "bare"
+	session.ProjectDirectory = &dir
+	session.ResourceAllocation = core.SessionResourceAllocationContainer{
+		Cpus:        4,
+		MemoryBytes: 8 * 1024 * 1024 * 1024,
+	}
+	requireNoError(t, store.SaveSession(&session))
+	controller := Controller{Config: config, State: core.NewStateState()}
+	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+	controller.State.Sessions.Insert(session.ID, session)
+	podman := "podman"
+	selection := core.MoveSelection{
+		SessionID:               session.ID,
+		TargetTemplateID:        &podman,
+		ClearResourceAllocation: true,
+		SkipKeepPaths:           []string{},
+	}
+	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
+	for _, limits := range []struct {
+		size *core.HostContainerSize
+		want string
+	}{
+		{&core.HostContainerSize{Cpus: 1, MemoryBytes: 8 * 1024 * 1024 * 1024}, "need at least 2 CPUs"},
+		{&core.HostContainerSize{Cpus: 8, MemoryBytes: 3 * 1024 * 1024 * 1024}, "need at least 4 GiB of RAM"},
+	} {
+		_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, limits.size)
+		if err == nil {
+			t.Fatalf("clearing onto a host with totals %+v must be refused", limits.size)
+		}
+		if !strings.Contains(alternateErrorText(err), limits.want) {
+			t.Fatalf("totals %+v: %s", limits.size, alternateErrorText(err))
+		}
+	}
+}
+
 func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	checkpointTestsRequireUnix(t)
 	if !taInChild(t, "MJ_MOVE_NO_UTILITY_CHILD", core.TestWorkerExecutable()) {
