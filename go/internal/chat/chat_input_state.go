@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // slashCommandName is the command name when text is shaped like a slash
@@ -66,8 +67,8 @@ func (attachmentFallbackFailedMarker) isAttachmentFallback() {}
 func (attachmentFallbackCommand) isAttachmentFallback()      {}
 func (attachmentFallbackText) isAttachmentFallback()         {}
 
-const imagePasteUnsupportedNotice = "This agent does not accept images; only text can be pasted"
-const imageCapabilityNotice = "This agent has not advertised image support; paste text or remove image markers before sending"
+const imagePasteUnsupportedNotice l10n.Text = "This agent does not accept images; only text can be pasted"
+const imageCapabilityNotice l10n.Text = "This agent has not advertised image support; paste text or remove image markers before sending"
 
 // clipboardTarget is where a clipboard read lands. Compare two targets with
 // clipboardTargetsEqual: == compares an Answer's identity by pointer.
@@ -233,7 +234,7 @@ func (c *ChatState) restoreDraft(draft string) {
 			}
 		}
 		c.setInput(fallback)
-		c.SetNotice(fmt.Sprintf("Saved attachment draft was discarded: %v", err))
+		c.SetNotice(l10n.F("Saved attachment draft was discarded: %v", err))
 		return
 	}
 	interruptedImage := false
@@ -253,15 +254,15 @@ func (c *ChatState) restoreDraft(draft string) {
 	if body, ok := strings.CutPrefix(draft, ChatDraftPrefix); ok {
 		var saved SavedChatDraft
 		if err := json.Unmarshal([]byte(body), &saved); err != nil {
-			c.SetNotice(fmt.Sprintf("Could not restore pending prompts: %v", err))
+			c.SetNotice(l10n.F("Could not restore pending prompts: %v", err))
 		} else {
 			c.restoreSubmissions(saved.pending)
 		}
 	}
 	if interruptedFile {
-		c.SetNotice("A file upload was interrupted. Re-attach the file to retry.")
+		c.SetNotice(l10n.T("A file upload was interrupted. Re-attach the file to retry."))
 	} else if interruptedImage {
-		c.SetNotice("An image upload was interrupted. Re-paste the failed attachment to retry.")
+		c.SetNotice(l10n.T("An image upload was interrupted. Re-paste the failed attachment to retry."))
 	}
 }
 
@@ -274,7 +275,7 @@ func (c *ChatState) handleClipboardContent(content ClipboardContent) {
 		case ClipboardContentText:
 			c.handlePaste(content.Text)
 		case ClipboardContentImage:
-			c.SetNotice("Image paste is unavailable in a text answer field")
+			c.SetNotice(l10n.T("Image paste is unavailable in a text answer field"))
 		}
 		return
 	}
@@ -283,7 +284,7 @@ func (c *ChatState) handleClipboardContent(content ClipboardContent) {
 		case ClipboardContentText:
 			c.handlePaste(content.Text)
 		case ClipboardContentImage:
-			c.SetNotice("Image paste is unavailable while searching history")
+			c.SetNotice(l10n.T("Image paste is unavailable while searching history"))
 		}
 		return
 	}
@@ -295,7 +296,7 @@ func (c *ChatState) handleClipboardContent(content ClipboardContent) {
 			return
 		}
 		if len(c.inputImages) >= core.MaxImages {
-			c.SetNotice(fmt.Sprintf("A prompt can contain at most %d images", core.MaxImages))
+			c.SetNotice(l10n.F("A prompt can contain at most %d images", core.MaxImages))
 			return
 		}
 		c.inputCursor = insertImage(&c.input, &c.inputImages, &c.inputFiles, c.inputCursor, c.nextImageNumber, content.Image)
@@ -313,7 +314,7 @@ func (c *ChatState) reserveAttachment(sequence uint64) bool {
 		return false
 	}
 	if len(c.inputImages) >= core.MaxImages {
-		c.SetNotice(fmt.Sprintf("A prompt can contain at most %d images", core.MaxImages))
+		c.SetNotice(l10n.F("A prompt can contain at most %d images", core.MaxImages))
 		return false
 	}
 	number := c.nextImageNumber
@@ -347,11 +348,11 @@ func (c *ChatState) hasPendingAttachments() bool {
 
 func (c *ChatState) reserveFileAttachment(sequence uint64, path PastedPath) bool {
 	if !clipboardTargetsEqual(c.clipboardTarget(), clipboardTargetComposer{}) {
-		c.SetNotice("File attachments are unavailable in this input field")
+		c.SetNotice(l10n.T("File attachments are unavailable in this input field"))
 		return false
 	}
 	if len(c.inputFiles) >= core.MaxFiles {
-		c.SetNotice(fmt.Sprintf("A prompt can contain at most %d files", core.MaxFiles))
+		c.SetNotice(l10n.F("A prompt can contain at most %d files", core.MaxFiles))
 		return false
 	}
 	number := c.nextFileNumber
@@ -446,7 +447,7 @@ func (c *ChatState) finishAttachment(sequence uint64, ready readyAttachment, fai
 	case attachmentFallbackFailedMarker:
 	}
 	if !silent {
-		c.SetNotice(fmt.Sprintf("Attachment failed: %s", failure.Message()))
+		c.SetNotice(l10n.F("Attachment failed: %s", failure.Message()))
 	}
 }
 
@@ -511,11 +512,11 @@ func (c *ChatState) clipboardIsTextOnly() bool {
 
 func (c *ChatState) allowImageAttachment() bool {
 	if !(c.standby || c.composerRuntime.acceptingStaged || c.promptImagesSupported) {
-		c.SetNotice(imageCapabilityNotice)
+		c.SetNotice(imageCapabilityNotice.T())
 		return false
 	}
 	if !clipboardTargetsEqual(c.clipboardTarget(), clipboardTargetComposer{}) {
-		c.SetNotice("Image paste is unavailable in this input field")
+		c.SetNotice(l10n.T("Image paste is unavailable in this input field"))
 		return false
 	}
 	return true
@@ -563,7 +564,7 @@ func (c *ChatState) encodedDraft() string {
 
 func (c *ChatState) editLatestQueuedPrompt() ChatAction {
 	if n := len(c.queuedPrompts); n > 0 && c.queuedPrompts[n-1].attachmentsUnsupported {
-		c.SetNotice("Queued prompt has unsupported attachments and cannot be edited")
+		c.SetNotice(l10n.T("Queued prompt has unsupported attachments and cannot be edited"))
 		return ChatActionNone{}
 	}
 	n := len(c.queuedPrompts)
@@ -586,9 +587,9 @@ func (c *ChatState) editLatestQueuedPrompt() ChatAction {
 	c.pendingQueueFiles[queued.id] = append([]PromptFile(nil), queued.files...)
 	c.setInputPayload(PromptPayload{Text: queued.text, Images: queued.images, Files: queued.files})
 	if queuedKindIsPrompt(queued.kind) {
-		c.SetNotice("Editing the most recently queued prompt")
+		c.SetNotice(l10n.T("Editing the most recently queued prompt"))
 	} else {
-		c.SetNotice("Editing the most recently queued configuration change")
+		c.SetNotice(l10n.T("Editing the most recently queued configuration change"))
 	}
 	return ChatActionRemoveQueuedPrompt{ID: queued.id, Text: queued.text, Kind: queued.kind}
 }
@@ -666,7 +667,7 @@ func (c *ChatState) submitInput() ChatAction {
 	if strings.Contains(notice, named) {
 		c.SetNotice(notice)
 	} else {
-		c.SetNotice(fmt.Sprintf("%s: %s", named, notice))
+		c.SetNotice(l10n.F("%s: %s", named, notice))
 	}
 	return action
 }
@@ -688,25 +689,25 @@ func (c *ChatState) submitDraft() ChatAction {
 	stagePrompt := c.standby && !attaching
 	if _, preparing := c.composerRuntime.origin.(promptOriginPreparingMove); stagePrompt && preparing {
 		c.deferStartupSubmission()
-		c.SetNotice("Preparing the move before queueing the prompt…")
+		c.SetNotice(l10n.T("Preparing the move before queueing the prompt…"))
 		return ChatActionNone{}
 	}
 	if stagePrompt && c.composerRuntime.pasteInFlight {
 		c.deferStartupSubmission()
-		c.SetNotice("Reading clipboard before queueing the prompt…")
+		c.SetNotice(l10n.T("Reading clipboard before queueing the prompt…"))
 		return ChatActionNone{}
 	}
 	if stagePrompt && c.hasPendingAttachments() {
 		c.deferStartupSubmission()
 		if slices.ContainsFunc(c.inputFiles, func(file PromptFile) bool { return file.File.IsPending() }) {
-			c.SetNotice("Preparing files before queueing the prompt…")
+			c.SetNotice(l10n.T("Preparing files before queueing the prompt…"))
 		} else {
-			c.SetNotice("Preparing images before queueing the prompt…")
+			c.SetNotice(l10n.T("Preparing images before queueing the prompt…"))
 		}
 		return ChatActionNone{}
 	}
 	if !c.standby && !attaching && len(c.inputImages) > 0 && !c.promptImagesSupported {
-		c.SetNotice(imageCapabilityNotice)
+		c.SetNotice(imageCapabilityNotice.T())
 		return ChatActionNone{}
 	}
 	if prompt == "" && !c.hasInputAttachments() {
@@ -718,22 +719,22 @@ func (c *ChatState) submitDraft() ChatAction {
 	// answer them, so they keep the draft and say so.
 	if stagePrompt {
 		if slices.ContainsFunc(c.inputFiles, func(file PromptFile) bool { return file.File.IsPlaceholder() }) {
-			c.SetNotice("A file attachment failed; remove its marker or attach it again")
+			c.SetNotice(l10n.T("A file attachment failed; remove its marker or attach it again"))
 			return ChatActionNone{}
 		}
 		if prompt == "" || parsed || strings.HasPrefix(commandInput, "!") {
-			c.SetNotice("Commands open when the session is live; the draft is kept.")
+			c.SetNotice(l10n.T("Commands open when the session is live; the draft is kept."))
 			return ChatActionNone{}
 		}
 		for _, image := range c.inputImages {
 			if image.Image.isPlaceholder() {
-				c.SetNotice("An image attachment failed; remove its marker or attach it again")
+				c.SetNotice(l10n.T("An image attachment failed; remove its marker or attach it again"))
 				return ChatActionNone{}
 			}
 		}
 		id, err := client.NewCommandID("standby")
 		if err != nil {
-			c.SetNotice(fmt.Sprintf("Could not identify the prompt: %v", err))
+			c.SetNotice(l10n.F("Could not identify the prompt: %v", err))
 			return ChatActionNone{}
 		}
 		var origin *string
@@ -762,25 +763,25 @@ func (c *ChatState) submitDraft() ChatAction {
 		return ChatActionPrompt{Text: prompt}
 	}
 	if _, goal := parsedCommand.(localCommandGoalControl); c.planCommandPending && !(parsed && goal) {
-		c.SetNotice("A plan-mode transition is still in progress")
+		c.SetNotice(l10n.T("A plan-mode transition is still in progress"))
 		return ChatActionNone{}
 	}
 	if c.hasInputAttachments() &&
 		(strings.HasPrefix(commandInput, "!") || (parsed && parsedCommand != localCommand(localCommandAttach{}))) {
 		if len(c.inputFiles) == 0 {
-			c.SetNotice("Send the image with a message, or delete its marker before using a command")
+			c.SetNotice(l10n.T("Send the image with a message, or delete its marker before using a command"))
 		} else {
-			c.SetNotice("Send the attachment with a message, or delete its marker before using a command")
+			c.SetNotice(l10n.T("Send the attachment with a message, or delete its marker before using a command"))
 		}
 		return ChatActionNone{}
 	}
 	if command, ok := strings.CutPrefix(prompt, "!"); ok {
 		if strings.TrimSpace(command) == "" {
-			c.SetNotice("usage: !<bash command>")
+			c.SetNotice(l10n.T("usage: !<bash command>"))
 			return ChatActionNone{}
 		}
 		if c.workerClosing() {
-			c.SetNotice("The worker is closing; this shell command was not sent")
+			c.SetNotice(l10n.T("The worker is closing; this shell command was not sent"))
 			return ChatActionNone{}
 		}
 		c.RecordPromptHistory(prompt)
@@ -800,7 +801,7 @@ func (c *ChatState) submitDraft() ChatAction {
 			}
 		}
 		if !known {
-			c.SetNotice(fmt.Sprintf("/%s is not a Mjolnir or agent command; it was not sent", name))
+			c.SetNotice(l10n.F("/%s is not a Mjolnir or agent command; it was not sent", name))
 			return ChatActionNone{}
 		}
 	}
@@ -814,15 +815,15 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 	case localCommandGoalControl:
 		action := core.GoalControlAction(command)
 		if !c.goalState.Supports(action) {
-			message := fmt.Sprintf("/goal %s is not supported by this adapter.", action.AsStr())
+			message := l10n.F("/goal %s is not supported by this adapter.", action.AsStr())
 			if c.goalState.Supports(core.GoalControlActionClear) {
-				message += " Use /goal clear to remove the goal."
+				message += " " + l10n.T("Use /goal clear to remove the goal.")
 			}
 			c.SetNotice(message)
 			return ChatActionNone{}
 		}
 		if c.workerClosing() {
-			c.SetNotice("The worker is closing; the goal command was not sent")
+			c.SetNotice(l10n.T("The worker is closing; the goal command was not sent"))
 			return ChatActionNone{}
 		}
 		c.RecordPromptHistory(prompt)
@@ -830,15 +831,15 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 		return ChatActionGoalControl{Action: action}
 	case localCommandClear:
 		if !c.clearContextSupported {
-			c.SetNotice("This worker does not support /clear; update the worker or start a new session")
+			c.SetNotice(l10n.T("This worker does not support /clear; update the worker or start a new session"))
 			return ChatActionNone{}
 		}
 		if args != "" {
-			c.SetNotice("usage: /clear")
+			c.SetNotice(l10n.T("usage: /clear"))
 			return ChatActionNone{}
 		}
 		if c.phase != core.WorkerPhaseIdle || len(c.queuedPrompts) > 0 {
-			c.SetNotice("/clear requires an idle session with no queued work")
+			c.SetNotice(l10n.T("/clear requires an idle session with no queued work"))
 			return ChatActionNone{}
 		}
 		return c.submitPrompt(prompt)
@@ -859,18 +860,18 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 		}
 		if args == "" {
 			if c.workerClosing() {
-				c.SetNotice("The worker is closing; this configuration change was not sent")
+				c.SetNotice(l10n.T("The worker is closing; this configuration change was not sent"))
 				return ChatActionNone{}
 			}
 			if c.openConfigPicker(key) {
 				c.clearInput()
 			} else {
-				c.SetNotice(fmt.Sprintf("The agent does not advertise %s values; usage: /%s <value>", key, key))
+				c.SetNotice(l10n.F("The agent does not advertise %s values; usage: /%s <value>", key, key))
 			}
 			return ChatActionNone{}
 		}
 		if c.workerClosing() {
-			c.SetNotice("The worker is closing; this configuration change was not sent")
+			c.SetNotice(l10n.T("The worker is closing; this configuration change was not sent"))
 			return ChatActionNone{}
 		}
 		// A harness with no selector for this key cannot apply the change at
@@ -888,7 +889,7 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 		return ChatActionSetConfig{Key: key, Value: args}
 	case localCommandConfig:
 		if c.workerClosing() {
-			c.SetNotice("The worker is closing; this configuration change was not sent")
+			c.SetNotice(l10n.T("The worker is closing; this configuration change was not sent"))
 			return ChatActionNone{}
 		}
 		args = strings.TrimSpace(args)
@@ -896,7 +897,7 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 			if c.openConfigMenu() {
 				c.clearInput()
 			} else {
-				c.SetNotice("The agent offers no configurable session settings")
+				c.SetNotice(l10n.T("The agent offers no configurable session settings"))
 			}
 			return ChatActionNone{}
 		}
@@ -910,14 +911,14 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 		values := c.configValues(key)
 		if len(values) == 0 {
 			c.clearInput()
-			c.SetNotice(fmt.Sprintf("This agent does not advertise %s; run /config to list its settings", key))
+			c.SetNotice(l10n.F("This agent does not advertise %s; run /config to list its settings", key))
 			return ChatActionNone{}
 		}
 		if !hasValue || value == "" {
 			if c.openConfigValueDialog(key) {
 				c.clearInput()
 			} else {
-				c.SetNotice(fmt.Sprintf("The agent no longer advertises values for %s", key))
+				c.SetNotice(l10n.F("The agent no longer advertises values for %s", key))
 			}
 			return ChatActionNone{}
 		}
@@ -929,7 +930,7 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 		}
 		if !offered {
 			c.clearInput()
-			c.SetNotice(fmt.Sprintf("The agent does not offer %s for %s; choices: %s",
+			c.SetNotice(l10n.F("The agent does not offer %s for %s; choices: %s",
 				core.RustDebugString(value), key, strings.Join(names, ", ")))
 			return ChatActionNone{}
 		}
@@ -937,15 +938,15 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 		return ChatActionSetConfig{Key: key, Value: value}
 	case localCommandFast:
 		if args != "" {
-			c.SetNotice("usage: /fast")
+			c.SetNotice(l10n.T("usage: /fast"))
 			return ChatActionNone{}
 		}
 		if !c.supportsFastMode() {
-			c.SetNotice("Fast mode is unavailable for the active Codex model")
+			c.SetNotice(l10n.T("Fast mode is unavailable for the active Codex model"))
 			return ChatActionNone{}
 		}
 		if c.workerClosing() {
-			c.SetNotice("The worker is closing; this configuration change was not sent")
+			c.SetNotice(l10n.T("The worker is closing; this configuration change was not sent"))
 			return ChatActionNone{}
 		}
 		value := "on"
@@ -973,7 +974,7 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 			followup = &owned
 		}
 		if c.phase != core.WorkerPhaseIdle {
-			c.SetNotice("/plan is only available while the agent is idle")
+			c.SetNotice(l10n.T("/plan is only available while the agent is idle"))
 			return ChatActionNone{}
 		}
 		if requested && c.planModeActive() {
@@ -982,13 +983,13 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 			}
 			c.RecordPromptHistory(prompt)
 			c.clearInput()
-			c.SetNotice("Plan mode is already on")
+			c.SetNotice(l10n.T("Plan mode is already on"))
 			return ChatActionNone{}
 		}
 		if !requested && !c.planModeActive() && textASCIIEqualFold(args, "off") {
 			c.RecordPromptHistory(prompt)
 			c.clearInput()
-			c.SetNotice("Plan mode is already off")
+			c.SetNotice(l10n.T("Plan mode is already off"))
 			return ChatActionNone{}
 		}
 		control, err := c.planControl(requested)
@@ -1014,7 +1015,7 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 			// Arming is configuration, not a session gesture: a slash command
 			// that edited config.toml would change a machine-wide setting
 			// from inside one conversation.
-			c.SetNotice("review runs before push when reviewers are set in Settings › Code Review")
+			c.SetNotice(l10n.T("review runs before push when reviewers are set in Settings › Code Review"))
 			return ChatActionNone{}
 		case "status":
 			if c.reviewUnavailable != nil {
@@ -1024,25 +1025,25 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 			}
 			return ChatActionNone{}
 		}
-		c.SetNotice("usage: /review [status]")
+		c.SetNotice(l10n.T("usage: /review [status]"))
 		return ChatActionNone{}
 	case localCommandAttach:
 		if args == "" {
-			c.SetNotice("usage: /attach <path>")
+			c.SetNotice(l10n.T("usage: /attach <path>"))
 			return ChatActionNone{}
 		}
 		if c.workerClosing() {
-			c.SetNotice("The worker is closing; this attachment was not processed")
+			c.SetNotice(l10n.T("The worker is closing; this attachment was not processed"))
 			return ChatActionNone{}
 		}
 		path := pathArgument(args)
 		if c.pathUsesImageMode(path) {
 			if len(c.inputImages) >= core.MaxImages {
-				c.SetNotice(fmt.Sprintf("A prompt can contain at most %d images", core.MaxImages))
+				c.SetNotice(l10n.F("A prompt can contain at most %d images", core.MaxImages))
 				return ChatActionNone{}
 			}
 		} else if len(c.inputFiles) >= core.MaxFiles {
-			c.SetNotice(fmt.Sprintf("A prompt can contain at most %d files", core.MaxFiles))
+			c.SetNotice(l10n.F("A prompt can contain at most %d files", core.MaxFiles))
 			return ChatActionNone{}
 		}
 		attachCommand := commandInput
@@ -1085,7 +1086,7 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 			return c.submitPromptWithHistory(instruction, prompt)
 		}
 		if c.phase != core.WorkerPhaseIdle {
-			c.SetNotice("/implement is only available while the agent is idle")
+			c.SetNotice(l10n.T("/implement is only available while the agent is idle"))
 			return ChatActionNone{}
 		}
 		control, err := c.planControl(false)
@@ -1108,7 +1109,7 @@ func (c *ChatState) submitPrompt(prompt string) ChatAction {
 
 func (c *ChatState) submitPromptWithHistory(prompt string, history string) ChatAction {
 	if c.workerClosing() {
-		c.SetNotice("The worker is closing; this prompt was not sent")
+		c.SetNotice(l10n.T("The worker is closing; this prompt was not sent"))
 		return ChatActionNone{}
 	}
 	if history != "" {
@@ -1120,13 +1121,13 @@ func (c *ChatState) submitPromptWithHistory(prompt string, history string) ChatA
 	}
 	for _, image := range payload.Images {
 		if image.Image.isPlaceholder() {
-			c.SetNotice("Remove failed images or wait for attachments to finish")
+			c.SetNotice(l10n.T("Remove failed images or wait for attachments to finish"))
 			return ChatActionNone{}
 		}
 	}
 	for _, file := range payload.Files {
 		if file.File.IsPlaceholder() {
-			c.SetNotice("Remove failed files or wait for attachments to finish")
+			c.SetNotice(l10n.T("Remove failed files or wait for attachments to finish"))
 			return ChatActionNone{}
 		}
 	}

@@ -117,7 +117,20 @@ func (s *HostState) openReview(sessionID string, prepared Prepared, cancel *asyn
 	}
 	seed := prepared.Seed
 	seed.Declined = []core.ReviewOverride{}
+	var previousHeads map[string]string
 	if owner, held := s.ReviewState[sessionID]; held {
+		for _, delta := range prepared.Captured {
+			if slices.Contains(landed, delta.Root) {
+				continue
+			}
+			chain, ok := owner.Part.ReviewChains[delta.Root]
+			if ok && chain.Round > 0 && chain.LastHeadCommit != nil && *chain.LastHeadCommit != "" && (delta.BaseCommit == nil || *chain.LastHeadCommit != *delta.BaseCommit) && (delta.HeadCommit == nil || *chain.LastHeadCommit != *delta.HeadCommit) {
+				if previousHeads == nil {
+					previousHeads = make(map[string]string)
+				}
+				previousHeads[delta.Root] = *chain.LastHeadCommit
+			}
+		}
 		effective := core.TurnReviewState{DeclinedFindings: cloneDeclined(owner.Part.DeclinedFindings)}
 		effective.AdvanceReviewBases(landed)
 		for index := range effective.DeclinedFindings {
@@ -127,6 +140,7 @@ func (s *HostState) openReview(sessionID string, prepared Prepared, cancel *asyn
 			}
 		}
 	}
+	seed.PreviousHeads = previousHeads
 	driver, _ := review.TurnReviewDriverStart(seed, reviewID, max(len(prepared.Reviewers), 1))
 	deltas := slices.Clone(prepared.Captured)
 	var requests []core.ReviewRequest

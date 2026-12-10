@@ -426,7 +426,61 @@ describe('SettingsView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Back to New session' }));
     expect(useUiStore.getState().route).toEqual({ name: 'new', workspaceId: 'w1' });
-    expect(useUiStore.getState().addMachineReturn).toBeNull();
+    expect(useUiStore.getState().settingsReturn).toBeNull();
+  });
+
+  // Detect runtimes chosen on Targets opens Runtimes and runs there, once
+  // that page is the one showing and only once. Its answer keeps a line for
+  // each runtime left out, and saving offers the way back to Targets.
+  it('runs Detect runtimes asked for from Targets once Runtimes shows, then offers the way back', async () => {
+    const runtimesPage = (): SettingsPage => ({
+      ...childPage(),
+      path: ['targets'],
+      breadcrumb: ['Settings', 'Runtimes'],
+      actions: [{ id: 'targets.detect', label: 'Detect runtimes' }],
+    });
+    const withPodman = { ...(initialDraft as object), targets: { podman: { kind: 'podman' } } } as JsonValue;
+    const edits: { page: string[]; edit: { kind: string; id?: string } }[] = [];
+    let answerDetect: () => void = () => {};
+    mockFetch({
+      '/api/v1/settings': () => jsonResponse(settingsDocument(runtimesPage())),
+      '/api/v1/settings/page': () => jsonResponse({ page: runtimesPage(), subagent_options: null, reviewer_options: null }),
+      '/api/v1/settings/edit': (_url, init) => {
+        edits.push(JSON.parse(String(init?.body)) as { page: string[]; edit: { kind: string; id?: string } });
+        return new Promise<Response>(resolve => {
+          answerDetect = () => resolve(jsonResponse({
+            draft: withPodman,
+            page: runtimesPage(),
+            notice: 'Added runtimes: podman. Review them, then Save.\n\nLeft out:\ndocker: Docker is not installed on this host.',
+          }));
+        });
+      },
+      '/api/v1/settings/save': (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { draft: JsonValue };
+        return jsonResponse({ original: body.draft, draft: body.draft, page: runtimesPage() });
+      },
+      '/api/v1/git-identity': () => jsonResponse(defaultGitIdentity()),
+    });
+    useUiStore.getState().detectRuntimes({ name: 'targets' });
+
+    function Harness() {
+      const route = useUiStore(state => state.route);
+      return route.name === 'settings' ? <SettingsView path={route.path} /> : null;
+    }
+    render(<Harness />);
+    expect(await screen.findByText('Asking this computer and every machine what they can run…')).toBeInTheDocument();
+    expect(edits.map(edit => [edit.page, edit.edit.kind, edit.edit.id])).toEqual([[['targets'], 'action', 'targets.detect']]);
+    expect(useUiStore.getState().pendingSettingsAction).toBeNull();
+    answerDetect();
+    const notice = await screen.findByText(/Added runtimes: podman/);
+    expect(notice.textContent).toBe('Added runtimes: podman. Review them, then Save.\n\nLeft out:\ndocker: Docker is not installed on this host.');
+    expect(notice).toHaveClass('whitespace-pre-line');
+    expect(edits).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to Targets' }));
+    expect(useUiStore.getState().route).toEqual({ name: 'targets' });
+    expect(useUiStore.getState().settingsReturn).toBeNull();
   });
 });
 

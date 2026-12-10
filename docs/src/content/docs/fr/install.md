@@ -149,7 +149,7 @@ GOOS=linux GOARCH=arm64 MJ_GO_PACKAGES=./cmd/mj-worker MJ_GO_OUTPUT=go/bin/linux
 cp go/bin/linux-arm64/mj-worker go/bin/mj-worker-aarch64-unknown-linux-musl
 ```
 
-Pour les cibles x86_64, utilisez `GOARCH=amd64` et le nom `mj-worker-x86_64-unknown-linux-musl`. La [référence de configuration](/fr/configuration/#process-and-path-overrides) décrit les remplacements du chemin du worker et des téléchargements vérifiés.
+Pour les cibles x86_64, utilisez `GOARCH=amd64` et le nom `mj-worker-x86_64-unknown-linux-musl`. La [référence de configuration](/fr/configuration/#surcharges-de-processus-et-de-chemins) décrit les remplacements du chemin du worker et des téléchargements vérifiés.
 
 L'auxiliaire de dictée est un module séparé et le seul élément qui nécessite un compilateur C :
 

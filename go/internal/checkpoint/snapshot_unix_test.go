@@ -17,6 +17,7 @@ import (
 
 // Hard-won: #1762: external source paths may contain non-UTF-8 bytes.
 func TestExternalNonUTF8WorktreeRestoresAndRawExcludesIt(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "darwin" {
 		t.Skip("Git on macOS rejects non-UTF-8 worktree paths; Linux covers the capture path")
 	}
@@ -50,6 +51,7 @@ func TestExternalNonUTF8WorktreeRestoresAndRawExcludesIt(t *testing.T) {
 
 // Hard-won: #1762: symlinked checkout paths produced false live worktree notices.
 func TestLiveCaptureSymlinkedCheckoutNoticesUseCanonicalLocations(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	internal := filepath.Join(root.checkout, "internal")
 	external := filepath.Join(root.temp, "external")
@@ -81,6 +83,7 @@ func TestLiveCaptureSymlinkedCheckoutNoticesUseCanonicalLocations(t *testing.T) 
 }
 
 func TestLegacyGitIgnoresExternalNewlineRegistrationOnlyForInCloneScope(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	outside := filepath.Join(root.temp, "line\nbreak")
 	output := snapMust(fileGit{}.Run(root.checkout, &GitCommand{
@@ -100,6 +103,7 @@ func TestLegacyGitIgnoresExternalNewlineRegistrationOnlyForInCloneScope(t *testi
 }
 
 func TestUntrackedRawInventoryUsesMetadataForUnreadableEntries(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	file := filepath.Join(root.checkout, "unreadable")
 	snapMustDo(os.WriteFile(file, []byte("secret"), 0o644))
@@ -150,6 +154,7 @@ func untrackedItems(inventory *WorkspaceInventory) []UntrackedItem {
 
 // Hard-won: #1765: unreadable untracked files must be discardable with explicit consent.
 func TestUntrackedUnreadableFileRequiresAndInvalidatesConsent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		mode   os.FileMode
 		nested bool
@@ -198,6 +203,7 @@ func TestUntrackedUnreadableFileRequiresAndInvalidatesConsent(t *testing.T) {
 }
 
 func TestUntrackedNestedRepositoryUnreadableDirectoryRequiresDiscardAll(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []os.FileMode{0o000, 0o444} {
 		root := newSnapRepo(t)
 		nested := filepath.Join(root.checkout, "nested")
@@ -253,6 +259,7 @@ func TestUntrackedNestedRepositoryUnreadableDirectoryRequiresDiscardAll(t *testi
 
 // Hard-won: #1765: equal-length restored-mtime untracked edits must invalidate shown discard consent.
 func TestUntrackedSymlinkTargetChangeInvalidatesShownDiscardConsent(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	path := filepath.Join(root.checkout, "link")
 	snapMustDo(os.Symlink("first", path))
@@ -278,6 +285,7 @@ func TestUntrackedSymlinkTargetChangeInvalidatesShownDiscardConsent(t *testing.T
 }
 
 func TestRecordedOriginResolutionPreservesFileURLDotSegments(t *testing.T) {
+	t.Parallel()
 	checkout := "/srv/session/checkout"
 	origin := "file:///srv/session/../origin.git"
 	resolved, err := ResolveRecordedOrigin(origin, checkout)
@@ -297,6 +305,7 @@ func TestRecordedOriginResolutionPreservesFileURLDotSegments(t *testing.T) {
 }
 
 func TestRecordedOriginResolutionNormalizesALegacyRelativePath(t *testing.T) {
+	t.Parallel()
 	checkout := "/srv/a/b/final"
 	resolved, err := ResolveRecordedOrigin("../../../origin.git", checkout)
 	if err != nil {
@@ -315,6 +324,7 @@ func TestRecordedOriginResolutionNormalizesALegacyRelativePath(t *testing.T) {
 }
 
 func TestRecordedOriginPreservesASpellingOutsideTheCheckout(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	checkout := filepath.Join(temp, "checkout")
 	snapMustDo(os.Mkdir(checkout, 0o755))
@@ -333,6 +343,7 @@ func TestRecordedOriginPreservesASpellingOutsideTheCheckout(t *testing.T) {
 }
 
 func TestRestoreAnchorsALegacyRelativeOriginAtTheFinalCheckout(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	snapshot := r.capture(CheckoutOwnershipManaged())
 	// This generation predates absolute recording. The checkout does not
