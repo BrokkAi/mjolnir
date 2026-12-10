@@ -30,7 +30,9 @@ where a session can run:
   where the session runs;
 - in the command palette (**Add machine**);
 - in the Web UI and desktop app, on the Targets page and under the target list
-  of New session.
+  of New session;
+- in the desktop app, under **Where sessions run** at the bottom of the
+  sidebar and on the empty window.
 
 The destination is all Mjolnir needs. It names the machine after the host
 (`builder` for `ubuntu@builder.example.com`) and fills in the host, the user
