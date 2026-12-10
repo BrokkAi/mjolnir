@@ -249,10 +249,10 @@ func LocalNestedProfileRoot(sessionID string) string {
 // worker state from a target owned by its parent. This never removes the
 // target or project workspace.
 func BorrowedWorkerCleanupPlan(locator *core.TargetsTargetLocator, childSessionID string) (WorkerControlPlan, error) {
-	return borrowedWorkerCleanupPlanScoped(locator, childSessionID, nil, false)
+	return borrowedWorkerCleanupPlanScoped(locator, childSessionID, nil)
 }
 
-func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSessionID string, stopped StoppedWorkerProof, runStateOnly bool) (WorkerControlPlan, error) {
+func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSessionID string, stopped StoppedWorkerProof) (WorkerControlPlan, error) {
 	if err := core.VerifyLocator(locator, childSessionID); err != nil {
 		return WorkerControlPlan{}, err
 	}
@@ -264,34 +264,18 @@ func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSe
 		return WorkerControlPlan{}, err
 	}
 	script := KillWorkerDaemonScript(workerRoot)
+	if stopped != nil {
+		script = ControlScriptWithoutControl("")
+	}
+	script = script.MapScript(func(script string) string {
+		return fmt.Sprintf("%srm -rf -- %s %s\n",
+			script,
+			core.PosixQuote(workerRoot),
+			core.PosixQuote(sessionProfileRoot(locator, childSessionID)))
+	})
 	purpose := "stop a borrowed-target sub-agent and remove its private worker state"
-	if stopped != nil && runStateOnly {
-		script = ControlScriptWithoutControl("").MapScript(func(script string) string {
-			names := make([]string, 0, len(core.RelayRootArtifacts)+4)
-			names = append(names, core.RelayRootArtifacts...)
-			names = append(names,
-				core.WorkerStartupFile,
-				core.WorkerExitFile,
-				core.WorkerPIDFile,
-				core.NativeSessionIdentityFile)
-			quoted := make([]string, len(names))
-			for i, name := range names {
-				quoted[i] = core.PosixQuote(core.Join(workerRoot, name))
-			}
-			return fmt.Sprintf("%srm -rf -- %s\n", script, strings.Join(quoted, " "))
-		})
-		purpose = "remove a stopped borrowed-target sub-agent's run state"
-	} else {
-		if stopped != nil {
-			script = ControlScriptWithoutControl("")
-			purpose = "remove a stopped borrowed-target sub-agent's private worker state"
-		}
-		script = script.MapScript(func(script string) string {
-			return fmt.Sprintf("%srm -rf -- %s %s\n",
-				script,
-				core.PosixQuote(workerRoot),
-				core.PosixQuote(sessionProfileRoot(locator, childSessionID)))
-		})
+	if stopped != nil {
+		purpose = "remove a stopped borrowed-target sub-agent's private worker state"
 	}
 	command := script.IntoCommand(func(script string) core.CommandSpec {
 		return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).WithPurpose(purpose)
@@ -781,25 +765,7 @@ func StoppedBorrowedWorkerCleanupPlan[P StoppedWorkerProof](proof P) (StoppedCle
 	if err := ensureStoppedRoot(proof); err != nil {
 		return StoppedCleanupPlan[P]{}, err
 	}
-	plan, err := borrowedWorkerCleanupPlanScoped(proof.Target(), proof.SessionID(), proof, false)
-	if err != nil {
-		return StoppedCleanupPlan[P]{}, err
-	}
-	return StoppedCleanupPlan[P]{proof: proof, plan: plan}, nil
-}
-
-// StoppedBorrowedWorkerRunStatePlan removes only the run state a stopped
-// borrowed worker left in its root: the relay artifacts, its startup and
-// exit records, its pidfile, and its native-session identity. A create
-// retry keeps the roots and restages into them; without this, the relay
-// database alone would make the retry's worker treat its first startup as
-// a restart, and its first probe could read the attempt's records with no
-// live process and fail at once.
-func StoppedBorrowedWorkerRunStatePlan[P StoppedWorkerProof](proof P) (StoppedCleanupPlan[P], error) {
-	if err := ensureStoppedRoot(proof); err != nil {
-		return StoppedCleanupPlan[P]{}, err
-	}
-	plan, err := borrowedWorkerCleanupPlanScoped(proof.Target(), proof.SessionID(), proof, true)
+	plan, err := borrowedWorkerCleanupPlanScoped(proof.Target(), proof.SessionID(), proof)
 	if err != nil {
 		return StoppedCleanupPlan[P]{}, err
 	}

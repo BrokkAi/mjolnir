@@ -3672,7 +3672,7 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 	var retainedCheckout string
 	var retained bool
 	if !owns {
-		if err := stopBorrower(ctx, sessionID, &c.Config, executor, true); err != nil {
+		if err := stopBorrower(ctx, sessionID, &c.Config, executor); err != nil {
 			return "", false, err
 		}
 	} else {
@@ -3825,7 +3825,7 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 				}
 			}
 		}
-		if err := stopBorrower(scoped, id, &c.Config, executor, true); err != nil {
+		if err := stopBorrower(scoped, id, &c.Config, executor); err != nil {
 			return err
 		}
 		if operation != nil {
@@ -3866,7 +3866,7 @@ func (c *Controller) stopRetiredBorrower(ctx context.Context, retired *store.Ret
 				borrowed = append(borrowed, &environments[index])
 			}
 		}
-		if err := stopWorkersInEnvironments(ctx, id, &c.Config, executor, borrowed, true); err != nil {
+		if err := stopWorkersInEnvironments(ctx, id, &c.Config, executor, borrowed); err != nil {
 			return struct{}{}, err
 		}
 		retained, err := store.RetainStoppedRetiredBorrower(id)
@@ -4113,7 +4113,7 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 		var environmentCleanup error
 		switch {
 		case !owns:
-			environmentCleanup = stopBorrower(ctx, sessionID, &c.Config, executor, true)
+			environmentCleanup = stopBorrower(ctx, sessionID, &c.Config, executor)
 		case loss != nil:
 			_, _, environmentCleanup = retireInactiveEnvironments(ctx, &session, &c.Config, executor, branch, CheckoutDispositionRemove, loss)
 		default:
@@ -4472,7 +4472,7 @@ func finishRetiredSessionDestroy(sessionID string) error {
 // Stop access to a placed environment and report whether retirement was deferred.
 func teardownStoppingSession(ctx context.Context, session *core.SessionRecord, config *core.Config, executor core.CommandExecutor, ownsEnvironment bool, clonePrerequisite cloneRetirementPrerequisite) (bool, error) {
 	if !ownsEnvironment {
-		if err := stopBorrower(ctx, session.ID, config, executor, true); err != nil {
+		if err := stopBorrower(ctx, session.ID, config, executor); err != nil {
 			return false, err
 		}
 		if err := retireWorkerRestartIntent(ctx, session.ID); err != nil {

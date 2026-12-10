@@ -639,10 +639,9 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 	requireNoError(t, err)
 }
 
-// Hard-won: #1876: the borrowed retry cleanup removed the attempt's worker and profile roots under the shared failed-launch deadline, so attempt 2 never started
-func TestBorrowedRetryCleanupStopsWithoutRemovingRoots(t *testing.T) {
+func TestBorrowedRetryCleanupStopsAndRemovesRoots(t *testing.T) {
 	skipOnWindowsLocalBare(t)
-	if !checkpointTestsInChild(t, "MJ_TEST_BORROWED_RETRY_STOP_ONLY", func(test *targets.IsolatedTest, root string) {
+	if !checkpointTestsInChild(t, "MJ_TEST_BORROWED_RETRY_ROOTS_REMOVAL", func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root)
 	}) {
 		return
@@ -669,34 +668,24 @@ func TestBorrowedRetryCleanupStopsWithoutRemovingRoots(t *testing.T) {
 		defer mu.Unlock()
 		return strings.Join(commands, "\n")
 	}
-	// Between attempts the next attempt restages into the same roots, so
-	// the cleanup stops the worker, removes the attempt's run state (its
-	// relay database would otherwise make the retry's first startup read
-	// as a restart, and its startup records as a verdict), and removes
-	// no roots.
+	// Between attempts the cleanup stops the worker and removes its
+	// private roots outright, so nothing of the stopped attempt (its
+	// profile home included) overlays the retry's staging.
+	assertStopThenRemove := func(what string) {
+		recordedPurposes := recorded()
+		stop := slices.Index(recordedPurposes, "stop Mjolnir worker daemon")
+		remove := slices.Index(recordedPurposes, "remove a stopped borrowed-target sub-agent's private worker state")
+		if stop < 0 || remove < 0 || stop > remove {
+			t.Fatalf("%s did not stop then remove the private roots: %q", what, recordedPurposes)
+		}
+		if !strings.Contains(recordedCommands(), "rm -rf --") {
+			t.Fatalf("%s did not rm -rf the roots:\n%s", what, recordedCommands())
+		}
+	}
 	requireNoError(t, store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
 		return controller.finishFailedStartupControlled(ctx, childID, executor, true)
 	}))
-	if !slices.Contains(recorded(), "stop Mjolnir worker daemon") {
-		t.Fatalf("retry cleanup did not stop the worker: %q", recorded())
-	}
-	if slices.Contains(recorded(), "remove a stopped borrowed-target sub-agent's private worker state") {
-		t.Fatalf("retry cleanup removed roots the retry restages into: %q", recorded())
-	}
-	if !slices.Contains(recorded(), "remove a stopped borrowed-target sub-agent's run state") {
-		t.Fatalf("retry cleanup did not remove the attempt's run state: %q", recorded())
-	}
-	retryCommands := recordedCommands()
-	names := append(slices.Clone(core.RelayRootArtifacts),
-		core.WorkerStartupFile, core.WorkerExitFile, core.WorkerPIDFile, core.NativeSessionIdentityFile)
-	for _, name := range names {
-		if !strings.Contains(retryCommands, name) {
-			t.Fatalf("retry cleanup did not remove %s: %s", name, retryCommands)
-		}
-	}
-	if !strings.Contains(retryCommands, "rm -rf --") {
-		t.Fatalf("retry cleanup must rm -rf the attempt's run state:\n%s", retryCommands)
-	}
+	assertStopThenRemove("retry cleanup")
 	// Terminal cleanup still reclaims the roots (#1602).
 	record := controller.State.Sessions.GetMut(childID)
 	record.State = core.SessionStateStartupCleanup
@@ -708,15 +697,7 @@ func TestBorrowedRetryCleanupStopsWithoutRemovingRoots(t *testing.T) {
 	requireNoError(t, store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
 		return controller.CleanupFailedStartupControlled(ctx, childID, executor)
 	}))
-	if !slices.Contains(recorded(), "stop Mjolnir worker daemon") {
-		t.Fatalf("terminal cleanup did not stop the worker: %q", recorded())
-	}
-	if !slices.Contains(recorded(), "remove a stopped borrowed-target sub-agent's private worker state") {
-		t.Fatalf("terminal cleanup did not remove the private roots: %q", recorded())
-	}
-	if !strings.Contains(recordedCommands(), "rm -rf --") {
-		t.Fatalf("terminal cleanup did not rm -rf the roots:\n%s", recordedCommands())
-	}
+	assertStopThenRemove("terminal cleanup")
 }
 
 // cancelledLaunch is an executor whose launch was cancelled: every command

@@ -502,12 +502,9 @@ func ignoreOutputs(_ []core.CommandOutput, err error) error {
 	return err
 }
 
-// Stop each borrowed worker, removing its private roots when removeRoots
-// is set. Close and Destroy remove them; a create retry leaves them for
-// the next attempt to restage into, removing only the stopped attempt's
-// run state. Keep the lease inventory until the entire environment is
-// reclaimed, including after Destroy.
-func stopBorrower(ctx context.Context, sessionID string, config *core.Config, executor core.CommandExecutor, removeRoots bool) error {
+// Stop each borrowed worker and remove its private roots. Keep the lease
+// inventory until the entire environment is reclaimed, including after Destroy.
+func stopBorrower(ctx context.Context, sessionID string, config *core.Config, executor core.CommandExecutor) error {
 	environments, err := store.WorkerEnvironments(sessionID)
 	if err != nil {
 		return err
@@ -518,10 +515,10 @@ func stopBorrower(ctx context.Context, sessionID string, config *core.Config, ex
 			borrowed = append(borrowed, &environments[i])
 		}
 	}
-	return stopWorkersInEnvironments(ctx, sessionID, config, executor, borrowed, removeRoots)
+	return stopWorkersInEnvironments(ctx, sessionID, config, executor, borrowed)
 }
 
-func stopWorkersInEnvironments(ctx context.Context, sessionID string, config *core.Config, executor core.CommandExecutor, environments []*store.EnvironmentRecord, removeRoots bool) error {
+func stopWorkersInEnvironments(ctx context.Context, sessionID string, config *core.Config, executor core.CommandExecutor, environments []*store.EnvironmentRecord) error {
 	permit, err := store.Require(ctx, sessionID)
 	if err != nil {
 		return err
@@ -551,16 +548,7 @@ func stopWorkersInEnvironments(ctx context.Context, sessionID string, config *co
 			}
 			if environment.OwnerSessionID != sessionID {
 				stopped := newStoppedWorker(permit, &target, root)
-				var plan targets.StoppedCleanupPlan[*stoppedWorker]
-				if removeRoots {
-					plan, err = targets.StoppedBorrowedWorkerCleanupPlan(&stopped)
-				} else {
-					// A retry keeps the roots, but the stopped attempt's
-					// run state must not survive into it: its relay
-					// database would read as a restart, and its startup
-					// records as a verdict, on the new worker's first probe.
-					plan, err = targets.StoppedBorrowedWorkerRunStatePlan(&stopped)
-				}
+				plan, err := targets.StoppedBorrowedWorkerCleanupPlan(&stopped)
 				if err != nil {
 					return err
 				}
