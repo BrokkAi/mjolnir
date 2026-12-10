@@ -168,7 +168,7 @@ regra correspondente, e tanto o `opencode.json` de um projeto quanto o
 isso, o Mjolnir declara a aprovação do OpenCode no documento que fornece por
 último, para que uma regra genérica posterior não possa encobri-la. Os arquivos
 preparados fazem parte da
-[lista de permissões da preparação de perfis](/pt-br/profiles/#what-a-sessions-staged-home-holds),
+[lista de permissões da preparação de perfis](/pt-br/profiles/#o-que-o-diretório-home-preparado-de-uma-sessão-contém),
 de modo que a configuração chega a todas as sessões. Um harness que não tem nem
 um arquivo de configuração para comandos (DSH) nem opções de ferramentas com
 escopo de sessão mantém a aprovação no limite do ACP.
@@ -284,7 +284,7 @@ Uma revisão utilitária usa a cota ou a cobrança do perfil utilitário
 selecionado. Uma revisão ACP usa o perfil da sessão. Defina
 `mjolnir_guardian = false` em qualquer perfil para que as solicitações de
 permissão pendentes abram diretamente o formulário de permissão. Consulte
-[Desativar o guardião do Mjolnir](/pt-br/profiles/#turn-off-the-mjolnir-guardian).
+[Desativar o guardião do Mjolnir](/pt-br/profiles/#desativar-o-guardião-do-mjolnir).
 
 Um guardião não é uma sandbox. Ele julga cada ação a partir das evidências que
 tem, e um modelo pode errar. Para repositórios não confiáveis, escolha um
@@ -481,7 +481,7 @@ contêiner e via SSH da mesma forma. O que uma sessão recebe depende do perfil:
   retirada é movida automaticamente para um worker atual quando está ociosa, e
   as credenciais são retiradas nesse momento.
   O Mjolnir nunca recorre às credenciais do host, e a outra
-  sincronização da sessão (token do GitHub, skills, logins) continua. Consulte [Limitar as credenciais da AWS que as sessões recebem](/pt-br/profiles/#limiting-the-aws-credentials-sessions-receive).
+  sincronização da sessão (token do GitHub, skills, logins) continua. Consulte [Limitar as credenciais da AWS que as sessões recebem](/pt-br/profiles/#limitar-as-credenciais-da-aws-que-as-sessões-recebem).
 
 Isso se aplica apenas às sessões que recebem credenciais sincronizadas. Uma
 sessão local sem isolamento lê diretamente os arquivos da AWS do host, uma
