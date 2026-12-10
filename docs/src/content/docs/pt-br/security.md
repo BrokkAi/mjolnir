@@ -22,7 +22,7 @@ seguinte.
 
 | Recurso | O que é enviado | Para onde vai | Como desativar |
 | --- | --- | --- | --- |
-| Classificador Jev (GLiDE da Fastino) | O veredito de turno concluído envia a conversa recente entre usuário e assistente e fatos da atividade em andamento; a verificação de devolução envia as evidências da devolução; a verificação de pergunta repetida em modo ausente envia a pergunta atual e as perguntas recusadas anteriormente; o localizador de perguntas envia a mensagem mais recente do usuário e as respostas candidatas do assistente. | O proxy hospedado `https://mj-jev-proxy.eng-admin-a63.workers.dev`, um proxy operado pela Brokk que encaminha as solicitações ao classificador GLiDE da Fastino. | `[jev] enabled = false` ou **Configurações → Privacidade → Jev (serviço hospedado)**. |
+| Classificador Jev (GLiDE da Fastino) | O veredito de turno concluído envia a conversa recente entre usuário e assistente e fatos da atividade em andamento; a verificação do relatório de devolução envia as evidências do relatório de devolução; a verificação de pergunta repetida em modo ausente envia a pergunta atual e as perguntas recusadas anteriormente; o localizador de perguntas envia a mensagem mais recente do usuário e as respostas candidatas do assistente. | O proxy hospedado `https://mj-jev-proxy.eng-admin-a63.workers.dev`, um proxy operado pela Brokk que encaminha as solicitações ao classificador GLiDE da Fastino. | `[jev] enabled = false` ou **Configurações → Privacidade → Jev (serviço hospedado)**. |
 | Verificação de atualizações | O canal da versão instalada é consultado sobre a versão mais recente. Nenhum conteúdo de sessão é enviado. | GitHub Releases, o registro do npm ou o tap do Homebrew no GitHub. | Defina `MJOLNIR_NO_UPDATE_CHECK`. |
 
 Uma única opção interrompe todas as solicitações ao Jev: defina
@@ -32,7 +32,7 @@ linhas do classificador sai da máquina, nem pelo dashboard nem pelas sessões
 iniciadas depois. Os workers leem a opção quando iniciam, de modo que uma sessão
 que já estava em execução continua enviando o texto dos turnos até que você a
 retome ou a reinicie. Do que você abre mão: um turno só termina quando o harness
-o encerra, então um turno que fica em silêncio enquanto o agente espera por você
+o encerra, então um turno que fica inativo enquanto o agente espera por você
 continua **Trabalhando** até que o harness informe o fim do turno; a
 recuperação de cota não é executada. Consulte
 [Configuração](/pt-br/configuration/#serviço-jev-hospedado-jev).
@@ -247,7 +247,7 @@ prazo. Uma ação permitida é executada uma vez, nunca como uma regra memorizad
 Quando o guardião não permite uma solicitação, ele a escala para você em vez de
 recusar a chamada de imediato. O formulário padrão de aprovação de permissão é
 aberto com o nível de risco e a justificativa do guardião na primeira linha e
-dispara as notificações existentes do Mjolnir (Prioridade no terminal, sino e
+dispara as notificações existentes do Mjolnir (Prioridade no terminal, sinal sonoro e
 título do terminal, notificações da área de trabalho, Prioridade na interface
 web e Web Push). Em um formulário sinalizado pelo guardião, as opções
 permanentes de "permitir sempre" ficam ocultas sempre que o harness oferece uma
@@ -459,7 +459,7 @@ contêiner e via SSH da mesma forma. O que uma sessão recebe depende do perfil:
   sessão pode usar tudo o que essas credenciais permitem, enquanto elas durarem.
   O `mj doctor` avisa sobre isso.
 - Com `[profiles.<id>.aws] role_arn = ...`, o controlador usa o login da AWS do
-  host para assumir essa função IAM para cada sessão (`AssumeRole` da AWS), e a
+  host para assumir essa função do IAM para cada sessão (`AssumeRole` da AWS), e a
   sessão recebe apenas as credenciais temporárias resultantes. Elas se limitam à
   interseção da função com uma política de sessão (por padrão, apenas a
   invocação do Bedrock, ou a política que você definir), duram uma hora, a menos
@@ -585,7 +585,7 @@ quando o agente só precisa de um filho e nunca use uma opção somente leitura
 como controle de confidencialidade — ela impede gravações, não leituras.
 
 O Podman, o Docker e o Podman via SSH normalmente apresentam os anexos
-graváveis por meio de uma camada copy-on-write. As gravações do agente vão para
+graváveis por meio de uma camada de cópia na gravação. As gravações do agente vão para
 um armazenamento pertencente à sessão e não modificam o diretório de origem.
 Uma origem em um sistema de arquivos sabidamente incompatível, como NFS, SMB,
 FUSE, FAT ou outra overlay, é rebaixada para somente leitura, e a inicialização
@@ -610,7 +610,7 @@ agente e ao provedor do modelo.
 
 Um visualizador conectado é você. Além dos prompts, dos comandos de ciclo de
 vida e das Configurações, ele pode ler o endereço da interface web, o código de
-seis dígitos e a URL de login por QR (o **Abrir no celular** do aplicativo para
+seis dígitos e a URL de login por QR (o **Abrir no seu celular** do aplicativo para
 desktop), e pode abrir um shell no diretório de trabalho de uma sessão ativa, no
 destino dessa sessão (o terminal do aplicativo para desktop). Em um destino
 bare local ou SSH, esse shell é executado com a sua conta ali. O worker da

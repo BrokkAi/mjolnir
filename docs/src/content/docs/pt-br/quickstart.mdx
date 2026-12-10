@@ -58,7 +58,7 @@ a pasta.
 ### Se nenhum agente de código estiver instalado
 
 Escolha **Configurar um agente gerenciado** na tela de boas-vindas da primeira execução ou abra
-Configurações (`prefix+s`) → **Perfis de agente** → **Configurar gerenciado**. Escolha o agente
+Configurações (`prefix+s`) → **Perfis de agente** → **Configurar agente gerenciado**. Escolha o agente
 que você quer usar. O Mjolnir cria um perfil no próprio diretório de configuração,
 salva-o, instala exatamente a versão fixada do harness e abre o fluxo de login desse
 harness. Você não precisa escolher um diretório home nem instalar a CLI do agente.
@@ -202,7 +202,7 @@ remoto, ou na branch que você indicar com `mj new --branch`), e o `origin` dele
 o mesmo remoto que o seu. A sua cópia de trabalho não é alterada: a branch, os arquivos
 e quaisquer alterações sem commit continuam como estão, e o Mjolnir não adiciona nenhuma branch ao
 seu repositório. Para que o agente edite diretamente a sua cópia de trabalho, desmarque
-**Criar cópia de trabalho isolada** na etapa de revisão do assistente. Os destinos de contêiner, SSH e
+**Criar uma cópia de trabalho isolada** na etapa de revisão do assistente. Os destinos de contêiner, SSH e
 EC2 também trabalham no próprio clone e não tocam na sua cópia de trabalho.
 
 Para extrair o trabalho:
@@ -236,7 +236,7 @@ sessão que você iniciou diretamente no Claude Code, Codex, Kimi Code, Grok Bui
 Muse Code, OpenCode, DSH ou Antigravity CLI. Do OpenCode são importadas sessões SQLite,
 e do DSH, registros de sessão do dsh-acp. A importação não altera
 o seu repositório. Para um projeto Git bare, a caixa de diálogo mostra as
-alterações sem commit e oferece **Criar cópia de trabalho isolada**. Marque essa opção para
+alterações sem commit e oferece **Criar uma cópia de trabalho isolada**. Marque essa opção para
 retomar em um clone gerenciado limpo ou desmarque-a para usar a cópia de trabalho original
 com os arquivos atuais. Consulte [sessões](/pt-br/sessions/#importar-uma-sessão-nativa-de-harness).
 
