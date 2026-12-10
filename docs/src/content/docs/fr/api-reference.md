@@ -777,7 +777,7 @@ peut pas dépasser 3600. Les deux formes répondent à des questions différente
   sur ce prompt : l'attente se poursuit tant que le worker s'apprête à renvoyer
   la même requête (une nouvelle tentative par le serveur, qui répond pour le
   tour lorsqu'elle se termine), tant que Jev lit encore la réponse, et tant
-  qu'un sous-agent enfant doit encore rendre son rapport. Elle n'attend rien de
+  qu'un sous-agent enfant doit encore rendre son compte rendu. Elle n'attend rien de
   ce qui démarre un nouveau travail : un tour que l'agent démarre de lui-même,
   un travail en arrière-plan, une poursuite attendue, un prompt ultérieur ou un objectif. Pour savoir quand le tour de votre prompt s'est terminé, passez son
   `turn_id`, ou utilisez `mj prompt`.
@@ -969,7 +969,7 @@ l'environnement. Une fois cette copie vérifiée, elle arrête les sous-agents
 Mjolnir actifs de la session, sans copie de récupération qui leur soit propre,
 et suspend la session seule. Une suspension qui échoue avant ce stade laisse
 les sous-agents en cours d'exécution. Un sous-agent qui n'a pas rendu
-son rapport perd le travail qu'il n'a pas rapporté. La réponse indique combien
+son compte rendu perd le travail qu'il n'y a pas consigné. La réponse indique combien
 de sous-agents la suspension arrête et avertit au sujet de ceux-là :
 
 ```json
@@ -981,7 +981,7 @@ de sous-agents la suspension arrête et avertit au sujet de ceux-là :
 }
 ```
 
-`warning` est omis lorsque chaque sous-agent arrêté avait rendu son rapport.
+`warning` est omis lorsque chaque sous-agent arrêté avait rendu son compte rendu.
 Le champ `acknowledge_active_subagents` qu'envoient les clients plus anciens
 est accepté et ignoré. Pour un clone indépendant dont la publication n'est pas
 vérifiée, fournissez `{"acknowledge_unpublished_work": true}` après avoir
@@ -1041,8 +1041,8 @@ nomme le rôle, son libellé, son id de commande, l'id de la session enfant du
 relecteur, le profil, le modèle et l'effort du relecteur, le verdict du rôle,
 et le tour du relecteur avec son utilisation de jetons. `handback` transporte
 le texte à partir duquel le résultat du rôle a été établi : il n'est donc
-présent que lorsque ce relecteur a rendu son rapport et que la relecture a
-utilisé ce rapport ; un rôle en échec, en attente ou annulé n'en a pas. La
+présent que lorsque ce relecteur a rendu son compte rendu et que la relecture a
+utilisé ce compte rendu ; un rôle en échec, en attente ou annulé n'en a pas. La
 session enfant peut ne plus exister ; le tour est lu depuis la comptabilité
 conservée.
 
@@ -1679,7 +1679,7 @@ demande en attente avant de construire la réponse. Ces demandes explicites
 émettent `input_required`, et leur résolution émet `input_resolved` dans le
 flux d'événements. Une question de l'assistant écrite uniquement dans le texte
 de la discussion n'est pas une élicitation ACP. Lorsque Jev identifie avec
-assurance une telle question pendant un tour silencieux, un événement
+assurance une telle question pendant un tour au repos, un événement
 `input_required` sans `request` précède `turn_ended` ; répondez par un nouveau
 prompt plutôt que par le point de terminaison de réponse aux élicitations.
 

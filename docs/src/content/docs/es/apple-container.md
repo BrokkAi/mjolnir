@@ -42,8 +42,8 @@ El destino acepta los campos comunes de los contenedores:
 | `image` | no | Imagen Linux usada para cada nueva sesión; el valor predeterminado es `ghcr.io/brokkai/mjolnir/session-base:latest`, la imagen de sesión predeterminada de Mjolnir basada en Ubuntu 24.04, con Node.js y los harness de agentes fijados preinstalados. |
 | `pull_policy` | no | `auto` (predeterminado), `always`, `newer`, `missing` o `never`. |
 | `platform` | no | Plataforma explícita de la imagen cuando la selección del entorno de ejecución la necesita. |
-| `cpus` | no | CPU de reserva del backend cuando un lanzamiento por la API omite una asignación por sesión. |
-| `memory` | no | Memoria de reserva del backend cuando un lanzamiento por la API omite una asignación por sesión. |
+| `cpus` | no | CPU de reserva del backend cuando un inicio por la API omite una asignación por sesión. |
+| `memory` | no | Memoria de reserva del backend cuando un inicio por la API omite una asignación por sesión. |
 | `environment` | no | Variables de entorno agregadas dentro del contenedor. |
 
 Apple container no acepta la sustitución `workspace_storage` de Podman. Cada
@@ -62,10 +62,10 @@ RAM físicas del Mac, no frente a cada VM por separado. Reserva una quinta parte
 de la RAM física para macOS y suma los límites configurados de todos los
 contenedores que le pertenecen. La interfaz informa de la RAM restante
 garantizada: la compresión de memoria y las páginas recuperables no cuentan como
-capacidad adicional. Se rechaza un lanzamiento que superaría ese presupuesto de
+capacidad adicional. Se rechaza un inicio que superaría ese presupuesto de
 RAM, incluida una reanudación o un traslado a un destino de Apple container. Las
 VM de Apple no devuelven a macOS la memoria liberada. La sobreasignación de CPU
-produce una advertencia y el lanzamiento continúa. Docker y Podman en el mismo
+produce una advertencia y el inicio continúa. Docker y Podman en el mismo
 Mac también permiten la sobreasignación de RAM con una advertencia. Mjolnir
 nunca detiene una sesión automáticamente para hacer sitio.
 
@@ -75,7 +75,7 @@ se descarga unos segundos después de que arranque el daemon, y una etiqueta
 móvil elegible se actualiza cada hora, con `container image inspect` y
 `container image pull`. También evalúa `pull_policy` al aprovisionar cada
 sesión, de modo que una actualización elegible de la imagen sigue ocurriendo
-como parte del lanzamiento.
+como parte del inicio.
 
 ## Ejecutarlo en otro Mac
 

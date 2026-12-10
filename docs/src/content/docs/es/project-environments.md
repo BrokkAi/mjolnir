@@ -37,7 +37,7 @@ la receta fija las URL de descarga y las sumas de comprobación.
 En un destino de contenedor (Podman, Docker, Apple container, sus variantes por SSH y
 Nitro), después de clonar cada repositorio el worker pregunta a mise qué le falta a cada
 copia de trabajo que tiene una receta. Este es el breve paso «Instalar las herramientas
-del proyecto» del lanzamiento. El worker usa el propio `mise` de la imagen si lo tiene y,
+del proyecto» del inicio. El worker usa el propio `mise` de la imagen si lo tiene y,
 si no, instala el mise fijado por Mjolnir y verificado con suma de comprobación. Las
 herramientas instaladas están en el `PATH` del agente y de sus comandos a través del
 directorio de shims de mise.
