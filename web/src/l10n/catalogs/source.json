@@ -72,6 +72,30 @@
         ]
       }
     },
+    "new messages": {
+      "New": {
+        "in": [
+          "web/src/features/conversation/TranscriptFeed.tsx"
+        ]
+      }
+    },
+    "plan step": {
+      "Completed": {
+        "in": [
+          "web/src/features/conversation/TranscriptRow.tsx"
+        ]
+      },
+      "In progress": {
+        "in": [
+          "web/src/features/conversation/TranscriptRow.tsx"
+        ]
+      },
+      "Pending": {
+        "in": [
+          "web/src/features/conversation/TranscriptRow.tsx"
+        ]
+      }
+    },
     "prompt history scope": {
       "All": {
         "in": [
@@ -295,6 +319,12 @@
         "web/src/features/move/MoveView.tsx"
       ],
       "other": "%d keep-dir entries (%s)"
+    },
+    "%d line": {
+      "in": [
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ],
+      "other": "%d lines"
     },
     "%d linked": {
       "in": [
@@ -582,6 +612,16 @@
         "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
+    "%s, collapse": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "%s, expand": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
     "%s: %d%% used": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -589,7 +629,8 @@
     },
     "%s: %s": {
       "in": [
-        "web/src/features/conversation/LiveActivityBars.tsx"
+        "web/src/features/conversation/LiveActivityBars.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
     "%s: %s tracks missing remote %s. Set its tracking remote to %s.": {
@@ -755,6 +796,12 @@
     "Apply queued": {
       "in": [
         "web/src/features/conversation/turnControls.ts"
+      ]
+    },
+    "Assistant": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
     "At": {
@@ -1342,6 +1389,12 @@
         "web/src/features/conversation/SessionDiffSheet.tsx"
       ]
     },
+    "Could not load the full tool output: %s": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx",
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
     "Could not load the parent session: %s": {
       "in": [
         "web/src/features/dashboard/DashboardView.tsx"
@@ -1525,6 +1578,11 @@
         "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
+    "Details": {
+      "in": [
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
     "Detect runtimes…": {
       "in": [
         "desktop/src/app/Chrome.tsx",
@@ -1632,6 +1690,11 @@
         "web/src/features/move/MoveView.tsx"
       ],
       "other": "EC2: %s (%d vCPUs · %s GiB RAM)"
+    },
+    "Earlier messages": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
     },
     "Effort": {
       "in": [
@@ -1837,6 +1900,16 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Full detail": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Full output is unavailable": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
     "Git start point": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -1886,6 +1959,11 @@
     "Hide": {
       "in": [
         "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Hide detail": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
     "Hide form message": {
@@ -2042,6 +2120,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Input": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
     "Install Mjolnir": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -2087,6 +2170,11 @@
     "Jump to a session or run a command": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Jump to bottom": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
     "Keep directory files": {
@@ -2154,6 +2242,11 @@
         "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
+    "Load earlier messages": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
     "Load-balanced across configured primary models.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -2184,6 +2277,17 @@
     "Loading diff…": {
       "in": [
         "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Loading earlier messages…": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Loading full tool output…": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx",
+        "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
     "Loading launch options": {
@@ -2280,7 +2384,9 @@
     },
     "Message": {
       "in": [
-        "web/src/features/conversation/Composer.tsx"
+        "web/src/features/conversation/Composer.tsx",
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
     "Message not available.": {
@@ -2537,6 +2643,11 @@
     "No history available yet.": {
       "in": [
         "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "No messages yet. The first message will appear here.": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
     "No microphone was found.": {
@@ -2846,9 +2957,21 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Plan": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
     "Plan mode": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Plan proposal": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
     "Preflight passed. This project is ready to launch.": {
@@ -3023,6 +3146,11 @@
     "Read/write": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Reading": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
     "Recent directories": {
@@ -3339,6 +3467,11 @@
       "in": [
         "web/src/features/conversation/Composer.tsx",
         "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Sending…": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
     "Session": {
@@ -3682,6 +3815,12 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Streaming": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
     "Sub-agent of %s": {
       "in": [
         "desktop/src/app/Conversation.tsx"
@@ -3804,6 +3943,12 @@
       "in": [
         "desktop/src/app/App.tsx",
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "System": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
     "Target": {
@@ -3974,6 +4119,12 @@
     "These repositories have local changes. Acknowledge each to launch anyway; uncommitted work stays in the existing checkout.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Thinking": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
     "This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet. Installing downloads the latest release from GitHub and places the %s command in your user account. It does not need administrator rights.": {
@@ -4175,6 +4326,42 @@
         "web/src/features/auth/LoginView.tsx"
       ]
     },
+    "Tool": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
+    "Tool %s": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool call": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool done": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool failed": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool pending": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool running": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
     "Tracked files (%d)": {
       "in": [
         "web/src/features/conversation/SessionDiffSheet.tsx"
@@ -4202,7 +4389,9 @@
         "web/src/App.tsx",
         "web/src/features/conversation/ConversationView.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx",
-        "web/src/features/conversation/SubagentsSheet.tsx"
+        "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/conversation/ToolCard.tsx",
+        "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
     "Type the command after “!”.": {
@@ -4407,6 +4596,12 @@
         "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
+    "You": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
     "[file attachment]": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -4449,6 +4644,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "exit %d": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
     "failed": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -4462,6 +4662,11 @@
     "just now": {
       "in": [
         "web/src/features/notifications/notificationsLogic.ts"
+      ]
+    },
+    "new file": {
+      "in": [
+        "web/src/features/conversation/UnifiedDiffView.tsx"
       ]
     },
     "not loaded": {
@@ -4526,9 +4731,21 @@
         "web/src/components/copySessionId.ts"
       ]
     },
+    "tool": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
     "trimmed": {
       "in": [
-        "web/src/features/conversation/SubagentsSheet.tsx"
+        "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "truncated": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx",
+        "web/src/features/conversation/UnifiedDiffView.tsx"
       ]
     },
     "unauthorized": {
