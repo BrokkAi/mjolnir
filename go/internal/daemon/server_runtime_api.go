@@ -930,10 +930,17 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
+	return a.discoverProfileCandidatesFor(ctx, ids, candidateKind, &config, false)
+}
+
+func (a *ApiBackend) discoverProfileCandidatesFor(ctx context.Context, ids []struct {
+	V0 string
+	V1 core.HarnessKind
+}, candidateKind string, config *core.Config, fixed bool) (accounts.SubagentCandidates, error) {
 	// A profile whose login the provider has refused or whose required
 	// login file was removed would fail at launch, so exclude it before
 	// discovery or cached capability lookup.
-	eligible, unavailable, err := a.filterEligibleProfiles(ctx, ids, &config)
+	eligible, unavailable, err := a.filterEligibleProfiles(ctx, ids, config)
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -953,8 +960,13 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			choices, err := a.profileCatalogField.Capabilities(ctx, []string{entry.V0})
-			discoveries[index] = discovered{choices, err}
+			if fixed {
+				choice, err := a.profileCatalogField.CapabilitiesFor(ctx, config, entry.V0)
+				discoveries[index] = discovered{[]core.ProfileConfig{choice}, err}
+			} else {
+				choices, err := a.profileCatalogField.Capabilities(ctx, []string{entry.V0})
+				discoveries[index] = discovered{choices, err}
+			}
 		}()
 	}
 	group.Wait()
@@ -5808,6 +5820,15 @@ func (a *ApiBackend) SessionProfileCandidates(ctx context.Context) (accounts.Sub
 		return accounts.SubagentCandidates{}, err
 	}
 	return a.discoverProfileCandidates(ctx, profileKindPairs(ids), "configured")
+}
+
+// sessionProfileCandidatesFor uses the same adopted config as copied placement.
+func (a *ApiBackend) sessionProfileCandidatesFor(ctx context.Context, config *core.Config) (accounts.SubagentCandidates, error) {
+	var ids []profilecatalog.ProfileCandidate
+	for id, profile := range config.EnabledProfiles() {
+		ids = append(ids, profilecatalog.ProfileCandidate{ID: id, Kind: profile.Kind})
+	}
+	return a.discoverProfileCandidatesFor(ctx, profileKindPairs(ids), "configured", config, true)
 }
 
 // Rust: `SubagentBackend::session_working_context`.

@@ -536,6 +536,16 @@ func TestCopiedCreatePreservesUnavailableProfilesConflict(t *testing.T) {
 	if !errors.As(err, &httpFailure) || httpFailure.Status != http.StatusConflict {
 		t.Fatalf("HTTP create: expected conflict, got %v", err)
 	}
+	for _, request := range []client.CreateSessionRequest{
+		{ProviderOfProfile: &source, ProfileID: "other", AdditionalMounts: []core.AdditionalMount{}},
+		{ProviderOfProfile: &source, Provider: core.QuotaProviderOpenAI{}, AdditionalMounts: []core.AdditionalMount{}},
+	} {
+		_, err := api.HTTP.StartCreateSession(t.Context(), request)
+		var failure *client.HttpApiError
+		if !errors.As(err, &failure) || failure.Status != http.StatusBadRequest {
+			t.Fatalf("conflicting selectors: %v", err)
+		}
+	}
 }
 
 func TestCopiedPlacementRejectsChangedProfile(t *testing.T) {
@@ -580,6 +590,7 @@ func TestCopiedPlacementRejectsChangedProfile(t *testing.T) {
 		name   string
 		change func(*core.HarnessProfile)
 	}{
+		{"removed", nil},
 		{"harness", func(p *core.HarnessProfile) { p.Kind = core.HarnessKindKimi }},
 		{"provider", func(p *core.HarnessProfile) {
 			p.Home = filepath.Join(t.TempDir(), "proxy")
@@ -595,8 +606,10 @@ func TestCopiedPlacementRejectsChangedProfile(t *testing.T) {
 			edited := config
 			edited.Profiles = map[string]core.HarnessProfile{}
 			profile := config.Profiles["source"]
-			tc.change(&profile)
-			edited.Profiles["source"] = profile
+			if tc.change != nil {
+				tc.change(&profile)
+				edited.Profiles["source"] = profile
+			}
 			if err := edited.Save(); err != nil {
 				t.Fatal(err)
 			}
@@ -604,8 +617,12 @@ func TestCopiedPlacementRejectsChangedProfile(t *testing.T) {
 			policy := core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 			_, err := api.HTTP.StartCreateSession(t.Context(), client.CreateSessionRequest{ProviderOfProfile: &source, Subagents: &policy, TargetTemplateID: "localhost", AdditionalMounts: []core.AdditionalMount{}})
 			var failure *client.HttpApiError
-			if !errors.As(err, &failure) || failure.Status != http.StatusConflict || !strings.Contains(failure.Message, "changed while") {
-				t.Fatalf("expected changed-profile conflict, got %v", err)
+			expected := "changed while"
+			if tc.change == nil {
+				expected = "disabled or removed"
+			}
+			if !errors.As(err, &failure) || failure.Status != http.StatusConflict || !strings.Contains(failure.Message, expected) || !strings.Contains(failure.Message, "Start the copy again") {
+				t.Fatalf("expected profile conflict with retry guidance, got %v", err)
 			}
 		})
 	}

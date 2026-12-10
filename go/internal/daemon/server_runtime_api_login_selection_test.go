@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -111,5 +112,40 @@ func TestCachedCodexProfileWithDeletedAuthJSONIsExcludedUntilRestored(t *testing
 	}
 	if !reflect.DeepEqual(ids, []string{"codex-api-key", "codex-healthy", "codex-missing"}) || len(restored.Unavailable) != 0 {
 		t.Fatalf("restored = %#v", restored)
+	}
+}
+
+func TestCopiedPlacementCandidatesUseAdoptedConfigSnapshot(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, _ := selectionBackend(t, map[string][]string{"deepseek": {"default", "old", "new"}})
+	config, err := backend.profileCatalogField.Live()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := config
+	profile := config.Profiles["deepseek"]
+	profile.Models = []string{"old"}
+	old.Profiles = map[string]core.HarnessProfile{"deepseek": profile}
+	backend.profileCatalogField.SyncNow(t.Context(), &old)
+	snapshot, err := backend.profileCatalogField.Live()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := config
+	profile.Models = []string{"new"}
+	newer.Profiles = map[string]core.HarnessProfile{"deepseek": profile, "added": core.NewHarnessProfile(core.HarnessKindKimi, t.TempDir())}
+	backend.profileCatalogField.SyncNow(t.Context(), &newer)
+	candidates, err := backend.sessionProfileCandidatesFor(t.Context(), &snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates.Offered) != 1 || candidates.Offered[0].ProfileID != "deepseek" || candidates.Offered[0].Harness != snapshot.Profiles["deepseek"].Kind {
+		t.Fatalf("snapshot candidates = %+v", candidates)
+	}
+	choices := candidates.Offered[0].Choices.Models
+	if !slices.ContainsFunc(choices, func(c core.SessionConfigChoice) bool { return c.Value == "old" }) || slices.ContainsFunc(choices, func(c core.SessionConfigChoice) bool { return c.Value == "new" }) {
+		t.Fatalf("snapshot model offer = %+v", choices)
 	}
 }

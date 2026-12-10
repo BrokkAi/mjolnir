@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -49,13 +50,23 @@ type primarySelection struct {
 	backend  server.SubagentBackend
 }
 
+type copiedPlacementBackend struct {
+	server.SubagentBackend
+	candidates accounts.SubagentCandidates
+	err        error
+}
+
+func (b copiedPlacementBackend) SessionProfileCandidates(context.Context) (accounts.SubagentCandidates, error) {
+	return b.candidates, b.err
+}
+
 func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, request client.CreateSessionRequest, defaults createDefaults) (client.RegisteredSession, error) {
 	var primary *primarySelection
 	var providerReservation server.ReservationSlot
 	var copiedIdentity *server.CopiedPlacementIdentity
 	var placementNotices []string
 	if request.ProviderOfProfile != nil && (request.ProfileID != "" || request.Provider != nil) {
-		return client.RegisteredSession{}, errors.New("provider_of_profile cannot be combined with profile_id or provider")
+		return client.RegisteredSession{}, core.RefusalUnusable("provider_of_profile cannot be combined with profile_id or provider")
 	}
 	// A reservation not committed to a session on the way out goes back, as
 	// dropping the slot does in Rust.
@@ -109,7 +120,9 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 				return client.RegisteredSession{}, err
 			}
 			config = current
-			selected, notice, err := server.ResolveCopiedSessionPlacementValidated(ctx, backend, &config, *request.ProviderOfProfile, request.Subagents, request.TargetTemplateID, func(profileID string) error {
+			candidates, candidateErr := apiBackend.sessionProfileCandidatesFor(ctx, &config)
+			placementBackend := copiedPlacementBackend{SubagentBackend: backend, candidates: candidates, err: candidateErr}
+			selected, notice, err := server.ResolveCopiedSessionPlacementValidated(ctx, placementBackend, &config, *request.ProviderOfProfile, request.Subagents, request.TargetTemplateID, func(profileID string) error {
 				return profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, profileID, request.Subagents, request.TargetTemplateID)
 			})
 			if err != nil {
@@ -661,6 +674,10 @@ func copiedPlacementChanged(id string, profile core.HarnessProfile, identity *se
 		!reflect.DeepEqual(profile.AWS, identity.Profile.AWS))
 }
 
+func copiedPlacementMissingRefusal(id string) error {
+	return core.RefusalPrecondition(l10n.F("Profile %s was disabled or removed while this session was being placed. Start the copy again to choose another profile.", id))
+}
+
 func copiedPlacementRefusal(id string) error {
 	return core.RefusalPrecondition(l10n.F("Profile %s changed while this session was being placed. Start the copy again to choose another profile.", id))
 }
@@ -707,12 +724,11 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 			return createLaunchInputs{}, err
 		}
 		profile, err := loaded.Config.NamedProfile(parent)
+		if request.ProviderOfProfile != nil && (err != nil || !profile.Enabled) {
+			return createLaunchInputs{}, copiedPlacementMissingRefusal(parent)
+		}
 		if err != nil {
 			return createLaunchInputs{}, err
-		}
-		if copiedIdentity != nil && !profile.Enabled {
-			return createLaunchInputs{}, core.RefusalPrecondition(l10n.F(
-				"Profile %s was disabled or removed while this session was being placed. Start the copy again to choose another profile.", parent))
 		}
 		if copiedPlacementChanged(parent, profile, copiedIdentity) {
 			return createLaunchInputs{}, copiedPlacementRefusal(parent)
@@ -819,9 +835,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		// the profile again against the configuration registration uses.
 		if request.ProviderOfProfile != nil {
 			if profile, enabled := loaded.Config.EnabledProfile(request.ProfileID); !enabled {
-				return createRegistration{}, core.RefusalPrecondition(l10n.F(
-					"Profile %s was disabled or removed while this session was being placed. Start the copy again to choose another profile.",
-					request.ProfileID))
+				return createRegistration{}, copiedPlacementMissingRefusal(request.ProfileID)
 			} else if copiedPlacementChanged(request.ProfileID, profile, copiedIdentity) {
 				return createRegistration{}, copiedPlacementRefusal(request.ProfileID)
 			}

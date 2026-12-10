@@ -2230,6 +2230,45 @@ func (c *ProfileCatalog) Capabilities(ctx context.Context, profiles []string) ([
 	return capabilities, nil
 }
 
+// CapabilitiesFor reads the existing owner using the caller's adopted configuration.
+// A retired owner fails visibly; it must not be replaced with a newer profile.
+func (c *ProfileCatalog) CapabilitiesFor(ctx context.Context, config *core.Config, id string) (core.ProfileConfig, error) {
+	profile, err := config.NamedProfile(id)
+	if err != nil {
+		return core.ProfileConfig{}, err
+	}
+	key := newCacheKey(profile.CapabilitiesKey(id), nil)
+	revisions := c.subscribe()
+	defer revisions.close()
+	for {
+		in, unlock := c.lock()
+		def, exists := in.definitions[key.identity]
+		current, found := in.entries[key]
+		if !exists || def.cancellation.Err() != nil || !found {
+			unlock()
+			return core.ProfileConfig{}, errors.New("profile definition retired")
+		}
+		unlock()
+		switch current.kind {
+		case entryReady:
+			offer := profile.ModelOffer()
+			return cloneChoices(current.choices).RestrictedTo(&offer), nil
+		case entryFailed:
+			return core.ProfileConfig{}, failedEntryError(current.err, current.refusal, current.retryAt, true)
+		case entryPending:
+			select {
+			case <-c.cancellation.Done():
+				return core.ProfileConfig{}, errors.New("profile discovery cancelled by daemon shutdown")
+			case <-def.cancellation.Done():
+			case <-revisions.changed:
+				revisions.caughtUp()
+			case <-ctx.Done():
+				return core.ProfileConfig{}, ctx.Err()
+			}
+		}
+	}
+}
+
 // AdmissionOptions is the sub-agent options for each of models (a set),
 // read from the warm owners. On failure the error is that of the first
 // failing model in sorted order.
