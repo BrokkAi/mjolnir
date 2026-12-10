@@ -71,7 +71,11 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 	}
 	environment["PATH"] = path
 
-	if toolCacheHasAny(cwd, []string{"go.mod", "go.work"}) {
+	roots, err := toolCacheSearchRoots(cwd)
+	if err != nil {
+		return err
+	}
+	if toolCacheHasAny(roots, []string{"go.mod", "go.work"}) {
 		if err := preserveGoSettings(home, environment); err != nil {
 			return err
 		}
@@ -90,15 +94,15 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 		}
 		environment["GOFLAGS"] = flags
 	}
-	if toolCacheHasAny(cwd, []string{"turbo.json", "turbo.jsonc"}) {
+	if toolCacheHasAny(roots, []string{"turbo.json", "turbo.jsonc"}) {
 		toolCacheSetDefault(environment, "TURBO_CACHE_DIR", core.Join(projectCache, "turbo"))
 	}
-	if toolCacheHasAny(cwd, []string{"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"}) {
-		if err := prepareGradle(cwd, home, private, projectCache, environment); err != nil {
+	if gradleRoots := toolCacheMatchingRoots(roots, []string{"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"}); len(gradleRoots) > 0 {
+		if err := prepareGradle(cwd, gradleRoots, home, private, projectCache, environment); err != nil {
 			return err
 		}
 	}
-	if toolCacheIsFile(core.Join(cwd, "nx.json")) {
+	if toolCacheHasAny(roots, []string{"nx.json"}) {
 		// Nx 23.2+ shares artifacts and the cache DB under ~/.nx, while its
 		// checkout-specific graph state stays private. The controller mounts
 		// the host's directory there. Overriding either NX_* directory opts
@@ -109,7 +113,7 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 		}
 	}
 
-	if toolCacheHasAny(cwd, []string{"MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel", ".bazelversion"}) {
+	if toolCacheHasAny(roots, []string{"MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel", ".bazelversion"}) {
 		rc := core.Join(private, "bazelrc")
 		cache := core.Join(projectCache, "bazel")
 		cache = strings.ReplaceAll(strings.ReplaceAll(cache, `\`, `\\`), `"`, `\"`)
@@ -131,7 +135,7 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 			}
 		}
 	}
-	if toolCacheHasAny(cwd, []string{"CMakeLists.txt", "Makefile", "makefile", "GNUmakefile"}) {
+	if toolCacheHasAny(roots, []string{"CMakeLists.txt", "Makefile", "makefile", "GNUmakefile"}) {
 		mbx, found, err := harnessinstall.FindCommand("mbx", environment)
 		if err != nil {
 			return err
@@ -186,10 +190,43 @@ func extendWritableDirectories(harness core.HarnessKind, environment map[string]
 	}
 }
 
-func toolCacheHasAny(root string, names []string) bool {
-	return slices.ContainsFunc(names, func(name string) bool {
-		return toolCacheIsFile(filepath.Join(root, name))
-	})
+// toolCacheSearchRoots returns root followed by its immediate non-hidden,
+// non-symlink subdirectories so polyglot checkouts (such as go/go.mod) enable
+// shared caches without scanning dot-directories or symlinked directories
+// outside the checkout.
+func toolCacheSearchRoots(root string) ([]string, error) {
+	roots := []string{root}
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return roots, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", root, err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || !entry.IsDir() {
+			continue
+		}
+		roots = append(roots, core.Join(root, name))
+	}
+	return roots, nil
+}
+
+func toolCacheHasAny(roots []string, names []string) bool {
+	return len(toolCacheMatchingRoots(roots, names)) > 0
+}
+
+func toolCacheMatchingRoots(roots []string, names []string) []string {
+	var matched []string
+	for _, root := range roots {
+		if slices.ContainsFunc(names, func(name string) bool {
+			return toolCacheIsFile(core.Join(root, name))
+		}) {
+			matched = append(matched, root)
+		}
+	}
+	return matched
 }
 
 // toolCacheIsFile is Rust's Path::is_file: it follows symbolic links.
@@ -309,7 +346,7 @@ func writeLauncher(path string, body string) error {
 	return writeExecutable(path, "#!/bin/sh\nset -eu\n"+body)
 }
 
-func prepareGradle(cwd string, home string, private string, shared string, environment map[string]string) error {
+func prepareGradle(cwd string, projectDirs []string, home string, private string, shared string, environment map[string]string) error {
 	// Only task outputs are shared. Dependency locks and daemons in one user
 	// home cannot coordinate across separate container network namespaces.
 	destination := core.Join(private, "gradle")
@@ -334,12 +371,19 @@ func prepareGradle(cwd string, home string, private string, shared string, envir
 	if err != nil {
 		return err
 	}
-	projectProperties, err := toolCacheReadOptional(core.Join(cwd, "gradle.properties"))
-	if err != nil {
-		return err
+	hasProjectCacheProperty := false
+	for _, projectDir := range projectDirs {
+		projectProperties, err := toolCacheReadOptional(core.Join(projectDir, "gradle.properties"))
+		if err != nil {
+			return err
+		}
+		if hasGradleCacheProperty(projectProperties) {
+			hasProjectCacheProperty = true
+			break
+		}
 	}
 	properties := userProperties
-	if !hasGradleCacheProperty(userProperties) && !hasGradleCacheProperty(projectProperties) {
+	if !hasGradleCacheProperty(userProperties) && !hasProjectCacheProperty {
 		properties += "\norg.gradle.caching=true\n"
 	}
 	if err := core.AtomicWriteExisting(core.Join(destination, "gradle.properties"), []byte(properties)); err != nil {
