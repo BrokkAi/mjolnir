@@ -162,3 +162,67 @@ func TestTerminalRoutesPassTheirPathArgumentsToTheOperationTheyNameAndMapAnIdent
 		t.Fatalf("status = %d, want 413", response.Code)
 	}
 }
+
+func (b *terminalRecorder) WebAccess(ctx context.Context) (client.WebViewerAccess, error) {
+	b.note("web_access")
+	login := "https://forge.example.ts.net:3765/auth/login?token=secret"
+	return client.WebViewerAccessReady{ViewerURL: "https://forge.example.ts.net:3765", ViewerCode: "123456", QrLoginURL: &login}, nil
+}
+
+func (b *terminalRecorder) ViewerOpenSessionTerminal(ctx context.Context, sessionID string, cols, rows uint16, shutdown context.Context) (string, TerminalStream, error) {
+	b.note("open_session_terminal(%s,%dx%d)", sessionID, cols, rows)
+	stream := newScriptedStream()
+	close(stream.chunks)
+	return "abc123", stream, nil
+}
+
+func (b *terminalRecorder) TerminalSendLoginInput(ctx context.Context, id string, input client.TerminalInput) error {
+	b.note("send_terminal_input(%s,%#v)", id, input)
+	return nil
+}
+
+// The phone sign-in details are credentials, dictation spends the person's
+// ChatGPT login and a session terminal is a shell on the session's target, so
+// only a signed-in viewer reaches them: an agent's API token and the
+// terminal's loopback credential (which has its own routes) do not.
+func TestViewerOnlyRoutesAnswerACookieAndRefuseTheAPITokenAndTheLoopbackCredential(t *testing.T) {
+	recorded := &terminalRecorder{profileBackend: &profileBackend{}}
+	server := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: recorded}, nil, absentPreferencesPath(t), nil)
+	server.options.SetLoopbackToken("terminal-token")
+	app := serve(server.options)
+	cookie := loginCookie(t, app)
+	audio := strings.Repeat("a", 3*64*1024+1)
+	for _, route := range []struct {
+		method, path, body string
+		answer             string
+		call               string
+	}{
+		{"GET", "/viewer/web-access", "", `{"Ready":{"viewer_url":"https://forge.example.ts.net:3765","viewer_code":"123456","qr_login_url":"https://forge.example.ts.net:3765/auth/login?token=secret","fallback_reason":null,"certificate_sha256":null}}`, "web_access"},
+		{"GET", "/viewer/audio/transcription-available?preferred_profile=codex", "", "true", "transcription_available(codex)"},
+		{"POST", "/viewer/audio/transcribe?preferred_profile=codex", audio, `{"text":"heard"}`, fmt.Sprintf("transcribe_audio(codex,%d)", len(audio))},
+		{"POST", "/viewer/sessions/session-1/terminal", `{"cols":120,"rows":40}`, "", "open_session_terminal(session-1,120x40)"},
+		{"POST", "/viewer/terminals/abc123/input", `{"Resize":{"cols":100,"rows":30}}`, "", "send_terminal_input(abc123,client.TerminalInputResize{Cols:0x64, Rows:0x1e})"},
+	} {
+		for _, refused := range []string{"Bearer test-api-token", "Bearer terminal-token"} {
+			before := recorded.calls.Len()
+			response := request(app, route.method, "/api/v1"+route.path, map[string]string{"Authorization": refused, "Content-Type": "application/json"}, route.body)
+			if response.Code != http.StatusUnauthorized {
+				t.Fatalf("%s %s with %q: status = %d, want 401: %s", route.method, route.path, refused, response.Code, response.Body.String())
+			}
+			if recorded.calls.Len() != before {
+				t.Fatalf("%s %s with %q reached the backend: %v", route.method, route.path, refused, recorded.calls.All()[before:])
+			}
+		}
+		before := recorded.calls.Len()
+		response := request(app, route.method, "/api/v1"+route.path, map[string]string{"Cookie": cookie, "Content-Type": "application/json"}, route.body)
+		if response.Code != http.StatusOK && response.Code != http.StatusNoContent {
+			t.Fatalf("%s %s: status = %d: %s", route.method, route.path, response.Code, response.Body.String())
+		}
+		if route.answer != "" {
+			requireJSONEqual(t, response.Body.String(), route.answer)
+		}
+		if calls := recorded.calls.All()[before:]; !reflect.DeepEqual(calls, []string{route.call}) {
+			t.Fatalf("%s %s: backend calls = %v, want %q", route.method, route.path, calls, route.call)
+		}
+	}
+}

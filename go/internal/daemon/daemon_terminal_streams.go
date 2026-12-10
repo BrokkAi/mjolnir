@@ -153,6 +153,40 @@ func (r *RuntimeState) TerminalOpenLogin(request client.LoginTerminalRequest, sh
 	return id, stream, nil
 }
 
+// ViewerOpenSessionTerminal opens an interactive shell in a session's working
+// directory at its target and answers its id and output stream. It is the
+// login terminal's pseudo-terminal with another command on it: the shell
+// belongs to the response that carries its output, so it ends when the viewer
+// closes that response or this daemon stops, and input reaches it through
+// TerminalSendLoginInput under the same id. Nothing about it is kept for the
+// next daemon; a shell that must outlive the window belongs in tmux on the
+// target.
+func (r *RuntimeState) ViewerOpenSessionTerminal(ctx context.Context, sessionID string, cols, rows uint16, shutdown context.Context) (string, server.TerminalStream, error) {
+	current := withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
+		held := owner.controller()
+		return controller.Controller{Config: held.Config, State: held.State}
+	})
+	command, err := apiBlocking(ctx, "session terminal preparation", func() (*exec.Cmd, error) {
+		if !current.State.Sessions.ContainsKey(sessionID) {
+			return nil, server.ApiFailureNotFound("no session " + sessionID)
+		}
+		// Opening an SSH target's shared connection stops when the viewer
+		// gives up on the request.
+		cancelled := new(atomic.Bool)
+		defer context.AfterFunc(ctx, func() { cancelled.Store(true) })()
+		executor := core.NewCancellableProcessExecutor(cancelled)
+		command, err := current.SessionTerminalProcess(sessionID, executor)
+		if err != nil {
+			return nil, server.ApiFailureBadRequest(errorChainText(err))
+		}
+		return command, nil
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	return r.openLoginStream(command, cols, rows, shutdown)
+}
+
 // Rust: `TerminalStreams::terminal_send_login_input`.
 func (r *RuntimeState) TerminalSendLoginInput(ctx context.Context, id string, input client.TerminalInput) error {
 	terminals := r.loginTerminals.Lock()
