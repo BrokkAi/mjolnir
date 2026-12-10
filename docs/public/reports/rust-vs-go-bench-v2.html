@@ -1,0 +1,1132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rust vs. Go Head-to-Head Benchmark v2 — BrokkAi/mjolnir (17 Pairs)</title>
+<style>
+  :root {
+    --bg: #fcfbf8;
+    --ink: #1c1c1a;
+    --muted: #5c5c57;
+    --grid: #e8e5dd;
+    --faint: #b8b4aa;
+    --rust: #b54526;
+    --go: #1d6f77;
+    --surface: #f4f1ea;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 14.5px;
+    line-height: 1.56;
+    -webkit-font-smoothing: antialiased;
+  }
+  main {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 40px 28px 72px;
+  }
+  header {
+    border-bottom: 1.5px solid var(--ink);
+    padding-bottom: 18px;
+    margin-bottom: 24px;
+  }
+  .eyebrow {
+    font-size: 11.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 0 0 6px;
+  }
+  h1 {
+    font-family: Georgia, "Iowan Old Style", "Palatino Linotype", Palatino, serif;
+    font-size: 30px;
+    font-weight: 600;
+    line-height: 1.18;
+    margin: 0 0 10px;
+    letter-spacing: -0.01em;
+  }
+  .meta {
+    font-size: 12.5px;
+    color: var(--muted);
+    margin: 0;
+  }
+  .meta code {
+    font-size: 11.8px;
+    background: var(--surface);
+    padding: 1px 4px;
+    border-radius: 2px;
+  }
+  h2 {
+    font-family: Georgia, "Iowan Old Style", "Palatino Linotype", Palatino, serif;
+    font-size: 20px;
+    font-weight: 600;
+    margin: 42px 0 12px;
+    padding-bottom: 5px;
+    border-bottom: 1px solid var(--faint);
+  }
+  h3 {
+    font-size: 14px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    margin: 24px 0 8px;
+  }
+  p { margin: 0 0 12px; max-width: 78ch; }
+  ul, ol { margin: 0 0 14px; padding-left: 20px; max-width: 78ch; }
+  li { margin-bottom: 6px; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    font-size: 12.2px;
+  }
+  .verdict {
+    border-left: 3.5px solid var(--go);
+    background: var(--surface);
+    padding: 16px 20px;
+    margin: 0 0 26px;
+  }
+  .verdict strong.lead {
+    font-family: Georgia, serif;
+    font-size: 17px;
+    color: var(--go);
+  }
+  .verdict p { max-width: none; margin-bottom: 6px; }
+  .verdict p:last-child { margin-bottom: 0; }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
+    gap: 18px;
+    margin: 20px 0 30px;
+  }
+  .kpi {
+    border-top: 1.5px solid var(--ink);
+    padding-top: 8px;
+  }
+  .kpi-num {
+    font-family: Georgia, serif;
+    font-size: 25px;
+    font-weight: 600;
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+  }
+  .kpi-go { color: var(--go); }
+  .kpi-lbl {
+    font-size: 12px;
+    font-weight: 600;
+    margin-top: 3px;
+  }
+  .kpi-sub {
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  figure {
+    margin: 26px 0 30px;
+    padding: 0;
+  }
+  figcaption {
+    font-size: 12.2px;
+    color: var(--muted);
+    line-height: 1.48;
+    margin-top: 6px;
+    max-width: 92ch;
+  }
+  svg {
+    display: block;
+    overflow: visible;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  .ctitle { font-family: Georgia, serif; font-size: 15.5px; font-weight: 600; fill: #1c1c1a; }
+  .csub { font-size: 12px; font-weight: 600; fill: #1c1c1a; }
+  .ckey { font-size: 11.2px; }
+  .caxis { font-size: 10.6px; fill: #5c5c57; font-variant-numeric: tabular-nums; }
+  .caxis-unit { font-size: 10.2px; fill: #5c5c57; font-style: italic; }
+  .cmed { font-size: 10.5px; font-weight: 600; }
+  .ctier { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; fill: #5c5c57; }
+  .crow { font-size: 11.4px; fill: #1c1c1a; }
+  .crow-bold { font-size: 11.4px; font-weight: 600; fill: #1c1c1a; }
+  .cticket { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.7px; fill: #5c5c57; }
+  .cval { font-size: 10.3px; font-variant-numeric: tabular-nums; }
+  .cval-bold { font-size: 10.8px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .cval-sm { font-size: 9.7px; font-variant-numeric: tabular-nums; }
+  .cbar-in { font-size: 10.3px; font-weight: 600; fill: #ffffff; font-variant-numeric: tabular-nums; }
+  .tbl-wrap {
+    overflow-x: auto;
+    margin: 14px 0 20px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.1px;
+    font-variant-numeric: tabular-nums;
+  }
+  th, td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--grid);
+    text-align: left;
+    vertical-align: top;
+  }
+  th {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    border-top: 1.4px solid var(--ink);
+    border-bottom: 1px solid var(--ink);
+    white-space: nowrap;
+  }
+  th.sortable { cursor: pointer; user-select: none; }
+  th.sortable:hover { color: var(--ink); }
+  tr.row-hi td { font-weight: 600; background: var(--surface); }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.4px; white-space: nowrap; }
+  .muted { color: var(--muted); }
+  .win-go { color: var(--go); }
+  .win-rust { color: var(--rust); }
+  .win-clear { font-weight: 700; }
+  .alert-p1 { color: var(--rust); }
+  .badge-p1, .badge-p2 {
+    display: inline-block;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 2px;
+    font-family: ui-monospace, monospace;
+  }
+  .badge-p1 { background: var(--rust); color: #fff; }
+  .badge-p2 { background: var(--surface); color: var(--ink); border: 1px solid var(--faint); }
+  .two-col {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+    gap: 24px;
+    margin: 12px 0 18px;
+  }
+  .note-box {
+    border-top: 1px solid var(--faint);
+    padding-top: 10px;
+    font-size: 13px;
+  }
+  footer {
+    margin-top: 48px;
+    padding-top: 14px;
+    border-top: 1px solid var(--faint);
+    font-size: 11.8px;
+    color: var(--muted);
+  }
+  @media print {
+    body { background: #fff; font-size: 11pt; }
+    main { max-width: none; padding: 0; }
+    figure, tr { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">BrokkAi/mjolnir · Empirical Language Benchmark v2</p>
+    <h1>Rust vs. Go Head-to-Head Report</h1>
+    <p class="meta">
+      17 matched tickets (34 arms) · Baseline <code>ce3902f4c</code> (<code>f04d8fee9</code> + 1-file Go <code>-trimpath</code> hook) ·
+      Bare <code>localhost</code> (128 CPUs, 122.9 GiB RAM) · <code>2026-12-10 16:01Z–20:02Z</code> ·
+      Uniform orchestrators (<code>opus:high</code>), workers (<code>gpt-6.1-terra:xhigh</code> / <code>gpt-6-luna:xhigh</code>), dual reviewers (<code>gpt-6.2-sol:low</code> + <code>gpt-6.1-terra:high</code>), and dedicated pairwise judges (<code>opus:high</code>, 0 sub-agents) · Review cap: round 8.
+    </p>
+  </header>
+
+  <section class="verdict">
+    <p><strong class="lead">Recommendation: Stay on Go.</strong></p>
+    <p>With v1’s slow-worker spillover (<code>dsh</code>) eliminated, bare-host sandbox build-cache writes fixed (<code>#1926</code>, <strong>0 build-cache EROFS hits across all 34 runs</strong>), reviews carried through round 8 or <code>clean</code>, and all 17 pairs judged independently by <code>opus:high</code>, Go wins decisively on delivery speed (<strong>17/17</strong> active union wall), clears dual review <code>clean</code> <strong>3× as often</strong>, uses less production code and fewer total tokens (especially inside <code>subtle</code> workers), and leans ahead on pairwise quality (<strong>11–6</strong>, consistent with parity-to-modest Go edge, <code>p = 0.332</code>).</p>
+    <p><strong>Key caveat:</strong> dual review missed <strong>2 real P1 wiring bugs on Go</strong> (<code>#1816</code>, <code>#1867</code> — both confirmed in the arm clones; <code>#1867</code>’s underlying bug is already fixed on live <code>master</code> via <code>561afee0e</code>) vs. <strong>0 on Rust</strong>. Neither involved Go’s type system; both escaped SQL-seeded or unit-only tests where Rust exercised a real relay stream or isolated Python E2E.</p>
+  </section>
+
+  <section class="kpis" aria-label="Headline metrics">
+    <div class="kpi">
+      <div class="kpi-num kpi-go">1.82×</div>
+      <div class="kpi-lbl">Faster net wall</div>
+      <div class="kpi-sub">53.8m vs. 96.6m med · 16/17 (p = 0.00027)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-num kpi-go">17 / 17</div>
+      <div class="kpi-lbl">Active union wins</div>
+      <div class="kpi-sub">52.6m vs. 93.9m med · 1.78× (p = 1.5e-5)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-num kpi-go">3.26×</div>
+      <div class="kpi-lbl">Faster build &amp; test</div>
+      <div class="kpi-sub">12.6m vs. 48.5m med · 3.14× excl. E2E</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-num kpi-go">11 – 6</div>
+      <div class="kpi-lbl">Quality wins (Go–Rust)</div>
+      <div class="kpi-sub">3 vs. 2 clear · p = 0.332 (near-parity)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-num kpi-go">6 vs. 2</div>
+      <div class="kpi-lbl">Clean ≤ round 8</div>
+      <div class="kpi-sub">11/17 vs. 8/17 merge-ready as is</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-num kpi-go">1.69×</div>
+      <div class="kpi-lbl">Fewer total tokens</div>
+      <div class="kpi-sub">840.5M vs. 1.42B · 1.26× output gm</div>
+    </div>
+  </section>
+
+  <h2>1. Speed &amp; Build-Test Latency</h2>
+  <p>Go finished faster on <strong>16 of 17</strong> pairs in both gross wall (median <code>59m 51s</code> vs. <code>107m 16s</code>, <code>1.85×</code> geom mean; total <code>17.5h</code> vs. <code>33.4h</code>) and net-of-external wall (<code>53m 47s</code> vs. <code>96m 36s</code>, <code>1.82×</code>). Even on the lone net-wall exception (<code>#1816</code>, <code>100m 55s</code> vs. <code>96m 36s</code>, where the Go orchestrator kept 37 test calls ≥10s in-context), Go finished ahead on active union wall (<code>92m 56s</code> vs. <code>98m 03s</code>) and time to round 3 (<code>47m 14s</code> vs. <code>62m 39s</code>), yielding a <strong>17/17 sweep</strong> on active union wall (<code>p = 1.53e-5</code>) and non-review active wall (<code>1.96×</code>).</p>
+
+  <figure>
+    <svg viewBox="0 0 900 578" width="100%" role="img" aria-label="Net-of-external wall clock across all 17 pairs, Rust versus Go">
+<text x="0" y="18" class="ctitle">Net-of-external wall clock by ticket (minutes)</text>
+<circle cx="694" cy="13" r="4.5" fill="#1d6f77"/><text x="703" y="17" class="ckey" fill="#1d6f77">Go</text><circle cx="742" cy="13" r="4.5" fill="#b54526"/><text x="751" y="17" class="ckey" fill="#b54526">Rust</text><circle cx="802" cy="13" r="6.5" fill="none" stroke="#1c1c1a" stroke-width="1.2"/><circle cx="802" cy="13" r="2.8" fill="#1c1c1a"/><text x="813" y="17" class="ckey" fill="#5c5c57">clean ≤R8</text>
+<line x1="258.0" y1="56" x2="258.0" y2="542.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="258.0" y="558.0" text-anchor="middle" class="caxis">0</text>
+<line x1="334.4" y1="56" x2="334.4" y2="542.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="334.4" y="558.0" text-anchor="middle" class="caxis">30</text>
+<line x1="410.9" y1="56" x2="410.9" y2="542.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="410.9" y="558.0" text-anchor="middle" class="caxis">60</text>
+<line x1="487.3" y1="56" x2="487.3" y2="542.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="487.3" y="558.0" text-anchor="middle" class="caxis">90</text>
+<line x1="563.7" y1="56" x2="563.7" y2="542.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="563.7" y="558.0" text-anchor="middle" class="caxis">120</text>
+<line x1="640.2" y1="56" x2="640.2" y2="542.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="640.2" y="558.0" text-anchor="middle" class="caxis">150</text>
+<line x1="716.6" y1="56" x2="716.6" y2="542.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="716.6" y="558.0" text-anchor="middle" class="caxis">180</text>
+<line x1="793.0" y1="56" x2="793.0" y2="542.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="793.0" y="558.0" text-anchor="middle" class="caxis">210</text>
+<line x1="345.8" y1="542.0" x2="808.9" y2="542.0" stroke="#5c5c57" stroke-width="1.4"/>
+<text x="844.0" y="573.0" text-anchor="end" class="caxis-unit">minutes (lower is faster)</text>
+<line x1="395.0" y1="50" x2="395.0" y2="542.0" stroke="#1d6f77" stroke-width="1" stroke-dasharray="3,3" opacity="0.75"/>
+<text x="395.0" y="45" text-anchor="middle" class="cmed" fill="#1d6f77">Go med 53.8m</text>
+<line x1="504.1" y1="50" x2="504.1" y2="542.0" stroke="#b54526" stroke-width="1" stroke-dasharray="3,3" opacity="0.75"/>
+<text x="504.1" y="45" text-anchor="middle" class="cmed" fill="#b54526">Rust med 96.6m</text>
+<text x="0" y="74.0" class="ctier">Heavy (4)</text>
+<text x="248" y="83.0" text-anchor="end" class="crow"><tspan class="cticket">#1867</tspan>  Cross-target move (orchestrators)</text>
+<line x1="390.6" y1="79.0" x2="808.9" y2="79.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="381.6" y="82.5" text-anchor="end" class="cval" fill="#1d6f77">52</text>
+<text x="817.9" y="82.5" text-anchor="start" class="cval" fill="#b54526">216</text>
+<circle cx="390.6" cy="79.0" r="7.0" fill="none" stroke="#1d6f77" stroke-width="1.2"/>
+<circle cx="808.9" cy="79.0" r="4.3" fill="#b54526"/>
+<circle cx="390.6" cy="79.0" r="4.3" fill="#1d6f77"/>
+<text x="248" y="109.0" text-anchor="end" class="crow"><tspan class="cticket">#1511</tspan>  Copilot CLI ACP harness</text>
+<line x1="458.2" y1="105.0" x2="688.4" y2="105.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="449.2" y="108.5" text-anchor="end" class="cval" fill="#1d6f77">79</text>
+<text x="697.4" y="108.5" text-anchor="start" class="cval" fill="#b54526">169</text>
+<circle cx="688.4" cy="105.0" r="4.3" fill="#b54526"/>
+<circle cx="458.2" cy="105.0" r="4.3" fill="#1d6f77"/>
+<text x="248" y="135.0" text-anchor="end" class="crow"><tspan class="cticket">#1870</tspan>  Progress-bound live-sync calls</text>
+<line x1="441.0" y1="131.0" x2="616.0" y2="131.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="432.0" y="134.5" text-anchor="end" class="cval" fill="#1d6f77">72</text>
+<text x="625.0" y="134.5" text-anchor="start" class="cval" fill="#b54526">141</text>
+<circle cx="616.0" cy="131.0" r="4.3" fill="#b54526"/>
+<circle cx="441.0" cy="131.0" r="4.3" fill="#1d6f77"/>
+<text x="248" y="161.0" text-anchor="end" class="crow"><tspan class="cticket">#1813</tspan>  Fence idle workspace leases</text>
+<line x1="451.7" y1="157.0" x2="610.5" y2="157.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="442.7" y="160.5" text-anchor="end" class="cval" fill="#1d6f77">76</text>
+<text x="619.5" y="160.5" text-anchor="start" class="cval" fill="#b54526">138</text>
+<circle cx="610.5" cy="157.0" r="4.3" fill="#b54526"/>
+<circle cx="451.7" cy="157.0" r="4.3" fill="#1d6f77"/>
+<line x1="0" y1="177.0" x2="844.0" y2="177.0" stroke="#e8e5dd" stroke-width="0.9"/>
+<text x="0" y="192.0" class="ctier">Wave 1 (4)</text>
+<text x="248" y="201.0" text-anchor="end" class="crow"><tspan class="cticket">#1773</tspan>  Cut-checked suspend quiescence</text>
+<line x1="423.1" y1="197.0" x2="733.9" y2="197.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="414.1" y="200.5" text-anchor="end" class="cval" fill="#1d6f77">65</text>
+<text x="742.9" y="200.5" text-anchor="start" class="cval" fill="#b54526">187</text>
+<circle cx="733.9" cy="197.0" r="4.3" fill="#b54526"/>
+<circle cx="423.1" cy="197.0" r="4.3" fill="#1d6f77"/>
+<text x="248" y="227.0" text-anchor="end" class="crow"><tspan class="cticket">#1809</tspan>  Dedupe finish report on eviction</text>
+<line x1="378.4" y1="223.0" x2="513.4" y2="223.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="369.4" y="226.5" text-anchor="end" class="cval" fill="#1d6f77">47</text>
+<text x="522.4" y="226.5" text-anchor="start" class="cval" fill="#b54526">100</text>
+<circle cx="378.4" cy="223.0" r="7.0" fill="none" stroke="#1d6f77" stroke-width="1.2"/>
+<circle cx="513.4" cy="223.0" r="4.3" fill="#b54526"/>
+<circle cx="378.4" cy="223.0" r="4.3" fill="#1d6f77"/>
+<text x="248" y="253.0" text-anchor="end" class="crow"><tspan class="cticket">#1816</tspan>  Worker-owned startup settlement</text>
+<line x1="504.1" y1="249.0" x2="515.1" y2="249.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="495.1" y="252.5" text-anchor="end" class="cval" fill="#b54526">97</text>
+<text x="524.1" y="252.5" text-anchor="start" class="cval" fill="#1d6f77">101</text>
+<circle cx="504.1" cy="249.0" r="4.3" fill="#b54526"/>
+<circle cx="515.1" cy="249.0" r="4.3" fill="#1d6f77"/>
+<text x="248" y="279.0" text-anchor="end" class="crow"><tspan class="cticket">#1808</tspan>  Durable per-turn handback owner</text>
+<line x1="353.3" y1="275.0" x2="413.8" y2="275.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="344.3" y="278.5" text-anchor="end" class="cval" fill="#1d6f77">37</text>
+<text x="422.8" y="278.5" text-anchor="start" class="cval" fill="#b54526">61</text>
+<circle cx="413.8" cy="275.0" r="7.0" fill="none" stroke="#b54526" stroke-width="1.2"/>
+<circle cx="413.8" cy="275.0" r="4.3" fill="#b54526"/>
+<circle cx="353.3" cy="275.0" r="4.3" fill="#1d6f77"/>
+<line x1="0" y1="295.0" x2="844.0" y2="295.0" stroke="#e8e5dd" stroke-width="0.9"/>
+<text x="0" y="310.0" class="ctier">Backfill (9)</text>
+<text x="248" y="319.0" text-anchor="end" class="crow"><tspan class="cticket">#1807</tspan>  Re-judge woken sub-agent park</text>
+<line x1="351.8" y1="315.0" x2="526.3" y2="315.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="342.8" y="318.5" text-anchor="end" class="cval" fill="#1d6f77">37</text>
+<text x="535.3" y="318.5" text-anchor="start" class="cval" fill="#b54526">105</text>
+<circle cx="351.8" cy="315.0" r="7.0" fill="none" stroke="#1d6f77" stroke-width="1.2"/>
+<circle cx="526.3" cy="315.0" r="4.3" fill="#b54526"/>
+<circle cx="351.8" cy="315.0" r="4.3" fill="#1d6f77"/>
+<text x="248" y="345.0" text-anchor="end" class="crow"><tspan class="cticket">#1774</tspan>  Copied-session provider placement</text>
+<line x1="367.9" y1="341.0" x2="523.6" y2="341.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="358.9" y="344.5" text-anchor="end" class="cval" fill="#1d6f77">43</text>
+<text x="532.6" y="344.5" text-anchor="start" class="cval" fill="#b54526">104</text>
+<circle cx="523.6" cy="341.0" r="4.3" fill="#b54526"/>
+<circle cx="367.9" cy="341.0" r="4.3" fill="#1d6f77"/>
+<text x="248" y="371.0" text-anchor="end" class="crow"><tspan class="cticket">#1868</tspan>  Stalled live-sync keeps sync slot</text>
+<line x1="366.7" y1="367.0" x2="502.9" y2="367.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="357.7" y="370.5" text-anchor="end" class="cval" fill="#1d6f77">43</text>
+<text x="511.9" y="370.5" text-anchor="start" class="cval" fill="#b54526">96</text>
+<circle cx="366.7" cy="367.0" r="7.0" fill="none" stroke="#1d6f77" stroke-width="1.2"/>
+<circle cx="502.9" cy="367.0" r="4.3" fill="#b54526"/>
+<circle cx="366.7" cy="367.0" r="4.3" fill="#1d6f77"/>
+<text x="248" y="397.0" text-anchor="end" class="crow"><tspan class="cticket">#1775</tspan>  In-band rate-limit readings</text>
+<line x1="366.2" y1="393.0" x2="492.4" y2="393.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="357.2" y="396.5" text-anchor="end" class="cval" fill="#1d6f77">42</text>
+<text x="501.4" y="396.5" text-anchor="start" class="cval" fill="#b54526">92</text>
+<circle cx="492.4" cy="393.0" r="4.3" fill="#b54526"/>
+<circle cx="366.2" cy="393.0" r="4.3" fill="#1d6f77"/>
+<text x="248" y="423.0" text-anchor="end" class="crow"><tspan class="cticket">#1864</tspan>  Re-probe expired login on change</text>
+<line x1="410.3" y1="419.0" x2="453.7" y2="419.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="401.3" y="422.5" text-anchor="end" class="cval" fill="#1d6f77">60</text>
+<text x="462.7" y="422.5" text-anchor="start" class="cval" fill="#b54526">77</text>
+<circle cx="453.7" cy="419.0" r="4.3" fill="#b54526"/>
+<circle cx="410.3" cy="419.0" r="4.3" fill="#1d6f77"/>
+<text x="248" y="449.0" text-anchor="end" class="crow"><tspan class="cticket">#1860</tspan>  Record refused refresh tokens</text>
+<line x1="397.2" y1="445.0" x2="434.8" y2="445.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="388.2" y="448.5" text-anchor="end" class="cval" fill="#1d6f77">55</text>
+<text x="443.8" y="448.5" text-anchor="start" class="cval" fill="#b54526">69</text>
+<circle cx="434.8" cy="445.0" r="4.3" fill="#b54526"/>
+<circle cx="397.2" cy="445.0" r="4.3" fill="#1d6f77"/>
+<text x="248" y="475.0" text-anchor="end" class="crow"><tspan class="cticket">#1847</tspan>  Skip pull-only memory rerender</text>
+<line x1="395.4" y1="471.0" x2="425.1" y2="471.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="386.4" y="474.5" text-anchor="end" class="cval" fill="#1d6f77">54</text>
+<text x="434.1" y="474.5" text-anchor="start" class="cval" fill="#b54526">66</text>
+<circle cx="425.1" cy="471.0" r="4.3" fill="#b54526"/>
+<circle cx="395.4" cy="471.0" r="4.3" fill="#1d6f77"/>
+<text x="248" y="501.0" text-anchor="end" class="crow"><tspan class="cticket">#1869</tspan>  Dedupe image refresh warnings</text>
+<line x1="395.0" y1="497.0" x2="408.1" y2="497.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="386.0" y="500.5" text-anchor="end" class="cval" fill="#1d6f77">54</text>
+<text x="417.1" y="500.5" text-anchor="start" class="cval" fill="#b54526">59</text>
+<circle cx="395.0" cy="497.0" r="7.0" fill="none" stroke="#1d6f77" stroke-width="1.2"/>
+<circle cx="408.1" cy="497.0" r="4.3" fill="#b54526"/>
+<circle cx="395.0" cy="497.0" r="4.3" fill="#1d6f77"/>
+<text x="248" y="527.0" text-anchor="end" class="crow"><tspan class="cticket">#1880</tspan>  Pre-create .git/modules (Codex)</text>
+<line x1="345.8" y1="523.0" x2="364.6" y2="523.0" stroke="#c6c1b7" stroke-width="2.2"/>
+<text x="336.8" y="526.5" text-anchor="end" class="cval" fill="#1d6f77">34</text>
+<text x="373.6" y="526.5" text-anchor="start" class="cval" fill="#b54526">42</text>
+<circle cx="345.8" cy="523.0" r="7.0" fill="none" stroke="#1d6f77" stroke-width="1.2"/>
+<circle cx="364.6" cy="523.0" r="7.0" fill="none" stroke="#b54526" stroke-width="1.2"/>
+<circle cx="364.6" cy="523.0" r="4.3" fill="#b54526"/>
+<circle cx="345.8" cy="523.0" r="4.3" fill="#1d6f77"/>
+</svg>
+    <figcaption><strong>Figure 1.</strong> Net-of-external wall clock (<code>n = 17</code> pairs), grouped by wave tier and sorted by Rust duration within each tier. Subtracts the <code>3m 20s</code> host reboot (<code>18:47:38Z–18:50:58Z</code>), coordinator response waits on review check-in cards, <code>#1775</code> Rust’s unmessaged <code>43m 10s</code> custom scope decision card (<code>39m 50s</code> outside the reboot), and <code>#1860</code>’s symmetric <code>29m 31s</code> idle wait after the reboot killed in-flight background commands on both arms. Does <em>not</em> subtract the shared ~16-minute pre-reboot host slowdown (<code>18:30Z–18:47Z</code>). Double rings indicate arms that passed dual review <code>clean</code> within 8 rounds (Go: 6; Rust: 2).</figcaption>
+  </figure>
+
+  <figure>
+    <svg viewBox="0 0 900 531" width="100%" role="img" aria-label="Build and test wall-union across all 17 pairs, Rust versus Go">
+<text x="0" y="18" class="ctitle">Build &amp; test wall-union by ticket (minutes, sorted by Rust)</text>
+<circle cx="622" cy="13" r="4.3" fill="#1d6f77"/><text x="631" y="17" class="ckey" fill="#1d6f77">Go</text><circle cx="668" cy="13" r="4.3" fill="#b54526"/><text x="677" y="17" class="ckey" fill="#b54526">Rust total</text><line x1="748" y1="13" x2="766" y2="13" stroke="#dc947e" stroke-width="4.5"/><text x="772" y="17" class="ckey" fill="#5c5c57">Python E2E</text><text x="852" y="17" class="ckey" fill="#5c5c57">° 0 waits</text>
+<line x1="258.0" y1="56" x2="258.0" y2="495.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="258.0" y="511.0" text-anchor="middle" class="caxis">0</text>
+<line x1="348.9" y1="56" x2="348.9" y2="495.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="348.9" y="511.0" text-anchor="middle" class="caxis">20</text>
+<line x1="439.9" y1="56" x2="439.9" y2="495.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="439.9" y="511.0" text-anchor="middle" class="caxis">40</text>
+<line x1="530.8" y1="56" x2="530.8" y2="495.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="530.8" y="511.0" text-anchor="middle" class="caxis">60</text>
+<line x1="621.8" y1="56" x2="621.8" y2="495.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="621.8" y="511.0" text-anchor="middle" class="caxis">80</text>
+<line x1="712.7" y1="56" x2="712.7" y2="495.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="712.7" y="511.0" text-anchor="middle" class="caxis">100</text>
+<line x1="803.6" y1="56" x2="803.6" y2="495.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="803.6" y="511.0" text-anchor="middle" class="caxis">120</text>
+<line x1="294.2" y1="495.0" x2="793.0" y2="495.0" stroke="#5c5c57" stroke-width="1.4"/>
+<text x="840.0" y="526.0" text-anchor="end" class="caxis-unit">minutes (wall-union across orchestrator and workers)</text>
+<line x1="315.5" y1="50" x2="315.5" y2="495.0" stroke="#1d6f77" stroke-width="1" stroke-dasharray="3,3" opacity="0.75"/>
+<text x="315.5" y="45" text-anchor="middle" class="cmed" fill="#1d6f77">Go med 12.6m</text>
+<line x1="478.3" y1="50" x2="478.3" y2="495.0" stroke="#b54526" stroke-width="1" stroke-dasharray="3,3" opacity="0.75"/>
+<text x="478.3" y="45" text-anchor="middle" class="cmed" fill="#b54526">Rust med 48.5m</text>
+<text x="248" y="80.5" text-anchor="end" class="crow"><tspan class="cticket">#1867</tspan>  Cross-target move (orchestrators)</text>
+<line x1="295.5" y1="76.5" x2="793.0" y2="76.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<line x1="621.1" y1="76.5" x2="793.0" y2="76.5" stroke="#dc947e" stroke-width="5.2"/>
+<line x1="621.1" y1="72.0" x2="621.1" y2="81.0" stroke="#b54526" stroke-width="1.3"/>
+<text x="287.5" y="80.0" text-anchor="end" class="cval" fill="#1d6f77">8</text>
+<text x="801.0" y="80.0" text-anchor="start" class="cval" fill="#b54526">118</text>
+<circle cx="793.0" cy="76.5" r="4.2" fill="#b54526"/>
+<circle cx="295.5" cy="76.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="105.5" text-anchor="end" class="crow"><tspan class="cticket">#1773</tspan>  Cut-checked suspend quiescence</text>
+<line x1="353.4" y1="101.5" x2="776.5" y2="101.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<line x1="660.2" y1="101.5" x2="776.5" y2="101.5" stroke="#dc947e" stroke-width="5.2"/>
+<line x1="660.2" y1="97.0" x2="660.2" y2="106.0" stroke="#b54526" stroke-width="1.3"/>
+<text x="345.4" y="105.0" text-anchor="end" class="cval" fill="#1d6f77">21</text>
+<text x="784.5" y="105.0" text-anchor="start" class="cval" fill="#b54526">114</text>
+<circle cx="776.5" cy="101.5" r="4.2" fill="#b54526"/>
+<circle cx="353.4" cy="101.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="130.5" text-anchor="end" class="crow"><tspan class="cticket">#1511</tspan>  Copilot CLI ACP harness</text>
+<line x1="394.5" y1="126.5" x2="688.5" y2="126.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="386.5" y="130.0" text-anchor="end" class="cval" fill="#1d6f77">30</text>
+<text x="696.5" y="130.0" text-anchor="start" class="cval" fill="#b54526">95</text>
+<circle cx="688.5" cy="126.5" r="4.2" fill="#b54526"/>
+<circle cx="394.5" cy="126.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="155.5" text-anchor="end" class="crow"><tspan class="cticket">#1813</tspan>  Fence idle workspace leases</text>
+<line x1="328.9" y1="151.5" x2="669.2" y2="151.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="320.9" y="155.0" text-anchor="end" class="cval" fill="#1d6f77">16</text>
+<text x="677.2" y="155.0" text-anchor="start" class="cval" fill="#b54526">90</text>
+<circle cx="669.2" cy="151.5" r="4.2" fill="#b54526"/>
+<circle cx="328.9" cy="151.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="180.5" text-anchor="end" class="crow"><tspan class="cticket">#1870</tspan>  Progress-bound live-sync calls</text>
+<line x1="386.9" y1="176.5" x2="626.8" y2="176.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="378.9" y="180.0" text-anchor="end" class="cval" fill="#1d6f77">28</text>
+<text x="634.8" y="180.0" text-anchor="start" class="cval" fill="#b54526">81</text>
+<circle cx="626.8" cy="176.5" r="4.2" fill="#b54526"/>
+<circle cx="386.9" cy="176.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="205.5" text-anchor="end" class="crow"><tspan class="cticket">#1816°</tspan>  Worker-owned startup settlement</text>
+<line x1="468.1" y1="201.5" x2="512.7" y2="201.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="460.1" y="205.0" text-anchor="end" class="cval" fill="#1d6f77">46</text>
+<text x="520.7" y="205.0" text-anchor="start" class="cval" fill="#b54526">56</text>
+<circle cx="512.7" cy="201.5" r="4.2" fill="#b54526"/>
+<circle cx="468.1" cy="201.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="230.5" text-anchor="end" class="crow"><tspan class="cticket">#1809</tspan>  Dedupe finish report on eviction</text>
+<line x1="315.3" y1="226.5" x2="507.5" y2="226.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="307.3" y="230.0" text-anchor="end" class="cval" fill="#1d6f77">13</text>
+<text x="515.5" y="230.0" text-anchor="start" class="cval" fill="#b54526">55</text>
+<circle cx="507.5" cy="226.5" r="4.2" fill="#b54526"/>
+<circle cx="315.3" cy="226.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="255.5" text-anchor="end" class="crow"><tspan class="cticket">#1775</tspan>  In-band rate-limit readings</text>
+<line x1="313.6" y1="251.5" x2="499.7" y2="251.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="305.6" y="255.0" text-anchor="end" class="cval" fill="#1d6f77">12</text>
+<text x="507.7" y="255.0" text-anchor="start" class="cval" fill="#b54526">53</text>
+<circle cx="499.7" cy="251.5" r="4.2" fill="#b54526"/>
+<circle cx="313.6" cy="251.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="280.5" text-anchor="end" class="crow"><tspan class="cticket">#1868°</tspan>  Stalled live-sync keeps sync slot</text>
+<line x1="294.8" y1="276.5" x2="478.3" y2="276.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="286.8" y="280.0" text-anchor="end" class="cval" fill="#1d6f77">8</text>
+<text x="486.3" y="280.0" text-anchor="start" class="cval" fill="#b54526">48</text>
+<circle cx="478.3" cy="276.5" r="4.2" fill="#b54526"/>
+<circle cx="294.8" cy="276.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="305.5" text-anchor="end" class="crow"><tspan class="cticket">#1774</tspan>  Copied-session provider placement</text>
+<line x1="299.4" y1="301.5" x2="467.7" y2="301.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="291.4" y="305.0" text-anchor="end" class="cval" fill="#1d6f77">9</text>
+<text x="475.7" y="305.0" text-anchor="start" class="cval" fill="#b54526">46</text>
+<circle cx="467.7" cy="301.5" r="4.2" fill="#b54526"/>
+<circle cx="299.4" cy="301.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="330.5" text-anchor="end" class="crow"><tspan class="cticket">#1864</tspan>  Re-probe expired login on change</text>
+<line x1="315.5" y1="326.5" x2="431.0" y2="326.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="307.5" y="330.0" text-anchor="end" class="cval" fill="#1d6f77">13</text>
+<text x="439.0" y="330.0" text-anchor="start" class="cval" fill="#b54526">38</text>
+<circle cx="431.0" cy="326.5" r="4.2" fill="#b54526"/>
+<circle cx="315.5" cy="326.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="355.5" text-anchor="end" class="crow"><tspan class="cticket">#1807</tspan>  Re-judge woken sub-agent park</text>
+<line x1="294.2" y1="351.5" x2="423.1" y2="351.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="286.2" y="355.0" text-anchor="end" class="cval" fill="#1d6f77">8</text>
+<text x="431.1" y="355.0" text-anchor="start" class="cval" fill="#b54526">36</text>
+<circle cx="423.1" cy="351.5" r="4.2" fill="#b54526"/>
+<circle cx="294.2" cy="351.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="380.5" text-anchor="end" class="crow"><tspan class="cticket">#1808</tspan>  Durable per-turn handback owner</text>
+<line x1="303.5" y1="376.5" x2="417.4" y2="376.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="295.5" y="380.0" text-anchor="end" class="cval" fill="#1d6f77">10</text>
+<text x="425.4" y="380.0" text-anchor="start" class="cval" fill="#b54526">35</text>
+<circle cx="417.4" cy="376.5" r="4.2" fill="#b54526"/>
+<circle cx="303.5" cy="376.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="405.5" text-anchor="end" class="crow"><tspan class="cticket">#1847°</tspan>  Skip pull-only memory rerender</text>
+<line x1="312.0" y1="401.5" x2="416.7" y2="401.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="304.0" y="405.0" text-anchor="end" class="cval" fill="#1d6f77">12</text>
+<text x="424.7" y="405.0" text-anchor="start" class="cval" fill="#b54526">35</text>
+<circle cx="416.7" cy="401.5" r="4.2" fill="#b54526"/>
+<circle cx="312.0" cy="401.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="430.5" text-anchor="end" class="crow"><tspan class="cticket">#1860</tspan>  Record refused refresh tokens</text>
+<line x1="362.0" y1="426.5" x2="388.8" y2="426.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="354.0" y="430.0" text-anchor="end" class="cval" fill="#1d6f77">23*</text>
+<text x="396.8" y="430.0" text-anchor="start" class="cval" fill="#b54526">29</text>
+<circle cx="388.8" cy="426.5" r="4.2" fill="#b54526"/>
+<circle cx="362.0" cy="426.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="455.5" text-anchor="end" class="crow"><tspan class="cticket">#1869</tspan>  Dedupe image refresh warnings</text>
+<line x1="371.3" y1="451.5" x2="380.1" y2="451.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="363.3" y="455.0" text-anchor="end" class="cval" fill="#1d6f77">25*</text>
+<text x="388.1" y="455.0" text-anchor="start" class="cval" fill="#b54526">27</text>
+<circle cx="380.1" cy="451.5" r="4.2" fill="#b54526"/>
+<circle cx="371.3" cy="451.5" r="4.2" fill="#1d6f77"/>
+<text x="248" y="480.5" text-anchor="end" class="crow"><tspan class="cticket">#1880°</tspan>  Pre-create .git/modules (Codex)</text>
+<line x1="354.7" y1="476.5" x2="356.7" y2="476.5" stroke="#c6c1b7" stroke-width="2.0"/>
+<text x="346.7" y="480.0" text-anchor="end" class="cval" fill="#b54526">21</text>
+<text x="364.7" y="480.0" text-anchor="start" class="cval" fill="#1d6f77">22*</text>
+<circle cx="354.7" cy="476.5" r="4.2" fill="#b54526"/>
+<circle cx="356.7" cy="476.5" r="4.2" fill="#1d6f77"/>
+</svg>
+    <figcaption><strong>Figure 2.</strong> Build and test wall-union across orchestrator and all non-reviewer workers (excluding reboot), sorted by Rust total. Go logged <code>303.4m</code> cumulative across <code>1,243</code> commands (<code>116</code> failed) vs. Rust’s <code>977.7m</code> across <code>1,539</code> commands (<code>181</code> failed; <code>3.26×</code> paired geometric mean, <code>3.14×</code> excluding Rust’s two Python E2E runs: <code>#1867</code> <code>37m 48s</code> and <code>#1773</code> <code>25m 34s</code>). Degree symbol (<code>°</code>) marks the 4 Rust arms with zero <code>mbx</code> capacity waits and zero Cargo lock hits (<code>#1816</code>, <code>#1847</code>, <code>#1868</code>, <code>#1880</code>). Asterisk (<code>*</code>) marks the 3 late Go arms with a single command spanning the un-subtracted <code>18:30Z–18:47Z</code> pre-reboot slowdown (<code>#1869</code> <code>632s</code> vs. <code>49.6s</code> for the matching <code>-race</code> run 25 minutes earlier; <code>#1860</code> <code>609s</code>; <code>#1880</code> <code>931s</code>).</figcaption>
+  </figure>
+
+  <h3>Stratified regimes &amp; <code>mbx</code> contention</h3>
+  <p>In v1, the wall-time benefit looked sharply bimodal—dramatic on the 4 heavy-rebuild tasks but nearly flat across the 13 narrower ones. With <code>dsh</code> noise removed, <code>#1926</code> fixed, and rounds carried to 8, Go wins <strong>every stratum</strong>, including <strong>13/13</strong> narrower tasks (<code>1.64×</code> active union, <code>1.68×</code> net) and <strong>10/10</strong> pairs where both arms ran all 8 rounds (<code>1.69×</code> active).</p>
+
+  <figure>
+    <svg viewBox="0 0 900 290" width="100%" role="img" aria-label="Stratified median net wall and build time across eight benchmark subsets">
+<text x="0" y="18" class="ctitle">Speedup holds across every stratum (median minutes &amp; R/G geom mean)</text>
+<text x="186.0" y="39" class="csub">A. Net-of-external wall (0–180m)</text>
+<text x="557.0" y="39" class="csub">B. Build &amp; test union (0–115m)</text>
+<line x1="186.0" y1="50" x2="186.0" y2="256" stroke="#e8e5dd" stroke-width="1"/>
+<text x="186.0" y="271" text-anchor="middle" class="caxis">0m</text>
+<line x1="285.6" y1="50" x2="285.6" y2="256" stroke="#e8e5dd" stroke-width="1"/>
+<text x="285.6" y="271" text-anchor="middle" class="caxis">60m</text>
+<line x1="385.1" y1="50" x2="385.1" y2="256" stroke="#e8e5dd" stroke-width="1"/>
+<text x="385.1" y="271" text-anchor="middle" class="caxis">120m</text>
+<line x1="484.7" y1="50" x2="484.7" y2="256" stroke="#e8e5dd" stroke-width="1"/>
+<text x="484.7" y="271" text-anchor="middle" class="caxis">180m</text>
+<line x1="186.0" y1="256" x2="493.0" y2="256" stroke="#b8b4aa" stroke-width="1"/>
+<line x1="557.0" y1="50" x2="557.0" y2="256" stroke="#e8e5dd" stroke-width="1"/>
+<text x="557.0" y="271" text-anchor="middle" class="caxis">0m</text>
+<line x1="635.1" y1="50" x2="635.1" y2="256" stroke="#e8e5dd" stroke-width="1"/>
+<text x="635.1" y="271" text-anchor="middle" class="caxis">30m</text>
+<line x1="713.1" y1="50" x2="713.1" y2="256" stroke="#e8e5dd" stroke-width="1"/>
+<text x="713.1" y="271" text-anchor="middle" class="caxis">60m</text>
+<line x1="791.2" y1="50" x2="791.2" y2="256" stroke="#e8e5dd" stroke-width="1"/>
+<text x="791.2" y="271" text-anchor="middle" class="caxis">90m</text>
+<line x1="557.0" y1="256" x2="864.0" y2="256" stroke="#b8b4aa" stroke-width="1"/>
+<text x="176" y="66.9" text-anchor="end" class="crow-bold">All pairs (n=17)</text>
+<line x1="275.3" y1="62.9" x2="346.3" y2="62.9" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="346.3" cy="62.9" r="4.3" fill="#b54526"/>
+<circle cx="275.3" cy="62.9" r="4.3" fill="#1d6f77"/>
+<text x="268.3" y="66.4" text-anchor="end" class="cval" fill="#1d6f77">54</text>
+<text x="353.3" y="66.4" text-anchor="start" class="cval" fill="#b54526">97 <tspan fill="#5c5c57">(1.82×)</tspan></text>
+<line x1="589.9" y1="62.9" x2="683.1" y2="62.9" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="683.1" cy="62.9" r="4.3" fill="#b54526"/>
+<circle cx="589.9" cy="62.9" r="4.3" fill="#1d6f77"/>
+<text x="582.9" y="66.4" text-anchor="end" class="cval" fill="#1d6f77">13</text>
+<text x="690.1" y="66.4" text-anchor="start" class="cval" fill="#b54526">48 <tspan fill="#5c5c57">(3.26×)</tspan></text>
+<text x="176" y="92.6" text-anchor="end" class="crow">Heavy blast radius (4)</text>
+<line x1="308.7" y1="88.6" x2="442.8" y2="88.6" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="442.8" cy="88.6" r="4.3" fill="#b54526"/>
+<circle cx="308.7" cy="88.6" r="4.3" fill="#1d6f77"/>
+<text x="301.7" y="92.1" text-anchor="end" class="cval" fill="#1d6f77">74</text>
+<text x="449.8" y="92.1" text-anchor="start" class="cval" fill="#b54526">155 <tspan fill="#5c5c57">(2.37×)</tspan></text>
+<line x1="614.2" y1="88.6" x2="797.8" y2="88.6" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="797.8" cy="88.6" r="4.3" fill="#b54526"/>
+<circle cx="614.2" cy="88.6" r="4.3" fill="#1d6f77"/>
+<text x="607.2" y="92.1" text-anchor="end" class="cval" fill="#1d6f77">22</text>
+<text x="804.8" y="92.1" text-anchor="start" class="cval" fill="#b54526">93 <tspan fill="#5c5c57">(5.23×)</tspan></text>
+<text x="176" y="118.4" text-anchor="end" class="crow">Remaining narrower (13)</text>
+<line x1="264.4" y1="114.4" x2="338.7" y2="114.4" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="338.7" cy="114.4" r="4.3" fill="#b54526"/>
+<circle cx="264.4" cy="114.4" r="4.3" fill="#1d6f77"/>
+<text x="257.4" y="117.9" text-anchor="end" class="cval" fill="#1d6f77">47</text>
+<text x="345.7" y="117.9" text-anchor="start" class="cval" fill="#b54526">92 <tspan fill="#5c5c57">(1.68×)</tspan></text>
+<line x1="589.8" y1="114.4" x2="656.0" y2="114.4" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="656.0" cy="114.4" r="4.3" fill="#b54526"/>
+<circle cx="589.8" cy="114.4" r="4.3" fill="#1d6f77"/>
+<text x="582.8" y="117.9" text-anchor="end" class="cval" fill="#1d6f77">13</text>
+<text x="663.0" y="117.9" text-anchor="start" class="cval" fill="#b54526">38 <tspan fill="#5c5c57">(2.82×)</tspan></text>
+<text x="176" y="144.1" text-anchor="end" class="crow">Zero-reboot pre-18:47Z (6)</text>
+<line x1="295.2" y1="140.1" x2="349.3" y2="140.1" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="349.3" cy="140.1" r="4.3" fill="#b54526"/>
+<circle cx="295.2" cy="140.1" r="4.3" fill="#1d6f77"/>
+<text x="288.2" y="143.6" text-anchor="end" class="cval" fill="#1d6f77">66</text>
+<text x="356.3" y="143.6" text-anchor="start" class="cval" fill="#b54526">98 <tspan fill="#5c5c57">(1.57×)</tspan></text>
+<line x1="593.7" y1="140.1" x2="701.2" y2="140.1" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="701.2" cy="140.1" r="4.3" fill="#b54526"/>
+<circle cx="593.7" cy="140.1" r="4.3" fill="#1d6f77"/>
+<text x="586.7" y="143.6" text-anchor="end" class="cval" fill="#1d6f77">14</text>
+<text x="708.2" y="143.6" text-anchor="start" class="cval" fill="#b54526">55 <tspan fill="#5c5c57">(3.12×)</tspan></text>
+<text x="176" y="169.9" text-anchor="end" class="crow">Crossed-reboot (11)</text>
+<line x1="272.4" y1="165.9" x2="345.5" y2="165.9" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="345.5" cy="165.9" r="4.3" fill="#b54526"/>
+<circle cx="272.4" cy="165.9" r="4.3" fill="#1d6f77"/>
+<text x="265.4" y="169.4" text-anchor="end" class="cval" fill="#1d6f77">52</text>
+<text x="352.5" y="169.4" text-anchor="start" class="cval" fill="#b54526">96 <tspan fill="#5c5c57">(1.97×)</tspan></text>
+<line x1="588.8" y1="165.9" x2="677.0" y2="165.9" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="677.0" cy="165.9" r="4.3" fill="#b54526"/>
+<circle cx="588.8" cy="165.9" r="4.3" fill="#1d6f77"/>
+<text x="581.8" y="169.4" text-anchor="end" class="cval" fill="#1d6f77">12</text>
+<text x="684.0" y="169.4" text-anchor="start" class="cval" fill="#b54526">46 <tspan fill="#5c5c57">(3.34×)</tspan></text>
+<text x="176" y="195.6" text-anchor="end" class="crow">Late low-contention (5)</text>
+<line x1="275.3" y1="191.6" x2="294.8" y2="191.6" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="294.8" cy="191.6" r="4.3" fill="#b54526"/>
+<circle cx="275.3" cy="191.6" r="4.3" fill="#1d6f77"/>
+<text x="268.3" y="195.1" text-anchor="end" class="cval" fill="#1d6f77">54</text>
+<text x="301.8" y="195.1" text-anchor="start" class="cval" fill="#b54526">66 <tspan fill="#5c5c57">(1.36×)</tspan></text>
+<line x1="613.5" y1="191.6" x2="631.9" y2="191.6" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="631.9" cy="191.6" r="4.3" fill="#b54526"/>
+<circle cx="613.5" cy="191.6" r="4.3" fill="#1d6f77"/>
+<text x="606.5" y="195.1" text-anchor="end" class="cval" fill="#1d6f77">22</text>
+<text x="638.9" y="195.1" text-anchor="start" class="cval" fill="#b54526">29 <tspan fill="#5c5c57">(1.88×)</tspan></text>
+<text x="176" y="221.4" text-anchor="end" class="crow">Zero-mbx-wait Rust (4)</text>
+<line x1="266.1" y1="217.4" x2="320.2" y2="217.4" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="320.2" cy="217.4" r="4.3" fill="#b54526"/>
+<circle cx="266.1" cy="217.4" r="4.3" fill="#1d6f77"/>
+<text x="259.1" y="220.9" text-anchor="end" class="cval" fill="#1d6f77">48</text>
+<text x="327.2" y="220.9" text-anchor="start" class="cval" fill="#b54526">81 <tspan fill="#5c5c57">(1.34×)</tspan></text>
+<line x1="600.7" y1="217.4" x2="665.4" y2="217.4" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="665.4" cy="217.4" r="4.3" fill="#b54526"/>
+<circle cx="600.7" cy="217.4" r="4.3" fill="#1d6f77"/>
+<text x="593.7" y="220.9" text-anchor="end" class="cval" fill="#1d6f77">17</text>
+<text x="672.4" y="220.9" text-anchor="start" class="cval" fill="#b54526">42 <tspan fill="#5c5c57">(2.14×)</tspan></text>
+<text x="176" y="247.1" text-anchor="end" class="crow">Both round-8 cap (10)</text>
+<line x1="289.4" y1="243.1" x2="352.7" y2="243.1" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="352.7" cy="243.1" r="4.3" fill="#b54526"/>
+<circle cx="289.4" cy="243.1" r="4.3" fill="#1d6f77"/>
+<text x="282.4" y="246.6" text-anchor="end" class="cval" fill="#1d6f77">62</text>
+<text x="359.7" y="246.6" text-anchor="start" class="cval" fill="#b54526">100 <tspan fill="#5c5c57">(1.71×)</tspan></text>
+<line x1="604.6" y1="243.1" x2="699.0" y2="243.1" stroke="#c6c1b7" stroke-width="2.4"/>
+<circle cx="699.0" cy="243.1" r="4.3" fill="#b54526"/>
+<circle cx="604.6" cy="243.1" r="4.3" fill="#1d6f77"/>
+<text x="597.6" y="246.6" text-anchor="end" class="cval" fill="#1d6f77">18</text>
+<text x="706.0" y="246.6" text-anchor="start" class="cval" fill="#b54526">55 <tspan fill="#5c5c57">(3.11×)</tspan></text>
+<text x="275.3" y="52" text-anchor="middle" class="cmed" fill="#1d6f77">Go</text>
+<text x="346.3" y="52" text-anchor="middle" class="cmed" fill="#b54526">Rust</text>
+</svg>
+    <figcaption><strong>Figure 3.</strong> Paired medians (dots and endpoint values in minutes) and paired geometric-mean R/G ratios (in parentheses) across eight diagnostic strata. Even in the four pairs where Rust hit zero <code>mbx</code>/Cargo lock waits, and even without stripping the <code>18:30Z–18:47Z</code> stall affecting <code>#1860</code>, <code>#1869</code>, and <code>#1880</code> Go, Rust builds stay <code>2.14×</code> slower (and <code>2.9×–6.0×</code> slower on the stall-free zero-wait pairs <code>#1847</code> and <code>#1868</code>).</figcaption>
+  </figure>
+
+  <div class="tbl-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Stratum</th><th class="num">n</th><th class="num">Net wall med (R vs. G)</th>
+          <th class="num">Net gm (G&lt;R)</th><th class="num">Active gm (G&lt;R)</th>
+          <th class="num">R3 net med (R vs. G)</th><th class="num">Build med (R vs. G)</th>
+          <th class="num">Build gm</th><th class="num">Quality</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="row-hi"><td>All pairs</td><td class="num">17</td><td class="num">96m 36s vs. 53m 47s</td><td class="num"><strong>1.82×</strong> (16/17)</td><td class="num">1.78× (17/17)</td><td class="num">50m 41s vs. 33m 16s</td><td class="num">48m 28s vs. 12m 38s</td><td class="num"><strong>3.26×</strong></td><td class="num">G 11 – R 6</td></tr>
+<tr><td>wave1-heavy</td><td class="num">4</td><td class="num">154m 43s vs. 73m 56s</td><td class="num"><strong>2.37×</strong> (4/4)</td><td class="num">2.33× (4/4)</td><td class="num">74m 07s vs. 43m 06s</td><td class="num">92m 34s vs. 21m 59s</td><td class="num"><strong>5.23×</strong></td><td class="num">G 2 – R 2</td></tr>
+<tr><td>Remaining narrower</td><td class="num">13</td><td class="num">92m 00s vs. 47m 15s</td><td class="num"><strong>1.68×</strong> (12/13)</td><td class="num">1.64× (13/13)</td><td class="num">44m 01s vs. 29m 48s</td><td class="num">38m 03s vs. 12m 36s</td><td class="num"><strong>2.82×</strong></td><td class="num">G 9 – R 4</td></tr>
+<tr><td>wave1</td><td class="num">4</td><td class="num">98m 25s vs. 56m 02s</td><td class="num"><strong>1.76×</strong> (3/4)</td><td class="num">1.79× (4/4)</td><td class="num">57m 47s vs. 38m 03s</td><td class="num">55m 26s vs. 16m 48s</td><td class="num"><strong>3.17×</strong></td><td class="num">G 2 – R 2</td></tr>
+<tr><td>backfill</td><td class="num">9</td><td class="num">76m 48s vs. 43m 09s</td><td class="num"><strong>1.65×</strong> (9/9)</td><td class="num">1.57× (9/9)</td><td class="num">41m 23s vs. 22m 52s</td><td class="num">36m 18s vs. 12m 13s</td><td class="num"><strong>2.68×</strong></td><td class="num">G 7 – R 2</td></tr>
+<tr><td>Zero-reboot pre-18:47Z</td><td class="num">6</td><td class="num">98m 25s vs. 65m 49s</td><td class="num"><strong>1.57×</strong> (5/6)</td><td class="num">1.59× (6/6)</td><td class="num">57m 47s vs. 37m 30s</td><td class="num">55m 26s vs. 14m 07s</td><td class="num"><strong>3.12×</strong></td><td class="num">G 3 – R 3</td></tr>
+<tr><td>Crossed-reboot</td><td class="num">11</td><td class="num">96m 08s vs. 52m 04s</td><td class="num"><strong>1.97×</strong> (11/11)</td><td class="num">1.89× (11/11)</td><td class="num">44m 01s vs. 29m 48s</td><td class="num">46m 08s vs. 12m 13s</td><td class="num"><strong>3.34×</strong></td><td class="num">G 8 – R 3</td></tr>
+<tr><td>Late low-contention*</td><td class="num">5</td><td class="num">65m 36s vs. 53m 47s</td><td class="num"><strong>1.36×</strong> (5/5)</td><td class="num">1.29× (5/5)</td><td class="num">29m 35s vs. 19m 13s</td><td class="num">28m 46s vs. 21m 42s</td><td class="num"><strong>1.88×</strong></td><td class="num">G 4 – R 1</td></tr>
+<tr><td>Zero-mbx-wait Rust</td><td class="num">4</td><td class="num">80m 52s vs. 48m 17s</td><td class="num"><strong>1.34×</strong> (3/4)</td><td class="num">1.30× (4/4)</td><td class="num">40m 44s vs. 36m 53s</td><td class="num">41m 41s vs. 16m 47s</td><td class="num"><strong>2.14×</strong></td><td class="num">G 3 – R 1</td></tr>
+<tr><td>Both round-8 cap</td><td class="num">10</td><td class="num">100m 26s vs. 62m 18s</td><td class="num"><strong>1.71×</strong> (9/10)</td><td class="num">1.69× (10/10)</td><td class="num">56m 30s vs. 37m 00s</td><td class="num">54m 35s vs. 18m 17s</td><td class="num"><strong>3.11×</strong></td><td class="num">G 7 – R 3</td></tr>
+<tr><td>At least one clean</td><td class="num">7</td><td class="num">96m 08s vs. 42m 40s</td><td class="num"><strong>1.99×</strong> (7/7)</td><td class="num">1.91× (7/7)</td><td class="num">50m 41s vs. 31m 27s</td><td class="num">36m 18s vs. 10m 01s</td><td class="num"><strong>3.49×</strong></td><td class="num">G 4 – R 3</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p class="muted" style="font-size:12px;">*Includes the un-subtracted <code>18:30Z–18:47Z</code> pre-reboot slowdown on <code>#1860</code>, <code>#1869</code>, and <code>#1880</code> Go. <strong><code>mbx</code> telemetry:</strong> both v1 and v2 routed Rust through the <code>mbx</code> cargo shim; across <code>1,539</code> Rust commands in v2, <code>181</code> logged a wait/lock line (<code>969</code> <code>waiting (&lt;1s)</code> entries, <code>19</code> <code>still waiting (1m00s)</code> heartbeats—16 in peak wave-1 <code>#1813</code> where <code>mj_controller</code> requested 10.4 GiB against the 70 GiB cap—<code>142</code> Cargo build-dir locks, <code>69</code> package-cache locks, <code>46</code> sandbox Unix-socket <code>EPERM</code>→FIFO fallbacks, <code>1</code> concurrent <code>clippy</code> exit <code>137</code> on <code>#1880</code>, and <code>0</code> build-cache <code>EROFS</code>). Because <code>mbx</code> omits an acquisition-duration line, exact sub-minute queueing is unobservable; under concurrent agent workloads, memory-cap serialization is also a real operational cost of Rust compilation. Separately, Go cross-compiled <code>GOOS=windows</code> and <code>GOOS=darwin</code> locally in seconds (<code>#1511</code>, <code>#1847</code>, <code>#1864</code>, <code>#1880</code>), while Rust lacked local <code>mingw</code>/macOS C cross-toolchains for native deps (<code>ring</code>, <code>zstd-sys</code>, SQLite).</p>
+
+  <h2>2. Durable Token Usage, Cost &amp; Code Size</h2>
+  <p>Because <code>session_provider_cost</code> resets on worker restart (observed on <code>#1511</code> Rust reporting <code>$9.83</code> despite <code>151.5k</code> output / <code>56.9M</code> cached-read tokens, and <code>#1880</code> Go), token accounting comes strictly from durable per-turn <code>session_turn_usage</code> rows. Orchestrator (<code>claude-opus-5-5</code>) usage is nearly balanced on cached reads (Go <code>+6.9%</code> sum, <code>0.99×</code> geom mean; calibrated <code>~$176</code> Rust vs. <code>~$184</code> Go using the median <code>0.541</code> ratio of recorded USD to <code>5/25/0.50/6.25</code> list math across the 18 un-reset pre-reboot runs; range <code>0.497–0.581</code>). The dramatic separation happens inside <code>subtle</code> workers (<code>gpt-6.1-terra:xhigh</code>): Rust burned <strong>2.03×</strong> more output tokens (<code>951.7k</code> vs. <code>468.4k</code>), <strong>2.91×</strong> more cumulative wall-minutes (<code>931.5m</code> vs. <code>320.1m</code>), and <strong>5.16×</strong> more cached-read tokens (<code>735.6M</code> vs. <code>142.7M</code>) looping inside long compile/test sessions (notably <code>#1867</code> <code>239.5M</code> vs. <code>11.6M</code>, <code>#1511</code> <code>100.1M</code> vs. <code>19.4M</code>, <code>#1813</code> <code>98.5M</code> vs. <code>20.6M</code>).</p>
+
+  <figure>
+    <svg viewBox="0 0 900 196" width="100%" role="img" aria-label="Full-subtree output tokens and total tokens including cache by agent role">
+<text x="0" y="18" class="ctitle">Full-subtree token volume by role (sum across 17 pairs)</text>
+<rect x="0.0" y="27" width="10" height="10" fill="#3b4a54"/>
+<text x="14.0" y="36" class="ckey" fill="#5c5c57">Orchestrator</text>
+<rect x="113.6" y="27" width="10" height="10" fill="#c25934"/>
+<text x="127.6" y="36" class="ckey" fill="#5c5c57">subtle (terra)</text>
+<rect x="240.8" y="27" width="10" height="10" fill="#cfa73e"/>
+<text x="254.8" y="36" class="ckey" fill="#5c5c57">luna + oracle</text>
+<rect x="361.2" y="27" width="10" height="10" fill="#b6b1a6"/>
+<text x="375.2" y="36" class="ckey" fill="#5c5c57">Reviewers</text>
+<text x="58.0" y="56" class="csub">A. Output tokens (millions)</text>
+<line x1="58.0" y1="62" x2="58.0" y2="152" stroke="#e8e5dd" stroke-width="1"/>
+<text x="58.0" y="167" text-anchor="middle" class="caxis">0</text>
+<line x1="150.9" y1="62" x2="150.9" y2="152" stroke="#e8e5dd" stroke-width="1"/>
+<text x="150.9" y="167" text-anchor="middle" class="caxis">1</text>
+<line x1="243.8" y1="62" x2="243.8" y2="152" stroke="#e8e5dd" stroke-width="1"/>
+<text x="243.8" y="167" text-anchor="middle" class="caxis">2</text>
+<line x1="336.7" y1="62" x2="336.7" y2="152" stroke="#e8e5dd" stroke-width="1"/>
+<text x="336.7" y="167" text-anchor="middle" class="caxis">3</text>
+<text x="48.0" y="86.0" text-anchor="end" class="crow-bold" fill="#b54526">Rust</text>
+<rect x="58.0" y="68.0" width="175.5" height="28" fill="#3b4a54" stroke="#fcfbf8" stroke-width="0.8"/>
+<text x="145.7" y="86.0" text-anchor="middle" class="cbar-in">1.89</text>
+<rect x="233.5" y="68.0" width="88.4" height="28" fill="#c25934" stroke="#fcfbf8" stroke-width="0.8"/>
+<text x="277.7" y="86.0" text-anchor="middle" class="cbar-in">0.95</text>
+<rect x="321.9" y="68.0" width="6.1" height="28" fill="#cfa73e" stroke="#fcfbf8" stroke-width="0.8"/>
+<rect x="327.9" y="68.0" width="43.4" height="28" fill="#b6b1a6" stroke="#fcfbf8" stroke-width="0.8"/>
+<text x="378.4" y="86.0" text-anchor="start" class="cval-bold" fill="#1c1c1a">3.37M</text>
+<text x="48.0" y="132.0" text-anchor="end" class="crow-bold" fill="#1d6f77">Go</text>
+<rect x="58.0" y="114.0" width="166.0" height="28" fill="#3b4a54" stroke="#fcfbf8" stroke-width="0.8"/>
+<text x="141.0" y="132.0" text-anchor="middle" class="cbar-in">1.79</text>
+<rect x="224.0" y="114.0" width="43.5" height="28" fill="#c25934" stroke="#fcfbf8" stroke-width="0.8"/>
+<rect x="267.5" y="114.0" width="5.4" height="28" fill="#cfa73e" stroke="#fcfbf8" stroke-width="0.8"/>
+<rect x="272.9" y="114.0" width="38.6" height="28" fill="#b6b1a6" stroke="#fcfbf8" stroke-width="0.8"/>
+<text x="318.4" y="132.0" text-anchor="start" class="cval-bold" fill="#1c1c1a">2.73M</text>
+<text x="483.0" y="56" class="csub">B. Total tokens incl. cache (millions)</text>
+<line x1="483.0" y1="62" x2="483.0" y2="152" stroke="#e8e5dd" stroke-width="1"/>
+<text x="483.0" y="167" text-anchor="middle" class="caxis">0</text>
+<line x1="570.2" y1="62" x2="570.2" y2="152" stroke="#e8e5dd" stroke-width="1"/>
+<text x="570.2" y="167" text-anchor="middle" class="caxis">400</text>
+<line x1="657.3" y1="62" x2="657.3" y2="152" stroke="#e8e5dd" stroke-width="1"/>
+<text x="657.3" y="167" text-anchor="middle" class="caxis">800</text>
+<line x1="744.5" y1="62" x2="744.5" y2="152" stroke="#e8e5dd" stroke-width="1"/>
+<text x="744.5" y="167" text-anchor="middle" class="caxis">1,200</text>
+<line x1="831.6" y1="62" x2="831.6" y2="152" stroke="#e8e5dd" stroke-width="1"/>
+<text x="831.6" y="167" text-anchor="middle" class="caxis">1,600</text>
+<text x="473.0" y="86.0" text-anchor="end" class="crow-bold" fill="#b54526">Rust</text>
+<rect x="483.0" y="68.0" width="109.7" height="28" fill="#3b4a54" stroke="#fcfbf8" stroke-width="0.8"/>
+<text x="537.9" y="86.0" text-anchor="middle" class="cbar-in">504</text>
+<rect x="592.7" y="68.0" width="161.6" height="28" fill="#c25934" stroke="#fcfbf8" stroke-width="0.8"/>
+<text x="673.5" y="86.0" text-anchor="middle" class="cbar-in">742</text>
+<rect x="754.3" y="68.0" width="3.2" height="28" fill="#cfa73e" stroke="#fcfbf8" stroke-width="0.8"/>
+<rect x="757.6" y="68.0" width="34.1" height="28" fill="#b6b1a6" stroke="#fcfbf8" stroke-width="0.8"/>
+<text x="798.7" y="86.0" text-anchor="start" class="cval-bold" fill="#1c1c1a">1,417M</text>
+<text x="473.0" y="132.0" text-anchor="end" class="crow-bold" fill="#1d6f77">Go</text>
+<rect x="483.0" y="114.0" width="117.2" height="28" fill="#3b4a54" stroke="#fcfbf8" stroke-width="0.8"/>
+<text x="541.6" y="132.0" text-anchor="middle" class="cbar-in">538</text>
+<rect x="600.2" y="114.0" width="31.7" height="28" fill="#c25934" stroke="#fcfbf8" stroke-width="0.8"/>
+<rect x="632.0" y="114.0" width="2.9" height="28" fill="#cfa73e" stroke="#fcfbf8" stroke-width="0.8"/>
+<rect x="634.9" y="114.0" width="31.3" height="28" fill="#b6b1a6" stroke="#fcfbf8" stroke-width="0.8"/>
+<text x="673.2" y="132.0" text-anchor="start" class="cval-bold" fill="#1c1c1a">841M</text>
+</svg>
+    <figcaption><strong>Figure 4.</strong> Cumulative full-subtree tokens summed over all 17 pairs from <code>session_turn_usage</code>. Panel A: output tokens (incl. Codex reasoning tokens reported inside output: <code>185.7k</code> Rust vs. <code>68.0k</code> Go in <code>subtle</code>); Go is lower on <code>14/17</code> pairs (<code>1.26×</code> geom mean, <code>p = 0.013</code>). Panel B: total tokens including uncached input, cache writes, and cached reads; Go is <code>1.69×</code> lower overall (<code>840.5M</code> vs. <code>1,416.5M</code>). On the 6 strictly pre-reboot pairs, recorded orchestrator USD was <code>$67.32</code> Rust vs. <code>$83.60</code> Go (mostly <code>#1816</code> and <code>#1808</code>, where Go kept edits in the orchestrator), while <code>subtle</code> workers on those exact 6 pairs used <code>417.0k</code> out / <code>235.6M</code> cached-read on Rust vs. <code>237.7k</code> / <code>72.0M</code> on Go.</figcaption>
+  </figure>
+
+  <div class="tbl-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Role</th><th class="num">R n (turns)</th><th class="num">R output</th><th class="num">R cached-read</th><th class="num">R total</th><th class="num">R cum wall</th>
+          <th class="num">G n (turns)</th><th class="num">G output</th><th class="num">G cached-read</th><th class="num">G total</th><th class="num">G cum wall</th><th class="num">R/G out (tot)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>Orchestrator (<code>opus:high</code>)</td><td class="num">17 (394)</td><td class="num">1,889,016</td><td class="num">496,906,258</td><td class="num">503,593,572</td><td class="num">815.6m</td><td class="num">17 (303)</td><td class="num">1,786,810</td><td class="num">531,427,181</td><td class="num">538,085,526</td><td class="num">533.1m</td><td class="num">1.06× (0.94×)</td></tr>
+        <tr><td><code>subtle</code> (<code>terra:xhigh</code>)</td><td class="num">39 (93)</td><td class="num">951,711</td><td class="num">735,604,224</td><td class="num">741,528,332</td><td class="num">931.5m</td><td class="num">33 (85)</td><td class="num">468,434</td><td class="num">142,675,968</td><td class="num">145,695,535</td><td class="num">320.1m</td><td class="num"><strong>2.03× (5.09×)</strong></td></tr>
+        <tr><td><code>straightforward</code> (<code>luna:xhigh</code>)</td><td class="num">4 (12)</td><td class="num">54,269</td><td class="num">12,328,064</td><td class="num">12,820,423</td><td class="num">44.9m</td><td class="num">8 (9)</td><td class="num">53,491</td><td class="num">11,426,560</td><td class="num">12,078,739</td><td class="num">44.7m</td><td class="num">1.01× (1.06×)</td></tr>
+        <tr><td><code>oracle</code> (<code>astra:xhigh</code>)</td><td class="num">3 (3)</td><td class="num">10,883</td><td class="num">1,875,456</td><td class="num">2,084,892</td><td class="num">6.5m</td><td class="num">1 (1)</td><td class="num">4,216</td><td class="num">963,328</td><td class="num">1,045,043</td><td class="num">3.0m</td><td class="num">2.58× (2.00×)</td></tr>
+        <tr><td>Dual reviewers (<code>sol</code>+<code>terra</code>)</td><td class="num">270</td><td class="num">467,470</td><td class="num">143,441,536</td><td class="num">156,484,729</td><td class="num">312.1m</td><td class="num">246</td><td class="num">415,290</td><td class="num">131,543,296</td><td class="num">143,615,230</td><td class="num">279.5m</td><td class="num">1.13× (1.09×)</td></tr>
+        <tr class="row-hi"><td>Grand total</td><td class="num">333</td><td class="num">3,373,349</td><td class="num">1,390,155,538</td><td class="num">1,416,511,948</td><td class="num">—</td><td class="num">305</td><td class="num">2,728,241</td><td class="num">818,036,333</td><td class="num">840,520,073</td><td class="num">—</td><td class="num">1.24× (1.69×)</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p><strong>Diff size (inline Rust <code>#[cfg(test)]</code> split out):</strong> Go added <code>+7,918 / −1,242</code> prod lines (median <code>+436</code>, churn <code>493</code>) vs. Rust’s <code>+9,583 / −1,537</code> (median <code>+443</code>, churn <code>586</code>; <code>1.35×</code> geom mean fewer prod additions on Go, <code>11/17</code>; still <code>+18.1%</code> more Rust prod LOC even excluding <code>#1867</code>). Test lines added totaled <code>+8,872 / −164</code> on Go (<code>145</code> judge-counted new tests) vs. <code>+9,933 / −308</code> plus <code>+326 / −6</code> Python E2E on Rust (<code>81</code> new tests). Files changed were nearly identical (<code>307</code> Go vs. <code>323</code> Rust; median <code>12</code> vs. <code>13</code>).</p>
+
+  <h2>3. Quality Verdicts, Rubric Inversion &amp; Defect Audit</h2>
+  <p>Dedicated <code>opus:high</code> judges scored <strong>Go 11 – Rust 6 – Ties 0</strong> (<code>p = 0.3323</code>), with mean total <code>15.29</code> vs. <code>14.94</code> (<code>260</code> vs. <code>254</code> out of <code>340</code>). <strong>Design quality inverted cleanly from v1:</strong> at round 3 in v1, Rust edged Go <code>3.94</code> vs. <code>3.65</code>; by round 8 in v2, Rust slipped to <code>3.59</code> while Go climbed to <code>3.94</code>, as several Rust lanes accumulated heavy low-level machinery across rounds 4–8 (e.g., <code>#1880</code> ~200 lines / 7 <code>unsafe</code> blocks vs. ~45 lines; <code>#1868</code> <code>+638</code> prod LOC with a PID-range <code>/proc</code> scanner vs. <code>+135</code> prod LOC; <code>#1813</code> <code>+1,018</code> vs. <code>+579</code> prod LOC). Total unresolved defects at HEAD were virtually tied in count (<code>43</code> Go vs. <code>44</code> Rust), with <strong>zero unjustified overrides</strong> on either side (Rust: <code>47</code> justified + <code>5</code> baseline-commit artifact in <code>verdict.json</code>, plus <code>#1808</code>’s 4 cleared-on-clean accepted overrides audited at HEAD = <code>56</code> total; Go: <code>45</code> justified).</p>
+
+  <figure>
+    <svg viewBox="0 0 900 355" width="100%" role="img" aria-label="Pairwise score differentials, mean rubric profiles for v1 and v2, and disjoint unresolved defects at HEAD">
+<text x="0" y="18" class="ctitle">Quality evaluation: pairwise deltas, rubric inversion, and unresolved defects</text>
+<text x="0" y="40" class="csub">A. Score delta (Go − Rust, /20)</text>
+<text x="376" y="40" class="csub">B. Mean rubric score (1–5)</text>
+<text x="674" y="40" class="csub">C. Disjoint unresolved defects</text>
+<line x1="67.3" y1="56" x2="67.3" y2="315" stroke="#e8e5dd" stroke-width="1"/>
+<text x="67.3" y="330" text-anchor="middle" class="caxis">-6</text>
+<line x1="112.5" y1="56" x2="112.5" y2="315" stroke="#e8e5dd" stroke-width="1"/>
+<text x="112.5" y="330" text-anchor="middle" class="caxis">-4</text>
+<line x1="157.7" y1="56" x2="157.7" y2="315" stroke="#e8e5dd" stroke-width="1"/>
+<text x="157.7" y="330" text-anchor="middle" class="caxis">-2</text>
+<line x1="203.0" y1="56" x2="203.0" y2="315" stroke="#5c5c57" stroke-width="1"/>
+<text x="203.0" y="330" text-anchor="middle" class="caxis">0</text>
+<line x1="248.2" y1="56" x2="248.2" y2="315" stroke="#e8e5dd" stroke-width="1"/>
+<text x="248.2" y="330" text-anchor="middle" class="caxis">+2</text>
+<line x1="293.4" y1="56" x2="293.4" y2="315" stroke="#e8e5dd" stroke-width="1"/>
+<text x="293.4" y="330" text-anchor="middle" class="caxis">+4</text>
+<text x="197.0" y="345" text-anchor="end" class="cmed" fill="#b54526">← Rust (6)</text>
+<text x="209.0" y="345" text-anchor="start" class="cmed" fill="#1d6f77">Go (11) →</text>
+<text x="48" y="67.1" text-anchor="end" class="cticket">#1880</text>
+<line x1="203.0" y1="63.6" x2="293.4" y2="63.6" stroke="#1d6f77" stroke-width="2.2"/>
+<circle cx="293.4" cy="63.6" r="4.3" fill="#1d6f77"/>
+<text x="300.4" y="66.9" text-anchor="start" class="cval-sm" fill="#1c1c1a">+4</text>
+<text x="48" y="82.4" text-anchor="end" class="cticket">#1774</text>
+<line x1="203.0" y1="78.9" x2="270.8" y2="78.9" stroke="#7ab3b8" stroke-width="2.2"/>
+<circle cx="270.8" cy="78.9" r="3.5" fill="#7ab3b8"/>
+<text x="277.8" y="82.2" text-anchor="start" class="cval-sm" fill="#5c5c57">+3</text>
+<text x="48" y="97.6" text-anchor="end" class="cticket">#1870</text>
+<line x1="203.0" y1="94.1" x2="270.8" y2="94.1" stroke="#1d6f77" stroke-width="2.2"/>
+<circle cx="270.8" cy="94.1" r="4.3" fill="#1d6f77"/>
+<text x="277.8" y="97.4" text-anchor="start" class="cval-sm" fill="#1c1c1a">+3</text>
+<text x="48" y="112.8" text-anchor="end" class="cticket">#1775</text>
+<line x1="203.0" y1="109.3" x2="248.2" y2="109.3" stroke="#7ab3b8" stroke-width="2.2"/>
+<circle cx="248.2" cy="109.3" r="3.5" fill="#7ab3b8"/>
+<text x="255.2" y="112.6" text-anchor="start" class="cval-sm" fill="#5c5c57">+2</text>
+<text x="48" y="128.1" text-anchor="end" class="cticket">#1813</text>
+<line x1="203.0" y1="124.6" x2="248.2" y2="124.6" stroke="#7ab3b8" stroke-width="2.2"/>
+<circle cx="248.2" cy="124.6" r="3.5" fill="#7ab3b8"/>
+<text x="255.2" y="127.9" text-anchor="start" class="cval-sm" fill="#5c5c57">+2</text>
+<text x="48" y="143.3" text-anchor="end" class="cticket">#1868</text>
+<line x1="203.0" y1="139.8" x2="248.2" y2="139.8" stroke="#7ab3b8" stroke-width="2.2"/>
+<circle cx="248.2" cy="139.8" r="3.5" fill="#7ab3b8"/>
+<text x="255.2" y="143.1" text-anchor="start" class="cval-sm" fill="#5c5c57">+2</text>
+<text x="48" y="158.5" text-anchor="end" class="cticket">#1807</text>
+<line x1="203.0" y1="155.0" x2="225.6" y2="155.0" stroke="#7ab3b8" stroke-width="2.2"/>
+<circle cx="225.6" cy="155.0" r="3.5" fill="#7ab3b8"/>
+<text x="232.6" y="158.3" text-anchor="start" class="cval-sm" fill="#5c5c57">+1</text>
+<text x="48" y="173.8" text-anchor="end" class="cticket">#1809</text>
+<line x1="203.0" y1="170.3" x2="225.6" y2="170.3" stroke="#1d6f77" stroke-width="2.2"/>
+<circle cx="225.6" cy="170.3" r="4.3" fill="#1d6f77"/>
+<text x="232.6" y="173.6" text-anchor="start" class="cval-sm" fill="#1c1c1a">+1</text>
+<text x="48" y="189.0" text-anchor="end" class="cticket">#1847</text>
+<line x1="203.0" y1="185.5" x2="225.6" y2="185.5" stroke="#7ab3b8" stroke-width="2.2"/>
+<circle cx="225.6" cy="185.5" r="3.5" fill="#7ab3b8"/>
+<text x="232.6" y="188.8" text-anchor="start" class="cval-sm" fill="#5c5c57">+1</text>
+<text x="48" y="204.2" text-anchor="end" class="cticket">#1860</text>
+<line x1="203.0" y1="200.7" x2="225.6" y2="200.7" stroke="#7ab3b8" stroke-width="2.2"/>
+<circle cx="225.6" cy="200.7" r="3.5" fill="#7ab3b8"/>
+<text x="232.6" y="204.0" text-anchor="start" class="cval-sm" fill="#5c5c57">+1</text>
+<text x="48" y="219.5" text-anchor="end" class="cticket">#1773</text>
+<line x1="203.0" y1="216.0" x2="203.0" y2="216.0" stroke="#7ab3b8" stroke-width="2.2"/>
+<circle cx="203.0" cy="216.0" r="3.5" fill="#7ab3b8"/>
+<text x="210.0" y="219.3" text-anchor="start" class="cval-sm" fill="#5c5c57">0·G</text>
+<text x="48" y="234.7" text-anchor="end" class="cticket">#1864</text>
+<line x1="203.0" y1="231.2" x2="203.0" y2="231.2" stroke="#dc947e" stroke-width="2.2"/>
+<circle cx="203.0" cy="231.2" r="3.5" fill="#dc947e"/>
+<text x="196.0" y="234.5" text-anchor="end" class="cval-sm" fill="#5c5c57">0·R</text>
+<text x="48" y="249.9" text-anchor="end" class="cticket">#1511</text>
+<line x1="203.0" y1="246.4" x2="180.3" y2="246.4" stroke="#dc947e" stroke-width="2.2"/>
+<circle cx="180.3" cy="246.4" r="3.5" fill="#dc947e"/>
+<text x="173.3" y="249.7" text-anchor="end" class="cval-sm" fill="#5c5c57">-1</text>
+<text x="48" y="265.2" text-anchor="end" class="cticket">#1808</text>
+<line x1="203.0" y1="261.7" x2="180.3" y2="261.7" stroke="#dc947e" stroke-width="2.2"/>
+<circle cx="180.3" cy="261.7" r="3.5" fill="#dc947e"/>
+<text x="173.3" y="265.0" text-anchor="end" class="cval-sm" fill="#5c5c57">-1</text>
+<text x="48" y="280.4" text-anchor="end" class="cticket">#1869</text>
+<line x1="203.0" y1="276.9" x2="180.3" y2="276.9" stroke="#dc947e" stroke-width="2.2"/>
+<circle cx="180.3" cy="276.9" r="3.5" fill="#dc947e"/>
+<text x="173.3" y="280.2" text-anchor="end" class="cval-sm" fill="#5c5c57">-1</text>
+<text x="48" y="295.6" text-anchor="end" class="cticket">#1816</text>
+<line x1="203.0" y1="292.1" x2="89.9" y2="292.1" stroke="#b54526" stroke-width="2.2"/>
+<circle cx="89.9" cy="292.1" r="4.3" fill="#b54526"/>
+<text x="82.9" y="295.4" text-anchor="end" class="cval-sm" fill="#1c1c1a">-5</text>
+<text x="48" y="310.9" text-anchor="end" class="cticket">#1867</text>
+<line x1="203.0" y1="307.4" x2="67.3" y2="307.4" stroke="#b54526" stroke-width="2.2"/>
+<circle cx="67.3" cy="307.4" r="4.3" fill="#b54526"/>
+<text x="60.3" y="310.7" text-anchor="end" class="cval-sm" fill="#1c1c1a">-6</text>
+<line x1="376" y1="315.0" x2="616" y2="315.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="370" y="318.5" text-anchor="end" class="caxis">2.5</text>
+<line x1="376" y1="250.2" x2="616" y2="250.2" stroke="#e8e5dd" stroke-width="1"/>
+<text x="370" y="253.8" text-anchor="end" class="caxis">3.0</text>
+<line x1="376" y1="185.5" x2="616" y2="185.5" stroke="#e8e5dd" stroke-width="1"/>
+<text x="370" y="189.0" text-anchor="end" class="caxis">3.5</text>
+<line x1="376" y1="120.8" x2="616" y2="120.8" stroke="#e8e5dd" stroke-width="1"/>
+<text x="370" y="124.2" text-anchor="end" class="caxis">4.0</text>
+<line x1="376" y1="56.0" x2="616" y2="56.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="370" y="59.5" text-anchor="end" class="caxis">4.5</text>
+<text x="398.0" y="330" text-anchor="middle" class="caxis">Plan</text>
+<text x="463.3" y="330" text-anchor="middle" class="caxis">Design</text>
+<text x="528.7" y="330" text-anchor="middle" class="caxis">Correct.</text>
+<text x="594.0" y="330" text-anchor="middle" class="caxis">Tests</text>
+<polyline points="398.0,144.1 463.3,128.5 528.7,258.0 594.0,144.1" fill="none" stroke="#dc947e" stroke-width="1.2" stroke-dasharray="3,3"/>
+<polyline points="398.0,144.1 463.3,166.1 528.7,250.2 594.0,151.8" fill="none" stroke="#7ab3b8" stroke-width="1.2" stroke-dasharray="3,3"/>
+<polyline points="398.0,105.5 463.3,174.1 528.7,181.7 594.0,158.8" fill="none" stroke="#b54526" stroke-width="2.3"/>
+<polyline points="398.0,120.8 463.3,128.4 528.7,181.7 594.0,143.6" fill="none" stroke="#1d6f77" stroke-width="2.3"/>
+<circle cx="398.0" cy="105.5" r="4.0" fill="#b54526"/>
+<circle cx="398.0" cy="120.8" r="4.0" fill="#1d6f77"/>
+<text x="398.0" y="96.5" text-anchor="middle" class="cval-sm" fill="#b54526">4.12</text>
+<text x="398.0" y="135.8" text-anchor="middle" class="cval-sm" fill="#1d6f77">4.00</text>
+<circle cx="463.3" cy="174.1" r="4.0" fill="#b54526"/>
+<circle cx="463.3" cy="128.4" r="4.0" fill="#1d6f77"/>
+<text x="463.3" y="119.4" text-anchor="middle" class="cval-sm" fill="#1d6f77">3.94</text>
+<text x="463.3" y="189.1" text-anchor="middle" class="cval-sm" fill="#b54526">3.59</text>
+<circle cx="528.7" cy="181.7" r="4.0" fill="#b54526"/>
+<circle cx="528.7" cy="181.7" r="4.0" fill="#1d6f77"/>
+<text x="528.7" y="172.7" text-anchor="middle" class="cval-sm" fill="#1c1c1a">3.53</text>
+<circle cx="594.0" cy="158.8" r="4.0" fill="#b54526"/>
+<circle cx="594.0" cy="143.6" r="4.0" fill="#1d6f77"/>
+<text x="594.0" y="134.6" text-anchor="middle" class="cval-sm" fill="#1d6f77">3.82</text>
+<text x="594.0" y="173.8" text-anchor="middle" class="cval-sm" fill="#b54526">3.71</text>
+<text x="376" y="345" class="caxis">solid: v2 (R8) · dashed: v1 (R3)</text>
+<line x1="674" y1="315.0" x2="884" y2="315.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="668" y="318.5" text-anchor="end" class="caxis">0</text>
+<line x1="674" y1="250.2" x2="884" y2="250.2" stroke="#e8e5dd" stroke-width="1"/>
+<text x="668" y="253.8" text-anchor="end" class="caxis">10</text>
+<line x1="674" y1="185.5" x2="884" y2="185.5" stroke="#e8e5dd" stroke-width="1"/>
+<text x="668" y="189.0" text-anchor="end" class="caxis">20</text>
+<line x1="674" y1="120.8" x2="884" y2="120.8" stroke="#e8e5dd" stroke-width="1"/>
+<text x="668" y="124.2" text-anchor="end" class="caxis">30</text>
+<line x1="674" y1="56.0" x2="884" y2="56.0" stroke="#e8e5dd" stroke-width="1"/>
+<text x="668" y="59.5" text-anchor="end" class="caxis">40</text>
+<text x="710.0" y="330" text-anchor="middle" class="crow-bold">P1</text>
+<text x="697.0" y="310.0" text-anchor="middle" class="cval-sm" fill="#1c1c1a">0</text>
+<rect x="712.0" y="302.1" width="22" height="13.0" fill="#7ab3b8" stroke="#fcfbf8" stroke-width="0.7"/>
+<text x="723.0" y="297.1" text-anchor="middle" class="cval-sm" fill="#1c1c1a">2</text>
+<text x="780.0" y="330" text-anchor="middle" class="crow-bold">P2</text>
+<rect x="756.0" y="276.1" width="22" height="38.9" fill="#b54526"/>
+<rect x="756.0" y="256.7" width="22" height="19.4" fill="#dc947e" stroke="#fcfbf8" stroke-width="0.7"/>
+<text x="767.0" y="251.7" text-anchor="middle" class="cval-sm" fill="#1c1c1a">9</text>
+<rect x="782.0" y="308.5" width="22" height="6.5" fill="#1d6f77"/>
+<rect x="782.0" y="276.1" width="22" height="32.4" fill="#7ab3b8" stroke="#fcfbf8" stroke-width="0.7"/>
+<text x="793.0" y="271.1" text-anchor="middle" class="cval-sm" fill="#1c1c1a">6</text>
+<text x="850.0" y="330" text-anchor="middle" class="crow-bold">P3</text>
+<rect x="826.0" y="230.8" width="22" height="84.2" fill="#b54526"/>
+<rect x="826.0" y="88.4" width="22" height="142.5" fill="#dc947e" stroke="#fcfbf8" stroke-width="0.7"/>
+<text x="837.0" y="83.4" text-anchor="middle" class="cval-sm" fill="#1c1c1a">35</text>
+<rect x="852.0" y="217.9" width="22" height="97.1" fill="#1d6f77"/>
+<rect x="852.0" y="88.4" width="22" height="129.5" fill="#7ab3b8" stroke="#fcfbf8" stroke-width="0.7"/>
+<text x="863.0" y="83.4" text-anchor="middle" class="cval-sm" fill="#1c1c1a">35</text>
+<text x="674" y="345" class="caxis">dark: open · light: missed (L:R, R:G)</text>
+</svg>
+    <figcaption><strong>Figure 5.</strong> Panel A: paired total-score delta (<code>Go − Rust</code>, max <code>20</code>); saturated markers denote <code>clear</code> margins (Go 3: <code>#1809</code>, <code>#1870</code>, <code>#1880</code>; Rust 2: <code>#1816</code>, <code>#1867</code>), lighter markers denote <code>narrow</code> margins. Panel B: mean 1–5 rubric scores (vertical scale truncated to <code>2.5–4.5</code> to distinguish profile lines; dashed lines show v1 round-3 means). Panel C: disjoint unresolved real defects at HEAD after reconciling the 3 judges (<code>#1809</code>, <code>#1816</code>, <code>#1869</code>) that summed <code>missed_bugs</code> inside <code>real_open_counts</code> — dark segment = open reviewer-raised (<code>open_findings_detail</code>: R <code>0/6/13</code>, G <code>0/1/15</code>); light segment = missed by all dual-review rounds (<code>missed_bugs</code>: R <code>0/3/22</code>, G <code>2/5/20</code>).</figcaption>
+  </figure>
+
+  <h3>All 10 missed P1 / P2 bugs (never raised in dual review)</h3>
+  <div class="tbl-wrap">
+    <table>
+      <thead><tr><th>Ticket</th><th>Arm</th><th>Sev</th><th>Finding &amp; evidence</th></tr></thead>
+      <tbody><tr><td class="mono"><strong>#1816</strong></td><td class="win-go">Go</td><td><span class="badge-p1">P1</span></td><td>Confirmed in clone. LoadPromptAcceptance returns true for a merely queued row in materialized_queued_prompts (database_materialized.go:768–776). Because BriefAccepted is checked ahead of RequiredSettingRefused (state_child_park_machine.go:480), every refused required setting settles as SeededStartupStarted. Go unit tests seeded SQL rows instead of projecting a live relay stream.</td></tr>
+<tr><td class="mono"><strong>#1867</strong></td><td class="win-go">Go</td><td><span class="badge-p1">P1</span></td><td>Confirmed in clone; already fixed on live master (561afee0e, Fixes #1873). Passed round 6 clean (+61/−11 prod LOC) while leaving worker_runtime_unix_live_sync.go:174–175 marking every MJ_SESSION_MANAGED_SUBAGENT=1 capture as GitCaptureBorrowed{}. Rust exposed the same baseline bug only by running an isolated bare↔Podman Python E2E (37m 48s).</td></tr>
+<tr><td class="mono"><strong>#1511</strong></td><td class="win-rust">Rust</td><td><span class="badge-p2">P2</span></td><td>Sub-agent, oracle, and settings pickers still list Copilot profiles (profile_config.rs:135–139), though spawn fails closed at the scheduler (profile_scheduler.rs:807). Go fixed this after round 7.</td></tr>
+<tr><td class="mono"><strong>#1511</strong></td><td class="win-go">Go</td><td><span class="badge-p2">P2</span></td><td>Config.NativeContinuity stays true for same-profile Copilot sessions (core/config.go:2544–2554), skipping transcript handoff on checkpoint resume/move and opening an empty ACP session without notice. Rust reviewers caught this in round 2.</td></tr>
+<tr><td class="mono"><strong>#1870</strong></td><td class="win-rust">Rust</td><td><span class="badge-p2">P2</span></td><td>After killing the cancelled process group, run_with_input_cancellable joins stdout/stderr reader threads without IO_DRAIN_TIMEOUT (mj-core/src/subprocess.rs:2464–2466), so a setsid descendant holding a pipe pins the permit.</td></tr>
+<tr><td class="mono"><strong>#1864</strong></td><td class="win-go">Go</td><td><span class="badge-p2">P2</span></td><td>Custom KIMI_CODE_BASE_URL login-change detection fingerprints default credentials/kimi-code.json instead of credentials/&lt;deployment&gt;.json (harness_login.go:219 vs. kimi_auth.go:52–82), leaving ExpiredLogin stuck.</td></tr>
+<tr><td class="mono"><strong>#1807</strong></td><td class="win-go">Go</td><td><span class="badge-p2">P2</span></td><td>Plausible, unconfirmed: gap after outbox accepted_at is set and before the worker converts waking mail into a command is invisible to relay_snapshot.go:1192–1260 (widening a baseline gap). Rust fixed this in round 5.</td></tr>
+<tr><td class="mono"><strong>#1860</strong></td><td class="win-rust">Rust</td><td><span class="badge-p2">P2</span></td><td>Kimi refusal slot keys on parent directory rather than per-deployment credential file (login_refusal.rs:423–435), so polling deployment B clears deployment A’s refusal. Go reviewers caught this in round 3.</td></tr>
+<tr><td class="mono"><strong>#1860</strong></td><td class="win-go">Go</td><td><span class="badge-p2">P2</span></td><td>refreshWithCacheRoot discards discardFailedClient’s failedRefresh during a Codex quota read’s implicit refresh (codex_usage.go:609–613), re-sending the refused token until Exchange. Rust reviewers caught this twice.</td></tr>
+<tr><td class="mono"><strong>#1869</strong></td><td class="win-go">Go</td><td><span class="badge-p2">P2</span></td><td>Likely, not run: cleared round 8 clean without a host-level docker version check (pollers_quota.go:1356–1375); Docker pull stderr embeds images/create?fromImage=&lt;image&gt;, so raw stderr still warns once per image.</td></tr></tbody>
+    </table>
+  </div>
+  <p class="muted" style="font-size:12.2px;">None of the 10 missed P1/P2 defects reflects a type-system failure; every one is a wiring, specification, protocol, or platform defect. On <code>#1511</code> and <code>#1860</code>, dual review caught opposite P2s on opposite arms. Remaining real reviewer-raised <strong>open P2s at the round-8 cap (0 P1s)</strong>: <strong>Go (1)</strong> — <code>#1511</code> (<code>ChildRoleProfiles</code> hides Copilot-only models from Primary settings); <strong>Rust (6)</strong> — <code>#1813</code> (upload writer probe/staging inside 5-min handoff admission), <code>#1870</code> (final bulk reply write unraced against peer EOF), <code>#1809</code> (<code>settled_finish_pins</code> checks missing child before surviving outbox row), <code>#1775</code> (duration-less top-level Claude <code>five_hour</code> poll skipped), <code>#1807</code> (park admission omits judged turn ordinal), and <code>#1847</code> (exact-case lookup fails with <code>EACCES</code> on case-insensitive APFS).</p>
+
+  <h2>4. What Shifted from v1 to v2</h2>
+  <p>Both benchmarks ran Rust through <code>mbx</code> on the exact same 17 tickets and plans. Removing <code>dsh</code> spillover and fixing <code>#1926</code> dropped Go’s median wall to round 3 by <strong>37.9%</strong> (<code>53m 33s → 33m 16s</code>) while Rust barely moved (<strong>−5.2%</strong>, <code>53m 29s → 50m 41s</code>). Go’s full round-8/clean build-test median (<code>12m 39s</code>) matched its v1 round-3 median (<code>12m 45s</code>), whereas Rust’s grew from <code>22m 03s</code> to <code>48m 28s</code>. Pair-by-pair quality transitions (v1 raw → v2 <code>opus:high</code>): <strong>5 stayed Go</strong> (<code>#1813</code>, <code>#1847</code>, <code>#1860</code>, <code>#1870</code>, <code>#1880</code>), <strong>5 stayed Rust</strong> (<code>#1511</code>, <code>#1808</code>, <code>#1816</code>, <code>#1864</code>, <code>#1869</code>), <strong>4 flipped Rust → Go</strong> (<code>#1773</code>, <code>#1774</code>, <code>#1807</code>, <code>#1809</code>), <strong>2 v1 ties broke to Go</strong> (<code>#1775</code>, <code>#1868</code>), and <strong>1 flipped Go → Rust</strong> (<code>#1867</code>, after Rust’s Python E2E exposed the shared <code>GitCaptureBorrowed</code> baseline defect).</p>
+
+  <figure>
+    <svg viewBox="0 0 900 215" width="100%" role="img" aria-label="Slopegraphs comparing benchmark v1 to benchmark v2 on wall time, output tokens, and quality wins">
+<text x="0" y="18" class="ctitle">How removing dsh spillover, fixing #1926, and running to round 8 shifted the result</text>
+<text x="147.0" y="39" text-anchor="middle" class="csub">A. Median wall to R3 end</text>
+<line x1="72" y1="50" x2="72" y2="185" stroke="#e8e5dd" stroke-width="1"/>
+<line x1="222" y1="50" x2="222" y2="185" stroke="#e8e5dd" stroke-width="1"/>
+<text x="72" y="201" text-anchor="middle" class="caxis">v1 (R3)</text>
+<text x="222" y="201" text-anchor="middle" class="caxis">v2 (R8)</text>
+<line x1="72" y1="68.5" x2="222" y2="74.6" stroke="#b54526" stroke-width="2.2"/>
+<circle cx="72" cy="68.5" r="3.6" fill="#b54526"/>
+<circle cx="222" cy="74.6" r="3.6" fill="#b54526"/>
+<text x="64" y="61.5" text-anchor="end" class="cval" fill="#b54526">53.5m</text>
+<text x="230" y="78.1" text-anchor="start" class="cval-bold" fill="#b54526">50.7m</text>
+<line x1="72" y1="68.3" x2="222" y2="112.5" stroke="#1d6f77" stroke-width="2.2"/>
+<circle cx="72" cy="68.3" r="3.6" fill="#1d6f77"/>
+<circle cx="222" cy="112.5" r="3.6" fill="#1d6f77"/>
+<text x="64" y="78.3" text-anchor="end" class="cval" fill="#1d6f77">53.6m</text>
+<text x="230" y="116.0" text-anchor="start" class="cval-bold" fill="#1d6f77">33.3m</text>
+<text x="447.0" y="39" text-anchor="middle" class="csub">B. Subtree output tokens (17 sum)</text>
+<line x1="372" y1="50" x2="372" y2="185" stroke="#e8e5dd" stroke-width="1"/>
+<line x1="522" y1="50" x2="522" y2="185" stroke="#e8e5dd" stroke-width="1"/>
+<text x="372" y="201" text-anchor="middle" class="caxis">v1 (R3)</text>
+<text x="522" y="201" text-anchor="middle" class="caxis">v2 (R8)</text>
+<line x1="372" y1="71.2" x2="522" y2="81.6" stroke="#b54526" stroke-width="2.2"/>
+<circle cx="372" cy="71.2" r="3.6" fill="#b54526"/>
+<circle cx="522" cy="81.6" r="3.6" fill="#b54526"/>
+<text x="364" y="77.2" text-anchor="end" class="cval" fill="#b54526">3.71M</text>
+<text x="530" y="85.1" text-anchor="start" class="cval-bold" fill="#b54526">3.37M</text>
+<line x1="372" y1="63.5" x2="522" y2="101.2" stroke="#1d6f77" stroke-width="2.2"/>
+<circle cx="372" cy="63.5" r="3.6" fill="#1d6f77"/>
+<circle cx="522" cy="101.2" r="3.6" fill="#1d6f77"/>
+<text x="364" y="61.5" text-anchor="end" class="cval" fill="#1d6f77">3.96M</text>
+<text x="530" y="104.7" text-anchor="start" class="cval-bold" fill="#1d6f77">2.73M</text>
+<text x="747.0" y="39" text-anchor="middle" class="csub">C. Pairwise quality wins (/17)</text>
+<line x1="672" y1="50" x2="672" y2="185" stroke="#e8e5dd" stroke-width="1"/>
+<line x1="822" y1="50" x2="822" y2="185" stroke="#e8e5dd" stroke-width="1"/>
+<text x="672" y="201" text-anchor="middle" class="caxis">v1 (R3)</text>
+<text x="822" y="201" text-anchor="middle" class="caxis">v2 (R8)</text>
+<line x1="672" y1="91.5" x2="822" y2="122.7" stroke="#b54526" stroke-width="2.2"/>
+<circle cx="672" cy="91.5" r="3.6" fill="#b54526"/>
+<circle cx="822" cy="122.7" r="3.6" fill="#b54526"/>
+<text x="664" y="95.0" text-anchor="end" class="cval" fill="#b54526">Rust 9</text>
+<text x="830" y="126.2" text-anchor="start" class="cval-bold" fill="#b54526">6</text>
+<line x1="672" y1="122.7" x2="822" y2="70.8" stroke="#1d6f77" stroke-width="2.2"/>
+<circle cx="672" cy="122.7" r="3.6" fill="#1d6f77"/>
+<circle cx="822" cy="70.8" r="3.6" fill="#1d6f77"/>
+<text x="664" y="126.2" text-anchor="end" class="cval" fill="#1d6f77">Go 6</text>
+<text x="830" y="74.3" text-anchor="start" class="cval-bold" fill="#1d6f77">11</text>
+<line x1="672" y1="164.2" x2="822" y2="185.0" stroke="#b8b4aa" stroke-width="2.2"/>
+<circle cx="672" cy="164.2" r="3.6" fill="#b8b4aa"/>
+<circle cx="822" cy="185.0" r="3.6" fill="#b8b4aa"/>
+<text x="664" y="167.7" text-anchor="end" class="cval" fill="#5c5c57">Tie 2</text>
+<text x="830" y="188.5" text-anchor="start" class="cval-bold" fill="#5c5c57">0</text>
+</svg>
+    <figcaption><strong>Figure 6.</strong> Direct v1 (round-3 cap, <code>dsh</code> fallback present, pre-<code>#1926</code>) to v2 (round-8 cap, uniform <code>terra</code>/<code>luna</code> workers, post-<code>#1926</code>, <code>opus:high</code> judges) comparisons across all 17 overlapping pairs. Panel A uses gross v1 median vs. reboot-net v2 median at the end of round 3. Panel B plots cumulative subtree output tokens including reviewers (note v2 reflects 2.4× more review rounds yet Go still fell 31% below v1 because verbose <code>dsh</code> output disappeared). Panel C plots raw pairwise judge winners.</figcaption>
+  </figure>
+
+  <h2>5. All 17 Pairs Side-by-Side</h2>
+  <p class="muted" style="font-size:12px;">Click any column header to sort. <code>Open</code> = disjoint real reviewer-raised <code>P1/P2/P3</code> (R · G); <code>Missed</code> = judge-found defects never raised by dual review (R · G). Scores are <code>total (Plan/Design/Correctness/Tests)</code>.</p>
+  <div class="tbl-wrap">
+    <table id="pairs-table">
+      <thead>
+        <tr>
+          <th class="sortable" data-k="0">Ticket</th>
+          <th class="sortable" data-k="1">Tier</th>
+          <th class="sortable" data-k="2">Summary</th>
+          <th class="sortable" data-k="3">Winner</th>
+          <th class="sortable" data-k="4">v1→v2</th>
+          <th class="num sortable" data-k="5">Rust net</th>
+          <th class="num sortable" data-k="6">Go net</th>
+          <th class="num sortable" data-k="7">R/G</th>
+          <th class="num">Build (R / G)</th>
+          <th class="num">Prod +LOC</th>
+          <th class="num">Out tok</th>
+          <th class="num">Scores (R / G)</th>
+          <th class="num">Open (R·G)</th>
+          <th class="num">Missed (R·G)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td class="mono"><strong>#1511</strong></td><td class="muted">heavy</td><td>Copilot CLI ACP harness</td><td class="win-rust">Rust <span class="muted">(narrow)</span></td><td class="muted">—</td><td class="num">R8 · 168m 56s</td><td class="num">R8 · 78m 34s</td><td class="num">2.15×</td><td class="num">94m 40s / 30m 02s</td><td class="num">+862 / +758</td><td class="num">273k / 266k</td><td class="num mono">16 (4/4/4/4) / 15 (4/4/3/4)</td><td class="num mono">0/0/2 · 0/1/1</td><td class="num mono">0/1/2 · 0/1/2</td></tr>
+<tr><td class="mono"><strong>#1867</strong></td><td class="muted">heavy</td><td>Cross-target move (orchestrators)</td><td class="win-rust win-clear">Rust <span class="muted">(clear)</span></td><td class="muted">Go→Rust</td><td class="num">R8 · 216m 12s</td><td class="num">clean 6r · 52m 04s</td><td class="num">4.15×</td><td class="num">117m 40s / 8m 15s</td><td class="num">+307 / +61</td><td class="num">300k / 125k</td><td class="num mono">17 (5/4/4/4) / 11 (3/4/2/2)</td><td class="num mono">0/0/0 · 0/0/0</td><td class="num mono">0/0/0 · <strong class="alert-p1">1</strong>/0/2</td></tr>
+<tr><td class="mono"><strong>#1813</strong></td><td class="muted">heavy</td><td>Fence idle workspace leases</td><td class="win-go">Go <span class="muted">(narrow)</span></td><td class="muted">—</td><td class="num">R8 · 138m 22s</td><td class="num">R8 · 76m 02s</td><td class="num">1.82×</td><td class="num">90m 27s / 15m 36s</td><td class="num">+1018 / +579</td><td class="num">324k / 245k</td><td class="num mono">14 (5/3/3/3) / 16 (4/4/4/4)</td><td class="num mono">0/1/1 · 0/0/1</td><td class="num mono">0/0/0 · 0/0/2</td></tr>
+<tr><td class="mono"><strong>#1870</strong></td><td class="muted">heavy</td><td>Progress-bound live-sync calls</td><td class="win-go win-clear">Go <span class="muted">(clear)</span></td><td class="muted">—</td><td class="num">R8 · 140m 31s</td><td class="num">R8 · 71m 50s</td><td class="num">1.96×</td><td class="num">81m 06s / 28m 22s</td><td class="num">+1126 / +1218</td><td class="num">284k / 246k</td><td class="num mono">14 (4/4/3/3) / 17 (4/4/4/5)</td><td class="num mono">0/1/1 · 0/0/1</td><td class="num mono">0/1/3 · 0/0/2</td></tr>
+<tr><td class="mono"><strong>#1773</strong></td><td class="muted">wave1</td><td>Cut-checked suspend quiescence</td><td class="win-go">Go <span class="muted">(narrow)</span></td><td class="muted">Rust→Go</td><td class="num">R8 · 186m 47s</td><td class="num">R8 · 64m 49s</td><td class="num">2.88×</td><td class="num">114m 02s / 20m 59s</td><td class="num">+369 / +224</td><td class="num">265k / 153k</td><td class="num mono">15 (4/3/4/4) / 15 (4/4/4/3)</td><td class="num mono">0/0/0 · 0/0/1</td><td class="num mono">0/0/2 · 0/0/1</td></tr>
+<tr><td class="mono"><strong>#1816</strong></td><td class="muted">wave1</td><td>Worker-owned startup settlement</td><td class="win-rust win-clear">Rust <span class="muted">(clear)</span></td><td class="muted">—</td><td class="num">R8 · 96m 36s</td><td class="num">R8 · 100m 55s</td><td class="num">0.96×</td><td class="num">56m 01s / 46m 13s</td><td class="num">+349 / +436</td><td class="num">181k / 222k</td><td class="num mono">16 (4/4/4/4) / 11 (3/3/2/3)</td><td class="num mono">0/0/1 · 0/0/1</td><td class="num mono">0/0/2 · <strong class="alert-p1">1</strong>/0/1</td></tr>
+<tr><td class="mono"><strong>#1808</strong></td><td class="muted">wave1</td><td>Durable per-turn handback owner</td><td class="win-rust">Rust <span class="muted">(narrow)</span></td><td class="muted">—</td><td class="num">clean 6r · 61m 09s</td><td class="num">R8 · 37m 23s</td><td class="num">1.64×</td><td class="num">35m 03s / 10m 01s</td><td class="num">+293 / +301</td><td class="num">116k / 130k</td><td class="num mono">16 (4/4/4/4) / 15 (4/3/4/4)</td><td class="num mono">0/0/1 · 0/0/1</td><td class="num mono">0/0/2 · 0/0/0</td></tr>
+<tr><td class="mono"><strong>#1809</strong></td><td class="muted">wave1</td><td>Dedupe finish report on eviction</td><td class="win-go win-clear">Go <span class="muted">(clear)</span></td><td class="muted">Rust→Go</td><td class="num">R8 · 100m 14s</td><td class="num">clean 5r · 47m 15s</td><td class="num">2.12×</td><td class="num">54m 52s / 12m 36s</td><td class="num">+408 / +467</td><td class="num">214k / 156k</td><td class="num mono">14 (4/3/3/4) / 15 (4/4/4/3)</td><td class="num mono">0/1/0 · 0/0/0</td><td class="num mono">0/0/0 · 0/0/1</td></tr>
+<tr><td class="mono"><strong>#1864</strong></td><td class="muted">backfill</td><td>Re-probe expired login on change</td><td class="win-rust">Rust <span class="muted">(narrow)</span></td><td class="muted">—</td><td class="num">R8 · 76m 48s</td><td class="num">R8 · 59m 48s</td><td class="num">1.28×</td><td class="num">38m 03s / 12m 38s</td><td class="num">+664 / +604</td><td class="num">212k / 235k</td><td class="num mono">16 (4/4/4/4) / 16 (4/4/3/5)</td><td class="num mono">0/0/2 · 0/0/2</td><td class="num mono">0/0/0 · 0/1/1</td></tr>
+<tr><td class="mono"><strong>#1775</strong></td><td class="muted">backfill</td><td>In-band rate-limit readings</td><td class="win-go">Go <span class="muted">(narrow)</span></td><td class="muted">Tie→Go</td><td class="num">R8 · 92m 00s</td><td class="num">R8 · 42m 28s</td><td class="num">2.17×</td><td class="num">53m 10s / 12m 13s</td><td class="num">+820 / +719</td><td class="num">220k / 159k</td><td class="num mono">14 (4/4/3/3) / 16 (4/4/4/4)</td><td class="num mono">0/1/0 · 0/0/2</td><td class="num mono">0/0/1 · 0/0/1</td></tr>
+<tr><td class="mono"><strong>#1807</strong></td><td class="muted">backfill</td><td>Re-judge woken sub-agent park</td><td class="win-go">Go <span class="muted">(narrow)</span></td><td class="muted">Rust→Go</td><td class="num">R8 · 105m 18s</td><td class="num">clean 5r · 36m 49s</td><td class="num">2.86×</td><td class="num">36m 18s / 7m 58s</td><td class="num">+162 / +182</td><td class="num">176k / 120k</td><td class="num mono">14 (4/3/3/4) / 15 (4/4/4/3)</td><td class="num mono">0/1/0 · 0/0/0</td><td class="num mono">0/0/1 · 0/1/1</td></tr>
+<tr><td class="mono"><strong>#1774</strong></td><td class="muted">backfill</td><td>Copied-session provider placement</td><td class="win-go">Go <span class="muted">(narrow)</span></td><td class="muted">Rust→Go</td><td class="num">R8 · 104m 16s</td><td class="num">R8 · 43m 09s</td><td class="num">2.42×</td><td class="num">46m 08s / 9m 06s</td><td class="num">+347 / +319</td><td class="num">177k / 161k</td><td class="num mono">14 (4/3/3/4) / 17 (5/4/4/4)</td><td class="num mono">0/0/2 · 0/0/0</td><td class="num mono">0/0/3 · 0/0/1</td></tr>
+<tr><td class="mono"><strong>#1847</strong></td><td class="muted">backfill</td><td>Skip pull-only memory rerender</td><td class="win-go">Go <span class="muted">(narrow)</span></td><td class="muted">—</td><td class="num">R8 · 65m 36s</td><td class="num">R8 · 53m 55s</td><td class="num">1.22×</td><td class="num">34m 54s / 11m 52s</td><td class="num">+567 / +596</td><td class="num">128k / 127k</td><td class="num mono">15 (4/4/3/4) / 16 (4/4/4/4)</td><td class="num mono">0/1/0 · 0/0/1</td><td class="num mono">0/0/1 · 0/0/1</td></tr>
+<tr><td class="mono"><strong>#1860</strong></td><td class="muted">backfill</td><td>Record refused refresh tokens</td><td class="win-go">Go <span class="muted">(narrow)</span></td><td class="muted">—</td><td class="num">R8 · 69m 23s</td><td class="num">R8 · 54m 38s</td><td class="num">1.27×</td><td class="num">28m 46s / 22m 53s</td><td class="num">+949 / +840</td><td class="num">186k / 161k</td><td class="num mono">14 (4/4/3/3) / 15 (4/4/3/4)</td><td class="num mono">0/0/2 · 0/0/4</td><td class="num mono">0/1/3 · 0/1/2</td></tr>
+<tr><td class="mono"><strong>#1869</strong></td><td class="muted">backfill</td><td>Dedupe image refresh warnings</td><td class="win-rust">Rust <span class="muted">(narrow)</span></td><td class="muted">—</td><td class="num">R8 · 58m 54s</td><td class="num">clean 8r · 53m 47s</td><td class="num">1.09×</td><td class="num">26m 51s / 24m 55s</td><td class="num">+443 / +351</td><td class="num">144k / 119k</td><td class="num mono">16 (4/4/4/4) / 15 (4/4/3/4)</td><td class="num mono">0/0/0 · 0/0/0</td><td class="num mono">0/0/1 · 0/1/0</td></tr>
+<tr><td class="mono"><strong>#1868</strong></td><td class="muted">backfill</td><td>Stalled live-sync keeps sync slot</td><td class="win-go">Go <span class="muted">(narrow)</span></td><td class="muted">Tie→Go</td><td class="num">R8 · 96m 08s</td><td class="num">clean 3r · 42m 40s</td><td class="num">2.25×</td><td class="num">48m 28s / 8m 05s</td><td class="num">+638 / +135</td><td class="num">106k / 50k</td><td class="num mono">15 (4/3/4/4) / 17 (4/5/4/4)</td><td class="num mono">0/0/1 · 0/0/0</td><td class="num mono">0/0/0 · 0/0/2</td></tr>
+<tr><td class="mono"><strong>#1880</strong></td><td class="muted">backfill</td><td>Pre-create .git/modules (Codex)</td><td class="win-go win-clear">Go <span class="muted">(clear)</span></td><td class="muted">—</td><td class="num">clean 8r · 41m 50s</td><td class="num">clean 6r · 34m 27s</td><td class="num">1.21×</td><td class="num">21m 16s / 21m 42s</td><td class="num">+261 / +128</td><td class="num">67k / 54k</td><td class="num mono">14 (4/3/4/3) / 18 (5/4/4/5)</td><td class="num mono">0/0/0 · 0/0/0</td><td class="num mono">0/0/1 · 0/0/0</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>6. Compliance, Confounders &amp; Operational Takeaways</h2>
+  <div class="two-col">
+    <div class="note-box">
+      <h3>Compliance audit (100% clean)</h3>
+      <ul>
+        <li><strong>Workers:</strong> 72/72 <code>subtle</code> on <code>gpt-6.1-terra:xhigh</code> (39 R, 33 G); 12/12 <code>straightforward</code> on <code>gpt-6-luna:xhigh</code> (4 R, 8 G); 4 single-turn built-in <code>oracle</code> calls on <code>gpt-6.2-astra:xhigh</code> (3 R, 1 G).</li>
+        <li><strong>Reviewers:</strong> 516/516 on <code>gpt-6.2-sol:low</code> + <code>gpt-6.1-terra:high</code> (135 pairs R incl. 1 incomplete rerun; 123 pairs G incl. 2 incomplete reruns).</li>
+        <li><strong>Judges:</strong> 17/17 <code>opus:high</code> (<code>554.6k</code> output tokens, median wall <code>6m 25s</code>), verified <code>subagent_count = 0</code> on every judge.</li>
+        <li><strong>Hygiene:</strong> 0 Bedrock tokens, 0 non-baseline cross-language edits, 0 dirty/stashed trees, 0 build-cache <code>EROFS</code> errors.</li>
+      </ul>
+    </div>
+    <div class="note-box">
+      <h3>Actionable takeaways</h3>
+      <ol>
+        <li><strong>Pair fast Go unit tests with one real wiring test</strong> on cross-boundary lifecycle or projection tickets (would have caught both missed Go P1s and <code>#1869</code>’s Docker stderr key).</li>
+        <li><strong>Watch dual-review diminishing returns past R3–R6:</strong> 26/34 arms ran to R8 churning on minor edge cases while <code>2 P1 + 8 P2</code> real contract bugs slipped past—two of them on <code>clean</code> arms.</li>
+        <li><strong>Keep v1’s tiny static guardrails:</strong> explicit handling on <code>core.HarnessKind</code> / non-panicking <code>Pin</code>, explicit error-vs-absent credential returns, and <code>GOOS=windows</code> compile checks.</li>
+        <li><strong>Track two observability fixes:</strong> <code>session_provider_cost</code> resets on worker restart, and <code>turn_review_state.declined_findings</code> wipes upon transitioning to <code>clean</code> (recovered from transcripts for 16/17 pairs; documented for <code>#1808</code> Rust’s 4 accepted overrides).</li>
+      </ol>
+    </div>
+  </div>
+
+  <footer>
+    Generated directly from <code>bench/v2/ledger.json</code>, <code>bench/v2/judges.json</code>, <code>bench/v2/eval/pairs/*/verdict.json</code>, and read-only daemon telemetry (<code>v2_summary.json</code>). Right-censoring at round 8 (<code>15/17</code> Rust vs. <code>11/17</code> Go) understates total merge-clean cost more heavily for Rust. Baseline <code>origin/master</code> remained at <code>f04d8fee9</code>, exposing <code>go/internal/core/test_hooks.go</code> from <code>ce3902f4c</code> on 5 Rust round-1 reviews (all cleanly overridden as <code>baseline_artifact</code>). Two late round-6 Rust cards (<code>#1860</code>, <code>#1868</code>) lacked <code>review_checkin: true</code> and required replacement gate cards (waits excluded from net wall).
+  </footer>
+</main>
+<script>
+(() => {
+  const tbl = document.getElementById('pairs-table');
+  if (!tbl) return;
+  const tbody = tbl.tBodies[0];
+  let asc = true, last = -1;
+  const parse = (s) => {
+    const m = s.match(/(\d+)m\s+(\d+)s/);
+    if (m) return +m[1] * 60 + +m[2];
+    const n = s.replace(/[^0-9.-]+/g, '');
+    return n !== '' && !isNaN(+n) && /^[#+-]?\d/.test(s.trim()) ? +n : s.trim().toLowerCase();
+  };
+  tbl.querySelectorAll('th.sortable').forEach((th) => {
+    th.addEventListener('click', () => {
+      const k = +th.dataset.k;
+      asc = last === k ? !asc : true;
+      last = k;
+      const rows = Array.from(tbody.rows);
+      rows.sort((a, b) => {
+        const va = parse(a.cells[k].textContent), vb = parse(b.cells[k].textContent);
+        const d = typeof va === 'number' && typeof vb === 'number' ? va - vb : String(va).localeCompare(String(vb));
+        return asc ? d : -d;
+      });
+      rows.forEach((r) => tbody.appendChild(r));
+    });
+  });
+})();
+</script>
+</body>
+</html>
