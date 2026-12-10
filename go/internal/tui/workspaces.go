@@ -20,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -55,7 +56,7 @@ func (e *WorkspaceDraftEntry) sessionLabel() string {
 	case e.SessionID != nil:
 		return *e.SessionID
 	}
-	return "unattached"
+	return l10n.Tc("draft with no session", "unattached")
 }
 
 // compactTime is the save time in local time (Rust's chrono::Local, even
@@ -178,8 +179,7 @@ const (
 )
 
 // WorkspaceMutation is the background operation the manager is waiting on.
-// The values are the Rust variant names, which is how the busy row prints
-// them (Rust's Debug).
+// The values are the Rust variant names.
 type WorkspaceMutation string
 
 const (
@@ -191,6 +191,27 @@ const (
 	WorkspaceMutationDiscard    WorkspaceMutation = "Discard"
 	WorkspaceMutationDiscardAll WorkspaceMutation = "DiscardAll"
 )
+
+// progress is what the manager's busy row says while m runs. The English
+// names the operation as Rust's Debug printed it.
+func (m WorkspaceMutation) progress() string {
+	switch m {
+	case WorkspaceMutationClose:
+		return l10n.T("Working: deleting workspace")
+	case WorkspaceMutationLoad:
+		return l10n.T("Working: Load")
+	case WorkspaceMutationCreate:
+		return l10n.T("Working: Create")
+	case WorkspaceMutationRename:
+		return l10n.T("Working: Rename")
+	case WorkspaceMutationRecover:
+		return l10n.T("Working: Recover")
+	case WorkspaceMutationDiscard:
+		return l10n.T("Working: Discard")
+	default:
+		return l10n.T("Working: DiscardAll")
+	}
+}
 
 // WorkspaceManager is the state for the workspace manager. It only stores a
 // snapshot and drafts; all filesystem/database work is requested through
@@ -395,40 +416,40 @@ func (m *WorkspaceManager) actions() []chat.ButtonSpec[WorkspaceControl] {
 	case WorkspaceManagerViewList:
 		selected := m.selectedEntry()
 		actions := []chat.ButtonSpec[WorkspaceControl]{
-			button(WorkspaceControlNew, "New workspace", ready),
-			button(WorkspaceControlRename, "Rename", ready && selected != nil),
-			button(WorkspaceControlDelete, "Delete…", ready && selected != nil),
+			button(WorkspaceControlNew, l10n.T("New workspace"), ready),
+			button(WorkspaceControlRename, l10n.T("Rename"), ready && selected != nil),
+			button(WorkspaceControlDelete, l10n.T("Delete…"), ready && selected != nil),
 		}
 		if selected != nil && len(selected.Drafts) > 0 {
-			actions = append(actions, button(WorkspaceControlDrafts, "Drafts", ready))
+			actions = append(actions, button(WorkspaceControlDrafts, l10n.T("Drafts"), ready))
 		}
 		// Opening a workspace needs no details: it stays available while
 		// the details load runs or failed, but not while a mutation is in
 		// flight.
 		openable := selected != nil && (m.busy == nil || *m.busy == WorkspaceMutationLoad)
-		return append(actions, button(WorkspaceControlOpen, "Open", openable))
+		return append(actions, button(WorkspaceControlOpen, l10n.T("Open"), openable))
 	case WorkspaceManagerViewCreate:
 		return []chat.ButtonSpec[WorkspaceControl]{
-			button(WorkspaceControlCancel, "Cancel", dismiss),
-			button(WorkspaceControlBack, "Back", dismiss),
-			button(WorkspaceControlCreate, "Create", ready),
+			button(WorkspaceControlCancel, l10n.T("Cancel"), dismiss),
+			button(WorkspaceControlBack, l10n.T("Back"), dismiss),
+			button(WorkspaceControlCreate, l10n.T("Create"), ready),
 		}
 	case WorkspaceManagerViewRename:
 		return []chat.ButtonSpec[WorkspaceControl]{
-			button(WorkspaceControlCancel, "Cancel", dismiss),
-			button(WorkspaceControlBack, "Back", dismiss),
-			button(WorkspaceControlSave, "Save", ready),
+			button(WorkspaceControlCancel, l10n.T("Cancel"), dismiss),
+			button(WorkspaceControlBack, l10n.T("Back"), dismiss),
+			button(WorkspaceControlSave, l10n.T("Save"), ready),
 		}
 	case WorkspaceManagerViewClose:
 		if m.busy != nil && *m.busy == WorkspaceMutationClose {
 			return []chat.ButtonSpec[WorkspaceControl]{
-				button(WorkspaceControlContinueWorking, "Continue working", true),
-				button(WorkspaceControlCancelClose, "Cancel deletion", true),
+				button(WorkspaceControlContinueWorking, l10n.T("Continue working"), true),
+				button(WorkspaceControlCancelClose, l10n.T("Cancel deletion"), true),
 			}
 		}
 		return []chat.ButtonSpec[WorkspaceControl]{
-			button(WorkspaceControlCancel, "Cancel", dismiss),
-			button(WorkspaceControlConfirmClose, "Delete workspace", ready),
+			button(WorkspaceControlCancel, l10n.T("Cancel"), dismiss),
+			button(WorkspaceControlConfirmClose, l10n.T("Delete workspace"), ready),
 		}
 	default:
 		var drafts []WorkspaceDraftEntry
@@ -438,12 +459,12 @@ func (m *WorkspaceManager) actions() []chat.ButtonSpec[WorkspaceControl] {
 		recovering := m.busy != nil && *m.busy == WorkspaceMutationRecover
 		recoverable := m.selectedDraft >= 0 && m.selectedDraft < len(drafts) && drafts[m.selectedDraft].SessionID != nil
 		actions := []chat.ButtonSpec[WorkspaceControl]{
-			button(WorkspaceControlBack, "Back", dismiss || recovering),
-			button(WorkspaceControlRecover, "Recover", ready && recoverable),
-			button(WorkspaceControlDiscard, "Discard", ready && len(drafts) > 0),
+			button(WorkspaceControlBack, l10n.T("Back"), dismiss || recovering),
+			button(WorkspaceControlRecover, l10n.T("Recover"), ready && recoverable),
+			button(WorkspaceControlDiscard, l10n.T("Discard"), ready && len(drafts) > 0),
 		}
 		if len(drafts) > 1 {
-			actions = append(actions, button(WorkspaceControlDiscardAll, "Discard all", ready))
+			actions = append(actions, button(WorkspaceControlDiscardAll, l10n.T("Discard all"), ready))
 		}
 		return actions
 	}
@@ -728,7 +749,7 @@ func (d *DashboardState) SelectWorkspaceIndex(index int) DashboardAction {
 func (d *DashboardState) beginWorkspaceCommand(close bool) DashboardAction {
 	active := *d.activeWorkspaceID.Get()
 	if active == nil {
-		d.SetNotice("No active workspace")
+		d.SetNotice(l10n.T("No active workspace"))
 		return DashboardActionNone{}
 	}
 	workspaceID := *active
@@ -935,7 +956,7 @@ func (d *DashboardState) FinishWorkspaceManagement(generation uint64, entries []
 			manager.openSelectedCommand(pending.close)
 			manager.openedByShortcut = true
 		} else {
-			message := "The workspace no longer exists."
+			message := l10n.T("The workspace no longer exists.")
 			manager.error = &message
 		}
 	}
@@ -971,7 +992,7 @@ func (d *DashboardState) handleWorkspaceManagerEvent(event tea.Msg) DashboardAct
 	case chat.InteractionCancel[WorkspaceControl]:
 		if manager.busy != nil && *manager.busy == WorkspaceMutationClose {
 			d.CancelModal()
-			d.SetNotice("Deleting workspace in the background; reopen Delete workspace to cancel.")
+			d.SetNotice(l10n.T("Deleting workspace in the background; reopen Delete workspace to cancel."))
 			break
 		}
 		if manager.busy != nil && *manager.busy == WorkspaceMutationRecover {
@@ -1033,7 +1054,7 @@ func (d *DashboardState) handleWorkspaceManagerEvent(event tea.Msg) DashboardAct
 			manager.openSelectedCommand(false)
 		case control == WorkspaceControlContinueWorking:
 			d.CancelModal()
-			d.SetNotice("Deleting workspace in the background; reopen Delete workspace to cancel.")
+			d.SetNotice(l10n.T("Deleting workspace in the background; reopen Delete workspace to cancel."))
 		case control == WorkspaceControlCancelClose:
 			if view, ok := manager.view.(WorkspaceManagerViewClose); ok {
 				return DashboardActionCancelWorkspaceClose{WorkspaceID: view.WorkspaceID}
@@ -1103,7 +1124,7 @@ func (d *DashboardState) workspaceManagerMutation(mutation WorkspaceMutation) Da
 	case WorkspaceMutationCreate:
 		name := strings.TrimSpace(manager.name.Value())
 		if name == "" {
-			message := "Workspace name cannot be empty."
+			message := l10n.T("Workspace name cannot be empty.")
 			manager.error = &message
 			return DashboardActionNone{}
 		}
@@ -1115,7 +1136,7 @@ func (d *DashboardState) workspaceManagerMutation(mutation WorkspaceMutation) Da
 		}
 		name := strings.TrimSpace(manager.name.Value())
 		if name == "" {
-			message := "Workspace name cannot be empty."
+			message := l10n.T("Workspace name cannot be empty.")
 			manager.error = &message
 			return DashboardActionNone{}
 		}
@@ -1137,13 +1158,13 @@ func (d *DashboardState) workspaceManagerMutation(mutation WorkspaceMutation) Da
 	case WorkspaceMutationRecover:
 		entry := manager.viewedEntry()
 		if entry == nil || manager.selectedDraft < 0 || manager.selectedDraft >= len(entry.Drafts) {
-			message := "This workspace has no detached drafts."
+			message := l10n.T("This workspace has no detached drafts.")
 			manager.error = &message
 			return DashboardActionNone{}
 		}
 		draft := entry.Drafts[manager.selectedDraft]
 		if draft.SessionID == nil {
-			message := "This draft has no associated session."
+			message := l10n.T("This draft has no associated session.")
 			manager.error = &message
 			return DashboardActionNone{}
 		}
@@ -1234,7 +1255,7 @@ func workspaceTabClick(dashboard *DashboardState, column, row int) DashboardActi
 	return DashboardActionSelectWorkspace{WorkspaceID: *workspaceID}
 }
 
-const workspacesTitle = " Workspaces "
+const workspacesTitle l10n.Text = "Workspaces"
 
 // borderCornerCells is the two rounded corners a bordered title row cannot
 // draw into.
@@ -1324,7 +1345,7 @@ func renderWorkspaceTabs(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 	paneArea := area
 	dashboard.workspacePaneArea = &paneArea
 	focused := dashboard.Focus() == FocusWorkspaces
-	title := chat.LineFrom(chat.StyledSpan(workspacesTitle, chat.Title(focused)))
+	title := chat.LineFrom(chat.StyledSpan(" "+workspacesTitle.T()+" ", chat.Title(focused)))
 	// The product mark and name sit beside the build number on the right;
 	// the version keeps its muted, non-bold stamp style.
 	stamp := chat.LineFrom(
@@ -1362,16 +1383,23 @@ func renderWorkspaceTabs(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 		dashboard.workspaceScrollbar.Clear()
 		chain := dashboard.subagentWorkspaceChain()
 		segments := make([]string, 0, len(chain))
+		// deepestTitle is the deepest parent's title without the reviewers
+		// prefix, which a sidebar too narrow for the prefix shows instead.
+		deepestTitle := ""
 		for _, workspace := range chain {
 			title := workspace.ParentID
 			if session := dashboard.state.Get().Sessions.GetShared(workspace.ParentID); session != nil {
 				title = session.ListedTitle()
 			}
 			title = strings.Join(strings.Fields(title), " ")
+			deepestTitle = title
 			if workspace.Kind == core.SubagentKindReviewer {
-				title = "Reviewers · " + title
+				title = l10n.F("Reviewers · %s", title)
 			}
 			segments = append(segments, title)
+		}
+		if !dashboard.ReviewersWorkspaceOpen() && len(segments) > 0 {
+			deepestTitle = segments[len(segments)-1]
 		}
 		closeWidth := min(3, inner.Dx())
 		closeArea := uv.Rect(max(inner.Max.X-closeWidth, 0), inner.Min.Y, closeWidth, 1)
@@ -1380,8 +1408,8 @@ func renderWorkspaceTabs(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 		frame.RenderWidget(
 			chat.NewParagraph(chat.RawText(workspaceBreadcrumb(
 				segments,
+				deepestTitle,
 				labelArea.Dx(),
-				dashboard.ReviewersWorkspaceOpen(),
 			))).WithStyle(chat.Selection(true)),
 			labelArea,
 		)
@@ -1519,7 +1547,10 @@ func workspaceTabLine(name string, badge *chat.Span, width int, style chat.Style
 	)
 }
 
-func workspaceBreadcrumb(segments []string, width int, reviewers bool) string {
+// workspaceBreadcrumb is the path of parents down to the deepest, elided from
+// the top to fit width; deepestTitle is the deepest segment as it reads when
+// even it alone does not fit.
+func workspaceBreadcrumb(segments []string, deepestTitle string, width int) string {
 	const separator = " › "
 	const elided = "… › "
 	if len(segments) == 0 {
@@ -1531,10 +1562,6 @@ func workspaceBreadcrumb(segments []string, width int, reviewers bool) string {
 		padding = " "
 	}
 	available := width - 2*len(padding)
-	deepestTitle := deepest
-	if reviewers {
-		deepestTitle = strings.TrimPrefix(deepest, "Reviewers · ")
-	}
 	for index := range segments {
 		prefix := ""
 		if index > 0 {
@@ -1568,15 +1595,15 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 	var title string
 	switch dialog.view.(type) {
 	case WorkspaceManagerViewList:
-		title = " Workspaces "
+		title = workspacesTitle.T()
 	case WorkspaceManagerViewCreate:
-		title = " Workspaces · New "
+		title = l10n.T("Workspaces · New")
 	case WorkspaceManagerViewRename:
-		title = " Workspaces · Rename "
+		title = l10n.T("Workspaces · Rename")
 	case WorkspaceManagerViewClose:
-		title = " Workspaces · Delete "
+		title = l10n.T("Workspaces · Delete")
 	default:
-		title = " Workspaces · Drafts "
+		title = l10n.T("Workspaces · Drafts")
 	}
 	inner := chat.RectInner(popup, chat.Margin{Horizontal: 1, Vertical: 1})
 	if inner.Dy() < 5 {
@@ -1594,9 +1621,9 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 	var message string
 	switch {
 	case dialog.loading && len(dialog.entries) == 0:
-		message = "Loading workspaces" + chat.ThemeGlyphs().Ellipsis
+		message = l10n.T("Loading workspaces") + chat.ThemeGlyphs().Ellipsis
 	case dialog.loading:
-		message = "Loading details" + chat.ThemeGlyphs().Ellipsis
+		message = l10n.T("Loading details") + chat.ThemeGlyphs().Ellipsis
 	case dialog.error != nil:
 		message = *dialog.error
 	case dialog.success != nil:
@@ -1604,28 +1631,28 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 	default:
 		switch dialog.view.(type) {
 		case WorkspaceManagerViewList:
-			message = "Enter opens the selected workspace · Tab moves between controls"
+			message = l10n.T("Enter opens the selected workspace · Tab moves between controls")
 		// Esc from a page leaves it for the list, unless the page was opened
 		// by its shortcut, which never showed the list (B-11).
 		case WorkspaceManagerViewCreate:
-			message = "Enter creates the workspace · Esc returns to the list"
+			message = l10n.T("Enter creates the workspace · Esc returns to the list")
 		case WorkspaceManagerViewRename:
 			if dialog.leavesToDashboard() {
-				message = "Enter saves the new name · Esc cancels"
+				message = l10n.T("Enter saves the new name · Esc cancels")
 			} else {
-				message = "Enter saves the new name · Esc returns to the list"
+				message = l10n.T("Enter saves the new name · Esc returns to the list")
 			}
 		case WorkspaceManagerViewClose:
 			if busyIs(WorkspaceMutationClose) {
-				message = "Suspending sessions · Esc returns to the dashboard"
+				message = l10n.T("Suspending sessions · Esc returns to the dashboard")
 			} else {
-				message = "Confirm deleting the workspace · Esc cancels"
+				message = l10n.T("Confirm deleting the workspace · Esc cancels")
 			}
 		default:
 			if busyIs(WorkspaceMutationRecover) {
-				message = "Recovering draft · Esc closes this dialog"
+				message = l10n.T("Recovering draft · Esc closes this dialog")
 			} else {
-				message = "Select a draft to recover or discard · Esc returns to the list"
+				message = l10n.T("Select a draft to recover or discard · Esc returns to the list")
 			}
 		}
 	}
@@ -1643,21 +1670,27 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 	columns := form.SplitActions(rows[1], dialog.actions())
 	dismissEnabled := dialog.busy == nil || busyIs(WorkspaceMutationLoad) || busyIs(WorkspaceMutationClose) ||
 		busyIs(WorkspaceMutationRecover)
-	titleLine := dismissibleModalTitle(&form.Form, popup, strings.TrimSpace(title), chat.Title(true), dismissEnabled)
+	titleLine := dismissibleModalTitle(&form.Form, popup, title, chat.Title(true), dismissEnabled)
 	frame.RenderWidget(chat.Modal().WithTitle(titleLine), popup)
 	switch view := dialog.view.(type) {
 	case WorkspaceManagerViewList:
 		renderManagerList(frame, columns, dialog, form)
 	case WorkspaceManagerViewCreate:
-		renderManagerNameView(frame, columns, dialog, form, "New workspace name:", WorkspaceControlCreate, "Create")
+		renderManagerNameView(frame, columns, dialog, form, l10n.T("New workspace name:"))
 	case WorkspaceManagerViewRename:
-		renderManagerNameView(frame, columns, dialog, form, "Workspace name:", WorkspaceControlSave, "Save")
+		renderManagerNameView(frame, columns, dialog, form, l10n.T("Workspace name:"))
 	case WorkspaceManagerViewClose:
-		sessions := counted(view.SessionCount, "session", "sessions")
-		drafts := counted(view.DraftCount, "saved draft", "saved drafts")
-		text := fmt.Sprintf(
-			"Delete %s?\n\nSuspend %s and stop their sub-agents.\nResumable histories are preserved.\nDiscard %s and any unsent composer text.\nRemove this workspace after all sessions are suspended.",
-			core.RustDebugString(view.WorkspaceName), sessions, drafts,
+		suspend := l10n.Count(view.SessionCount,
+			"Suspend %d session and stop their sub-agents.",
+			"Suspend %d sessions and stop their sub-agents.",
+			view.SessionCount)
+		discard := l10n.Count(view.DraftCount,
+			"Discard %d saved draft and any unsent composer text.",
+			"Discard %d saved drafts and any unsent composer text.",
+			view.DraftCount)
+		text := l10n.F(
+			"Delete %s?\n\n%s\nResumable histories are preserved.\n%s\nRemove this workspace after all sessions are suspended.",
+			core.RustDebugString(view.WorkspaceName), suspend, discard,
 		)
 		frame.RenderWidget(chat.NewParagraph(chat.RawText(text)).WithWrap(chat.Wrap{Trim: false}), columns.Body)
 		form.RenderActionsStacked(frame, columns.Actions, dialog.actions(), chat.ColumnAlignRight)
@@ -1666,11 +1699,7 @@ func renderWorkspaceManager(frame *chat.Frame, area uv.Rectangle, dialog *Worksp
 	}
 	busy := ""
 	if dialog.busy != nil {
-		if *dialog.busy == WorkspaceMutationClose {
-			busy = "Working: deleting workspace"
-		} else {
-			busy = "Working: " + string(*dialog.busy)
-		}
+		busy = dialog.busy.progress()
 	}
 	frame.RenderWidget(chat.NewParagraph(chat.RawText(busy)).WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)), rows[2])
 	var initial WorkspaceControl
@@ -1697,17 +1726,17 @@ func renderManagerList(frame *chat.Frame, columns chat.ColumnSplit, dialog *Work
 	for _, entry := range dialog.entries {
 		current := ""
 		if dialog.activeWorkspaceID != nil && *dialog.activeWorkspaceID == entry.Workspace.ID {
-			current = "  Current"
+			current = "  " + l10n.Tc("current workspace", "Current")
 		}
-		sessions := counted(entry.Workspace.SessionCount, "session", "sessions")
+		sessions := l10n.Count(entry.Workspace.SessionCount, "%d session", "%d sessions", entry.Workspace.SessionCount)
 		drafts := ""
 		if len(entry.Drafts) > 0 {
-			drafts = "  " + counted(len(entry.Drafts), "draft", "drafts")
+			drafts = "  " + l10n.Count(len(entry.Drafts), "%d draft", "%d drafts", len(entry.Drafts))
 		}
 		items = append(items, chat.RawLine(entry.Workspace.Name+current+"  "+sessions+drafts))
 	}
 	if len(items) == 0 {
-		frame.RenderWidget(chat.NewParagraph(chat.RawText("No workspaces.")), body)
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(l10n.T("No workspaces."))), body)
 		form.Register(WorkspaceControlList, chat.ControlKindChoiceList{Len: 0, Selected: 0}, body, false)
 	} else {
 		chat.ChoiceListRender(frame, body, items, dialog.selected, &form.Form, WorkspaceControlList)
@@ -1715,7 +1744,7 @@ func renderManagerList(frame *chat.Frame, columns chat.ColumnSplit, dialog *Work
 	form.RenderActionsStacked(frame, actions, dialog.actions(), chat.ColumnAlignRight)
 }
 
-func renderManagerNameView(frame *chat.Frame, columns chat.ColumnSplit, dialog *WorkspaceManager, form *chat.Dialog[WorkspaceControl], label string, submit WorkspaceControl, submitLabel string) {
+func renderManagerNameView(frame *chat.Frame, columns chat.ColumnSplit, dialog *WorkspaceManager, form *chat.Dialog[WorkspaceControl], label string) {
 	body, actions := columns.Body, columns.Actions
 	field := uv.Rect(body.Min.X, body.Min.Y, body.Dx(), 1)
 	labelWidth := chat.RawLine(label).Width() + 1
@@ -1751,7 +1780,7 @@ func renderManagerDrafts(frame *chat.Frame, columns chat.ColumnSplit, dialog *Wo
 		drafts = append(drafts, chat.RawLine(truncateToCells(row, max(list.Dx()-2, 0), TruncatePlain)))
 	}
 	if len(drafts) == 0 {
-		frame.RenderWidget(chat.NewParagraph(chat.RawText("No detached drafts.")), body)
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(l10n.T("No detached drafts."))), body)
 		form.Register(WorkspaceControlDraftList, chat.ControlKindChoiceList{Len: 0, Selected: 0}, body, false)
 	} else {
 		chat.ChoiceListRender(frame, list, drafts, dialog.selectedDraft, &form.Form, WorkspaceControlDraftList)

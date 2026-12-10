@@ -19,6 +19,7 @@ The first milestone is visible on its own: set `language = "fr"` in `config.toml
 - [ ] Milestone 3: labels in `go/internal/core` and `go/internal/wiretypes` that the terminal renders, plus counts, durations, relative times and dates.
 - [ ] Milestone 4: the `mj` command line (help text and runtime messages).
 - [ ] Milestone 5: the web viewer and the desktop wrapper.
+- [ ] After Milestones 2 and 5 land: catch forgotten text. Extend both checkers to flag a plain string literal passed to a call that draws text (Go: `SetNotice`, `RawLine`, `RawText`, `StyledSpan`, `StyledLine`, button and field labels; web: JSX text and `aria-label`, `title`, `placeholder` attributes), and add one pseudo-language golden of the main dashboard and of the web shell, where every translated message is marked so any unmarked English on screen stands out.
 - [ ] Milestone 6: text the daemon writes for a person (refusals, notices, setup checks, transcript system lines).
 - [ ] Milestone 7: turn on automatic detection for the finished languages; add further languages.
 
@@ -101,6 +102,10 @@ The first milestone is visible on its own: set `language = "fr"` in `config.toml
 
 - Decision: the daemon's own sentences are worded per client from the client's `Accept-Language` header, not by changing what the API sends.
   Rationale: the response and feed shapes stay the same, an older client keeps reading English with no compatibility path, and the daemon already has per-client translators for the web settings pages. Only text stored for later needs a new stored form. An earlier draft of this plan proposed sending each message and its values over the wire for the client to word; that would have changed every response shape for no gain.
+  Date/Author: 2026-12-10, Claude.
+
+- Decision: translation quality and coverage are checked at a small team's level: the completeness checks already in CI, a lint for forgotten text, and one pseudo-language render per surface. No translation-management service, no per-entry review state; the owner reviews French, Spanish and Portuguese by reading the catalogs and the screens, and corrections go into the catalogs and the glossary.
+  Rationale: the owner asked for what suits a small team. Agents write translations in the same commit as the English, so the heavier practice of larger projects (a translation platform, vendor reviewers, string freezes) would add process without adding a reviewer.
   Date/Author: 2026-12-10, Claude.
 
 - Decision: Portuguese ships as Brazilian Portuguese (`pt-BR`) first.
