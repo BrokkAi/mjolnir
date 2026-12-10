@@ -3,6 +3,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -800,6 +801,304 @@ func TestCommitReportsSuccessWhenRenderFailsAfterRename(t *testing.T) {
 		return strings.Contains(line, "project") && strings.Contains(line, "project memory render failed after the commit")
 	}) {
 		t.Fatalf("warnings = %q", warnings)
+	}
+}
+
+func TestCanonicalRenderPreservesUnchangedDocumentsAcrossCommits(t *testing.T) {
+	if !executableMemoSupported {
+		t.Skip("file identities are unsupported")
+	}
+	root := filepath.Join(memoryRenderTempDir(t), "project/memory")
+	state := mustMemory(ReadCanonicalState(root))
+	tree := memorySnapshotOf(map[string]string{"/keep.md": "keep", "/edit.md": "old", "/nested/gone.md": "gone", "/other/keep.md": "other"})
+	commitMemoryRender(t, root, &state, &tree, "initial")
+	before := memoryRenderIdentities(t, root, tree)
+	manifestPath := mustMemory(renderManifestFile(root))
+	manifestBefore := mustMemory(os.ReadFile(manifestPath))
+	manifestInfo := mustMemory(os.Lstat(manifestPath))
+	state = mustMemory(ReadCanonicalState(root))
+	commitMemoryRender(t, root, &state, &tree, "pull")
+	for path, want := range before {
+		if got := memoryRenderIdentity(t, root, path); got != want {
+			t.Fatalf("pull changed %s identity: got %+v want %+v", path, got, want)
+		}
+	}
+	if got := mustMemory(os.ReadFile(manifestPath)); string(got) != string(manifestBefore) {
+		t.Fatal("pull changed manifest content")
+	}
+	if got := memoryRenderIdentityAt(t, manifestPath); got != executableIdentityFromMetadata(manifestInfo) {
+		t.Fatalf("pull replaced or changed manifest: %+v", got)
+	}
+	state = mustMemory(ReadCanonicalState(root))
+	edited := memorySnapshotOf(maps.Clone(tree.Files))
+	edited.Files["/edit.md"] = "new"
+	edited.Files["/added.md"] = "added"
+	delete(edited.Files, "/nested/gone.md")
+	commitMemoryRender(t, root, &state, &edited, "edit")
+	for _, path := range []string{"/keep.md", "/other/keep.md"} {
+		if got := memoryRenderIdentity(t, root, path); got != before[path] {
+			t.Fatalf("unchanged %s identity = %+v, want %+v", path, got, before[path])
+		}
+	}
+	if got := memoryRenderIdentity(t, root, "/edit.md"); got.inode == before["/edit.md"].inode {
+		t.Fatal("edited file kept its inode")
+	}
+	for path, content := range edited.Files {
+		file := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(path, "/")))
+		if got := readMemoryFixture(t, file); got != content {
+			t.Fatalf("%s = %q", path, got)
+		}
+		if mode := mustMemory(os.Lstat(file)).Mode().Perm(); mode != 0o400 {
+			t.Fatalf("%s mode = %o", path, mode)
+		}
+	}
+	for _, path := range []string{"nested/gone.md", "nested"} {
+		if _, err := os.Lstat(filepath.Join(root, path)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s remains: %v", path, err)
+		}
+	}
+	for _, path := range []string{root, filepath.Join(root, "other")} {
+		if mode := mustMemory(os.Lstat(path)).Mode().Perm(); mode != 0o500 {
+			t.Fatalf("%s mode = %o", path, mode)
+		}
+	}
+}
+
+func commitMemoryRender(t *testing.T, root string, state *CanonicalMemory, tree *ProjectMemorySnapshot, ack string) {
+	t.Helper()
+	if got := mustMemory(CommitCanonical(root, state, "session", tree, &ack)); got != SwapOutcomeSwapped {
+		t.Fatalf("commit outcome = %v", got)
+	}
+}
+
+func memoryRenderIdentityAt(t *testing.T, path string) ExecutableIdentity {
+	t.Helper()
+	return executableIdentityFromMetadata(mustMemory(os.Lstat(path)))
+}
+
+func memoryRenderIdentity(t *testing.T, root, path string) ExecutableIdentity {
+	t.Helper()
+	return memoryRenderIdentityAt(t, filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(path, "/"))))
+}
+
+func memoryRenderIdentities(t *testing.T, root string, tree ProjectMemorySnapshot) map[string]ExecutableIdentity {
+	t.Helper()
+	out := make(map[string]ExecutableIdentity)
+	for path := range tree.Files {
+		out[path] = memoryRenderIdentity(t, root, path)
+	}
+	return out
+}
+
+func TestCanonicalRenderRecoversAfterFailureAndCorruptManifest(t *testing.T) {
+	if !executableMemoSupported {
+		t.Skip("file identities are unsupported")
+	}
+	root := filepath.Join(memoryRenderTempDir(t), "project/memory")
+	state := mustMemory(ReadCanonicalState(root))
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree := memorySnapshotOf(map[string]string{"/a.md": "a", "/sub/b.md": "b"})
+	commitMemoryRender(t, root, &state, &tree, "failed-render")
+	state = mustMemory(ReadCanonicalState(root))
+	if state.Version != tree.Version() {
+		t.Fatalf("canonical version = %v, want %v", state.Version, tree.Version())
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	commitMemoryRender(t, root, &state, &state.Tree, "recovery")
+	for path, content := range tree.Files {
+		if got := readMemoryFixture(t, filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(path, "/")))); got != content {
+			t.Fatalf("%s = %q", path, got)
+		}
+	}
+	before := memoryRenderIdentities(t, root, tree)
+	manifestPath := mustMemory(renderManifestFile(root))
+	if err := os.WriteFile(manifestPath, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state = mustMemory(ReadCanonicalState(root))
+	commitMemoryRender(t, root, &state, &state.Tree, "corrupt")
+	for path, old := range before {
+		if got := memoryRenderIdentity(t, root, path); got.inode == old.inode {
+			t.Fatalf("%s was not rewritten", path)
+		}
+	}
+	var manifest renderManifest
+	if err := json.Unmarshal(mustMemory(os.ReadFile(manifestPath)), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Version != tree.Version() || len(manifest.Files) != len(tree.Files) {
+		t.Fatalf("manifest = %+v", manifest)
+	}
+	for path := range tree.Files {
+		if _, ok := manifest.Files[path]; !ok {
+			t.Fatalf("manifest missing %s", path)
+		}
+	}
+}
+
+func TestCanonicalRenderRepairsPlantedLinkAndExtraFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink privileges differ on Windows")
+	}
+	dir := memoryRenderTempDir(t)
+	root := filepath.Join(dir, "project/memory")
+	state := mustMemory(ReadCanonicalState(root))
+	tree := memorySnapshotOf(map[string]string{"/sub/note.md": "canonical"})
+	commitMemoryRender(t, root, &state, &tree, "initial")
+	sub := filepath.Join(root, "sub")
+	opened := mustMemory(ConfinedDirOpenRoot(sub))
+	if opened == nil {
+		t.Fatal("missing subdirectory")
+	}
+	err := setRenderDirectoryWritable(opened)
+	closeConfinedDir(opened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(dir, "outside")
+	writeMemoryFixture(t, outside, "victim")
+	note := filepath.Join(sub, "note.md")
+	if err := os.Remove(note); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, note); err != nil {
+		t.Fatal(err)
+	}
+	writeMemoryFixture(t, filepath.Join(sub, "extra.md"), "planted")
+	state = mustMemory(ReadCanonicalState(root))
+	commitMemoryRender(t, root, &state, &state.Tree, "repair")
+	if info := mustMemory(os.Lstat(note)); !info.Mode().IsRegular() {
+		t.Fatalf("note mode = %v", info.Mode())
+	}
+	if got := readMemoryFixture(t, note); got != "canonical" {
+		t.Fatalf("note = %q", got)
+	}
+	if got := readMemoryFixture(t, outside); got != "victim" {
+		t.Fatalf("outside = %q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(sub, "extra.md")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("extra file remains: %v", err)
+	}
+	// A document that lost its read permission is inspected without being
+	// opened, and its replacement takes the view's mode, not the stale one.
+	if err := os.Chmod(note, 0); err != nil {
+		t.Fatal(err)
+	}
+	state = mustMemory(ReadCanonicalState(root))
+	commitMemoryRender(t, root, &state, &state.Tree, "unreadable")
+	if mode := mustMemory(os.Lstat(note)).Mode().Perm(); mode != 0o400 {
+		t.Fatalf("note mode = %o", mode)
+	}
+	if got := readMemoryFixture(t, note); got != "canonical" {
+		t.Fatalf("note = %q", got)
+	}
+	// A directory that lost its search permission is repaired before the
+	// render lists it.
+	if err := os.Chmod(sub, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	state = mustMemory(ReadCanonicalState(root))
+	commitMemoryRender(t, root, &state, &state.Tree, "unsearchable")
+	if mode := mustMemory(os.Lstat(sub)).Mode().Perm(); mode != 0o500 {
+		t.Fatalf("sub mode = %o", mode)
+	}
+	if got := readMemoryFixture(t, note); got != "canonical" {
+		t.Fatalf("note = %q", got)
+	}
+	// A writable view rendered over a read-only document stays editable.
+	writable := filepath.Join(dir, "writable")
+	writeMemoryFixture(t, filepath.Join(writable, "sub/note.md"), "stale")
+	for path, mode := range map[string]fs.FileMode{"sub/note.md": 0o400, "sub": 0o500, "": 0o500} {
+		if err := os.Chmod(filepath.Join(writable, path), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RenderMemoryTree(writable, &tree, false); err != nil {
+		t.Fatal(err)
+	}
+	if mode := mustMemory(os.Lstat(filepath.Join(writable, "sub/note.md"))).Mode().Perm(); mode != 0o600 {
+		t.Fatalf("writable note mode = %o", mode)
+	}
+	if mode := mustMemory(os.Lstat(writable)).Mode().Perm(); mode&0o200 == 0 {
+		t.Fatalf("writable root mode = %o", mode)
+	}
+	// A new writable root is owner-only, whatever the umask lets mkdir give.
+	fresh := filepath.Join(dir, "fresh")
+	if err := RenderMemoryTree(fresh, &tree, false); err != nil {
+		t.Fatal(err)
+	}
+	if mode := mustMemory(os.Lstat(fresh)).Mode().Perm(); mode != 0o700 {
+		t.Fatalf("new writable root mode = %o", mode)
+	}
+}
+
+// On a case-insensitive filesystem, "notes" names the "Notes" directory an
+// earlier render made read-only: publishing into it must succeed, and the
+// walk must recognize notes/b.md listed under "Notes". On a case-sensitive
+// one, a case variant is a different, stale file.
+func TestCanonicalRenderPublishesIntoACaseAliasedDirectory(t *testing.T) {
+	dir := memoryRenderTempDir(t)
+	probe := filepath.Join(dir, "probe")
+	writeMemoryFixture(t, probe, "")
+	_, probeErr := os.Lstat(filepath.Join(dir, "PROBE"))
+	root := filepath.Join(dir, "project/memory")
+	state := mustMemory(ReadCanonicalState(root))
+	if probeErr != nil {
+		// Case-sensitive: a stale Notes/b.md beside the document
+		// notes/b.md is a different file and is removed.
+		tree := memorySnapshotOf(map[string]string{"/Notes/a.md": "a", "/notes/b.md": "b"})
+		commitMemoryRender(t, root, &state, &tree, "initial")
+		opened := mustMemory(ConfinedDirOpenRoot(filepath.Join(root, "Notes")))
+		err := setRenderDirectoryWritable(opened)
+		closeConfinedDir(opened)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeMemoryFixture(t, filepath.Join(root, "Notes/b.md"), "stale")
+		state = mustMemory(ReadCanonicalState(root))
+		commitMemoryRender(t, root, &state, &tree, "pull")
+		if _, err := os.Lstat(filepath.Join(root, "Notes/b.md")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("stale Notes/b.md remains: %v", err)
+		}
+		if got := readMemoryFixture(t, filepath.Join(root, "notes/b.md")); got != "b" {
+			t.Fatalf("notes/b.md = %q", got)
+		}
+		return
+	}
+	tree := memorySnapshotOf(map[string]string{"/Notes/a.md": "a"})
+	commitMemoryRender(t, root, &state, &tree, "initial")
+	state = mustMemory(ReadCanonicalState(root))
+	aliased := memorySnapshotOf(map[string]string{"/Notes/a.md": "a", "/notes/b.md": "b"})
+	commitMemoryRender(t, root, &state, &aliased, "aliased")
+	for path, want := range map[string]string{"Notes/a.md": "a", "notes/b.md": "b"} {
+		if got := readMemoryFixture(t, filepath.Join(root, path)); got != want {
+			t.Fatalf("%s = %q", path, got)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		if mode := mustMemory(os.Lstat(filepath.Join(root, "Notes"))).Mode().Perm(); mode != 0o500 {
+			t.Fatalf("Notes mode = %o", mode)
+		}
+	}
+	if !executableMemoSupported {
+		return
+	}
+	// The walk lists b.md under "Notes"; it is the document notes/b.md, not
+	// a stale entry, so a pull-only commit leaves both files alone.
+	before := memoryRenderIdentities(t, root, aliased)
+	state = mustMemory(ReadCanonicalState(root))
+	commitMemoryRender(t, root, &state, &aliased, "pull")
+	for path, want := range before {
+		if got := memoryRenderIdentity(t, root, path); got != want {
+			t.Fatalf("pull changed %s identity: got %+v want %+v", path, got, want)
+		}
 	}
 }
 

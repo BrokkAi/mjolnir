@@ -7,7 +7,8 @@ package core
 
 import (
 	"errors"
-	"strings"
+	"io/fs"
+	"os"
 
 	"golang.org/x/sys/windows"
 )
@@ -25,36 +26,29 @@ func setRenderFileWritable(directory *ConfinedDir, name string) error {
 	return directory.setFileReadonly(name, false)
 }
 
-// finishRenderDirectory marks the visible files read-only.
-func finishRenderDirectory(directory *ConfinedDir) error {
-	entries, err := directory.Entries()
-	if err != nil {
-		return err
+// renderedDirectoryFinished: a directory has no read-only state to restore.
+func renderedDirectoryFinished(*ConfinedDir) (bool, error) { return true, nil }
+
+func finishRenderedDirectory(*ConfinedDir) error { return nil }
+
+// renderedFileMode leaves a published document writable; finishRenderedFile
+// marks it read-only after the rename, which a read-only target would refuse.
+func renderedFileMode(bool) fs.FileMode { return 0o600 }
+
+// finishRenderedFile marks a read-only view's file read-only.
+func finishRenderedFile(directory *ConfinedDir, name string, readOnly bool) error {
+	if !readOnly {
+		return nil
 	}
-	for _, entry := range entries {
-		name := entry.Name
-		if strings.HasPrefix(name, ".") {
-			continue
-		}
-		switch entry.Kind {
-		case EntryKindDirectory:
-			child, err := directory.OpenDir(name)
-			if err != nil {
-				return err
-			}
-			if child != nil {
-				err := finishRenderDirectory(child)
-				closeConfinedDir(child)
-				if err != nil {
-					return err
-				}
-			}
-		case EntryKindFile:
-			if err := directory.setFileReadonly(name, true); err != nil {
-				return err
-			}
-		case EntryKindOther:
-		}
-	}
-	return nil
+	return directory.setFileReadonly(name, true)
+}
+
+// renderedFileStampAt: Windows has no file version identity here (as for
+// executable identities), so the render publishes every document again.
+func renderedFileStampAt(*ConfinedDir, string) (renderedFileStamp, bool, error) {
+	return renderedFileStamp{}, false, nil
+}
+
+func renderedFileStampOf(*os.File) (renderedFileStamp, bool, error) {
+	return renderedFileStamp{}, false, nil
 }

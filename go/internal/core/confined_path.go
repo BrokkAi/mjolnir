@@ -348,12 +348,37 @@ func (d *ConfinedDir) WriteAtomicallyFromReader(name string, reader io.Reader, e
 	default:
 		return 0, PublishErrorFailed{fmt.Errorf("inspect %s: %w", path, err)}
 	}
+	return d.publishThroughTemporary(name, reader, expectedLen, publish, existing, nil)
+}
+
+// writeAtomicallyWithMode is WriteAtomically with PublishReplace, except
+// that the published file gets mode rather than keeping a replaced file's
+// permissions, and inspect sees the synced file before it is published.
+func (d *ConfinedDir) writeAtomicallyWithMode(name string, body []byte, mode fs.FileMode, inspect func(*os.File) error) PublishError {
+	existing, err := lstatAt(d.dir, name)
+	switch {
+	case err == nil && !existing.IsRegular():
+		return PublishErrorNotARegularFile{}
+	case err == nil, errors.Is(err, fs.ErrNotExist):
+	default:
+		return PublishErrorFailed{fmt.Errorf("inspect %s: %w", rustPathPush(d.path, name), err)}
+	}
+	length := uint64(len(body))
+	_, result := d.publishThroughTemporary(name, bytes.NewReader(body), &length, PublishReplace, &mode, inspect)
+	return result
+}
+
+// publishThroughTemporary writes reader to a new temporary file in this
+// directory, giving it permissions existing (owner-only when nil), and
+// publishes it as name, removing the temporary file on any error.
+func (d *ConfinedDir) publishThroughTemporary(name string, reader io.Reader, expectedLen *uint64, publish Publish, existing *fs.FileMode, inspect func(*os.File) error) (uint64, PublishError) {
+	path := rustPathPush(d.path, name)
 	var random [8]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return 0, PublishErrorFailed{fmt.Errorf("generate temporary filename: %w", err)}
 	}
 	temporary := fmt.Sprintf(".%s.%d.%016x.tmp", name, os.Getpid(), binary.LittleEndian.Uint64(random[:]))
-	written, result := d.publish(name, temporary, path, reader, expectedLen, publish, existing)
+	written, result := d.publish(name, temporary, path, reader, expectedLen, publish, existing, inspect)
 	if result != nil {
 		_ = removeAt(d.dir, temporary, false)
 		return 0, result
@@ -361,7 +386,7 @@ func (d *ConfinedDir) WriteAtomicallyFromReader(name string, reader io.Reader, e
 	return written, nil
 }
 
-func (d *ConfinedDir) publish(name, temporary, path string, reader io.Reader, expectedLen *uint64, publish Publish, existing *fs.FileMode) (uint64, PublishError) {
+func (d *ConfinedDir) publish(name, temporary, path string, reader io.Reader, expectedLen *uint64, publish Publish, existing *fs.FileMode, inspect func(*os.File) error) (uint64, PublishError) {
 	file, err := createFileNoFollow(d.dir, temporary)
 	if err != nil {
 		return 0, PublishErrorFailed{fmt.Errorf("create a temporary file for %s: %w", path, err)}
@@ -404,6 +429,11 @@ func (d *ConfinedDir) publish(name, temporary, path string, reader io.Reader, ex
 		}
 		if err := file.Sync(); err != nil {
 			return PublishErrorFailed{fmt.Errorf("sync %s: %w", path, err)}
+		}
+		if inspect != nil {
+			if err := inspect(file); err != nil {
+				return PublishErrorFailed{fmt.Errorf("inspect %s: %w", path, err)}
+			}
 		}
 		return nil
 	}()

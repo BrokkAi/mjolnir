@@ -1026,7 +1026,7 @@ func loadCanonicalLocked(root string) (CanonicalMemory, error) {
 		}
 	}
 	if migrated || preservedLegacy {
-		if err := RenderMemoryTree(root, &state.Tree, true); err != nil {
+		if err := renderCanonicalLocked(root, &state.Tree); err != nil {
 			slog.Warn("project memory render failed after migration",
 				"project", projectMemoryKey(root), "error", err.Error())
 		}
@@ -1300,8 +1300,10 @@ func CommitCanonical(canonicalRoot string, expected *CanonicalMemory, sessionID 
 				return 0, false, err
 			}
 			// The rename is the commit. A later render failure leaves the new
-			// tree in place; the next commit renders it again.
-			if err := RenderMemoryTree(root, tree, true); err != nil {
+			// tree in place; the next commit renders it again. A commit that
+			// only acknowledges a session leaves the version alone, and its
+			// render only checks the view.
+			if err := renderCanonicalLocked(root, tree); err != nil {
 				slog.Warn("project memory render failed after the commit",
 					"project", projectMemoryKey(root), "error", err.Error())
 			}
@@ -2384,17 +2386,37 @@ func pruneEmptyMemoryDirectories(directory *ConfinedDir, changed *bool) error {
 	return nil
 }
 
-// clearRender removes rendered entries through confined handles, which
-// never follow a planted link. A hidden name at the render root stays
-// (redirect metadata lives beside this directory, and a root-level dotfile
-// is not a document). Anything inside a directory the render owns is
-// removed, hidden names included, so a leftover dotfile cannot keep a
+// removeRenderEntry removes one rendered entry through confined handles,
+// which never follow a planted link. A directory is removed with everything
+// in it, hidden names included, so a leftover dotfile cannot keep a
 // directory that a document now needs to replace.
-func clearRender(directory *ConfinedDir) error {
-	return clearRenderEntries(directory, false)
+func removeRenderEntry(directory *ConfinedDir, entry ConfinedEntry) error {
+	switch entry.Kind {
+	case EntryKindDirectory:
+		child, err := directory.OpenDir(entry.Name)
+		if err != nil {
+			return err
+		}
+		if child == nil {
+			return nil
+		}
+		err = clearRenderEntries(child)
+		closeConfinedDir(child)
+		if err != nil {
+			return err
+		}
+		return directory.RemoveDir(entry.Name)
+	case EntryKindFile:
+		if err := setRenderFileWritable(directory, entry.Name); err != nil {
+			return err
+		}
+	case EntryKindOther:
+	}
+	return directory.RemoveFile(entry.Name)
 }
 
-func clearRenderEntries(directory *ConfinedDir, removeHidden bool) error {
+// clearRenderEntries removes every entry in a rendered directory.
+func clearRenderEntries(directory *ConfinedDir) error {
 	if err := setRenderDirectoryWritable(directory); err != nil {
 		return err
 	}
@@ -2403,36 +2425,8 @@ func clearRenderEntries(directory *ConfinedDir, removeHidden bool) error {
 		return err
 	}
 	for _, entry := range entries {
-		name := entry.Name
-		if strings.HasPrefix(name, ".") && !removeHidden {
-			continue
-		}
-		switch entry.Kind {
-		case EntryKindDirectory:
-			child, err := directory.OpenDir(name)
-			if err != nil {
-				return err
-			}
-			if child == nil {
-				continue
-			}
-			err = clearRenderEntries(child, true)
-			closeConfinedDir(child)
-			if err != nil {
-				return err
-			}
-			if err := directory.RemoveDir(name); err != nil {
-				return err
-			}
-		case EntryKindFile, EntryKindOther:
-			if entry.Kind == EntryKindFile {
-				if err := setRenderFileWritable(directory, name); err != nil {
-					return err
-				}
-			}
-			if err := directory.RemoveFile(name); err != nil {
-				return err
-			}
+		if err := removeRenderEntry(directory, entry); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -2488,43 +2482,461 @@ func PrepareMemoryTree(tree *ProjectMemorySnapshot) (PreparedMemoryTree, error) 
 	return PreparedMemoryTree{files: files, paths: paths, tree: *tree}, nil
 }
 
-// Render materializes the prepared tree without rereading the destination.
-// Existing hidden entries are left alone. Set readOnly for the canonical
-// view.
+// Render materializes the prepared tree without reading documents from the
+// destination: every document is published again and every other visible
+// entry is removed. Existing hidden entries at the root are left alone. Set
+// readOnly for a read-only view.
 func (p PreparedMemoryTree) Render(root string, readOnly bool) error {
-	directory, err := ConfinedDirOpenRoot(root)
-	if err != nil {
-		return err
-	}
-	if directory == nil {
-		if directory, err = ConfinedDirCreateRoot(root); err != nil {
-			return err
-		}
-	}
-	defer func() { closeConfinedDir(directory) }()
-	if err := clearRender(directory); err != nil {
-		return err
-	}
-	for _, relative := range p.sortedPaths() {
-		if err := writeDocument(root, &directory, relative, p.files[relative]); err != nil {
-			return err
-		}
-	}
-	if readOnly {
-		return finishRenderDirectory(directory)
-	}
-	return nil
+	_, _, err := p.reconcile(root, readOnly, nil)
+	return err
 }
 
 // RenderMemoryTree materializes a tree without reading documents from the
-// destination. Existing hidden entries are left alone. Set readOnly for the
-// canonical view.
+// destination. Existing hidden entries are left alone. Set readOnly for a
+// read-only view.
 func RenderMemoryTree(root string, tree *ProjectMemorySnapshot, readOnly bool) error {
 	prepared, err := PrepareMemoryTree(tree)
 	if err != nil {
 		return err
 	}
 	return prepared.Render(root, readOnly)
+}
+
+// renderedFileStamp identifies one version of a rendered file: replacing,
+// writing, or changing the permissions of the file changes it.
+type renderedFileStamp struct {
+	Device   uint64   `json:"device"`
+	Inode    uint64   `json:"inode"`
+	Size     uint64   `json:"size"`
+	Modified [2]int64 `json:"modified"`
+	Changed  [2]int64 `json:"changed"`
+	Mode     uint32   `json:"mode"`
+	Links    uint64   `json:"links"`
+}
+
+// renderedFile is one document a canonical render left in the view.
+type renderedFile struct {
+	Digest string            `json:"digest"`
+	Stamp  renderedFileStamp `json:"stamp"`
+}
+
+// renderManifest records what the last canonical render left in the view:
+// the tree version and each document's content digest and file stamp, by
+// virtual path. It is written only after the view is complete.
+type renderManifest struct {
+	Version TreeVersion             `json:"version"`
+	Files   map[string]renderedFile `json:"files"`
+}
+
+// renderManifestFile is beside memory.json, outside the rendered view, and
+// is read and written only under the project lock.
+func renderManifestFile(root string) (string, error) {
+	parent, ok := memoryPathParent(root)
+	if !ok {
+		return "", errors.New("memory store has no project directory")
+	}
+	return filepath.Join(parent, ".memory-render.json"), nil
+}
+
+// readRenderManifest is the last canonical render's manifest, or an empty
+// one when it is missing or cannot be read. An empty manifest trusts no
+// rendered file, so the render publishes every document again.
+// It is opened without following a link or blocking on a special file,
+// either of which is refused like a corrupt manifest.
+func readRenderManifest(root, path string) renderManifest {
+	data, err := readRenderManifestBytes(path)
+	if err == nil && data == nil {
+		return renderManifest{}
+	}
+	var manifest renderManifest
+	if err == nil {
+		err = json.Unmarshal(data, &manifest)
+	}
+	if err != nil {
+		slog.Warn("rendering project memory again in full: its render manifest cannot be read",
+			"project", projectMemoryKey(root), "error", err.Error())
+		return renderManifest{}
+	}
+	return manifest
+}
+
+// readRenderManifestBytes is the manifest's content, or nil when it or its
+// directory is missing.
+func readRenderManifestBytes(path string) ([]byte, error) {
+	parent, ok := memoryPathParent(path)
+	if !ok {
+		return nil, errors.New("render manifest has no directory")
+	}
+	directory, err := ConfinedDirOpenRoot(parent)
+	if err != nil || directory == nil {
+		return nil, err
+	}
+	defer closeConfinedDir(directory)
+	return directory.ReadBytes(filepath.Base(path))
+}
+
+// renderCanonicalLocked brings the read-only canonical view up to date with
+// tree. Called with the project lock held.
+//
+// A document is rewritten only when its content changed or its file no
+// longer has the stamp the last render recorded, so a commit that changes
+// one document writes one file, and a commit that leaves the tree alone
+// (only acknowledging a session) writes nothing: it only checks the stamps.
+// That check is what repairs a view a failed render or an outside edit left
+// behind. The manifest is written after the view is complete; a render that
+// fails part way leaves the previous manifest, whose entries for files the
+// render replaced no longer match, so the next commit finishes the work.
+func renderCanonicalLocked(root string, tree *ProjectMemorySnapshot) error {
+	prepared, err := PrepareMemoryTree(tree)
+	if err != nil {
+		return err
+	}
+	path, err := renderManifestFile(root)
+	if err != nil {
+		return err
+	}
+	previous := readRenderManifest(root, path)
+	files, changed, err := prepared.reconcile(root, true, previous.Files)
+	if err != nil {
+		return err
+	}
+	version := tree.Version()
+	if !changed && previous.Version == version {
+		return nil
+	}
+	encoded, err := projectMemoryMarshalJSON(renderManifest{Version: version, Files: files})
+	if err != nil {
+		return err
+	}
+	return AtomicWrite(path, encoded)
+}
+
+// renderReconciler is one reconcile of a rendered view. Directory paths are
+// relative to the view's root, which is "".
+type renderReconciler struct {
+	prepared *PreparedMemoryTree
+	root     *ConfinedDir
+	readOnly bool
+	trusted  map[string]renderedFile
+	// directories is every directory the tree needs, the root included.
+	directories map[string]struct{}
+	// folded is the documents by lowercased path, for caseAlias.
+	folded map[string][]string
+	// writable is the directories made writable for a change.
+	writable map[string]struct{}
+	// finish is the directories to make read-only again.
+	finish map[string]struct{}
+	// rendered is each document left in place or published, by virtual
+	// path, with its final stamp (only for readOnly).
+	rendered map[string]renderedFile
+	changed  bool
+}
+
+// reconcile makes the view below root hold exactly the prepared documents
+// without reading any document there. A document stays in place only when
+// trusted records its current content digest and its file still has the
+// recorded stamp; every other document is published atomically over the
+// regular file holding its name, so the view never goes missing a document
+// that both trees hold. Every other visible entry is removed through
+// confined handles, so a planted link is removed itself and never followed,
+// and a hidden name stays only at the root. Returns the rendered documents
+// (with stamps only for readOnly) and whether the view changed.
+func (p PreparedMemoryTree) reconcile(root string, readOnly bool, trusted map[string]renderedFile) (map[string]renderedFile, bool, error) {
+	directory, err := ConfinedDirOpenRoot(root)
+	if err != nil {
+		return nil, false, err
+	}
+	created := directory == nil
+	if created {
+		if directory, err = ConfinedDirCreateRoot(root); err != nil {
+			return nil, false, err
+		}
+	}
+	defer func() { closeConfinedDir(directory) }()
+	r := renderReconciler{
+		prepared:    &p,
+		root:        directory,
+		readOnly:    readOnly,
+		trusted:     trusted,
+		directories: map[string]struct{}{"": {}},
+		writable:    map[string]struct{}{},
+		finish:      map[string]struct{}{},
+		rendered:    map[string]renderedFile{},
+		changed:     created,
+	}
+	// A new root has the umask's mode: the walk below makes it writable
+	// (0700) or marks it to finish like any other directory.
+	for relative := range p.files {
+		for parent, ok := memoryPathParent(relative); ok; parent, ok = memoryPathParent(parent) {
+			r.directories[parent] = struct{}{}
+		}
+	}
+	if err := r.walk(directory, ""); err != nil {
+		return nil, false, err
+	}
+	for _, relative := range p.sortedPaths() {
+		if _, ok := r.rendered[p.paths[relative]]; ok {
+			continue
+		}
+		if err := r.publish(relative); err != nil {
+			return nil, false, err
+		}
+	}
+	if readOnly {
+		finish := sortedRelativeMemoryPaths(r.finish)
+		slices.SortStableFunc(finish, func(a, b string) int {
+			return len(PathComponents(b)) - len(PathComponents(a))
+		})
+		for _, relative := range finish {
+			child, err := r.root.OpenDir(relative)
+			if err != nil {
+				return nil, false, err
+			}
+			if child == nil {
+				return nil, false, fmt.Errorf("rendered memory directory %s disappeared", relative)
+			}
+			err = finishRenderedDirectory(child)
+			closeConfinedDir(child)
+			if err != nil {
+				return nil, false, err
+			}
+			r.changed = true
+		}
+	}
+	return r.rendered, r.changed, nil
+}
+
+// walk keeps trusted documents and the directories the tree needs below
+// directory, at relative, and removes every other visible entry.
+func (r *renderReconciler) walk(directory *ConfinedDir, relative string) error {
+	if !r.readOnly {
+		// A writable view lets its user add documents anywhere in it.
+		if err := r.makeWritable(directory, relative); err != nil {
+			return err
+		}
+	} else {
+		finished, err := renderedDirectoryFinished(directory)
+		if err != nil {
+			return err
+		}
+		if !finished {
+			// A directory that lost its search permission cannot be
+			// listed, so its mode is repaired before reading it.
+			if err := r.makeWritable(directory, relative); err != nil {
+				return err
+			}
+		}
+	}
+	entries, err := directory.Entries()
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if relative == "" && strings.HasPrefix(entry.Name, ".") {
+			continue
+		}
+		child := filepath.Join(relative, entry.Name)
+		if content, ok := r.prepared.files[child]; ok && entry.Kind == EntryKindFile {
+			if err := r.keepIfTrusted(directory, child, entry.Name, content); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, ok := r.directories[child]; ok && entry.Kind == EntryKindDirectory {
+			subdirectory, err := directory.OpenDir(entry.Name)
+			if err != nil {
+				return err
+			}
+			if subdirectory == nil {
+				continue
+			}
+			err = r.walk(subdirectory, child)
+			closeConfinedDir(subdirectory)
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if entry.Kind == EntryKindFile {
+			alias, err := r.caseAlias(directory, child, entry.Name)
+			if err != nil {
+				return err
+			}
+			if alias != "" {
+				if err := r.keepIfTrusted(directory, alias, entry.Name, r.prepared.files[alias]); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if err := r.makeWritable(directory, relative); err != nil {
+			return err
+		}
+		if err := removeRenderEntry(directory, entry); err != nil {
+			return err
+		}
+		r.changed = true
+	}
+	return nil
+}
+
+// caseAlias is the document that the file name in directory, at relative,
+// is on a case-insensitive filesystem: a document whose path differs only
+// in letter case and that the filesystem resolves to this same file, with
+// no other link to it. Empty when there is none, so a stale file is
+// removed. The filesystem decides, not a guess at its case rules; where
+// stamps are unavailable (Windows) there is never an alias.
+func (r *renderReconciler) caseAlias(directory *ConfinedDir, relative, name string) (string, error) {
+	if r.folded == nil {
+		r.folded = map[string][]string{}
+		for _, path := range r.prepared.sortedPaths() {
+			key := strings.ToLower(path)
+			r.folded[key] = append(r.folded[key], path)
+		}
+	}
+	candidates := r.folded[strings.ToLower(relative)]
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	stamp, ok, err := renderedFileStampAt(directory, name)
+	if err != nil || !ok || stamp.Links != 1 {
+		return "", err
+	}
+	for _, candidate := range candidates {
+		parent, candidateName := documentLocation(candidate)
+		candidateDirectory, err := openMemoryDirectory(r.root, parent)
+		if err != nil {
+			return "", err
+		}
+		if candidateDirectory == nil {
+			continue
+		}
+		other, found, err := renderedFileStampAt(candidateDirectory, candidateName)
+		closeConfinedDir(candidateDirectory)
+		if err != nil {
+			return "", err
+		}
+		if found && other.Device == stamp.Device && other.Inode == stamp.Inode {
+			return candidate, nil
+		}
+	}
+	return "", nil
+}
+
+// keepIfTrusted records the document at relative as rendered when the
+// manifest names its content and the file still has the recorded stamp.
+func (r *renderReconciler) keepIfTrusted(directory *ConfinedDir, relative, name, content string) error {
+	virtual := r.prepared.paths[relative]
+	previous, ok := r.trusted[virtual]
+	if !ok || previous.Digest != FileContentDigest(content) {
+		return nil
+	}
+	stamp, ok, err := renderedFileStampAt(directory, name)
+	if err != nil || !ok || stamp != previous.Stamp {
+		return err
+	}
+	r.rendered[virtual] = previous
+	return nil
+}
+
+// publish writes the document at relative, creating its missing
+// directories.
+func (r *renderReconciler) publish(relative string) error {
+	parent, name := documentLocation(relative)
+	// Each directory is resolved through the handle of the one above it,
+	// so a permission change lands on the directory the filesystem
+	// actually holds under that name (on a case-insensitive filesystem,
+	// "notes" may be the "Notes" the walk kept), whatever the walk saw.
+	directory, err := r.root.OpenDir("")
+	if err != nil {
+		return err
+	}
+	defer func() { closeConfinedDir(directory) }()
+	current := ""
+	for _, part := range PathComponents(parent) {
+		child, err := directory.OpenDir(part)
+		if err != nil {
+			return err
+		}
+		if child == nil {
+			if err := r.makeWritable(directory, current); err != nil {
+				return err
+			}
+			if child, err = directory.CreateDirAll(part); err != nil {
+				return err
+			}
+		}
+		closeConfinedDir(directory)
+		directory = child
+		current = filepath.Join(current, part)
+	}
+	if err := r.makeWritable(directory, parent); err != nil {
+		return err
+	}
+	// Whatever file the name resolves to now, including one published
+	// earlier in this render under a name differing only in case, must
+	// accept the replacement (Windows refuses to replace a read-only file).
+	existing, err := lstatAt(directory.dir, name)
+	switch {
+	case err == nil && existing.IsRegular():
+		if err := setRenderFileWritable(directory, name); err != nil {
+			return err
+		}
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("inspect %s: %w", rustPathPush(directory.Path(), name), err)
+	}
+	// The new file gets the view's permissions whatever the file it
+	// replaces had, and its stamp is recorded only while the name still
+	// holds the unmodified file that received these bytes.
+	content := r.prepared.files[relative]
+	var published renderedFileStamp
+	identified := false
+	err = directory.writeAtomicallyWithMode(name, []byte(content), renderedFileMode(r.readOnly), func(file *os.File) error {
+		var err error
+		published, identified, err = renderedFileStampOf(file)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	r.changed = true
+	if err := finishRenderedFile(directory, name, r.readOnly); err != nil {
+		return err
+	}
+	if !r.readOnly || !identified {
+		return nil
+	}
+	stamp, ok, err := renderedFileStampAt(directory, name)
+	if err != nil {
+		return err
+	}
+	// Only the change time may differ, since the rename itself can set it:
+	// the same inode with the same size, modification time and mode still
+	// holds the bytes written above. A process with the daemon's user that
+	// edits the file in this window and restores its modification time
+	// goes unnoticed; it could as well rewrite memory.json or the manifest,
+	// and the render never reads the view to check.
+	published.Changed = stamp.Changed
+	if ok && stamp == published {
+		r.rendered[r.prepared.paths[relative]] = renderedFile{Digest: FileContentDigest(content), Stamp: stamp}
+	}
+	return nil
+}
+
+// makeWritable lets directory, the handle of the directory at relative,
+// gain or lose entries.
+func (r *renderReconciler) makeWritable(directory *ConfinedDir, relative string) error {
+	if _, ok := r.writable[relative]; ok {
+		return nil
+	}
+	if err := setRenderDirectoryWritable(directory); err != nil {
+		return err
+	}
+	r.writable[relative] = struct{}{}
+	if r.readOnly {
+		r.finish[relative] = struct{}{}
+	}
+	return nil
 }
 
 // projectMemoryKey names a memory root's project in logs: its project
@@ -2658,7 +3070,7 @@ func MergeCanonicalStores(oldRoot, newRoot string) ([]string, error) {
 			// rendered view is derived. A render failure must not stop the
 			// redirect, or a retry would merge the source again over later
 			// destination edits.
-			if err := RenderMemoryTree(destination, &destinationState.Tree, true); err != nil {
+			if err := renderCanonicalLocked(destination, &destinationState.Tree); err != nil {
 				slog.Warn("project memory render failed after the store merge",
 					"project", projectMemoryKey(destination), "error", err.Error())
 			}
