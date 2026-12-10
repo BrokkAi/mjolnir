@@ -1520,4 +1520,95 @@ describe('Decisions tab', () => {
     await waitFor(() => expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument());
     expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
   });
+
+  it('routes a nested metadata-only reviewer permission published on an unmuted grandparent through the muted reviewed parent', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const permFields = [
+      {
+        id: 'decision',
+        title: 'Decision',
+        kind: 'single_select' as const,
+        required: true,
+        options: [{ value: 'allow', title: 'Allow' }],
+      },
+    ];
+    const grandparent = liveRow('grandparent-1', {
+      title: 'Lead',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'reviewer-nested',
+        form: {
+          source: 'elicitation',
+          request_id: 'review.reviewer-nested.perm-nested',
+          message: 'Allow nested reviewer check?',
+          raised_at_ms: NOW - 1_000,
+        },
+      },
+      pending_elicitations: [],
+      last_message_at_ms: NOW - 1_000,
+    });
+    const orchestratorSummary = {
+      ...liveRow('orch-1', {
+        title: 'Orchestrator',
+        subagent_parent_id: 'grandparent-1',
+        notifications_ignored: true,
+        notification_card: null,
+      }),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['review.reviewer-nested.perm-nested'],
+    } as unknown as SessionRow;
+    const orchestratorDetail = liveRow('orch-1', {
+      title: 'Orchestrator',
+      subagent_parent_id: 'grandparent-1',
+      notifications_ignored: true,
+      notification_card: null,
+      pending_elicitations: [
+        { id: 'review.reviewer-nested.perm-nested', message: 'Allow nested reviewer check?', fields: permFields },
+      ],
+    });
+    const reviewerDetail = liveRow('reviewer-nested', {
+      title: 'Nested Reviewer',
+      subagent_parent_id: 'orch-1',
+      notifications_ignored: true,
+      notification_card: null,
+      // Reviewer transcript lacks the raw request; only orchestrator has the review projection.
+      pending_elicitations: [],
+    });
+    hydrate([grandparent, orchestratorSummary, reviewerDetail], []);
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/orch-1/row': () => jsonResponse({ revision: 2, row: orchestratorDetail }),
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<NotificationsView />);
+
+    await waitFor(() =>
+      expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/orch-1/row'))).toBe(true),
+    );
+    const card = screen.getByTestId('elicitation-card-grandparent-1');
+    expect(await within(card).findByTestId('elicitation-dock')).toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Open Session ↗' }));
+    expect(useUiStore.getState().route).toEqual({
+      name: 'conversation',
+      sessionId: 'orch-1',
+      from: 'priority',
+    });
+    useUiStore.setState({ route: { name: 'priority' } });
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
+    const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
+    expect(body).toMatchObject({
+      action: 'respond-elicitation',
+      session_id: 'orch-1',
+      elicitation_id: 'review.reviewer-nested.perm-nested',
+    });
+  });
 });

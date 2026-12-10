@@ -63,31 +63,46 @@ export function InlineElicitationCard({
   const holderRow =
     useSessionStore(state => state.sessionsById[holderId]) ??
     (holderId === row.id ? row : undefined);
+  // A nested reviewer under a muted orchestrator bubbles onto an unmuted
+  // ancestor (`row`), while the prefixed `review.<child>.<inner>` request
+  // lives on the reviewer's direct parent (`holderRow.subagent_parent_id`).
+  const reviewedParentId =
+    parsedReviewer !== null && holderRow?.subagent_parent_id
+      ? holderRow.subagent_parent_id
+      : row.id;
+  const reviewedParentRow =
+    useSessionStore(state => state.sessionsById[reviewedParentId]) ??
+    (reviewedParentId === row.id ? row : undefined);
   const holderStale = useSessionStore(state => state.staleDetailIds[holderId] === true);
-  const rowStale = useSessionStore(state => state.staleDetailIds[row.id] === true);
+  const parentStale = useSessionStore(state => state.staleDetailIds[reviewedParentId] === true);
   const holderDetail = holderRow && !isSummaryRow(holderRow) ? holderRow : undefined;
-  const rowDetail = !isSummaryRow(row) ? row : undefined;
+  const reviewedParentDetail =
+    reviewedParentRow && !isSummaryRow(reviewedParentRow) ? reviewedParentRow : undefined;
 
   const holderMatch = findMatchingRequest(holderDetail, publishedRequestId, parsedReviewer?.inner);
   const holderAnswerable = Boolean(holderDetail?.capabilities.open && holderMatch);
   const parentMatch =
-    !holderAnswerable && parsedReviewer !== null && holderId !== row.id
-      ? findMatchingRequest(rowDetail, publishedRequestId, undefined)
+    !holderAnswerable && parsedReviewer !== null && reviewedParentId !== holderId
+      ? findMatchingRequest(reviewedParentDetail, publishedRequestId, undefined)
       : undefined;
   const activeDetail = holderAnswerable
     ? holderDetail
     : parentMatch
-      ? rowDetail
+      ? reviewedParentDetail
       : holderMatch
         ? holderDetail
-        : holderDetail ?? rowDetail;
+        : holderDetail ?? reviewedParentDetail;
   const activeRequest = holderAnswerable ? holderMatch : parentMatch ?? holderMatch;
 
   const holderNeedsDetail =
     holderRow !== undefined ? isSummaryRow(holderRow) || holderStale : holderId === row.id;
   const parentNeedsDetail =
-    parsedReviewer !== null && holderId !== row.id && !holderAnswerable && (isSummaryRow(row) || rowStale);
-  const fetchSessionId = holderNeedsDetail ? holderId : parentNeedsDetail ? row.id : null;
+    parsedReviewer !== null &&
+    reviewedParentId !== holderId &&
+    !holderAnswerable &&
+    reviewedParentRow !== undefined &&
+    (isSummaryRow(reviewedParentRow) || parentStale);
+  const fetchSessionId = holderNeedsDetail ? holderId : parentNeedsDetail ? reviewedParentId : null;
   const needsDetail = fetchSessionId !== null;
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -118,8 +133,8 @@ export function InlineElicitationCard({
     };
   }, [attempt, fetchSessionId]);
 
-  const targetRow = parentMatch ? row : (holderRow ?? row);
-  const targetSessionId = parentMatch ? row.id : (holderRow ? holderId : row.id);
+  const targetRow = parentMatch ? (reviewedParentRow ?? row) : (holderRow ?? row);
+  const targetSessionId = parentMatch ? reviewedParentId : (holderRow ? holderId : row.id);
   const resume = openRouteFor(targetRow) === 'resume';
   // Keep ElicitationHost mounted for the same published request even while a
   // background detail refresh runs, so typing focus and open mobile sheets are

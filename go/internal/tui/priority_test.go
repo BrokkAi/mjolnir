@@ -2853,6 +2853,58 @@ func TestDecisionsInlineFormBindsToPublishedRequestID(t *testing.T) {
 	if !anyLineContains(lines, "Allow reviewer metadata permission?") {
 		t.Fatalf("expected parent-projected reviewer permission form inline:\n%s", strings.Join(lines, "\n"))
 	}
+
+	// Nested 3-level case: unmuted grandparent (q1) publishes a metadata-only
+	// reviewer permission for a muted reviewer (q3) whose muted orchestrator
+	// parent (q2) owns the review projection. Both inline form and Go to Session
+	// must route through q2 (the reviewed parent), not q1 (the grandparent).
+	grandparent := "q1"
+	orchestrator := "q2"
+	nestedReviewer := "i1"
+	nestedPerm := booleanQuestion("nested-perm", false)
+	nestedPerm.Message = "Allow nested reviewer permission?"
+	prefixedNested := nestedPerm
+	prefixedNested.ID = "review." + nestedReviewer + "." + nestedPerm.ID
+	formNested := wiretypes.CardFormElicitation(&prefixedNested, 600)
+	dashboard.state.Mut().Subagents.Insert(nestedReviewer, core.SubagentMetadata{
+		ParentSessionID: orchestrator,
+		ChildSessionID:  nestedReviewer,
+		Kind:            core.SubagentKindReviewer,
+	})
+	var nestedCards core.SnapshotMap[string, wiretypes.NotificationCard]
+	nestedCards.Insert(grandparent, wiretypes.NotificationCard{
+		SinceMs: 100,
+		Badge:   core.NotificationKindNeedsInput,
+		Holder:  &nestedReviewer,
+		Form:    &formNested,
+	})
+	dashboard.SetNotificationCards(&nestedCards)
+	nestedReviewView := wiretypes.RuntimeReviewView{
+		ChildSessionID: &nestedReviewer,
+		SessionID:      orchestrator,
+		ReviewID:       "rev-nested",
+		Phase:          core.TurnReviewPhaseRunning{},
+		Roles:          []core.RoleStatus{{Role: "reviewer", ChildSessionID: &nestedReviewer}},
+		Questions:      []wiretypes.ReviewerQuestion{{Role: nestedReviewer, Request: nestedPerm}},
+	}
+	(*dashboard.sessionReviewsField.Mut())[grandparent] = nil
+	(*dashboard.sessionReviewsField.Mut())[orchestrator] = []wiretypes.RuntimeReviewView{nestedReviewView}
+	orchChat, _ := formChat(orchestrator, booleanQuestion("orch-unrelated", false))
+	orchChat.ApplyReviewViews([]wiretypes.RuntimeReviewView{nestedReviewView})
+	nestedReviewerChat, _ := formChat(nestedReviewer, booleanQuestion("rev-other", false))
+	if session, ok := dashboard.NotificationFormSession(); !ok || session != orchestrator {
+		t.Fatalf("nested NotificationFormSession() = (%q, %v), want (%q, true)", session, ok, orchestrator)
+	}
+	if gesture := dashboard.notificationGesture(CommandIdNotificationOpen); gesture == nil || gesture.sessionID != orchestrator {
+		t.Fatalf("nested Go to Session gesture = %#v, want sessionID %q", gesture, orchestrator)
+	}
+	lines = terminal.drawCombined(dashboard, map[string]*chat.ActiveChat{
+		orchestrator:   orchChat,
+		nestedReviewer: nestedReviewerChat,
+	})
+	if dashboard.notifications.formArea == nil || !anyLineContains(lines, "Allow nested reviewer permission?") {
+		t.Fatalf("expected nested orchestrator-projected reviewer permission inline:\n%s", strings.Join(lines, "\n"))
+	}
 }
 
 func TestLegacyElicitationSkipExpiresWhenRequestChanges(t *testing.T) {

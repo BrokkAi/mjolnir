@@ -1200,16 +1200,19 @@ func (d *DashboardState) sessionHasReviewerQuestion(sessionID, requestID, role, 
 // form: the form item's destination, wherever earlier stack items point.
 // When a reviewer permission (`review.<role>.<inner>`) is published from
 // review metadata with a reviewer holder whose transcript lacks the raw
-// request, resolve it to the reviewed parent that projects and answers it.
+// request, resolve it to the reviewed parent (the reviewer's subagent parent,
+// or the card's own session when unlinked) that projects and answers it.
 func (d *DashboardState) notificationFormDestination(entry *NotificationEntry) string {
 	if card := entry.published; card != nil && card.Form != nil {
 		destination := card.ItemDestination(entry.sessionID, len(card.Entries))
-		if destination != entry.sessionID {
-			if role, inner, isReviewer := wiretypes.ParseReviewerQuestionID(card.Form.RequestID); isReviewer {
-				if !d.sessionHasPendingElicitationID(destination, card.Form.RequestID, inner) &&
-					d.sessionHasReviewerQuestion(entry.sessionID, card.Form.RequestID, role, inner) {
-					return entry.sessionID
-				}
+		if role, inner, isReviewer := wiretypes.ParseReviewerQuestionID(card.Form.RequestID); isReviewer &&
+			!d.sessionHasPendingElicitationID(destination, card.Form.RequestID, inner) {
+			reviewedParent := entry.sessionID
+			if relation := d.state.Get().Subagents.GetShared(destination); relation != nil && relation.ParentSessionID != "" {
+				reviewedParent = relation.ParentSessionID
+			}
+			if reviewedParent != destination && d.sessionHasReviewerQuestion(reviewedParent, card.Form.RequestID, role, inner) {
+				return reviewedParent
 			}
 		}
 		return destination
