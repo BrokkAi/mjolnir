@@ -1478,48 +1478,40 @@ func sessionsEmptyStateParagraph(dashboard *DashboardState, clear bool) chat.Par
 	return chat.NewParagraph(chat.TextFrom(lines...)).WithStyle(chat.Muted()).WithWrap(chat.Wrap{Trim: true})
 }
 
-// sessionsMinimumListRows is the fewest list rows the Sessions pane tries to
-// preserve below Priority before drawing the optional blank spacer: the list
-// rows reserved by the stacked layout when narrow, a compact session's full
-// height (heading, title, and status) when minimized in the sidebar, a project
-// heading plus one clickable session title when full, or the wrapped
-// empty-state instructions when no sessions are shown.
-func sessionsMinimumListRows(dashboard *DashboardState, layout *SessionsLayout, clear bool, contentWidth int, frameHeight int) int {
-	if len(layout.shapes) > 0 {
-		if dashboard.narrowLayout {
-			return minimizedSessionRows(frameHeight, layout.minimizedContentHeight())
-		}
-		if dashboard.SessionsMinimized() {
-			return max(layout.presentation(0, true).height(), 2)
-		}
-		return 2
-	}
-	if contentWidth <= 0 {
-		return 1
-	}
-	return max(sessionsEmptyStateParagraph(dashboard, clear).LineCount(contentWidth), 1)
-}
-
 // sessionsMinimumHeight is the minimum outer pane height (including borders)
 // needed to show the action bar, optional sync line, priorityRows Priority
-// rows, trailing spacing, and minListRows list rows. Shared by combined
-// layout's sessionsFloor and priorityHeaderLayout.
-func sessionsMinimumHeight(priorityRows, spacing int, hasSyncLine bool, minListRows int) int {
-	return 2 + sessionActionsHeight + combinedFlag(hasSyncLine) + priorityRows + spacing + minListRows
+// rows, and the first list item (project heading plus clickable session title
+// when sessions exist, else one empty-state row). Shared by combined layout's
+// sessionsFloor and priorityHeaderLayout's Priority detail collapse check.
+func sessionsMinimumHeight(priorityRows int, hasSyncLine bool, hasSessions bool) int {
+	minListRows := 1
+	if hasSessions {
+		minListRows = 2
+	}
+	return 2 + sessionActionsHeight + combinedFlag(hasSyncLine) + priorityRows + minListRows
 }
 
 // priorityHeaderLayout decides how many Priority rows and trailing blank
-// spacing rows fit in a Sessions pane of outer height areaHeight while keeping
-// minListRows visible. The blank row yields before the second Priority detail
-// row, and both yield before the list rows.
-func priorityHeaderLayout(areaHeight, priorityRows int, hasSyncLine bool, minListRows int) (drawnRows, spacing int) {
-	if areaHeight >= sessionsMinimumHeight(priorityRows, priorityRowSpacing, hasSyncLine, minListRows) {
-		return priorityRows, priorityRowSpacing
+// spacing rows fit in a Sessions pane of outer height areaHeight. Minimized
+// and stacked panes omit the optional blank spacer, matching how they collapse
+// the two-line Priority preview to one row. In a full pane, the blank spacer
+// yields before the second Priority row and before core list content (a
+// session's heading, title, and status, or the wrapped empty-state guidance).
+func priorityHeaderLayout(areaHeight, priorityRows int, minimized, hasSyncLine, hasSessions bool, emptyLines int) (drawnRows, spacing int) {
+	if priorityRows > priorityRowHeight && areaHeight < sessionsMinimumHeight(priorityRows, hasSyncLine, hasSessions) {
+		priorityRows = priorityRowHeight
 	}
-	if areaHeight >= sessionsMinimumHeight(priorityRows, 0, hasSyncLine, minListRows) {
+	if minimized {
 		return priorityRows, 0
 	}
-	return priorityRowHeight, 0
+	minListRows := max(emptyLines, 1)
+	if hasSessions {
+		minListRows = 3
+	}
+	if areaHeight >= 2+sessionActionsHeight+combinedFlag(hasSyncLine)+priorityRows+priorityRowSpacing+minListRows {
+		return priorityRows, priorityRowSpacing
+	}
+	return priorityRows, 0
 }
 
 // renderSessions draws the Sessions pane from the frame's layout of it, and
@@ -1540,8 +1532,11 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if hasSyncLine {
 		headerHeight++
 	}
-	minListRows := sessionsMinimumListRows(dashboard, layout, clear, content.Dx(), frame.Area().Dy())
-	priorityRows, priorityGap := priorityHeaderLayout(area.Dy(), dashboard.prioritySidebarHeight(), hasSyncLine, minListRows)
+	emptyLines := 1
+	if len(layout.shapes) == 0 && content.Dx() > 0 {
+		emptyLines = max(sessionsEmptyStateParagraph(dashboard, clear).LineCount(content.Dx()), 1)
+	}
+	priorityRows, priorityGap := priorityHeaderLayout(area.Dy(), dashboard.prioritySidebarHeight(), minimized, hasSyncLine, len(layout.shapes) > 0, emptyLines)
 	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRows))
 	headerHeight += priorityRows + priorityGap
 	rowsArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), max(content.Dy()-headerHeight, 0))

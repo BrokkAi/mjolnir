@@ -590,12 +590,8 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	_, syncing := dashboard.sessionsSyncLabel()
 	dimensions := [3]supportPaneDimensions{
 		{pane: SupportPaneSessions, dimensions: PaneDimensions{
-			minimized: sessionsMinimumHeight(
-				priorityRowHeight,
-				0,
-				syncing,
-				minimizedSessionRows(area.Dy(), sessionsLayout.minimizedContentHeight()),
-			),
+			minimized: minimizedSessionRows(area.Dy(), sessionsLayout.minimizedContentHeight()) +
+				sessionActionsHeight + priorityRowHeight + combinedFlag(syncing) + 2,
 			full:        sessionsLayout.contentHeight(dashboard.prioritySidebarRows(false)) + 2 + combinedFlag(syncing),
 			standardCap: area.Dy() / 3,
 		}},
@@ -611,13 +607,11 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		}},
 	}
 	// Stacked, reserve one workspace content row, then grow its viewport
-	// only after the other bands' minimums and the composer have room. The
-	// optional Priority gap belongs to full height rather than the hard
-	// minimum so a terminal at the stacked floor still renders the dashboard.
+	// only after the other bands' minimums and the composer have room.
 	var sessions PaneBand
 	if narrow {
 		compact := dimensions[0].dimensions.minimized
-		full := compact + priorityRowSpacing + workspaceTarget
+		full := compact + workspaceTarget
 		sessions = PaneBand{minimum: compact + paneMinimum, full: full, cap: full}
 	}
 	upper := UpperNeeds{desiredPrompt: desiredPrompt}
@@ -670,18 +664,14 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	}
 	var workspaceHeight int
 	if narrow {
-		compact := dimensions[0].dimensions.minimized
-		workspaceHeight = min(workspaceTarget, max(sidebarHeight-compact, 0))
+		workspaceHeight = max(sidebarHeight-dimensions[0].dimensions.minimized, 0)
 	} else {
 		// Sessions keeps its minimum frame plus its Priority row(s) and first
 		// list item (project heading plus clickable session row when sessions
 		// exist). The workspace pane gives up rows for that floor, but never
-		// shrinks below its own minimum or yields workspace tabs to the
-		// optional Priority spacer, and Sessions' minimum frame always wins.
-		contentWidth := max(sidebarArea.Dx()-2, 0)
-		_, hasSyncLine := dashboard.sessionsSyncLine(contentWidth)
-		minListRows := sessionsMinimumListRows(dashboard, &sessionsLayout, *dashboard.sessionsFilter.Get() != nil, contentWidth, area.Dy())
-		sessionsFloor := sessionsMinimumHeight(dashboard.prioritySidebarHeight(), 0, hasSyncLine, minListRows)
+		// shrinks below its own minimum, and Sessions' minimum frame always wins.
+		_, hasSyncLine := dashboard.sessionsSyncLine(max(sidebarArea.Dx()-2, 0))
+		sessionsFloor := sessionsMinimumHeight(dashboard.prioritySidebarHeight(), hasSyncLine, len(sessionsLayout.shapes) > 0)
 		workspaceHeight = min(
 			min(workspaceTarget, max(max(sidebarHeight-sessionsFloor, 0), paneMinimum)),
 			max(sidebarHeight-paneMinimum, 0),

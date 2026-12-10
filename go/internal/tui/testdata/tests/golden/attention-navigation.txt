@@ -961,18 +961,18 @@ folded heading: │[2] done ✓1 ───────────────�
 ╭│ ?1 Default (current)  │                                                                                             │
 ││ ?1 Other              │                                                                                             │
 │╰───────────────────────╯                                                                                             │
-│                  ││                                                                                                  │
 │[1] asks ─────────││                                                                                                  │
 │  ? ACP pretty na…││                                                                                                  │
 │  Question        ││                                                                                                  │
-│                  ││                                         ✦  M J O L N I R                                         │
-│[2] done ─────────││                                                                                                  │
-│  ✓ ACP pretty na…││                            Select a session to open its conversation.                            │
-│  Idle            ││                                                                                                  │
+│                  ││                                                                                                  │
+│[2] done ─────────││                                         ✦  M J O L N I R                                         │
+│  ✓ ACP pretty na…││                                                                                                  │
+│  Idle            ││                            Select a session to open its conversation.                            │
 │                  ││                                                                                                  │
 │[3] quiet ────────││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
+│                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
@@ -1003,18 +1003,18 @@ Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q detach · u w
 ╭│ ?1 Default (current)  │                                                                                             │
 ││ ×1 Other              │                                                                                             │
 │╰───────────────────────╯                                                                                             │
-│                  ││                                                                                                  │
 │[1] asks ─────────││                                                                                                  │
 │  ? ACP pretty na…││                                                                                                  │
 │  Question        ││                                                                                                  │
-│                  ││                                         ✦  M J O L N I R                                         │
-│[2] done ─────────││                                                                                                  │
-│  ✓ ACP pretty na…││                            Select a session to open its conversation.                            │
-│  Idle            ││                                                                                                  │
+│                  ││                                                                                                  │
+│[2] done ─────────││                                         ✦  M J O L N I R                                         │
+│  ✓ ACP pretty na…││                                                                                                  │
+│  Idle            ││                            Select a session to open its conversation.                            │
 │                  ││                                                                                                  │
 │[3] quiet ────────││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
+│                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │

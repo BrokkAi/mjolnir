@@ -388,10 +388,10 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                        │
 │ Create   Open    ││                                                                                        │
 │○ Priority        ││                                                                                        │
-│                  ││                                    ✦  M J O L N I R                                    │
-│No sessions yet   ││                                                                                        │
-│Create new work or││                           Create a session to start building.                          │
-│open a session.   ││                                                                                        │
+│No sessions yet   ││                                    ✦  M J O L N I R                                    │
+│Create new work or││                                                                                        │
+│open a session.   ││                           Create a session to start building.                          │
+│                  ││                                                                                        │
 │                  ││                                                                                        │
 │                  ││                                                                                        │
 │                  ││                                                                                        │
@@ -457,10 +457,10 @@ dropdown action: SelectWorkspace { workspace_id: "workspace-0" }
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                        │
 │ Create   Open    ││                                                                                        │
 │○ Priority        ││                                                                                        │
-│                  ││                                    ✦  M J O L N I R                                    │
-│No sessions yet   ││                                                                                        │
-│Create new work or││                           Create a session to start building.                          │
-│open a session.   ││                                                                                        │
+│No sessions yet   ││                                    ✦  M J O L N I R                                    │
+│Create new work or││                                                                                        │
+│open a session.   ││                           Create a session to start building.                          │
+│                  ││                                                                                        │
 │                  ││                                                                                        │
 │                  ││                                                                                        │
 │                  ││                                                                                        │

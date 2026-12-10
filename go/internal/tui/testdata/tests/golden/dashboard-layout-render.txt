@@ -163,14 +163,13 @@ compact pane preset action: None
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │○ Priority        ││                                                                                                  │
-│                  ││                                                                                                  │
 │[1] proj00 ───────││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
-│  · ACP pretty na…││                                         ✦  M J O L N I R                                         │
-│  Idle            ││                                                                                                  │
-│                  ││                            Select a session to open its conversation.                            │
-│[2] proj01 ───────││                                                                                                  │
+│  · ACP pretty na…││                                                                                                  │
+│  Idle            ││                                         ✦  M J O L N I R                                         │
+│                  ││                                                                                                  │
+│[2] proj01 ───────││                            Select a session to open its conversation.                            │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
@@ -181,6 +180,7 @@ compact pane preset action: None
 │  Idle            ││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
+│                  ││                                                                                                  │
 │                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                  │╭ No conversation open ────────────────────────────────────────────────────────────────────────────╮
 │                  ││No conversation open.                                                                             │
@@ -279,7 +279,6 @@ compact pane preset action: None
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │○ Priority        ││                                                                                                  │
-│                  ││                                                                                                  │
 │[1] proj00 ───────││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
@@ -289,14 +288,15 @@ compact pane preset action: None
 │[2] proj01 ───────││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
-│  · ACP pretty na…││                                         ✦  M J O L N I R                                         │
-│  Idle            ││                                                                                                  │
-│                  ││                            Select a session to open its conversation.                            │
-│[3] proj02 ───────││                                                                                                  │
+│  · ACP pretty na…││                                                                                                  │
+│  Idle            ││                                         ✦  M J O L N I R                                         │
+│                  ││                                                                                                  │
+│[3] proj02 ───────││                            Select a session to open its conversation.                            │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
+│                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
@@ -404,12 +404,12 @@ dashboard geometry at 59 columns: (None, None, false)
 ╭ Sessions ─────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                      │
 │○ Priority                                                          │
-│                                                                    │
 │hel ────────────────────────────────────────────────────────────────│
 │› · ACP pretty name                                               ⋯ │
 │  Idle  podman  codex-1                                             │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Conversation ──────────────────────────────────────────────────────╮
+│                                                                    │
 │                                                                    │
 │                                                                    │
 ╰────────────────────────────────────────────────────────────────────╯
@@ -428,7 +428,7 @@ dashboard geometry at 59 columns: (None, None, false)
 │ + 2 refreshing…                                                    │
 ╰────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
-dashboard geometry at 70 columns: (Some([Rect { x: 0, y: 3, width: 70, height: 8 }, Rect { x: 0, y: 19, width: 70, height: 4 }, Rect { x: 0, y: 23, width: 70, height: 6 }]), Some(Rect { x: 0, y: 11, width: 70, height: 8 }), true)
+dashboard geometry at 70 columns: (Some([Rect { x: 0, y: 3, width: 70, height: 7 }, Rect { x: 0, y: 19, width: 70, height: 4 }, Rect { x: 0, y: 23, width: 70, height: 6 }]), Some(Rect { x: 0, y: 10, width: 70, height: 9 }), true)
 === dashboard at 80 columns (80x30) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
 │ default                            ≡ ││                                      │

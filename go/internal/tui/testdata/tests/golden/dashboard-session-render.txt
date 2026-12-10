@@ -612,10 +612,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ─ ▁   ▄ ╮│                                                          │
 │ Create   Open    ││                                                          │
 │○ Priority        ││                                                          │
-│                  ││                                                          │
 │hel ──────────────││                                                          │
 │› · ACP pretty na…││                                                          │
 │  Idle            ││                                                          │
+│                  ││                                                          │
 │                  ││                     ✦  M J O L N I R                     │
 │                  ││                                                          │
 │                  ││        Select a session to open its conversation.        │
@@ -789,10 +789,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Create   Open    ││                                                                                                  │
 │? Waiting for ses…││                                                                                                  │
 │○ Priority        ││                                                                                                  │
-│                  ││                                                                                                  │
 │› · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
+│                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                         ✦  M J O L N I R                                         │
 │                  ││                                                                                                  │
@@ -834,10 +834,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Create   Open    ││                                                                                                  │
 │▕████░░░░░▏ 50/100││                                                                                                  │
 │○ Priority        ││                                                                                                  │
-│                  ││                                                                                                  │
 │› · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
+│                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                         ✦  M J O L N I R                                         │
 │                  ││                                                                                                  │
@@ -879,10 +879,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Create   Open    ││                                                                                                  │
 │database is locked││                                                                                                  │
 │○ Priority        ││                                                                                                  │
-│                  ││                                                                                                  │
 │› · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
+│                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                         ✦  M J O L N I R                                         │
 │                  ││                                                                                                  │
@@ -924,10 +924,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Create   Open    ││                                                                                                  │
 │Searching…        ││                                                                                                  │
 │○ Priority        ││                                                                                                  │
-│                  ││                                                                                                  │
 │› · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
+│                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                         ✦  M J O L N I R                                         │
 │                  ││                                                                                                  │
@@ -969,10 +969,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Create   Open    ││                                                                                                  │
 │final index read… ││                                                                                                  │
 │○ Priority        ││                                                                                                  │
-│                  ││                                                                                                  │
 │› · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  Outside filter  ││                                                                                                  │
+│                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                         ✦  M J O L N I R                                         │
 │                  ││                                                                                                  │
@@ -1013,7 +1013,6 @@ Conversation search failed: final index read failed
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │○ Priority        ││                                                                                                  │
-│                  ││                                                                                                  │
 │[1] proj00 ───────││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
@@ -1023,14 +1022,15 @@ Conversation search failed: final index read failed
 │[2] proj01 ───────││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
-│  · ACP pretty na…││                                         ✦  M J O L N I R                                         │
-│  Idle            ││                                                                                                  │
-│                  ││                            Select a session to open its conversation.                            │
-│[3] proj02 ───────││                                                                                                  │
+│  · ACP pretty na…││                                                                                                  │
+│  Idle            ││                                         ✦  M J O L N I R                                         │
+│                  ││                                                                                                  │
+│[3] proj02 ───────││                            Select a session to open its conversation.                            │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
 │  · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
+│                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
@@ -1058,10 +1058,10 @@ Conversation search failed: final index read failed
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
 │ Create   Open    ││                                                                                                  │
 │○ Priority        ││                                                                                                  │
-│                  ││                                                                                                  │
 │hel ──────────────││                                                                                                  │
 │› · ACP pretty na…││                                                                                                  │
 │  Idle            ││                                                                                                  │
+│                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
 │                  ││                                                                                                  │
@@ -1103,10 +1103,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                                                          │
 │ Create   Open    ││                                                                                                                                          │
 │○ Priority        ││                                                                                                                                          │
-│                  ││                                                                                                                                          │
 │hel ──────────────││                                                                                                                                          │
 │› · ACP pretty na…││                                                                                                                                          │
 │  Idle            ││                                                                                                                                          │
+│                  ││                                                                                                                                          │
 │                  ││                                                                                                                                          │
 │                  ││                                                                                                                                          │
 │                  ││                                                                                                                                          │

@@ -351,10 +351,10 @@ layout allocation: prompt=6; targets=15; sessions=10; quota=5; transcript=3
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                         │
 │ Create   Open    ││                                                                         │
 │○ Priority        ││                                                                         │
-│                  ││                                                                         │
 │hel ──────────────││                                                                         │
 │› · ACP pretty na…││                                                                         │
 │  Idle            ││                                                                         │
+│                  ││                                                                         │
 │                  ││                            ✦  M J O L N I R                             │
 │                  ││                                                                         │
 │                  ││               Select a session to open its conversation.                │
@@ -394,10 +394,10 @@ layout: sessions=Rect { x: 0, y: 3, width: 20, height: 27 }; transcript=Rect { x
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                          │
 │ Create   Open    ││                                                                          │
 │○ Priority        ││                                                                          │
-│                  ││                                                                          │
 │hel ──────────────││                                                                          │
 │› · ACP pretty na…││                                                                          │
 │  Idle            ││                                                                          │
+│                  ││                                                                          │
 │                  ││                             ✦  M J O L N I R                             │
 │                  ││                                                                          │
 │                  ││                Select a session to open its conversation.                │
@@ -437,10 +437,10 @@ layout: sessions=Rect { x: 0, y: 3, width: 20, height: 36 }; transcript=Rect { x
 ╭ Sessions ─ ▁   ▄ ╮│                                                          │
 │ Create   Open    ││                                                          │
 │○ Priority        ││                                                          │
-│                  ││                                                          │
 │hel ──────────────││                                                          │
 │› · ACP pretty na…││                                                          │
 │  Idle            ││                                                          │
+│                  ││                                                          │
 │                  ││                     ✦  M J O L N I R                     │
 │                  ││                                                          │
 │                  ││        Select a session to open its conversation.        │
@@ -480,10 +480,10 @@ layout: sessions=Rect { x: 0, y: 3, width: 20, height: 27 }; transcript=Rect { x
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
 │ Create   Open    ││                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
 │○ Priority        ││                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
-│                  ││                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
 │hel ──────────────││                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
 │› · ACP pretty na…││                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
 │  Idle            ││                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
+│                  ││                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
 │                  ││                                                                                                                                                                                                                             ✦  M J O L N I R                                                                                                                                                                                                                             │
 │                  ││                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │
 │                  ││                                                                                                                                                                                                                Select a session to open its conversation.                                                                                                                                                                                                                │
@@ -867,10 +867,10 @@ layout: sessions=Rect { x: 0, y: 3, width: 100, height: 36 }; transcript=Rect { 
 │                                                                         │╭Sessi…─ ▁   ▄   □ ╮
 │                                                                         ││ Create   Open    │
 │                                                                         ││○ Priority        │
-│                                                                         ││                  │
 │                                                                         ││hel ──────────────│
 │                                                                         ││› · ACP pretty na…│
 │                                                                         ││  Idle            │
+│                                                                         ││                  │
 │                            ✦  M J O L N I R                             ││                  │
 │                                                                         ││                  │
 │               Select a session to open its conversation.                ││                  │
@@ -910,10 +910,10 @@ layout: sessions=Rect { x: 75, y: 3, width: 20, height: 27 }; transcript=Rect { 
 │                                                                          │╭Sessi…─ ▁   ▄   □ ╮
 │                                                                          ││ Create   Open    │
 │                                                                          ││○ Priority        │
-│                                                                          ││                  │
 │                                                                          ││hel ──────────────│
 │                                                                          ││› · ACP pretty na…│
 │                                                                          ││  Idle            │
+│                                                                          ││                  │
 │                             ✦  M J O L N I R                             ││                  │
 │                                                                          ││                  │
 │                Select a session to open its conversation.                ││                  │
@@ -953,10 +953,10 @@ layout: sessions=Rect { x: 76, y: 3, width: 20, height: 36 }; transcript=Rect { 
 │                                                          │╭ Sessions ─ ▁   ▄ ╮
 │                                                          ││ Create   Open    │
 │                                                          ││○ Priority        │
-│                                                          ││                  │
 │                                                          ││hel ──────────────│
 │                                                          ││› · ACP pretty na…│
 │                                                          ││  Idle            │
+│                                                          ││                  │
 │                     ✦  M J O L N I R                     ││                  │
 │                                                          ││                  │
 │        Select a session to open its conversation.        ││                  │
@@ -996,10 +996,10 @@ layout: sessions=Rect { x: 60, y: 3, width: 20, height: 27 }; transcript=Rect { 
 │                                                                                                                                                                                                                                                                                                                                                                                                                                                                          │╭Sessi…─ ▁   ▄   □ ╮
 │                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ││ Create   Open    │
 │                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ││○ Priority        │
-│                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ││                  │
 │                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ││hel ──────────────│
 │                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ││› · ACP pretty na…│
 │                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ││  Idle            │
+│                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ││                  │
 │                                                                                                                                                                                                                             ✦  M J O L N I R                                                                                                                                                                                                                             ││                  │
 │                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ││                  │
 │                                                                                                                                                                                                                Select a session to open its conversation.                                                                                                                                                                                                                ││                  │

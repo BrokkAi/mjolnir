@@ -1953,8 +1953,10 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 		{6, 1, 0, true},
 		// 7-row pane (5 interior rows) fits action + 2-row Priority + heading + session row without the blank gap.
 		{7, 2, 0, true},
-		// 8-row pane (6 interior rows) fits action + 2-row Priority + 1 blank row + heading + session row.
-		{8, 2, 1, true},
+		// 8-row pane (6 interior rows) keeps the session's status row before spending a row on the blank gap.
+		{8, 2, 0, true},
+		// 9-row pane (7 interior rows) fits action + 2-row Priority + 1 blank row + heading + title + status.
+		{9, 2, 1, true},
 	} {
 		area := uv.Rect(0, 0, 40, tc.height)
 		terminal := newRatatuiTestTerminal(40, tc.height)
@@ -2043,12 +2045,26 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	if len(wsDash.sessionRowAreas) == 0 {
 		t.Fatalf("side-by-side workspace test left no clickable session:\n%s", wsTight)
 	}
-	wsRoom := strings.Join(drawn(wsDash, 95, tightHeight+1), "\n")
+	roomHeight := 0
+	for h := tightHeight + 1; h <= 30; h++ {
+		out := strings.Join(drawn(wsDash, 95, h), "\n")
+		if strings.Contains(out, "Terminal too small") || wsDash.workspacePaneArea == nil || wsDash.paneAreas == nil {
+			continue
+		}
+		if wsDash.workspacePaneArea.Dy()+wsDash.paneAreas[0].Dy() >= 12 {
+			roomHeight = h
+			break
+		}
+	}
+	if roomHeight == 0 {
+		t.Fatal("could not find a 95-column frame with a 12-row sidebar")
+	}
+	wsRoom := strings.Join(drawn(wsDash, 95, roomHeight), "\n")
 	if wsDash.workspacePaneArea.Dy() != 4 {
-		t.Fatalf("side-by-side workspace test shrank workspaces at 95x%d: %d\n%s", tightHeight+1, wsDash.workspacePaneArea.Dy(), wsRoom)
+		t.Fatalf("side-by-side workspace test shrank workspaces at 95x%d: %d\n%s", roomHeight, wsDash.workspacePaneArea.Dy(), wsRoom)
 	}
 	if gap := wsDash.projectHeadingAreas[0].Second.Min.Y - wsDash.priorityRowArea.Max.Y; gap != 1 {
-		t.Fatalf("side-by-side workspace test at 95x%d gap = %d, want 1:\n%s", tightHeight+1, gap, wsRoom)
+		t.Fatalf("side-by-side workspace test at 95x%d gap = %d, want 1:\n%s", roomHeight, gap, wsRoom)
 	}
 	// Narrow 18-cell Priority row keeps a bare numeric count instead of dropping it.
 	narrow := newRatatuiTestTerminal(18, 1)
@@ -2105,6 +2121,9 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	if len(stackedTwo.sessionRowAreas) < 2 {
 		t.Fatalf("60x20 stacked minimum left %d clickable session hitboxes, want at least 2", len(stackedTwo.sessionRowAreas))
 	}
+	// Minimized and stacked Sessions omit the optional blank Priority spacer
+	// altogether, keeping compact rows intact across stacked minimums and tall
+	// frames alike.
 	stackedTwoRoom := strings.Join(drawn(stackedTwo, 60, 30), "\n")
 	if !strings.Contains(stackedTwoRoom, "Second stacked session") {
 		t.Fatalf("60x30 stacked layout lost second compact session:\n%s", stackedTwoRoom)
@@ -2112,8 +2131,17 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	if stackedTwo.priorityRowArea == nil || len(stackedTwo.projectHeadingAreas) == 0 {
 		t.Fatal("60x30 stacked layout missing Priority or project heading areas")
 	}
-	if gap := stackedTwo.projectHeadingAreas[0].Second.Min.Y - stackedTwo.priorityRowArea.Max.Y; gap != 1 {
-		t.Fatalf("60x30 stacked layout gap between Priority and heading = %d, want 1", gap)
+	if gap := stackedTwo.projectHeadingAreas[0].Second.Min.Y - stackedTwo.priorityRowArea.Max.Y; gap != 0 {
+		t.Fatalf("60x30 stacked layout drew Priority spacer in minimized Sessions: gap = %d, want 0", gap)
+	}
+	minWide := dashboardWithSession(runningSession())
+	minWide.SetPaneSize(SupportPaneSessions, core.PaneSizeMinimized)
+	drawn(minWide, 120, 30)
+	if minWide.priorityRowArea == nil || len(minWide.projectHeadingAreas) == 0 {
+		t.Fatal("minimized wide sidebar missing Priority or project heading areas")
+	}
+	if gap := minWide.projectHeadingAreas[0].Second.Min.Y - minWide.priorityRowArea.Max.Y; gap != 0 {
+		t.Fatalf("minimized wide sidebar drew Priority spacer: gap = %d, want 0", gap)
 	}
 	// Empty-state instructions keep all their lines before the optional gap is drawn:
 	// a 6-row empty Sessions pane shows both "No sessions yet" and its guidance.
