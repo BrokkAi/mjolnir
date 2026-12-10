@@ -155,3 +155,77 @@ func TestAProfileModelsListIsEditedAsAListOfStrings(t *testing.T) {
 		t.Fatalf("models %v", saved.Profiles["ds8bit"].Models)
 	}
 }
+
+// A machine is added by what a person would type after `ssh`, and Mjolnir
+// then hands the stored connection to both ssh and scp. scp reads anything
+// after a colon in the host as a path, so a port or a URI kept in the host
+// passes a connection check and fails the first upload. Each destination is
+// stored so that ssh is handed the same destination and port, and scp names
+// the same host and port; one that cannot be is refused with the forms that
+// can. The configuration's own rule decides when two machines are one.
+func TestAnSSHDestinationIsStoredSoSshAndScpReachTheSameHost(t *testing.T) {
+	draft := func() any {
+		return settingsJSON(t, `{"machines": {"gpu": {"kind": "ssh", "host": "gpu.lab", "user": "ops", "extra_args": ["-p", "2201"]}}, "targets": {"builder": {"kind": "bare", "machine": "local"}}}`)
+	}
+	for _, test := range []struct {
+		typed, id string
+		// ssh is the destination and options ssh gets; scp is the remote
+		// argument and port scp gets.
+		ssh, scp []string
+	}{
+		{"ops@builder.example.test", "builder-2", []string{"ops@builder.example.test"}, []string{"ops@builder.example.test:x"}},
+		{"ssh://ops@builder.example.test:2222", "builder-2", []string{"-p", "2222", "ops@builder.example.test"}, []string{"-P", "2222", "ops@builder.example.test:x"}},
+		{"ssh://builder.example.test/", "builder-2", []string{"builder.example.test"}, []string{"builder.example.test:x"}},
+		{"builder.example.test:22", "builder-2", []string{"builder.example.test"}, []string{"builder.example.test:x"}},
+		{"ops@[2001:db8::1]:2222", "2001-db8--1", []string{"-p", "2222", "ops@2001:db8::1"}, []string{"-P", "2222", "ops@[2001:db8::1]:x"}},
+		{"2001:db8::1", "2001-db8--1", []string{"2001:db8::1"}, []string{"[2001:db8::1]:x"}},
+		{"devbox", "devbox", []string{"devbox"}, []string{"devbox:x"}},
+		// The same host and user as gpu over another port is another machine.
+		{"ops@gpu.lab", "gpu-2", []string{"ops@gpu.lab"}, []string{"ops@gpu.lab:x"}},
+	} {
+		value := draft()
+		path, err := EditAddEntry(&value, []string{"machines"}, &test.typed)
+		if err != nil {
+			t.Fatalf("%s: %v", test.typed, err)
+		}
+		if path[1] != test.id {
+			t.Fatalf("%s: id %s, want %s", test.typed, path[1], test.id)
+		}
+		_, machine, ok := MachineOfPage(value, path)
+		if !ok {
+			t.Fatalf("%s: stored %v is no SSH machine", test.typed, settingsPath(value, path...))
+		}
+		target := core.SshTargetFromSshConnection(&machine.SSH)
+		// The options every connection carries follow the machine's own and
+		// are not what this destination decides.
+		own := len(target.SSHArgs) - len(core.SSHArgsWithIdentity(nil, nil))
+		ssh := append(slices.Clone(target.SSHArgs[:own]), target.Destination)
+		if !slices.Equal(ssh, test.ssh) {
+			t.Fatalf("%s: ssh gets %q, want %q", test.typed, ssh, test.ssh)
+		}
+		args := core.SCPDownload(&target, "x", "/tmp/x").Args
+		scp := append(slices.Clone(args[:own]), args[len(args)-2])
+		if !slices.Equal(scp, test.scp) {
+			t.Fatalf("%s: scp gets %q, want %q", test.typed, scp, test.scp)
+		}
+	}
+	for _, typed := range []string{
+		"ops@gpu.lab:2201",  // gpu already
+		"builder:src/repo",  // an scp path, not a port
+		"builder:0",         // no such port
+		"ssh://ops:pw@host", // a password, which keys replace
+		"ssh://host/path",   // a path
+		"-oProxyCommand=x",  // an option
+		"x@-oProxyCommand",  // an option as the host
+		"ops@",              // no host
+		"@builder",          // no user
+		"ops@a@b",           // two users
+		"two words",         // not one destination
+		"fe80::1::2",        // not an address
+	} {
+		value := draft()
+		if path, err := EditAddEntry(&value, []string{"machines"}, &typed); err == nil {
+			t.Fatalf("%q was stored as %v", typed, settingsPath(value, path...))
+		}
+	}
+}
