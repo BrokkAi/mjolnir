@@ -67,9 +67,9 @@ export async function forward(request: Request, connections: Connections, fetchI
   let response: Response | null;
   try {
     response = await send();
-    // A restarted local daemon has a new viewer code, so its old session is
-    // refused. The refusal means the request was not accepted: sign in again
-    // and send the same request once more.
+    // The local daemon refused this app's session: it was signed out, or the
+    // key that signs sessions was replaced. The refusal means the request was
+    // not accepted: sign in again and send the same request once more.
     if (response?.status === 401 && connections.activeIsLocal && url.pathname !== '/auth/session') {
       await response.arrayBuffer().catch(() => undefined);
       await recover();

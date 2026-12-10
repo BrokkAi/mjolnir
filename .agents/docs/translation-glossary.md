@@ -97,6 +97,21 @@ A counted message has one form per plural category of the language. French uses 
 | credentials | identifiants | credenciales | credenciais |
 | guardian (the Mjolnir guardian) | gardien | guardián | guardião |
 | commit / push (Git) | commit / push | commit / push | commit / push |
+| uncommitted / unpushed | non commité / sans push | sin commit / sin push | sem commit / sem push |
+| remote (Git) | dépôt distant | remoto | remoto |
+| raw target (runs on the host, without a container) | cible sans isolation | destino sin aislamiento | destino sem isolamento |
+| unconstrained / configured approvals (execution policies) | sans contrainte / approbations configurées | sin restricciones / aprobaciones configuradas | sem restrições / aprovações configuradas |
+| managed (target, agent, setup) | géré | gestionado | gerenciado |
+| disposable | jetable | desechable | descartável |
+| to provision | provisionner | aprovisionar | provisionar |
+| worker (session worker, `mj-worker`) | worker | worker | worker |
+| handoff (summary given to the next harness) | note de passation | traspaso | resumo de transição |
+| boundary (execution, session) | périmètre | límite | limite |
+| surface (terminal, web) | interface | interfaz | interface |
+| home directory (an agent's home) | répertoire personnel | directorio personal | diretório home |
+| smoke test | test de fumée | prueba de humo | teste de fumaça |
+| flag (command line) | option | opción | flag |
+| SSH destination (`user@host`) | destination SSH | dirección SSH | endereço SSH |
 
 ## Everyday interface words
 
