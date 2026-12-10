@@ -5,7 +5,10 @@ package store
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestSingleSessionReadIncludesRelatedRowsAndIgnoresUnrelatedInvalidRecords(t *testing.T) {
@@ -54,5 +57,23 @@ func TestSingleSessionReadIncludesRelatedRowsAndIgnoresUnrelatedInvalidRecords(t
 	}
 	if missing != nil {
 		t.Fatalf("missing = %#v, want none", missing)
+	}
+}
+
+func TestReadMountHistoryDeduplicatesLocationsPerHost(t *testing.T) {
+	path := dtDatabase(t, "history-dedup.sqlite3")
+	dtOK(t, rememberSources(path, "project:local", []string{"/work/a/"}))
+	connection := dtOpen(t, path)
+	identity := dtMust(databaseMarshalJSON(core.RepositoryIdentityGithub{Owner: "acme", Repository: "app"}))
+	for _, row := range [][3]string{{"local", "/one", "/work/a"}, {"local", "/two", "/work/b"}, {"local", "/three", "/work/b/."}, {"remote", "/four", "/work/a"}} {
+		dtExec(t, connection, `INSERT INTO project_locations(host,directory,checkout_root,repository_root,identity_json,seen_at)
+            VALUES(?1,?2,?3,?3,?4,'now')`, row[0], pathToBlob(row[1]), pathToBlob(row[2]), string(identity))
+	}
+	history := dtMust(readMountHistory(connection))
+	if got := history["project:local"]; len(got) != 2 || got[0] != "/work/a/" || !slices.Contains([]string{"/work/b", "/work/b/."}, got[1]) {
+		t.Fatalf("local history = %q", got)
+	}
+	if got := history["project:remote"]; !slices.Equal(got, []string{"/work/a"}) {
+		t.Fatalf("remote history = %q", got)
 	}
 }
