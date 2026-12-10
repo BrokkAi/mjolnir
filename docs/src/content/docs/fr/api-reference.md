@@ -1,7 +1,7 @@
 ---
 title: Référence de l'API HTTP
 description: Piloter des sessions Mjolnir depuis un autre programme avec les routes /api/v1 documentées, l'authentification par jeton bearer et les sous-commandes mj qui s'appuient sur elles.
-sourceHash: "a1c18876723d"
+sourceHash: "df25fca49d10"
 ---
 
 Le démon de Mjolnir sert une API HTTP documentée à côté de la visionneuse web.
@@ -1351,13 +1351,14 @@ que le tableau de bord et la visionneuse ne listent pas. Le `mj new` de la CLI
 nomme toujours son espace de travail. `GET /api/v1/workspaces` et
 `POST /api/v1/workspaces` sont les routes permettant de choisir délibérément.
 
-`close` est accepté pendant le provisionnement ou pendant qu'une autre
-opération du cycle de vie est en cours. Il annule le travail annulable, empêche
-le prompt initial, attend que l'ancienne opération libère la propriété, puis
-effectue le nettoyage. Les fermetures répétées rejoignent la même opération.
+La suspension (`POST /api/v1/sessions/{session_id}/suspend`) est acceptée pendant
+le provisionnement ou pendant qu'une autre opération du cycle de vie est en
+cours. Elle annule le travail annulable, empêche le prompt initial, attend que
+l'ancienne opération libère la propriété, puis effectue le nettoyage. Les
+suspensions répétées rejoignent la même opération.
 Le `wait` d'une session en cours de suspension renvoie `stopped`, y compris
 lorsqu'une initialisation antérieure a échoué. Les erreurs de nettoyage restent
-visibles dans l'état de la session. Une fermeture dont le redémarrage du worker
+visibles dans l'état de la session. Une suspension dont le redémarrage du worker
 échoue laisse la session en `error`, avec l'échec enregistré dans son état.
 Réessayez la suspension après avoir résolu l'erreur. N'utilisez `mj destroy`
 que si vous avez l'intention d'abandonner l'environnement et la copie de

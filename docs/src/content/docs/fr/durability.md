@@ -1,7 +1,7 @@
 ---
 title: Durabilité et récupération
 description: Comprendre comment les journaux, les points de contrôle, l'arrêt et la reprise, la survie des workers, l'adoption des orphelins et les mises à niveau protègent une session Mjolnir.
-sourceHash: "c4179a48cf06"
+sourceHash: "02fb8beef6b7"
 ---
 
 Mjolnir sépare une session logique de la cible qui l'exécute actuellement. Le
@@ -255,7 +255,6 @@ fait avancer l'accusé de réception du worker jusqu'à la coupure, de sorte que
 ensuite être abandonnés. La conversation native de l'agent, la configuration actuelle,
 les questions en attente et le travail en file d'attente sont préservés. Les workers dont le journal remonte encore
 jusqu'à son début restaurent à la place la transcription complète.
-
 
 Les ressources plus anciennes sans métadonnées de propriété actuelles peuvent en plus nécessiter
 `--profile` et `--bundle`. L'adoption est préférable à la destruction lorsque la

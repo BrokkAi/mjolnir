@@ -1,7 +1,7 @@
 ---
 title: Revisão de código
 description: Configurar revisores e revisar o trabalho com commit antes do push.
-sourceHash: "24ec97a5f60c"
+sourceHash: "37148dfb2846"
 ---
 
 O Mjolnir revisa o trabalho com commit antes do push sempre que há revisores configurados. Um revisor é executado como uma sessão filha oculta e usa o modelo e o esforço selecionados para a posição de revisor dele. Abra **Revisores** na borda inferior do prompt para ler a conversa dele.
@@ -42,9 +42,9 @@ O redator vem desativado por padrão porque o efeito dele depende da base de có
 
 A revisão exige uma cópia de trabalho Git com commit. As alterações rastreadas precisam receber commit antes da revisão; os arquivos não rastreados são ignorados.
 
-## Ponto de controle da rodada 3
+## Consulta da rodada 3
 
-Após três rodadas consecutivas de revisão antes do push sem resultado limpo na raiz da árvore de trabalho de uma sessão de nível superior, o reviewhost arma atomicamente o estado da revisão, retorna STOP e cria um cartão de decisão **Ponto de controle da revisão · Rodada 3** que não pode ser dispensado nem retirado. Ele inclui uma síntese e as opções **Continuar**, **Reprojetar** e **Fazer push de um subconjunto limpo**. O agente congela as edições nessa raiz, enriquece o cartão com `append_decision_context` e continua trabalhos independentes em outras raízes ou tarefas. A sua resposta desbloqueia atomicamente exatamente essa raiz e essa rodada e entrega a resposta pela caixa de correio durável. Os subagentes com `handback` se reportam à sessão pai; os outros subagentes usam o caminho de consulta com resposta do usuário.
+Após três rodadas consecutivas de revisão antes do push sem resultado limpo na raiz de uma árvore de trabalho, o reviewhost pausa as revisões seguintes dessa raiz. O agente congela as edições, examina os achados recorrentes e propõe um cartão de decisão de consulta de revisão com opções concretas, as vantagens e desvantagens de cada uma, evidências e uma recomendação. Ele pode continuar trabalhos independentes enquanto você decide. A sua resposta desbloqueia essa raiz e essa rodada e chega ao agente pela caixa de correio durável. Se as opções mudarem, o agente pode retirar o cartão e propor outro; o bloqueio continua em pausa. As sessões de nível superior são desbloqueadas pelo cartão de consulta. Os subagentes com `handback` se reportam à sessão principal; os outros subagentes aguardam uma resposta direta do usuário.
 
 ## Solicitar uma revisão
 

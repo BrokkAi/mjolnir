@@ -1,7 +1,7 @@
 ---
 title: Cibles conteneur
 description: Configurer une cible conteneur jetable pour Mjolnir et démarrer votre première session isolée.
-sourceHash: "9557b0affffb"
+sourceHash: "df00f2853e2b"
 ---
 
 ## Ce qu'apportent les cibles conteneur
@@ -267,13 +267,6 @@ supprimer `~/.cache/mjolnir/git/mirrors` tant qu'aucun lancement ne le met à
 jour ; ne supprimez pas le répertoire `sessions` pendant que des conteneurs
 gérés s'exécutent.
 
-Il affiche ensuite un récapitulatif de ce qu'il s'apprête à écrire et vous
-demande de confirmer avant d'écrire `config.toml`. Après votre confirmation, il
-exécute un test de fumée : il crée un conteneur jetable à partir de l'image
-configurée, y exécute une commande triviale et le supprime, afin de prouver que
-l'environnement d'exécution fonctionne réellement avant que vous ne démarriez
-une vraie session.
-
 ## Vérifier avec `mj doctor`
 
 ```console
@@ -326,10 +319,6 @@ précédente :
 | `m` | Ajoute 50 % de mémoire |
 | `r` | Rétablit la base de 4 CPU / 8 GiB |
 
-L'assistant se termine sur un écran de récapitulatif où vous pouvez ajouter,
-modifier ou retirer des répertoires attachés avant le lancement. Chaque
-répertoire attaché a un mode d'accès :
-
 Mjolnir indique aussi la quantité de CPU et de RAM qui reste après prise en
 compte de chaque conteneur actif sur l'hôte physique et d'une réserve pour le
 système d'exploitation de l'hôte. Un surengagement du CPU produit un
@@ -340,6 +329,10 @@ inactifs. Seules les cibles `container` d'Apple refusent le surengagement de la
 RAM, car leurs VM ne rendent pas la mémoire libérée à macOS. La création, la
 reprise et le déplacement appliquent la même politique. Mjolnir n'arrête pas de
 sessions automatiquement.
+
+L'assistant se termine sur un écran de récapitulatif où vous pouvez ajouter,
+modifier ou retirer des répertoires attachés avant le lancement. Chaque
+répertoire attaché a un mode d'accès :
 
 | Mode | Effet |
 | --- | --- |
@@ -374,7 +367,7 @@ couches d'image et d'en changer le propriétaire. Les conteneurs existants
 conservent l'utilisateur et le HOME enregistrés lors de leur création ; Podman
 exec utilise ces valeurs par défaut enregistrées lorsqu'une ancienne session
 arrêtée reprend, et la même inclusion de configuration Git par chemin absolu
-s'applique. Docker et Apple Container conservent leur comportement existant pour
+s'applique. Docker et Apple container conservent leur comportement existant pour
 l'utilisateur de l'image.
 
 ## Cache de compilation (mbx)
@@ -389,8 +382,9 @@ travail de la première.
 
 Mjolnir l'active pour une session lorsque toutes les conditions suivantes sont réunies :
 
-- La cible est Podman ou Docker, en local ou via SSH. Apple `container`, les
-  cibles bare et les cibles EC2 n'ont jamais de cache de compilation.
+- La cible est Podman ou Docker, en local ou via SSH, y compris la cible Podman
+  d'un hôte EC2 créé avec `mj ec2 create`. Apple `container` et les cibles bare
+  n'ont jamais de cache de compilation.
 - Le dépôt principal a un `Cargo.toml` à sa racine. Un espace de travail Cargo
   situé dans un sous-répertoire n'est pas détecté.
 - Le répertoire de cache résolu se trouve sur un système de fichiers qui prend
@@ -440,7 +434,7 @@ default = "mold@2.42.1"
 ### Paramètres
 
 La mise en cache est activée par défaut là où elle est prise en charge.
-Configurez-la sous **Machines → [machine] → Cache de compilation (mbx)** dans
+Configurez-la sous **Machines → [machine] → Caches de compilation** dans
 Paramètres, ou recherchez **mbx**, **cache** ou **cache de compilation**. Chaque
 machine contrôle le cache partagé par ses environnements d'exécution de
 conteneurs :

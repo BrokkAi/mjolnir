@@ -1,7 +1,7 @@
 ---
 title: Limites de sécurité
 description: Comprendre les politiques d'exécution, les identifiants et données copiés, les clones Git réseau, les répertoires attachés et l'authentification de la visionneuse web.
-sourceHash: "dc5785868e0e"
+sourceHash: "01a3219b1c7c"
 ---
 
 Mjolnir donne aux agents de code la capacité d'exécuter des commandes. Son
@@ -487,7 +487,7 @@ conteneur et SSH. Ce que reçoit une session dépend du profil :
   worker enregistre à côté du secret le rôle, la session, la politique et la
   `SourceIdentity` pour lesquels Mjolnir a émis des identifiants, authentifiés
   par une clé dérivée de la clé de signature privée du contrôleur qu'une session
-  ne peut pas calculer, de sorte qu'un enregistrement écrit par une session elle-même ne compte pas ; ainsi, après un redémarrage du démon, Mjolnir conserve toujours ce qu'il a émis
+  ne peut pas calculer, de sorte qu'un enregistrement écrit par une session elle-même ne compte pas. Après un redémarrage du démon, Mjolnir conserve donc toujours ce qu'il a émis
   et retire tout le reste. Une session sur un worker trop ancien pour effectuer
   ce retrait est déplacée automatiquement vers un worker actuel lorsqu'elle est
   inactive, et ses identifiants sont alors retirés.
@@ -498,7 +498,7 @@ Cela ne s'applique qu'aux sessions qui reçoivent des identifiants synchronisés
 Une session locale sans isolation lit directement les fichiers AWS de l'hôte,
 une session EC2 utilise le rôle de son instance (Mjolnir exige IMDSv2 sur chaque
 instance qu'il lance ; consultez
-[Machines AWS EC2](https://github.com/BrokkAi/mjolnir/blob/master/docs/AWS.md)),
+[Machines AWS EC2](/fr/aws/)),
 les clés AWS explicites dans l'environnement d'un profil ou d'une cible restent
 telles que configurées, et une clé d'API Bedrock (`AWS_BEARER_TOKEN_BEDROCK`)
 n'est pas couverte. Les identifiants restreints limitent ce que des identifiants

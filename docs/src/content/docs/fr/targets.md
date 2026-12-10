@@ -1,7 +1,7 @@
 ---
 title: Cibles
 description: Comparer les cibles d'exécution locales, conteneur, SSH et AWS, et choisir le bon modèle d'isolation, de projet, de ressources et de cycle de vie.
-sourceHash: "16e33c9e7aa4"
+sourceHash: "33ab8f4a008f"
 ---
 
 Un environnement d'exécution est un modèle d'exécution nommé sous
@@ -33,7 +33,9 @@ s'exécuter :
   il arrive à la place, à côté d'une ligne qui indique où s'exécute la session ;
 - dans la palette de commandes (**Ajouter une machine**) ;
 - dans l'interface web et l'application de bureau, sur la page Cibles et sous
-  la liste des cibles de Nouvelle session.
+  la liste des cibles de Nouvelle session ;
+- dans l'application de bureau, sous **Où s'exécutent les sessions** en bas de
+  la barre latérale et dans la fenêtre vide.
 
 La destination est tout ce dont Mjolnir a besoin. Il nomme la machine d'après
 l'hôte (`builder` pour `ubuntu@builder.example.com`) et renseigne l'hôte,
@@ -67,7 +69,12 @@ Installez Podman ou Docker (ou Apple container sur macOS 26 avec Apple silicon).
 Mjolnir trouve le moteur lors de sa prochaine vérification et liste un
 environnement d'exécution pour lui ; rien n'est à configurer. D'ici là,
 l'assistant de nouvelle session et la page Cibles indiquent qu'aucun moteur de
-conteneurs n'a été trouvé ici et qu'il suffit d'en installer un. **prefix+s Paramètres →
+conteneurs n'a été trouvé ici et qu'il suffit d'en installer un. **Détecter les environnements d'exécution**
+interroge à la fois cet ordinateur et chaque machine, ajoute ce que chacun
+exécute désormais et indique pourquoi il a laissé quelque chose de côté. Il se
+trouve dans **Paramètres → Environnements d'exécution** dans le terminal et
+l'interface web et, dans l'interface web et l'application de bureau, aussi sur
+la page Cibles et sous la liste des cibles de Nouvelle session. **prefix+s Paramètres →
 Environnements d'exécution** modifie l'image, la taille et les autorisations
 d'un environnement d'exécution, et permet d'en désactiver un.
 
@@ -414,8 +421,8 @@ de cycle de vie.
 
 ## Bundles, clones et racines d'espace de travail
 
-Les cibles gérées — Podman, Docker, Apple Container, SSH Podman, SSH Docker,
-Apple Container via SSH — clonent un bundle configuré dans un nouvel espace de
+Les cibles gérées — Podman, Docker, Apple container, SSH Podman, SSH Docker,
+Apple container via SSH — clonent un bundle configuré dans un nouvel espace de
 travail de session. `primary_repo` est le répertoire de travail de l'agent et
 chaque autre dépôt est une racine d'espace de travail ACP supplémentaire. Chaque
 dépôt clone la branche par défaut de son dépôt distant réseau de fetch. Un
@@ -457,7 +464,7 @@ La destination par défaut est `/mnt/<source-name>`.
 | --- | --- | --- |
 | Podman local | Hôte contrôleur | Vue en surcouche isolée de Podman. |
 | Docker local | Hôte contrôleur | Volume OverlayFS géré. |
-| Apple Container | Hôte contrôleur | Rétrogradée en lecture seule. |
+| Apple container | Hôte contrôleur | Rétrogradée en lecture seule. |
 | SSH Podman | Hôte de conteneurs distant | Vue en surcouche isolée de Podman. |
 | Bare local/SSH | — | Non prise en charge. |
 

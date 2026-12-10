@@ -1,7 +1,7 @@
 ---
 title: Revisión de código
 description: Configurar los revisores y revisar el trabajo con commit antes del push.
-sourceHash: "24ec97a5f60c"
+sourceHash: "37148dfb2846"
 ---
 
 Mjolnir revisa el trabajo con commit antes del push siempre que haya revisores configurados. Un revisor se ejecuta como una sesión hija oculta y usa el modelo y el esfuerzo seleccionados para su puesto de revisor. Abre **Revisores** en el borde inferior del prompt para leer su conversación.
@@ -44,7 +44,7 @@ La revisión requiere una copia de trabajo de Git con commit. Los cambios con se
 
 ## Punto de control de la ronda 3
 
-Tras tres rondas consecutivas de revisión antes del push que no salen limpias en la raíz del árbol de trabajo de una sesión de nivel superior, reviewhost arma atómicamente el estado de revisión, devuelve STOP y crea una tarjeta de decisión **Punto de control de revisión · Ronda 3** que no se puede descartar ni retirar. Incluye una síntesis y las opciones **Continuar**, **Rediseñar** y **Hacer push de un subconjunto limpio**. El agente congela las ediciones en esa raíz, enriquece la tarjeta con `append_decision_context` y continúa con trabajo independiente en otras raíces o tareas. Tu respuesta desbloquea atómicamente esa raíz y esa ronda exactas y entrega la respuesta a través del buzón duradero. Los subagentes con `handback` consultan con su sesión padre; los demás subagentes usan la vía de consulta con respuesta del usuario.
+Tras tres rondas consecutivas de revisión antes del push que no salen limpias en la raíz de un árbol de trabajo, reviewhost pausa las revisiones siguientes de esa raíz. El agente congela las ediciones, examina los hallazgos recurrentes y propone una tarjeta de decisión de consulta de revisión con opciones concretas, sus ventajas e inconvenientes, pruebas y una recomendación. Puede continuar con trabajo independiente mientras decides. Tu respuesta desbloquea esa raíz y esa ronda y llega al agente a través del buzón duradero. Si las opciones cambian, el agente puede retirar la tarjeta y proponer otra; el bloqueo sigue en pausa. Las sesiones de nivel superior se desbloquean mediante la tarjeta de consulta. Los subagentes con `handback` consultan con su sesión principal; los demás subagentes esperan una respuesta directa del usuario.
 
 ## Solicitar una revisión
 

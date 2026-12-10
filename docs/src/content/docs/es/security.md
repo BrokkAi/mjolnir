@@ -1,7 +1,7 @@
 ---
 title: Límites de seguridad
 description: Comprender las políticas de ejecución, las credenciales y los datos copiados, los clones de Git por red, los directorios adjuntos y la autenticación del visor web.
-sourceHash: "dc5785868e0e"
+sourceHash: "01a3219b1c7c"
 ---
 
 Mjolnir da a los agentes de código la capacidad de ejecutar comandos. Por eso,
@@ -485,7 +485,7 @@ contenedores y por SSH. Lo que recibe una sesión depende del perfil:
   worker registra junto al secreto para qué rol, sesión, política y
   `SourceIdentity` emitió Mjolnir las credenciales, autenticado con una clave
   derivada de la clave de firma privada del controlador que una sesión no puede
-  calcular, de modo que un registro que una sesión haya escrito por sí misma no cuenta para nada; así, después de un reinicio del daemon, Mjolnir sigue conservando lo que emitió
+  calcular, de modo que un registro que una sesión haya escrito por sí misma no cuenta para nada. Por eso, después de un reinicio del daemon, Mjolnir sigue conservando lo que emitió
   y retira todo lo demás. Una sesión en un worker demasiado antiguo para
   retirarlas se traslada automáticamente a un worker actual cuando está
   inactiva, y entonces se le retiran.
@@ -496,7 +496,7 @@ Esto solo se aplica a las sesiones que reciben credenciales sincronizadas. Una
 sesión local sin aislamiento lee directamente los archivos de AWS del host, una
 sesión EC2 usa el rol de su instancia (Mjolnir exige IMDSv2 en cada instancia
 que lanza; consulta
-[Máquinas AWS EC2](https://github.com/BrokkAi/mjolnir/blob/master/docs/AWS.md)),
+[Máquinas AWS EC2](/es/aws/)),
 las claves de AWS explícitas en el entorno de un perfil o de un destino se
 quedan como están configuradas, y una clave de API de Bedrock
 (`AWS_BEARER_TOKEN_BEDROCK`) no está cubierta. Las credenciales limitadas acotan

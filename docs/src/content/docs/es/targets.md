@@ -1,7 +1,7 @@
 ---
 title: Destinos
 description: Comparar los destinos de ejecución locales, de contenedor, SSH y AWS, y elegir el modelo adecuado de aislamiento, proyecto, recursos y ciclo de vida.
-sourceHash: "16e33c9e7aa4"
+sourceHash: "33ab8f4a008f"
 ---
 
 Un entorno de ejecución es una plantilla de ejecución con nombre en
@@ -32,7 +32,9 @@ máquina** está en cada lugar que muestra dónde puede ejecutarse una sesión:
   línea que indica dónde se ejecuta la sesión;
 - en la paleta de comandos (**Agregar una máquina**);
 - en la interfaz web y la aplicación de escritorio, en la página Destinos y bajo
-  la lista de destinos de Nueva sesión.
+  la lista de destinos de Nueva sesión;
+- en la aplicación de escritorio, bajo **Dónde se ejecutan las sesiones** al
+  final de la barra lateral y en la ventana vacía.
 
 La dirección es todo lo que Mjolnir necesita. Pone a la máquina el nombre del
 host (`builder` para `ubuntu@builder.example.com`) y rellena el host, el
@@ -65,7 +67,12 @@ Instala Podman o Docker (o Apple container en macOS 26 con Apple silicon).
 Mjolnir encuentra el motor en su siguiente comprobación y lista un entorno de
 ejecución para él; no hay nada que configurar. Hasta entonces, el asistente de
 nueva sesión y la página Destinos indican que no se encontró ningún motor de
-contenedores aquí y que basta con instalar uno. **prefix+s
+contenedores aquí y que basta con instalar uno. **Detectar entornos de
+ejecución** pregunta a la vez a este equipo y a cada máquina, agrega lo que cada
+uno ejecuta ahora e indica por qué dejó algo fuera. Está en **Configuración →
+Entornos de ejecución** en el terminal y en la interfaz web, y en la interfaz
+web y la aplicación de escritorio también en la página Destinos y bajo la lista
+de destinos de Nueva sesión. **prefix+s
 Configuración → Entornos de ejecución** cambia la imagen, el tamaño y los
 permisos de un entorno de ejecución, y lo desactiva.
 
@@ -403,7 +410,7 @@ ciclo de vida.
 
 ## Bundles, clones y raíces del espacio de trabajo
 
-Los destinos gestionados —Podman, Docker, Apple Container, Podman por SSH,
+Los destinos gestionados —Podman, Docker, Apple container, Podman por SSH,
 Docker por SSH, Apple Container por SSH— clonan un bundle configurado en un
 nuevo espacio de trabajo de sesión. `primary_repo` es el directorio de trabajo
 del agente y cada uno de los demás repositorios es una raíz adicional del
@@ -446,7 +453,7 @@ solo lectura. La ruta de destino predeterminada es `/mnt/<source-name>`.
 | --- | --- | --- |
 | Podman local | Host controlador | Vista superpuesta aislada de Podman. |
 | Docker local | Host controlador | Volumen OverlayFS gestionado. |
-| Apple Container | Host controlador | Pasa a solo lectura. |
+| Apple container | Host controlador | Pasa a solo lectura. |
 | Podman por SSH | Host de contenedores remoto | Vista superpuesta aislada de Podman. |
 | Bare local/SSH | — | No compatible. |
 
