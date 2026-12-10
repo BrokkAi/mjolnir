@@ -1,7 +1,7 @@
 ---
 title: Interfaz web
 description: Controlar las sesiones duraderas de Mjolnir desde un navegador de escritorio o un teléfono.
-sourceHash: "aa4bbdf46ee7"
+sourceHash: "46cc16e848f5"
 ---
 
 import { Image } from 'astro:assets';
@@ -99,8 +99,10 @@ aplicación web instalada.
 
 **Destinos** muestra los destinos de ejecución configurados y su disponibilidad y
 capacidad. Su botón **Agregar una máquina** abre Configuración → Máquinas, donde una dirección
-SSH como `user@host` agrega otro equipo en el que ejecutar sesiones; Nueva
-sesión tiene el mismo enlace bajo su lista de destinos. **Cuota** muestra los límites de los perfiles
+SSH como `user@host` agrega otro equipo en el que ejecutar sesiones. A la
+máquina se le pregunta de inmediato qué puede ejecutar, y **Probar** en su página vuelve a preguntárselo.
+Nueva sesión tiene el mismo enlace bajo su lista de destinos y, después de guardar,
+**Volver a Nueva sesión** te lleva de nuevo a ella. **Cuota** muestra los límites de los perfiles
 y las ventanas de restablecimiento. **Tablero de uso**
 está disponible desde el panel de navegación; muestra el ritmo de los proveedores, las funciones
 desplegables, el costo estimado y una línea de tiempo de uso de 24 horas en la que se puede seleccionar. Consulta
