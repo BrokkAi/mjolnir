@@ -33,7 +33,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -893,7 +892,7 @@ func saveDraftSettings(original, draft any, page []string, capabilities *core.Pr
 		return settingsDocument{}, unreadable(err)
 	}
 	if saved.ReviewWithoutOracle() {
-		document.Warnings = []string{client.ReviewWithoutOracleWarning(l10n.For(l10n.Language(saved.Language)))}
+		document.Warnings = []string{client.ReviewWithoutOracleWarning}
 	}
 	return document, nil
 }

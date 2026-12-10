@@ -14,7 +14,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -279,7 +278,7 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, revie
 		if err == nil {
 			d.SetConfig(config)
 			if reviewWithoutOracle {
-				d.SetNotice(l10n.F("Saved — %s", client.ReviewWithoutOracleWarning(l10n.Current())))
+				d.SetNotice("Saved — " + client.ReviewWithoutOracleWarning)
 			}
 		} else {
 			d.SetFailureNotice(fmt.Sprintf("Could not save Settings: %s", err.Error()))
@@ -293,24 +292,20 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, revie
 		added := d.awaitAddedMachines(dialog)
 		d.SetConfig(config)
 		d.CancelModal()
-		warning := ""
-		if reviewWithoutOracle {
-			warning = client.ReviewWithoutOracleWarning(l10n.Current())
-		}
 		switch {
 		// What the person just did is add a machine, so the notice is
 		// about that machine: what it runs, or that it is being asked,
 		// with the answer to follow (reportAwaitedMachines).
-		case added != "" && warning != "":
-			d.SetNotice(l10n.F("Saved — %s %s", warning, added))
+		case added != "" && reviewWithoutOracle:
+			d.SetNotice(fmt.Sprintf("Saved — %s %s", client.ReviewWithoutOracleWarning, added))
 		case added != "":
 			d.SetNotice("Saved. " + added)
-		case jevChanged && warning != "":
-			d.SetNotice(l10n.F("Saved — %s New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start.", warning))
+		case jevChanged && reviewWithoutOracle:
+			d.SetNotice(fmt.Sprintf("Saved — %s New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start.", client.ReviewWithoutOracleWarning))
 		case jevChanged:
 			d.SetNotice("Settings saved. New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start.")
-		case warning != "":
-			d.SetNotice(l10n.F("Saved — %s New sessions use these defaults. Web listener changes apply on its next start.", warning))
+		case reviewWithoutOracle:
+			d.SetNotice(fmt.Sprintf("Saved — %s New sessions use these defaults. Web listener changes apply on its next start.", client.ReviewWithoutOracleWarning))
 		default:
 			d.SetNotice("Settings saved. New sessions use these defaults. Web listener changes apply on its next start.")
 		}
