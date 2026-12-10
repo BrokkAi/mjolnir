@@ -1817,6 +1817,78 @@ func TestReserveResumeContainerCapacityClampsToTheAdmissionSample(t *testing.T) 
 	}
 }
 
+// When the admission sample itself is below the launch minimum, the
+// sizeless default clamped to it is refused there — the same minimum a
+// fresh launch faces — instead of provisioning a size no launch may use.
+func TestReserveResumeContainerCapacityRefusesBelowMinimumSample(t *testing.T) {
+	suspendSkipUnlessUnix(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
+	defer cancel()
+
+	config := core.DefaultConfig()
+	podman, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"local-podman"}`))
+	resumeMust(t, err)
+	config.Targets["podman"] = podman
+	bundleCPUs, bundleMemory := "20", "64g"
+	github := "https://github.com/example/p1.git"
+	config.Bundles["sized"] = core.ProjectBundle{
+		PrimaryRepo:  "app",
+		Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}},
+		CPUs:         &bundleCPUs,
+		Memory:       &bundleMemory,
+	}
+	resumeMust(t, config.Save())
+	workspace, err := store.CreateWorkspace("Tiny host sizeless resume")
+	resumeMust(t, err)
+	session := runtimeTestSession("tiny-host-sizeless-resume", workspace.ID, core.SessionStateStopped)
+	session.BundleID = "sized"
+	session.TargetTemplateID = "podman"
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateLoadingTheStore(t)
+
+	target := core.DeploymentCapacityTarget{
+		ID:        "local",
+		Host:      "local",
+		TargetIDs: []string{"podman"},
+		Kind:      core.DeploymentCapacityKindHost,
+		Local:     true,
+	}
+	usage := core.DeploymentCapacityUsage{
+		CPUPercent:       ptrTo(uint8(0)),
+		MemoryTotalBytes: 2 << 30,
+		LogicalCores:     1,
+		Storage:          []core.HostStorageSample{},
+	}
+	targetsTx, _ := async.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}})
+	reading := defaultCapacityReading()
+	reading.latest.Usage = &usage
+	_, states := async.NewWatch(capacityReadings{"local": reading})
+	refresh, _ := async.NewWatch(uint64(0))
+	if !state.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh}) {
+		t.Fatal("the capacity feed was already set")
+	}
+
+	_, held, allocation, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+		SessionID:        session.ID,
+		WorkspaceID:      workspace.ID,
+		ProfileID:        session.LastProfile,
+		TargetTemplateID: "podman",
+	})
+	if err == nil {
+		t.Fatalf("reserved allocation = %#v, want the below-minimum refusal", allocation)
+	}
+	if !strings.Contains(errorChainText(err), "at least 2 CPUs") {
+		t.Fatalf("refusal = %v, want the launch-minimum refusal", err)
+	}
+	if held || allocation != nil {
+		t.Fatalf("held=%v allocation=%#v, want no reservation", held, allocation)
+	}
+}
+
 func TestQueuedResumeRechecksStateAfterSuspendBeforeReservingCapacity(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the Rust test is unix only")

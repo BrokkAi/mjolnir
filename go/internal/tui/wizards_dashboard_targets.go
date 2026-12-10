@@ -364,41 +364,6 @@ func (d *DashboardState) rememberedContainerSize(target core.TargetTemplate) *co
 	return nil
 }
 
-// wizardDefaultSizeSource is the tier wizard's current default size comes
-// from: target config, the remembered host size, or the baseline. It
-// asks the resolver without limits — clamping never changes the tier —
-// so precedence keeps one owner. The bundle tier stays nil, as in
-// prepareTarget.
-func (d *DashboardState) wizardDefaultSizeSource(wizard WizardDraft) core.ContainerSizeSource {
-	target, ok := d.config.Get().Targets[wizard.TargetID(d)]
-	if !ok {
-		return core.ContainerSizeSourceBaseline
-	}
-	var templateDefault *core.HostContainerSize
-	if container := target.Container(); container != nil {
-		templateDefault = container.DefaultHostContainerSize()
-	}
-	return core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
-		Bundle:     nil,
-		Target:     templateDefault,
-		Remembered: d.rememberedContainerSize(target),
-	}).Source
-}
-
-// rememberSizeTakesEffect reports whether saving wizard's size as the
-// host's remembered default can ever apply. Target config ranks above
-// the remembered row, so with a target size configured the
-// save-as-default choice would do nothing.
-func (d *DashboardState) rememberSizeTakesEffect(wizard WizardDraft) bool {
-	switch d.wizardDefaultSizeSource(wizard) {
-	case core.ContainerSizeSourceBundle, core.ContainerSizeSourceTarget:
-		return false
-	case core.ContainerSizeSourceRemembered, core.ContainerSizeSourceBaseline:
-		return true
-	}
-	return true
-}
-
 // hostLimits is the logical cores and total memory of the host that runs
 // targetID, when its capacity reading has arrived; nil before then.
 func (d *DashboardState) hostLimits(targetID string) *HostLimits {

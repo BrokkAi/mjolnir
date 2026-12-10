@@ -224,7 +224,7 @@ func renderPicker(
 	popup := wizardModal(frame, surfaces, area)
 	container, hasContainer := navigation.resources.(ResourcePickerContainer)
 	containerOptionRows := 0
-	if hasContainer && (container.SaveAsDefault != nil || container.DefaultNote != nil) {
+	if hasContainer && container.SaveAsDefault != nil {
 		containerOptionRows = 1
 	}
 	content := chat.DialogShellPaddedInner(popup)
@@ -342,14 +342,6 @@ func renderPicker(
 				true,
 				&form.Form,
 				WizardControlRememberContainerSize,
-			)
-		} else if container.DefaultNote != nil {
-			frame.RenderWidget(
-				chat.NewParagraph(chat.TextFrom(chat.StyledLine(
-					*container.DefaultNote,
-					chat.Style{}.Foreground(chat.ThemePalette().Muted),
-				))),
-				uv.Rect(body.Min.X, listArea.Max.Y, body.Dx(), 1).Intersect(body),
 			)
 		}
 	}

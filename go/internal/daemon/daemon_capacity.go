@@ -644,6 +644,23 @@ func (r *RuntimeState) admitContainerLaunchSized(ctx context.Context, targetID s
 		return containerAdmission{}, nil, nil
 	}
 	hardMemory := template.hardLimit
+	// A resolved default is refused below the same launch minimum an
+	// explicit allocation faces: clamping to a tiny host's totals can
+	// otherwise produce a size no launch may use, silently, on every
+	// resolving admission (sizeless resume, orchestrator child).
+	applyResolve := func(limits *core.HostContainerSize) error {
+		resolved, resolveErr := resolve(limits)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		if resolved != nil {
+			if err := validateMinimumContainerAllocation(resolved); err != nil {
+				return err
+			}
+		}
+		allocation = resolved
+		return nil
+	}
 	input, ready, err := r.containerCapacityInput(ctx, targetID)
 	if err != nil || !ready {
 		switch {
@@ -659,21 +676,17 @@ func (r *RuntimeState) admitContainerLaunchSized(ctx context.Context, targetID s
 			slog.Warn("host capacity is unavailable; allowing container launch", "target_id", targetID, "error", errorChainText(err))
 		}
 		if resolve != nil {
-			resolved, resolveErr := resolve(nil)
-			if resolveErr != nil {
+			if resolveErr := applyResolve(nil); resolveErr != nil {
 				return containerAdmission{}, nil, resolveErr
 			}
-			allocation = resolved
 		}
 		return containerAdmission{}, allocation, nil
 	}
 	if resolve != nil {
 		totals := input.total
-		resolved, resolveErr := resolve(&totals)
-		if resolveErr != nil {
+		if resolveErr := applyResolve(&totals); resolveErr != nil {
 			return containerAdmission{}, nil, resolveErr
 		}
-		allocation = resolved
 	}
 	if _, sized := allocation.(core.SessionResourceAllocationContainer); !sized {
 		return containerAdmission{}, nil, core.RefusalUnusable(

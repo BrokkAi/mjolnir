@@ -3947,10 +3947,10 @@ func TestNewContainerSizeCheckboxIsExplicitAndReachesTheCreateAction(t *testing.
 	}
 }
 
-// A size configured on the target outranks the remembered host row, and
-// saving as default would do nothing there: the checkbox is replaced by
-// a line naming the config that decides.
-func TestConfiguredSizeBeatsRememberedRowAndHidesTheCheckbox(t *testing.T) {
+// A size configured on the target outranks the remembered host row in
+// the editor, even though the remembered row belongs to the host and
+// save-as-default stays offered for other targets on it.
+func TestConfiguredTargetSizeBeatsRememberedRowInTheEditor(t *testing.T) {
 	const gib = uint64(1024 * 1024 * 1024)
 	configuration := config()
 	container := *configuration.Targets["podman"].Container()
@@ -3965,16 +3965,6 @@ func TestConfiguredSizeBeatsRememberedRowAndHidesTheCheckbox(t *testing.T) {
 	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 * gib})
 	if allocation := newWizard(dashboard).resourceAllocation; !wzEqual(allocation, want) {
 		t.Fatalf("allocation %s, want the configured size", wzDebugAllocation(allocation))
-	}
-	screen := strings.Join(capturedDrawn(dashboard, 100, 30), "\n")
-	wzContains(t, screen, "Default size from [targets.podman] config.")
-	wzNotContains(t, screen, "Save as default sizing")
-
-	// A tick must not ride along invisibly where saving cannot apply.
-	newWizard(dashboard).rememberContainerSize = true
-	action := dashboard.createSessionActionWithoutClosing(newWizard(dashboard))
-	if create, ok := action.(DashboardActionCreateSession); !ok || create.RememberContainerSize {
-		t.Fatalf("action %s, want a creation that does not remember", wzDebug(action))
 	}
 }
 

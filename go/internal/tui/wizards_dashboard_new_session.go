@@ -462,10 +462,7 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 		mounts = slices.Clone(wizard.mounts.mounts)
 	}
 	return DashboardActionCreateSession{
-		// The checkbox is hidden when the target's configured size
-		// already decides the default; a tick must not ride along
-		// invisibly.
-		RememberContainerSize: wizard.rememberContainerSize && d.rememberSizeTakesEffect(wizard),
+		RememberContainerSize: wizard.rememberContainerSize,
 		Subagents:             wizard.subagents.createSelection(),
 		Oracle:                wizard.subagents.createOracle(),
 		OracleChoice:          wizardClonedChoice(wizard.subagents.oracleChoice),

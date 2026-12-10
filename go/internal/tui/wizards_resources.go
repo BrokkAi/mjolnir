@@ -27,12 +27,9 @@ type ResourcePicker interface {
 
 // ResourcePickerContainer sizes a container session. SaveAsDefault is nil
 // when the wizard cannot remember the size, otherwise whether it will.
-// DefaultNote is the one line shown instead of the checkbox when the
-// target's configured size makes remembering pointless.
 type ResourcePickerContainer struct {
 	Editor        *ResourceEditor
 	SaveAsDefault *bool
-	DefaultNote   *string
 }
 
 func (ResourcePickerContainer) isResourcePicker() {}
@@ -59,12 +56,7 @@ func targetResources(dashboard *DashboardState, wizard WizardDraft) ResourcePick
 	}
 	picker := ResourcePickerContainer{Editor: wizard.ResourceEditor()}
 	if remember, ok := wizard.RememberContainerSize(); ok {
-		if dashboard.wizardDefaultSizeSource(wizard) == core.ContainerSizeSourceTarget {
-			note := fmt.Sprintf("Default size from [targets.%s] config.", id)
-			picker.DefaultNote = &note
-		} else {
-			picker.SaveAsDefault = &remember
-		}
+		picker.SaveAsDefault = &remember
 	}
 	return picker
 }
