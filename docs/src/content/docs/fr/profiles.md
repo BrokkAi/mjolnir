@@ -726,7 +726,7 @@ en direct, décrit ci-dessous.
 
 ## Se connecter
 
-Le parcours guidé **Configurer en mode géré** crée un répertoire personnel de profil sous
+Le parcours guidé **Configurer un agent géré** crée un répertoire personnel de profil sous
 `<config dir>/profiles/<profile-id>/<harness>`, où `<config dir>` est
 `~/.config/mjolnir` sous Linux ou le chemin indiqué dans `MJ_CONFIG_DIR`. Ces répertoires personnels
 appartiennent à Mjolnir : son harness épinglé peut donc créer ou migrer la connexion en toute sécurité
@@ -1195,7 +1195,7 @@ seule trame de relais de 8 MiB. Les limites de taille s'appliquent aux tailles c
   empêche une petite archive de se décompresser en occupant plus de mémoire qu'un worker ne devrait
   en utiliser. De vrais skills atteignent la limite compressée bien avant celle-ci. Un fichier
   plus grand que cette limite est exclu sans être lu.
-- **1024 fichiers par arborescence** (`MAX_SKILLS_FILES`).
+- **1 024 fichiers par arborescence** (`MAX_SKILLS_FILES`).
 
 En pratique, le texte se compresse bien : des skills comportant plusieurs mégaoctets de
 Markdown, de HTML ou de scripts tiennent donc. Par exemple, une page de démonstration HTML de 2,2 MB se compresse
@@ -1203,7 +1203,7 @@ en environ 300 KB. Un binaire versionné, comme une image, une archive ou un fic
 modèle, ne se compresse presque pas : un tel fichier de plus de 1 MiB reste donc exclu.
 
 Les répertoires qu'un harness conserve pour lui-même ne comptent pas dans ces limites. Une
-arborescence qui dépasse l'une des limites de taille par arborescence, ou qui compte plus de 1024 fichiers, n'est pas
+arborescence qui dépasse l'une des limites de taille par arborescence, ou qui compte plus de 1 024 fichiers, n'est pas
 élaguée : la réconciliation échoue pour toutes les sessions de ce profil, synchronisation des identifiants
 comprise, jusqu'à ce que l'arborescence revienne dans les limites.
 

@@ -178,7 +178,7 @@ Mjolnir traite vos abonnements comme un seul pool et en tire jusqu'au dernier ce
 
 ### 4. Vous voulez gagner du temps et de l'argent avec une relecture BYOK
 
-Les produits hébergés de relecture de code par IA facturent 1 $ ou plus par diff ou des abonnements par poste élevés, et
+Les produits hébergés de relecture de code par IA facturent $1 ou plus par diff ou des abonnements par poste élevés, et
 [la relecture humaine ligne par ligne des PR générées par des agents ne passe pas à l'échelle](https://blog.slopcop.com/its-time-to-rip-off-the-band-aid-and-stop-performing-code-reviews/) dès que vous
 exécutez plusieurs sessions. T3 Code vous donne une jolie interface de diff et de PR et un guide de relecture
 à la demande, mais ce sont des outils pour les agents de 2025.
@@ -192,9 +192,9 @@ Mjolnir intègre directement dans la boucle de l'agent une **relecture de code a
   de note de relations pour le contexte d'appels et d'état entre fichiers.
 - **Plus rapide, moins cher, et détecte plus de bogues :** dans [notre benchmark sur 70 diffs](https://blog.slopcop.com/sol-6-2-is-god-tier-at-code-review/), l'association
   **Sol 6.2/medium + Terra 6.1/xhigh** dans Mjolnir a trouvé **222 constats
-  confirmés pour 0,28 $ en 111 s** (et le mode rapide `Sol 6.2/low + Terra 6.1/high`
-  **165 constats pour 0,20 $ en 55 s**), contre **117 constats
-  pour 1,00 $ en 147 s** pour Greptile. Les relecteurs s'exécutent simultanément et transmettent les constats partiels
+  confirmés pour $0,28 en 111 s** (et le mode rapide `Sol 6.2/low + Terra 6.1/high`
+  **165 constats pour $0,20 en 55 s**), contre **117 constats
+  pour $1,00 en 147 s** pour Greptile. Les relecteurs s'exécutent simultanément et transmettent les constats partiels
   à l'agent principal dès que le relecteur le plus rapide a terminé.
 - **Imposée avant le push, pas laissée à la bonne volonté :** les harness pris en charge reçoivent
   `request_review`, `override_review` et `set_baseline` via le MCP `mj-review`,

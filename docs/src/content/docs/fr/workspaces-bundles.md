@@ -342,7 +342,7 @@ Les fichiers de mémoire du projet sont synchronisés aux points de contrôle et
 
 - aucune limite de taille pour le snapshot de la mémoire du projet ; à partir du protocole de relais 44, les arborescences
   sont compressées avec gzip pour le transfert, dans la limite de trame de 8 MiB du relais ;
-- 1024 octets par chemin.
+- 1 024 octets par chemin.
 
 Les fichiers vides, les composants de chemin non sûrs, les segments de chemin cachés ou réservés et
 le parcours de liens symboliques ne sont pas synchronisés. Supprimez un fichier de la réplique de la

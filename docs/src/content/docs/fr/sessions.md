@@ -43,7 +43,7 @@ Une session a besoin de votre attention lorsqu'elle vous attend au lieu de trava
 
 1. `×` **En échec** : la session, son dernier arrêt ou déplacement, ou sa relecture a échoué.
 2. `?` **Injoignable** : le worker ne peut pas être joint, donc rien de ce qui est affiché sur la session n'est à jour.
-3. `!` **Saisie requise** : l'agent a posé une question, ou une relecture a produit des constats auxquels répondre.
+3. `!` **Réponse attendue** : l'agent a posé une question, ou une relecture a produit des constats auxquels répondre.
 4. `✓` **Non lue** : le tour s'est terminé et personne n'a lu ce qu'il a dit.
 
 Une session au travail, en cours de démarrage, en cours de suspension ou déjà lue n'a besoin d'aucune attention.
@@ -160,7 +160,7 @@ pour la session de cette ligne et sans déplacer la sélection :
 
 - **Fermer la notification**, grisé tant que la session n'a rien à fermer.
 - **Copier l'ID de session**, la même copie que ci-dessus.
-- **Nouvelle session avec ces paramètres** démarre immédiatement une nouvelle session de premier niveau,
+- **Créer une session avec ces paramètres** démarre immédiatement une nouvelle session de premier niveau,
   sans boîte de dialogue, en reprenant le profil, l'environnement d'exécution, l'espace de travail, le projet,
   les répertoires attachés, les choix de délégation et d'oracle, le paramètre de relecture, les refus de GitHub
   et de la mémoire du projet, et la taille du conteneur de la session. Elle laisse de côté le
@@ -190,7 +190,7 @@ appuyez sur `Enter` sur la session dans Sessions pour réessayer. Annuler le rat
 l'agent en cours d'exécution.
 
 Une session dont la cible a échoué n'est jamais ouverte d'elle-même : le choix au démarrage
-la saute, et la sélectionner affiche un bandeau **Échec de la session** avec l'erreur
+la saute, et la sélectionner affiche un bandeau **Session en échec** avec l'erreur
 enregistrée au lieu d'un rattachement qui ne peut pas aboutir. `Enter` sur cette session demande s'il faut
 lire sa transcription ou la récupérer, et **Supprimer la session** la supprime. Un avis du démon
 concernant une session d'un autre espace de travail commence par le nom de cet espace de travail,

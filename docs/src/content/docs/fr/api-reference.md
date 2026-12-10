@@ -91,7 +91,7 @@ tâche global qu'aucun profil activé ne propose.
 
 | Statut | Signification |
 | --- | --- |
-| `400` | La requête était mal formée : un prompt vide, un délai hors de l'intervalle 1–3600 secondes, un chemin de fichier absolu ou contenant `..`. |
+| `400` | La requête était mal formée : un prompt vide, un délai hors de l'intervalle 1–3 600 secondes, un chemin de fichier absolu ou contenant `..`. |
 | `401` | Aucun bearer token et aucun cookie de visionneuse valide. |
 | `404` | Aucune session de ce type, ou aucune transcription enregistrée pour elle. |
 | `409` | La session ne peut pas faire cela maintenant : pas de capacité de prompt, pas de cible active, un tour encore en cours, aucun commit à mettre dans un bundle, aucune base enregistrée pour un diff, aucun dépôt distant de push configuré. |
