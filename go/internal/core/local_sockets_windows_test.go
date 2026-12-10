@@ -335,7 +335,7 @@ func TestHandshakeTimeoutsDoNotLimitAuthenticatedIdleStreams(t *testing.T) {
 		defer conn.Close()
 		time.Sleep(300 * time.Millisecond)
 	}()
-	if _, err := connectLocalStreamWithin(path, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "timed out") {
+	if _, err := ConnectLocalStreamDeadline(path, time.Now().Add(100*time.Millisecond)); err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("err = %v", err)
 	}
 	<-rogueDone

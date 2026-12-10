@@ -29,6 +29,9 @@ func TestWorkerRuntimeWindowsPaths(t *testing.T) {
 	if !workerRuntimePathEqual(`C:\REPO\.git`, `c:/repo/.git`) {
 		t.Fatal("case and separators should match")
 	}
+	if got := workerRuntimePathComponents(`C:\Users\Mixed`); len(got) != 4 || got[2] != "Users" || got[3] != "Mixed" {
+		t.Fatalf("components = %q", got)
+	}
 	if !gitSandboxStartsWith(`C:\Repo\.git\hooks`, `c:/repo/.GIT`) {
 		t.Fatal("sandbox missed git ancestor")
 	}

@@ -405,7 +405,7 @@ func mailboxHookSendRequest(socket string, request core.RelayRequest, deadline t
 	}
 	connect := time.Now()
 	// The shared connect helper is blocking; its elapsed time is recorded here.
-	stream, err := core.ConnectLocalStream(socket)
+	stream, err := core.ConnectLocalStreamDeadline(socket, deadline)
 	*connectUs = mailboxHookMicros(connect)
 	if err != nil {
 		return nil, fmt.Errorf("connect to worker control socket %s: %w", socket, err)

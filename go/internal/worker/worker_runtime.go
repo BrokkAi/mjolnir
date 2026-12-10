@@ -595,13 +595,14 @@ func workerRuntimePathComponents(path string) []string {
 	if path == "" {
 		return nil
 	}
+	leadingDot := len(path) > 1 && path[0] == '.' && os.IsPathSeparator(path[1])
 	path = filepath.Clean(path)
-	if runtime.GOOS == "windows" {
-		path = strings.ToLower(path)
-	}
 	volume := filepath.VolumeName(path)
 	rest := strings.TrimPrefix(path, volume)
 	var components []string
+	if leadingDot && path != "." {
+		components = append(components, ".")
+	}
 	if volume != "" {
 		components = append(components, volume)
 	}
