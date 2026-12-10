@@ -265,9 +265,6 @@ func TestAvailabilityCaptureKeepsMissingUntilTheConfiguredEntryIsEdited(t *testi
 // next. A reload and the configuration refresher (which picks up a browser's
 // save or an edit of the file) install by different routes; both are asked.
 func TestAnInstalledConfigurationThatGainsAMachineAsksWhatItRuns(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the isolated daemon runtime is unix only")
-	}
 	const child = "MJ_TEST_RELOAD_GAINS_MACHINE"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).

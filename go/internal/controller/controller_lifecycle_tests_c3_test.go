@@ -164,7 +164,7 @@ exit 2
 }
 
 func TestOlderWorkerSuspendPreflightRefusesBeforeTouchingWorker(t *testing.T) {
-	lifecycleCRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_OLDER_WORKER_PREFLIGHT"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
@@ -272,7 +272,7 @@ func (olderWorkerBusyLeaseSkipHarnessPrepExecutor) ExecuteWithStdin(command *cor
 }
 
 func TestOlderWorkerSuspendFailsClearlyWhenLeaseCannotBeAcquiredWithoutV2Fallback(t *testing.T) {
-	lifecycleCRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_OLDER_WORKER_BUSY_LEASE"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		directory := t.TempDir()
@@ -404,7 +404,7 @@ func lifecycleCLegacyClosingWithUntracked(t *testing.T, running bool) {
 }
 
 func TestLegacyClosingWithIdleRelayEntersOriginDeltaAndRefusesWithoutConsent(t *testing.T) {
-	lifecycleCRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_LEGACY_CLOSING_IDLE"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
@@ -417,7 +417,7 @@ func TestLegacyClosingWithIdleRelayEntersOriginDeltaAndRefusesWithoutConsent(t *
 }
 
 func TestLegacyClosingWithRunningRelayEntersOriginDeltaAndRefusesWithoutConsent(t *testing.T) {
-	lifecycleCRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_LEGACY_CLOSING_RUNNING"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
@@ -478,7 +478,7 @@ func lifecycleCSealRelayLikeAPreviousRelease(ctx context.Context, t *testing.T, 
 }
 
 func TestLegacyClosingWithClosedRelayFinishesFromInstalledCheckpoint(t *testing.T) {
-	lifecycleCRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_LEGACY_CLOSING_CLOSED"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
@@ -518,7 +518,7 @@ func TestLegacyClosingWithClosedRelayFinishesFromInstalledCheckpoint(t *testing.
 }
 
 func TestLegacyClosingWithClosingRelayWaitsAndFinishesFromInstalledCheckpoint(t *testing.T) {
-	lifecycleCRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_LEGACY_CLOSING_CLOSING"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
@@ -558,7 +558,7 @@ func TestLegacyClosingWithClosingRelayWaitsAndFinishesFromInstalledCheckpoint(t 
 }
 
 func TestLegacyDestroyingFinishesFromInstalledCheckpointWithoutRelayOrExport(t *testing.T) {
-	lifecycleCRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_LEGACY_DESTROYING"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).

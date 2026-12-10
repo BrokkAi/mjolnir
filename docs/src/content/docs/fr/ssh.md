@@ -338,7 +338,7 @@ et ne gère pas les identités de signature. Pour les hôtes Podman EC2 Linux, u
 Lorsque vous développez à partir des sources, fournissez un worker construit à partir de la même révision
 des sources que le contrôleur. `MJ_WORKER_DIR` accepte
 `mj-worker-aarch64-apple-darwin` ou `mj-worker-x86_64-apple-darwin` ; l'ancien
-`mj-worker-universal-apple-darwin` combiné est toujours accepté comme solution de repli pour
+`mj-worker-universal-apple-darwin` combiné est toujours accepté comme repli pour
 les bundles antérieurs à la séparation par architecture. Construisez un worker propre à une architecture
 sur n'importe quel hôte, dans la même copie de travail que le contrôleur, avec
 `GOOS=darwin GOARCH=arm64 MJ_GO_PACKAGES=./cmd/mj-worker MJ_GO_OUTPUT=<dir> go/scripts/build.sh`

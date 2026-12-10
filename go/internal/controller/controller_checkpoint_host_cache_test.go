@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"io"
 	"os"
 	"path/filepath"
@@ -94,13 +95,44 @@ func (l *localSSH) shellCommand(command *core.CommandSpec) core.CommandSpec {
 	}
 	line := command.Args[len(command.Args)-1]
 	// A login starts in `$HOME`; the shims directory comes first on PATH.
-	shell := core.NewCommandSpec("sh", []string{"-c", "cd \"$HOME\" && " + line})
-	shell.Env = map[string]string{
-		"HOME": l.home,
-		"PATH": filepath.Join(l.home, "shims") + ":/usr/bin:/bin",
+	// PATH is set in the script, where `$HOME` is already spelled as the
+	// shell spells it (on Windows, Git's MSYS shell; sessionruntime.POSIXShell).
+	shell := core.NewCommandSpec(hostCacheShell(), []string{"-c",
+		"export PATH=\"$HOME/shims:/usr/bin:/bin\" && cd \"$HOME\" && " + line})
+	shell.Env = map[string]string{"HOME": l.home}
+	return shell
+}
+
+// hostCacheShell is the stand-in host's POSIX shell.
+func hostCacheShell() string {
+	shell, err := sessionruntime.POSIXShell()
+	if err != nil {
+		panic(err)
 	}
 	return shell
 }
+
+// hostPath is where a path the stand-in host reports lies on this machine.
+// On Unix the host is this machine. On Windows it is Git's MSYS shell, which
+// spells paths its own way (`%TEMP%` is its `/tmp`), so the shell says.
+func (l *localSSH) hostPath(t *testing.T, path string) string {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return path
+	}
+	command := core.NewCommandSpec(hostCacheShell(), []string{"-c", `cygpath -w -- "$1"`, "host-path", path})
+	output, err := core.ProcessExecutor{}.Execute(&command)
+	requireNoError(t, err)
+	if output.Status != 0 {
+		t.Fatalf("cygpath %q: %s", path, output.Stderr)
+	}
+	return strings.TrimSpace(string(output.Stdout))
+}
+
+// hostModeChecked is whether the stand-in host keeps POSIX file modes. A real
+// host does; on Windows the stand-in is this machine's filesystem through
+// Git's MSYS shell, which keeps none.
+var hostModeChecked = runtime.GOOS != "windows"
 
 func (l *localSSH) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	l.mu.Lock()
@@ -257,7 +289,6 @@ func TestRetiringADestroyedHostsCacheRowsLeavesEveryOtherHost(t *testing.T) {
 
 // Hard-won: ddd712e31: syncing a disposable cache copy wedged suspend.
 func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_CACHE_PROMOTE_CHILD") {
 		return
 	}
@@ -288,7 +319,7 @@ func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *tes
 	}, executor)
 	requireNoError(t, err)
 
-	got, err := os.ReadFile(cached)
+	got, err := os.ReadFile(executor.hostPath(t, cached))
 	requireNoError(t, err)
 	if !bytes.Equal(got, data) {
 		t.Fatal("the cached archive differs from the staged one")
@@ -296,7 +327,7 @@ func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *tes
 	if name := filepath.Base(cached); name != sha+".hel.zip" {
 		t.Fatalf("name = %q", name)
 	}
-	if mode := hostCacheFileMode(t, cached); mode != 0o600 {
+	if mode := hostCacheFileMode(t, executor.hostPath(t, cached)); hostModeChecked && mode != 0o600 {
 		t.Fatalf("mode = %o", mode)
 	}
 	if _, err := os.Stat(filepath.Join(home, staging)); err == nil {
@@ -378,7 +409,6 @@ func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *tes
 }
 
 func TestPromotionCopiesThenRenamesWhenStagingIsOnAnotherFilesystem(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_CACHE_EXDEV_CHILD") {
 		return
 	}
@@ -405,15 +435,15 @@ func TestPromotionCopiesThenRenamesWhenStagingIsOnAnotherFilesystem(t *testing.T
 
 	cached, err := PromoteHostSnapshotCache(promotion(staging, rowID), executor)
 	requireNoError(t, err)
-	got, err := os.ReadFile(cached)
+	got, err := os.ReadFile(executor.hostPath(t, cached))
 	requireNoError(t, err)
 	if !bytes.Equal(got, data) {
 		t.Fatal("the cached archive differs")
 	}
-	if mode := hostCacheFileMode(t, cached); mode != 0o600 {
+	if mode := hostCacheFileMode(t, executor.hostPath(t, cached)); hostModeChecked && mode != 0o600 {
 		t.Fatalf("mode = %o", mode)
 	}
-	copyDir := filepath.Dir(cached)
+	copyDir := filepath.Dir(executor.hostPath(t, cached))
 	entries, err := os.ReadDir(copyDir)
 	requireNoError(t, err)
 	names := make([]string, 0, len(entries))
@@ -462,7 +492,6 @@ func TestPromotionCopiesThenRenamesWhenStagingIsOnAnotherFilesystem(t *testing.T
 }
 
 func TestPromotionOfTamperedStagingFailsVisiblyWithoutUploadingOrCaching(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_CACHE_TAMPER_CHILD") {
 		return
 	}
@@ -507,7 +536,6 @@ func TestPromotionOfTamperedStagingFailsVisiblyWithoutUploadingOrCaching(t *test
 }
 
 func TestInterruptedPromotionLeavesAStagingRowThatDestroyAndExpiryReap(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_CACHE_CRASH_CHILD") {
 		return
 	}
@@ -822,7 +850,6 @@ func TestDuplicateSha256RowsUseExclusivePathsWithoutDeletionRace(t *testing.T) {
 }
 
 func TestRecordingAStagingRowWakesTheExpiryTaskAndAmbiguousFailuresKeepCacheRows(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_CACHE_WAKE_CHILD") {
 		return
 	}

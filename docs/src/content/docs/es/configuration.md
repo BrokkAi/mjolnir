@@ -1,7 +1,7 @@
 ---
 title: "Referencia de configuración"
 description: "Referencia completa de config.toml de Mjolnir, incluidos los perfiles, los secretos, los bundles, las máquinas, los entornos de ejecución, la revisión, el visor, las rutas y las sustituciones mediante variables de entorno."
-sourceHash: "ca027714f5e9"
+sourceHash: "cde0532b59e5"
 ---
 
 Mjolnir guarda la configuración de cada usuario en `config.toml`. Los espacios
@@ -25,11 +25,11 @@ revisarlas.
 Los destinos locales estándar se proporcionan automáticamente: localhost,
 Podman, Docker y Apple container en macOS. Las entradas guardadas sustituyen sus
 valores predeterminados. Los selectores de destino de nueva sesión, reanudación
-y traslado comprueban cada destino en segundo plano, incluidas la conectividad
-SSH y las credenciales y plantillas de lanzamiento de AWS. Las comprobaciones
+y traslado comprueban cada destino en segundo plano, incluida la conectividad
+SSH. Las comprobaciones
 pendientes o fallidas bloquean Siguiente y muestran el motivo; pulsa
 **prefix+shift+r** para volver a comprobar después de corregirlo.
-Las comprobaciones no inician servicios detenidos, y el lanzamiento hace una
+Las comprobaciones no inician servicios detenidos, y el inicio hace una
 comprobación previa final.
 
 Configuración se niega a eliminar o reescribir configuración que usa una sesión
@@ -69,7 +69,7 @@ añade `config.toml`. `MJ_DATA_DIR` sustituye el directorio de datos.
 
 Pasa `--instance <name>` (abreviado `-i`, o `MJ_INSTANCE=<name>`) para ejecutar
 una copia totalmente aislada: la configuración, la base de datos, el daemon y
-los registros se trasladan a `instances/<name>` dentro de los directorios
+los registros se mueven a `instances/<name>` dentro de los directorios
 predeterminados. Para `--instance dev`:
 
 | Archivo | Linux | macOS |
@@ -104,20 +104,20 @@ Las claves de nivel superior se enumeran a continuación. El antiguo interruptor
 | `show_stopped_sessions` | booleano | no | se ignora | Retirado. Se acepta al leer archivos de configuración, pero no tiene efecto y se omite en el siguiente guardado. Las sesiones suspendidas aparecen en el cuadro de diálogo de reanudación. Una sesión detenida cuyo fallo te necesita también permanece en Sesiones hasta que se descarta, se reanuda o se destruye. |
 | `spinner` | enumeración de cadenas | no | `"scan"` | Animación de actividad: `scan`, `pulse`, `wave`, `bars`, `shimmer` o `globe`. |
 | `theme` | enumeración de cadenas | no | `"midnight"` | Paleta de colores del terminal: `auto`, `midnight`, `light`, `darcula`, `high-contrast`, `high-contrast-light`, `colorblind-dark`, `colorblind-light`, `catppuccin-mocha`, `catppuccin-latte`, `campbell`, `one-half-dark`, `one-half-light`, `solarized-dark`, `solarized-light`, `terminal-dark`, `terminal-light` o `mono` (sin colores). `auto` pregunta al terminal su color de fondo al arrancar y usa `midnight` sobre un fondo oscuro y `light` sobre uno claro, o `midnight` cuando el terminal no responde. Las paletas para daltonismo mantienen los fallos diferenciados del éxito y de las advertencias con daltonismo rojo-verde o azul-amarillo. Las paletas Campbell, One Half y Solarized coinciden con los esquemas de Windows Terminal del mismo nombre; `terminal-dark` y `terminal-light` usan el fondo propio del terminal y sus 16 colores ANSI, con un gris neutro para el texto secundario. Una variable de entorno `NO_COLOR` no vacía selecciona `mono` sea cual sea este ajuste. |
-| `phone` | tabla | no | valores predeterminados de `[phone]` | Ajustes del visor en el navegador. |
-| `advanced` | tabla | no | valores predeterminados de `[advanced]` | Ajustes opcionales de visualización del terminal. |
+| `phone` | tabla | no | valores predeterminados de `[phone]` | Configuración del visor en el navegador. |
+| `advanced` | tabla | no | valores predeterminados de `[advanced]` | Configuración opcional de visualización del terminal. |
 | `notify` | tabla | no | valores predeterminados de `[notify]` | Cómo informa el tablero del terminal de las sesiones que te necesitan. |
-| `guardian` | tabla | no | valores predeterminados de `[guardian]` | Ajustes del guardián de aprobación de herramientas. |
+| `guardian` | tabla | no | valores predeterminados de `[guardian]` | Configuración del guardián de aprobación de herramientas. |
 | `images` | tabla | no | vacía | Repositorio de imágenes de proyecto publicadas y asignaciones de bundles. |
 | `mcp` | tabla | no | vacía | Servidores MCP stdio que recibe cada sesión. |
-| `review` | tabla | no | valores predeterminados de `[review]` | Ajustes del revisor para la revisión de push. |
+| `review` | tabla | no | valores predeterminados de `[review]` | Configuración del revisor para la revisión de push. |
 | `jev` | tabla | no | activado | Clasificación alojada de turnos y la recuperación de cuota que depende de ella. |
 | `daemon` | tabla | no | se ejecuta en el host | Dónde se ejecuta el daemon: en este equipo, en un contenedor o en un host SSH. |
 | `sessionwiki` | tabla | no | valores predeterminados de `[sessionwiki]` | Índice del Historial de sesiones y archivado automático. |
 | `keys` | tabla | no | valores predeterminados de `[keys]` | La tecla de prefijo y los atajos de teclado de cada comando. |
 | `profiles` | tabla de tablas con nombre | no | vacía | Cuentas y directorios personales de harness con nombre. |
 | `bundles` | tabla de tablas con nombre | no | vacía | Conjuntos de repositorios con nombre para destinos gestionados. |
-| `github` | tabla | no | sin App; vigilancia activada | Credenciales de la GitHub App y ajustes de la vigilancia de eventos. |
+| `github` | tabla | no | sin App; vigilancia activada | Credenciales de la GitHub App y configuración de la vigilancia de eventos. |
 | `machines` | tabla de tablas con nombre | no | vacía | Hosts con nombre en los que se ejecutan las sesiones. `local` está implícita aunque no aparezca. |
 | `targets` | tabla de tablas con nombre | no | vacía | Entornos de ejecución con nombre, cada uno con la máquina en la que se ejecuta. |
 | `subagents` | tabla | no | valores predeterminados de `[subagents]` | Elecciones de tareas globales y límites para los agentes hijos propios de Mjolnir. |
@@ -169,7 +169,7 @@ session_order = "project"
 | `symbols` | `"unicode"` o `"ascii"` | sin definir | Con qué glifos dibuja el tablero las marcas de estado, los bordes, las barras de los gráficos y los separadores. Sin definir, sigue al terminal: ASCII cuando `TERM` es `linux` o la configuración regional (`LC_ALL`, `LC_CTYPE`, `LANG`) no indica ninguna codificación UTF-8, y Unicode en caso contrario. |
 | `implementation` | `"rust"` o `"go"` | sin definir | Resto de la v3.1.0, que ofrecía la compilación de Go junto a la de Rust; déjalo sin definir. Mjolnir se publica solo como compilación de Go, y el paso desde una instalación de Rust es de ida: la compilación de Go actualiza el almacén y la de Rust ya no puede abrirlo después. `"go"` no cambia nada, y `"rust"` se ignora con un aviso que lo indica. Configuración muestra el campo solo cuando el archivo ya lo define, para que se pueda borrar. |
 
-La pantalla Configuración del terminal edita estos ajustes en **Avanzado**. Los
+La pantalla Configuración del terminal edita esta configuración en **Avanzado**. Los
 relojes detallados no cambian cómo se ejecutan las sesiones: el estado normal
 `Running` continúa durante el turno de origen y su trabajo en segundo plano.
 
@@ -229,9 +229,9 @@ Los atajos predeterminados:
 | `previous_pane` | `prefix+shift+tab` | Enfocar el panel auxiliar anterior |
 | `pane_size` | `prefix+shift+z` | Cambiar el tamaño del panel auxiliar enfocado |
 | `pane_preset` | `prefix+b` | Alternar el preajuste de paneles del tablero |
-| `refresh` | `prefix+shift+r` | Actualizar la capacidad de los destinos y la cuota de los perfiles |
+| `refresh` | `prefix+shift+r` | Refrescar la capacidad de los destinos y la cuota de los perfiles |
 | `palette` | `prefix+:` | Abrir la paleta de comandos |
-| `cancel_operation` | `prefix+shift+c` | Cancelar un lanzamiento, una reanudación o una detención en curso |
+| `cancel_operation` | `prefix+shift+c` | Cancelar un inicio, una reanudación o una detención en curso |
 | `mark_all_read` | `prefix+a` | Marcar como leída la actividad no leída de las sesiones |
 | `next_attention` | `prefix+o` | Ir a la siguiente sesión que te necesita |
 | `previous_attention` | `prefix+shift+o` | Ir a la sesión anterior que te necesita |
@@ -243,26 +243,12 @@ Los atajos predeterminados:
 | `open_subagents` | `prefix+shift+a` | Mostrar los subagentes de la sesión seleccionada |
 | `session_actions` | `prefix+.` | Abrir el menú de acciones de la sesión seleccionada (también `.` en el panel Sesiones) |
 | `interrupt_turn` | `prefix+i` | Interrumpir el turno en curso de la sesión seleccionada (Esc en el cuadro de redacción hace lo mismo) |
-| `split_vertical` | `prefix+v` | Abrir la sesión seleccionada en un panel junto a este |
-| `split_horizontal` | `prefix+-` | Abrir la sesión seleccionada en un panel debajo de este |
-| `close_pane` | `prefix+x` | Cerrar el panel de conversación en el que estás |
-| `focus_pane_left` | `prefix+h` | Llevar el teclado al panel de la izquierda |
-| `focus_pane_down` | `prefix+j` | Llevar el teclado al panel de abajo |
-| `focus_pane_up` | `prefix+k` | Llevar el teclado al panel de arriba |
-| `focus_pane_right` | `prefix+l` | Llevar el teclado al panel de la derecha |
-| `zoom` | `prefix+z` | Llenar el área de conversación con el panel en el que estás, o volver a colocar los demás |
-| `last_pane` | `prefix+;` | Devolver el teclado al panel en el que estaba antes |
-| `resize_mode` | `prefix+r` | Entrar en el modo de redimensionado: las teclas de flecha o `h`/`j`/`k`/`l` mueven el borde del panel hasta Esc |
-| `swap_pane_left` | `prefix+shift+h` | Intercambiar el panel en el que estás con el de la izquierda |
-| `swap_pane_down` | `prefix+shift+j` | Intercambiar el panel en el que estás con el de abajo |
-| `swap_pane_up` | `prefix+shift+k` | Intercambiar el panel en el que estás con el de arriba |
-| `swap_pane_right` | `prefix+shift+l` | Intercambiar el panel en el que estás con el de la derecha |
 | `rename_workspace` | `prefix+shift+w` | Renombrar el espacio de trabajo actual en el cuadro de diálogo de espacios de trabajo |
 | `close_workspace` | `prefix+shift+d` | Cerrar el espacio de trabajo actual desde el cuadro de diálogo de espacios de trabajo |
 | `suspend_session` | `prefix+shift+x` | Suspender la sesión seleccionada (pregunta antes) |
 | `restart_session` | sin asignar | Reiniciar la sesión seleccionada |
 | `move_session` | sin asignar | Mover la sesión seleccionada a otro destino |
-| `destroy_session` | sin asignar | Eliminar la sesión seleccionada |
+| `destroy_session` | sin asignar | Destruir la sesión seleccionada |
 | `container_settings` | sin asignar | Editar la configuración del contenedor de la sesión seleccionada |
 | `manage_profiles` | sin asignar | Abrir la gestión de perfiles |
 | `manage_targets` | sin asignar | Abrir la gestión de destinos |
@@ -271,21 +257,23 @@ Los atajos predeterminados:
 | `notice_log` | sin asignar | Mostrar los últimos avisos de la barra inferior |
 | `change_go_setup` | sin asignar | Cambiar la configuración de inicio rápido de `mj go` |
 | `cycle_spinner` | sin asignar | Cambiar el estilo del indicador de actividad |
-| `resize_pane_left` | sin asignar | Mover a la izquierda el borde del panel de conversación |
-| `resize_pane_down` | sin asignar | Mover hacia abajo el borde del panel de conversación |
-| `resize_pane_up` | sin asignar | Mover hacia arriba el borde del panel de conversación |
-| `resize_pane_right` | sin asignar | Mover a la derecha el borde del panel de conversación |
 
 Las acciones que aparecen sin asignar no tienen tecla predeterminada porque son
-destructivas, poco frecuentes o ajustes finos que una tecla pulsada por error no
-debería ejecutar; usa en su lugar la paleta de comandos (`prefix+:`) o
-asígnalas aquí.
+destructivas o poco frecuentes, así que una tecla pulsada por error no debería
+ejecutarlas; usa en su lugar la paleta de comandos (`prefix+:`) o asígnalas
+aquí.
 
-Las teclas de los paneles de conversación siguen a herdr y tmux; consulta
-[Paneles de conversación](/es/terminal-surface/). `prefix+-` también se puede
-escribir `prefix+minus`.
+El área principal muestra una sola vista a la vez (consulta [Prioridad y la
+vista de la sesión](/es/terminal-surface/#prioridad-y-la-vista-de-la-sesión)),
+así que los comandos de los paneles de conversación de la antigua cuadrícula
+dividida se han retirado. Sus campos (`split_vertical`, `split_horizontal`,
+`close_pane`, `focus_pane_left`, `focus_pane_down`, `focus_pane_up`,
+`focus_pane_right`, `zoom`, `last_pane`, `resize_mode`, los cuatro campos
+`swap_pane_*` y los cuatro campos `resize_pane_*`) se siguen aceptando para que
+los archivos existentes se carguen; sus teclas solo muestran un aviso de que el
+comando se ha retirado.
 
-`Config::validate` rechaza de forma fatal una tabla `[keys]` no válida, igual
+Al cargar la configuración se rechaza una tabla `[keys]` no válida, igual
 que cualquier otro error de configuración, con una excepción: un atajo que
 escribes desplaza en silencio un atajo predeterminado en la misma tecla, porque
 reasignar un comando a una tecla que otro comando tiene de forma predeterminada
@@ -331,12 +319,12 @@ title = true
 
 | Campo | Tipo TOML | Valor predeterminado | Comportamiento |
 | --- | --- | --- | --- |
-| `mode` | `"off"`, `"terminal"` o `"system"` | `"terminal"` | `terminal` hace sonar el timbre del terminal, que te llega a través de SSH y de los multiplexores. `system` también publica una notificación de escritorio mediante `osascript` en macOS, `notify-send` en Linux o una notificación emergente de PowerShell en Windows. `off` no informa de nada. |
-| `bell` | booleano | `true` | Si cada notificación hace sonar el timbre del terminal. Desactívalo con `mode = "system"` para tener notificaciones de escritorio silenciosas. |
+| `mode` | `"off"`, `"terminal"` o `"system"` | `"terminal"` | `terminal` emite el aviso sonoro del terminal, que te llega a través de SSH y de los multiplexores. `system` también publica una notificación de escritorio mediante `osascript` en macOS, `notify-send` en Linux o una notificación emergente de PowerShell en Windows. `off` no informa de nada. |
+| `bell` | booleano | `true` | Si cada notificación emite el aviso sonoro del terminal. Desactívalo con `mode = "system"` para tener notificaciones de escritorio silenciosas. |
 | `delay_seconds` | entero | `2` | Cuánto tiempo debe seguir necesitándote una sesión antes de que se informe, para que una pregunta que el agente responde por sí mismo pase inadvertida. |
 | `title` | booleano | `true` | Mantener en el título de la ventana del terminal los recuentos, por ejemplo `mj · 2 waiting · 1 unread`, con independencia de `mode`. |
 
-La pantalla Configuración del terminal edita estos ajustes en
+La pantalla Configuración del terminal edita esta configuración en
 **Notificaciones**.
 
 Consulta [notificaciones](/es/notifications/) para la bandeja de entrada y las
@@ -393,7 +381,7 @@ use_gpu = true
 | Campo | Tipo TOML | Obligatorio | Valor predeterminado | Validación y comportamiento |
 | --- | --- | --- | --- | --- |
 | `enabled` | booleano | no | `true` | Activa o desactiva globalmente el guardián de permisos de Mjolnir en todos los perfiles. `false` te envía inmediatamente las solicitudes pendientes en las revisiones del daemon y en las sesiones nuevas, por encima del `mjolnir_guardian = true` de cada perfil. |
-| `local_classifier` | booleano | no | `true` | Ejecuta la primera etapa local de Wolf Defender Jev en ONNX, zero-shot y que solo aprueba, antes de escalar a la revisión utilitaria o por ACP. `false` omite la etapa 1 de inmediato sin cargar el modelo local. |
+| `local_classifier` | booleano | no | `true` | Ejecuta la primera etapa local de Wolf Defender Jev en ONNX, zero-shot y que solo aprueba, antes de escalar a la revisión auxiliar o por ACP. `false` omite la etapa 1 de inmediato sin cargar el modelo local. |
 | `use_gpu` | booleano | no | `true` | Permite que el clasificador Wolf local use un proveedor de ejecución en GPU cuando lo haya (`false` mantiene en la CPU la inferencia de la etapa 1). Surte efecto la próxima vez que se inicie el servidor en segundo plano. |
 | `gpu_device` | entero | no | dispositivo predeterminado | Índice del dispositivo GPU para el clasificador local. Surte efecto al reiniciar el daemon. |
 | `container_permissions` | cadena | no | `yolo` | Política de aprobación para los contenedores recién creados: `yolo` o `guardian`. |
@@ -418,7 +406,7 @@ effort = "medium"
 
 Una lista de revisores vacía significa que no hay revisores configurados. Pulsa **Configurar automáticamente** en Configuración → Revisión de código para elegir revisores entre los modelos que anuncian los perfiles activados. Gana la primera combinación disponible: Terra con esfuerzo alto más Sol con esfuerzo medio; dos revisores Sonnet con esfuerzo alto; dos revisores DeepSeek Pro con esfuerzo alto; dos revisores Grok con esfuerzo alto; o dos revisores Kimi con esfuerzo alto. Los demás proveedores, incluidos Gemini, GLM y Muse, usan dos copias de su mejor modelo completo anunciado con esfuerzo alto. Cuando Terra y Sol están disponibles, no se agregan modelos de Anthropic. Dentro de una familia, se prefieren los modelos completos a las variantes reducidas como Flash o Mini; después, las ofertas por suscripción ganan a las de pago por uso; después, los modelos que ofrecen más perfiles activados; y después, la versión anunciada más reciente. Si no hay ninguna coincidencia, elige los revisores en **Configuración → Revisión de código**. Los revisores se ejecutan como sesiones hijas ocultas con conversaciones independientes. Consulta [Revisión de código](/es/turn-review/).
 
-La revisión de push está disponible para las sesiones principales de Claude Code, Codex, DSH, Antigravity y Kimi. Reciben `request_review` y una barrera previa al push; los demás harness se ejecutan sin revisión y reciben un aviso en la transcripción.
+La revisión de push está disponible para las sesiones principales de Claude Code, Codex, DSH, Antigravity y Kimi. Reciben `request_review` y un bloqueo de push; los demás harness se ejecutan sin revisión y reciben un aviso en la transcripción.
 
 Los antiguos ajustes `enabled`, `count`, `profile`, `model`, `effort` y `tier` se siguen pudiendo leer. Al guardar se escribe la nueva lista de revisores. Un antiguo modelo explícito se convierte en hasta tres opciones de revisor. Al arrancar el daemon, una antigua selección Auto se actualiza una vez tras descubrir las capacidades y se guarda como filas de revisores elegidos, o como una lista vacía cuando ningún modelo cumple los requisitos.
 
@@ -433,7 +421,7 @@ mostrar los perfiles de revisor compatibles.
 ## Dónde se ejecuta el daemon `[daemon]`
 
 En el terminal o en la interfaz web es **Configuración → Preparación → Daemon**.
-Guardar un cambio traslada el daemon de inmediato; las sesiones en ejecución
+Guardar un cambio mueve el daemon de inmediato; las sesiones en ejecución
 continúan.
 
 ```toml
@@ -503,7 +491,7 @@ Con `enabled = false`:
   turno, y después de una respuesta el estado de la sesión sigue los informes de
   tareas en segundo plano del propio harness.
 - La recuperación de cuota no se ejecuta: una sesión detenida por un límite de
-  cuota no se reanuda después del restablecimiento.
+  cuota no se reanuda después del reinicio.
 
 Los workers leen el interruptor al iniciarse, así que una sesión en ejecución
 sigue el nuevo valor la próxima vez que se reanuda o se reinicia. En el terminal,
@@ -576,7 +564,7 @@ nunca escribe en tu propio índice. Cada instancia de Mjolnir indexa solo sus
 propias sesiones, y todas las instancias comparten el mismo nombre de
 herramienta, así que una sola búsqueda las abarca todas.
 
-Consulta [Historial de sesiones](/es/sessions/#session-history)
+Consulta [Historial de sesiones](/es/sessions/#historial-de-sesiones)
 para saber qué elimina y qué conserva el archivado, y para la regla de que la
 herramienta de línea de comandos `sessionwiki` debe coincidir con la versión que
 enlaza Mjolnir.
@@ -624,7 +612,9 @@ principales configuradas.
 `[[subagents.oracle]]` es opcional e independiente de las demás categorías: se
 puede definir sin la sencilla. Indica el asesor de solo lectura que hay detrás
 de la herramienta `ask_oracle`, que se ofrece a todas las sesiones de nivel
-superior sea cual sea su elección de delegación. Las antiguas tablas singulares
+superior sea cual sea su elección de delegación. También se le pide una segunda
+opinión cuando la revisión antes del push se detiene en una consulta. Las
+antiguas tablas singulares
 `[subagents.<category>]` se siguen cargando como listas de un elemento, y las
 claves retiradas `[subagents.yolo.*]` / `use_same_on_all_targets` se ignoran al
 cargar y se omiten al guardar.
@@ -644,10 +634,10 @@ ejecuciones operativas de varias etapas o la resolución de problemas, los
 diagnósticos ambiguos, las decisiones de diseño y el trabajo con alto riesgo de
 errores sutiles. Elige según el alcance y las ramificaciones. Con solo la
 sencilla configurada, `spawn_worker` omite `task_type` y todos los hijos usan esa
-opción. La sesión padre delega el trabajo acotado y se encarga ella misma del
+opción. La sesión principal delega el trabajo acotado y se encarga ella misma del
 trabajo más complejo. Mjolnir elige el perfil activado que ofrece el modelo y el
 esfuerzo de ese tipo de tarea con más margen de cuota, ponderado según sus
-momentos de restablecimiento.
+momentos de reinicio.
 El agente no puede cambiar la selección.
 Los hijos no pueden delegar. `mj new --subagents native|mjolnir|none` usa
 Mjolnir de forma predeterminada. Si la delegación de Mjolnir no está configurada
@@ -680,11 +670,11 @@ sesión con el oráculo desactivado y un aviso.
 
 | Campo | Tipo TOML | Obligatorio | Valor predeterminado | Validación y comportamiento |
 | --- | --- | --- | --- | --- |
-| `primary` | tabla o matriz de tablas | no | vacía | Opciones de modelo y esfuerzo opcional para el lanzamiento automático principal y los orquestadores. |
+| `primary` | tabla o matriz de tablas | no | vacía | Opciones de modelo y esfuerzo opcional para el inicio automático principal y los orquestadores. |
 | `straightforward` | tabla o matriz de tablas | no | vacía | Opciones de modelo y esfuerzo opcional para el trabajo sencillo. |
 | `subtle` | tabla o matriz de tablas | no | vacía | Opciones de modelo y esfuerzo opcional para el trabajo sutil. |
 | `oracle` | tabla o matriz de tablas | no | vacía | Opciones de modelo y esfuerzo opcional para el oráculo de solo lectura. |
-| `max_concurrent` | entero | no | `8` | Entre `1` y `64` plazas. Los workers activos que comparten un entorno cuentan contra su propietario. Cada orquestador activo con su propio entorno usa una plaza de su sesión padre, y sus workers cuentan contra su propio límite. Los workers activos que están inactivos ocupan una plaza. Los [subagentes aparcados](/es/sessions/#parked-sub-agents), los revisores y los oráculos no cuentan. |
+| `max_concurrent` | entero | no | `8` | Entre `1` y `64` plazas. Los workers activos que comparten un entorno cuentan contra su propietario. Cada orquestador activo con su propio entorno usa una plaza de su sesión principal, y sus workers cuentan contra su propio límite. Los workers activos que están inactivos ocupan una plaza. Los [subagentes en reposo](/es/sessions/#subagentes-en-reposo), los revisores y los oráculos no cuentan. |
 
 Un archivo de configuración escrito antes de que existiera la elección por
 sesión puede seguir teniendo aquí una clave `enabled`. Se lee y se ignora, y al
@@ -694,26 +684,26 @@ Mjolnir ejecuta cada hijo con el modelo y el esfuerzo configurados en un perfil
 activado que admite esa selección. Los perfiles con cuota de sobra tienen más
 probabilidades de ser elegidos. Cada ventana de cuota (por ejemplo, la de 5
 horas y la semanal) se compara con un gasto uniforme a lo largo de la ventana:
-un 5% restante tres minutos antes de un restablecimiento de 5 horas es mucho,
-mientras que un 5% restante seis días antes de un restablecimiento semanal no lo
+un 5 % restante tres minutos antes de un reinicio de 5 horas es mucho,
+mientras que un 5 % restante seis días antes de un reinicio semanal no lo
 es. Decide la ventana que va más por detrás de ese ritmo. Un límite para un
 modelo concreto, como un límite semanal de Fable, solo cuenta para ese modelo.
 Un perfil de pago por uso cuenta como exactamente al ritmo, así que una
 suscripción con cuota de sobra va primero. Un perfil sin cuota restante y,
 después, uno sin informe de cuota van los últimos.
-En caso de empate, gana el propio perfil de la sesión padre. `mj doctor` muestra, para cada perfil, de dónde procede su cuota
+En caso de empate, gana el propio perfil de la sesión principal. `mj doctor` muestra, para cada perfil, de dónde procede su cuota
 y que los subagentes pueden usarla.
 
 Un subagente termina su tarea devolviendo su informe a la sesión que lo inició.
 Suspender esa sesión detiene sus subagentes y los elimina, sin una copia de
-recuperación propia; solo se guarda la sesión padre.
+recuperación propia; solo se guarda la sesión principal.
 Mjolnir avisa cuando un subagente aún no ha devuelto su informe, porque el
 trabajo del que no ha informado se pierde. La conversación de cada subagente
 detenido sigue pudiéndose buscar a través del Historial de sesiones
-(`mj sessions --session <id>`). Cuando la sesión padre se reanuda, se indica a
+(`mj sessions --session <id>`). Cuando la sesión principal se reanuda, se indica a
 su agente qué subagentes se detuvieron y si cada uno había devuelto su informe,
 para que pueda volver a iniciarlos si todavía necesita su trabajo. Consulta
-[Sesiones](/es/sessions/#sub-agents-and-suspend).
+[Sesiones](/es/sessions/#los-subagentes-y-la-suspensión).
 
 ## Perfiles `[profiles.<id>]`
 
@@ -736,19 +726,19 @@ home = "/home/me/.codex-work"
 
 | Campo | Tipo TOML | Obligatorio | Valor predeterminado | Validación y comportamiento |
 | --- | --- | --- | --- | --- |
-| `enabled` | booleano | no | `true` | Los perfiles desactivados siguen configurados, pero no se pueden seleccionar para trabajo nuevo, inicio de sesión, importación, revisión, informes de cuota ni inferencia con el modelo utilitario. Las sesiones existentes en ejecución continúan. |
+| `enabled` | booleano | no | `true` | Los perfiles desactivados siguen configurados, pero no se pueden seleccionar para trabajo nuevo, inicio de sesión, importación, revisión, informes de cuota ni inferencia con el modelo auxiliar. Las sesiones existentes en ejecución continúan. |
 | `kind` | enumeración de cadenas | sí | ninguno | `codex`, `claude`, `kimi`, `grok`, `muse`, `open-code` (OpenCode), `dsh` o `antigravity`. `deepseek`, el harness DeepSeek retirado, no se carga. Un perfil cuyo tipo es `mimo`, el harness MiMo Code retirado, se ignora con una advertencia al cargar la configuración y se elimina del archivo en el siguiente guardado. |
 | `home` | cadena de ruta | sí | ninguno | Directorio personal del harness en el lado del controlador, no vacío. Se recomienda encarecidamente una ruta absoluta. |
 | `environment` | tabla de cadenas o referencias | no | vacía | Entorno que se pasa a los comandos del harness o del perfil. Cada valor es una cadena, `{ from_env = "NAME" }` o `{ from_secret = "NAME" }`; consulta [Secretos](#secretos-secretstoml). Las claves no pueden estar vacías ni contener `=`. Un perfil de Codex cuyo `config.toml` nombra un proveedor de modelos personalizado con `env_key` lee esa variable del entorno con el que se inició Mjolnir, salvo que se defina aquí; cuando no está definida en ninguno de los dos, el perfil no puede iniciarse, la configuración se carga igualmente y `mj doctor` indica cómo proporcionarla. Un perfil de DSH toma `DEEPSEEK_API_KEY` primero de la clave guardada en DSH (`.credentials.yaml` en su directorio personal), después del entorno con el que se inició Mjolnir, después del `.env` de su directorio personal y, solo entonces, de esta tabla. |
 | `context_window_bytes` | entero | no | sin definir (alternativa de `262144` bytes) | Presupuesto conservador en bytes para la compactación de la transcripción entre harness; cuando se define, debe ser al menos `32768`. |
-| `guardian_review_model` | cadena | no | sin definir (`newest-flash`) | Qué modelo revisa las acciones escaladas en el modo guardián de Codex: `newest-flash`, `session` o un identificador del catálogo de modelos del proveedor. Solo es válido en un perfil de Codex cuyo `config.toml` nombra un proveedor de modelos personalizado. Consulta [Perfiles](/es/profiles/#choose-the-guardian-review-model). |
-| `mjolnir_guardian` | booleano | no | `true` | Si el guardián de Mjolnir revisa las solicitudes de permiso de herramientas que llegan a Mjolnir con las aprobaciones configuradas (cuando `[guardian].enabled` también es `true`). Usa el clasificador local cuando está activado y, después, un modelo utilitario directo configurado, con revisión por ACP en el harness y el modelo de la sesión cuando no hay ningún modelo utilitario configurado. `false` envía las solicitudes pendientes al formulario de permiso de la persona. Disponible en todos los perfiles; se aplica a las sesiones nuevas. Consulta [Perfiles](/es/profiles/#turn-off-the-mjolnir-guardian). |
+| `guardian_review_model` | cadena | no | sin definir (`newest-flash`) | Qué modelo revisa las acciones escaladas en el modo guardián de Codex: `newest-flash`, `session` o un identificador del catálogo de modelos del proveedor. Solo es válido en un perfil de Codex cuyo `config.toml` nombra un proveedor de modelos personalizado. Consulta [Perfiles](/es/profiles/#elegir-el-modelo-de-revisión-del-guardián). |
+| `mjolnir_guardian` | booleano | no | `true` | Si el guardián de Mjolnir revisa las solicitudes de permiso de herramientas que llegan a Mjolnir con las aprobaciones configuradas (cuando `[guardian].enabled` también es `true`). Usa el clasificador local cuando está activado y, después, un modelo auxiliar directo configurado, con revisión por ACP en el harness y el modelo de la sesión cuando no hay ningún modelo auxiliar configurado. `false` envía las solicitudes pendientes al formulario de permiso de la persona. Disponible en todos los perfiles; se aplica a las sesiones nuevas. Consulta [Perfiles](/es/profiles/#desactivar-el-guardián-de-mjolnir). |
 | `codex_profile` | cadena | no | sin definir | Superposición de perfil de Codex tomada del directorio personal del perfil. |
 | `claude_permission_mode` | enumeración de cadenas | no | `"auto"` | Modo de permisos de Claude: `auto`, `accept-edits` o `manual` en los destinos que conservan las aprobaciones. |
 | `load_balancing_may_consume_credits` | booleano | no | `false` | Permitir que un perfil de suscripción agotado use créditos de pago en el reparto de carga. |
 | `third_party_models` | booleano | no | `true` | Disponibilidad de los modelos de terceros y del grupo de cuota de Antigravity. |
 | `aws` | tabla | no | sin definir | Configuración del rol de Bedrock; consulta más abajo. |
-| `models` | matriz de cadenas | no | vacía (se ofrece todo) | Valores exactos de modelo, tal como los lista `mj models --profile <id> --unrestricted`, que Mjolnir ofrece desde este perfil en los selectores de modelo de las sesiones, las opciones de subagentes, las plazas de revisión y Configurar automáticamente. El modelo actual del perfil siempre se ofrece. Los cambios se aplican sin volver a detectar. `mj doctor` avisa cuando un perfil anuncia más de 50 modelos sin esta lista, y de las entradas que el perfil no anuncia. Consulta [Perfiles](/es/profiles/#limit-the-models-a-profile-offers). |
+| `models` | matriz de cadenas | no | vacía (se ofrece todo) | Valores exactos de modelo, tal como los lista `mj models --profile <id> --unrestricted`, que Mjolnir ofrece desde este perfil en los selectores de modelo de las sesiones, las opciones de subagentes, las plazas de revisión y Configurar automáticamente. El modelo actual del perfil siempre se ofrece. Los cambios se aplican sin volver a detectar. `mj doctor` avisa cuando un perfil anuncia más de 50 modelos sin esta lista, y de las entradas que el perfil no anuncia. Consulta [Perfiles](/es/profiles/#limitar-los-modelos-que-ofrece-un-perfil). |
 
 La tabla opcional `[profiles.<id>.aws]` requiere `role_arn` (cadena). Acepta `session_policy` (cadena JSON), `session_policy_arns` (matriz de cadenas, vacía de forma predeterminada), `duration_seconds` (entero; sin definir, usa el valor predeterminado de AWS) y `source_identity` (booleano, `false` de forma predeterminada). Sin políticas, se aplica la política de sesión de Bedrock integrada.
 
@@ -817,7 +807,7 @@ entorno de un perfil (consulta [Secretos](#secretos-secretstoml)).
 El mismo servidor se entrega por ACP a Codex, DSH, OpenCode, Grok, Muse y
 Antigravity, y se escribe en el `.claude.json` preparado o en el `mcp.json` de
 Kimi para esos dos harness. Los subagentes y los revisores hijos lo reciben
-porque sus lanzamientos usan la misma lista. Un servidor configurado no es
+porque sus inicios usan la misma lista. Un servidor configurado no es
 propio de Mjolnir: Mjolnir no le agrega ninguna regla de aprobación ni ningún
 permiso de Antigravity, así que se aplican las preguntas normales del harness.
 
@@ -878,8 +868,8 @@ sesión y a todos sus hijos de Mjolnir, incluidos los oráculos y los revisores.
 La carga de creación de la API y la herramienta `spawn_worker` de los hijos
 aceptan `no_github_credentials: true`.
 Un hijo también puede excluirse por su cuenta; no puede deshacer la exclusión de
-su padre. Esta elección se guarda con la sesión y se mantiene al reiniciar,
-reanudar y Mover. `--no-github-events` controla de forma independiente la
+su sesión principal. Esta elección se guarda con la sesión y se mantiene al reiniciar,
+reanudar y mover. `--no-github-events` controla de forma independiente la
 entrega de la vigilancia.
 
 Para negar las credenciales de forma predeterminada a las sesiones nuevas de
@@ -892,13 +882,13 @@ session_credentials = false
 
 Cambiar este valor predeterminado no cambia las sesiones existentes. Los workers
 excluidos no reciben ninguna variable de entorno ni ningún archivo con el token
-de GitHub, rechazan las actualizaciones del token y usan configuraciones de `gh`
+de GitHub, rechazan las renovaciones del token y usan configuraciones de `gh`
 y de Git independientes y sin autenticar. El nombre y el correo electrónico del
 autor de Git siguen disponibles. Los repositorios públicos y los datos de la API
 se siguen pudiendo leer de forma anónima. Un destino bare comparte los archivos
 legibles de la cuenta Unix; este ajuste no aísla el sistema de archivos ni
 impide el uso deliberado de otras credenciales de esa cuenta. Un hijo también
-comparte el sistema de archivos de su padre.
+comparte el sistema de archivos de su sesión principal.
 El daemon puede seguir autenticando su propio aprovisionamiento de repositorios
 sin pasar la credencial al worker.
 
@@ -960,10 +950,10 @@ instalación en la página de configuración de la App instalada.
 
 Cada sesión gestionada solo puede usar repositorios de una única instalación de
 la App. Un bundle que se resuelve en varias instalaciones se rechaza al crear la
-sesión. Los tokens de la App se actualizan antes de que se acerque su caducidad
+sesión. Los tokens de la App se renuevan antes de que se acerque su caducidad
 y se entregan a las sesiones remotas o en contenedor en ejecución durante la
 sincronización de credenciales. Las sesiones bare locales también reciben
-actualizaciones periódicas cuando las credenciales de sesión están configuradas.
+renovaciones periódicas cuando las credenciales de sesión están configuradas.
 
 Consulta [Credenciales de la GitHub App](/es/github-app/) para crear una App y
 configurar sus permisos sobre los repositorios.
@@ -1024,7 +1014,7 @@ orígenes no pueden contener espacios en blanco ni empezar por `-`. Mjolnir quit
 la información de usuario HTTP antes de guardar, conserva los nombres de usuario
 SSH y usa la URL guardada para fetch y push. Los repositorios privados
 fuera de GitHub todavía no tienen una vía para las credenciales en los contenedores. Una ruta `local` se inspecciona para obtener esa configuración; sus
-commits locales, cambios preparados, cambios no preparados y archivos sin
+commits locales, cambios preparados, cambios sin preparar y archivos sin
 seguimiento quedan excluidos de un clon aislado. Las rutas `destination` de los
 repositorios no pueden ser iguales ni ser antecesoras o descendientes unas de
 otras.
@@ -1039,8 +1029,8 @@ red, los clones aislados y la memoria de proyecto.
 
 ## Máquinas `[machines.<id>]`
 
-Una máquina es un host en el que se ejecutan las sesiones: este equipo, un host
-SSH o una plantilla de lanzamiento de EC2. Es dueña de los datos de conexión,
+Una máquina es un host en el que se ejecutan las sesiones: este equipo o un host
+SSH, incluido un host EC2 creado con `mj ec2 create`. Es dueña de los datos de conexión,
 del directorio remoto de espacios de trabajo que usan los entornos de ejecución
 bare y de la caché de compilación mbx que comparten todos sus entornos de
 ejecución.
@@ -1084,7 +1074,7 @@ workspace_prefix = ".local/share/hel/workspaces"
 | `user` | cadena | no | sin definir (valor predeterminado de SSH o de la configuración) | No puede estar vacío, contener espacios en blanco ni contener `@`. |
 | `identity_file` | cadena de ruta | no | sin definir (valor predeterminado de SSH o de la configuración) | Ruta de la clave privada que se pasa a SSH; no es obligatorio que sea absoluta. |
 | `extra_args` | matriz de cadenas | no | vacía | Argumentos adicionales de OpenSSH, que se pasan en orden. |
-| `os` | cadena | no | `"posix"` | `"windows"` marca un host Windows cuyo shell predeterminado de OpenSSH es `cmd.exe`. Solo puede ejecutarse en él un entorno de ejecución bare, directamente en una copia de trabajo seleccionada (sin clon gestionado, barrera de revisión, sandbox de git ni herramientas MCP de Mjolnir); se rechaza cualquier otro tipo de entorno de ejecución en esa máquina. Los puntos de control, la suspensión, la reanudación y Mover aún no se admiten allí. |
+| `os` | cadena | no | `"posix"` | `"windows"` marca un host Windows cuyo shell predeterminado de OpenSSH es `cmd.exe`. Solo puede ejecutarse en él un entorno de ejecución bare, directamente en una copia de trabajo seleccionada (sin clon gestionado, bloqueo de revisión, sandbox de git ni herramientas MCP de Mjolnir); se rechaza cualquier otro tipo de entorno de ejecución en esa máquina. Los puntos de control, la suspensión, la reanudación y el traslado aún no se admiten allí. |
 | `workspace_prefix` | cadena de ruta | no | `".local/share/hel/workspaces"` | Prefijo de ruta por sesión para el ciclo de vida y la limpieza de los entornos de ejecución bare de esta máquina. No selecciona ni reubica el proyecto Git remoto. Puede ser relativo al directorio personal o absoluto de forma segura. |
 
 `host` y `user` se combinan como `user@host`; pon solo el host o el alias en
@@ -1128,7 +1118,7 @@ configuración registre los lanzadores de compilador en caché antes de ejecutar
 Cada sesión copia el ejecutable del host en `mbx`, dentro de su propio
 directorio de worker, y el contenedor toma una instantánea de la configuración
 de mbx del host en su propio directorio de control; el montaje de la caché compartida no contiene ninguno de los dos. Mjolnir comprueba la copia en el contenedor antes de agregar sus
-lanzadores marcados de Cargo y `mbx`. Ambos se actualizan cuando el worker de la
+lanzadores marcados de Cargo y `mbx`. Ambos se refrescan cuando el worker de la
 sesión se lanza, se actualiza o se restaura, sin interrumpir los procesos en
 ejecución.
 En Configuración, abre **Máquinas → [máquina] → Cachés de compilación**, o busca
@@ -1150,7 +1140,7 @@ claves de la caché de paquetes no dependan de las rutas de las copias de
 trabajo. Las sustituciones explícitas del entorno, incluida `-trimpath=false`,
 prevalecen. Gradle usa un directorio personal de usuario privado para cada copia
 de trabajo y solo comparte las salidas de las tareas. Se conservan las
-propiedades de usuario y los scripts de inicialización existentes; los ajustes
+propiedades de usuario y los scripts de inicialización existentes; la configuración
 de caché del repositorio y `--no-build-cache` se siguen aplicando.
 Turbo usa un `TURBO_CACHE_DIR` por proyecto. Los lanzadores de Bazel/Bazelisk
 agregan un archivo rc privado con `build --disk_cache=...`; las opciones
@@ -1169,8 +1159,8 @@ para compartir entre clones independientes. Mjolnir nunca desactiva la
 validación de la caché de Nx.
 
 Estas cachés reutilizan salidas ya completadas. Cada herramienta gestiona su
-propia retención y sus propios bloqueos; los ajustes de tamaño y del planificador
-de mbx no limitan las cachés nativas. Las cachés de tareas requieren que las
+propia retención y sus propios bloqueos; la configuración de tamaño y del planificador
+de mbx no limita las cachés nativas. Las cachés de tareas requieren que las
 entradas y salidas estén bien declaradas en el repositorio. Los almacenes de
 caché persisten cuando se destruye una sesión. Las cachés privadas de
 dependencias de Gradle no se comparten entre contenedores.
@@ -1187,7 +1177,7 @@ memory = "24GiB"
 | Campo | Tipo TOML | Obligatorio | Valor predeterminado | Validación y comportamiento |
 | --- | --- | --- | --- | --- |
 | `scheduler.cpus` | entero | no | sin definir (mbx usa las CPU lógicas que ve) | Debe ser un entero positivo. Establece el grupo de permisos de compilación de toda la máquina que comparten todas las compilaciones. |
-| `scheduler.memory` | cadena | no | sin definir (mbx usa el 85% de la memoria detectada, limitado por un límite de cgroup de Linux) | Un tamaño de mbx como `24GiB`, `24GB` o `1.5GiB`, o `none` para desactivar la ponderación por memoria. Es un presupuesto compartido de admisión de compilaciones, no un límite estricto de memoria. |
+| `scheduler.memory` | cadena | no | sin definir (mbx usa el 85 % de la memoria detectada, limitado por un límite de cgroup de Linux) | Un tamaño de mbx como `24GiB`, `24GB` o `1.5GiB`, o `none` para desactivar la ponderación por memoria. Es un presupuesto compartido de admisión de compilaciones, no un límite estricto de memoria. |
 
 mbx comparte este grupo entre compilaciones independientes de la máquina. El
 trabajo del compilador usa permisos según su demanda estimada de memoria, así
@@ -1259,7 +1249,7 @@ vale `local` de forma predeterminada y se omite del archivo cuando es `local`.
 | --- | --- | --- | --- | --- |
 | `kind` | enumeración de cadenas | sí | ninguno | `bare`, `podman`, `docker`, `apple-container` o `nitro`. |
 | `machine` | cadena | no | `"local"` | El id de una entrada `[machines.<id>]`, o `local`. |
-| `enabled` | booleano | no | `true` | `false` mantiene configurado el entorno de ejecución, pero fuera de todos los selectores; el lanzamiento, la reanudación y el traslado lo rechazan, y las sesiones en ejecución continúan. Solo se escribe cuando es `false`. La detección nunca agrega un tipo que su máquina ya tiene configurado, activado o no. |
+| `enabled` | booleano | no | `true` | `false` mantiene configurado el entorno de ejecución, pero fuera de todos los selectores; el inicio, la reanudación y el traslado lo rechazan, y las sesiones en ejecución continúan. Solo se escribe cuando es `false`. La detección nunca agrega un tipo que su máquina ya tiene configurado, activado o no. |
 
 Mjolnir comprueba lo que hay cuando arranca el tablero y cada vez que se abre el
 selector de nueva sesión o de reanudación: este equipo directamente y cada
@@ -1270,8 +1260,8 @@ La versión 19 agregó `enabled`; las compilaciones anteriores rechazan un archi
 de la versión 19.
 
 `permissions` solo es válido en `bare`; definirlo en otro entorno de ejecución
-es un error. Los ajustes de la caché de compilación solo son válidos en una
-máquina; definirlos en un entorno de ejecución es un error.
+es un error. La configuración de la caché de compilación solo es válida en una
+máquina; definirla en un entorno de ejecución es un error.
 
 ### `bare`
 
@@ -1289,14 +1279,14 @@ permissions = "guardian"
 
 | Campo | Tipo TOML | Obligatorio | Valor predeterminado | Validación y comportamiento |
 | --- | --- | --- | --- | --- |
-| `permissions` | enumeración de cadenas | solo en una máquina SSH | `"guardian"` | `guardian` conserva las aprobaciones del harness; `yolo` desactiva las comprobaciones del sandbox y de aprobación. Con `yolo`, Muse también se ejecuta sin comprobaciones de permisos. No tiene significado en `local`, donde el harness conserva sus aprobaciones configuradas, en otras máquinas. |
+| `permissions` | enumeración de cadenas | no; solo se acepta en una máquina SSH | `"guardian"` | `guardian` conserva las aprobaciones del harness; `yolo` desactiva las comprobaciones del sandbox y de aprobación. Con `yolo`, Muse también se ejecuta sin comprobaciones de permisos. Definirlo en `local`, donde el harness conserva sus aprobaciones configuradas, es un error. |
 
 El asistente de nueva sesión pide un directorio de proyecto absoluto existente
 en la máquina del entorno de ejecución. Un directorio bare local puede ser una
 carpeta simple y no requiere Git. En `local`, los harness compatibles conservan
 las aprobaciones configuradas porque no hay ningún límite de contenedor ni de
 instancia; el guardián de Muse es la revisión automática de muse-acp; consulta
-[Limitaciones de los harness](/es/profiles/#harness-limitations). En una máquina
+[Limitaciones de los harness](/es/profiles/#limitaciones-de-los-harness). En una máquina
 SSH, el asistente pide por separado un directorio Git remoto absoluto
 existente; cuando **Crear una copia de trabajo aislada** está marcada en la
 revisión final, la nueva copia de trabajo se crea dentro del propio árbol `.mj/clones/` del repositorio. Para los hosts EC2, `mj ec2 create` configura un entorno de ejecución Podman persistente. Consulta
@@ -1323,7 +1313,7 @@ puede revisar trabajo fusionado cuando Git es más antiguo.
 | `memory` | cadena | no | sin definir (sin sustitución en la plantilla) | Valor de memoria del entorno de ejecución, por ejemplo `"32g"`. La selección por sesión puede sustituirlo. Consulta más abajo la prioridad de los tamaños. |
 | `memory_hard_limit` | booleano | no | false en Docker y Podman, true en los contenedores de Apple y en Nitro | Exigir un presupuesto conocido con RAM suficiente para iniciar un contenedor. Nitro usa un grupo de memoria fijo y requiere que este ajuste siga activado. |
 | `environment` | tabla de cadenas o referencias | no | vacía | Entorno que se coloca dentro del contenedor del destino. Los valores aceptan las mismas formas que los de un perfil; consulta [Secretos](#secretos-secretstoml). Las claves no pueden estar vacías ni contener `=`. |
-| `workspace_storage` | tabla | no | `{ kind = "podman-volume" }` | Podman acepta todas las variantes. Docker y Apple Container rechazan las variantes no predeterminadas. |
+| `workspace_storage` | tabla | no | `{ kind = "podman-volume" }` | Podman acepta todas las variantes. Docker y Apple container rechazan las variantes no predeterminadas. |
 
 El tamaño del contenedor de una sesión procede de la primera de estas fuentes que
 se aplique: un tamaño indicado para esa sesión (una opción o el selector de
@@ -1344,12 +1334,12 @@ entorno del contenedor.
 Comportamiento de la política de descarga:
 
 - `auto` arranca a partir de una imagen existente y solo la descarga cuando no
-  está. El daemon actualiza en segundo plano las etiquetas móviles elegibles de
-  Podman, Docker y Apple Container.
+  está. El daemon refresca en segundo plano las etiquetas móviles elegibles de
+  Podman, Docker y Apple container.
   Las etiquetas con versión, las referencias por digest y las imágenes locales
   siguen fijadas o en caché.
-  Apple Container resuelve `auto` durante el aprovisionamiento.
-- `always` y `newer` solicitan una actualización en el momento del lanzamiento;
+  Apple container resuelve `auto` durante el aprovisionamiento.
+- `always` y `newer` solicitan un refresco en el momento del inicio;
   Docker trata `newer` como `always` porque no tiene un modo específico de solo
   versiones más recientes.
 - `missing` solo descarga cuando no existe ninguna copia local.
@@ -1474,7 +1464,7 @@ registro privado, inicia sesión con
 sustituyendo el host, el registro y las credenciales.
 
 `mj ec2 create` precarga la imagen base más las imágenes de bundle asignadas para
-la plataforma del host. Tras una actualización correcta, el host Nitro recupera
+la plataforma del host. Tras un refresco correcto, el host Nitro recupera
 el espacio de las imágenes obsoletas y conserva los discos que usan los
 sandboxes conservados y los reemplazos de raíz preparados.
 
@@ -1485,7 +1475,7 @@ el entorno de ejecución, con tipos llamados `local-bare`, `local-podman`,
 `local-docker`, `apple-container`, `ssh-bare`, `ssh-podman`, `ssh-docker` y
 `aws-ec2`.
 Mjolnir sigue leyendo un archivo así cuando su `version` es 11 o inferior:
-deduce las máquinas, traslada el `build_cache` de cada contenedor a la máquina a
+deduce las máquinas, mueve el `build_cache` de cada contenedor a la máquina a
 la que pertenece y escribe la nueva forma en el siguiente guardado. Un archivo
 que indica `version = 12` o posterior debe usar los nuevos tipos; uno antiguo se
 rechaza indicando lo que hay que escribir en su lugar.
@@ -1604,7 +1594,7 @@ operativo:
 Las réplicas de las sesiones se sincronizan con la memoria de proyecto canónica
 en los puntos de control mediante una fusión a tres bandas línea por línea,
 incluidas las eliminaciones. Si varias sesiones cambian las mismas líneas, un
-modelo utilitario disponible las fusiona; si no lo hay, gana la sesión que se
+modelo auxiliar disponible las fusiona; si no lo hay, gana la sesión que se
 está fusionando. Mjolnir no crea ninguna carpeta de conflictos.
 
 Claude Code usa la memoria de proyecto nativa. Los demás harness leen y escriben

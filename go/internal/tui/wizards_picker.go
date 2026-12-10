@@ -10,6 +10,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // PickerNavigation is how a picker step's list and buttons behave.
@@ -72,6 +73,9 @@ type PickerChoice struct {
 	// heading rows name the columns and carry no item, so the picker leaves
 	// them out of its row map and item indexes keep naming their own rows.
 	heading bool
+	// providerHeading marks the heading of the new-session profile table,
+	// whose first named column lists providers.
+	providerHeading bool
 }
 
 // pickerChoiceTable is a row of table cells padded into aligned columns.
@@ -155,10 +159,10 @@ func profileHeadings() PickerChoice {
 	style := chat.Muted().Bold()
 	return pickerChoiceHeading([]PickerCell{
 		pickerCellBlank(),
-		pickerCellStyled("PROFILE", style),
-		pickerCellStyled("HARNESS", style),
-		pickerCellStyled("WEEKLY", style),
-		pickerCellStyled("5H", style),
+		pickerCellStyled(l10n.T("PROFILE"), style),
+		pickerCellStyled(l10n.T("HARNESS"), style),
+		pickerCellStyled(l10n.T("WEEKLY"), style),
+		pickerCellStyled(l10n.T("5H"), style),
 	})
 }
 
@@ -170,11 +174,11 @@ func targetTable(rows []PickerChoice) []PickerChoice {
 	table := make([]PickerChoice, 0, len(rows)+1)
 	table = append(table, pickerChoiceHeading([]PickerCell{
 		pickerCellBlank(),
-		pickerCellStyled("TARGET", style),
-		pickerCellStyled("KIND", style),
-		pickerCellStyled("CPU", style),
-		pickerCellStyled("MEM (GiB)", style),
-		pickerCellStyled("STATUS", style),
+		pickerCellStyled(l10n.T("TARGET"), style),
+		pickerCellStyled(l10n.T("KIND"), style),
+		pickerCellStyled(l10n.T("CPU"), style),
+		pickerCellStyled(l10n.T("MEM (GiB)"), style),
+		pickerCellStyled(l10n.T("STATUS"), style),
 	}))
 	return append(table, rows...)
 }
@@ -187,13 +191,15 @@ func newWizardProfileTable(rows []PickerChoice) []PickerChoice {
 	}
 	style := chat.Muted().Bold()
 	table := make([]PickerChoice, 0, len(rows)+1)
-	table = append(table, pickerChoiceHeading([]PickerCell{
+	heading := pickerChoiceHeading([]PickerCell{
 		pickerCellBlank(),
-		pickerCellStyled("PROVIDER", style),
-		pickerCellStyled("PROFILE", style),
-		pickerCellStyled("WEEKLY", style),
-		pickerCellStyled("5H", style),
-	}))
+		pickerCellStyled(l10n.T("PROVIDER"), style),
+		pickerCellStyled(l10n.T("PROFILE"), style),
+		pickerCellStyled(l10n.T("WEEKLY"), style),
+		pickerCellStyled(l10n.T("5H"), style),
+	})
+	heading.providerHeading = true
+	table = append(table, heading)
 	return append(table, rows...)
 }
 
@@ -255,18 +261,26 @@ func renderPicker(
 	listArea := uv.Rect(body.Min.X, body.Min.Y, body.Dx(), listHeight)
 	widths := pickerColumns(choices)
 	if navigation.control == WizardControlProfileList && len(widths) == 5 && len(choices) > 0 &&
-		choices[0].heading && len(choices[0].cells) > 1 && choices[0].cells[1].text == "PROVIDER" {
+		choices[0].providerHeading {
 		// Bound the Provider column so a long custom endpoint hostname never
 		// pushes the Profile and quota columns off-screen.
 		maxProvider := max(listArea.Dx()/3, 14)
 		widths[1] = min(widths[1], maxProvider)
 	}
 	if navigation.control == WizardControlTargetList && len(widths) == 6 {
+		// The CPU and memory columns hold the resource fields, which take
+		// these widths; a longer heading widens its column.
+		headingWidth := func(column int) int {
+			if len(choices) > 0 && choices[0].heading && column < len(choices[0].cells) {
+				return choices[0].cells[column].width()
+			}
+			return 0
+		}
 		widths[0] = 0
-		widths[3] = 6
-		widths[4] = 12
+		widths[3] = max(6, headingWidth(3))
+		widths[4] = max(12, headingWidth(4))
 		widths[5] = min(max(widths[5], 6), 11)
-		remaining := max(listArea.Dx()-(6+12+widths[5]+5*columnGap), 0)
+		remaining := max(listArea.Dx()-(widths[3]+widths[4]+widths[5]+5*columnGap), 0)
 		widths[1] = min(widths[1], remaining/2)
 		widths[2] = min(widths[2], max(remaining-widths[1], 0))
 	}
@@ -342,7 +356,7 @@ func renderPicker(
 			chat.CheckboxRender(
 				frame,
 				uv.Rect(body.Min.X, listArea.Max.Y, body.Dx(), 1).Intersect(body),
-				"Save as default sizing",
+				l10n.T("Save as default sizing"),
 				*container.SaveAsDefault,
 				true,
 				&form.Form,
@@ -351,14 +365,14 @@ func renderPicker(
 		}
 	}
 	frame.RenderWidget(chat.NewParagraph(chat.TextFrom(help...)), helpArea)
-	buttons := []chat.ButtonSpec[WizardControl]{{ID: WizardControlCancel, Label: "Cancel", Enabled: true}}
+	buttons := []chat.ButtonSpec[WizardControl]{{ID: WizardControlCancel, Label: l10n.T("Cancel"), Enabled: true}}
 	if navigation.hasBack {
-		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlBack, Label: "Back", Enabled: true})
+		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlBack, Label: l10n.T("Back"), Enabled: true})
 	}
 	// Already in the order the row sorts its roles into, so the buttons
 	// keep their places on a first frame drawn before any are declared.
 	buttons = append(buttons, navigation.moreActions...)
-	buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlNext, Label: "Next", Enabled: navigation.nextEnabled})
+	buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlNext, Label: l10n.T("Next"), Enabled: navigation.nextEnabled})
 	form.RenderActions(frame, buttonArea, buttons)
 	if len(navigation.sideActions) > 0 {
 		form.RenderActionsStacked(frame, columns.Actions, navigation.sideActions, chat.ColumnAlignRight)

@@ -1,7 +1,7 @@
 ---
 title: Durabilidad y recuperación
 description: Conocer cómo los diarios, los puntos de control, la detención y la reanudación, la supervivencia de los workers, la adopción de huérfanos y las actualizaciones protegen una sesión de Mjolnir.
-sourceHash: "c4179a48cf06"
+sourceHash: "02fb8beef6b7"
 ---
 
 Mjolnir separa una sesión lógica del destino que la ejecuta en ese momento. El
@@ -35,7 +35,7 @@ hashes.
 
 El controlador materializa los eventos del diario en su base de datos local de sesiones y
 confirma una frontera verificada. Los workers actuales pueden entonces descartar el
-historial del diario hasta esa confirmación. Los recibos de reintento de Mover y las
+historial del diario hasta esa confirmación. Los recibos de reintento de traslado y las
 pruebas de uso de la sesión nativa tienen su propia retención duradera y no requieren
 conservar todo el diario. Los workers más antiguos mantienen su política de retención
 condicionada a los puntos de control hasta que se actualizan.
@@ -60,7 +60,7 @@ de bundles en vivo esperan hasta que el objetivo se pausa o termina. Los workers
 antiguos que no pueden informar del estado del objetivo no se reemplazan automáticamente.
 
 Tras un reinicio de recuperación inevitable, Mjolnir observa cualquier continuación nativa
-y reanuda un objetivo activo en reposo sin restablecer su presupuesto ni su uso.
+y reanuda un objetivo activo que haya quedado sin actividad sin restablecer su presupuesto ni su uso.
 Los objetivos pausados, bloqueados, limitados, completados y borrados siguen inactivos.
 
 Un **Reiniciar** o **Reanudar** explícito pausa un objetivo activo antes de abrir la
@@ -117,7 +117,7 @@ Las sesiones en ejecución no reciben copias de recuperación automáticas, y el
 explícito de punto de control se ha eliminado. Para guardar un punto de recuperación, suspende la
 sesión y reanúdala cuando quieras continuar.
 
-Mover, el reinicio del agente y la exportación de una sesión activa como bundle siguen usando sus
+El traslado, el reinicio del agente y la exportación de una sesión activa como bundle siguen usando sus
 rutas de punto de control existentes. Si el disco de un destino se pierde de forma permanente, el trabajo realizado desde
 el último punto de control guardado se pierde con él; los reinicios del daemon y los fallos del worker
 siguen recuperándose a partir del diario duradero del worker mientras el disco sobreviva.
@@ -129,7 +129,7 @@ cola siguen en ejecución. En la TUI, usa `prefix+q`; ejecutar `mj` más tarde v
 
 **Suspender la sesión…** (`prefix+shift+x`) conserva la sesión lógica. Una
 suspensión normal registra su intención,
-crea o reutiliza de forma segura un archivo verificado, cierra y sella la retransmisión en la
+crea o reutiliza de forma segura un archivo verificado, cierra y sella el relay en la
 frontera capturada, y solo entonces elimina el destino gestionado exacto. Si un
 punto de control falla, la suspensión falla sin destruir nada y se puede reintentar. Un reinicio
 del controlador puede continuar una transición de cierre registrada previamente.
@@ -165,22 +165,22 @@ configuración anterior.
 Se siguen aplicando las mismas reglas de compatibilidad de destino y perfil que usa la reanudación.
 
 La confirmación del traslado enumera los prompts en cola y los comandos de configuración. Descartar
-es la opción predeterminada y deja el destino en reposo. Si eliges Iniciar, el
+es la opción predeterminada y deja el destino inactivo. Si eliges Iniciar, el
 daemon espera a que el destino esté listo y verificado antes de admitir en orden los
 comandos conservados. Un prompt activo interrumpido nunca se vuelve a reproducir.
 
 El tamaño de los recursos se hereda del origen salvo que quien hace la llamada lo borre
-explícitamente; los directorios adjuntos permanecen fijados al espacio de trabajo. Un Mover cancelado o
+explícitamente; los directorios adjuntos permanecen fijados al espacio de trabajo. Un traslado cancelado o
 fallido que conserva un punto de control se muestra con Reintentar el traslado y Reanudar con la
 configuración anterior. Si la admisión en la cola ya había comenzado, la recuperación conserva el mismo
-destino duradero y la misma elección de cola, y se niega a volver a reproducir en una retransmisión
+destino duradero y la misma elección de cola, y se niega a volver a reproducir en un relay
 de reemplazo.
 
 Cuando se selecciona el mismo harness, Mjolnir restaura su estado de sesión nativo incluido en la
 lista de permitidos y verifica que se abrió la sesión nativa esperada. Cuando el
 harness cambia, Mjolnir inicia una nueva sesión nativa y genera, a partir de la transcripción
 canónica, un traspaso de tamaño limitado y sin herramientas. El trabajo en cola que
-elijas conservar se vuelve a reproducir en la nueva retransmisión.
+elijas conservar se vuelve a reproducir en el nuevo relay.
 
 **Requisitos del traspaso entre harness.**
 
@@ -196,7 +196,7 @@ necesita otro perfil compatible antes de que pueda funcionar el traspaso entre h
 
 La conversación visible y el estado declarado del repositorio sobreviven a un cambio de harness;
 el estado privado del harness no se traduce al historial nativo de otro harness.
-Mover restaura el harness desde el punto de control en lugar de transferir procesos
+El traslado restaura el harness desde el punto de control en lugar de transferir procesos
 activos, conserve o no el entorno.
 
 **Destruir la sesión…** elimina de forma permanente el registro de la sesión, el entorno y el
@@ -227,7 +227,7 @@ Los comandos de sesión y las pantallas de confirmación se tratan en
 | La TUI se desconecta o se cierra el navegador | El worker, el harness y la cola duradera continúan |
 | `mj daemon stop` o reinicio del controlador | Los workers de destino desconectados continúan; un nuevo daemon se vuelve a conectar y se pone al día a partir de sus diarios |
 | El host del controlador no está disponible | Los workers remotos pueden continuar el trabajo que ya está en cola; los destinos locales siguen dependiendo de que ese host siga activo |
-| El proceso del worker muere o deja de responder | Mjolnir lo diagnostica, reinicia un worker confirmado como muerto o que no responde, y recupera el estado de retransmisión a partir de su instantánea y su diario en el destino |
+| El proceso del worker muere o deja de responder | Mjolnir lo diagnostica, reinicia un worker confirmado como muerto o que no responde, y recupera el estado de relay a partir de su instantánea y su diario en el destino |
 | Se pierde el destino | Reanudar solo puede recuperar mediante el archivo verificado más reciente del lado del controlador |
 | El estado del controlador pierde la pista de un destino gestionado que sigue en ejecución | `mj recover scan` puede encontrar el huérfano y `mj recover adopt` puede volver a agregarlo |
 
@@ -250,7 +250,7 @@ mj recover adopt --session <session-id> --target <target-id>
 ```
 
 Si el almacén del daemon se perdió y el worker ya no conserva su diario
-desde el principio, la adopción espera a un momento de reposo y recupera el estado
+desde el principio, la adopción espera a un momento sin actividad y recupera el estado
 operativo actual del worker en ese punto. Se omite toda la transcripción hasta ese corte
 de recuperación, incluidos los eventos no confirmados que aún se puedan leer en el worker.
 La transcripción recuperada muestra «Historial anterior a la recuperación no disponible.». La adopción
@@ -259,13 +259,12 @@ descartar después. Se conservan la conversación nativa del agente, la configur
 las preguntas pendientes y el trabajo en cola. Los workers cuyo diario todavía
 llega hasta su principio restauran en su lugar la transcripción completa.
 
-
 Los recursos más antiguos sin metadatos de propiedad actuales pueden requerir además
 `--profile` y `--bundle`. La adopción es preferible a la destrucción cuando el
 recurso puede contener trabajo que no está en un archivo de recuperación. Consulta el flujo
 de recuperación en [Solución de problemas](/es/troubleshooting/).
 
-## Las actualizaciones esperan a que el worker esté en reposo
+## Las actualizaciones esperan a que el worker esté sin actividad
 
 Al iniciarse, el daemon captura los binarios de worker disponibles. Usa esas
 mismas compilaciones para las sesiones nuevas, la recuperación y las actualizaciones hasta que se reinicia; recompilar
@@ -274,16 +273,16 @@ el daemon para adoptar las compilaciones de worker recién instaladas.
 
 El daemon compara cada worker conectado con su compilación capturada. Un worker
 obsoleto se reemplaza en el mismo lugar
-solo en un momento de reposo: sin prompt activo, turno autónomo del harness, prompt
+solo en un momento sin actividad: sin prompt activo, turno autónomo del harness, prompt
 en cola, herramienta en primer plano, shell del usuario, terminal del agente, comando en segundo plano ni
 barrera de punto de control.
 
-Reemplazar un worker también termina su puente ACP, así que una sesión que nunca llega a estar
-en reposo conserva su worker actual en lugar de sacrificar trabajo activo. Las actualizaciones
+Reemplazar un worker también termina su puente ACP, así que una sesión que nunca llega a quedarse
+sin actividad conserva su worker actual en lugar de sacrificar trabajo activo. Las actualizaciones
 fallidas se reintentan con una espera progresiva acotada. La siguiente reanudación de una sesión detenida siempre
 aprovisiona un destino nuevo e instala el worker capturado por el daemon.
 
-Los protocolos de retransmisión y los esquemas de archivo tienen versiones. Una compilación que no puede entender
+Los protocolos de relay y los esquemas de archivo tienen versiones. Una compilación que no puede entender
 con seguridad un formato almacenado informa de un error de compatibilidad explícito en lugar de
 intentar una conversión parcial. Mantén el controlador actualizado antes de confiar en
 un archivo de larga duración para la recuperación ante desastres.

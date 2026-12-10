@@ -1161,3 +1161,20 @@ func TestDecisionToolRoles(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewCheckinDecisionToolSchema(t *testing.T) {
+	tool := proposeDecisionTool()
+	for _, name := range []string{"headline", "summary", "recommendation", "options", "evidence", "context_qa", "review_checkin", "review_root"} {
+		if subagentText(tool, "inputSchema", "properties", name, "description") == "" {
+			t.Errorf("%s lacks description", name)
+		}
+	}
+	if !strings.Contains(subagentText(tool, "description"), "review_checkin") {
+		t.Fatal("missing check-in guidance")
+	}
+	for _, tool := range []jsonvalue.Object{appendDecisionContextTool(), withdrawDecisionTool()} {
+		if subagentText(tool, "inputSchema", "properties", "decision_id", "description") == "" {
+			t.Fatal("missing decision_id description")
+		}
+	}
+}

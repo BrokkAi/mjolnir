@@ -13,7 +13,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -30,9 +29,7 @@ const deferredCleanupTestTimeout = 60 * time.Second
 
 // Hard-won: #1628: daemon handoff waited for deferred storage removal before cancelling it.
 func TestDeferredCleanupYieldsHandoffReapsRemovalAndRetriesOnStartup(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	root, phase, isChild := resumeDeferredCleanupTest(t, "handoff", "recovery")
 	if !isChild {
 		return

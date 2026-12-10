@@ -23,7 +23,10 @@
 //     would be a message no catalog can hold;
 //   - a message that is counted in one place (l10n.Count) and plain in
 //     another, or counted with two different plurals;
-//   - an l10n.F or l10n.Count call whose arguments do not match its format.
+//   - an l10n.F or l10n.Count call whose arguments do not match its format;
+//   - forgotten text: a plain string constant a person reads, passed to a
+//     call that draws it (the table in drawing.go) in the translated
+//     packages. A line that must stay so ends with `//l10n:ignore <why>`.
 package main
 
 import (
@@ -66,6 +69,12 @@ type collector struct {
 	module   string
 	entries  map[string]*entry
 	problems map[string]bool
+	// optOuts is each //l10n:ignore comment, by file and line, and whether
+	// it excused a literal on some platform.
+	optOuts map[string]*bool
+	// typed is each package's types as first loaded, which the drawing
+	// table is checked against.
+	typed map[string]*types.Package
 }
 
 func main() {
@@ -80,13 +89,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	c := &collector{module: module, entries: map[string]*entry{}, problems: map[string]bool{}}
+	c := &collector{
+		module: module, entries: map[string]*entry{}, problems: map[string]bool{},
+		optOuts: map[string]*bool{}, typed: map[string]*types.Package{},
+	}
 	for _, goos := range []string{"linux", "darwin", "windows"} {
 		if err := c.load(goos); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
 	}
+	c.verifyDrawing()
+	c.unusedOptOuts()
 	for key, e := range c.entries {
 		if e.counted && e.plain {
 			c.problems[fmt.Sprintf("%q is both a counted message and a plain one; give the two uses different text", key)] = true
@@ -125,6 +139,9 @@ func (c *collector) load(goos string) error {
 		for _, problem := range pkg.Errors {
 			return fmt.Errorf("%s does not build for %s: %v", pkg.PkgPath, goos, problem)
 		}
+		if c.typed[pkg.PkgPath] == nil {
+			c.typed[pkg.PkgPath] = pkg.Types
+		}
 		for _, file := range pkg.Syntax {
 			c.file(pkg, file)
 		}
@@ -139,6 +156,7 @@ func (c *collector) file(pkg *packages.Package, file *ast.File) {
 		path = position.Filename
 	}
 	path = filepath.ToSlash(path)
+	c.drawn(pkg, path, file)
 	// The arguments an l10n.Count call has already accounted for.
 	handled := map[ast.Expr]bool{}
 	ast.Inspect(file, func(node ast.Node) bool {

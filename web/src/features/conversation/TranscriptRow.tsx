@@ -182,7 +182,7 @@ function UserRow({ entry, rowRef }: { entry: BrowserTranscriptEntry; rowRef?: Re
     <div ref={rowRef} className="flex justify-end py-1">
       <article className="max-w-[85%] min-w-0 rounded-2xl rounded-br-sm border border-line border-r-2 border-r-accent/70 bg-raised px-3 py-2">
         <header className="mb-0.5 flex items-center justify-end gap-2 text-[10.5px] text-muted">
-          <span className="font-medium">{entry.generated ? 'Mjolnir' : roleLabel(entry)}</span>
+          <span className="font-medium">{entry.generated ? 'Mjolnir' : roleLabel(entry)}</span> {/* l10n-ignore: the product name */}
           <TranscriptTimestamp ms={entry.recorded_at_ms} />
         </header>
         <MarkdownContent text={entryText(entry)} compact />

@@ -730,10 +730,8 @@ func TestRegistrationRejectsAStartCommitItCannotHonour(t *testing.T) {
 // Hard-won: d81795bc9: creation probed Git separately and forgot to record a
 // plain local project, leaving a session whose bundle ID described nothing.
 func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	// #1291: local bare fixture; a Windows controller runs no local bare sessions.
-	if runtime.GOOS == "windows" {
-		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
-	}
 	if !inRegistrationChild(t, "MJ_TEST_PLAIN_PROJECT_CHILD") {
 		return
 	}

@@ -38,7 +38,7 @@ func TestADeadTransportAfterReconnectMarksTheRestartAsLeavingNoWorker(t *testing
 
 // Hard-won: 337bc5e follow-up: checkout repair held swap admission through slow harness readiness.
 func TestCheckoutRepairReleasesSwapAdmissionAfterDurableLaunchBeforeReadiness(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const (
 		id    = "aabbccddeeff00112233445566778899"
 		label = "checkout repair swap regression"
@@ -221,7 +221,6 @@ func restartError(sessionID string, executor core.CommandExecutor) (failure erro
 }
 
 func TestARestartThatCouldNotStopTheWorkerLeavesItRunning(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	skipWhenUnported(t, func() {
 		failure, restarted := restartError("0123456789abcdef0123456789abcdef", failingStop())
 		if restarted {
@@ -235,7 +234,6 @@ func TestARestartThatCouldNotStopTheWorkerLeavesItRunning(t *testing.T) {
 
 // Hard-won: b9c3a05: issue #1001 left a session marked running after stop succeeded but restart failed
 func TestARestartThatStoppedTheWorkerAndThenFailedIsMarked(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	skipWhenUnported(t, func() {
 		executor, executed := stopSucceedsThenFails()
 
@@ -254,7 +252,6 @@ func TestARestartThatStoppedTheWorkerAndThenFailedIsMarked(t *testing.T) {
 }
 
 func TestCheckpointRestartWaitsForUpgradeWhileRecoveryDefersAndAnotherSessionRuns(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	skipWhenUnported(t, func() {
 		// failingCommands refuses every command and counts them.
 		failingCommands := func() (*checkpointTestsExecutor, *atomic.Int64) {

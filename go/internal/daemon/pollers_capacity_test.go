@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -446,9 +445,6 @@ func TestCapacityResultsAreRevalidatedAfterOutputBackpressure(t *testing.T) {
 //
 // Hard-won: 1b36c736: SSH MaxSessions refusal abandoned capacity probing for the session
 func TestACapacityProbeRefusedASharedSessionIsRetried(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust compiles this test for Unix only")
-	}
 	delay := 5 * time.Millisecond
 	core.SetSSHRetryBackoffForTest(&delay)
 	t.Cleanup(func() { core.SetSSHRetryBackoffForTest(nil) })

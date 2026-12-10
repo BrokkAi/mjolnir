@@ -1,7 +1,7 @@
 ---
 title: Espaços de trabalho e bundles
 description: Organizar as sessões do Mjolnir, compor projetos com vários repositórios, usar remotos Git pela rede e entender a memória persistente do projeto.
-sourceHash: "022d12772f1c"
+sourceHash: "d4a1803a0727"
 ---
 
 Espaços de trabalho e bundles resolvem problemas diferentes:
@@ -256,8 +256,8 @@ repositórios HTTPS privados, o Mjolnir procura um token em `GH_TOKEN`, depois e
 sessões gerenciadas não locais e mantido fora dos pontos de controle e dos
 arquivos de recuperação.
 
-Podman local, Docker local, Podman via SSH, Docker via SSH, Apple Container e
-Apple Container em uma máquina SSH mantêm todos um cache somente leitura de
+Podman local, Docker local, Podman via SSH, Docker via SSH, Apple container e
+Apple container em uma máquina SSH mantêm todos um cache somente leitura de
 objetos Git no host do contêiner, em `~/.cache/mjolnir/git`. O Mjolnir atualiza
 um espelho bare, cria um snapshot isolado por sessão com objetos imutáveis
 ligados por hardlinks e permite que o clone do destino pegue objetos emprestados
@@ -310,7 +310,7 @@ DSH, aceitam bundles com várias raízes.
 
 Os diretórios anexados não são membros do bundle. Eles são recursos
 complementares por sessão, selecionados no assistente de criação ou de retomada,
-não recebem origens Git e têm um comportamento de copy-on-write ou de snapshot
+não recebem origens Git e têm um comportamento de cópia na gravação ou de snapshot
 específico de cada destino. Consulte
 [Ciclo de vida das sessões](/pt-br/sessions/) e [Destinos](/pt-br/targets/).
 
@@ -389,7 +389,7 @@ estes limites:
 - nenhum limite de tamanho para o snapshot da memória do projeto; o protocolo de
   relay 44 e posteriores compactam as árvores com gzip para a transferência,
   dentro do limite de quadro de 8 MiB do relay;
-- 1024 bytes por caminho.
+- 1.024 bytes por caminho.
 
 Os arquivos vazios, os componentes de caminho inseguros, os segmentos de caminho
 ocultos ou reservados e a travessia de links simbólicos não são sincronizados.

@@ -5361,3 +5361,33 @@ func TestOpenReaderBootstrapsMissingAndUnmigratedTestStoreThenPools(t *testing.T
 		t.Fatalf("verifiedSchemas.locks retained %d entries after all opens finished, want 0", leakedLocks)
 	}
 }
+
+func TestReusedStrictReaderRejectsCompatibilityEdit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mj.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(path) })
+	schemaTestMust(t, schemaTestWriter(t, path).Close())
+	schemaTestReader(t, path).Close()
+	reader := schemaTestReader(t, path)
+	if reader.home.dataVersion < 0 {
+		t.Fatal("reused reader did not record a validated data version")
+	}
+	version := reader.home.dataVersion
+	reader.Close()
+	reader = schemaTestReader(t, path)
+	if reader.home.dataVersion != version {
+		t.Fatal("unchanged database lost its validated data version")
+	}
+	reader.Close()
+	writer := schemaTestWriter(t, path)
+	schemaTestExec(t, writer, "DELETE FROM schema_compatibility")
+	schemaTestMust(t, writer.Close())
+	reader, err := openReaderStrict(path)
+	if err == nil {
+		reader.Close()
+		t.Fatal("reused reader accepted invalid compatibility metadata")
+	}
+	var mismatch core.StoreSchemaMismatch
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("expected schema mismatch, got %v", err)
+	}
+}

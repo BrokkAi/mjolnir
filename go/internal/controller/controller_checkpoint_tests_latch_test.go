@@ -188,7 +188,6 @@ func recordLatchSessionUpdate(t *testing.T, relay *worker.DurableRelay, raw stri
 }
 
 func TestWorkerUpgradeDefersABusyTurnAndKeepsSteeringOnTheSameConnection(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !checkpointTestsInChild(t, latchTestChild, func(test *targets.IsolatedTest, root string) {
 		test.Env("MJ_INSTANCE", "upgrade-in-flight-test").
 			Env(core.LatchRelayMaxProtocol, "58").
@@ -276,7 +275,7 @@ func TestWorkerUpgradeDefersABusyTurnAndKeepsSteeringOnTheSameConnection(t *test
 
 // Hard-won: 6984aae: live Resume waited for readiness before discarding queued work.
 func TestLiveResumeDiscardsQueueBeforeNativeReadiness(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, "MJ_RESUME_DISCARD_READY_CHILD", func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root)
 	}) {
@@ -393,7 +392,7 @@ const noNativeHistory = "Claude Code has no native history for session 012345678
 
 // Hard-won: #1786: a worker that exited during harness startup surfaced as a bare broken pipe.
 func TestARestartedWorkerThatDiesDuringHarnessStartupReportsWhy(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedWorkerExitChild(t) {
 		return
 	}
@@ -422,7 +421,7 @@ func TestARestartedWorkerThatDiesDuringHarnessStartupReportsWhy(t *testing.T) {
 
 // Hard-won: #1786: Resume repair reported a broken pipe, and told the person to retry, instead of the worker's refusal.
 func TestRepairNamesTheMissingNativeHistoryADyingWorkerRecorded(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedWorkerExitChild(t) {
 		return
 	}
@@ -455,7 +454,7 @@ func TestRepairNamesTheMissingNativeHistoryADyingWorkerRecorded(t *testing.T) {
 
 // Hard-won: #1786: Resume repair reported a broken pipe, and told the person to retry, instead of the worker's refusal.
 func TestRepairNamesAHarnessStartupRefusalWithoutPromisingARetry(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedWorkerExitChild(t) {
 		return
 	}
@@ -490,7 +489,7 @@ func TestRepairNamesAHarnessStartupRefusalWithoutPromisingARetry(t *testing.T) {
 
 // Hard-won: #1786: the recorded harness failure was replaced by the exit reason, which can say something else.
 func TestRepairJudgesTheRecordedFailureNotTheExitReasonHeader(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedWorkerExitChild(t) {
 		return
 	}
@@ -573,7 +572,7 @@ func TestRepairJudgesTheRecordedFailureNotTheExitReasonHeader(t *testing.T) {
 }
 
 func TestRepairKeepsADiskFullHarnessStartupExitRetryable(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedWorkerExitChild(t) {
 		return
 	}
@@ -599,7 +598,7 @@ func TestRepairKeepsADiskFullHarnessStartupExitRetryable(t *testing.T) {
 }
 
 func TestAReadyUnchangedWorkerSettlesAnAbandonedBootOnTheNextSync(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, "MJ_QUIET_RESTART_READY_CHILD", func(test *targets.IsolatedTest, root string) {
 		test.Env(core.LatchCheckpointOnly, "1").
 			Env("MJ_INSTANCE", "worker-owner-quiet-readiness").
@@ -678,7 +677,6 @@ func TestAReadyUnchangedWorkerSettlesAnAbandonedBootOnTheNextSync(t *testing.T) 
 
 // Hard-won: #1611: Suspend could not reserve a legacy Antigravity worker to upgrade its suspend capability.
 func TestExplicitSuspendCanReserveAnIdleLegacyAntigravityWorker(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !checkpointTestsInChild(t, latchTestChild, func(test *targets.IsolatedTest, root string) {
 		test.Env("MJ_INSTANCE", "legacy-antigravity-suspend-test").
 			Env(core.LatchRelayMaxProtocol, "83").
@@ -736,7 +734,6 @@ func TestExplicitSuspendCanReserveAnIdleLegacyAntigravityWorker(t *testing.T) {
 
 // Hard-won: #1498: idle goal upgrades must preserve reviewer admission and reject later native turns.
 func TestWorkerUpgradeReservationReleasesAfterAbandonment(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	protocolText, inChild := os.LookupEnv(latchTestChild)
 	if !inChild {
 		for _, protocol := range []int{58, 59, 60} {
@@ -897,7 +894,6 @@ func TestWorkerUpgradeReservationReleasesAfterAbandonment(t *testing.T) {
 // the prompt only when it receives `CancelTurn`, so a single-start log
 // proves that a responsive cancellation did not take restart recovery.
 func TestACloseCheckpointCancelsARunningTurnWithoutRestartingTheWorker(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	// MJ_DATA_DIR is process-global, so keep the database-backed relay
 	// actor isolated from unrelated tests.
 	if !checkpointTestsInChild(t, latchTestChild, func(test *targets.IsolatedTest, root string) {
@@ -930,7 +926,6 @@ func TestACloseCheckpointCancelsARunningTurnWithoutRestartingTheWorker(t *testin
 // serves the dashboard again while the archive is still being exported,
 // and the events it accepts do not invalidate the latched archive.
 func TestEndingTheCheckpointLatchReturnsTheConnectionToItsActor(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	// MJ_DATA_DIR is process-global, so run the database-backed half in an
 	// exact child test instead of racing unrelated tests in this process.
 	if !checkpointTestsInChild(t, latchTestChild, func(test *targets.IsolatedTest, root string) {
@@ -1002,7 +997,6 @@ func TestEndingTheCheckpointLatchReturnsTheConnectionToItsActor(t *testing.T) {
 }
 
 func TestWorkspaceLeaseBlocksPromptsAndReleasesWithoutAdvancingRecovery(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !checkpointTestsInChild(t, latchTestChild, func(test *targets.IsolatedTest, root string) {
 		test.Env("MJ_DATA_DIR", root)
 	}) {

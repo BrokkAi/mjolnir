@@ -1,7 +1,7 @@
 ---
 title: "Máquinas AWS EC2"
-description: "Preparar una plantilla de lanzamiento de EC2 y configurar instancias de sesión desechables de Mjolnir."
-sourceHash: "7f4462422732"
+description: "Crear, listar y destruir hosts Podman persistentes de EC2 para las sesiones de Mjolnir con mj ec2."
+sourceHash: "6d6c7a7de719"
 ---
 
 Mjolnir aprovisiona hosts EC2 persistentes con Podman. Las sesiones comparten el
@@ -25,7 +25,7 @@ Las opciones obligatorias `--cpus` y `--memory-gib` establecen el tamaño predet
 CPU de la instancia, instala Podman sin root y espera a las comprobaciones de
 estado de EC2 y a cloud-init. Agrega la máquina SSH y el destino Podman a tu
 configuración activa y luego precarga la imagen de desarrollo de mj mediante el
-mismo actualizador de imágenes que usa el daemon.
+mismo proceso de refresco de imágenes que usa el daemon.
 Una sesión lanzada mientras esa precarga está en curso espera en la barrera
 compartida de imágenes de mj en lugar de iniciar otra descarga. Si la precarga
 falla, la creación mantiene el host registrado e imprime una advertencia; el
@@ -65,7 +65,7 @@ de 200 GiB formateado como XFS (`reflink=1`, montado en `/mnt/ebs`).
 `--disk-gib` establece el tamaño del disco de datos, `--disk-mbps` su
 rendimiento en MiB/s y `--disk-iops` sus IOPS aprovisionadas.
 Las opciones de rendimiento omitidas usan los valores predeterminados de gp3 de
-AWS (125 MiB/s y 3,000 IOPS). AWS valida la combinación de tamaño y rendimiento
+AWS (125 MiB/s y 3000 IOPS). AWS valida la combinación de tamaño y rendimiento
 solicitada frente a sus
 [límites de gp3](https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html).
 Por ejemplo:
@@ -118,13 +118,13 @@ Cada creación imprime un ID de operación y un comando de limpieza antes de
 asignar recursos en la nube. Si falla el arranque inicial, el registro del
 destino o una solicitud a la nube, los recursos propios y la clave SSH quedan
 disponibles para su inspección. Usa `list` y luego `destroy <operation-id>`
-para limpiar antes de reintentar. Una respuesta de lanzamiento perdida se puede
+para limpiar antes de reintentar. Una respuesta de inicio perdida se puede
 recuperar a través de las etiquetas de AWS de la misma operación; no reintentes
-manualmente un lanzamiento incierto con un token de cliente nuevo. Un
-lanzamiento incierto permanece en `list` con su token de cliente y las búsquedas
+manualmente un inicio incierto con un token de cliente nuevo. Un
+inicio incierto permanece en `list` con su token de cliente y las búsquedas
 de descubrimiento. Cada reintento de `destroy` vuelve a buscar por el token de
 cliente de la instancia y por las etiquetas de la operación (y por las etiquetas
-de la solicitud Spot en un lanzamiento Spot). Si AWS sigue sin devolver ninguna
+de la solicitud Spot en un inicio Spot). Si AWS sigue sin devolver ninguna
 instancia, se conservan el registro y las claves. El inventario de instancias de
 EC2 tiene consistencia eventual, así que `destroy` también conserva el registro
 cuando no puede ver un ID de instancia que `RunInstances` confirmó; reintenta
@@ -154,7 +154,7 @@ recuperación o la limpieza normal de las sesiones.
 
 Los permisos de AWS incluyen el descubrimiento de instancias, imágenes, subredes
 y tipos de EC2; la creación y eliminación de pares de claves y grupos de
-seguridad etiquetados; la autorización de entrada; el lanzamiento; las
+seguridad etiquetados; la autorización de entrada; el inicio; las
 comprobaciones de estado; la terminación; la asignación, asociación y liberación
 de Elastic IP; y `GetParameter` de SSM para la imagen pública de Ubuntu.
 No se crea ningún rol de IAM ni ninguna VPC.

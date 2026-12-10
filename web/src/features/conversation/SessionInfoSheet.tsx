@@ -115,7 +115,7 @@ export function SessionInfoSheet({ session, onClose }: SessionInfoSheetProps) {
                 <span className="shrink-0 text-muted">→</span>
                 <span className="min-w-0 flex-1 truncate">{mount.destination}</span>
                 <span className="shrink-0 rounded bg-raised px-1.5 py-0.5 text-[10px] text-muted">
-                  {mount.access ?? (mount.read_only ? 'ro' : 'cow')}
+                  {mount.access ?? (mount.read_only ? 'ro' : 'cow')} {/* l10n-ignore: mount access values, as written in the configuration */}
                 </span>
               </li>
             ))}

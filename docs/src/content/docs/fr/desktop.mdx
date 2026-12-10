@@ -34,17 +34,17 @@ Il y a deux façons de commencer, et chacune vous donne à la fois l'application
 mj app
 ```
 
-Cela ouvre l'application de bureau. La première fois, la commande télécharge l'installateur correspondant à votre
+Cela ouvre l'application de bureau. La première fois, la commande télécharge le programme d'installation correspondant à votre
 version de `mj`, le vérifie avec la somme de contrôle publiée avec la version, puis
 l'ouvre. Sous Linux, c'est tout ; sous macOS et Windows, terminez l'installation puis
 exécutez de nouveau `mj app`. L'application ouverte utilise le même `mj`, et la même
 `--instance`, que ceux que vous avez exécutés.
 
-**Vous commencez par l'application.** Téléchargez un installateur ci-dessous et ouvrez-le.
+**Vous commencez par l'application.** Téléchargez un programme d'installation ci-dessous et ouvrez-le.
 Si Mjolnir n'est pas présent sur l'ordinateur, l'application propose de l'installer avec le propre
-[installateur](/fr/install/) de Mjolnir, puis se connecte.
+[programme d'installation](/fr/install/) de Mjolnir, puis se connecte.
 
-Les installateurs sont joints à chaque [version publiée sur GitHub](https://github.com/BrokkAi/mjolnir/releases),
+Les programmes d'installation sont joints à chaque [version publiée sur GitHub](https://github.com/BrokkAi/mjolnir/releases),
 à partir de la première version après 3.1.0 :
 
 | Système | Fichier |
@@ -78,7 +78,7 @@ l'identifiant qu'affiche `mj daemon endpoint`, et non avec le code à six chiffr
 pas besoin de l'[interface web](/fr/web-viewer/) et se connecte même lorsque l'interface web est encore
 en cours de démarrage, est désactivée, ou ne peut pas écouter parce que son port est occupé.
 
-Elle cherche `mj` dans votre `PATH` et dans les répertoires qu'utilisent les installateurs
+Elle cherche `mj` dans votre `PATH` et dans les répertoires qu'utilisent les programmes d'installation
 (`~/.local/bin`, `~/.cargo/bin`, Homebrew et
 `%LOCALAPPDATA%\Programs\Mjolnir\bin`). Définissez `MJ_BIN` sur le chemin complet de `mj`
 pour en utiliser un autre ; `mj app` le définit pour vous. Démarrez l'application avec
@@ -114,7 +114,7 @@ machine…**, et la palette de commandes propose les deux.
 
 ## La fenêtre
 
-**Boîte de réception.** La barre latérale liste toutes les sessions, dans l'ordre **Vous attend**,
+**Réception.** La barre latérale liste toutes les sessions, dans l'ordre **Vous attendent**,
 **Non lues**, **Au travail**, **Calmes** et **Suspendues**. Elle peut aussi les regrouper par projet
 ou par cible. Les sous-agents et les relecteurs se placent sous leur parent et restent
 repliés jusqu'à ce que l'un d'eux ait besoin de vous. Le champ de filtre recherche dans les titres,
@@ -122,7 +122,7 @@ les projets et la dernière ligne.
 
 **Conversation.** La transcription, les appels d'outil, les questions et la zone de saisie sont
 les mêmes que dans l'interface web, y compris les pièces jointes, le mode plan, le modèle et l'effort,
-les prompts en file d'attente et le pilotage. Commencez une ligne par `!` pour exécuter une commande shell dans
+les prompts en file d'attente et la réorientation. Commencez une ligne par `!` pour exécuter une commande shell dans
 l'espace de travail de la session.
 
 **Dictée.** Le bouton micro de la zone de saisie enregistre ce que vous dites ;

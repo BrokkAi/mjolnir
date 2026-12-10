@@ -99,9 +99,6 @@ func (p *suspendHookPair) waitReached(t *testing.T) {
 // stdio proxy the stand-in case's session manager starts as this test binary
 // run again. Without the root variable it does nothing.
 func TestSuspendRealWorkerProxyChild(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	root, set := os.LookupEnv(suspendProxyRootEnv)
 	if !set {
 		return
@@ -353,9 +350,6 @@ func (s *atomicSuspendStandIn) serve(conn net.Conn, connectionID int64) {
 // "monitor", "interrupt", "error-monitor" and "unreadable".
 func atomicSuspendStandInCase(t *testing.T, scenario string) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if _, isChild := os.LookupEnv(atomicSuspendChild); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
 			Env(atomicSuspendChild, "1").

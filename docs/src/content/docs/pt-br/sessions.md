@@ -1,7 +1,7 @@
 ---
 title: Ciclo de vida das sessões
 description: Criar, enfileirar, desconectar, salvar pontos de controle, parar, retomar, importar e recuperar sessões do Mjolnir.
-sourceHash: "9b5fa07cd0c2"
+sourceHash: "0bef08746170"
 ---
 
 Uma sessão do Mjolnir é uma conversa durável mais o destino em que o harness de código dela é executado. O dashboard pode ir e vir: o worker do lado do destino é dono da fila durável de prompts e do diário de eventos, enquanto o daemon de cada usuário é dono da conexão, da orquestração do ciclo de vida e dos pontos de controle, além de uma projeção local desse estado.
@@ -15,7 +15,7 @@ Cada linha de sessão no terminal começa com um símbolo de status fixo. Os sí
 | `◐` | Trabalhando, incluindo revisões e comandos em segundo plano |
 | `!` | Esperando sua resposta ou uma decisão de revisão |
 | `✓` | Ociosa com atividade não lida, ou uma revisão limpa concluída |
-| `○` | Ociosa sem atividade não lida, incluindo um subagente estacionado (a linha dele mostra "Estacionado") |
+| `○` | Ociosa sem atividade não lida, incluindo um subagente em repouso (a linha dele mostra "Em repouso") |
 | `·` | Atividade ainda indisponível |
 | `?` | Desconectada ou inacessível |
 | `×` | Falhou ou foi perdida |
@@ -23,7 +23,7 @@ Cada linha de sessão no terminal começa com um símbolo de status fixo. Os sí
 | `↻` | Sendo retomada |
 | `⇄` | Sendo movida |
 | `▣` | Salvando um ponto de controle |
-| `↓` | Sendo suspensa, ou um subagente parando porque a sessão pai está sendo suspensa |
+| `↓` | Sendo suspensa, ou um subagente parando porque a sessão principal está sendo suspensa |
 | `■` | Suspensa |
 | `⊗` | Sendo destruída |
 
@@ -42,9 +42,9 @@ Para os controles e a entrega de notificações, consulte [Notificações](/pt-b
 
 Uma sessão precisa de atenção quando está esperando por você em vez de trabalhar. Há quatro motivos, do mais urgente para o menos urgente:
 
-1. `×` **Falhou**: a sessão, a última parada ou movimentação dela ou a revisão dela falhou.
+1. `×` **Com falha**: a sessão, a última parada ou movimentação dela ou a revisão dela falhou.
 2. `?` **Inacessível**: não é possível alcançar o worker, portanto nada do que é mostrado sobre a sessão está atualizado.
-3. `!` **Precisa de resposta**: o agente fez uma pergunta, ou uma revisão produziu apontamentos a responder.
+3. `!` **Aguarda resposta**: o agente fez uma pergunta, ou uma revisão produziu achados a responder.
 4. `✓` **Não lida**: o turno terminou e ninguém leu o que ele disse.
 
 Uma sessão que está trabalhando, iniciando, sendo suspensa ou que já foi lida não precisa de atenção.
@@ -81,7 +81,7 @@ oferecem essa escolha. Abrir um espaço de trabalho vazio não cria uma sessão.
 
 O provisionamento é executado em segundo plano. A nova linha aparece imediatamente em Sessões, o status dela muda à medida que cada etapa da inicialização termina, e uma falha continua visível com diagnósticos úteis. `prefix+shift+c` cancela uma inicialização em andamento sem bloquear o restante do dashboard.
 
-As escolhas de CPU, memória e anexos de cada sessão ficam no banco de dados de estado do Mjolnir, e não em `config.toml`. As configurações do contêiner usam a mesma alocação que Nova sessão, Retomar e Mover: CPUs inteiras e memória em GiB. Salvar valida o tamanho; a admissão no host é feita quando o próximo contêiner é criado. Até lá, um contêiner em execução continua contando com o tamanho aplicado. As edições do contêiner feitas depois pela paleta de comandos (`prefix+:`) → **Configurações do contêiner** entram em vigor na próxima vez que esse contêiner for criado.
+As escolhas de CPU, memória e diretórios anexados de cada sessão ficam no banco de dados de estado do Mjolnir, e não em `config.toml`. As configurações do contêiner usam a mesma alocação que Nova sessão, Retomar e Mover: CPUs inteiras e memória em GiB. Salvar valida o tamanho; a admissão no host é feita quando o próximo contêiner é criado. Até lá, um contêiner em execução continua contando com o tamanho aplicado. As edições do contêiner feitas depois pela paleta de comandos (`prefix+:`) → **Configurações do contêiner** entram em vigor na próxima vez que esse contêiner for criado.
 
 ## Trabalhar, enfileirar e cancelar
 
@@ -102,13 +102,13 @@ A área de prompt também entende:
 
 Pressione `Esc` para cancelar o turno ativo do agente ou o comando de shell. Isso não para o worker, não exclui os prompts na fila nem desconecta o cliente. Um prompt que ainda espera para entrar no turno em execução continua na fila e é executado em seguida, portanto `Esc` também é a forma de parar de esperar por uma chamada de ferramenta longa. Use `prefix+shift+c` apenas para uma operação de ciclo de vida, como inicialização, retomada ou parada.
 
-### Quando um turno fica em silêncio
+### Quando um turno fica inativo
 
 Um turno normalmente termina quando o harness responde. Se o processo da ponte do harness for encerrado, se a conexão dele for fechada ou se o worker reiniciar, o Mjolnir informa um turno com falha em segundos, com o motivo em `mj wait` e na transcrição. Limites opcionais de travamento e a classificação de turnos ativada por chave também podem encerrar o turno acompanhado pelo Mjolnir, como descrito abaixo.
 
-O silêncio é diferente. Um turno pode não enviar absolutamente nada por muito tempo e estar perfeitamente saudável, porque uma compilação de vinte minutos não produz tráfego de protocolo. A menos que o classificador de turnos identifique com confiança um pedido de resposta sua, o Mjolnir informa o silêncio e deixa a decisão para você. Depois que um turno em execução fica em silêncio por um minuto, `mj sessions --session <id>` exibe `running, no harness activity for about N minutes`, `mj wait` diz o mesmo na mensagem de tempo esgotado, e a linha da sessão nas interfaces de terminal e web mostra um relógio `Quiet` ao lado dos relógios do turno e da etapa. Se você decidir que o turno não vai voltar, encerre-o com `mj interrupt-turn` ou `Esc`.
+O silêncio é diferente. Um turno pode não enviar absolutamente nada por muito tempo e estar perfeitamente saudável, porque uma compilação de vinte minutos não produz tráfego de protocolo. A menos que o classificador de turnos identifique com confiança um pedido de resposta sua, o Mjolnir informa o silêncio e deixa a decisão para você. Depois que um turno em execução fica inativo por um minuto, `mj sessions --session <id>` exibe `running, no harness activity for about N minutes`, `mj wait` diz o mesmo na mensagem de tempo esgotado, e a linha da sessão nas interfaces de terminal e web mostra um relógio `Quiet` ao lado dos relógios do turno e da etapa. Se você decidir que o turno não vai voltar, encerre-o com `mj interrupt-turn` ou `Esc`.
 
-Um adaptador pode, ocasionalmente, escrever a mensagem final e fazer o commit, mas depois não enviar a resposta que fecha o turno. Depois de um longo silêncio, quando nada mais está em execução e a última resposta parece uma devolução, o classificador Jev (veja abaixo) pode encerrar o turno acompanhado. A conexão com o harness continua aberta, então uma resposta atrasada ainda pode aparecer na transcrição. A opção `MJ_TURN_STALL_TIMEOUT_MS` faz um turno falhar com o motivo `harness_inactive` depois do silêncio configurado. Ela fica desativada por padrão porque também encerra turnos saudáveis que estão apenas lentos.
+Um adaptador pode, ocasionalmente, escrever a mensagem final e fazer o commit, mas depois não enviar a resposta que fecha o turno. Depois de um longo silêncio, quando nada mais está em execução e a última resposta parece um relatório de devolução, o classificador Jev (veja abaixo) pode encerrar o turno acompanhado. A conexão com o harness continua aberta, então uma resposta atrasada ainda pode aparecer na transcrição. A opção `MJ_TURN_STALL_TIMEOUT_MS` faz um turno falhar com o motivo `harness_inactive` depois do silêncio configurado. Ela fica desativada por padrão porque também encerra turnos saudáveis que estão apenas lentos.
 
 O Mjolnir pede ao **Jev**, um classificador hospedado, que leia algumas coisas difíceis de saber apenas pelo harness: se o agente está esperando por você, se ele está parando, se ele fez a mesma pergunta de novo enquanto você está ausente e se um processo em segundo plano ainda importa. O Jev é o classificador GLiDE da Fastino, acessado por meio de um proxy mantido pela Brokk, e não precisa de nenhuma chave sua. Ele recebe o texto recente da conversa, por isso pode ser desligado: desmarque **Configurações → Privacidade → Jev (serviço hospedado)** ou defina `enabled = false` em `[jev]` no `config.toml`. Consulte [O que sai desta máquina](/pt-br/security/#o-que-sai-desta-máquina-por-padrão).
 
@@ -120,7 +120,7 @@ Cada solicitação ao Jev também é registrada em `jev-decisions/`, no diretór
 
 ## Como funcionam os subagentes do Mjolnir
 
-Com a delegação do Mjolnir ativada, uma sessão pai usa `spawn_worker` do
+Com a delegação do Mjolnir ativada, uma sessão principal usa `spawn_worker` do
 `mj-agents` para iniciar um filho. Quando os dois tipos de tarefa estão
 configurados, `straightforward` serve para trabalho delimitado com um caminho
 claro e `subtle` para trabalho que exige mais discernimento; com apenas Simples
@@ -133,7 +133,7 @@ filho, e `close` quando o filho não for mais necessário.
 
 `send_message` pode entregar a um destinatário ocupado no próximo limite de
 ferramenta nos harness compatíveis; caso contrário, coloca um turno na fila. Ele
-acorda os destinatários ociosos e reinicia os filhos estacionados. O Codex que
+acorda os destinatários ociosos e reinicia os filhos em repouso. O Codex que
 usa a API da DeepSeek recebe as mensagens depois do turno atual. Claude Code,
 Codex, DSH, OpenCode e Antigravity oferecem suporte às ferramentas de delegação
 do Mjolnir; as ferramentas disponíveis dependem do papel e da configuração da
@@ -170,7 +170,7 @@ menu no ponteiro, para a sessão dessa linha e sem mover a seleção:
   o espaço de trabalho, o projeto, os diretórios anexados, as escolhas de
   delegação e de oráculo, a configuração de revisão, as recusas do GitHub e da
   memória do projeto e o tamanho do contêiner da sessão. Ela deixa para trás o
-  título, a conversa, o vínculo com a sessão pai e qualquer árvore de trabalho
+  título, a conversa, o vínculo com a sessão principal e qualquer árvore de trabalho
   gerenciada, para a qual pede uma nova. Um modelo ou esforço escolhido dentro da
   sessão não é copiado; o perfil os fornece. Se o perfil ou o espaço de trabalho
   não puder mais ser usado, a nova sessão usa outro, e o rodapé informa isso. Se
@@ -197,7 +197,7 @@ continua suspensa; pressione `Enter` na sessão em Sessões para tentar novament
 Cancelar a conexão deixa o agente em execução.
 
 Uma sessão cujo destino falhou nunca é aberta sozinha: a escolha da
-inicialização a pula, e selecioná-la mostra uma faixa **A sessão falhou** com o
+inicialização a pula, e selecioná-la mostra uma faixa **Sessão com falha** com o
 erro registrado, em vez de uma conexão que não consegue terminar. `Enter` nela
 pergunta se você quer ler a transcrição ou recuperá-la, e **Excluir a sessão** a
 remove. Um aviso do daemon sobre uma sessão em outro espaço de trabalho começa
@@ -239,29 +239,29 @@ Se a criação ou a verificação do ponto de controle falhar, a suspensão se r
 a remover o ambiente e informa a falha. A sessão e os subagentes dela continuam
 em execução. Tente suspender novamente depois de resolver o problema. Quando o
 próprio ponto de controle não puder ser concluído (por exemplo, porque o destino
-ou o repositório está danificado), escolha **Suspender sem checkpoint…**
+ou o repositório está danificado), escolha **Suspender sem ponto de controle…**
 (`mj suspend --without-checkpoint`). A confirmação mostra a idade do ponto de
 controle anterior ao qual Retomar vai voltar — ou avisa quando não existe nenhum
 ponto de controle anterior, caso em que a sessão não pode ser retomada. Parar sem
 um ponto de controle libera o ambiente na base do melhor esforço e informa como
 avisos os recursos inacessíveis.
 
-### Subagentes estacionados
+### Subagentes em repouso
 
-Um subagente é executado no destino da sessão pai dele. Em um contêiner, cada
+Um subagente é executado no destino da sessão principal dele. Em um contêiner, cada
 subagente ativo ocupa centenas de processos e threads do limite de processos do
 contêiner, mesmo quando está apenas esperando. Por isso, quando o turno de um
-subagente termina e a sessão pai foi avisada, o Mjolnir o estaciona:
+subagente termina e a sessão principal foi avisada, o Mjolnir o coloca em repouso:
 
 - O worker e o harness dele param, de modo que ele não ocupa nenhum processo de
-  harness. Estacionar para o harness e os processos abaixo dele; um processo que
+  harness. Colocá-lo em repouso para o harness e os processos abaixo dele; um processo que
   o agente iniciou desanexado, por exemplo com `setsid`, não faz parte dessa
   árvore e pode continuar em execução. Por isso, quando o turno de um subagente
   termina, o worker dele observa quais processos consegue encontrar na árvore de
   processos do worker ou com o marcador desta sessão, e o que a árvore de
   trabalho contém, antes de publicar o resultado do turno. Os dois são lidos
   juntos, e os fatos fazem parte do registro do resultado, de modo que o
-  relatório que a sessão pai recebe os lista como observação do Mjolnir, antes do
+  relatório que a sessão principal recebe os lista como observação do Mjolnir, antes do
   texto do próprio filho, e nada espera por eles depois. Um processo fora desse
   escopo, como um job iniciado com `env -i setsid` cujo shell de origem já foi
   encerrado, não é visto. Não há limite de tempo para a observação: o próximo
@@ -271,55 +271,55 @@ subagente termina e a sessão pai foi avisada, o Mjolnir o estaciona:
   relatório diz isso. `list_agents` mostra as mesmas linhas em
   `facts`.
 - A conversa, o relatório e os arquivos dele no destino permanecem. A linha dele
-  mostra o símbolo de ociosa e diz "Estacionado". A mensagem de relatório que a
-  sessão pai recebe e `list_agents` o mostram como concluído, com
+  mostra o símbolo de ociosa e diz "Em repouso". A mensagem de relatório que a
+  sessão principal recebe e `list_agents` o mostram como concluído, com
   `"parked": true`.
-- O Mjolnir só estaciona um subagente quando não há nada na fila para ele. Um
-  subagente que o Mjolnir lembrou de devolver o relatório é estacionado depois
+- O Mjolnir só coloca um subagente em repouso quando não há nada na fila para ele. Um
+  subagente que o Mjolnir lembrou de entregar o relatório é colocado em repouso depois
   que o turno do lembrete termina.
-- Quando a sessão pai envia uma mensagem a ele com `send_message`, o Mjolnir o inicia de novo
+- Quando a sessão principal envia uma mensagem a ele com `send_message`, o Mjolnir o inicia de novo
   no lugar, espera até que o harness dele tenha carregado a conversa e então
   entrega a mensagem. Isso pode levar dezenas de segundos. Se a inicialização
-  falhar, o subagente continua estacionado, e a sessão pai é informada do que
+  falhar, o subagente continua em repouso, e a sessão principal é informada do que
   falhou para poder tentar novamente.
-- Se o estacionamento falhar, o subagente continua ativo e a falha é registrada
+- Se a colocação em repouso falhar, o subagente continua ativo e a falha é registrada
   no log.
 
 Uma sessão pode ter no máximo `max_concurrent` subagentes ativos (consulte
 [Configuração dos subagentes](/pt-br/configuration/#subagentes-subagents)). Um
 subagente conta enquanto ocupa processos, ocioso ou não; um subagente
-estacionado, parado ou com falha não conta. Um `spawn`, ou um `send_message` que
-iniciaria um subagente estacionado, é recusado acima do limite. A recusa lista os
+em repouso, parado ou com falha não conta. Um `spawn`, ou um `send_message` que
+iniciaria um subagente em repouso, é recusado acima do limite. A recusa lista os
 subagentes ativos com o estado deles e diz que um subagente libera a vaga quando
-devolve o relatório ou é fechado.
+entrega o relatório ou é fechado.
 
 Quando um subagente não consegue iniciar porque o contêiner dele ficou sem vagas
-de processos, a sessão pai é informada disso claramente, com `pids.current` e
+de processos, a sessão principal é informada disso claramente, com `pids.current` e
 `pids.max` do contêiner quando o Mjolnir consegue lê-los, e recebe o pedido de
 fechar os subagentes de que não precisa mais.
 
-Fechar um subagente estacionado não o inicia: ele termina da mesma forma que ao
+Fechar um subagente em repouso não o inicia: ele termina da mesma forma que ao
 fechar um subagente ocioso, e `list_agents` então o informa como `"stopped"`.
 
 ### Subagentes e suspensão
 
 Uma sessão que usa os subagentes do Mjolnir recebe de volta o trabalho de cada
-filho como o relatório que o filho devolve. Suspender a sessão suspende apenas
+filho como o relatório que o filho entrega. Suspender a sessão suspende apenas
 a própria sessão:
 
 - Cada subagente ativo é parado e removido, sem uma cópia de recuperação
   própria. A conversa dele é adicionada primeiro ao índice de histórico, de modo
   que `mj sessions --session <child-id>` ainda a encontra.
 - Enquanto um subagente para, a linha e a conversa dele dizem "Parando".
-- Um subagente que já devolveu o relatório, ou que está estacionado, é parado
+- Um subagente que já entregou o relatório, ou que está em repouso, é parado
   sem aviso, já que o relatório dele já chegou à sessão. Um subagente
-  estacionado não é iniciado antes.
-- Quando um subagente ainda não devolveu o relatório, o Mjolnir informa isso:
-  "2 subagentes não devolveram o relatório; suspender os para". O terminal e o
+  em repouso não é iniciado antes.
+- Quando um subagente ainda não entregou o relatório, o Mjolnir informa isso:
+  "2 subagentes não devolveram o controle; suspender os interrompe". O terminal e o
   visualizador web pedem confirmação antes quando conseguem ver um subagente
   ainda trabalhando; o terminal nomeia até três deles e depois conta o restante
   ("Os subagentes "Alpha", "Bravo", "Charlie" e mais 2 não devolveram o
-  relatório"). `mj suspend` exibe o aviso quando a suspensão é aceita, e a API o
+  trabalho"). `mj suspend` exibe o aviso quando a suspensão é aceita, e a API o
   retorna na resposta.
 - Os subagentes só param depois que a cópia de recuperação da sessão é
   verificada, de modo que uma suspensão que falha antes desse ponto os deixa em
@@ -331,7 +331,7 @@ a própria sessão:
 Quando a sessão é retomada, uma linha na conversa dela lista os subagentes que a
 suspensão parou, e o agente dela é informado no primeiro prompt: quais
 subagentes foram parados, em que cada um estava trabalhando, se cada um tinha
-devolvido o relatório e que o trabalho não devolvido foi perdido. O agente pode
+entregado o relatório e que o trabalho não entregue foi perdido. O agente pode
 iniciá-los de novo com `spawn` se ainda precisar desse trabalho. O agente é
 informado uma única vez; se a sessão for suspensa de novo antes do próximo
 prompt dela, ele não é informado outra vez. Se uma suspensão ou um descarte
@@ -405,8 +405,8 @@ a sessão nativa registrada. Nas sessões em contêiner, **Reiniciar o agente**
 sempre mantém o contêiner atual e
 o sistema de arquivos dele, incluindo os arquivos do espaço de trabalho, os
 caches e as ferramentas instaladas manualmente. Alterações nos padrões de imagem,
-nos anexos ou no dimensionamento nunca transformam Reiniciar em uma substituição
-do contêiner. Os anexos e o dimensionamento salvos se aplicam quando um novo
+nos diretórios anexados ou no dimensionamento nunca transformam Reiniciar em uma
+substituição do contêiner. Os diretórios anexados e o dimensionamento salvos se aplicam quando um novo
 ambiente é criado explicitamente.
 
 Escolha **Fazer upgrade do contêiner e reiniciar…** no menu da sessão ou a
@@ -575,7 +575,7 @@ da CLI do DSH e as sessões do Antigravity IDE não podem ser importados. As
 importações do Muse mantêm os IDs de sessão nativos e permitem realocar o espaço
 de trabalho. O Muse aceita uma única raiz de espaço de trabalho.
 
-A visualização Importação e o `mj import` leem o diretório home de cada perfil ativado. Uma sessão executada pelo Mjolnir grava o histórico nativo no próprio diretório home preparado, nesta máquina como em qualquer outro destino, por isso ela nunca aparece na visualização Importação, e o comando de retomada do próprio harness, como `codex resume` ou `claude --resume`, também não a lista. Encontre-a na aba **Mjolnir** ou **Arquivadas**. Consulte [Histórico de sessões nativas](/pt-br/profiles/#histórico-de-sessões-nativas).
+A visualização Importação e o `mj import` leem o diretório home de cada perfil ativado. Uma sessão executada pelo Mjolnir grava o histórico nativo no próprio diretório home preparado, nesta máquina como em qualquer outro destino, por isso ela nunca aparece na visualização Importação, e o comando de retomada do próprio harness, como `codex resume` ou `claude --resume`, também não a lista. Encontre-a na aba **Ativas**, **Suspensas** ou **Arquivadas**. Consulte [Histórico de sessões nativas](/pt-br/profiles/#histórico-de-sessões-nativas).
 
 Para scripts, selecione um UUID nativo específico ou a sessão mais recente:
 
@@ -743,7 +743,7 @@ sempre.
 
 ### Usar a mesma versão do `sessionwiki`
 
-O Mjolnir inclui o SessionWiki como biblioteca e grava no seu índice normal do
+O Mjolnir traz o próprio port do SessionWiki e grava no seu índice normal do
 SessionWiki. A ferramenta de linha de comando `sessionwiki` que você instala
 precisa ser da mesma versão.
 O SessionWiki reconstrói o cache de pesquisa quando a versão do esquema do
@@ -759,8 +759,8 @@ upgrade do comando. Quando um SessionWiki mais recente gravou o índice, o
 Mjolnir o deixa como está, e a pesquisa continua fechada até que você faça
 upgrade do Mjolnir.
 
-Este build inclui o crate `brokk-sessionwiki`, versão 0.34.30. Instale a
-ferramenta correspondente com:
+O port deste build segue o crate `brokk-sessionwiki`, versão 0.34.30. Instale
+a ferramenta correspondente com:
 
 ```sh
 cargo install --locked brokk-sessionwiki@0.34.30

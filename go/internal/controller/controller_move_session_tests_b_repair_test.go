@@ -23,14 +23,14 @@ import (
 )
 
 func TestInPlaceMovePrecommitRefusalKeepsLiveFilesAndClearsFence(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
 		stagedRunCase(t, "refused")
 	}
 }
 
 func TestInPlaceMoveStagedSuccessPromotesDestinationAndRemovesCandidate(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
 		stagedRunCase(t, "success")
 	}
@@ -53,7 +53,7 @@ func tbSeedSessionError(t *testing.T, fixture *InPlaceFixture, lastError *string
 // sub-agent admission, and publishes the repaired session as Running on
 // the destination with no error.
 func TestRepairSettlesAFailedAfterCommitFencedHold(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -118,7 +118,7 @@ func TestRepairSettlesAFailedAfterCommitFencedHold(t *testing.T) {
 // A dead worker whose disk launch already names the destination must be
 // repaired as the destination, never restaged from the source profile.
 func TestRepairAppliesACommittedDestinationBeforeRestaging(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
 		stagedCommittedDestinationRepairCase(t, true)
 	}
@@ -127,7 +127,7 @@ func TestRepairAppliesACommittedDestinationBeforeRestaging(t *testing.T) {
 // The same committed destination must survive a relay journal that was
 // recreated (no hold to consult).
 func TestRepairAppliesACommittedDestinationWithARecreatedStore(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
 		stagedCommittedDestinationRepairCase(t, false)
 	}
@@ -137,7 +137,7 @@ func TestRepairAppliesACommittedDestinationWithARecreatedStore(t *testing.T) {
 // a daemon crash before the transcript handoff is installed: the durable
 // Move row, not the replaced launch file, is the owner of that fact.
 func TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}
@@ -273,7 +273,7 @@ func TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart(t *testing
 // A retained relay can hold a dispatch hold whose Move row is gone. Repair
 // must still release it before publishing the session as running.
 func TestRepairReleasesAnOrphanedHoldWithoutAMoveRow(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
 		return
 	}

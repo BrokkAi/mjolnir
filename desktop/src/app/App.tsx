@@ -231,7 +231,7 @@ function InstallMjolnir({ onConnections, outdated }: { onConnections: () => void
             outdated
               ? t('Mjolnir on this computer is older than this app, so the app cannot sign in to it. Updating downloads the latest release from GitHub and replaces the %s command in your user account. It does not need administrator rights. Your sessions keep running.')
               : t('This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet. Installing downloads the latest release from GitHub and places the %s command in your user account. It does not need administrator rights.'),
-            <code className="rounded bg-raised px-1">mj</code>,
+            <code className="rounded bg-raised px-1">mj</code>, // l10n-ignore: the command a person types
           )}
         </p>
         <div className="no-drag flex gap-2">
@@ -400,6 +400,8 @@ function useConfiguredLanguage(): void {
 export function App() {
   const language = useLanguage();
   useConfiguredLanguage();
+  // The menus and what the main process says follow the window's language.
+  useEffect(() => bridge?.setLanguage(language), [language]);
   const auth = useSessionStore(state => state.auth);
   const loaded = useSessionStore(state => state.meta !== null);
   const route = useUiStore(state => state.route);

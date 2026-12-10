@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -41,9 +40,7 @@ func subagentsInChild(t *testing.T, marker string, configure func(test *targets.
 
 // Hard-won: #1331: report cleanup must not escape into unrelated reports or symlink targets.
 func TestReportCleanupPreservesOtherChildrenAndRefusesPathAndSymlinkEscapes(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
+	skipLocalBareOnWindows(t)
 	temp := t.TempDir()
 	root := filepath.Join(temp, ".mj/agents")
 	outside := filepath.Join(temp, "outside")
@@ -157,9 +154,6 @@ func runPrepareScript(t *testing.T, directory string, excludeIn *string) string 
 // lists it in the repository's `info/exclude` exactly once and the
 // project's `git status` stays clean.
 func TestTheReportDirectoryScriptCreatesTheDirectoryAndKeepsGitStatusClean(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1297: runs sh, du or touch on the controller")
-	}
 	temp := t.TempDir()
 	project := filepath.Join(temp, "project")
 	requireNoError(t, os.MkdirAll(project, 0o755))
@@ -427,9 +421,7 @@ func TestOwningOrchestratorUsesOneParentSlotAndHasItsOwnWorkerSlots(t *testing.T
 }
 
 func TestReviewerRegistrationPreloadsInitialInputAndPreservesLegacyGroups(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
-	}
+	skipLocalBareOnWindows(t)
 	root := t.TempDir()
 	if !subagentsInChild(t, "MJ_TEST_REVIEWER_INITIAL_INPUT", func(test *targets.IsolatedTest) {
 		test.Env("MJ_INSTANCE", "slice-b-reviewer-registration")

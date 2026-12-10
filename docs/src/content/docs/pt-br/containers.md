@@ -1,7 +1,7 @@
 ---
 title: Destinos de contêiner
 description: Configurar um destino de contêiner descartável para o Mjolnir e iniciar sua primeira sessão isolada.
-sourceHash: "9557b0affffb"
+sourceHash: "712c3a0d6979"
 ---
 
 ## O que os destinos de contêiner oferecem
@@ -85,7 +85,7 @@ controle.
 
 Instale cada ambiente de execução que você quer usar como destino:
 
-- **Podman rootless 4.0 ou mais recente** no Linux ou no WSL2. Consulte
+- **Podman sem root 4.0 ou mais recente** no Linux ou no WSL2. Consulte
   [Podman para o Mjolnir](/pt-br/podman/) para ver as etapas de instalação e
   verificação.
 - **Docker com um daemon Linux acessível**, incluindo o Colima no macOS.
@@ -121,7 +121,7 @@ também pode definir a `image` de um destino diretamente; consulte
 [Imagens personalizadas](/pt-br/custom-images/).
 
 Os contêineres Podman locais e via SSH recebem `--cap-add=PERFMON`. A criação de
-perfis de desempenho com o Podman rootless também exige que o
+perfis de desempenho com o Podman sem root também exige que o
 `kernel.perf_event_paranoid` do host esteja definido como 1 ou menos e um perfil
 seccomp que permita `perf_event_open` com `CAP_PERFMON`. Instale as ferramentas
 de criação de perfis de desempenho na receita do projeto quando necessário.
@@ -183,7 +183,7 @@ ser cancelados antes que a substituição comece. Um upgrade que falha mantém o
 armazenamento e a intenção de recuperação. São compatíveis os contêineres
 Podman/Docker próprios, locais e via SSH, com espaços de trabalho graváveis
 montados de forma independente. Espaços de trabalho apenas em camada (incluindo
-os espaços de trabalho padrão do Docker), montagens copy-on-write transitórias,
+os espaços de trabalho padrão do Docker), montagens transitórias de cópia na gravação,
 contêineres filhos emprestados, Apple containers e substituições de mecanismo
 não compatíveis produzem um erro de preservação antes de parar o worker.
 
@@ -201,8 +201,7 @@ para verificar novamente.
 
 Use **prefix+s Configurações → Ambientes de execução** para substituir a imagem
 do contêiner, os padrões de recursos ou o ambiente, ou para adicionar uma
-conexão SSH ou EC2. O comando opcional de configuração pela CLI continua
-disponível.
+conexão SSH ou EC2.
 
 Uma imagem simples como `ubuntu:24.04` ainda funciona se você a informar aqui: o
 Mjolnir instala o Git e a GitHub CLI pelo gerenciador de pacotes da imagem e
@@ -263,12 +262,6 @@ para o usuário. Você pode remover `~/.cache/mjolnir/git/mirrors` enquanto
 nenhuma inicialização o estiver atualizando; não remova o diretório `sessions`
 enquanto houver contêineres gerenciados em execução.
 
-Em seguida, ele mostra um resumo do que está prestes a gravar e pede que você
-confirme antes de gravar o `config.toml`. Depois que você confirma, ele executa
-um teste de fumaça: cria um contêiner descartável a partir da imagem
-configurada, executa nele um comando trivial e o remove, para provar que o
-ambiente de execução realmente funciona antes que você inicie uma sessão real.
-
 ## Verificar com `mj doctor`
 
 ```console
@@ -285,8 +278,8 @@ vez de procurar nomes de verificações específicos.
 Quando todas as verificações passarem, execute o mesmo comando com `--smoke`
 para um teste de ponta a ponta: ele cria e remove um contêiner descartável,
 confirmando que o caminho completo funciona além das verificações estáticas de
-pré-requisitos. No Docker, isso também verifica o anexo de um diretório
-temporário. Ele verifica o copy-on-write e a limpeza de volumes no Docker
+pré-requisitos. No Docker, isso também verifica um anexo de diretório
+temporário. Ele verifica a cópia na gravação e a limpeza de volumes no Docker
 nativo do Linux e o acesso somente leitura no Docker baseado em VM.
 
 ```console
@@ -318,38 +311,39 @@ desmarcado para manter o padrão anterior:
 | `m` | Adiciona 50% de memória |
 | `r` | Volta à base de 4 CPUs/8 GiB |
 
+O Mjolnir também mostra quanto de CPU e de RAM resta depois de contabilizar
+todos os contêineres ativos no host físico e uma reserva para o sistema
+operacional do host. Uma sobrealocação de CPU gera um aviso, e a
+inicialização prossegue. O Docker e o Podman também permitem a sobrealocação
+de RAM, com um aviso, inclusive em um Mac: os limites deles são tetos, não
+memória reservada por contêineres ociosos. Somente os destinos `container` da
+Apple recusam a sobrealocação de RAM, porque as VMs deles não devolvem ao
+macOS a memória liberada. Criar, retomar e mover usam a mesma política. O
+Mjolnir não para sessões automaticamente.
+
 O assistente termina em uma tela de revisão em que você pode adicionar, editar
 ou remover diretórios anexados antes da inicialização. Cada diretório anexado
 tem um modo de acesso:
 
-O Mjolnir também mostra quanto de CPU e de RAM resta depois de contabilizar
-todos os contêineres ativos no host físico e uma reserva para o sistema
-operacional do host. Uma alocação excessiva de CPU gera um aviso, e a
-inicialização prossegue. O Docker e o Podman também permitem alocar RAM em
-excesso, com um aviso, inclusive em um Mac: os limites deles são tetos, não
-memória reservada por contêineres ociosos. Somente os destinos `container` da
-Apple recusam a alocação excessiva de RAM, porque as VMs deles não devolvem ao
-macOS a memória liberada. Criar, retomar e mover usam a mesma política. O
-Mjolnir não para sessões automaticamente.
-
 | Modo | Efeito |
 | --- | --- |
 | `ro` (padrão) | O contêiner pode ler o diretório, mas não alterá-lo. |
-| `cow` | O contêiner grava em uma camada copy-on-write privada. O seu diretório no host nunca muda. |
+| `cow` | O contêiner grava em uma camada privada de cópia na gravação. O seu diretório no host nunca muda. |
 | `rw` | As gravações do contêiner vão diretamente para o seu diretório no host. |
 
 O Podman e o Docker constroem o `cow` com OverlayFS, que alguns sistemas de
 arquivos não conseguem hospedar. Quando o Mjolnir encontra uma origem em NFS,
 SMB, FUSE, um sistema de arquivos da família FAT ou outra overlay, o assistente
-não oferece `cow` para ela, e um anexo `cow` existente é montado como somente
-leitura, com um aviso enquanto a sessão é iniciada. O Apple container e o
-Docker por meio de um compartilhamento de arquivos de VM também montam os
-anexos `cow` como somente leitura, tanto em hosts locais quanto via SSH. Os
-anexos `rw` explícitos continuam graváveis.
+não oferece `cow` para ela, e um diretório anexado no modo `cow` já existente é
+montado como somente leitura, com um aviso enquanto a sessão é iniciada. O Apple
+container e o Docker por meio de um compartilhamento de arquivos de VM também
+montam os diretórios anexados no modo `cow` como somente leitura, tanto em hosts
+locais quanto via SSH. Os diretórios anexados com `rw` explícito continuam
+graváveis.
 
-Os novos contêineres de sessão do Podman rootless são executados com uid e gid
+Os novos contêineres de sessão do Podman sem root são executados com uid e gid
 `0:0` no namespace de usuário padrão do Podman. O uid 0 do contêiner é mapeado
-para a conta que executa o Mjolnir, de modo que os anexos de leitura e gravação,
+para a conta que executa o Mjolnir, de modo que os diretórios anexados de leitura e gravação,
 o espaço de trabalho e o cache do mbx são graváveis, e os arquivos criados ali
 pertencem a você no host. O Mjolnir define `HOME=/home/hel` ao criar esses
 contêineres. Um shell de login root pode redefinir `HOME` como `/root`, o
@@ -364,7 +358,7 @@ evita copiar camadas da imagem e alterar a propriedade delas. Os contêineres
 existentes mantêm o usuário e o HOME registrados quando foram criados; o Podman
 exec usa esses padrões salvos quando uma sessão legada parada é retomada, e a
 mesma inclusão absoluta da configuração do Git se aplica. O Docker e o Apple
-Container mantêm o comportamento existente de usuário da imagem.
+container mantêm o comportamento existente de usuário da imagem.
 
 ## Cache de compilação (mbx)
 
@@ -379,8 +373,9 @@ primeira.
 O Mjolnir ativa isso para uma sessão quando todas as condições a seguir são
 atendidas:
 
-- O destino é Podman ou Docker, local ou via SSH. O `container` da Apple, os
-  destinos bare e os destinos EC2 nunca recebem um cache de compilação.
+- O destino é Podman ou Docker, local ou via SSH, incluindo o destino Podman de
+  um host EC2 criado com `mj ec2 create`. O `container` da Apple e os destinos
+  bare nunca recebem um cache de compilação.
 - O repositório principal tem um `Cargo.toml` na raiz. Um workspace do Cargo em
   um subdiretório não é detectado.
 - O diretório de cache resolvido está em um sistema de arquivos compatível com
@@ -392,7 +387,7 @@ atendidas:
 O diretório de cache fica no host do contêiner e é montado com leitura e
 gravação no contêiner no mesmo caminho absoluto. Nada mais do Mjolnir é
 armazenado nele. Cada sessão recebe a própria cópia do executável do host em
-`mbx`, no diretório do worker dela, que o mecanismo de contêiner copia no host
+`mbx`, no diretório do worker dela, que o mecanismo de contêineres copia no host
 do contêiner (nunca pela máquina que executa o Mjolnir), verifica dentro do
 contêiner se está na versão esperada e renomeia para o lugar definitivo antes
 de instalar o inicializador do Cargo do mbx. A cópia é atualizada sempre que o
@@ -429,7 +424,7 @@ default = "mold@2.42.1"
 ### Configurações
 
 O cache fica ativado por padrão onde é compatível. Configure-o em
-**Máquinas → [máquina] → Cache de compilação (mbx)** nas Configurações, ou
+**Máquinas → [máquina] → Caches de compilação** nas Configurações, ou
 pesquise por **mbx**, **cache** ou **cache de compilação**. Cada máquina
 controla o cache compartilhado pelos ambientes de execução de contêiner dela:
 

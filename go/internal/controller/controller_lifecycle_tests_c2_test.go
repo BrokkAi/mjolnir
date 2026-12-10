@@ -94,7 +94,7 @@ func lifecycleCRequireDurableState(t *testing.T, sessionID string, want core.Ses
 }
 
 func TestInterruptedParkedSuspendWithRawExportRestoresParkedOnCancel(t *testing.T) {
-	lifecycleCRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const sessionID = "interrupted-parked-raw-suspend"
 	if !inIsolatedStore(t) {
 		return
@@ -172,7 +172,7 @@ func TestInterruptedParkedSuspendWithRawExportRestoresParkedOnCancel(t *testing.
 }
 
 func TestInterruptedStoppedRawAndPlainSuspendsRollBack(t *testing.T) {
-	lifecycleCRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_STOPPED_RAW_PLAIN_SUSPEND"
 	kind, isChild := os.LookupEnv(child)
 	if !isChild {
@@ -378,7 +378,6 @@ func (p *cancelledContainerInterruptedProbe) PauseDeadline() *core.DeadlinePause
 }
 
 func TestCancelledContainerSuspendProbeRecordsRollbackForRecovery(t *testing.T) {
-	lifecycleCRequireUnix(t)
 	const fixture = "MJ_CANCELLED_CONTAINER_SUSPEND_FIXTURE"
 	const sessionID = "0123456789abcdef0123456789abcde5"
 
@@ -559,7 +558,7 @@ esac
 }
 
 func TestInterruptedSuspendHonorsDeadWorkersRefusalReceipt(t *testing.T) {
-	lifecycleCRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const sessionID = "refused-dead-suspend"
 	const refusal = "checkout was still held when the original worker stopped"
 	if !inIsolatedStore(t) {

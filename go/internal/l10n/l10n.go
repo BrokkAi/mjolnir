@@ -43,6 +43,9 @@ func Current() Localizer { return Localizer{catalog: active.Load()} }
 
 // For is the translator of a language; one without a catalog is English.
 func For(language Language) Localizer {
+	if language == Pseudo {
+		return Localizer{catalog: pseudoCatalog()}
+	}
 	for _, catalog := range catalogs() {
 		if catalog.language == language {
 			return Localizer{catalog: catalog}

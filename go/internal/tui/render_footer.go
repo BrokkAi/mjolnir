@@ -10,6 +10,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // footerCommands is the registry commands shared by pane and composer
@@ -54,7 +55,7 @@ func chordPrefix(dashboard *DashboardState) string {
 	if dashboard.SimpleMode() {
 		return ""
 	}
-	return dashboard.Keybinds().PrefixLabel() + " then "
+	return l10n.F("%s then ", dashboard.Keybinds().PrefixLabel())
 }
 
 // protectedHint: the palette hint survives longest when the row runs out of
@@ -184,9 +185,23 @@ func prefixBannerLine(dashboard *DashboardState) chat.Line {
 	return chat.PrefixBanner(dashboard.Keybinds().PrefixLabel(), paletteKeys)
 }
 
-// refreshAge is Rust's `pub(crate) use mj_core::text::refresh_age` in
-// render/footer.rs, which render_changes.rs and the quota pane import from
-// crate::render.
+// refreshAge says how long ago refreshed was, as `12s ago`, `5m ago` or
+// `3h ago`, in the interface's language; a zero timestamp means the time is
+// not known.
 func refreshAge(now, refreshed uint64) string {
-	return core.RefreshAge(now, refreshed)
+	if refreshed == 0 {
+		return l10n.Tc("age", "unknown")
+	}
+	age := uint64(0)
+	if now > refreshed {
+		age = now - refreshed
+	}
+	switch {
+	case age < 60:
+		return l10n.Count(age, "%ds ago", "%ds ago", age)
+	case age < 3_600:
+		return l10n.Count(age/60, "%dm ago", "%dm ago", age/60)
+	default:
+		return l10n.Count(age/3_600, "%dh ago", "%dh ago", age/3_600)
+	}
 }

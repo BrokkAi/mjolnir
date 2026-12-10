@@ -11,8 +11,10 @@ import (
 	"strings"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -20,9 +22,9 @@ import (
 // percent.
 func FormatCPUPermille(permille uint16) string {
 	if permille < 100 {
-		return fmt.Sprintf("%d.%01d%%", permille/10, permille%10)
+		return l10n.F("%d.%01d%%", permille/10, permille%10)
 	}
-	return fmt.Sprintf("%d%%", (uint32(permille)+5)/10)
+	return l10n.F("%d%%", (uint32(permille)+5)/10)
 }
 
 // FormatClock renders a running clock: the two largest units that still fit,
@@ -36,13 +38,13 @@ func FormatClock(seconds uint64) string {
 	const day = 24 * hour
 	switch {
 	case seconds < minute:
-		return fmt.Sprintf("%ds", seconds)
+		return l10n.F("%ds", seconds)
 	case seconds < hour:
-		return fmt.Sprintf("%dm%02ds", seconds/minute, seconds%minute)
+		return l10n.F("%dm%02ds", seconds/minute, seconds%minute)
 	case seconds < day:
-		return fmt.Sprintf("%dh%02dm", seconds/hour, (seconds%hour)/minute)
+		return l10n.F("%dh%02dm", seconds/hour, (seconds%hour)/minute)
 	default:
-		return fmt.Sprintf("%dd%02dh", seconds/day, (seconds%day)/hour)
+		return l10n.F("%dd%02dh", seconds/day, (seconds%day)/hour)
 	}
 }
 
@@ -50,7 +52,7 @@ func FormatClock(seconds uint64) string {
 // turn in flight reads `[idle]` rather than showing an empty cell.
 func FormatTurnClock(nowEpochSeconds uint64, currentTurnStartedAt *uint64) string {
 	if currentTurnStartedAt == nil {
-		return "[idle]"
+		return l10n.T("[idle]")
 	}
 	return FormatClock(wiretypes.UsageSaturatingSub(nowEpochSeconds, *currentTurnStartedAt))
 }
@@ -235,18 +237,18 @@ func (a *SessionActivity) DisplayClock(nowEpochSeconds uint64, currentTurnStarte
 		return a.CapacityRetry.Status(nowMsOf(nowEpochSeconds))
 	}
 	if a.CheckingResponse {
-		return "Checking response"
+		return l10n.T("Checking response")
 	}
 	kind := a.kind(currentTurnStartedAt)
 	switch kind {
 	case SessionActivityKindCheckingQuota:
-		return "Checking quota"
+		return l10n.T("Checking quota")
 	case SessionActivityKindExpecting:
-		return "expecting the agent to continue"
+		return l10n.T("expecting the agent to continue")
 	case SessionActivityKindGoal:
-		return "Pursuing goal"
+		return l10n.T("Pursuing goal")
 	case SessionActivityKindIdle:
-		return "Idle"
+		return l10n.T("Idle")
 	case SessionActivityKindLifecycle:
 		return a.lifecycleLabel()
 	default:
@@ -265,7 +267,7 @@ func (a *SessionActivity) DisplayClock(nowEpochSeconds uint64, currentTurnStarte
 		// 11m" decides for themselves whether to keep waiting.
 		quiet := ""
 		if since, ok := a.quietSince(nowEpochSeconds); ok {
-			quiet = " " + elapsedLabel("Q", nowEpochSeconds, &since)
+			quiet = " " + elapsedLabel(l10n.Tc("activity clock", "Q"), nowEpochSeconds, &since)
 		}
 		switch kind {
 		case SessionActivityKindTurn:
@@ -281,12 +283,12 @@ func (a *SessionActivity) DisplayClock(nowEpochSeconds uint64, currentTurnStarte
 				seconds := max(*step, *turn)
 				step = &seconds
 			}
-			return fmt.Sprintf("%s %s%s", elapsedLabel("T", nowEpochSeconds, turn),
-				elapsedLabel("S", nowEpochSeconds, step), quiet)
+			return fmt.Sprintf("%s %s%s", elapsedLabel(l10n.Tc("activity clock", "T"), nowEpochSeconds, turn),
+				elapsedLabel(l10n.Tc("activity clock", "S"), nowEpochSeconds, step), quiet)
 		case SessionActivityKindStep:
-			return elapsedLabel("S", nowEpochSeconds, optionalSeconds(a.foregroundToolSince())) + quiet
+			return elapsedLabel(l10n.Tc("activity clock", "S"), nowEpochSeconds, optionalSeconds(a.foregroundToolSince())) + quiet
 		case SessionActivityKindBackground:
-			return elapsedLabel("BG", nowEpochSeconds, optionalSeconds(a.backgroundSince()))
+			return elapsedLabel(l10n.Tc("activity clock", "BG"), nowEpochSeconds, optionalSeconds(a.backgroundSince()))
 		default:
 			// Rust's `_ => unreachable!()`. The message is built first so the
 			// default is not a bare panic, which the sumtype check rejects.
@@ -307,25 +309,18 @@ func (a *SessionActivity) DisplayClock(nowEpochSeconds uint64, currentTurnStarte
 		started = optionalSeconds(a.backgroundSince())
 	default:
 	}
-	label := "Working"
+	label := l10n.T("Working")
 	if kind == SessionActivityKindBackground {
 		var counts []string
 		if tasks := len(a.BackgroundCommands); tasks > 0 {
-			counts = append(counts, fmt.Sprintf("%d task%s", tasks, pluralS(tasks)))
+			counts = append(counts, l10n.Count(tasks, "%d task", "%d tasks", tasks))
 		}
 		if shells := len(a.ActiveUserShells); shells > 0 {
-			counts = append(counts, fmt.Sprintf("%d shell%s", shells, pluralS(shells)))
+			counts = append(counts, l10n.Count(shells, "%d shell", "%d shells", shells))
 		}
 		label = strings.Join(counts, ", ")
 	}
 	return elapsedLabel(label, nowEpochSeconds, started)
-}
-
-func pluralS(count int) string {
-	if count == 1 {
-		return ""
-	}
-	return "s"
 }
 
 // nonNegative is Rust's `.filter(|timestamp| *timestamp >= 0)` on an
@@ -389,11 +384,11 @@ func (a *SessionActivity) Details(currentTurnStartedAtMs, currentStepStartedAtMs
 	case SessionActivityKindLifecycle:
 		label = a.lifecycleLabel()
 	case SessionActivityKindGoal:
-		label = "Pursuing goal"
+		label = l10n.T("Pursuing goal")
 	case SessionActivityKindCheckingQuota:
-		label = "Checking quota"
+		label = l10n.T("Checking quota")
 	case SessionActivityKindExpecting:
-		label = "expecting the agent to continue"
+		label = l10n.T("expecting the agent to continue")
 	default:
 	}
 	if label != "" {
@@ -540,13 +535,13 @@ func (a *SessionActivity) lifecycleLabel() string {
 	if a.Execution != nil {
 		switch *a.Execution {
 		case core.RelayExecutionStateClosing:
-			return "Closing"
+			return l10n.T("Closing")
 		case core.RelayExecutionStateClosed:
-			return "Closed"
+			return l10n.T("Closed")
 		default:
 		}
 	}
-	return "Lifecycle"
+	return l10n.T("Lifecycle")
 }
 
 func (a *SessionActivity) harnessTurnSince() (uint64, bool) {
@@ -666,7 +661,7 @@ func FormatActivityColumns(nowEpochSeconds uint64, currentTurnStartedAt *uint64,
 		return []string{activity.CapacityRetry.Status(nowMsOf(nowEpochSeconds))}
 	}
 	if activity.CheckingResponse {
-		return []string{"Checking response"}
+		return []string{l10n.T("Checking response")}
 	}
 	// A third column only when the harness has gone quiet for long enough
 	// to be worth saying. It is a fact beside the other clocks, not a
@@ -674,7 +669,7 @@ func FormatActivityColumns(nowEpochSeconds uint64, currentTurnStartedAt *uint64,
 	// decides whether a quiet turn is worth cancelling.
 	var quiet []string
 	if since, ok := activity.quietSince(nowEpochSeconds); ok {
-		quiet = []string{elapsedLabel("Quiet", nowEpochSeconds, &since)}
+		quiet = []string{elapsedLabel(l10n.T("Quiet"), nowEpochSeconds, &since)}
 	}
 	switch activity.kind(currentTurnStartedAt) {
 	case SessionActivityKindTurn:
@@ -696,27 +691,29 @@ func FormatActivityColumns(nowEpochSeconds uint64, currentTurnStartedAt *uint64,
 			stepStarted = nil
 		}
 		return append([]string{
-			elapsedLabel("Turn", nowEpochSeconds, turnStarted),
-			elapsedLabel("Step", nowEpochSeconds, stepStarted),
+			elapsedLabel(l10n.T("Turn"), nowEpochSeconds, turnStarted),
+			elapsedLabel(l10n.T("Step"), nowEpochSeconds, stepStarted),
 		}, quiet...)
 	case SessionActivityKindStep:
 		return append([]string{
-			elapsedLabel("Step", nowEpochSeconds, optionalSeconds(activity.foregroundToolSince())),
+			elapsedLabel(l10n.T("Step"), nowEpochSeconds, optionalSeconds(activity.foregroundToolSince())),
 		}, quiet...)
 	case SessionActivityKindBackground:
-		// The two leading spaces hold the width `Turn` takes, so the clocks
-		// stay in one column whichever state a row is in.
-		return []string{elapsedLabel("  BG", nowEpochSeconds, optionalSeconds(activity.backgroundSince()))}
+		// Leading spaces hold the width `Turn` takes, so the clocks stay in
+		// one column whichever state a row is in.
+		background := l10n.Tc("activity clock", "BG")
+		padding := max(0, ansi.StringWidth(l10n.T("Turn"))-ansi.StringWidth(background))
+		return []string{elapsedLabel(strings.Repeat(" ", padding)+background, nowEpochSeconds, optionalSeconds(activity.backgroundSince()))}
 	case SessionActivityKindLifecycle:
 		return []string{activity.lifecycleLabel()}
 	case SessionActivityKindIdle:
-		return []string{"[idle]"}
+		return []string{l10n.T("[idle]")}
 	case SessionActivityKindGoal:
-		return []string{"Pursuing goal"}
+		return []string{l10n.T("Pursuing goal")}
 	case SessionActivityKindCheckingQuota:
-		return []string{"Checking quota"}
+		return []string{l10n.T("Checking quota")}
 	default:
-		return []string{"expecting the agent to continue"}
+		return []string{l10n.T("expecting the agent to continue")}
 	}
 }
 
@@ -730,35 +727,35 @@ func FormatActivityClock(nowEpochSeconds uint64, currentTurnStartedAt *uint64, a
 		return activity.CapacityRetry.Status(nowMsOf(nowEpochSeconds))
 	}
 	if activity.CheckingResponse {
-		return "Checking response"
+		return l10n.T("Checking response")
 	}
 	switch activity.kind(currentTurnStartedAt) {
 	case SessionActivityKindTurn:
 		if currentTurnStartedAt != nil {
 			return FormatTurnClock(nowEpochSeconds, currentTurnStartedAt)
 		}
-		return "[" + elapsedLabel("Turn", nowEpochSeconds, optionalSeconds(activity.harnessTurnSince())) + "]"
+		return "[" + elapsedLabel(l10n.T("Turn"), nowEpochSeconds, optionalSeconds(activity.harnessTurnSince())) + "]"
 	case SessionActivityKindStep:
-		return "[" + elapsedLabel("Step", nowEpochSeconds, optionalSeconds(activity.foregroundToolSince())) + "]"
+		return "[" + elapsedLabel(l10n.T("Step"), nowEpochSeconds, optionalSeconds(activity.foregroundToolSince())) + "]"
 	case SessionActivityKindBackground:
-		return "[" + elapsedLabel("BG", nowEpochSeconds, optionalSeconds(activity.backgroundSince())) + "]"
+		return "[" + elapsedLabel(l10n.Tc("activity clock", "BG"), nowEpochSeconds, optionalSeconds(activity.backgroundSince())) + "]"
 	case SessionActivityKindLifecycle:
 		return "[" + activity.lifecycleLabel() + "]"
 	case SessionActivityKindIdle:
-		return "[idle]"
+		return l10n.T("[idle]")
 	case SessionActivityKindGoal:
-		return "Pursuing goal"
+		return l10n.T("Pursuing goal")
 	case SessionActivityKindCheckingQuota:
-		return "Checking quota"
+		return l10n.T("Checking quota")
 	default:
-		return "expecting the agent to continue"
+		return l10n.T("expecting the agent to continue")
 	}
 }
 
 func quotaStatus(recovery *core.QuotaRecovery, nowSeconds uint64) string {
 	if recovery.RetryAtMs == nil {
-		return "Quota limit · reset time unknown"
+		return l10n.T("Quota limit · reset time unknown")
 	}
 	deadline := max(*recovery.RetryAtMs, 0)
-	return "Quota limit · resumes in " + FormatClock(wiretypes.UsageSaturatingSub(uint64(deadline)/1000, nowSeconds))
+	return l10n.F("Quota limit · resumes in %s", FormatClock(wiretypes.UsageSaturatingSub(uint64(deadline)/1000, nowSeconds)))
 }

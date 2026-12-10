@@ -427,7 +427,6 @@ func TestAConversionPreviewCountsUnpushedCommitsAndDirtyFiles(t *testing.T) {
 }
 
 func TestAConversionPreviewReportsAManagedWorktreeAsNotRetained(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
 	checkout, _, remote := CheckoutWithNetworkRemote(t)
 	sessionID := "0123456789abcdef0123456789abcdef"
 	session := ManagedWorktreeSession(checkout, sessionID)
@@ -455,7 +454,8 @@ func TestAConversionPreviewReportsAManagedWorktreeAsNotRetained(t *testing.T) {
 	}
 	workspace, err := core.NewContainerWorkspace(sessionID)
 	requireNoError(t, err)
-	if want := filepath.Join(workspace, sessionID); preview.Destination != want {
+	// A path in the container, which is POSIX on every controller.
+	if want := core.Join(workspace, sessionID); preview.Destination != want {
 		t.Fatalf("destination = %q, want %q", preview.Destination, want)
 	}
 }
@@ -666,7 +666,6 @@ func worktreeTestsBArchiveInput(repository checkpoint.RepositorySnapshot) checkp
 }
 
 func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
 	temp := t.TempDir()
 	origin := filepath.Join(temp, "origin.git")
 	requireNoError(t, os.MkdirAll(origin, 0o777))
@@ -909,7 +908,6 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 
 // Hard-won: 90fc17a2b: managed clone removal left files in owner-read-only directories.
 func TestCloneRetirementRemovesReadOnlyDirectoriesWithoutFollowingSymlinks(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	temp := t.TempDir()
 	clone := filepath.Join(temp, "managed clone")
 	readOnly := filepath.Join(clone, "nested", "read only")
@@ -921,6 +919,10 @@ func TestCloneRetirementRemovesReadOnlyDirectoriesWithoutFollowingSymlinks(t *te
 	requireNoError(t, os.Symlink(outside, filepath.Join(readOnly, "link")))
 	requireNoError(t, os.Chmod(outside, 0o500))
 	requireNoError(t, os.Chmod(readOnly, 0o500))
+	// The mode the platform gives `outside`: 0500 on Unix, read-only (0555)
+	// on Windows, where a mode sets only the read-only attribute.
+	before, err := os.Stat(outside)
+	requireNoError(t, err)
 	// Whatever happens, leave nothing the temporary directory cannot remove.
 	t.Cleanup(func() {
 		_ = os.Chmod(outside, 0o700)
@@ -945,8 +947,8 @@ func TestCloneRetirementRemovesReadOnlyDirectoriesWithoutFollowingSymlinks(t *te
 	if _, err := os.Lstat(clone); err == nil {
 		t.Fatal("the clone survived its retirement")
 	}
-	if outsideMode != 0o500 {
-		t.Fatalf("outside mode = %o, want 500", outsideMode)
+	if outsideMode != before.Mode().Perm() {
+		t.Fatalf("outside mode = %o, want %o: the retirement changed a directory behind a link", outsideMode, before.Mode().Perm())
 	}
 	content, err := os.ReadFile(filepath.Join(outside, "file"))
 	requireNoError(t, err)

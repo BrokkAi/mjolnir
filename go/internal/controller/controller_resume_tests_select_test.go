@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -36,9 +35,6 @@ func unhashedManifestFile(path string, storage string, length int) checkpoint.Ma
 }
 
 func TestOriginlessCloneMirrorVerifiesAndRestoresOnItsSourceHost(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	source := CommittedRepository(t)
 	session := ManagedCloneSession(source, "local-mirror")
 	worktree := session.ManagedWorktree
@@ -159,9 +155,6 @@ func requireMirrorSource(t *testing.T, selection restoreSelection) selectedMirro
 }
 
 func TestLocalFileOriginProbesThePathGitClones(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	source := CommittedRepository(t)
 	session := ManagedCloneSession(source, "file-origin-probe")
 	worktree := session.ManagedWorktree
@@ -208,9 +201,6 @@ func TestLocalFileOriginProbesThePathGitClones(t *testing.T) {
 }
 
 func TestLocalOriginReplacedByAPlainDirectoryRefuses(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	source := CommittedRepository(t)
 	session := ManagedCloneSession(source, "plain-origin")
 	worktree := session.ManagedWorktree
@@ -244,9 +234,6 @@ func (e *batchProbeRecordingExecutor) Execute(command *core.CommandSpec) (core.C
 }
 
 func TestLocalOriginPrerequisitesUseOneBatchProbe(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	source := CommittedRepository(t)
 	session := ManagedCloneSession(source, "batched-prerequisites")
 	worktree := session.ManagedWorktree
@@ -283,9 +270,6 @@ func TestLocalOriginPrerequisitesUseOneBatchProbe(t *testing.T) {
 }
 
 func TestLocalOriginMissingAPrerequisiteRefusesWithItsName(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	source := CommittedRepository(t)
 	session := ManagedCloneSession(source, "missing-prerequisite")
 	worktree := session.ManagedWorktree
@@ -718,9 +702,7 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 }
 
 func TestInPlaceSubagentPromptRosterUsesLatestChildState(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
-	}
+	skipLocalBareOnWindows(t)
 	const child = "MJ_IN_PLACE_ROSTER_FRESHNESS_TEST_CHILD"
 	if _, inChild := os.LookupEnv(child); !inChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::resume::tests", t.Name())).

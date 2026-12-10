@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"testing"
 	"time"
 
@@ -28,9 +27,6 @@ const wikiTestBound = 60 * time.Second
 
 // Hard-won: 48811463b: a completed sync flag could label pre-sync rows as final.
 func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	core.EnableTestHooks()
 	const child = "MJ_TEST_WIKI_GENERATIONS"
 	if os.Getenv(child) == "" {
@@ -192,7 +188,6 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 // governs ahead of the target's configured size. An explicit allocation
 // in the request still wins unchanged.
 func TestWikiRestoreAllocationResolvesTheIdentifiedBundleDefault(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}

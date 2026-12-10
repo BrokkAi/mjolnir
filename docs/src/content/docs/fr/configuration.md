@@ -1,7 +1,7 @@
 ---
 title: "Référence de configuration"
 description: "Référence complète du fichier config.toml de Mjolnir, y compris les profils, les secrets, les bundles, les machines, les environnements d'exécution, la relecture, la visionneuse, les chemins et les surcharges d'environnement."
-sourceHash: "ca027714f5e9"
+sourceHash: "cde0532b59e5"
 ---
 
 Mjolnir conserve la configuration propre à chaque utilisateur dans `config.toml`.
@@ -28,7 +28,7 @@ Les cibles locales standard sont fournies automatiquement : localhost, Podman,
 Docker et Apple container sous macOS. Les entrées enregistrées remplacent leurs
 valeurs par défaut. Les sélecteurs de cible de création, de reprise et de
 déplacement vérifient chaque cible en arrière-plan, y compris la connectivité
-SSH ainsi que les identifiants et modèles de lancement AWS. Les vérifications en
+SSH. Les vérifications en
 attente ou en échec bloquent Suivant et en indiquent la raison ; appuyez sur **prefix+shift+r** pour revérifier après la correction.
 Les vérifications ne démarrent pas les services arrêtés, et le lancement
 effectue une ultime vérification préalable.
@@ -241,20 +241,6 @@ Les raccourcis par défaut :
 | `open_subagents` | `prefix+shift+a` | Afficher les sous-agents de la session sélectionnée |
 | `session_actions` | `prefix+.` | Ouvrir le menu d'actions de la session sélectionnée (également `.` dans le volet Sessions) |
 | `interrupt_turn` | `prefix+i` | Interrompre le tour en cours de la session sélectionnée (Esc dans la zone de saisie fait de même) |
-| `split_vertical` | `prefix+v` | Ouvrir la session sélectionnée dans un volet à côté de celui-ci |
-| `split_horizontal` | `prefix+-` | Ouvrir la session sélectionnée dans un volet sous celui-ci |
-| `close_pane` | `prefix+x` | Fermer le volet de conversation dans lequel vous vous trouvez |
-| `focus_pane_left` | `prefix+h` | Placer le clavier sur le volet de gauche |
-| `focus_pane_down` | `prefix+j` | Placer le clavier sur le volet du dessous |
-| `focus_pane_up` | `prefix+k` | Placer le clavier sur le volet du dessus |
-| `focus_pane_right` | `prefix+l` | Placer le clavier sur le volet de droite |
-| `zoom` | `prefix+z` | Remplir la zone de conversation avec le volet dans lequel vous vous trouvez, ou remettre les autres en place |
-| `last_pane` | `prefix+;` | Ramener le clavier sur le volet où il se trouvait auparavant |
-| `resize_mode` | `prefix+r` | Passer en mode redimensionnement : les touches fléchées ou `h`/`j`/`k`/`l` déplacent la bordure du volet jusqu'à Esc |
-| `swap_pane_left` | `prefix+shift+h` | Échanger le volet dans lequel vous vous trouvez avec le volet de gauche |
-| `swap_pane_down` | `prefix+shift+j` | Échanger le volet dans lequel vous vous trouvez avec le volet du dessous |
-| `swap_pane_up` | `prefix+shift+k` | Échanger le volet dans lequel vous vous trouvez avec le volet du dessus |
-| `swap_pane_right` | `prefix+shift+l` | Échanger le volet dans lequel vous vous trouvez avec le volet de droite |
 | `rename_workspace` | `prefix+shift+w` | Renommer l'espace de travail actuel dans la boîte de dialogue des espaces de travail |
 | `close_workspace` | `prefix+shift+d` | Fermer l'espace de travail actuel depuis la boîte de dialogue des espaces de travail |
 | `suspend_session` | `prefix+shift+x` | Suspendre la session sélectionnée (après confirmation) |
@@ -269,22 +255,24 @@ Les raccourcis par défaut :
 | `notice_log` | non affecté | Afficher les derniers avis signalés dans le pied de page |
 | `change_go_setup` | non affecté | Modifier la configuration de démarrage rapide de `mj go` |
 | `cycle_spinner` | non affecté | Passer au style d'indicateur d'activité suivant |
-| `resize_pane_left` | non affecté | Déplacer la bordure du volet de conversation vers la gauche |
-| `resize_pane_down` | non affecté | Déplacer la bordure du volet de conversation vers le bas |
-| `resize_pane_up` | non affecté | Déplacer la bordure du volet de conversation vers le haut |
-| `resize_pane_right` | non affecté | Déplacer la bordure du volet de conversation vers la droite |
 
 Les actions indiquées comme non affectées n'ont pas de touche par défaut, car
-elles sont destructrices, peu fréquentes ou constituent des ajustements fins
-qu'une touche pressée par erreur ne devrait pas déclencher ; utilisez plutôt la
-palette de commandes (`prefix+:`), ou associez-leur une touche ici.
+elles sont destructrices ou peu fréquentes : une touche pressée par erreur ne
+devrait donc pas les déclencher. Utilisez plutôt la palette de commandes
+(`prefix+:`), ou associez-leur une touche ici.
 
-Les touches des volets de conversation suivent herdr et tmux ; consultez
-[Volets de conversation](/fr/terminal-surface/). `prefix+-` peut aussi s'écrire
-`prefix+minus`.
+La zone principale affiche une seule vue à la fois (consultez [Priorité et la
+vue de session](/fr/terminal-surface/#priorité-et-la-vue-de-session)) : les
+commandes de volet de conversation de l'ancienne grille divisée sont donc
+retirées. Leurs champs (`split_vertical`, `split_horizontal`, `close_pane`,
+`focus_pane_left`, `focus_pane_down`, `focus_pane_up`, `focus_pane_right`,
+`zoom`, `last_pane`, `resize_mode`, les quatre champs `swap_pane_*` et les
+quatre champs `resize_pane_*`) sont toujours acceptés pour que les fichiers
+existants se chargent ; leurs touches affichent seulement un avis indiquant que
+la commande est retirée.
 
-`Config::validate` rejette une table `[keys]` invalide comme une erreur fatale,
-comme toute autre erreur de configuration, à une exception près : un raccourci
+Le chargement de la configuration rejette une table `[keys]` invalide, comme
+toute autre erreur de configuration, à une exception près : un raccourci
 que vous écrivez remplace silencieusement un raccourci par défaut sur la même
 touche, car réaffecter une commande à une touche qu'une autre commande utilise
 par défaut est la façon normale de déplacer une touche.
@@ -374,7 +362,7 @@ résolu.
 Un `bind` hors bouclage est rejeté sauf si les deux chemins TLS explicites sont
 présents. Lorsque la détection de Tailscale réussit, Mjolnir peut annoncer un
 écouteur sécurisé hors bouclage sans modifier le repli configuré sur
-l'interface de bouclage. Le TLS explicite l'emporte. Consultez
+l'adresse de bouclage. Le TLS explicite l'emporte. Consultez
 [Visionneuse web](/fr/web-viewer/) pour l'accès et la connexion.
 
 ## Gardien `[guardian]`
@@ -409,12 +397,12 @@ effort = "medium"
 
 | Champ | Type TOML | Obligatoire | Par défaut | Validation et comportement |
 | --- | --- | --- | --- | --- |
-| `brief_writer` | table | non | non défini | Rédacteur facultatif du résumé de relation : `enabled` (booléen, `false` par défaut), `model` (chaîne, obligatoire lorsqu'il est activé) et `effort` (chaîne facultative). |
+| `brief_writer` | table | non | non défini | Rédacteur facultatif de note de relations : `enabled` (booléen, `false` par défaut), `model` (chaîne, obligatoire lorsqu'il est activé) et `effort` (chaîne facultative). |
 | `reviewers` | tableau de tables | non | vide | Jusqu'à trois choix, chacun avec un `model` non vide et un `effort` facultatif. Chaque choix est servi par un profil activé qui propose ce modèle et cet effort. |
 
 Une liste de relecteurs vide signifie qu'aucun relecteur n'est configuré. Appuyez sur **Configurer automatiquement** dans Paramètres → Relecture de code pour choisir des relecteurs parmi les modèles annoncés par les profils activés. La première combinaison disponible l'emporte : Terra en effort élevé plus Sol en effort moyen ; deux relecteurs Sonnet en effort élevé ; deux relecteurs DeepSeek Pro en effort élevé ; deux relecteurs Grok en effort élevé ; ou deux relecteurs Kimi en effort élevé. Les autres fournisseurs, dont Gemini, GLM et Muse, utilisent deux exemplaires de leur meilleur modèle complet annoncé en effort élevé. Lorsque Terra et Sol sont disponibles, les modèles Anthropic ne sont pas ajoutés. Au sein d'une famille, les modèles complets sont préférés aux variantes réduites comme Flash ou Mini, puis les offres par abonnement l'emportent sur les offres facturées à l'usage, puis les modèles proposés par davantage de profils activés, puis la version annoncée la plus récente. Si aucune correspondance n'existe, choisissez les relecteurs dans **Paramètres → Relecture de code**. Les relecteurs s'exécutent comme des sessions enfants masquées avec des conversations indépendantes. Consultez [Relecture de code](/fr/turn-review/).
 
-La relecture avant push est disponible pour les sessions principales Claude Code, Codex, DSH, Antigravity et Kimi. Elles reçoivent `request_review` et une barrière avant push ; les autres harness s'exécutent sans relecture et reçoivent un avis dans la transcription.
+La relecture avant push est disponible pour les sessions principales Claude Code, Codex, DSH, Antigravity et Kimi. Elles reçoivent `request_review` et un verrou de push ; les autres harness s'exécutent sans relecture et reçoivent un avis dans la transcription.
 
 Les anciens paramètres `enabled`, `count`, `profile`, `model`, `effort` et `tier` restent lisibles. L'enregistrement écrit la nouvelle liste de relecteurs. Un ancien modèle explicite devient jusqu'à trois choix de relecteurs. Au démarrage du démon, une ancienne sélection Auto est mise à niveau une seule fois après la découverte des capacités et enregistrée sous forme de lignes de relecteurs choisis, ou sous forme de liste vide lorsqu'aucun modèle ne convient.
 
@@ -495,7 +483,7 @@ liste exactement ce que chaque requête envoie et où.
 Avec `enabled = false` :
 
 - Les workers ne classent pas les tours. Un tour se termine lorsque le harness
-  le termine. Un tour qui devient silencieux pendant que l'agent attend une
+  le termine. Un tour qui passe au repos pendant que l'agent attend une
   réponse reste **Au travail** jusqu'à ce que le harness signale la fin du tour,
   et, après une réponse, l'état de la session suit les propres rapports de
   tâches d'arrière-plan du harness.
@@ -518,7 +506,7 @@ L'ancienne clé `[mailbox] enabled` se charge toujours silencieusement ;
 l'enregistrement écrit `[github.watch] enabled`.
 
 `interval_seconds` contrôle l'intervalle d'interrogation, et `api_base` choisit
-le point de terminaison de l'API GitHub.
+l'endpoint de l'API GitHub.
 
 `mj new --no-github-events` empêche la surveillance GitHub d'enregistrer la
 session comme destinataire des remises. Les sous-agents héritent de l'option.
@@ -583,7 +571,7 @@ Mjolnir intègre.
 Une session Claude, Codex, DSH ou OpenCode peut utiliser l'outil `spawn_worker` de Mjolnir. Créer et Déplacer proposent
 Natifs ou Mjolnir. Natifs utilise la délégation propre au harness. OpenCode reçoit les outils
 sous les noms `mj-agents_spawn` et ainsi de suite, apprend la fin des enfants à la fin de son tour (il n'a
-pas de pilotage en cours de tour), et perd son propre outil `subagent` sauf si le choix est Natifs. L'environnement
+pas de réorientation en cours de tour), et perd son propre outil `subagent` sauf si le choix est Natifs. L'environnement
 d'exécution de DSH a ses propres sous-agents : Mjolnir retire leurs plugins sauf si le
 choix est Natifs, si bien qu'une session Mjolnir ou Aucun n'a pas de second arbre de délégation. Mjolnir a besoin d'un
 choix simple (straightforward), configuré dans Paramètres → Sous-agents ou config.toml, ou d'une
@@ -617,8 +605,9 @@ Lorsque `[[subagents.primary]]` est configuré, un simple `mj new` (sans
 principaux configurés. `[[subagents.oracle]]` est facultatif et indépendant des
 autres catégories : il peut être défini sans le choix simple. Il désigne le
 conseiller en lecture seule derrière l'outil `ask_oracle`, qui est proposé à
-chaque session de premier niveau, quel que soit son choix de délégation. Les
-anciennes tables au singulier `[subagents.<category>]` se chargent toujours
+chaque session de premier niveau, quel que soit son choix de délégation. Il est
+aussi consulté pour un second avis lorsque la relecture avant push se met en
+pause à un point d'étape. Les anciennes tables au singulier `[subagents.<category>]` se chargent toujours
 comme des listes à un élément, et les clés supprimées `[subagents.yolo.*]` /
 `use_same_on_all_targets` sont ignorées au chargement et omises à
 l'enregistrement.
@@ -699,15 +688,15 @@ passent en dernier.
 En cas d'égalité, le propre profil du parent l'emporte. `mj doctor` indique, pour chaque profil, d'où provient son quota
 et que les sous-agents peuvent l'utiliser.
 
-Un sous-agent termine sa tâche en remettant son rapport à la session qui l'a
+Un sous-agent termine sa tâche en rendant son compte rendu à la session qui l'a
 démarré. Suspendre cette session arrête ses sous-agents et les supprime, sans
 copie de récupération qui leur soit propre ; seule la session parente est
-enregistrée. Mjolnir avertit lorsqu'un sous-agent n'a pas encore remis son
-rapport, car le travail dont il n'a pas rendu compte est perdu. La conversation
+enregistrée. Mjolnir avertit lorsqu'un sous-agent n'a pas encore rendu son
+compte rendu, car le travail qu'il n'y a pas consigné est perdu. La conversation
 de chaque sous-agent arrêté reste consultable par recherche dans l'historique
 des sessions (`mj sessions --session <id>`). Lorsque le parent
 reprend, son agent est informé des sous-agents qui ont été arrêtés et de ceux
-qui avaient remis leur rapport, afin de pouvoir les relancer s'il a encore
+qui avaient rendu leur compte rendu, afin de pouvoir les relancer s'il a encore
 besoin de leur travail. Consultez
 [Sessions](/fr/sessions/#sous-agents-et-suspension).
 
@@ -1035,8 +1024,8 @@ distants réseau, les clones isolés et la mémoire de projet.
 
 ## Machines `[machines.<id>]`
 
-Une machine est un hôte sur lequel s'exécutent des sessions : cet ordinateur, un
-hôte SSH ou un modèle de lancement EC2. Elle détient les détails de connexion,
+Une machine est un hôte sur lequel s'exécutent des sessions : cet ordinateur ou
+un hôte SSH, y compris un hôte EC2 créé avec `mj ec2 create`. Elle détient les détails de connexion,
 le répertoire d'espaces de travail distant qu'utilisent les environnements
 d'exécution bare et le cache de compilation mbx que partagent tous les
 environnements d'exécution qui s'y trouvent.
@@ -1080,7 +1069,7 @@ workspace_prefix = ".local/share/hel/workspaces"
 | `user` | chaîne | non | non défini (valeur par défaut de SSH ou de sa configuration) | Ne peut pas être vide, contenir d'espace ni contenir `@`. |
 | `identity_file` | chaîne de chemin | non | non défini (valeur par défaut de SSH ou de sa configuration) | Chemin de la clé privée transmis à SSH ; il n'est pas tenu d'être absolu. |
 | `extra_args` | tableau de chaînes | non | vide | Arguments OpenSSH supplémentaires, transmis dans l'ordre. |
-| `os` | chaîne | non | `"posix"` | `"windows"` désigne un hôte Windows dont le shell OpenSSH par défaut est `cmd.exe`. Seul un environnement d'exécution bare peut s'y exécuter, directement dans une copie de travail choisie (sans clone géré, barrière de relecture, bac à sable Git ni outils MCP de Mjolnir) ; tout autre type d'environnement d'exécution sur la machine est refusé. Les points de contrôle, la suspension, la reprise et Déplacer n'y sont pas encore pris en charge. |
+| `os` | chaîne | non | `"posix"` | `"windows"` désigne un hôte Windows dont le shell OpenSSH par défaut est `cmd.exe`. Seul un environnement d'exécution bare peut s'y exécuter, directement dans une copie de travail choisie (sans clone géré, verrou de relecture, bac à sable Git ni outils MCP de Mjolnir) ; tout autre type d'environnement d'exécution sur la machine est refusé. Les points de contrôle, la suspension, la reprise et Déplacer n'y sont pas encore pris en charge. |
 | `workspace_prefix` | chaîne de chemin | non | `".local/share/hel/workspaces"` | Préfixe de chemin par session pour le cycle de vie et le nettoyage des environnements d'exécution bare sur cette machine. Il ne choisit ni ne déplace le projet Git distant. Peut être relatif au répertoire personnel ou absolu de façon sûre. |
 
 `host` et `user` sont combinés sous la forme `user@host` ; ne placez que l'hôte
@@ -1122,7 +1111,7 @@ Pour les projets Autoconf, exécutez `mbx exec ./configure` afin que la
 configuration enregistre les lanceurs de compilateur mis en cache avant
 d'exécuter `make`.
 Chaque session copie l'exécutable de l'hôte sous le nom `mbx` dans son propre
-répertoire de worker, et le conteneur prend un instantané de la configuration
+répertoire de worker, et le conteneur prend un snapshot de la configuration
 mbx de l'hôte dans son propre répertoire de contrôle ; le montage du cache
 partagé ne contient ni l'un ni l'autre. Mjolnir vérifie la copie dans le conteneur avant d'ajouter ses
 lanceurs marqués Cargo et `mbx`. Les deux sont actualisés lorsque le worker de
@@ -1167,12 +1156,12 @@ jamais la validation du cache de Nx.
 
 Ces caches réutilisent des sorties terminées. Chaque outil gère sa propre
 rétention et son propre verrouillage ; les paramètres de taille et
-d'ordonnanceur de mbx ne limitent pas les caches natifs. Les caches de tâches
+de planificateur de mbx ne limitent pas les caches natifs. Les caches de tâches
 exigent des entrées et sorties correctement déclarées dans le dépôt. Les
 magasins de cache persistent lorsqu'une session est détruite. Les caches privés
 de dépendances Gradle ne sont pas partagés entre conteneurs.
 
-La table facultative `scheduler` contrôle l'ordonnanceur de compilateur partagé de mbx :
+La table facultative `scheduler` contrôle le planificateur de compilateur partagé de mbx :
 
 ```toml
 [machines.builder.build_cache.scheduler]
@@ -1182,13 +1171,13 @@ memory = "24GiB"
 
 | Champ | Type TOML | Obligatoire | Par défaut | Validation et comportement |
 | --- | --- | --- | --- | --- |
-| `scheduler.cpus` | entier | non | non défini (mbx utilise les CPU logiques qui lui sont visibles) | Doit être un entier positif. Définit le pool d'autorisations de compilation à l'échelle de la machine, partagé par toutes les compilations. |
+| `scheduler.cpus` | entier | non | non défini (mbx utilise les CPU logiques qui lui sont visibles) | Doit être un entier positif. Définit le pool d'autorisations de compilation à l'échelle de la machine, partagé par tous les builds. |
 | `scheduler.memory` | chaîne | non | non défini (mbx utilise 85 % de la mémoire détectée, dans la limite d'une contrainte cgroup Linux) | Une taille mbx comme `24GiB`, `24GB` ou `1.5GiB`, ou `none` pour désactiver la pondération par la mémoire. Il s'agit d'un budget d'admission partagé pour les compilations, et non d'un plafond de mémoire strict. |
 
-mbx partage ce pool entre les compilations indépendantes de la machine. Le
+mbx partage ce pool entre les builds indépendants de la machine. Le
 travail du compilateur utilise des autorisations selon sa demande de mémoire
 estimée, de sorte qu'une compilation peut utiliser plus d'une autorisation.
-Configurez les valeurs de l'ordonnanceur dans la configuration mbx de l'hôte ;
+Configurez les valeurs du planificateur dans la configuration mbx de l'hôte ;
 Mjolnir n'installe pas de mbx privé et ne crée pas de configuration de cache de
 repli.
 
@@ -1287,7 +1276,7 @@ permissions = "guardian"
 
 | Champ | Type TOML | Obligatoire | Par défaut | Validation et comportement |
 | --- | --- | --- | --- | --- |
-| `permissions` | énumération de chaînes | uniquement sur une machine SSH | `"guardian"` | `guardian` préserve les approbations du harness ; `yolo` désactive les vérifications du bac à sable et les vérifications d'approbation. Muse s'exécute lui aussi sans vérification des autorisations avec `yolo`. Il n'a aucune signification sur `local`, où le harness conserve ses approbations configurées, sur les autres machines. |
+| `permissions` | énumération de chaînes | non ; accepté uniquement sur une machine SSH | `"guardian"` | `guardian` préserve les approbations du harness ; `yolo` désactive les vérifications du bac à sable et les vérifications d'approbation. Muse s'exécute lui aussi sans vérification des autorisations avec `yolo`. Le définir sur `local`, où le harness conserve ses approbations configurées, est une erreur. |
 
 L'assistant de nouvelle session demande un répertoire de projet absolu existant
 sur la machine de l'environnement d'exécution. Un répertoire bare local peut
@@ -1322,7 +1311,7 @@ push ne peut pas relire un travail fusionné lorsque Git est plus ancien.
 | `memory` | chaîne | non | non défini (pas de surcharge du modèle) | Valeur de mémoire de l'environnement d'exécution, par exemple `"32g"`. Une sélection par session peut la remplacer. Consultez l'ordre de priorité des tailles ci-dessous. |
 | `memory_hard_limit` | booléen | non | false sur Docker et Podman, true sur les conteneurs Apple et Nitro | Exiger un budget connu avec suffisamment de RAM pour démarrer un conteneur. Nitro utilise un pool de mémoire fixe et exige que ce paramètre reste activé. |
 | `environment` | table de chaînes ou de références | non | vide | Environnement placé dans le conteneur de la cible. Les valeurs prennent les mêmes formes que celles d'un profil ; consultez [Secrets](#secrets-secretstoml). Les clés ne peuvent pas être vides ni contenir `=`. |
-| `workspace_storage` | table | non | `{ kind = "podman-volume" }` | Podman accepte toutes les variantes. Docker et Apple Container rejettent les variantes autres que celle par défaut. |
+| `workspace_storage` | table | non | `{ kind = "podman-volume" }` | Podman accepte toutes les variantes. Docker et Apple container rejettent les variantes autres que celle par défaut. |
 
 La taille du conteneur d'une session provient de la première de ces sources qui
 s'applique : une taille donnée pour cette session (une option ou le sélecteur de
@@ -1343,10 +1332,10 @@ valeurs de la cible deviennent des variables d'environnement du conteneur.
 Comportement des politiques de téléchargement :
 
 - `auto` démarre à partir d'une image existante et ne la télécharge qu'en cas
-  d'absence. Le démon actualise en arrière-plan les tags mobiles éligibles pour Podman, Docker et Apple Container.
-  Les tags versionnés, les références par condensé et les images locales restent
+  d'absence. Le démon actualise en arrière-plan les tags mobiles éligibles pour Podman, Docker et Apple container.
+  Les tags versionnés, les références par digest et les images locales restent
   épinglés ou en cache.
-  Apple Container résout `auto` pendant le provisionnement.
+  Apple container résout `auto` pendant le provisionnement.
 - `always` et `newer` demandent une actualisation au lancement ; Docker traite
   `newer` comme `always`, car il n'a pas de mode distinct limité aux images plus
   récentes.
@@ -1389,7 +1378,7 @@ EXAMPLE = "value"
 
 Tous les champs communs des conteneurs sont acceptés, et `workspace_storage`
 prend en charge les trois variantes Podman. Une cible Podman locale exécute
-Podman rootless sous Linux, y compris WSL2. Sous macOS, utilisez Docker ou Apple
+Podman sans root sous Linux, y compris WSL2. Sous macOS, utilisez Docker ou Apple
 container. Sur une machine SSH Linux, le conteneur et tout volume d'espace de
 travail se trouvent sur cet hôte, de sorte que les sources des répertoires
 supplémentaires sont des chemins sur cet hôte plutôt que sur le contrôleur. Elle
@@ -1559,7 +1548,7 @@ exécutez `mj daemon restart`.
 La recherche du worker vérifie `MJ_WORKER_BINARY`, `MJ_WORKER_DIR`, les workers
 empaquetés ou voisins, le compagnon natif `mj-worker` pour un environnement
 d'exécution bare sur cette machine, et enfin le repli vérifié par URL.
-L'installateur des versions publiées fournit déjà les deux architectures de
+Le programme d'installation des versions publiées fournit déjà les deux architectures de
 worker Linux portables prises en charge.
 
 Les variables de répertoire personnel des harness influencent la découverte
@@ -1576,7 +1565,7 @@ Les profils existants conservent leurs répertoires personnels configurés :
 | OpenCode | `XDG_CONFIG_HOME` (parent du répertoire personnel) | `~/.config/opencode` |
 | DSH | `DSH_ACP_DATA_DIR` | `~/.dsh` |
 
-L'installateur des versions publiées accepte séparément `MJOLNIR_INSTALL_DIR`
+Le programme d'installation des versions publiées accepte séparément `MJOLNIR_INSTALL_DIR`
 (préféré à `INSTALL_DIR`), `MJOLNIR_GITHUB_OWNER`, `MJOLNIR_VERSION`,
 `GITHUB_TOKEN` et `PROFILE`. Consultez [Installer Mjolnir](/fr/install/).
 

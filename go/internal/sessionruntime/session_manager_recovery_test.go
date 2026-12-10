@@ -39,9 +39,19 @@ func recoverWorker(plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive boo
 // target, and a Windows controller has none of these programs itself.
 var recoveryShell = sync.OnceValues(POSIXShell)
 
+// recoveryPOSIXPath is value spelled with `/` when it is a path on this
+// machine, for the POSIX shell; any other value (a script, a format) is left
+// as it is, since its backslashes are escapes.
+func recoveryPOSIXPath(value string) string {
+	if runtime.GOOS == "windows" && filepath.IsAbs(value) {
+		return filepath.ToSlash(value)
+	}
+	return value
+}
+
 // recoverySpec is a command with a purpose, as the Rust tests build them. The
 // program is a POSIX one (sh, printf, touch, true, false): on Windows it runs
-// under recoveryShell, with paths in its arguments spelled with `/`.
+// under recoveryShell, with paths on this machine spelled with `/`.
 func recoverySpec(program string, purpose string, args ...string) core.CommandSpec {
 	if runtime.GOOS == "windows" {
 		shell, err := recoveryShell()
@@ -53,7 +63,7 @@ func recoverySpec(program string, purpose string, args ...string) core.CommandSp
 			posix = append(posix, "-c", `exec "$@"`, "recovery", program)
 		}
 		for _, arg := range args {
-			posix = append(posix, filepath.ToSlash(arg))
+			posix = append(posix, recoveryPOSIXPath(arg))
 		}
 		program, args = shell, posix
 	}
@@ -70,8 +80,7 @@ func withRecoveryEnv(spec core.CommandSpec, pairs ...string) core.CommandSpec {
 		env[key] = value
 	}
 	for index := 0; index+1 < len(pairs); index += 2 {
-		// The values are paths a POSIX shell reads (recoverySpec).
-		env[pairs[index]] = filepath.ToSlash(pairs[index+1])
+		env[pairs[index]] = recoveryPOSIXPath(pairs[index+1])
 	}
 	spec.Env = env
 	return spec

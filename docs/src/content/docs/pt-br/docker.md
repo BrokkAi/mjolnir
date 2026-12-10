@@ -1,6 +1,6 @@
 ---
 title: "Docker para o Mjolnir"
-description: "Configuração do Docker, anexos OverlayFS, ciclo de vida e verificação para os destinos de contêiner do Mjolnir."
+description: "Configuração do Docker, diretórios anexados com OverlayFS, ciclo de vida e verificação para os destinos de contêiner do Mjolnir."
 sourceHash: "37d4bbb18dd6"
 ---
 
@@ -8,12 +8,12 @@ Este é o contrato operacional para os hosts que executam destinos Docker do Mjo
 O Mjolnir controla a CLI do Docker e exige que ela alcance um daemon Docker Linux.
 Para o Docker nesta máquina, os diretórios de origem anexados precisam estar visíveis
 dentro do sistema de arquivos do daemon Docker. No Linux com um daemon nativo, os
-anexos copy-on-write usam OverlayFS, e o armazenamento gravável fica em volumes
+diretórios anexados com cópia na gravação usam OverlayFS, e o armazenamento gravável fica em volumes
 gerenciados pelo Docker. No macOS, todo daemon Docker (Docker Desktop, Colima,
 OrbStack) é executado em uma VM Linux que acessa os diretórios do host por meio de um
 compartilhamento de arquivos, como o Docker Desktop também faz no Linux. Um
 compartilhamento de arquivos não pode servir de base para um overlay, portanto,
-nesses daemons, os anexos copy-on-write são montados como somente leitura, e o
+nesses daemons, os diretórios anexados com cópia na gravação são montados como somente leitura, e o
 Mjolnir informa cada um deles quando a sessão inicia. O diretório ainda precisa estar compartilhado com a VM. Para o Docker em uma máquina SSH, as origens anexadas
 ficam no host SSH configurado. O controlador usa a CLI do Docker e não instala o
 Docker localmente para um destino SSH.
@@ -52,7 +52,7 @@ docker info --format '{{json .}}'
 ```
 
 O comando precisa ser bem-sucedido e informar `linux` como o sistema operacional do
-servidor. Quando o Docker rootless informa que não consegue impor um limite de CPU ou
+servidor. Quando o Docker sem root informa que não consegue impor um limite de CPU ou
 de memória solicitado, o Mjolnir descarta esse limite e mostra como configurar a
 delegação de cgroups. Para cada sessão, o Mjolnir inicia um contêiner desanexado e
 rotulado, usa `docker exec` e `docker cp` para o worker e os arquivos dele, e remove
@@ -63,8 +63,8 @@ com o modo 1777 para que usuários de imagem que não são root possam criar arq
 temporários. As gravações temporárias vão diretamente para o sistema de arquivos do
 host do daemon em vez da camada overlay gravável do contêiner. Esse volume fica fora
 dos pontos de controle e é removido depois do contêiner, portanto o conteúdo dele é
-perdido quando o ambiente da sessão é destruído. Um anexo explícito em `/tmp` mantém
-o comportamento configurado.
+perdido quando o ambiente da sessão é destruído. Um diretório anexado explicitamente
+em `/tmp` mantém o comportamento configurado.
 
 Os upgrades do daemon se reconectam aos workers compatíveis e mantêm no lugar os
 contêineres existentes, o armazenamento do espaço de trabalho, os arquivos
@@ -91,8 +91,8 @@ armazenamento e a intenção durável de recuperação.
 
 A operação é compatível com contêineres Podman/Docker próprios, locais e via SSH,
 cujo espaço de trabalho fica em um volume gravável ou em uma montagem bind. Um espaço
-de trabalho armazenado apenas na camada do contêiner, montagens copy-on-write
-transitórias, contêineres filhos emprestados e configurações de mecanismo não
+de trabalho armazenado apenas na camada do contêiner, montagens de cópia na
+gravação transitórias, contêineres filhos emprestados e configurações de mecanismo não
 compatíveis produzem uma recusa de preservação antes que o worker seja parado. Em
 particular, uma sessão Docker padrão, com o espaço de trabalho na camada do
 contêiner, não pode usar esse caminho de upgrade. Os Apple containers não são
@@ -119,12 +119,12 @@ políticas de execução equivalentes do Docker.
 ## Diretórios anexados graváveis
 
 O Mjolnir preserva o mesmo comportamento de diretórios anexados no Docker e no
-Podman. Um anexo gravável lê o diretório do host selecionado, mas grava nos
+Podman. Um anexo de diretório gravável lê o diretório do host selecionado, mas grava nos
 diretórios upper e work do OverlayFS que pertencem à sessão, deixando inalterado o
-diretório original do host. Os anexos somente leitura continuam sendo montagens bind
-somente leitura comuns.
+diretório original do host. Os diretórios anexados somente leitura continuam sendo
+montagens bind somente leitura comuns.
 
-Para cada anexo gravável, o Mjolnir cria um volume local do Docker rotulado, nesta
+Para cada anexo de diretório gravável, o Mjolnir cria um volume local do Docker rotulado, nesta
 forma:
 
 ```console
@@ -146,7 +146,7 @@ não a copia para o volume. O Mjolnir verifica os rótulos de propriedade antes 
 reutilizar ou remover recursos e recusa volumes ou contêineres auxiliares de
 terceiros que entrem em conflito. A camada gravável preserva o proprietário e as
 permissões do diretório de origem. Assim como nas montagens comuns do Docker, os
-arquivos anexados precisam permitir o acesso pelo usuário configurado da imagem; o
+arquivos dos diretórios anexados precisam permitir o acesso pelo usuário configurado da imagem; o
 Mjolnir não reescreve o proprietário dos arquivos nem executa a sessão como root.
 
 Em uma inicialização com falha, o Mjolnir remove apenas os recursos que trazem a
@@ -157,8 +157,8 @@ evitando a exclusão sob uma montagem ativa.
 
 O OverlayFS exige um daemon Linux com montagens overlay funcionando. Os diretórios
 upper e work dele precisam estar no mesmo sistema de arquivos compatível. O Mjolnir
-muda automaticamente para somente leitura as origens de anexos sabidamente
-incompatíveis, como NFS, SMB, FUSE, FAT ou outro OverlayFS, e informa essa mudança
+muda automaticamente para somente leitura as origens de diretórios anexados
+sabidamente incompatíveis, como NFS, SMB, FUSE, FAT ou outro OverlayFS, e informa essa mudança
 durante a inicialização.
 
 ## Verificar o Docker e a imagem

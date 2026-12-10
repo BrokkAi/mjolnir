@@ -478,6 +478,60 @@ func ReadCodexProvider(home string, overlay *string) (*CodexProvider, error) {
 	return ParseConfig(*text, DescribeConfig(home, overlay))
 }
 
+// CodexProviderResolver caches provider reads for one preparation pass.
+type CodexProviderResolver struct {
+	entries map[codexProviderInput]*CodexProvider
+}
+type codexProviderInput struct {
+	home, overlay string
+	hasOverlay    bool
+}
+
+func NewCodexProviderResolver() *CodexProviderResolver { return &CodexProviderResolver{} }
+
+func cloneCodexProvider(p *CodexProvider) *CodexProvider {
+	if p == nil {
+		return nil
+	}
+	copy := *p
+	clone := func(s *string) *string {
+		if s == nil {
+			return nil
+		}
+		v := *s
+		return &v
+	}
+	copy.ModelCatalogJSON = clone(p.ModelCatalogJSON)
+	if custom, ok := p.Definition.(CodexProviderDefinitionCustom); ok {
+		custom.Provider.EnvKey = clone(custom.Provider.EnvKey)
+		custom.Provider.BearerToken = clone(custom.Provider.BearerToken)
+		copy.Definition = custom
+	}
+	return &copy
+}
+
+func (r *CodexProviderResolver) Resolve(home string, overlay *string) (*CodexProvider, error) {
+	if r == nil {
+		return ReadCodexProvider(home, overlay)
+	}
+	key := codexProviderInput{home: home, hasOverlay: overlay != nil}
+	if overlay != nil {
+		key.overlay = *overlay
+	}
+	if value, ok := r.entries[key]; ok {
+		return cloneCodexProvider(value), nil
+	}
+	value, err := ReadCodexProvider(home, overlay)
+	if err != nil {
+		return nil, err
+	}
+	if r.entries == nil {
+		r.entries = make(map[codexProviderInput]*CodexProvider)
+	}
+	r.entries[key] = cloneCodexProvider(value)
+	return value, nil
+}
+
 // ParseConfig parses the text of a Codex `config.toml`. path names it in
 // error messages.
 func ParseConfig(text, path string) (*CodexProvider, error) {

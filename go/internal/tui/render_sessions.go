@@ -725,7 +725,7 @@ func sessionActivityLine(
 				status = facts.clock(detailedActivityClocks)
 			}
 		default:
-			status = facts.state.GoString()
+			status = facts.state.DisplayLabel()
 		}
 	}
 	var queue *string
@@ -1830,7 +1830,7 @@ func sessionTransitionLine(
 	if operation != nil && len(operation.activeStages) > 0 {
 		labels := make([]string, len(operation.activeStages))
 		for i, stage := range operation.activeStages {
-			labels[i] = stage.Stage.Label()
+			labels[i] = stage.Stage.DisplayLabel()
 		}
 		if joined := strings.Join(labels, ", "); joined != "" {
 			stages = joined
@@ -1919,9 +1919,9 @@ func permissionBadge(mode *core.PermissionMode) *chat.Span {
 	var span chat.Span
 	switch *mode {
 	case core.PermissionModeGuardian:
-		span = chat.StyledSpan("[G]", chat.Style{}.Foreground(chat.ThemePalette().Success).Bold())
+		span = chat.StyledSpan("[G]", chat.Style{}.Foreground(chat.ThemePalette().Success).Bold()) //l10n:ignore a badge, the mode's initial
 	case core.PermissionModeYolo:
-		span = chat.StyledSpan("[Y]", chat.Style{}.Foreground(chat.ThemePalette().Error).Bold())
+		span = chat.StyledSpan("[Y]", chat.Style{}.Foreground(chat.ThemePalette().Error).Bold()) //l10n:ignore a badge, the mode's initial
 	default:
 		return nil
 	}
@@ -1999,7 +1999,7 @@ func operationStatus(operation *SessionOperationDisplay) (string, uint64) {
 			labels := make([]string, len(operation.activeStages))
 			startedAt := operation.activeStages[0].StartedAt
 			for i, stage := range operation.activeStages {
-				labels[i] = stage.Stage.Label()
+				labels[i] = stage.Stage.DisplayLabel()
 				startedAt = min(startedAt, stage.StartedAt)
 			}
 			return strings.Join(labels, ", "), startedAt

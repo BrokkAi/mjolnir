@@ -1,7 +1,7 @@
 ---
 title: Solução de problemas
 description: Diagnosticar a configuração inicial, a autenticação, o PATH, as teclas do terminal, os destinos, o acesso web, os pontos de controle e a recuperação do Mjolnir.
-sourceHash: "d4ff073e131f"
+sourceHash: "9e0cfff498e0"
 ---
 
 Comece pelo diagnóstico do próprio Mjolnir. As verificações dele usam o mesmo
@@ -33,7 +33,7 @@ Depois:
 Docker e do Apple container, nesta máquina ou via SSH: ele inicia um contêiner
 descartável, executa algo dentro dele e o remove. Ele não executa teste de
 fumaça de um ambiente de execução bare em nenhuma máquina. O teste do Docker
-também comprova o caminho de anexo OverlayFS gravável e a limpeza.
+também comprova o caminho de anexo de diretório gravável com OverlayFS e a limpeza.
 
 Para passar o problema a outro agente de código com tudo o que ele precisa,
 gere as instruções da plataforma e inclua o relatório JSON mais recente:
@@ -74,12 +74,11 @@ diminua o valor de `version` manualmente.
 
 ## Um clone bare não contém minhas alterações locais
 
-Quando **Criar cópia de trabalho isolada** está marcada para uma nova sessão
+Quando **Criar uma cópia de trabalho isolada** está marcada para uma nova sessão
 bare, o Mjolnir cria um clone independente. As alterações da origem não entram
 nesse clone. Se você esperava ver arquivos sem commit do diretório
-selecionado, inspecione-os lá:
-
-Inspecione a cópia de trabalho selecionada no destino local ou remoto:
+selecionado, inspecione-os lá, na cópia de trabalho selecionada no destino
+local ou remoto:
 
 ```console
 git -C <project-directory> status --short --untracked-files=all
@@ -88,7 +87,7 @@ git -C <project-directory> status --short --untracked-files=all
 Para um clone baseado em rede, faça commit e push do trabalho e selecione a
 branch que o contém; o padrão é a branch padrão do remoto. Para trabalhar
 diretamente no diretório selecionado, com as alterações atuais dele, desmarque
-**Criar cópia de trabalho isolada** na revisão final. Consulte
+**Criar uma cópia de trabalho isolada** na revisão final. Consulte
 [Destinos](/pt-br/targets/#ambientes-de-execução-bare) e [Espaços de trabalho e
 bundles](/pt-br/workspaces-bundles/).
 
@@ -188,7 +187,7 @@ sessão; um worker já em execução não relê continuamente os arquivos de
 inicialização do shell. As sessões bare nesta máquina e via SSH não iniciam um
 harness do ambiente a partir desse caminho: elas usam exatamente a versão
 gerenciada pelo Mjolnir, e os harness baseados em Node reutilizam um Node.js
-compatível do host. O DSH gerencia o `@brokkai/dsh-acp@0.8.2` no cache de
+compatível do host. O DSH gerencia o `@brokkai/dsh-acp@0.8.4` no cache de
 harness dele e precisa do Node.js 24.9 ou mais recente; o Mjolnir fornece um
 Node.js 24.22.1 gerenciado quando necessário. Um `dsh-acp` compatível que já
 esteja no `PATH` pode ser reutilizado. Kimi, Grok, Muse e OpenCode também
@@ -255,8 +254,8 @@ Depois, siga o resultado específico do destino:
   e se `host.idMappings.uidmap` cobre os IDs 0 e 1 do contêiner; depois, siga
   [Podman para o Mjolnir](/pt-br/podman/). Para sessões em contêiner no macOS,
   use o Docker ou o Apple container.
-- **Docker:** a CLI precisa alcançar um daemon Linux. Os anexos copy-on-write
-  precisam de suporte funcional a OverlayFS no host do sistema de arquivos do
+- **Docker:** a CLI precisa alcançar um daemon Linux. Os diretórios anexados com cópia
+  na gravação precisam de suporte funcional a OverlayFS no host do sistema de arquivos do
   daemon. Execute `docker info` e siga [Docker para o Mjolnir](/pt-br/docker/).
 - **Apple container:** o controlador precisa ser um Apple silicon com macOS 26
   ou mais recente. O Mjolnir inicia automaticamente um serviço parado ao
@@ -285,13 +284,13 @@ de contêiner personalizadas](/pt-br/custom-images/).
 ### Um diretório anexado ficou somente leitura
 
 Isso é esperado quando o Mjolnir detecta um sistema de arquivos que não pode
-hospedar com segurança a sobreposição copy-on-write dele, incluindo NFS, SMB,
+hospedar com segurança a sobreposição de cópia na gravação dele, incluindo NFS, SMB,
 FUSE, sistemas de arquivos da família FAT e um OverlayFS já em camadas. O aviso
 de inicialização indica o sistema de arquivos detectado.
 
 Mova a origem para um sistema de arquivos Linux local compatível se precisar de
 escrita, ou mantenha-a somente leitura e grave os resultados no espaço de
-trabalho da sessão. Um anexo copy-on-write gravável nunca grava de volta na
+trabalho da sessão. Um diretório anexado gravável com cópia na gravação nunca grava de volta na
 origem original. Consulte [Destinos de contêiner](/pt-br/containers/).
 
 ## O visualizador web está indisponível

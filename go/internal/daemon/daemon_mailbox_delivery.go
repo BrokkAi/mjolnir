@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -29,17 +30,45 @@ const deliveryTimeout time.Duration = 15 * time.Second
 
 const workerSweep time.Duration = 5 * time.Second
 
+type reportTarget struct {
+	full     bool
+	children map[string]struct{}
+}
+type reportTargets map[string]reportTarget
+
+func (targets reportTargets) addFull(parent string) {
+	if parent != "" {
+		targets[parent] = reportTarget{full: true}
+	}
+}
+func (targets reportTargets) addChild(parent, child string) {
+	if parent == "" || child == "" {
+		return
+	}
+	target := targets[parent]
+	if target.full {
+		return
+	}
+	if target.children == nil {
+		target.children = make(map[string]struct{})
+	}
+	target.children[child] = struct{}{}
+	targets[parent] = target
+}
+
+type reportRetryKey struct{ parent, child string }
+
 // mailboxReconcileWake coalesces durable and memory-owned report inputs.
 // Its mutex is a leaf: no other lock is taken and no callback runs under it.
 type mailboxReconcileWake struct {
 	mu                   sync.Mutex
 	ch                   chan struct{}
 	questions, unchecked bool
-	parents              map[string]struct{}
+	parents              reportTargets
 	startupAt            time.Time
 	retryQuestionsAt     time.Time
 	retryUncheckedAt     time.Time
-	retryParents         map[string]time.Time
+	retryParents         map[reportRetryKey]time.Time
 }
 
 func normalizeDeadline(at time.Time) time.Time {
@@ -102,11 +131,11 @@ func (w *mailboxReconcileWake) wakeParents(ids ...string) {
 	}
 	w.mu.Lock()
 	if w.parents == nil {
-		w.parents = make(map[string]struct{})
+		w.parents = make(reportTargets)
 	}
 	for _, id := range ids {
 		if id != "" {
-			w.parents[id] = struct{}{}
+			w.parents.addFull(id)
 		}
 	}
 	w.signalLocked()
@@ -127,9 +156,10 @@ func (w *mailboxReconcileWake) scheduleRetryAt(at time.Time, questions, unchecke
 			continue
 		}
 		if w.retryParents == nil {
-			w.retryParents = make(map[string]time.Time)
+			w.retryParents = make(map[reportRetryKey]time.Time)
 		}
-		w.retryParents[id] = earlierDeadline(w.retryParents[id], at)
+		key := reportRetryKey{parent: id}
+		w.retryParents[key] = earlierDeadline(w.retryParents[key], at)
 	}
 	if next, hasNext := w.nextDeadlineLocked(); hasNext && (!hadPrev || next.Before(prev)) {
 		w.signalLocked()
@@ -154,7 +184,7 @@ func (w *mailboxReconcileWake) nextDeadline() (time.Time, bool) {
 	defer w.mu.Unlock()
 	return w.nextDeadlineLocked()
 }
-func (w *mailboxReconcileWake) drain(now time.Time) (bool, bool, []string, bool) {
+func (w *mailboxReconcileWake) drainScopes(now time.Time) (bool, bool, reportTargets, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	startup := !w.startupAt.IsZero() && !now.Before(w.startupAt)
@@ -173,39 +203,61 @@ func (w *mailboxReconcileWake) drain(now time.Time) (bool, bool, []string, bool)
 	if w.unchecked {
 		w.retryUncheckedAt = time.Time{}
 	}
-	for id, at := range w.retryParents {
+	for key, at := range w.retryParents {
 		if !now.Before(at) {
 			if w.parents == nil {
-				w.parents = make(map[string]struct{})
+				w.parents = make(reportTargets)
 			}
-			w.parents[id] = struct{}{}
-			delete(w.retryParents, id)
+			if key.child == "" {
+				w.parents.addFull(key.parent)
+			} else {
+				w.parents.addChild(key.parent, key.child)
+			}
+			delete(w.retryParents, key)
 		}
-	}
-	for id := range w.parents {
-		delete(w.retryParents, id)
 	}
 	if len(w.retryParents) == 0 {
 		w.retryParents = nil
 	}
 	questions, unchecked := w.questions, w.unchecked
-	parents := make([]string, 0, len(w.parents))
-	for id := range w.parents {
-		parents = append(parents, id)
-	}
+	parents := w.parents
 	w.questions, w.unchecked, w.parents = false, false, nil
 	return questions, unchecked, parents, startup
 }
 
+func (w *mailboxReconcileWake) wakeChild(parent, child string) {
+	w.mu.Lock()
+	if w.parents == nil {
+		w.parents = make(reportTargets)
+	}
+	w.parents.addChild(parent, child)
+	w.signalLocked()
+	w.mu.Unlock()
+}
+func (w *mailboxReconcileWake) scheduleChildAt(at time.Time, parent, child string) {
+	if parent == "" || child == "" {
+		return
+	}
+	w.mu.Lock()
+	prev, hadPrev := w.nextDeadlineLocked()
+	if w.retryParents == nil {
+		w.retryParents = make(map[reportRetryKey]time.Time)
+	}
+	key := reportRetryKey{parent, child}
+	w.retryParents[key] = earlierDeadline(w.retryParents[key], normalizeDeadline(at))
+	if next, ok := w.nextDeadlineLocked(); ok && (!hadPrev || next.Before(prev)) {
+		w.signalLocked()
+	}
+	w.mu.Unlock()
+}
+
 func (r *RuntimeState) wakeMailboxSessionLocked(owner *runtimeStateOwner, id string) {
-	var result []string
 	if _, ok := owner.indexes.reportParents.Get(id); ok {
-		result = append(result, id)
+		r.mailboxWake.wakeParents(id)
 	}
 	if relation := owner.controller().State.Subagents.GetShared(id); relation != nil {
-		result = append(result, relation.ParentSessionID)
+		r.mailboxWake.wakeChild(relation.ParentSessionID, id)
 	}
-	r.mailboxWake.wakeParents(result...)
 }
 
 func (r *RuntimeState) wakeMailboxChildParent(id string) {
@@ -218,9 +270,9 @@ func (r *RuntimeState) wakeMailboxChildParent(id string) {
 	})
 }
 
-func (r *RuntimeState) ScheduleMailboxRecheck(at time.Time, parent string) {
+func (r *RuntimeState) ScheduleMailboxRecheck(at time.Time, parent, child string) {
 	if r != nil {
-		r.mailboxWake.scheduleRetryAt(at, false, false, parent)
+		r.mailboxWake.scheduleChildAt(at, parent, child)
 	}
 }
 
@@ -417,16 +469,17 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 			return nil
 		}
 
+		var changedTargets []string
 		var deliveryTargets []string
 		fullDelivery := false
 		if outbox {
-			reconcileMailboxTargets(ctx, state, stop, store.DrainChangedMailboxTargets())
+			changedTargets = store.DrainChangedMailboxTargets()
 			deliveryTargets, fullDelivery = store.DrainMailboxDeliveryWake()
 			if store.DrainSubagentQuestionsChanged() {
 				state.mailboxWake.wakeQuestions()
 			}
 		}
-		questions, unchecked, parents, retryStartup := state.mailboxWake.drain(time.Now())
+		questions, unchecked, parents, retryStartup := state.mailboxWake.drainScopes(time.Now())
 		if retryStartup {
 			startup()
 		}
@@ -442,9 +495,15 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 				slog.Warn("report reconciliation listing failed", "error", err)
 				state.mailboxWake.scheduleRetry(workerSweep, false, true)
 			} else {
-				parents = append(parents, changed...)
+				if parents == nil {
+					parents = make(reportTargets)
+				}
+				for _, parent := range changed {
+					parents.addFull(parent)
+				}
 			}
 		}
+		parents = addChangedMailboxReportTargets(state, parents, changedTargets)
 		reconcileMailboxParents(ctx, state, stop, parents)
 		if delivery {
 			sweep.fired()
@@ -479,49 +538,64 @@ func nextDeliveryQuery(delivery, fullWake, hadErr bool, wakeTargets []string, re
 	return slices.Compact(slices.Sorted(slices.Values(targets))), false, true
 }
 
-func reconcileMailboxParents(ctx context.Context, state *RuntimeState, stop context.Context, parents []string) {
-	parents = slices.Compact(slices.Sorted(slices.Values(parents)))
-	for _, parent := range parents {
+func reconcileMailboxParents(ctx context.Context, state *RuntimeState, stop context.Context, parents reportTargets) {
+	for _, parent := range slices.Sorted(maps.Keys(parents)) {
+		target := parents[parent]
 		if stop.Err() != nil {
 			return
 		}
-		if err := state.reconcileParentReports(ctx, parent); err != nil {
+		var err error
+		if target.full {
+			err = state.reconcileParentReports(ctx, parent)
+		} else {
+			if backend := state.quotaReportBackend(); backend != nil {
+				_, err = backend.reconcileChildrenScope(ctx, parent, true, slices.Collect(maps.Keys(target.children))...)
+			}
+		}
+		if err != nil {
 			var connecting *delegationQueueConnecting
 			if !errors.As(err, &connecting) {
 				slog.Warn("parent report reconciliation failed; retrying", "parent_session_id", parent, "error", errorChainText(err))
-				state.mailboxWake.scheduleRetry(workerSweep, false, false, parent)
+				if target.full {
+					state.mailboxWake.scheduleRetry(workerSweep, false, false, parent)
+				} else {
+					for child := range target.children {
+						state.mailboxWake.scheduleChildAt(time.Now().Add(workerSweep), parent, child)
+					}
+				}
 			}
 		}
 	}
 }
 
-// Mailbox changes name their target, so unrelated sessions do not trigger
-// report reconciliation.
-func reconcileMailboxTargets(ctx context.Context, state *RuntimeState, stop context.Context, targets []string) {
+// Mailbox and report-source notifications name the session whose own rows
+// changed. Report reconciliation reads a child's rows (and, for an orchestrator
+// child, its children and pending sub-agent reports), so a parent's own inbox
+// or turn updates never require rechecking all of its children; close-hold and
+// worker delegation-queue changes wake the parent directly.
+func addChangedMailboxReportTargets(state *RuntimeState, parents reportTargets, targets []string) reportTargets {
 	if len(targets) == 0 || state == nil || state.ownerField == nil {
-		return
+		return parents
 	}
 	committed, _ := store.WriterCommittedState()
-	parents := withOwner(state, func(owner *runtimeStateOwner) []string {
-		var parents []string
+	return withOwner(state, func(owner *runtimeStateOwner) reportTargets {
 		subagents := owner.controller().State.Subagents
 		if committed != nil {
 			subagents = committed.State.Subagents
 		}
 		for _, id := range targets {
-			if _, ok := owner.indexes.reportParents.Get(id); ok {
-				parents = append(parents, id)
-			}
 			if relation := subagents.GetShared(id); relation != nil {
-				parents = append(parents, relation.ParentSessionID)
+				if parents == nil {
+					parents = make(reportTargets)
+				}
+				parents.addChild(relation.ParentSessionID, id)
 				if grandparent := subagents.GetShared(relation.ParentSessionID); grandparent != nil {
-					parents = append(parents, grandparent.ParentSessionID)
+					parents.addChild(grandparent.ParentSessionID, relation.ParentSessionID)
 				}
 			}
 		}
-		return slices.Compact(slices.Sorted(slices.Values(parents)))
+		return parents
 	})
-	reconcileMailboxParents(ctx, state, stop, parents)
 }
 
 // mailboxBlocking runs work on a blocking task. The first error is the work's

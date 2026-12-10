@@ -52,7 +52,7 @@ export function LoginView({ notice }: { notice?: string }) {
         )}
         <p className="text-sm text-muted">
           {before}
-          <code className="rounded bg-raised px-1 py-0.5">mj daemon status</code>
+          <code className="rounded bg-raised px-1 py-0.5">mj daemon status</code> {/* l10n-ignore: the command a person types */}
           {after}
         </p>
         <label className="flex flex-col gap-1.5 text-sm font-medium">

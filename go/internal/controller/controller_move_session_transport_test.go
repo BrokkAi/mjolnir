@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -45,13 +44,6 @@ func transportSSHBare(destination string) core.TargetsTargetLocator {
 func transportSHA256(payload []byte) string {
 	sum := sha256.Sum256(payload)
 	return core.LowerHex(sum[:])
-}
-
-func skipOnWindowsBash(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("#1297: runs bash on the controller")
-	}
 }
 
 func transportWrite(t *testing.T, path string, data []byte) {
@@ -91,7 +83,6 @@ func TestPreviewRouteIsReadOnlyAndClassifiesSameVsCrossHost(t *testing.T) {
 }
 
 func TestSameHostPipeTransfersOver128KiBAndVerifiesSha256(t *testing.T) {
-	skipOnWindowsBash(t)
 	dir := t.TempDir()
 	srcArchive := filepath.Join(dir, "src.hel.zip")
 	dstArchive := filepath.Join(dir, "dst/dst.hel.zip")
@@ -146,7 +137,6 @@ func (p twoHostLocalStreamPipe) PipeCaptureStdout(source *core.CommandSpec, dest
 }
 
 func TestDaemonStreamFallbackTransfersOver128KiBWithZeroDaemonDiskFiles(t *testing.T) {
-	skipOnWindowsBash(t)
 	dir := t.TempDir()
 	srcArchive := filepath.Join(dir, "src.hel.zip")
 	dstArchive := filepath.Join(dir, "dst.hel.zip")
@@ -332,7 +322,6 @@ func TestSshNitroUsesMicrovmEngineShellWords(t *testing.T) {
 }
 
 func TestProcessStreamPipeAppliesEnvCwdAndRemoteSpecsCarrySshSession(t *testing.T) {
-	skipOnWindowsBash(t)
 	dir := t.TempDir()
 	dstFile := filepath.Join(dir, "env-out.txt")
 

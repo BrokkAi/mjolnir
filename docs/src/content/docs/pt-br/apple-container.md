@@ -42,8 +42,8 @@ O destino aceita os campos comuns de contêiner:
 | `image` | não | Imagem Linux usada para cada nova sessão; o padrão é `ghcr.io/brokkai/mjolnir/session-base:latest`, a imagem de sessão padrão do Mjolnir, baseada no Ubuntu 24.04, com o Node.js e os harness de agente pré-instalados em versões fixadas. |
 | `pull_policy` | não | `auto` (padrão), `always`, `newer`, `missing` ou `never`. |
 | `platform` | não | Plataforma explícita da imagem, quando a seleção do ambiente de execução precisa dela. |
-| `cpus` | não | Valor de CPU de reserva do backend quando uma inicialização pela API omite uma alocação por sessão. |
-| `memory` | não | Valor de memória de reserva do backend quando uma inicialização pela API omite uma alocação por sessão. |
+| `cpus` | não | Valor alternativo de CPU do backend quando uma inicialização pela API omite uma alocação por sessão. |
+| `memory` | não | Valor alternativo de memória do backend quando uma inicialização pela API omite uma alocação por sessão. |
 | `environment` | não | Variáveis de ambiente adicionadas dentro do contêiner. |
 
 O Apple container não aceita a substituição `workspace_storage` do Podman. Cada
@@ -54,7 +54,7 @@ O assistente de nova sessão da TUI não usa `cpus` e `memory` como seleção
 inicial. Ele começa com a alocação memorizada para o Mac ou, quando nenhuma foi
 memorizada, com a base de 4 CPUs/8 GiB. Selecionar **Salvar como dimensionamento
 padrão** armazena o padrão escolhido por host. A alocação por sessão selecionada
-tem precedência sobre esses valores de reserva do backend definidos no destino.
+tem precedência sobre esses valores alternativos do backend definidos no destino.
 
 O Mjolnir calcula o orçamento dos Apple containers com base na CPU e na RAM
 físicas do Mac, e não em cada VM de forma independente. Ele reserva um quinto da
@@ -63,9 +63,9 @@ de que é dono. A interface informa a RAM restante efetiva: a compressão de
 memória e as páginas recuperáveis não contam como capacidade adicional. Uma
 inicialização que ultrapassaria esse orçamento de RAM é recusada, incluindo uma
 retomada ou uma movimentação para um destino do Apple container. As VMs da Apple
-não devolvem ao macOS a memória liberada. Uma alocação excessiva de CPU gera um
+não devolvem ao macOS a memória liberada. Uma sobrealocação de CPU gera um
 aviso, e a inicialização prossegue. O Docker e o Podman no mesmo Mac também
-permitem alocar RAM em excesso, com um aviso. O Mjolnir nunca para uma sessão
+permitem a sobrealocação de RAM, com um aviso. O Mjolnir nunca para uma sessão
 automaticamente para liberar espaço.
 
 O Apple container participa do download de imagens em segundo plano do daemon,
@@ -133,7 +133,7 @@ regras de [ponto de controle verificado e retomada em um destino
 novo](/pt-br/durability/) dos outros destinos isolados se aplicam.
 
 Consulte [Destinos de contêiner](/pt-br/containers/) para a atualização de
-imagens, o cache de clones, os anexos, as credenciais e o comportamento de
+imagens, o cache de clones, os diretórios anexados, as credenciais e o comportamento de
 recuperação comuns a todos os ambientes de execução de contêiner. Consulte
 [Imagens personalizadas](/pt-br/custom-images/) antes de substituir a imagem de
 agente de referência.

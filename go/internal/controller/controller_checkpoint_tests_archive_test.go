@@ -28,7 +28,7 @@ import (
 )
 
 func TestSuspendedArchiveSerializesCompactToolAndTerminalBodies(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}
@@ -282,7 +282,7 @@ func newRecordingExecutor() *recordingExecutor {
 // source environment before `DestinationOwns` commits.
 // Hard-won: live Move overflowed the default worker stack during relay sync.
 func TestACrossTargetMoveCaptureKeepsTheSourceTargetAndPreservesSessionCheckpoint(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, "MJ_TEST_IN_PLACE_CLOSE_CHILD", func(test *targets.IsolatedTest, root string) {
 		test.Env(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion)).
 			// Checkpoint-only mode advances lifecycle commands without an ACP harness.

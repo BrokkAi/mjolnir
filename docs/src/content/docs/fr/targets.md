@@ -1,7 +1,7 @@
 ---
 title: Cibles
 description: Comparer les cibles d'exécution locales, conteneur, SSH et AWS, et choisir le bon modèle d'isolation, de projet, de ressources et de cycle de vie.
-sourceHash: "16e33c9e7aa4"
+sourceHash: "33ab8f4a008f"
 ---
 
 Un environnement d'exécution est un modèle d'exécution nommé sous
@@ -33,7 +33,9 @@ s'exécuter :
   il arrive à la place, à côté d'une ligne qui indique où s'exécute la session ;
 - dans la palette de commandes (**Ajouter une machine**) ;
 - dans l'interface web et l'application de bureau, sur la page Cibles et sous
-  la liste des cibles de Nouvelle session.
+  la liste des cibles de Nouvelle session ;
+- dans l'application de bureau, sous **Où s'exécutent les sessions** en bas de
+  la barre latérale et dans la fenêtre vide.
 
 La destination est tout ce dont Mjolnir a besoin. Il nomme la machine d'après
 l'hôte (`builder` pour `ubuntu@builder.example.com`) et renseigne l'hôte,
@@ -55,7 +57,7 @@ fois le problème corrigé.
 Enregistrez, et les nouveaux environnements d'exécution apparaissent dans le
 volet Cibles et dans les assistants. Un assistant que vous avez quitté pour
 ajouter la machine se rouvre à son étape de cible ; dans l'interface web et
-l'application de bureau, **Retour à Nouvelle session** ou **Retour à Cibles**
+l'application de bureau, **Retour à Nouvelle session** ou **Retour aux Cibles**
 vous y ramène une fois la machine enregistrée. Chaque fois que la configuration
 gagne une machine, par l'un de ces moyens ou par une modification de
 `config.toml`, le démon lui demande en arrière-plan ce qu'elle exécute, et un
@@ -67,7 +69,12 @@ Installez Podman ou Docker (ou Apple container sur macOS 26 avec Apple silicon).
 Mjolnir trouve le moteur lors de sa prochaine vérification et liste un
 environnement d'exécution pour lui ; rien n'est à configurer. D'ici là,
 l'assistant de nouvelle session et la page Cibles indiquent qu'aucun moteur de
-conteneurs n'a été trouvé ici et qu'il suffit d'en installer un. **prefix+s Paramètres →
+conteneurs n'a été trouvé ici et qu'il suffit d'en installer un. **Détecter les environnements d'exécution**
+interroge à la fois cet ordinateur et chaque machine, ajoute ce que chacun
+exécute désormais et indique pourquoi il a laissé quelque chose de côté. Il se
+trouve dans **Paramètres → Environnements d'exécution** dans le terminal et
+l'interface web et, dans l'interface web et l'application de bureau, aussi sur
+la page Cibles et sous la liste des cibles de Nouvelle session. **prefix+s Paramètres →
 Environnements d'exécution** modifie l'image, la taille et les autorisations
 d'un environnement d'exécution, et permet d'en désactiver un.
 
@@ -122,9 +129,9 @@ conteneurs.
 | --- | --- | --- | --- | --- | --- | --- |
 | `bare` | `local` (machine contrôleur Linux ou macOS) | aucun | Répertoire local existant, éventuellement un clone Git isolé | non | géré par l'hôte | La machine et le répertoire choisi par l'utilisateur persistent ; un clone géré est archivé et retiré lors de la suspension. |
 | `bare` | une machine `ssh` (hôte Linux distant nommé) | aucun au-delà de l'hôte et du compte | Répertoire Git distant existant, éventuellement un clone isolé | non | géré par l'hôte | L'hôte et le répertoire choisi par l'utilisateur persistent ; le clone géré et les zones de préparation sont retirés lors de la suspension. |
-| `podman` | `local` (Linux ou WSL2) | conteneur rootless | Bundle | montages copy-on-write ou en lecture seule | CPU et mémoire | Le conteneur et le stockage de l'espace de travail sont supprimés après un arrêt vérifié. |
-| `podman` | une machine `ssh` Linux | conteneur rootless | Bundle | montages copy-on-write ou en lecture seule sur l'hôte distant | CPU et mémoire | Le conteneur distant et le stockage de l'espace de travail sont supprimés après un arrêt vérifié. |
-| `docker` | `local` avec un démon Docker Linux (y compris une VM sous macOS), ou une machine `ssh` | conteneur Docker | Bundle | vues OverlayFS copy-on-write ou en lecture seule | CPU et mémoire | Le conteneur et le volume d'espace de travail géré sont supprimés après un arrêt vérifié. |
+| `podman` | `local` (Linux ou WSL2) | conteneur sans root | Bundle | montages en copie sur écriture ou en lecture seule | CPU et mémoire | Le conteneur et le stockage de l'espace de travail sont supprimés après un arrêt vérifié. |
+| `podman` | une machine `ssh` Linux | conteneur sans root | Bundle | montages en copie sur écriture ou en lecture seule sur l'hôte distant | CPU et mémoire | Le conteneur distant et le stockage de l'espace de travail sont supprimés après un arrêt vérifié. |
+| `docker` | `local` avec un démon Docker Linux (y compris une VM sous macOS), ou une machine `ssh` | conteneur Docker | Bundle | vues OverlayFS en copie sur écriture ou en lecture seule | CPU et mémoire | Le conteneur et le volume d'espace de travail géré sont supprimés après un arrêt vérifié. |
 | `apple-container` | `local` (macOS 26+ avec Apple silicon) | VM Apple container | Bundle | montages en lecture seule | CPU et mémoire | Le conteneur est supprimé après un arrêt vérifié. |
 | `apple-container` | une machine `ssh` (macOS 26+ avec Apple silicon) | VM Apple container sur le Mac distant | Bundle | montages en lecture seule sur l'hôte distant | CPU et mémoire | Le conteneur distant est supprimé après un arrêt vérifié. |
 
@@ -196,8 +203,8 @@ isolation ou `yolo`.
 Un environnement d'exécution bare choisit un répertoire de projet absolu
 existant plutôt qu'un bundle. Un environnement d'exécution bare local accepte un
 simple dossier ; un environnement d'exécution bare SSH exige un projet Git. Les
-environnements d'exécution bare n'acceptent ni attachements de répertoires
-supplémentaires ni dimensionnement des ressources de conteneur.
+environnements d'exécution bare n'acceptent ni répertoires supplémentaires
+attachés ni dimensionnement des ressources de conteneur.
 
 Sur `local`, ce répertoire n'a pas besoin d'être une copie de travail Git, Git
 n'a pas besoin d'être installé, et un nouveau dépôt n'a pas besoin de son premier
@@ -291,7 +298,7 @@ installation Node.js compatible de l'hôte ; DSH exige Node.js 24.9 ou une
 version plus récente, et Mjolnir fournit un Node.js 24.22.1 géré si nécessaire.
 Kimi, Grok, Muse et OpenCode s'installent à partir d'artefacts téléchargés par
 Mjolnir et vérifiés par somme de contrôle ; ils ne nécessitent ni `curl`, ni
-`tar`, ni installateur d'éditeur basé sur un shell. Mjolnir n'utilise jamais
+`tar`, ni programme d'installation d'éditeur basé sur un shell. Mjolnir n'utilise jamais
 sudo pour ajouter ces prérequis et ne se rabat jamais sur un autre exécutable de
 harness trouvé dans le `PATH` distant.
 
@@ -325,7 +332,7 @@ sa plateforme. Consultez [Cibles conteneur](/fr/containers/) et
 kind = "podman"
 ```
 
-Podman rootless 4.0 ou plus récent s'exécute sous Linux ou WSL2. C'est le seul
+Podman sans root 4.0 ou plus récent s'exécute sous Linux ou WSL2. C'est le seul
 environnement d'exécution dont le support de l'espace de travail est
 configurable : un volume nommé par défaut, la couche du conteneur, ou un chemin
 de l'hôte géré via un utilitaire fourni par l'opérateur. Une machine en mode
@@ -414,8 +421,8 @@ de cycle de vie.
 
 ## Bundles, clones et racines d'espace de travail
 
-Les cibles gérées — Podman, Docker, Apple Container, SSH Podman, SSH Docker,
-Apple Container via SSH — clonent un bundle configuré dans un nouvel espace de
+Les cibles gérées — Podman, Docker, Apple container, SSH Podman, SSH Docker,
+Apple container via SSH — clonent un bundle configuré dans un nouvel espace de
 travail de session. `primary_repo` est le répertoire de travail de l'agent et
 chaque autre dépôt est une racine d'espace de travail ACP supplémentaire. Chaque
 dépôt clone la branche par défaut de son dépôt distant réseau de fetch. Un
@@ -449,7 +456,7 @@ dépôts, l'état modifié, le cache Git et la mémoire de projet.
 ## Répertoires supplémentaires
 
 Les parcours de nouvelle session et de reprise du terminal peuvent attacher des
-répertoires qui ne font pas partie du bundle. Chaque attachement a une source
+répertoires qui ne font pas partie du bundle. Chaque répertoire attaché a une source
 absolue, une destination absolue unique et sûre, et un choix de lecture seule.
 La destination par défaut est `/mnt/<source-name>`.
 
@@ -457,18 +464,18 @@ La destination par défaut est `/mnt/<source-name>`.
 | --- | --- | --- |
 | Podman local | Hôte contrôleur | Vue en surcouche isolée de Podman. |
 | Docker local | Hôte contrôleur | Volume OverlayFS géré. |
-| Apple Container | Hôte contrôleur | Rétrogradée en lecture seule. |
+| Apple container | Hôte contrôleur | Rétrogradée en lecture seule. |
 | SSH Podman | Hôte de conteneurs distant | Vue en surcouche isolée de Podman. |
 | Bare local/SSH | — | Non prise en charge. |
 
 Pour Podman et Docker, les systèmes de fichiers NFS, SMB, FUSE, de la famille
 FAT et les surcouches existantes ne peuvent pas héberger sans risque la
-surcouche demandée. Mjolnir les détecte et force l'attachement en lecture seule,
+surcouche demandée. Mjolnir les détecte et force le répertoire attaché en lecture seule,
 en indiquant la raison. Les sources doivent être des chemins de répertoire
 absolus, et les destinations des chemins absolus uniques et sûrs, sans remontée
 vers le répertoire parent.
 
-Les attachements sont un état par session dans `mj.sqlite3`, et non des champs
+Les répertoires attachés sont un état par session dans `mj.sqlite3`, et non des champs
 de cible dans `config.toml`. Ils peuvent être modifiés pour le prochain
 environnement créé explicitement via la
 palette de commandes (**prefix+:**) → **Paramètres du conteneur** là où c'est
@@ -499,9 +506,9 @@ imposée par Mjolnir.
 
 Ces choix sont des contrôles de capacité. Mjolnir additionne les limites de CPU
 et de mémoire des conteneurs actifs qui partagent un hôte physique, en réservant
-un cinquième de la RAM physique (au moins 2 GiB) au système d'exploitation. Un
-surengagement du CPU produit toujours un avertissement et le lancement se
-poursuit. Un surengagement de la RAM se poursuit lui aussi avec un avertissement
+un cinquième de la RAM physique (au moins 2 GiB) au système d'exploitation. Une
+surallocation du CPU produit toujours un avertissement et le lancement se
+poursuit. Une surallocation de la RAM se poursuit elle aussi avec un avertissement
 pour Docker et Podman : les limites cgroup sont des plafonds qu'un conteneur
 inactif n'utilise pas. Seules les cibles `container` d'Apple traitent la RAM
 comme un engagement ferme, car leurs VM ne rendent pas la mémoire libérée à
@@ -527,7 +534,7 @@ inchangés. Les nouvelles sessions utilisent l'image actualisée ; les sessions
 existantes nécessitent **Mettre à niveau le conteneur et redémarrer…** et un
 acquittement explicite de la perte de la couche inscriptible. Redémarrer
 conserve le conteneur et le système de fichiers actuels. Avec `auto`, les
-références par condensé restent épinglées et les tags versionnés restent en
+références par digest restent épinglées et les tags versionnés restent en
 cache : le démon télécharge l'une ou l'autre une seule fois si l'hôte ne l'a
 pas, puis vérifie seulement qu'elle est toujours présente. Une image
 `localhost/` ou `local/` ne peut pas être téléchargée depuis un registre : une

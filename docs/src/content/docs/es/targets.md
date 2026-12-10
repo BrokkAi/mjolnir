@@ -1,13 +1,13 @@
 ---
 title: Destinos
 description: Comparar los destinos de ejecución locales, de contenedor, SSH y AWS, y elegir el modelo adecuado de aislamiento, proyecto, recursos y ciclo de vida.
-sourceHash: "16e33c9e7aa4"
+sourceHash: "33ab8f4a008f"
 ---
 
 Un entorno de ejecución es una plantilla de ejecución con nombre en
 `[targets.<id>]`, y nombra la máquina en la que se ejecuta, definida en
 `[machines.<id>]`. Una sesión combina un [perfil](/es/profiles/), un destino y
-un [bundle](/es/workspaces-bundles/#bundles-define-managed-projects) configurado
+un [bundle](/es/workspaces-bundles/#los-bundles-definen-proyectos-gestionados) configurado
 o un directorio de proyecto existente. El destino decide dónde se ejecuta el
 trabajo, qué aislamiento contiene las acciones sin restricciones del agente,
 cómo se crea el espacio de trabajo y qué se elimina tras una detención
@@ -32,7 +32,9 @@ máquina** está en cada lugar que muestra dónde puede ejecutarse una sesión:
   línea que indica dónde se ejecuta la sesión;
 - en la paleta de comandos (**Agregar una máquina**);
 - en la interfaz web y la aplicación de escritorio, en la página Destinos y bajo
-  la lista de destinos de Nueva sesión.
+  la lista de destinos de Nueva sesión;
+- en la aplicación de escritorio, bajo **Dónde se ejecutan las sesiones** al
+  final de la barra lateral y en la ventana vacía.
 
 La dirección es todo lo que Mjolnir necesita. Pone a la máquina el nombre del
 host (`builder` para `ubuntu@builder.example.com`) y rellena el host, el
@@ -65,7 +67,12 @@ Instala Podman o Docker (o Apple container en macOS 26 con Apple silicon).
 Mjolnir encuentra el motor en su siguiente comprobación y lista un entorno de
 ejecución para él; no hay nada que configurar. Hasta entonces, el asistente de
 nueva sesión y la página Destinos indican que no se encontró ningún motor de
-contenedores aquí y que basta con instalar uno. **prefix+s
+contenedores aquí y que basta con instalar uno. **Detectar entornos de
+ejecución** pregunta a la vez a este equipo y a cada máquina, agrega lo que cada
+uno ejecuta ahora e indica por qué dejó algo fuera. Está en **Configuración →
+Entornos de ejecución** en el terminal y en la interfaz web, y en la interfaz
+web y la aplicación de escritorio también en la página Destinos y bajo la lista
+de destinos de Nueva sesión. **prefix+s
 Configuración → Entornos de ejecución** cambia la imagen, el tamaño y los
 permisos de un entorno de ejecución, y lo desactiva.
 
@@ -102,9 +109,9 @@ machine = "builder"
 
 Configuración → Entornos de ejecución tiene la misma casilla Activado. Un
 entorno de ejecución desactivado se omite de todos los selectores y lo rechazan
-el lanzamiento, la reanudación y el traslado; las sesiones que ya están en él
-siguen en ejecución. **prefix+shift+r** en el tablero actualiza la capacidad de
-los hosts y vuelve a comprobar lo que hay. También lo hace **Actualizar** en el
+el inicio, la reanudación y el traslado; las sesiones que ya están en él
+siguen en ejecución. **prefix+shift+r** en el tablero refresca la capacidad de
+los hosts y vuelve a comprobar lo que hay. También lo hace **Refrescar** en el
 menú bajo el título Destinos del tablero (haz clic en el título, o pulsa `.`
 mientras el panel tiene el foco). En ese mismo menú, **Agregar una máquina…**
 pide la dirección SSH de una máquina nueva, **Entornos de ejecución…** abre
@@ -174,7 +181,7 @@ revisión con el sandbox activado.
 Codex, Claude Code, Grok Build, Muse Code y Antigravity llevan su propio
 guardián a los destinos sin aislamiento. El guardián de Claude Code es su modo
 Auto, salvo que el perfil establezca
-[`claude_permission_mode`](/es/profiles/#choose-claudes-permission-mode)
+[`claude_permission_mode`](/es/profiles/#elegir-el-modo-de-permisos-de-claude)
 en Accept edits o Manual. Kimi Code pregunta antes de usar herramientas según
 sus reglas de permisos, OpenCode pregunta antes de cada llamada a herramienta
 que pueda llegar fuera del espacio de trabajo (un hook que agrega Mjolnir; el
@@ -403,8 +410,8 @@ ciclo de vida.
 
 ## Bundles, clones y raíces del espacio de trabajo
 
-Los destinos gestionados —Podman, Docker, Apple Container, Podman por SSH,
-Docker por SSH, Apple Container por SSH— clonan un bundle configurado en un
+Los destinos gestionados —Podman, Docker, Apple container, Podman por SSH,
+Docker por SSH, Apple container por SSH— clonan un bundle configurado en un
 nuevo espacio de trabajo de sesión. `primary_repo` es el directorio de trabajo
 del agente y cada uno de los demás repositorios es una raíz adicional del
 espacio de trabajo de ACP. Cada repositorio clona la rama predeterminada de su
@@ -420,7 +427,7 @@ contiene el historial que el archivo necesita.
 Una sesión local puede moverse o reanudarse en sentido contrario, en un destino
 aislado, cuando su copia de trabajo es una copia de trabajo de Git completa en
 esta máquina con un remoto de red (`https` o `ssh`). El destino clona ese remoto
-y los commits sin push, los archivos preparados, no preparados y sin seguimiento
+y los commits sin push, los archivos preparados, sin preparar y sin seguimiento
 de la sesión se restauran sobre el clon. Una copia de trabajo sin remoto de red
 solo puede usarse con bare: agrega un remoto (`git remote add
 origin <url>`) o sigue reanudando en un destino bare. Un subdirectorio de una
@@ -446,7 +453,7 @@ solo lectura. La ruta de destino predeterminada es `/mnt/<source-name>`.
 | --- | --- | --- |
 | Podman local | Host controlador | Vista superpuesta aislada de Podman. |
 | Docker local | Host controlador | Volumen OverlayFS gestionado. |
-| Apple Container | Host controlador | Pasa a solo lectura. |
+| Apple container | Host controlador | Pasa a solo lectura. |
 | Podman por SSH | Host de contenedores remoto | Vista superpuesta aislada de Podman. |
 | Bare local/SSH | — | No compatible. |
 
@@ -470,10 +477,10 @@ ejecuta `mj hosts` (consulta la [referencia de la CLI](/es/cli-reference/)); el
 panel Destinos muestra las mismas cifras.
 
 Los valores `cpus` y `memory` de un destino de contenedor son valores de reserva
-del backend para las solicitudes de lanzamiento que no aportan una asignación
+del backend para las solicitudes de inicio que no aportan una asignación
 por sesión. El asistente del terminal no parte de ellos: empieza con el tamaño
 recordado para ese host físico o con una base de 4 CPU y 8 GiB. Marcar
-**Guardar como tamaño predeterminado** en una sesión nueva convierte la elección
+**Guardar como dimensionamiento predeterminado** en una sesión nueva convierte la elección
 de esa sesión en el tamaño recordado para el host. El tamaño mínimo aceptado es
 de 2 CPU y 4 GiB. La elección por sesión prevalece sobre el valor de reserva.
 Más adelante, **Configuración del contenedor** edita la misma asignación en CPU
@@ -488,14 +495,14 @@ usan el host directamente y no tienen límite de recursos de Mjolnir.
 Estas elecciones son controles de capacidad. Mjolnir suma los límites de CPU y
 memoria de los contenedores activos que comparten un host físico y reserva una
 quinta parte de la RAM física (al menos 2 GiB) para el sistema operativo. La
-sobreasignación de CPU siempre produce una advertencia y el lanzamiento
+sobreasignación de CPU siempre produce una advertencia y el inicio
 continúa. La sobreasignación de RAM también continúa con una advertencia en
 Docker y Podman: los límites de cgroup son techos que un
 contenedor inactivo no usa. Solo los destinos `container` de Apple tratan la RAM
 como un compromiso firme, porque sus VM no devuelven a macOS la memoria
 liberada. En esos destinos, la compresión, el swap y la memoria recuperable no
 aumentan el presupuesto; un presupuesto no disponible o incompleto rechaza el
-lanzamiento. Crear, reanudar y mover comparten esta política. Mjolnir nunca
+inicio. Crear, reanudar y mover comparten esta política. Mjolnir nunca
 detiene ni suspende sesiones automáticamente.
 
 ## Política de descarga de imágenes
@@ -504,14 +511,14 @@ El `pull_policy` de los contenedores acepta:
 
 | Valor | Comportamiento al lanzar |
 | --- | --- |
-| `auto` | Usar la imagen existente. Una imagen que falta se descarga cuando arranca el daemon; las etiquetas móviles elegibles también se actualizan cada hora. Apple la resuelve durante el aprovisionamiento. |
-| `always` | Actualizar durante el lanzamiento. |
-| `newer` | Actualizar cuando el entorno de ejecución admite una comprobación de solo versiones más recientes; Docker lo trata como `always`. |
+| `auto` | Usar la imagen existente. Una imagen que falta se descarga cuando arranca el daemon; las etiquetas móviles elegibles también se refrescan cada hora. Apple la resuelve durante el aprovisionamiento. |
+| `always` | Refrescar durante el inicio. |
+| `newer` | Refrescar cuando el entorno de ejecución admite una comprobación de solo versiones más recientes; Docker lo trata como `always`. |
 | `missing` | Descargar solo si no está. |
 | `never` | No descargar nunca; fallar si no está. |
 
-Actualizar una imagen no cambia los contenedores en ejecución. Las sesiones
-nuevas usan la imagen actualizada; las existentes requieren
+Refrescar una imagen no cambia los contenedores en ejecución. Las sesiones
+nuevas usan la imagen refrescada; las existentes requieren
 **Actualizar el contenedor y reiniciar…** y la confirmación explícita de la
 pérdida de la capa escribible. Reiniciar conserva el contenedor y el sistema de
 archivos actuales. Con `auto`, las referencias por digest siguen fijadas y las
@@ -546,7 +553,7 @@ los registros de sesión del daemon solo guardan la referencia. Mjolnir lee el
 secreto cada vez que se lanza un worker y lo entrega al worker, al harness y a
 sus shells a través del `launch.json` privado de la sesión. Por tanto, un
 secreto que rotes surte efecto en el siguiente Reiniciar de la sesión, y una
-referencia que ya no se resuelve detiene ese lanzamiento con un error que la
+referencia que ya no se resuelve detiene ese inicio con un error que la
 nombra.
 
 Lo único a lo que no llega una entrada que procede de un secreto son los propios
@@ -562,4 +569,4 @@ conexión y almacenamiento. Usa la [Referencia de configuración](/es/configurat
 para todos los campos aceptados, los valores predeterminados exactos y las
 restricciones de validación. Usa [Solución de problemas](/es/troubleshooting/)
 cuando un destino parezca configurado pero falle su comprobación de doctor o su
-lanzamiento.
+inicio.

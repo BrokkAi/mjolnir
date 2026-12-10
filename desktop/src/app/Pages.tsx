@@ -5,7 +5,7 @@ import { routeTitle } from '@/components/shell/routeMeta';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { routeHash, useUiStore, type Route } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
-import { bridge, type ConnectionState } from './bridge';
+import { bridge, connectionName, type ConnectionState } from './bridge';
 import { Button, withElements } from './ui';
 
 // The web viewer's screens for everything that is not a conversation. They
@@ -109,7 +109,7 @@ export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
             <li key={item.id} className="flex items-center gap-2 px-3 py-2">
               <span className={`size-2 shrink-0 rounded-full ${item.id === state.activeId ? 'bg-ok' : 'border border-muted'}`} aria-hidden />
               <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{item.name}</span>
+                <span className="block truncate font-medium">{connectionName(item)}</span>
                 <span className="block truncate text-[11px] text-muted">{item.origin}</span>
               </span>
               {item.id === state.activeId ? (
@@ -131,12 +131,12 @@ export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
         <p className="mt-1 text-[12px] text-muted">
           {withElements(
             t('On that machine, %s prints the web viewer address and the viewer code. The address must be reachable from here; the code is asked for when you connect.'),
-            <code className="rounded bg-raised px-1">mj daemon status</code>,
+            <code className="rounded bg-raised px-1">mj daemon status</code>, // l10n-ignore: the command a person types
           )}
         </p>
         <div className="mt-2 grid grid-cols-2 gap-2">
           <input className={field} placeholder={t('Name, for example forge')} value={name} onChange={event => setName(event.target.value)} aria-label={t('Name')} />
-          <input className={field} placeholder="https://host.tailnet.ts.net:3765" value={url} onChange={event => setUrl(event.target.value)} aria-label={t('Address')} />
+          <input className={field} placeholder="https://host.tailnet.ts.net:3765" value={url} onChange={event => setUrl(event.target.value)} aria-label={t('Address')} /> {/* l10n-ignore: an example address, not words */}
         </div>
         {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
         <div className="mt-3 flex justify-end gap-2">

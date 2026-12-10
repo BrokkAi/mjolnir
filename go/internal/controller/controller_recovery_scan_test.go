@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -68,16 +67,9 @@ func resolveRecoveryWorkspaceID(markedWorkspaceID string) (string, error) {
 	return recovered.ID, nil
 }
 
-func skipWhenWindowsHasNoLocalBare(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
-	}
-}
-
 // Hard-won: 91163d55: failed orphan adoption became non-retryable instead of preserving ownership
 func TestAFailedAdoptionRecordsTheFailureAndStaysRetryable(t *testing.T) {
-	skipWhenWindowsHasNoLocalBare(t)
+	skipLocalBareOnWindows(t)
 	// MJ_DATA_DIR is process-global, so the database-backed half runs in
 	// an exact child test with its own data directory.
 	if !checkpointTestsInChild(t, failedAdoptionChild, func(test *targets.IsolatedTest, root string) {
@@ -184,7 +176,7 @@ func TestAFailedAdoptionRecordsTheFailureAndStaysRetryable(t *testing.T) {
 const recoveryWorkspaceChild = "MJ_TEST_RECOVERY_WORKSPACE_CHILD"
 
 func TestOrphanWorkspaceIdsAreReconciledBeforeAdoptionPersistence(t *testing.T) {
-	skipWhenWindowsHasNoLocalBare(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, recoveryWorkspaceChild, func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root)
 	}) {

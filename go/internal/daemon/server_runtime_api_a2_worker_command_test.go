@@ -14,7 +14,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,13 +46,6 @@ func localBareLayout(workerRoot string) controller.SessionExportLayout {
 	}
 }
 
-func skipWithoutUnix(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the worker stand-ins are shell scripts (cfg(unix))")
-	}
-}
-
 // controlStager is the `Stager` of these tests: it installs `script` as the
 // root's `hel-control` and counts how often it is asked.
 type controlStager struct {
@@ -83,7 +75,7 @@ func exportErrorReason(t *testing.T, err error) (string, bool) {
 }
 
 func TestAWorkerCommandAnOlderHelCannotServeRunsOnTheStagedControlWorker(t *testing.T) {
-	skipWithoutUnix(t)
+	skipLocalBareOnWindows(t)
 	run := func(controlScript string) (result []byte, staged int64, untouched bool, resultErr error) {
 		directory := t.TempDir()
 		workerRoot := filepath.Join(directory, workerCommandTestSession)
@@ -133,7 +125,7 @@ func TestAWorkerCommandAnOlderHelCannotServeRunsOnTheStagedControlWorker(t *test
 // reports 127 through its shell. Both mean the same thing, and both must
 // stage the current build's control worker beside the root and rerun.
 func TestAMissingHelIsRecoveredByStagingTheControlWorker(t *testing.T) {
-	skipWithoutUnix(t)
+	skipLocalBareOnWindows(t)
 	runCase := func(missingRoot bool, hel string) ([]byte, int64, error) {
 		directory := t.TempDir()
 		workerRoot := filepath.Join(directory, workerCommandTestSession)
@@ -190,7 +182,7 @@ func TestAMissingHelIsRecoveredByStagingTheControlWorker(t *testing.T) {
 // stage the control worker there and read through it, with a fresh spool for
 // the retried command.
 func TestAFetchFromARootWithoutHelStagesTheControlWorker(t *testing.T) {
-	skipWithoutUnix(t)
+	skipLocalBareOnWindows(t)
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
 	}
@@ -286,7 +278,7 @@ func TestReadLinesArgumentsCarryFetchRootsAndRange(t *testing.T) {
 // root's own `hel` untouched. A staged worker that still cannot serve it
 // surfaces the resume-to-upgrade refusal instead of looping.
 func TestReadLinesFromARootWithoutReadLinesStagesTheControlWorker(t *testing.T) {
-	skipWithoutUnix(t)
+	skipLocalBareOnWindows(t)
 	run := func(controlScript string) (result []byte, staged int64, untouched bool, resultErr error) {
 		directory := t.TempDir()
 		workerRoot := filepath.Join(directory, workerCommandTestSession)
@@ -350,7 +342,7 @@ func (noActorBackend) FindSession(context.Context, string) (*client.SessionHandl
 // A session in `Error` keeps its target and worker root but has no actor. A
 // renewed export token must land in that root rather than fail as unmanaged.
 func TestARenewedExportTokenLandsInARetainedRootWithoutALiveActor(t *testing.T) {
-	skipWithoutUnix(t)
+	skipLocalBareOnWindows(t)
 	directory := t.TempDir()
 	root := filepath.Join(directory, "workers", workerCommandTestSession)
 	if err := os.MkdirAll(root, 0o777); err != nil {
@@ -431,7 +423,7 @@ func TestAStoppedSessionsPatchExportReadsItsCheckpointEvenWithALocator(t *testin
 // at once rather than run on to its five-minute timeout.
 // Hard-won: review of b5c722d: dropped live export requests left their target Git/SSH subprocess running.
 func TestADroppedLiveExportRequestStopsItsWorkerCommand(t *testing.T) {
-	skipWithoutUnix(t)
+	skipLocalBareOnWindows(t)
 	directory := t.TempDir()
 	// The worker root is named for its session.
 	workerRoot := filepath.Join(directory, workerCommandTestSession)

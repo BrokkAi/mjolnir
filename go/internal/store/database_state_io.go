@@ -588,11 +588,21 @@ func readMountHistory(connection Queryer) (map[string][]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	seen := map[string]map[string]struct{}{}
 	for _, location := range catalog.Locations {
 		key := "project:" + location.Host
-		// PathBuf equality, as in Rust: `/p/` and `/p` are the same directory.
-		if !slices.ContainsFunc(history[key], func(existing string) bool { return core.HostPathEqual(existing, location.CheckoutRoot) }) {
+		paths, ok := seen[key]
+		if !ok {
+			paths = make(map[string]struct{}, len(history[key]))
+			for _, existing := range history[key] {
+				paths[core.HostPathKey(existing)] = struct{}{}
+			}
+			seen[key] = paths
+		}
+		pathKey := core.HostPathKey(location.CheckoutRoot)
+		if _, ok := paths[pathKey]; !ok {
 			history[key] = append(history[key], location.CheckoutRoot)
+			paths[pathKey] = struct{}{}
 		}
 	}
 	return history, nil

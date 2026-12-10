@@ -48,9 +48,6 @@ func publishedWorkspaceIDs(state *RuntimeState) []string {
 }
 
 func TestWorkspaceCloseRetainsHistoryDiscardsDraftsAndRefusesResumeRaces(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !workspaceCloseChild(t, "MJ_TEST_WORKSPACE_CLOSE_CHILD") {
 		return
 	}
@@ -172,9 +169,6 @@ func waitForGoroutineBlockedOnMutex(t *testing.T, function string) {
 }
 
 func TestWorkspaceFeedTracksNamesAndADelayedRefreshCannotRestoreADeletedTab(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !workspaceCloseChild(t, "MJ_TEST_WORKSPACE_FEED_CHILD") {
 		return
 	}
@@ -277,9 +271,6 @@ func (b *testBarrier) wait(ctx context.Context) error {
 }
 
 func TestWorkspaceCloseStopsIndependentSessionsConcurrentlyAndRetriesAfterANewCreate(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !workspaceCloseChild(t, "MJ_TEST_WORKSPACE_CLOSE_CONCURRENCY_CHILD") {
 		return
 	}
@@ -410,9 +401,6 @@ func dropStartedLifecycle(started startedLifecycle) {
 // stops, and neither is reported as a failure to retry; the answer is the
 // cancellation, and the workspace and its drafts stay.
 func TestACancelledWorkspaceCloseLetsCommittedStopsFinishAndReportsTheCancel(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !workspaceCloseChild(t, "MJ_TEST_CANCELLED_WORKSPACE_CLOSE_CHILD") {
 		return
 	}

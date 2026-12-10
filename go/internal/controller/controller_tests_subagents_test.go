@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -24,14 +23,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
-
-// subagentTestsLocalBare skips on Windows, as the Rust tests are ignored.
-func skipWithoutLocalBareFixture(t *testing.T, reason string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip(reason)
-	}
-}
 
 func mjolnirPolicy() *core.SubagentPolicy {
 	return &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: false}
@@ -97,7 +88,7 @@ func isolatedParent(t *testing.T, controller *Controller, project string, parent
 // into the same canonical store.
 // Hard-won: 1023368e708e: isolated-session children received an empty project-memory index.
 func TestASubagentOfAnIsolatedSessionSharesItsParentsProjectMemory(t *testing.T) {
-	skipWithoutLocalBareFixture(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
+	skipLocalBareOnWindows(t)
 	if !inRegistrationChild(t, "MJ_TEST_SUBAGENT_PROJECT_MEMORY_CHILD") {
 		return
 	}
@@ -202,7 +193,7 @@ func TestASubagentOfAnIsolatedSessionSharesItsParentsProjectMemory(t *testing.T)
 // never ran and is still delivered; one that started is not.
 // Hard-won: #1535: a Restart re-sent a finished sub-agent's assignment and froze its view.
 func TestALaunchDeliversAChildsAssignmentOnlyUntilItsHistoryShowsItStarted(t *testing.T) {
-	skipWithoutLocalBareFixture(t, "#1291: local bare fixture; a Windows controller runs no local bare sessions")
+	skipLocalBareOnWindows(t)
 	if !inRegistrationChild(t, "MJ_TEST_CHILD_ASSIGNMENT_ONCE_CHILD") {
 		return
 	}
@@ -497,7 +488,7 @@ func jsonSlicesEqual(left []json.RawMessage, right []json.RawMessage) bool {
 // its children inherit both flags. Project memory is absent while peer
 // messaging remains available regardless of the GitHub target opt-out.
 func TestASubagentOfAnOptedOutSessionGetsNoProjectMemoryAndNoGithubEvents(t *testing.T) {
-	skipWithoutLocalBareFixture(t, "#1291: local bare fixture; a Windows controller runs no local bare sessions")
+	skipLocalBareOnWindows(t)
 	if !inRegistrationChild(t, "MJ_TEST_SUBAGENT_OPT_OUT_CHILD") {
 		return
 	}
@@ -577,7 +568,7 @@ func TestASubagentOfAnOptedOutSessionGetsNoProjectMemoryAndNoGithubEvents(t *tes
 
 // Hard-won: 10e9fd277: managed children could not register their requested reviewer sessions.
 func TestReviewerChildrenUseTheResolvedProfileWithoutDelegationPolicyOrCapacity(t *testing.T) {
-	skipWithoutLocalBareFixture(t, "local bare target fixture")
+	skipLocalBareOnWindows(t)
 	if !inRegistrationChild(t, "MJ_TEST_REVIEWER_CHILD_REGISTRATION") {
 		return
 	}
@@ -829,7 +820,7 @@ func TestReviewerChildrenUseTheResolvedProfileWithoutDelegationPolicyOrCapacity(
 }
 
 func TestOrdinaryChildrenGetNoReviewToolsWhenTheParentReviews(t *testing.T) {
-	skipWithoutLocalBareFixture(t, "local bare target fixture")
+	skipLocalBareOnWindows(t)
 	if !inRegistrationChild(t, "MJ_TEST_CHILD_EFFECTIVE_REVIEW") {
 		return
 	}
@@ -858,5 +849,17 @@ func TestOrdinaryChildrenGetNoReviewToolsWhenTheParentReviews(t *testing.T) {
 	requireNoError(t, err)
 	if launch.ReviewTools() {
 		t.Fatal("a sub-agent never requests review, whatever its parent's choice")
+	}
+}
+
+// skipLocalBareOnWindows skips a test whose fixture records a local bare
+// session, a worker on the controller's own machine. A Windows controller
+// runs none (core.HostRunsWorkers), so the store refuses the fixture's
+// worker root there. #1291: the test runs on Windows once it has a second
+// placement on the stand-in container, as the park and fenced Move tests do.
+func skipLocalBareOnWindows(t *testing.T) {
+	t.Helper()
+	if !core.HostRunsWorkers {
+		t.Skip("#1291: records a local bare session, which a Windows controller does not run; needs the stand-in container placement")
 	}
 }

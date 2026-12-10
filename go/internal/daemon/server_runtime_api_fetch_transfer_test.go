@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -151,15 +150,7 @@ func sameHostLeftover(t *testing.T, scratch string) []string {
 	return names
 }
 
-func skipUnlessUnix(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
-}
-
 func TestSameHostFetchHandsThePayloadToTheStoreWithoutLeavingASpool(t *testing.T) {
-	skipUnlessUnix(t)
 	dir := t.TempDir()
 	// More than a pipe buffer, with bytes a text-mode copy would damage.
 	payload := make([]byte, 200_000)
@@ -215,7 +206,6 @@ func TestSameHostFetchHandsThePayloadToTheStoreWithoutLeavingASpool(t *testing.T
 }
 
 func TestSameHostFetchPassesARefusalThroughAndStopsOnAnyFailure(t *testing.T) {
-	skipUnlessUnix(t)
 	scratch := t.TempDir()
 	refused := runSameHostScript(t,
 		fmt.Sprintf("echo 'path is outside the export root'; exit %d", checkpoint.ExportRefusedExitCode),
@@ -247,7 +237,6 @@ func TestSameHostFetchPassesARefusalThroughAndStopsOnAnyFailure(t *testing.T) {
 }
 
 func TestSameHostFetchRejectsAShortOrMalformedSpoolBeforeStoring(t *testing.T) {
-	skipUnlessUnix(t)
 	dir := t.TempDir()
 	payload := filepath.Join(dir, "payload")
 	if err := os.WriteFile(payload, bytes.Repeat([]byte{7}, 100_000), 0o644); err != nil {
@@ -279,7 +268,6 @@ func TestSameHostFetchRejectsAShortOrMalformedSpoolBeforeStoring(t *testing.T) {
 }
 
 func TestHostWithoutPerlIsRefusedBeforeAnythingIsSpooledAndFallsBack(t *testing.T) {
-	skipUnlessUnix(t)
 	scratch := t.TempDir()
 	noTools := t.TempDir()
 	output := runSameHostScriptWithPath(t,

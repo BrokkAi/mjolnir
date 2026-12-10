@@ -8,7 +8,6 @@ package daemon
 import (
 	"context"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -115,9 +114,6 @@ func TestErrorSuspendNeverPersistsCloseIntent(t *testing.T) {
 // Repairing a session that borrows its parent's checkout fences the checkout's
 // owner and its siblings, the same set the registration gate is keyed by.
 func TestResolveSuspendBlockersOnABorrowerFencesItsSiblings(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -153,9 +149,6 @@ func TestResolveSuspendBlockersOnABorrowerFencesItsSiblings(t *testing.T) {
 // not refused otherwise (here it goes on and stops at the test store's missing
 // target).
 func TestResumingAStoppedBorrowerWaitsOutARepairOfItsWorkspace(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -245,9 +238,7 @@ func TestSuspendAndResumeOfAWindowsSessionAreRefusedBeforeAnyProbe(t *testing.T)
 }
 
 func TestParkedBorrowerCloseCommitsBeforeAcceptanceAndRespectsCancellation(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -319,9 +310,7 @@ func TestParkedBorrowerCloseCommitsBeforeAcceptanceAndRespectsCancellation(t *te
 }
 
 func TestParkedChildCloseRequestArbitratesCancellationBeforeDestroying(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -392,9 +381,7 @@ func TestParkedChildCloseRequestArbitratesCancellationBeforeDestroying(t *testin
 }
 
 func TestPermanentCloseReplayJoinsRecovery(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -547,9 +534,7 @@ func TestAttentionPruningRetriesWhenCloseHoldReleases(t *testing.T) {
 }
 
 func TestAttentionPersistentDurableFenceDoesNotSpin(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "attention_persistent_durable_fence_does_not_spin") {
 		return
 	}

@@ -6,7 +6,7 @@ sourceHash: "74097b8d8089"
 
 Mjolnir ejecuta su daemon en el host de forma predeterminada. Establecer
 `[daemon] runtime` en `docker` o `podman` es una opción que se activa
-expresamente y que traslada todo el daemon a un único contenedor de larga
+expresamente y que mueve todo el daemon a un único contenedor de larga
 duración.
 
 El contenedor es su propia máquina. Tiene una red y un espacio de nombres de PID

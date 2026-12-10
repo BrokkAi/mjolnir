@@ -43,23 +43,23 @@ remplace le pied de page. Chaque ligne de session a un bouton **⋯** pour ses a
 Les indications de raccourcis affichées dans le tableau de bord sont cliquables, y compris les raccourcis globaux
 du pied de page de la zone de saisie. L'aide prend en charge le défilement à la molette et un bouton **Fermer**.
 
-Ouvrez Paramètres (`prefix+s`) pour choisir Auto, Midnight (par défaut), Light,
-Darcula, High Contrast, High Contrast Light, Colorblind Dark, Colorblind Light,
+Ouvrez Paramètres (`prefix+s`) pour choisir Automatique, Minuit (par défaut), Clair,
+Darcula, Contraste élevé, Contraste élevé clair, Daltonien sombre, Daltonien clair,
 Catppuccin Mocha, Catppuccin Latte, Campbell, One Half Dark, One Half Light,
-Solarized Dark, Solarized Light, Terminal Dark, Terminal Light ou Monochrome.
+Solarized Dark, Solarized Light, Terminal sombre, Terminal clair ou Monochrome.
 L'enregistrement applique la palette au tableau de bord, à la conversation et aux boîtes de dialogue, et
-la conserve pour les lancements suivants. Auto demande au terminal sa couleur
-d'arrière-plan au démarrage de mj, et dessine Midnight sur un arrière-plan sombre et Light sur un
+la conserve pour les lancements suivants. Automatique demande au terminal sa couleur
+d'arrière-plan au démarrage de mj, et dessine Minuit sur un arrière-plan sombre et Clair sur un
 arrière-plan clair ; Paramètres indique la palette choisie et la couleur signalée par le
 terminal. Un terminal qui ne répond pas, et Windows hors de WSL, obtiennent
-Midnight, et Auto ne suit pas un terminal qui change de jeu de couleurs pendant que mj
-s'exécute. Colorblind Dark et Colorblind Light affichent les réussites en bleu, les avertissements
+Minuit, et Automatique ne suit pas un terminal qui change de jeu de couleurs pendant que mj
+s'exécute. Daltonien sombre et Daltonien clair affichent les réussites en bleu, les avertissements
 et l'activité en jaune, et les échecs en orange ou en cramoisi foncé, afin que les échecs
-restent distincts en cas de daltonisme rouge-vert ou bleu-jaune. High Contrast
-Light affiche du noir sur blanc. Catppuccin Mocha et Latte peignent la couleur de base propre à la
+restent distincts en cas de daltonisme rouge-vert ou bleu-jaune. Contraste élevé
+clair affiche du noir sur blanc. Catppuccin Mocha et Latte peignent la couleur de base propre à la
 variante. Campbell, One Half et Solarized correspondent aux jeux de couleurs de Windows Terminal
 du même nom, arrière-plan compris, afin que le tableau de bord se fonde dans la
-fenêtre sous WSL. Terminal Dark et Terminal Light ne peignent aucun arrière-plan et utilisent
+fenêtre sous WSL. Terminal sombre et Terminal clair ne peignent aucun arrière-plan et utilisent
 les 16 couleurs propres au terminal, avec un gris neutre pour le texte secondaire : ils
 suivent donc le jeu de couleurs du terminal, quel qu'il soit ; choisissez celui qui correspond à un jeu
 sombre ou clair. Comme Monochrome, ils indiquent la sélection en vidéo inverse.
@@ -314,7 +314,7 @@ stockée dans la base de données du démon : se détacher ou fermer la fenêtre
 laisse donc l'absence active jusqu'à ce que vous reveniez depuis l'écran d'absence, que vous la désactiviez dans Priorité
 de l'interface web, ou que vous exécutiez `mj daemon afk off`.
 
-Pour vous absenter automatiquement, réglez **Paramètres → Avancé → Absence automatique après
+Pour vous absenter automatiquement, réglez **Paramètres → Avancé → Absent automatiquement après
 (minutes)** : Mjolnir passe en mode absent après ce nombre de minutes sans saisie signalée de
 l'opérateur (depuis le tableau de bord du terminal, ou depuis l'interface web lorsque **Priorité**
 est ouverte), et `0` (la valeur par défaut) le désactive. La configuration équivalente est
@@ -383,14 +383,14 @@ annule un menu de choix ouvert ; sinon, `Esc`, le `×` de la barre de titre ou A
 ferment Paramètres et abandonnent les modifications de configuration et de relecture non enregistrées. Les modifications
 de l'écoute web prennent effet à son prochain démarrage.
 
-Les horloges d'activité détaillées sont désactivées par défaut. Activez-les dans **Paramètres → Avancé
-→ Horloges d'activité détaillées** lorsque vous voulez que les lignes de session normales et
+Les chronomètres d'activité détaillés sont désactivés par défaut. Activez-les dans **Paramètres → Avancé
+→ Chronomètres d'activité détaillés** lorsque vous voulez que les lignes de session normales et
 l'en-tête de la conversation affichent des horloges distinctes pour le tour, l'étape et l'arrière-plan. L'état
 ordinaire **En cours d'exécution** couvre en continu le tour d'origine et le travail d'arrière-plan
 qui en découle : il ne se réinitialise pas et ne devient pas inactif entre les phases.
 **Paramètres → Avancé → Appels d'outil** définit la façon dont la conversation affiche les appels
 d'outil. **Groupés**, la valeur par défaut, replie une série d'appels terminés en une seule ligne de
-noms courts et ne garde que la réflexion la plus récente. **En ligne avec la sortie** fonctionne comme
+noms courts et ne garde que la réflexion la plus récente. **Avec leur sortie** fonctionne comme
 Codex : chaque appel a sa propre ligne avec sa commande complète, chaque réflexion est conservée,
 et sous chaque appel vous voyez les premières et dernières lignes de sa sortie, avec le nombre
 de lignes intermédiaires. Les lectures et les recherches n'affichent aucune sortie, sauf si elles échouent.

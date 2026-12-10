@@ -725,7 +725,7 @@ func TestAnUnreadableHostPolicyTurnsTheCacheOffInsteadOfBlockingTheWorker(t *tes
 }
 
 func TestRecoveryPreservesLaunchConfigUntilAMatchingWorkerSourceIsAvailable(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_RECOVERY_BINARY_PAIR_TEST_CHILD"
 	if !checkpointTestsInChild(t, child, func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root).
@@ -823,9 +823,7 @@ func requireFileText(t *testing.T, path string, want string) {
 //
 // Hard-won: 7b4cb35: Kimi login sync wrote credentials at home root instead of credentials/kimi-code.json
 func TestARotatedLoginReachesTheStagedHomeOfASessionOnThisMachine(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
-	}
+	skipLocalBareOnWindows(t)
 	directory := t.TempDir()
 	project := filepath.Join(directory, "project")
 	requireNoError(t, os.MkdirAll(project, 0o777))
@@ -988,7 +986,7 @@ func TestLaunchingWhereTheRoleCannotApplyAnnouncesWhy(t *testing.T) {
 }
 
 func TestWorkerStagingAwsProfileIsPublishedOnlyOnActivation(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const marker = "MJ_TEST_AWS_ACTIVATION"
 	if !checkpointTestsInChild(t, marker, func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root)

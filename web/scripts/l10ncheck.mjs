@@ -2,9 +2,11 @@
 // with the source: the counterpart of go/scripts/l10ncheck for TypeScript.
 //
 // A message the web viewer or the desktop app shows a person is the string
-// literal passed to t, tf, tn, tc or tfc from web/src/l10n. This script reads
-// web/src, desktop/src and desktop/electron (tests excluded), collects every
-// such call, and compares the result with web/src/l10n/catalogs:
+// literal passed to t, tf, tn, tc or tfc from web/src/l10n, or to t, tf or tn
+// from desktop/electron/l10n.ts, the desktop main process's loader of the
+// same catalogs. This script reads web/src, desktop/src and desktop/electron
+// (tests excluded), collects every such call, and compares the result with
+// web/src/l10n/catalogs:
 // source.json lists every message and the files that use it, and each other
 // file is one language's translations of exactly those messages, in the
 // format go/internal/l10n/catalogs uses.
@@ -31,9 +33,11 @@
 //
 // The check also fails on an empty translation, a translation whose
 // placeholders or surrounding spaces differ from the English, plural forms
-// the language never uses or lacks, and a file not in the canonical layout
-// (Python's json.dumps(..., ensure_ascii=False, indent=2, sort_keys=True)
-// and a newline, which go/scripts/l10ncheck and its merge driver write too).
+// the language never uses or lacks, a catalog the desktop main process does
+// not import (it cannot list the directory as Vite does), and a file not in
+// the canonical layout (Python's json.dumps(..., ensure_ascii=False,
+// indent=2, sort_keys=True) and a newline, which go/scripts/l10ncheck and
+// its merge driver write too).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,6 +47,8 @@ import { argumentCount, directives, unsupportedDirectives } from '../src/l10n/fo
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const l10nModule = path.join(root, 'web', 'src', 'l10n');
+/** The desktop main process's l10n module, which bundles each catalog by name. */
+const mainProcessModule = path.join(root, 'desktop', 'electron', 'l10n');
 const catalogDir = 'web/src/l10n/catalogs';
 const sourceFile = 'source.json';
 const contextSeparator = '\u0004';
@@ -71,7 +77,7 @@ function main() {
   const { differences, translations } = reconcile(collector.entries, update);
   // By file, then by line as a number.
   const byPosition = new Intl.Collator('en', { numeric: true }).compare;
-  const findings = [...[...collector.problems].sort(byPosition), ...differences, ...translations];
+  const findings = [...[...collector.problems].sort(byPosition), ...mainProcessCatalogs(), ...differences, ...translations];
   for (const finding of findings) console.log(finding);
   if (differences.length > 0) console.log('run `npm --prefix web run l10n -- --update` and translate the new messages');
   if (findings.length > 0) process.exit(1);
@@ -89,7 +95,7 @@ function sourceFiles() {
       if (!extensions.includes(path.extname(file)) || file.endsWith('.d.ts')) continue;
       if (relative.split('/').includes('__tests__') || /\.(test|spec)\.tsx?$/.test(file)) continue;
       if (relative === 'web/src/test-utils.ts' || relative === 'web/src/test-setup.ts') continue;
-      if (file.startsWith(l10nModule + path.sep)) continue;
+      if (file.startsWith(l10nModule + path.sep) || file === `${mainProcessModule}.ts`) continue;
       files.push(file);
     }
   }
@@ -100,14 +106,30 @@ function repositoryPath(file) {
   return path.relative(root, file).split(path.sep).join('/');
 }
 
-/** Whether an import specifier names web/src/l10n, through the `@` alias both apps define or a relative path. */
+/**
+ * Whether an import specifier names web/src/l10n, through the `@` alias both
+ * apps define or a relative path, or the main process's desktop/electron/l10n.ts.
+ */
 function namesL10n(specifier, fromFile) {
   let target;
   if (specifier.startsWith('@/')) target = path.join(root, 'web', 'src', specifier.slice(2));
   else if (specifier.startsWith('.')) target = path.resolve(path.dirname(fromFile), specifier);
   else return false;
   target = target.replace(/\.(tsx?|jsx?|mjs)$/, '').replace(/[\\/]index$/, '');
-  return target === l10nModule;
+  return target === l10nModule || target === mainProcessModule;
+}
+
+/** The catalogs desktop/electron/l10n.ts does not import, whose language its menus would draw in English. */
+function mainProcessCatalogs() {
+  const file = `${mainProcessModule}.ts`;
+  if (!fs.existsSync(file)) return [];
+  const text = fs.readFileSync(file, 'utf8');
+  return fs
+    .readdirSync(path.join(root, ...catalogDir.split('/')))
+    .filter(name => name.endsWith('.json') && name !== sourceFile)
+    .sort()
+    .filter(name => !text.includes(`/l10n/catalogs/${name}'`))
+    .map(name => `${repositoryPath(file)}: import ${catalogDir}/${name} into CATALOGS, or the main process shows that language in English`);
 }
 
 function collect(files) {
@@ -126,8 +148,103 @@ function collect(files) {
   for (const source of program.getSourceFiles()) {
     if (!wanted.has(path.normalize(source.fileName))) continue;
     collectFile(source, checker, entries, problems);
+    if (drawnDirectories.some(directory => repositoryPath(source.fileName).startsWith(`${directory}/`))) {
+      collectUntranslated(source, problems);
+    }
   }
   return { entries, problems };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Forgotten text                                                             */
+/* -------------------------------------------------------------------------- */
+
+/** The directories whose JSX is checked for text nobody marked for translation. */
+const drawnDirectories = ['web/src', 'desktop/src'];
+
+/** The JSX attributes whose value a person reads (or hears, for aria-label). */
+const drawnAttributes = new Set(['aria-label', 'title', 'placeholder', 'alt', 'label']);
+
+// The comment that excuses the text on its line: `// l10n-ignore: <why>`, or a
+// block comment of the same words inside braces among JSX children.
+const optOut = /\/[/*]\s*l10n-ignore:(.*?)(?:\*\/|$)/;
+
+/** A key or a chord as the interface names it, which stays as it is in every language ("Enter", "q", "Ctrl+K"). */
+const keyName =
+  /^(?:(?:ctrl|alt|shift|cmd|meta|super|mod)[+-])*(?:enter|esc|escape|tab|space|backspace|delete|del|insert|home|end|pgup|pgdn|pageup|pagedown|up|down|left|right|f\d{1,2}|\S)$/iu;
+
+/**
+ * Whether text is text a person reads. What is not: text with no letter
+ * outside its format directives (a glyph, punctuation, "%s"), and a key name
+ * alone (go/scripts/l10ncheck's rule).
+ */
+function readable(text) {
+  if (!/\p{L}/u.test(text.replace(/%(\[\d+\])?[-+# 0]*(\*|\d+)?(\.(\*|\d+))?(\[\d+\])?[a-zA-Z%]/g, ''))) return false;
+  return !keyName.test(text.trim());
+}
+
+/**
+ * Reports text drawn as it is written: JSX text, and the string literals of
+ * the attributes a person reads or of a JSX child expression, including each
+ * branch of a conditional and the fallback of `||` and `??`.
+ */
+function collectUntranslated(source, problems) {
+  const file = repositoryPath(source.fileName);
+  const lines = source.text.split('\n');
+  const used = new Set();
+  const lineOf = position => source.getLineAndCharacterOfPosition(position).line;
+
+  const report = (position, text, where) => {
+    const line = lineOf(position);
+    if (optOut.test(lines[line])) {
+      used.add(line);
+      return;
+    }
+    problems.add(`${file}:${line + 1}: ${where} ${JSON.stringify(text.trim())} is drawn untranslated; write it with t('…'), or end the line with // l10n-ignore: <why>`);
+  };
+
+  // The literal results of an expression drawn as text.
+  const drawnResults = (expression, where) => {
+    if (!expression) return;
+    if (ts.isParenthesizedExpression(expression)) drawnResults(expression.expression, where);
+    else if (ts.isConditionalExpression(expression)) {
+      drawnResults(expression.whenTrue, where);
+      drawnResults(expression.whenFalse, where);
+    } else if (ts.isBinaryExpression(expression)) {
+      const operator = expression.operatorToken.kind;
+      if (operator === ts.SyntaxKind.BarBarToken || operator === ts.SyntaxKind.QuestionQuestionToken) {
+        drawnResults(expression.left, where);
+        drawnResults(expression.right, where);
+      } else if (operator === ts.SyntaxKind.AmpersandAmpersandToken) drawnResults(expression.right, where);
+    } else if (ts.isStringLiteral(expression) || ts.isNoSubstitutionTemplateLiteral(expression)) {
+      if (readable(expression.text)) report(expression.getStart(source), expression.text, where);
+    } else if (ts.isTemplateExpression(expression)) {
+      const parts = [expression.head.text, ...expression.templateSpans.map(span => span.literal.text)];
+      if (parts.some(readable)) report(expression.getStart(source), expression.getText(source), where);
+    }
+  };
+
+  const visit = node => {
+    if (ts.isJsxText(node) && !node.containsOnlyTriviaWhiteSpaces && readable(node.text)) {
+      report(node.getStart(source) + node.text.search(/\S/), node.text, 'the JSX text');
+    } else if (ts.isJsxAttribute(node) && drawnAttributes.has(node.name.getText(source))) {
+      const where = `the ${node.name.getText(source)}`;
+      const value = node.initializer;
+      if (value && ts.isStringLiteral(value)) drawnResults(value, where);
+      else if (value && ts.isJsxExpression(value)) drawnResults(value.expression, where);
+    } else if (ts.isJsxExpression(node) && (ts.isJsxElement(node.parent) || ts.isJsxFragment(node.parent))) {
+      drawnResults(node.expression, 'the JSX child');
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+
+  lines.forEach((text, line) => {
+    const match = optOut.exec(text);
+    if (!match) return;
+    if (match[1].trim() === '') problems.add(`${file}:${line + 1}: l10n-ignore needs a reason after its colon`);
+    if (!used.has(line)) problems.add(`${file}:${line + 1}: l10n-ignore excuses nothing on its line; remove it`);
+  });
 }
 
 function collectFile(source, checker, entries, problems) {

@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // DelegationQueueConnecting: the delegation queue has not yet been read; its
@@ -91,20 +92,22 @@ const (
 	SessionTransitionKindStopping SessionTransitionKind = "stopping"
 )
 
+// Label is the transition's name in the interface's language; only the
+// terminal shows it.
 func (k SessionTransitionKind) Label() string {
 	switch k {
 	case SessionTransitionKindStarting:
-		return "Starting"
+		return l10n.Tc("session operation", "Starting")
 	case SessionTransitionKindResuming:
-		return "Resuming"
+		return l10n.Tc("session operation", "Resuming")
 	case SessionTransitionKindMoving:
-		return "Moving"
+		return l10n.Tc("session operation", "Moving")
 	case SessionTransitionKindSuspending:
-		return "Suspending"
+		return l10n.Tc("session operation", "Suspending")
 	case SessionTransitionKindDestroying:
-		return "Destroying"
+		return l10n.Tc("session operation", "Destroying")
 	case SessionTransitionKindStopping:
-		return "Stopping"
+		return l10n.Tc("session operation", "Stopping")
 	}
 	return string(k)
 }
@@ -1159,6 +1162,39 @@ func (s SessionState) GoString() string {
 		return "Error"
 	case SessionStateDestroyedWithDataLoss:
 		return "DestroyedWithDataLoss"
+	}
+	return string(s)
+}
+
+// DisplayLabel is the state as the dashboard names it, in the interface's
+// language. Its English is GoString's, which the dashboard showed before it
+// was translated; GoString stays the debug form.
+func (s SessionState) DisplayLabel() string {
+	switch s {
+	case SessionStateProvisioning:
+		return l10n.T("Provisioning")
+	case SessionStateStartupCleanup:
+		return l10n.T("StartupCleanup")
+	case SessionStateRunning:
+		return l10n.T("Running")
+	case SessionStateDisconnected:
+		return l10n.T("Disconnected")
+	case SessionStateCheckpointing:
+		return l10n.T("Checkpointing")
+	case SessionStateClosing:
+		return l10n.T("Closing")
+	case SessionStateDestroying:
+		return l10n.T("Destroying")
+	case SessionStateStopped:
+		return l10n.T("Stopped")
+	case SessionStateParked:
+		return l10n.T("Parked")
+	case SessionStateLost:
+		return l10n.T("Lost")
+	case SessionStateError:
+		return l10n.T("Error")
+	case SessionStateDestroyedWithDataLoss:
+		return l10n.T("DestroyedWithDataLoss")
 	}
 	return string(s)
 }
@@ -3174,17 +3210,28 @@ func (c *HostContainerCapacity) RefusalMessage(allocation SessionResourceAllocat
 // this allocation asks for more RAM than is left, or false when it fits. CPU
 // never warns: it is shared by design and always overcommits. An incomplete
 // budget has nothing left, so it warns that the RAM left is unknown; a
-// surface that already says so itself skips it.
+// surface that already says so itself skips it. It is in English: the daemon
+// logs it and returns it with an admission.
 func (c *HostContainerCapacity) OvercommitWarning(allocation SessionResourceAllocation) (string, bool) {
+	return c.overcommitWarning(allocation, l10n.For(l10n.English))
+}
+
+// DisplayOvercommitWarning is OvercommitWarning in the interface's language,
+// for the terminal's launch wizard.
+func (c *HostContainerCapacity) DisplayOvercommitWarning(allocation SessionResourceAllocation) (string, bool) {
+	return c.overcommitWarning(allocation, l10n.Current())
+}
+
+func (c *HostContainerCapacity) overcommitWarning(allocation SessionResourceAllocation, l l10n.Localizer) (string, bool) {
 	container, ok := allocation.(SessionResourceAllocationContainer)
 	if !ok || c.Remaining.MemoryBytes >= container.MemoryBytes {
 		return "", false
 	}
 	if c.Complete {
-		return fmt.Sprintf("Asks for more RAM than the %s GiB left on this host; it will still start.",
+		return l.F("Asks for more RAM than the %s GiB left on this host; it will still start.",
 			FloorGibTenths(c.Remaining.MemoryBytes)), true
 	}
-	return "A live container on this host has no recorded size, so the RAM left is unknown; it will still start.", true
+	return l.T("A live container on this host has no recorded size, so the RAM left is unknown; it will still start."), true
 }
 
 // ClampContainerSize clamps a container size to a host reading, preserving
