@@ -24,6 +24,7 @@ import { useTranscriptStore } from '../../stores/useTranscriptStore';
 import { useUiStore, type Route } from '../../stores/useUiStore';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { describeError } from './format';
+import { t, tc, tf, tn } from '../../l10n';
 
 /**
  * The conversation title bar. On phones the action buttons portal into the
@@ -41,25 +42,25 @@ export interface ConversationHeaderProps {
   onOpenInfo: () => void;
 }
 
-const TRANSITION_LABEL: Record<string, string> = {
-  starting: 'Starting',
-  resuming: 'Resuming',
-  moving: 'Moving',
-  suspending: 'Suspending',
-  destroying: 'Destroying',
-  stopping: 'Stopping',
+const TRANSITION_LABEL: Record<string, () => string> = {
+  starting: () => t('Starting'),
+  resuming: () => t('Resuming'),
+  moving: () => t('Moving'),
+  suspending: () => t('Suspending'),
+  destroying: () => t('Destroying'),
+  stopping: () => t('Stopping'),
 };
 
 function statusOf(session: SessionRow): { label: string; dot: string } {
   const transition = session.verdict.transition;
-  if (transition) return { label: TRANSITION_LABEL[transition] ?? transition, dot: 'bg-warn' };
-  if (session.transitioning) return { label: 'Transitioning', dot: 'bg-warn' };
-  if (session.verdict.working) return { label: 'Working', dot: 'bg-ok animate-pulse' };
+  if (transition) return { label: TRANSITION_LABEL[transition]?.() ?? transition, dot: 'bg-warn' };
+  if (session.transitioning) return { label: t('Transitioning'), dot: 'bg-warn' };
+  if (session.verdict.working) return { label: t('Working'), dot: 'bg-ok animate-pulse' };
   if (session.attention === 'failed' || session.attention === 'unreachable') {
-    return { label: 'Failed', dot: 'bg-danger' };
+    return { label: tc('session state', 'Failed'), dot: 'bg-danger' };
   }
-  if (session.lifecycle === 'suspended') return { label: 'Suspended', dot: 'bg-muted' };
-  if (session.lifecycle === 'live') return { label: 'Live', dot: 'bg-ok' };
+  if (session.lifecycle === 'suspended') return { label: t('Suspended'), dot: 'bg-muted' };
+  if (session.lifecycle === 'live') return { label: tc('session state', 'Live'), dot: 'bg-ok' };
   return { label: session.lifecycle, dot: 'bg-muted' };
 }
 
@@ -114,7 +115,7 @@ function OverflowMenu({ items }: { items: MenuAction[] }) {
 
   return (
     <>
-      <IconButton label="More actions" expanded={open} onClick={() => setOpen(value => !value)}>
+      <IconButton label={t('More actions')} expanded={open} onClick={() => setOpen(value => !value)}>
         <MoreHorizontal className="size-5" aria-hidden />
       </IconButton>
       {open && (
@@ -126,8 +127,8 @@ function OverflowMenu({ items }: { items: MenuAction[] }) {
           />
           <div
             role="menu"
-            aria-label="Session actions"
-            className="fixed right-2 top-14 z-50 max-h-[calc(100dvh-4rem)] w-60 overflow-y-auto rounded-xl border border-line bg-surface p-1 shadow-2xl"
+            aria-label={t('Session actions')}
+            className="fixed right-2 top-14 z-50 max-h-[calc(100dvh-4rem)] w-max min-w-60 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border border-line bg-surface p-1 shadow-2xl"
           >
             {items.map(item => (
               <div key={item.id}>
@@ -183,11 +184,11 @@ export function ConversationHeader({
   const navigate = useCallback((route: Route) => useUiStore.getState().navigate(route), []);
 
   const runAction = useCallback(
-    (action: ControllerAction, failure: string) => {
+    (action: ControllerAction, failure: (detail: string) => string) => {
       void useSessionStore
         .getState()
         .dispatchAction(action)
-        .catch(error => useUiStore.getState().pushToast('error', `${failure}: ${describeError(error)}`));
+        .catch(error => useUiStore.getState().pushToast('error', failure(describeError(error))));
     },
     [],
   );
@@ -197,7 +198,7 @@ export function ConversationHeader({
     if (store.sessionsById[sessionId]?.detail === false) {
       void store
         .ensureSessionDetail(sessionId)
-        .catch(error => useUiStore.getState().pushToast('error', `Could not refresh: ${describeError(error)}`));
+        .catch(error => useUiStore.getState().pushToast('error', tf('Could not refresh: %s', describeError(error))));
     }
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });
   }, [sessionId]);
@@ -211,70 +212,71 @@ export function ConversationHeader({
   const actions: MenuAction[] = [
     {
       id: 'review',
-      label: 'Start review',
+      label: t('Start review'),
       icon: <Eye className="size-4" />,
-      onSelect: () => runAction({ action: 'start-review', session_id: sessionId }, 'Could not start a review'),
+      onSelect: () =>
+        runAction({ action: 'start-review', session_id: sessionId }, detail => tf('Could not start a review: %s', detail)),
     },
     {
       id: 'refresh',
-      label: 'Refresh',
+      label: t('Refresh'),
       icon: <RefreshCw className="size-4" />,
       onSelect: refresh,
     },
     {
       id: 'info',
-      label: 'Session info',
+      label: t('Session info'),
       icon: <Info className="size-4" />,
       onSelect: onOpenInfo,
     },
     {
       id: 'move',
-      label: 'Move session',
+      label: t('Move session'),
       icon: <MoveRight className="size-4" />,
       separatorBefore: true,
       onSelect: () => navigate({ name: 'move', workspaceId: session.workspace_id ?? '', sessionId }),
     },
     {
       id: 'rename',
-      label: 'Rename',
+      label: t('Rename'),
       icon: <Pencil className="size-4" />,
       onSelect: () => openModal('rename'),
     },
     {
       id: 'workspace',
-      label: 'Change workspace',
+      label: t('Change workspace'),
       icon: <FolderInput className="size-4" />,
       onSelect: () => openModal('change-workspace'),
     },
     {
       id: 'container',
-      label: 'Container settings',
+      label: t('Container settings'),
       icon: <SlidersHorizontal className="size-4" />,
       onSelect: () => openModal('container-settings'),
     },
     {
       id: 'restart',
-      label: 'Restart',
+      label: t('Restart'),
       icon: <RotateCcw className="size-4" />,
       separatorBefore: true,
-      onSelect: () => runAction({ action: 'restart', session_id: sessionId }, 'Could not restart'),
+      onSelect: () => runAction({ action: 'restart', session_id: sessionId }, detail => tf('Could not restart: %s', detail)),
     },
     {
       id: 'suspend',
-      label: 'Suspend',
+      label: t('Suspend'),
       icon: <PauseCircle className="size-4" />,
       onSelect: () => openModal('suspend'),
     },
     {
       id: 'destroy',
-      label: 'Destroy',
+      label: t('Destroy'),
       icon: <Trash2 className="size-4" />,
       danger: true,
       onSelect: () => openModal('destroy'),
     },
     {
       id: 'copy-session-id',
-      label: 'Copy session ID',
+      label: t('Copy session ID'),
       icon: <Copy className="size-4" />,
       separatorBefore: true,
       onSelect: () => void copySessionId(sessionId),
@@ -319,14 +321,21 @@ export function ConversationHeader({
   const buttons = (
     <>
       {hasAnySubagents && (
-        <IconButton label={activeSubagentCount > 0 ? `Sub-agents and reviewers, ${activeSubagentCount} active` : 'Sub-agents and reviewers'} onClick={onOpenSubagents}>
+        <IconButton
+          label={
+            activeSubagentCount > 0
+              ? tn(activeSubagentCount, 'Sub-agents and reviewers, %d active', 'Sub-agents and reviewers, %d active', activeSubagentCount)
+              : t('Sub-agents and reviewers')
+          }
+          onClick={onOpenSubagents}
+        >
           <Users className="size-5" aria-hidden />
           {activeSubagentCount > 0 && <span className="absolute -right-0.5 -top-0.5 rounded-full bg-accent px-1 text-[10px] font-semibold leading-4 text-accent-fg">
             {activeSubagentCount}
           </span>}
         </IconButton>
       )}
-      <IconButton label="Session diff" onClick={onOpenDiff}>
+      <IconButton label={t('Session diff')} onClick={onOpenDiff}>
         <FileDiff className="size-5" aria-hidden />
       </IconButton>
       <OverflowMenu items={visible} />
@@ -337,7 +346,7 @@ export function ConversationHeader({
     <>
       {subagentParentId && (
         <nav
-          aria-label="Parent conversation"
+          aria-label={t('Parent conversation')}
           className="flex shrink-0 items-center border-b border-line bg-surface px-2 py-1 md:hidden"
         >
           <button
@@ -348,7 +357,7 @@ export function ConversationHeader({
             <ChevronLeft className="size-3.5 shrink-0" aria-hidden />
             <Users className="size-3.5 shrink-0" aria-hidden />
             <span className="max-w-60 truncate">
-              {parent?.title || (childKind === 'reviewer' ? 'Reviewers' : 'Sub-agents')}
+              {parent?.title || (childKind === 'reviewer' ? t('Reviewers') : t('Sub-agents'))}
             </span>
           </button>
         </nav>
@@ -360,11 +369,11 @@ export function ConversationHeader({
               type="button"
               onClick={() => navigate({ name: 'conversation', sessionId: subagentParentId })}
               className="inline-flex min-h-8 min-w-0 items-center gap-1 rounded-lg px-1.5 text-xs text-muted hover:bg-raised hover:text-fg"
-              aria-label={`Back to parent conversation${parent?.title ? `: ${parent.title}` : ''}`}
+              aria-label={parent?.title ? tf('Back to parent conversation: %s', parent.title) : t('Back to parent conversation')}
             >
               <ChevronLeft className="size-3.5 shrink-0" aria-hidden />
               <Users className="size-3.5 shrink-0" aria-hidden />
-              <span className="max-w-48 truncate">{parent?.title || (childKind === 'reviewer' ? 'Reviewers' : 'Sub-agents')}</span>
+              <span className="max-w-48 truncate">{parent?.title || (childKind === 'reviewer' ? t('Reviewers') : t('Sub-agents'))}</span>
             </button>
             <ChevronLeft className="size-3.5 shrink-0 rotate-180 text-muted" aria-hidden />
           </>
@@ -379,7 +388,7 @@ export function ConversationHeader({
               {status.label}
             </span>
             {childKind === 'reviewer' && (
-              <span className="shrink-0 rounded-full bg-raised px-2 py-0.5 text-[10.5px] text-muted">Reviewer</span>
+              <span className="shrink-0 rounded-full bg-raised px-2 py-0.5 text-[10.5px] text-muted">{t('Reviewer')}</span>
             )}
           </div>
           {detail && (

@@ -133,6 +133,12 @@ func (s *HostState) notifyChanged() {
 	}
 }
 
+func (s *HostState) notifySettled() {
+	if s != nil && s.Shared != nil && s.Shared.Settled != nil {
+		s.Shared.Settled()
+	}
+}
+
 // updateViews makes the session's published views exactly next, and reports
 // whether anything changed.
 func (h *HostShared) updateViews(sessionID string, next map[string]wiretypes.RuntimeReviewView) bool {

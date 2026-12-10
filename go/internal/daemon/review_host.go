@@ -16,14 +16,15 @@ import (
 
 // Starts the host's task, reviewing through the real controller.
 func Spawn(control sessionruntime.SessionManagerControl, config reviewhost.ReviewConfigSource) reviewhost.TurnReviewHost {
-	return spawnNotifying(control, config, func() {}, nil, new(async.OnceLock[*RuntimeState]))
+	return spawnNotifying(control, config, func() {}, func() {}, nil, new(async.OnceLock[*RuntimeState]))
 }
 
 // Starts the production host and calls `changed` whenever a surface view
-// is added, changed, or removed. A review waits behind the background
-// work `background` coordinates, such as a recovery copy, rather than
-// racing it for the session.
-func spawnNotifying(control sessionruntime.SessionManagerControl, config reviewhost.ReviewConfigSource, changed func(), background *core.RecoveryGate, runtimeArg sharedReviewerRuntime) reviewhost.TurnReviewHost {
+// is added, changed, or removed, and `settled` when its startup recovery
+// ends or it stops. A review waits behind the background work `background`
+// coordinates, such as a recovery copy, rather than racing it for the
+// session.
+func spawnNotifying(control sessionruntime.SessionManagerControl, config reviewhost.ReviewConfigSource, changed func(), settled func(), background *core.RecoveryGate, runtimeArg sharedReviewerRuntime) reviewhost.TurnReviewHost {
 	return reviewhost.SpawnInNotifying(
 		control,
 		config,
@@ -33,5 +34,6 @@ func spawnNotifying(control sessionruntime.SessionManagerControl, config reviewh
 			Background:   background,
 		},
 		changed,
+		settled,
 	)
 }

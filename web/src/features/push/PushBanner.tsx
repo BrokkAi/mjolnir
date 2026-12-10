@@ -2,6 +2,7 @@
 // It is embedded in the Priority header and can be dismissed.
 
 import { Bell, BellOff, BellRing, X } from 'lucide-react';
+import { t } from '../../l10n';
 import { useWebPush } from './useWebPush';
 
 export interface PushBannerProps {
@@ -16,16 +17,16 @@ export function PushBanner({ className = '', variant = 'banner' }: PushBannerPro
   if (variant === 'banner' && (push.loading || healthy || push.bannerDismissed)) return null;
   return (
     <section
-      aria-label="Push notifications"
+      aria-label={t('Push notifications')}
       className={`min-w-0 rounded-xl border border-line bg-raised px-3 py-2 ${className}`}
     >
-      {variant === 'settings' && <h3 className="mb-2 text-sm font-semibold">Push notifications</h3>}
+      {variant === 'settings' && <h3 className="mb-2 text-sm font-semibold">{t('Push notifications')}</h3>}
       <div className="flex flex-wrap items-center gap-2">
         <span className={healthy ? 'text-ok' : 'text-muted'}>
           <Icon className="size-4" aria-hidden />
         </span>
         <span className="min-w-0 flex-1 basis-[12rem] break-words text-[13px] text-fg">
-          {push.loading ? 'Checking notifications…' : push.statusText}
+          {push.loading ? t('Checking notifications…') : push.statusText}
         </span>
         <div className="flex flex-wrap items-center gap-1.5">
           {push.supported && !healthy && push.permission !== 'denied' && (
@@ -35,7 +36,7 @@ export function PushBanner({ className = '', variant = 'banner' }: PushBannerPro
               disabled={push.busy}
               className="min-h-9 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-fg disabled:opacity-50"
             >
-              {push.enabled ? 'Retry' : 'Enable'}
+              {push.enabled ? t('Retry') : t('Enable')}
             </button>
           )}
           {variant === 'settings' && push.supported && push.enabled && (
@@ -46,7 +47,7 @@ export function PushBanner({ className = '', variant = 'banner' }: PushBannerPro
               className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-fg disabled:opacity-50"
             >
               <BellOff className="size-3.5" aria-hidden />
-              Disable
+              {t('Disable')}
             </button>
           )}
           {variant === 'settings' && push.supported && push.subscribed && (
@@ -56,13 +57,13 @@ export function PushBanner({ className = '', variant = 'banner' }: PushBannerPro
               disabled={push.busy || !push.subscribed}
               className="min-h-9 rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-fg disabled:opacity-50"
             >
-              Send test
+              {t('Send test')}
             </button>
           )}
           {variant === 'banner' && !healthy && (
             <button
               type="button"
-              aria-label="Dismiss notification prompt"
+              aria-label={t('Dismiss notification prompt')}
               onClick={() => void push.dismissBanner()}
               className="inline-flex size-11 items-center justify-center rounded-lg text-muted hover:text-fg"
             >
@@ -73,7 +74,7 @@ export function PushBanner({ className = '', variant = 'banner' }: PushBannerPro
       </div>
       {variant === 'banner' && !push.enabled && push.permission === 'default' && (
         <p className="mt-1 text-[12px] text-muted">
-          Get notified on this device when a session needs you.
+          {t('Get notified on this device when a session needs you.')}
         </p>
       )}
       {push.error && (

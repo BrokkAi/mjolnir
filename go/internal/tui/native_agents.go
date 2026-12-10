@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -220,7 +222,7 @@ func (d *DashboardState) NativeAgentHistoryLoaded(owner string, child string, pa
 	pane.loadingHistory = false
 	switch {
 	case err != nil:
-		d.SetNotice(fmt.Sprintf("Could not load native agent history: %v", err))
+		d.SetNotice(l10n.F("Could not load native agent history: %v", err))
 	case page.GenerationOrdinal == pane.generation:
 		pane.hasMore = page.HasMore
 		mergeNativeItems(&pane.projection, page.Items)
@@ -235,7 +237,7 @@ func (d *DashboardState) NativeAgentStopFinished(owner string, child string, err
 		pane.Stopping = false
 	}
 	if err != nil {
-		d.SetNotice(fmt.Sprintf("Could not stop native agent: %v", err))
+		d.SetNotice(l10n.F("Could not stop native agent: %v", err))
 	}
 }
 
@@ -311,10 +313,7 @@ func (d *DashboardState) nativeAgentKey(key tea.KeyMsg) DashboardAction {
 }
 
 func (d *DashboardState) renderNativeAgent(frame *chat.Frame, paneID PaneId, id string, transcriptArea uv.Rectangle, promptArea uv.Rectangle) {
-	children := ""
-	if d.SubagentCountFor(id) > 0 {
-		children = " · Enter: children"
-	}
+	hasChildren := d.SubagentCountFor(id) > 0
 	pane, ok := (*d.nativeAgents.Get())[id]
 	if !ok {
 		return
@@ -333,22 +332,32 @@ func (d *DashboardState) renderNativeAgent(frame *chat.Frame, paneID PaneId, id 
 	lines, scroll := pane.transcript.RichTailScrolled(inner.Dx(), inner.Dy(), pane.scroll, tools)
 	pane.scroll = scroll
 	if len(pane.projection.Transcript) == 0 {
-		frame.RenderWidget(chat.NewParagraph(chat.RawText("No child transcript available yet.")), inner)
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(l10n.T("No child transcript available yet."))), inner)
 	} else {
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(lines...)), inner)
 	}
 	var controls string
-	switch {
-	case pane.Stopping:
-		controls = "Suspending…"
-	case pane.Agent.Capabilities.Cancel && pane.Agent.State == core.NativeAgentStateRunning:
-		controls = fmt.Sprintf("s: stop · PgUp/PgDn: scroll%s · p: parent", children)
-	default:
-		controls = fmt.Sprintf("PgUp/PgDn: scroll%s · p: parent · controlled by parent", children)
+	if pane.Stopping {
+		controls = l10n.T("Suspending…")
+	} else {
+		stoppable := pane.Agent.Capabilities.Cancel && pane.Agent.State == core.NativeAgentStateRunning
+		var hints []string
+		if stoppable {
+			hints = append(hints, l10n.T("s: stop"))
+		}
+		hints = append(hints, l10n.T("PgUp/PgDn: scroll"))
+		if hasChildren {
+			hints = append(hints, l10n.T("Enter: children"))
+		}
+		hints = append(hints, l10n.T("p: parent"))
+		if !stoppable {
+			hints = append(hints, l10n.T("controlled by parent"))
+		}
+		controls = strings.Join(hints, " · ")
 	}
 	frame.RenderWidget(
 		chat.NewParagraph(chat.RawText(pane.Agent.Task+"\n"+controls)).
-			WithBlock(chat.NewBlock().WithBorders(chat.BordersAll).WithTitle(chat.RawLine("Native agent"))),
+			WithBlock(chat.NewBlock().WithBorders(chat.BordersAll).WithTitle(chat.RawLine(l10n.T("Native agent")))),
 		promptArea,
 	)
 }

@@ -4,8 +4,9 @@ import { RouteErrorBoundary } from '@/components/shell/RouteOutlet';
 import { routeTitle } from '@/components/shell/routeMeta';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { routeHash, useUiStore, type Route } from '@/stores/useUiStore';
-import { bridge, type ConnectionState } from './bridge';
-import { Button } from './ui';
+import { t, tf } from '@/l10n';
+import { bridge, connectionName, type ConnectionState } from './bridge';
+import { Button, withElements } from './ui';
 
 // The web viewer's screens for everything that is not a conversation. They
 // are the same components the browser shows, hosted in the desktop window.
@@ -50,7 +51,7 @@ export function Page({ route, onBack }: { route: PageRoute; onBack: () => void }
   return (
     <section className="flex min-w-0 flex-1 flex-col bg-bg" aria-label={routeTitle(route, id => rows[id])}>
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3">
-        <Button onClick={onBack} title="Back to the conversation (Esc)"><ArrowLeft size={13} aria-hidden /> Back</Button>
+        <Button onClick={onBack} title={t('Back to the conversation (Esc)')}><ArrowLeft size={13} aria-hidden /> {t('Back')}</Button>
         <h1 className="truncate text-[14px] font-semibold">{routeTitle(route, id => rows[id])}</h1>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -86,14 +87,13 @@ export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
   };
   return (
     <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[10vh]" onMouseDown={onClose}>
-      <div role="dialog" aria-label="Mjolnir on other computers" className="h-fit w-[560px] rounded-lg border border-line bg-surface p-4 shadow-2xl" onMouseDown={event => event.stopPropagation()}>
-        <h2 className="text-[15px] font-semibold">Mjolnir on other computers</h2>
+      <div role="dialog" aria-label={t('Mjolnir on other computers')} className="h-fit w-[560px] rounded-lg border border-line bg-surface p-4 shadow-2xl" onMouseDown={event => event.stopPropagation()}>
+        <h2 className="text-[15px] font-semibold">{t('Mjolnir on other computers')}</h2>
         <p className="mt-1 text-[12px] text-muted">
-          This window shows the sessions of one Mjolnir at a time. Connect to Mjolnir running on another computer to see and run its
-          sessions here.
+          {t('This window shows the sessions of one Mjolnir at a time. Connect to Mjolnir running on another computer to see and run its sessions here.')}
         </p>
         <p className="mt-1 flex items-center gap-2 text-[12px] text-muted">
-          <span>To run this Mjolnir's sessions on another computer you can SSH to, add that computer instead.</span>
+          <span>{t("To run this Mjolnir's sessions on another computer you can SSH to, add that computer instead.")}</span>
           <Button
             onClick={() => {
               onClose();
@@ -101,7 +101,7 @@ export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
               ui.addMachine(ui.route);
             }}
           >
-            Add machine…
+            {t('Add machine…')}
           </Button>
         </p>
         <ul className="mt-3 divide-y divide-line rounded border border-line">
@@ -109,37 +109,39 @@ export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
             <li key={item.id} className="flex items-center gap-2 px-3 py-2">
               <span className={`size-2 shrink-0 rounded-full ${item.id === state.activeId ? 'bg-ok' : 'border border-muted'}`} aria-hidden />
               <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{item.name}</span>
+                <span className="block truncate font-medium">{connectionName(item)}</span>
                 <span className="block truncate text-[11px] text-muted">{item.origin}</span>
               </span>
               {item.id === state.activeId ? (
-                <span className="text-[11px] text-muted">connected</span>
+                <span className="text-[11px] text-muted">{t('connected')}</span>
               ) : (
-                <Button onClick={() => void bridge?.select(item.id)}>Connect</Button>
+                <Button onClick={() => void bridge?.select(item.id)}>{t('Connect')}</Button>
               )}
               {!item.local && (
-                <button type="button" aria-label={`Remove ${item.name}`} title="Remove" onClick={() => void bridge?.remove(item.id).then(refresh)} className="text-muted hover:text-danger">
+                <button type="button" aria-label={tf('Remove %s', item.name)} title={t('Remove')} onClick={() => void bridge?.remove(item.id).then(refresh)} className="text-muted hover:text-danger">
                   <Trash2 size={14} />
                 </button>
               )}
             </li>
           ))}
-          {state && state.connections.length === 0 && <li className="px-3 py-3 text-muted">No daemon found on this computer.</li>}
+          {state && state.connections.length === 0 && <li className="px-3 py-3 text-muted">{t('No daemon found on this computer.')}</li>}
         </ul>
         {state?.error && <p role="alert" className="mt-2 text-[12px] text-danger">{state.error}</p>}
-        <h3 className="mt-4 text-[11px] font-semibold uppercase tracking-wide text-muted">Add Mjolnir on another computer</h3>
+        <h3 className="mt-4 text-[11px] font-semibold uppercase tracking-wide text-muted">{t('Add Mjolnir on another computer')}</h3>
         <p className="mt-1 text-[12px] text-muted">
-          On that machine, <code className="rounded bg-raised px-1">mj daemon status</code> prints the web viewer address and the viewer code.
-          The address must be reachable from here; the code is asked for when you connect.
+          {withElements(
+            t('On that machine, %s prints the web viewer address and the viewer code. The address must be reachable from here; the code is asked for when you connect.'),
+            <code className="rounded bg-raised px-1">mj daemon status</code>,
+          )}
         </p>
         <div className="mt-2 grid grid-cols-2 gap-2">
-          <input className={field} placeholder="Name, for example forge" value={name} onChange={event => setName(event.target.value)} aria-label="Name" />
-          <input className={field} placeholder="https://host.tailnet.ts.net:3765" value={url} onChange={event => setUrl(event.target.value)} aria-label="Address" />
+          <input className={field} placeholder={t('Name, for example forge')} value={name} onChange={event => setName(event.target.value)} aria-label={t('Name')} />
+          <input className={field} placeholder="https://host.tailnet.ts.net:3765" value={url} onChange={event => setUrl(event.target.value)} aria-label={t('Address')} />
         </div>
         {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
         <div className="mt-3 flex justify-end gap-2">
-          <Button onClick={onClose}>Close</Button>
-          <Button primary disabled={!name.trim() || !url.trim()} onClick={() => void add()}>Add and test</Button>
+          <Button onClick={onClose}>{t('Close')}</Button>
+          <Button primary disabled={!name.trim() || !url.trim()} onClick={() => void add()}>{t('Add and test')}</Button>
         </div>
       </div>
     </div>

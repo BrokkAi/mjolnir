@@ -80,12 +80,24 @@ upstream's side and build again.
 
 ## The desktop app
 
-`desktop/src` reuses the shell's components through `@`, but it has its own
-`main.tsx` and `App.tsx`, which do not yet start the language: until they do
-what `web/src/main.tsx` and `web/src/App.tsx` do (`startLanguage()` before the
-first render, `configureLanguage` from the snapshot's `language`, and the
-tree keyed on `useLanguage()`), every desktop window stays English. The
-Electron main process (`desktop/electron`, menus and dialogs) cannot import
-`web/src/l10n` as it is, because the catalogs load through Vite's
-`import.meta.glob` and the main process is bundled by esbuild; it needs its
-own loader of the same catalogs and the language from the renderer.
+`desktop/src` reuses the shell's components through `@`, and its own
+`main.tsx` and `App.tsx` start the language as `web/src` does
+(`startLanguage()` before the first render, `configureLanguage` from the
+snapshot's `language`, the tree keyed on `useLanguage()`). The terminal frame
+(`desktop/src/terminal/main.ts`) is a document of its own and calls
+`startLanguage()` too, reading the language the window keeps in storage.
+
+The Electron main process (`desktop/electron`: menus, notifications, and the
+installer, discovery and connection messages the window shows) imports
+`t`, `tc`, `tf` and `tn` from `desktop/electron/l10n.ts`, not `@/l10n`: the
+catalogs load through Vite's `import.meta.glob`, and the main process is
+bundled by esbuild. That module imports each catalog file by name and looks
+messages up with `web/src/l10n/catalog.ts`, the same code `index.ts` uses, so
+its messages live in the same catalogs; the checker fails when a catalog is
+added that it does not import. The window owns the language: it reports
+`activeLanguage()` over the preload bridge (`setLanguage`), and the main
+process rebuilds the application menu in it and keeps it in
+`userData/mj-language` for the next launch. Give a role menu item its label
+(`{ role: 'undo', label: t('Undo') }`); Electron names roles in English. A
+name the window draws, such as the local connection's ("This computer"), is
+translated in the window, not sent translated by the main process.

@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const HourMs int64 = 3_600_000
@@ -379,24 +380,26 @@ const (
 	UsageAgentRoleUnclassifiedSubagent UsageAgentRole = "unclassified_subagent"
 )
 
+// Label is the role's heading in the usage report, in the interface's
+// language; only the terminal shows it.
 func (r UsageAgentRole) Label() string {
 	switch r {
 	case UsageAgentRolePrimary:
-		return "Primary agents"
+		return l10n.T("Primary agents")
 	case UsageAgentRoleOrchestrator:
-		return "Orchestrators"
+		return l10n.T("Orchestrators")
 	case UsageAgentRoleSubtle:
-		return "Subtle subagents"
+		return l10n.T("Subtle subagents")
 	case UsageAgentRoleStraightforward:
-		return "Straightforward subagents"
+		return l10n.T("Straightforward subagents")
 	case UsageAgentRoleOracle:
-		return "Oracles"
+		return l10n.T("Oracles")
 	case UsageAgentRoleReviewer:
-		return "Reviewers"
+		return l10n.T("Reviewers")
 	case UsageAgentRoleSubagent:
-		return "Other subagents"
+		return l10n.T("Other subagents")
 	case UsageAgentRoleUnclassifiedSubagent:
-		return "Unclassified subagents"
+		return l10n.T("Unclassified subagents")
 	}
 	panic(fmt.Sprintf("unclassified usage agent role %q", string(r)))
 }
