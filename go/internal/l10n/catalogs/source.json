@@ -1,5 +1,131 @@
 {
   "contexts": {
+    "CPU figure": {
+      "hourly": {
+        "in": [
+          "internal/tui/session_cpu_report.go"
+        ]
+      },
+      "recent": {
+        "in": [
+          "internal/tui/session_cpu_report.go"
+        ]
+      }
+    },
+    "month abbreviation": {
+      "Apr": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Aug": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Dec": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Feb": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Jan": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Jul": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Jun": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Mar": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "May": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Nov": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Oct": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Sep": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      }
+    },
+    "pace forecast": {
+      "idle": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      }
+    },
+    "profiles": {
+      "none configured": {
+        "in": [
+          "internal/tui/render_quotas.go"
+        ]
+      }
+    },
+    "quota period": {
+      "Month": {
+        "in": [
+          "internal/tui/render_quota_pools.go"
+        ]
+      },
+      "week": {
+        "in": [
+          "internal/tui/render_quota_pools.go"
+        ]
+      }
+    },
+    "quota reset": {
+      "due": {
+        "in": [
+          "internal/tui/render_quotas.go"
+        ]
+      }
+    },
+    "quota window": {
+      "ready": {
+        "in": [
+          "internal/tui/render_quotas.go"
+        ]
+      }
+    },
+    "short refreshing status": {
+      "check": {
+        "in": [
+          "internal/tui/render_quotas.go"
+        ]
+      },
+      "refresh": {
+        "in": [
+          "internal/tui/render_quotas.go"
+        ]
+      }
+    },
     "sub-agent policy": {
       "Native": {
         "in": [
@@ -11,12 +137,84 @@
           "internal/tui/palette.go"
         ]
       }
+    },
+    "targets": {
+      "none configured": {
+        "in": [
+          "internal/tui/render_quotas.go"
+        ]
+      }
+    },
+    "usage filter": {
+      "All": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      }
+    },
+    "weekday abbreviation": {
+      "Fri": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Mon": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Sat": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Sun": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Thu": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Tue": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Wed": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      }
     }
   },
   "messages": {
+    "  %d profile not reporting": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ],
+      "other": "  %d profiles not reporting"
+    },
     " · %d of %d working": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "%.0f%% left": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "%3d%% share": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "%[1]s %[2]s %[3]d %[4]s": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "%d CPU": {
@@ -31,15 +229,78 @@
       ],
       "other": "%d commands"
     },
+    "%d hour selected": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ],
+      "other": "%d hours selected"
+    },
     "%d mount": {
       "in": [
         "internal/tui/palette.go"
       ],
       "other": "%d mounts"
     },
+    "%d sub · %d/%d": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "%d unreported": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ],
+      "other": "%d unreported"
+    },
+    "%dd%dh": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "%dh": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "%dh%02dm": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "%dm": {
+      "in": [
+        "internal/tui/render_quotas.go",
+        "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "%ds": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "%s %s free of %s%s": {
+      "in": [
+        "internal/tui/render_capacity.go"
+      ]
+    },
     "%s (in place)": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "%s (refreshing)": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "%s (stale)": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "%s (unconfigured)": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "%s GiB memory": {
@@ -52,9 +313,19 @@
         "internal/tui/palette.go"
       ]
     },
+    "%s fable cap": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "%s from %s": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "%s hourly / %s recent": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
       ]
     },
     "%s is retired: the main area shows one view at a time.": {
@@ -67,6 +338,46 @@
         "internal/tui/palette.go"
       ]
     },
+    "%s tok": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "%s unknown": {
+      "in": [
+        "internal/tui/render_quota_pools.go"
+      ]
+    },
+    "%s%s hourly / %s%s recent": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "%s, pending: %s": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "%s: %s": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "%s; %s": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "5H reset due, awaiting reading": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "5H resets %s": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "Add SSH hosts or EC2 launch templates and edit their shared settings.": {
       "in": [
         "internal/tui/actions.go"
@@ -77,9 +388,20 @@
         "internal/tui/actions.go"
       ]
     },
+    "Add a target in Settings.": {
+      "in": [
+        "internal/tui/render_capacity.go"
+      ]
+    },
+    "Add an agent profile in Settings.": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "Add machine": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/tui/render_capacity.go"
       ]
     },
     "Add or edit agent accounts, harnesses, and environment settings.": {
@@ -97,6 +419,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "BANK": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "Branch": {
       "in": [
         "internal/tui/palette.go"
@@ -104,12 +431,18 @@
     },
     "CPU": {
       "in": [
-        "internal/tui/palette.go"
+        "internal/tui/palette.go",
+        "internal/tui/render_capacity.go"
       ]
     },
     "CPU by session": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "CPU unavailable: %s": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
       ]
     },
     "Cancel operation": {
@@ -172,9 +505,19 @@
         "internal/tui/actions.go"
       ]
     },
+    "Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Clone of %s": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "Close": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Close pane": {
@@ -233,6 +576,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Coverage": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Create session": {
       "in": [
         "internal/tui/actions.go"
@@ -278,6 +626,11 @@
         "internal/tui/palette.go"
       ]
     },
+    "Disks": {
+      "in": [
+        "internal/tui/render_capacity.go"
+      ]
+    },
     "Dismiss notification": {
       "in": [
         "internal/tui/actions.go"
@@ -303,6 +656,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Est $": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Expand or collapse the selected provider pool's next 24 hours.": {
       "in": [
         "internal/tui/actions.go"
@@ -311,6 +669,21 @@
     "Expand quota pool": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "External / untracked": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Fable reset due, awaiting reading": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "Fable resets %s": {
+      "in": [
+        "internal/tui/render_quotas.go"
       ]
     },
     "First-run settings": {
@@ -353,6 +726,21 @@
         "internal/tui/actions.go"
       ]
     },
+    "Forecast / Models": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Forecast: ": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Forecast: none": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Give the selected session your own title.": {
       "in": [
         "internal/tui/actions.go"
@@ -373,6 +761,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Host / fleet": {
+      "in": [
+        "internal/tui/render_capacity.go"
+      ]
+    },
     "Ignore": {
       "in": [
         "internal/tui/palette.go"
@@ -386,6 +779,11 @@
     "Ignore notifications": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Include suspended sessions": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Interrupt all": {
@@ -421,6 +819,16 @@
     "List the files the selected session's checkout has changed, with the branch and its distance from upstream.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Loading usage…": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Machine CPU share · %s": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
       ]
     },
     "Manage agent profiles": {
@@ -528,6 +936,11 @@
         "internal/tui/palette.go"
       ]
     },
+    "No sessions match these filters.": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Nothing to cancel": {
       "in": [
         "internal/tui/actions.go"
@@ -604,6 +1017,11 @@
         "internal/tui/palette.go"
       ]
     },
+    "Pace": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Pane preset": {
       "in": [
         "internal/tui/actions.go"
@@ -664,6 +1082,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "Profile": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Profiles": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "Profiles pane": {
       "in": [
         "internal/tui/actions.go"
@@ -674,9 +1102,24 @@
         "internal/tui/actions.go"
       ]
     },
+    "Provider": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Put the keyboard on the workspace tabs.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Quota provider discovery failed for %s; refresh profiles to retry.": {
+      "in": [
+        "internal/tui/render_quota_pools.go"
+      ]
+    },
+    "RAM": {
+      "in": [
+        "internal/tui/render_capacity.go"
       ]
     },
     "Re-probe every target's capacity and ask every profile for its quota again.": {
@@ -692,6 +1135,11 @@
     "Recent messages": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Refresh": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Refresh targets and quotas": {
@@ -732,6 +1180,11 @@
     "Reply or open session": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Resets %s": {
+      "in": [
+        "internal/tui/render_quotas.go"
       ]
     },
     "Resize pane down": {
@@ -802,6 +1255,11 @@
     "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Role changes on timeline": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Run": {
@@ -897,6 +1355,11 @@
     "Send the quick reply to its session.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Session / Model": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Session actions…": {
@@ -1030,6 +1493,11 @@
         "internal/tui/palette.go"
       ]
     },
+    "Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Suspend session…": {
       "in": [
         "internal/tui/actions.go"
@@ -1075,9 +1543,20 @@
         "internal/tui/actions.go"
       ]
     },
+    "Tank": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Target actions": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Targets": {
+      "in": [
+        "internal/tui/render_capacity.go",
+        "internal/tui/render_quotas.go"
       ]
     },
     "Targets pane": {
@@ -1120,6 +1599,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "Tokens": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Total %s · %s · estimated API USD": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Try a command name or a word from its description.": {
       "in": [
         "internal/tui/palette.go"
@@ -1130,6 +1619,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "Unattributed profile": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Unknown model": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Upgrade container and restart…": {
       "in": [
         "internal/tui/actions.go",
@@ -1138,7 +1637,23 @@
     },
     "Usage Dashboard": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Usage Dashboard: %s": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Usage load failed: %s\nUse Refresh to retry.": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Waiting for target readings.": {
+      "in": [
+        "internal/tui/render_capacity.go"
       ]
     },
     "Waiting for the daemon to confirm your return": {
@@ -1156,6 +1671,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Weekly Pace": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Workspaces": {
       "in": [
         "internal/tui/actions.go"
@@ -1169,6 +1689,11 @@
     "Zoom pane": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "[suspended]": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "a session transition is in progress": {
@@ -1186,6 +1711,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "blocked by other limit": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "build cache": {
       "in": [
         "internal/tui/palette.go"
@@ -1196,9 +1726,19 @@
         "internal/tui/actions.go"
       ]
     },
+    "check refused": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "configure at least one profile and target first": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "container": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
       ]
     },
     "create": {
@@ -1221,9 +1761,39 @@
         "internal/tui/palette.go"
       ]
     },
+    "dry in %dd %dh": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "dry in %dh %dm": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "dry now": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "expand/collapse": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "idle; usage shows after the next request": {
+      "in": [
+        "internal/tui/render_quota_pools.go"
+      ]
+    },
+    "included in parent": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "last 24 clock hours": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "menu": {
@@ -1241,6 +1811,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "no CPU": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "no CPU data yet": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
+      ]
+    },
     "no turn is running": {
       "in": [
         "internal/tui/actions.go"
@@ -1251,6 +1831,21 @@
         "internal/tui/actions.go"
       ]
     },
+    "not refreshed": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "not reported": {
+      "in": [
+        "internal/tui/render_quota_pools.go"
+      ]
+    },
+    "on pace · safe": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "open": {
       "in": [
         "internal/tui/actions.go"
@@ -1259,6 +1854,16 @@
     "open the conversation to interrupt its shell": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "over pace": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "own unmeasured": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
       ]
     },
     "palette": {
@@ -1276,6 +1881,26 @@
         "internal/tui/actions.go"
       ]
     },
+    "pay-per-use": {
+      "in": [
+        "internal/tui/render_quota_pools.go"
+      ]
+    },
+    "payg": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "pinned": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "process tree": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
+      ]
+    },
     "read": {
       "in": [
         "internal/tui/actions.go"
@@ -1291,6 +1916,18 @@
         "internal/tui/actions.go"
       ]
     },
+    "refreshed %s": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "refreshing": {
+      "in": [
+        "internal/tui/render_capacity.go",
+        "internal/tui/render_quota_pools.go",
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "rename profile": {
       "in": [
         "internal/tui/actions.go"
@@ -1299,6 +1936,16 @@
     "rendering": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "reset due, awaiting reading": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "resolving provider": {
+      "in": [
+        "internal/tui/render_quota_pools.go"
       ]
     },
     "restore": {
@@ -1356,6 +2003,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "slack · ~%d%% unused": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "straightforward": {
       "in": [
         "internal/tui/palette.go"
@@ -1369,6 +2021,11 @@
     "subtle": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "susp": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "the session's target is not running": {
@@ -1396,6 +2053,38 @@
         "internal/tui/actions.go"
       ]
     },
+    "tight · safe 7d": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "tree of %d; %s": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "tree of %d; %s, %d of %d measured": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "unavailable": {
+      "in": [
+        "internal/tui/render_capacity.go",
+        "internal/tui/render_quota_pools.go",
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "unmeasured": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "usage-billed": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "view": {
       "in": [
         "internal/tui/actions.go"
@@ -1404,6 +2093,11 @@
     "web": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "week 0%": {
+      "in": [
+        "internal/tui/render_quotas.go"
       ]
     }
   }
