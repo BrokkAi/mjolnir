@@ -1547,7 +1547,7 @@ exécutez `mj daemon restart`.
 | `MJ_WORKER_SHA256` | Empreinte hexadécimale de 64 caractères obligatoire pour `MJ_WORKER_URL`. |
 | `MJ_VOICE_WORKER` | Chemin de l'utilitaire de dictée local. |
 | `MJ_INSTANCE` | Nom de l'instance ; même effet que `--instance`. |
-| `MJ_SSH_CONTROL_MASTER` | Définissez-la à `0` pour désactiver le partage de connexion SSH (ControlMaster) à des fins de diagnostic. Mjolnir apprend du refus du serveur combien de sessions chaque connexion partagée peut transporter et n'a pas de paramètre pour cela ; consultez le [guide SSH](/fr/ssh/#sharing-connections-per-host). |
+| `MJ_SSH_CONTROL_MASTER` | Définissez-la à `0` pour désactiver le partage de connexion SSH (ControlMaster) à des fins de diagnostic. Mjolnir apprend du refus du serveur combien de sessions chaque connexion partagée peut transporter et n'a pas de paramètre pour cela ; consultez le [guide SSH](/fr/ssh/#partager-les-connexions-par-hôte). |
 | `MJ_DEV_RESTART_STALE_DAEMON` | Lorsqu'elle est définie, quelle que soit sa valeur, un client redémarre un démon en cours d'exécution dont l'exécutable a été remplacé, ou dont les workers de développement ont changé, depuis son démarrage, sauf si le build du démon est plus récent que celui du client. Pour les copies de travail de développement. |
 | `MJ_TURN_STALL_TIMEOUT_MS` | Millisecondes de silence du harness, sans appel d'outil ouvert, après lesquelles le worker termine le tour avec la raison `harness_inactive`. Désactivée sauf si elle est définie à une valeur positive. |
 | `MJ_TURN_TOOL_STALL_TIMEOUT_MS` | Millisecondes pendant lesquelles un appel d'outil peut s'exécuter avant que le worker ne termine le tour de la même façon. Désactivée sauf si elle est définie à une valeur positive. |

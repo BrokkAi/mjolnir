@@ -123,6 +123,7 @@ func (g noGit) Run(_ string, command *GitCommand) (GitOutput, error) {
 // archive says so, captures nothing about it, and a restore never touches
 // it.
 func TestAPlainProjectDirectoryIsRecordedButNeverCapturedOrRestored(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, archivePath := checkpointFixture(t, temp)
 	plain := filepath.Join(spec.WorkspaceRoot, "notes")
@@ -278,6 +279,7 @@ func captureSpecFromExport(spec *CheckpointExportSpec, stagePath string) Checkpo
 
 // Hard-won: 7d68f8bde: the staged copy must own its size when the live source changes at EOF.
 func TestStagedCheckpointPreservesExportContentsAndDefersCanonicalHistory(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	exportSpec, legacyPath := checkpointFixture(t, temp)
 	largeNative := filepath.Join(exportSpec.HarnessHome, "sessions/2026/08/09/rollout-"+checkpointTestNative+".jsonl")
@@ -381,6 +383,7 @@ func TestStagedCheckpointPreservesExportContentsAndDefersCanonicalHistory(t *tes
 }
 
 func TestLegacyCheckpointStreamsLargeRepositoryAndLinkedWorktreePayloads(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	repository := filepath.Join(spec.WorkspaceRoot, "app")
@@ -538,6 +541,7 @@ func TestLegacyCheckpointStreamsLargeRepositoryAndLinkedWorktreePayloads(t *test
 }
 
 func TestPrestageCatchUpRecapturesNativeHistoryThatChangedBeforeTheBarrier(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	exportSpec, _ := checkpointFixture(t, temp)
 	captureSpec := captureSpecFromExport(&exportSpec, filepath.Join(exportSpec.RelayRoot, "checkpoint-stage-test"))
@@ -559,6 +563,7 @@ func TestPrestageCatchUpRecapturesNativeHistoryThatChangedBeforeTheBarrier(t *te
 }
 
 func TestCheckpointPackagingThroughput(t *testing.T) {
+	t.Parallel()
 	source := os.Getenv("MJ_CHECKPOINT_BENCH_ARCHIVE")
 	if source == "" {
 		t.Skip("timing measurement against MJ_CHECKPOINT_BENCH_ARCHIVE")
@@ -651,6 +656,7 @@ func TestCheckpointPackagingThroughput(t *testing.T) {
 }
 
 func TestCodexRootArchiveThroughput(t *testing.T) {
+	t.Parallel()
 	const baselineMs = 46_124
 	source := os.Getenv("MJ_CHECKPOINT_BENCH_ARCHIVE")
 	harnessHome := os.Getenv("MJ_CHECKPOINT_BENCH_HARNESS_HOME")
@@ -725,6 +731,7 @@ func TestCodexRootArchiveThroughput(t *testing.T) {
 }
 
 func TestCheckpointCollectsTheConfiguredMemoryReplicaForNonClaudeHarnesses(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	memoryRoot := filepath.Join(spec.HarnessHome, "projects/replica/memory")
@@ -904,6 +911,7 @@ func TestCheckpointCollectsTheConfiguredMemoryReplicaForNonClaudeHarnesses(t *te
 }
 
 func TestCheckpointCollectsMemoryFromALegacyWorkerLaunchConfig(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	memoryRoot := filepath.Join(spec.HarnessHome, "projects/replica/memory")
@@ -939,6 +947,7 @@ func TestCheckpointCollectsMemoryFromALegacyWorkerLaunchConfig(t *testing.T) {
 }
 
 func TestProjectMemoryReplicaAcceptsAnSSHHomeRelativePath(t *testing.T) {
+	t.Parallel()
 	relative := ".local/share/hel/profiles/session/projects/replica/memory"
 	home, ok := core.UserHome()
 	if !ok {
@@ -954,6 +963,7 @@ func TestProjectMemoryReplicaAcceptsAnSSHHomeRelativePath(t *testing.T) {
 }
 
 func TestCheckpointsCollectMemoryThroughALegacyWorkerProfileLink(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix symlinks")
 	}
@@ -1021,6 +1031,7 @@ func TestCheckpointsCollectMemoryThroughALegacyWorkerProfileLink(t *testing.T) {
 }
 
 func TestAManagedWorkspaceWithoutAnOriginCheckpointsWithTheOriginItIsGiven(t *testing.T) {
+	t.Parallel()
 	// A checkout started without later history has no `origin` remote; the
 	// controller supplies the URL the session was created from.
 	temp := t.TempDir()
@@ -1060,6 +1071,7 @@ func TestAManagedWorkspaceWithoutAnOriginCheckpointsWithTheOriginItIsGiven(t *te
 }
 
 func TestCheckpointRefusesAHomeDifferentFromTheInstalledWorker(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	other := filepath.Join(temp, "another-home")
@@ -1083,6 +1095,7 @@ func gitSucceeds(t testing.TB, repository string, arguments ...string) bool {
 }
 
 func TestACheckoutRestoreLandsOnTheBranchTheCallerNames(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, archivePath := checkpointFixture(t, temp)
 	repository := filepath.Join(spec.WorkspaceRoot, "app")
@@ -1171,6 +1184,7 @@ func TestACheckoutRestoreLandsOnTheBranchTheCallerNames(t *testing.T) {
 // Hard-won: 5dd34548: workspace restore could check out a branch already held by another worktree or return a raw Git error.
 // Hard-won: d1e6bd62c: Git 2.25 has no `worktree list -z`, so the occupied-branch check failed.
 func TestAWorkspaceRestoreRefusesABranchCheckedOutInAnotherWorktree(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, archivePath := checkpointFixture(t, temp)
 	repository := filepath.Join(spec.WorkspaceRoot, "app")
@@ -1209,6 +1223,7 @@ func TestAWorkspaceRestoreRefusesABranchCheckedOutInAnotherWorktree(t *testing.T
 // checkout.
 // Hard-won: c4322938: stop and resume lost tracked and untracked work outside the project subdirectory.
 func TestASubdirectorySessionRestoresWorkAcrossItsWholeCheckout(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, archivePath := checkpointFixture(t, temp)
 	repository := filepath.Join(spec.WorkspaceRoot, "app")
@@ -1281,6 +1296,7 @@ func TestASubdirectorySessionRestoresWorkAcrossItsWholeCheckout(t *testing.T) {
 func ptrTo[T any](value T) *T { return &value }
 
 func TestOriginDeltaExportAcceptsAPreservedLegacyCaptureLaunch(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkout := core.Join(spec.WorkspaceRoot, "app")
@@ -1323,6 +1339,7 @@ func TestOriginDeltaExportAcceptsAPreservedLegacyCaptureLaunch(t *testing.T) {
 }
 
 func TestOriginDeltaRawExportCapturesPostLaunchWorkWithoutQuiescenceReceipt(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkout := core.Join(spec.WorkspaceRoot, spec.Repositories[0].RelativeDestination)
@@ -1375,6 +1392,7 @@ func TestOriginDeltaRawExportCapturesPostLaunchWorkWithoutQuiescenceReceipt(t *t
 }
 
 func TestOriginDeltaRawExportHandlesOriginlessRepository(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkout := core.Join(spec.WorkspaceRoot, spec.Repositories[0].RelativeDestination)
@@ -1402,6 +1420,7 @@ func TestOriginDeltaRawExportHandlesOriginlessRepository(t *testing.T) {
 }
 
 func TestOriginDeltaCutoffExportAndRestoreRoundTripsWithoutOrigin(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkout := core.Join(spec.WorkspaceRoot, spec.Repositories[0].RelativeDestination)
@@ -1481,6 +1500,7 @@ func TestOriginDeltaCutoffExportAndRestoreRoundTripsWithoutOrigin(t *testing.T) 
 }
 
 func TestOriginDeltaCaptureRecordsTheManagedLaunchBaseAndRestorePutsItBack(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkout := core.Join(spec.WorkspaceRoot, spec.Repositories[0].RelativeDestination)
@@ -1533,6 +1553,7 @@ func TestOriginDeltaCaptureRecordsTheManagedLaunchBaseAndRestorePutsItBack(t *te
 }
 
 func TestOriginDeltaCutoffExportAllowsEmptyPackAtCutoff(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkout := core.Join(spec.WorkspaceRoot, spec.Repositories[0].RelativeDestination)
@@ -1570,6 +1591,7 @@ func TestOriginDeltaCutoffExportAllowsEmptyPackAtCutoff(t *testing.T) {
 }
 
 func TestRestoreCheckpointWithNoticesUsesPrimaryRepositoryRootForOriginDelta(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkout := core.Join(spec.WorkspaceRoot, spec.Repositories[0].RelativeDestination)

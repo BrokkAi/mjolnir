@@ -575,7 +575,7 @@ da CLI do DSH e as sessões do Antigravity IDE não podem ser importados. As
 importações do Muse mantêm os IDs de sessão nativos e permitem realocar o espaço
 de trabalho. O Muse aceita uma única raiz de espaço de trabalho.
 
-A visualização Importação e o `mj import` leem o diretório home de cada perfil ativado. Uma sessão executada pelo Mjolnir grava o histórico nativo no próprio diretório home preparado, nesta máquina como em qualquer outro destino, por isso ela nunca aparece na visualização Importação, e o comando de retomada do próprio harness, como `codex resume` ou `claude --resume`, também não a lista. Encontre-a na aba **Mjolnir** ou **Arquivadas**. Consulte [Histórico de sessões nativas](/pt-br/profiles/#native-session-history).
+A visualização Importação e o `mj import` leem o diretório home de cada perfil ativado. Uma sessão executada pelo Mjolnir grava o histórico nativo no próprio diretório home preparado, nesta máquina como em qualquer outro destino, por isso ela nunca aparece na visualização Importação, e o comando de retomada do próprio harness, como `codex resume` ou `claude --resume`, também não a lista. Encontre-a na aba **Mjolnir** ou **Arquivadas**. Consulte [Histórico de sessões nativas](/pt-br/profiles/#histórico-de-sessões-nativas).
 
 Para scripts, selecione um UUID nativo específico ou a sessão mais recente:
 

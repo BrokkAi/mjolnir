@@ -1,3 +1,5 @@
+import { t } from '../l10n';
+
 /**
  * Said wherever runtimes are listed when this computer has no container
  * engine (the daemon's `no_container_engine`): the standard container
@@ -7,8 +9,7 @@
 export function NoContainerEngine() {
   return (
     <p role="note" className="mt-1 max-w-prose text-xs text-muted">
-      No container engine was found on this computer. Install Podman or Docker to run sessions in a container here;
-      its runtime is then listed.
+      {t('No container engine was found on this computer. Install Podman or Docker to run sessions in a container here; its runtime is then listed.')}
     </p>
   );
 }

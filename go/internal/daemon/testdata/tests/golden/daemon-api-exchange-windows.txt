@@ -123,7 +123,8 @@
             "kind": "podman",
             "label": "Podman",
             "detail": "Mjolnir's local Podman target requires Linux or WSL2.",
-            "remediation": null
+            "remediation": null,
+            "unsupported": true
           }
         ],
         "machines": []
