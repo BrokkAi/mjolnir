@@ -1757,7 +1757,6 @@
     "Optional. Work needing judgment. Use a smarter model or higher effort than Straightforward.": "Opcional. Trabajo que requiere criterio. Usa un modelo más inteligente o un esfuerzo mayor que en Sencillo.",
     "Options:": "Opciones:",
     "Oracle": "Oráculo",
-    "Oracle availability for this session": "Disponibilidad del oráculo para esta sesión",
     "Oracle effort; requires --subagent-oracle": "Esfuerzo del oráculo; requiere --subagent-oracle",
     "Oracle model for this session, independent of delegation": "Modelo del oráculo para esta sesión, independiente de la delegación",
     "Oracles": "Oráculos",

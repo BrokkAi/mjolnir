@@ -7520,12 +7520,6 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Oracle availability for this session": {
-      "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
-      ]
-    },
     "Oracle effort; requires --subagent-oracle": {
       "in": [
         "internal/cli/api_commands.go",
