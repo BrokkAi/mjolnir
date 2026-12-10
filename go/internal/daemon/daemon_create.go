@@ -769,7 +769,14 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	if !installed {
 		panic("catalog installed before serving")
 	}
-	validation := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, request.ProfileID, &policy, request.TargetTemplateID)
+	var validation error
+	if request.ProviderOfProfile != nil {
+		// Keep registration-time validation for copied launches on already-adopted
+		// catalog owners so a stale ControllerLoad snapshot cannot revive a retired owner.
+		validation = profilecatalog.ValidateSessionSubagentPolicyFor(ctx, catalog, &config, request.ProfileID, &policy, request.TargetTemplateID)
+	} else {
+		validation = profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, request.ProfileID, &policy, request.TargetTemplateID)
+	}
 	validationTiming.End()
 	var delegationNotice *string
 	if validation != nil {
