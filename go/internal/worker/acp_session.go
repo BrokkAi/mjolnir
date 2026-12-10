@@ -846,7 +846,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		// any prompt can run: the bridge's fire-and-forget title thread
 		// (started after the first turn completes) is what left harness
 		// processes running at that turn's finish.
-		renameNewCodexSession(ctx, connection, spec, sessionID)
+		renameNewCodexSession(ctx, connection, boundary, spec, sessionID)
 	}
 	// OpenCode before 2.2.6 reloads its tool registry on a 100 ms debounce
 	// after an MCP server connects, and signals nobody when it is done. A

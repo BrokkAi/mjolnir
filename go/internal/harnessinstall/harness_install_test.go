@@ -2668,3 +2668,29 @@ func TestBakedNodeReceiptAndPathSkipSubprocessesAndWrites(t *testing.T) {
 		t.Fatalf("%v %v", usable, err)
 	}
 }
+
+// The recorded install root is compared against /proc/<pid>/exe, which
+// reports the resolved executable path: a cache reached through a
+// symlink must record the real directory, and an unresolvable path
+// records none rather than a root the kernel would never report.
+func TestResolvedInstallRootFollowsSymlinksAndRefusesMissingPaths(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real-cache")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "cache-link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resolvedInstallRoot(link); got != want {
+		t.Fatalf("resolved root %q, want %q", got, want)
+	}
+	if got := resolvedInstallRoot(filepath.Join(root, "missing")); got != "" {
+		t.Fatalf("missing install resolved to %q, want none", got)
+	}
+}

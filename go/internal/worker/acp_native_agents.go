@@ -112,7 +112,18 @@ func refreshAvailability(ctx context.Context, connection *acp.Connection, sessio
 // the method (an older one without sessionIndex) or any other error is
 // logged and startup continues — titling must never fail a session. A
 // missing or blank task name skips the call without a word.
-func renameNewCodexSession(ctx context.Context, connection *acp.Connection, spec *LaunchSpec, sessionID schema.SessionId) {
+//
+// Startup waits only until the rename frame is on the wire, never for
+// its reply: acp-go has no async call, and its single write loop writes
+// queued frames in order, so once the tap has witnessed this frame on
+// the one outgoing stream every later frame — the first prompt above
+// all — reaches the bridge after it, and the bridge records the
+// explicit title synchronously when the request arrives, ahead of any
+// later frame. A bridge that never answers the rename therefore cannot
+// hold startup; the reply is collected in the background and a failure
+// is only logged. The wait is bound by ctx (the session's), so it ends
+// cleanly when the session ends.
+func renameNewCodexSession(ctx context.Context, connection *acp.Connection, boundary *responseTap, spec *LaunchSpec, sessionID schema.SessionId) {
 	title, titled := codexChildTitle(spec)
 	if !titled {
 		return
@@ -121,13 +132,50 @@ func renameNewCodexSession(ctx context.Context, connection *acp.Connection, spec
 		{Key: "sessionId", Value: string(sessionID)},
 		{Key: "title", Value: title},
 	}
-	var raw json.RawMessage
-	err := connection.Call(ctx, "_session/rename", params, &raw)
-	spec.ACPActivity.Mark()
-	if err != nil {
+	report := func(err error) {
 		slog.Warn("could not title the new Codex session before its first prompt; continuing",
 			"session_id", string(sessionID), "error", err)
 	}
+	if boundary == nil {
+		// No tap to witness the write: keep the bounded reply wait.
+		var raw json.RawMessage
+		err := connection.Call(ctx, "_session/rename", params, &raw)
+		spec.ACPActivity.Mark()
+		if err != nil {
+			report(err)
+		}
+		return
+	}
+	written, cancelWatch := boundary.watchWritten("_session/rename")
+	defer cancelWatch()
+	callCtx, cancelCall := context.WithCancel(context.WithoutCancel(ctx))
+	answered := make(chan error, 1)
+	go func() {
+		var raw json.RawMessage
+		answered <- connection.Call(callCtx, "_session/rename", params, &raw)
+	}()
+	select {
+	case <-written:
+		spec.ACPActivity.Mark()
+	case err := <-answered:
+		// The call ended before its frame was witnessed written (it
+		// could not be queued): nothing is on the wire to order.
+		cancelCall()
+		spec.ACPActivity.Mark()
+		if err != nil {
+			report(err)
+		}
+		return
+	case <-ctx.Done():
+		cancelCall()
+		return
+	}
+	go func() {
+		defer cancelCall()
+		if err := <-answered; err != nil && !errors.Is(err, context.Canceled) {
+			report(err)
+		}
+	}()
 }
 
 // codexChildTitle is the explicit title a managed child's Codex session

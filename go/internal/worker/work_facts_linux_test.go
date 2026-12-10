@@ -230,3 +230,86 @@ func TestTheLinuxReaderTellsUnreadableFromAbsent(t *testing.T) {
 		t.Fatalf("own %d", own)
 	}
 }
+
+// The provenance proof compares the kernel's executable path
+// (/proc/<pid>/exe, with symlinks resolved) against the recorded
+// install root: a helper started through a symlinked cache path is the
+// harness's own under the resolved root and reported under the
+// unresolved one. The parent row is fabricated harness-owned (a real
+// process's age cannot be backdated); the helper is real — a copy of
+// sleep started through the symlink and read back from /proc.
+func TestAHelperStartedThroughASymlinkedCacheMatchesTheResolvedInstallRoot(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	bin := filepath.Join(real, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(sleep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "codex-code-mode-host"), data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "cache")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(filepath.Join(link, "bin", "codex-code-mode-host"), "30")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = child.Process.Kill()
+		_ = child.Wait()
+	}()
+	pid := uint32(child.Process.Pid)
+	resolvedReal, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantExe := filepath.Join(resolvedReal, "bin", "codex-code-mode-host")
+	var exe string
+	for range 200 {
+		exe, err = os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+		if err == nil && exe == wantExe {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if exe != wantExe {
+		t.Fatalf("helper exe %q, want %q", exe, wantExe)
+	}
+	worker, parent := uint32(4_000_000), uint32(4_000_001)
+	harnessAge := int64(700_000)
+	rows := []ProcRow{
+		{Pid: parent, Ppid: worker, AgeMs: 800_000, Marker: WorkFactsMarkerAbsent},
+		{Pid: pid, Ppid: parent, AgeMs: 100, Marker: WorkFactsMarkerAbsent},
+	}
+	described := map[uint32]Described{
+		parent: {Command: "codex app-server", Identity: "boot:parent"},
+		pid:    {Command: "code-mode-host", Exe: &exe, ExeAuthoritative: true, Identity: fmt.Sprintf("boot:%d", pid)},
+	}
+	describe := func(row *ProcRow) Described { return described[row.Pid] }
+	scanWith := func(installRoot string) []uint32 {
+		facts := selectProcesses(rows, &ScanContext{
+			WorkerPID:      worker,
+			HarnessAgeMs:   &harnessAge,
+			HarnessRoot:    installRoot,
+			HarnessHelpers: []string{"codex-code-mode-host"},
+			ResolutionMs:   0,
+		}, describe)
+		return workFactsShownPids(&facts)
+	}
+	if got := scanWith(resolvedReal); len(got) != 0 {
+		t.Fatalf("resolved root: shown %v, want the helper excluded", got)
+	}
+	if got := scanWith(link); len(got) != 1 || got[0] != pid {
+		t.Fatalf("unresolved root: shown %v, want the helper reported", got)
+	}
+}
