@@ -350,6 +350,7 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 	seed := runtimeTestSession("remembered-google-policy", workspace.ID, core.SessionStateStopped)
 	seed.HarnessKind = core.HarnessKindCodex
 	seed.Subagents = &remembered
+	seed.Oracle = true
 	if err := store.SaveNewSession(&seed, nil, &googleKey, false); err != nil {
 		t.Fatal(err)
 	}
@@ -466,6 +467,15 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 		}
 		if len(pushed) != 1 || !strings.Contains(pushed[0], tc.notice) || (tc.extraNotice != "" && !strings.Contains(pushed[0], tc.extraNotice)) {
 			t.Fatalf("%s: notices = %q, expected one with %q and %q", tc.source, pushed, tc.notice, tc.extraNotice)
+		}
+		if tc.profile == "antigravity" {
+			after, err := store.LoadState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if choice, ok := after.LastOracleChoices[googleKey]; !ok || !choice {
+				t.Fatalf("fallback overwrote Google Oracle preference: %v, present %v", choice, ok)
+			}
 		}
 		if tc.profile == "kimi" || tc.source == "antigravity" {
 			after, err := store.LoadState()

@@ -1655,6 +1655,11 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "%s Choosing a profile from %s's provider.": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
     "%s GB": {
       "in": [
         "internal/client/settings_view.go"
@@ -4121,6 +4126,11 @@
         "internal/client/settings_page.go"
       ]
     },
+    "Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
     "Disabled profile %s.": {
       "in": [
         "internal/client/settings_edit.go"
@@ -6230,6 +6240,11 @@
         "internal/chat/chat_transcript_render.go"
       ]
     },
+    "No profile can start the session now (%s). Enable a profile, log in, or wait for quota.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "No profile is available here.": {
       "in": [
         "internal/tui/availability.go"
@@ -7007,6 +7022,26 @@
     "Profile": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
+    "Profile %s is no longer configured, so this session uses profile %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
+    "Profile %s was disabled or removed while this session was being placed. Start the copy again to choose another profile.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
+    "Profile %s's provider %s cannot start a session now (%s), so this session uses profile %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "Profile capability hydration failed: %s": {
@@ -9460,6 +9495,11 @@
     "The prompt could not be steered and remains queued.": {
       "in": [
         "internal/chat/chat_turn_control.go"
+      ]
+    },
+    "The provider of profile %s could not be determined (%s), so this session uses profile %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "The reviewer for this question is no longer available": {

@@ -38,7 +38,6 @@
 package tui
 
 import (
-	"fmt"
 	"maps"
 	"reflect"
 	"runtime"
@@ -253,7 +252,7 @@ func (c CarriedLaunchSettings) Annotate(notice string) string {
 func DashboardActionAnnotateLaunchNotice(action DashboardAction, notice string) string {
 	if create, ok := action.(DashboardActionCreateSession); ok {
 		if create.ProviderOfProfile != "" {
-			notice += fmt.Sprintf(" Choosing a profile from %s's provider.", create.ProviderOfProfile)
+			notice = l10n.F("%s Choosing a profile from %s's provider.", notice, create.ProviderOfProfile)
 		}
 		return create.Carried.Annotate(notice)
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -80,7 +81,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			if request.Subagents != nil && request.Subagents.Mode == core.SubagentPolicyNative {
 				if profile, enabled := config.EnabledProfile(request.ProfileID); enabled && !profile.Kind.HasNativeSubagents() {
 					request.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
-					placementNotices = append(placementNotices, fmt.Sprintf(
+					placementNotices = append(placementNotices, l10n.F(
 						"Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents.",
 						request.ProfileID, profile.Kind.DisplayName()))
 				}
@@ -758,7 +759,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		}
 		notice := fmt.Sprintf("Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s", mode, refusal.Message())
 		if !kind.SupportsDelegationTools() {
-			notice = fmt.Sprintf("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
+			notice = l10n.F("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
 		}
 		delegationNotice = &notice
 	}
@@ -809,7 +810,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		// refused here, against the configuration this registration uses.
 		if request.ProviderOfProfile != nil {
 			if _, enabled := loaded.Config.EnabledProfile(request.ProfileID); !enabled {
-				return createRegistration{}, core.RefusalPrecondition(fmt.Sprintf(
+				return createRegistration{}, core.RefusalPrecondition(l10n.F(
 					"Profile %s was disabled or removed while this session was being placed. Start the copy again to choose another profile.",
 					request.ProfileID))
 			}
@@ -823,9 +824,10 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 			}
 			projectDirectory = &resolved
 		}
+		// A copy carries its source choices; they are not defaults for the drawn provider.
 		registration, err := loaded.RegisterSessionReportingReview(request.ProfileID, request.BundleID, request.TargetTemplateID, request.Title, controller.SessionLaunchOptions{
 			ProviderKey:           providerKey,
-			RememberLaunchChoices: request.RememberLaunchChoices,
+			RememberLaunchChoices: request.RememberLaunchChoices && request.ProviderOfProfile == nil,
 			SubagentPreference:    subagentPreference,
 			RememberContainerSize: request.RememberContainerSize,
 			CreateManagedWorktree: request.CreateManagedWorktree,

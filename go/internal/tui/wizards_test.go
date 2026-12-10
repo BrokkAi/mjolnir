@@ -6962,3 +6962,11 @@ func TestNewSessionLikeKeepsTheOracleToggleOfAPinnedOracleModel(t *testing.T) {
 		}
 	}
 }
+
+func TestCopiedLaunchNoticeNamesSourceProfile(t *testing.T) {
+	action := DashboardActionCreateSession{ProviderOfProfile: "source"}
+	got := DashboardActionAnnotateLaunchNotice(action, "Launching session…")
+	if got != "Launching session… Choosing a profile from source's provider." {
+		t.Fatalf("notice: %q", got)
+	}
+}

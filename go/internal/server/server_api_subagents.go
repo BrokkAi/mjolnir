@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 )
 
@@ -581,18 +582,18 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 	selected, err := draw(resolved.all, enabledPoolName)
 	if err != nil {
 		if refusal, ok := err.(poolRefusal); ok {
-			return ProviderSessionSelection{}, nil, ApiFailureConflict(fmt.Sprintf("No profile can start the session now (%s). Enable a profile, log in, or wait for quota.", refusal.failure.Message))
+			return ProviderSessionSelection{}, nil, ApiFailureConflict(l10n.F("No profile can start the session now (%s). Enable a profile, log in, or wait for quota.", refusal.failure.Message))
 		}
 		return ProviderSessionSelection{}, nil, err
 	}
 	var notice string
 	switch {
 	case !resolved.configured:
-		notice = fmt.Sprintf("Profile %s is no longer configured, so this session uses profile %s.", sourceProfile, selected.ProfileID)
+		notice = l10n.F("Profile %s is no longer configured, so this session uses profile %s.", sourceProfile, selected.ProfileID)
 	case !resolvable:
-		notice = fmt.Sprintf("The provider of profile %s could not be determined (%s), so this session uses profile %s.", sourceProfile, resolved.provider.DisplayName(), selected.ProfileID)
+		notice = l10n.F("The provider of profile %s could not be determined (%s), so this session uses profile %s.", sourceProfile, resolved.provider.DisplayName(), selected.ProfileID)
 	default:
-		notice = fmt.Sprintf("Profile %s's provider %s cannot start a session now (%s), so this session uses profile %s.", sourceProfile, resolved.provider.DisplayName(), reason, selected.ProfileID)
+		notice = l10n.F("Profile %s's provider %s cannot start a session now (%s), so this session uses profile %s.", sourceProfile, resolved.provider.DisplayName(), reason, selected.ProfileID)
 	}
 	return selected, &notice, nil
 }
