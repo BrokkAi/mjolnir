@@ -132,7 +132,7 @@ Settled on 2026-12-10 from the choices the first translators made, so every page
 | to steer (a running turn) / steering | réorienter / réorientation | redirigir / redirección | redirecionar / redirecionamento |
 | Quick reply | réponse rapide | respuesta rápida | resposta rápida |
 | mailbox (event) | boîte aux lettres | buzón | caixa de correio |
-| attachment / to attach (a directory) | pièce jointe / attacher | adjunto / adjuntar | anexo / anexar |
+| attachment / to attach (a directory) | pièce jointe / attacher | archivo adjunto / adjuntar | anexo / anexar |
 | clipboard | presse-papiers | portapapeles | área de transferência |
 | plan mode | mode plan | modo plan | modo de planejamento |
 | background task | tâche en arrière-plan | tarea en segundo plano | tarefa em segundo plano |
@@ -146,7 +146,7 @@ Settled on 2026-12-10 from the choices the first translators made, so every page
 | review check-in (pause for a decision) | point d'étape | consulta | consulta |
 | brief writer / relation brief | rédacteur de note / note de relations | redactor de resúmenes / resumen de relaciones | redator de resumos / resumo de relações |
 | push gate / pre-push hook | verrou de push / hook pre-push | bloqueo de push / hook pre-push | bloqueio de push / hook pre-push |
-| stacked branch / merge base | branche empilée / base de fusion | rama apilada / base de fusión | branch empilhado / base de merge |
+| stacked branch / merge base | branche empilée / base de fusion | rama apilada / base de fusión | branch empilhada / base de merge |
 | staged / unstaged / untracked (Git) | indexé / non indexé / non suivi | preparado / sin preparar / sin seguimiento | preparado / não preparado / não rastreado |
 | detached HEAD | HEAD détachée | HEAD separado | HEAD desanexado |
 | commit (verb) | commiter | hacer commit | fazer commit |
@@ -171,7 +171,7 @@ Settled on 2026-12-10 from the choices the first translators made, so every page
 | teardown | démontage | desmontaje | desmontagem |
 | preview (prerelease build) | préversion | versión preliminar | prévia |
 | security group / launch template / to terminate / IAM role (AWS, as AWS translates them) | groupe de sécurité / modèle de lancement / résilier / rôle IAM | grupo de seguridad / plantilla de lanzamiento / terminar / rol de IAM | grupo de segurança / modelo de execução / encerrar / função do IAM |
-| Tank / pace / share (usage) | Réservoir / rythme / part | Depósito / ritmo / proporción | Tanque / ritmo / participação |
+| Tank / pace / share (usage) | Solde / rythme / part | Saldo / ritmo / proporción | Saldo / ritmo / participação |
 | allowance / reset / runway (quota) | allocation / réinitialisation / autonomie | asignación / reinicio / autonomía | franquia / redefinição / autonomia |
 | bell (notification) | sonnerie | aviso sonoro | sinal sonoro |
 | Operator Away / I'm back | Opérateur absent / Je suis de retour | Operador ausente / He vuelto | Operador ausente / Voltei |
@@ -189,7 +189,9 @@ Settled on 2026-12-10 from the choices the first translators made, so every page
 | unpriced | sans tarif | sin precio | sem preço |
 | %dm / %dh / %dd ago | il y a %d min / h / j | hace %d min / h / d | há %d min / h / d |
 
-Kept in English in every language: relay (French *relais*), snapshot, endpoint, bearer token, cookie, keepalive, diffstat, stash, skills, issue, pull request, theme names (Midnight, Solarized Dark), and labels of other products' interfaces that their own translation does not cover (GitHub's permission names). Labels of Apple's and Windows' own interfaces take the operating system's official translation.
+Kept in English in every language: relay (French *relais*), snapshot, endpoint, bearer token, cookie, keepalive, diffstat, stash, skills, issue, pull request, published colour-scheme names (Darcula, Catppuccin, Solarized, Campbell, One Half; a theme named by ordinary words, such as Midnight, Light or High Contrast, is translated), and labels of other products' interfaces that their own translation does not cover (GitHub's permission names). Labels of Apple's and Windows' own interfaces take the operating system's official translation.
+
+Feature names that are ordinary words are translated wherever they appear, labels included: the guardian (*gardien*, *guardián*, *guardião*) and the oracle (*oracle*, *oráculo*, *oráculo*). "Branch" and "build" are feminine and masculine respectively in Brazilian Portuguese (*a branch*, *o build*).
 
 ## Everyday interface words
 
