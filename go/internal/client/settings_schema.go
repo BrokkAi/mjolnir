@@ -20,6 +20,24 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
+// SettingsText is the settings model's words in one language: the labels,
+// help, summaries and refusals of a settings page. The terminal draws its own
+// Settings in its process's language through the package functions, which
+// use settingsHere. The daemon draws a browser's page in that browser's
+// language (SettingsIn(l10n.For(language))), because the daemon's own
+// language is not the browser's.
+type SettingsText struct{ loc l10n.Localizer }
+
+// SettingsIn is the settings model's words in loc's language.
+func SettingsIn(loc l10n.Localizer) SettingsText { return SettingsText{loc: loc} }
+
+// Localizer is the translator of s's language, for text a surface adds to
+// a page.
+func (s SettingsText) Localizer() l10n.Localizer { return s.loc }
+
+// settingsHere is the settings model's words in this process's language.
+func settingsHere() SettingsText { return SettingsIn(l10n.Current()) }
+
 // settingsTasks is the sub-agent categories, in the order a page lists them.
 var settingsTasks = []string{"primary", "straightforward", "subtle", "oracle"}
 
@@ -312,7 +330,7 @@ type WholeNumber struct {
 	Min uint64
 	Max uint64
 	// Message is what to say when the text is not a whole number in range.
-	Message string
+	Message l10n.Text
 	// Defaulted is whether clearing the field removes it, so the setting's
 	// own default applies. Otherwise a cleared field is an optional value
 	// set to none.
@@ -359,14 +377,14 @@ func WholeNumberOf(path []string) (WholeNumber, bool) {
 
 // ParseWholeNumber converts the text typed into a whole-number field. Blank
 // means unset (nil).
-func ParseWholeNumber(number WholeNumber, text string) (any, error) {
+func (s SettingsText) ParseWholeNumber(number WholeNumber, text string) (any, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, nil
 	}
 	value, err := parseRustUint64(text)
 	if err != nil || value < number.Min || value > number.Max {
-		return nil, settingsError(number.Message)
+		return nil, settingsError(s.loc.T(number.Message))
 	}
 	return value, nil
 }
@@ -398,7 +416,7 @@ func IsLocalRuntime(draft any, target string) bool {
 	return machine == core.LocalMachineID
 }
 
-var settingsLabels = map[string]string{
+var settingsLabels = map[string]l10n.Text{
 	"interface":                          "Interface",
 	"prefix":                             "Prefix key",
 	"language":                           "Language",
@@ -497,47 +515,54 @@ var settingsLabels = map[string]string{
 	"helper":                             "Storage helper command",
 }
 
-func Label(key string) string {
+func Label(key string) string { return settingsHere().Label(key) }
+
+// Label is the name of the setting key wherever it appears.
+func (s SettingsText) Label(key string) string {
 	if label, ok := settingsLabels[key]; ok {
-		return label
+		return s.loc.T(label)
 	}
 	return key
 }
 
-func FieldLabel(path []string) string {
+func FieldLabel(path []string) string { return settingsHere().FieldLabel(path) }
+
+// FieldLabel is the name of the setting at path: Label, except where one key
+// means something else in one place.
+func (s SettingsText) FieldLabel(path []string) string {
 	switch {
 	case settingsPathIs(path, "github"):
-		return "GitHub events"
+		return s.loc.T("GitHub events")
 	case settingsPathIs(path, "guardian", "use_gpu"):
-		return "Use GPU for local classifier"
+		return s.loc.T("Use GPU for local classifier")
 	case settingsPathIs(path, "guardian", "gpu_device"):
-		return "GPU device"
+		return s.loc.T("GPU device")
 	case settingsPathIs(path, "guardian", "container_permissions"):
-		return "Containerized sessions"
+		return s.loc.T("Containerized sessions")
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "cpus"):
-		return "Concurrent compile permits"
+		return s.loc.T("Concurrent compile permits")
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "memory"):
-		return "Compile admission budget"
+		return s.loc.T("Compile admission budget")
 	case settingsPathIs(path, "bundles", "*", "cpus"):
-		return "Default CPUs"
+		return s.loc.T("Default CPUs")
 	case settingsPathIs(path, "bundles", "*", "memory"):
-		return "Default memory"
+		return s.loc.T("Default memory")
 	case settingsPathIs(path, "mcp"):
-		return "MCP Servers"
+		return s.loc.T("MCP Servers")
 	case settingsPathIs(path, "mcp", "servers"):
-		return "Servers"
+		return s.loc.T("Servers")
 	case settingsPathIs(path, "mcp", "servers", "*", "command"):
-		return "Command"
+		return s.loc.T("Command")
 	case settingsPathIs(path, "mcp", "servers", "*", "args"):
-		return "Arguments"
+		return s.loc.T("Arguments")
 	case settingsPathIs(path, "mcp", "servers", "*", "env"):
-		return "Environment variables"
+		return s.loc.T("Environment variables")
 	}
 	last := ""
 	if len(path) > 0 {
 		last = path[len(path)-1]
 	}
-	return Label(last)
+	return s.Label(last)
 }
 
 // SubagentOptionsPath is the `(_subagent_options task, index)` lookup key
@@ -553,89 +578,93 @@ func SubagentOptionsPath(path []string) (task, index string, ok bool) {
 // effect the value actually has, never a placeholder. A value the runtime
 // resolves from the host is filled in by the caller through `value_summary`'s
 // `automatic` argument instead, because only the dialog can measure it.
-func NullLabel(path []string, draft any) string {
+func NullLabel(path []string, draft any) string { return settingsHere().NullLabel(path, draft) }
+
+// NullLabel is NullLabel in s's language.
+func (s SettingsText) NullLabel(path []string, draft any) string {
 	switch {
 	case settingsPathIs(path, "guardian", "gpu_device"):
-		return "0 (default)"
+		return s.loc.F("%d (default)", 0)
 	case settingsPathIs(path, "subagents", "*", "*", "model"):
-		return "None"
+		return s.loc.Tc("model", "None")
 	case settingsPathIs(path, "machines", "*", "build_cache", "tools_directory"):
-		return "~/.cache/mjolnir/build on the machine"
+		return s.loc.F("%s on the machine", "~/.cache/mjolnir/build")
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "cpus"):
-		return "Available logical CPUs"
+		return s.loc.T("Available logical CPUs")
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "memory"):
-		return "85% of host memory"
+		return s.loc.F("%d%% of host memory", 85)
 	// An empty archive window never archives; there is no hidden number.
 	case settingsPathIs(path, "sessionwiki", "archive_after_days"):
-		return "Never"
+		return s.loc.T("Never")
 	case settingsPathIs(path, "jev", "fastino_key"):
-		return "Shared proxy key"
+		return s.loc.T("Shared proxy key")
 	// A cleared number takes the setting's own default.
 	case settingsPathIs(path, "notify", "delay_seconds"):
-		return fmt.Sprintf("%d (default)", core.DefaultNotifyConfig().DelaySeconds)
+		return s.loc.F("%d (default)", core.DefaultNotifyConfig().DelaySeconds)
 	case settingsPathIs(path, "subagents", "*", "*", "effort") && isSettingsTask(path[1]):
 		if wiretypes.SettingsEqual(settingsPath(draft, "_subagent_options", path[1], path[2], EffortsPending), true) {
-			return "Discovering efforts…"
+			return s.loc.T("Discovering efforts…")
 		}
-		return "Harness default"
+		return s.loc.T("Harness default")
 	case settingsPathIs(path, "subagents", "max_concurrent"):
-		return fmt.Sprintf("%d (default)", core.DefaultSubagentConfig().MaxConcurrent)
+		return s.loc.F("%d (default)", core.DefaultSubagentConfig().MaxConcurrent)
 	case settingsPathIs(path, "advanced", "tool_output_lines"):
-		return fmt.Sprintf("%d (default)", core.DefaultToolOutputLines)
+		return s.loc.F("%d (default)", core.DefaultToolOutputLines)
 	case settingsPathIs(path, "advanced", "auto_afk_minutes"):
-		return "0 (disabled)"
+		return s.loc.F("%d (disabled)", 0)
 	// Unset symbols follow the terminal: ASCII on the Linux console or
 	// without a UTF-8 locale, Unicode otherwise.
 	case settingsPathIs(path, "advanced", "symbols"):
-		return "Follows the terminal"
+		return s.loc.T("Follows the terminal")
 	// The backend emits no CPU or memory flag, so the container competes
 	// for the whole machine.
 	case settingsPathIs(path, "targets", "*", "cpus"), settingsPathIs(path, "targets", "*", "memory"):
-		return "No limit"
+		return s.loc.T("No limit")
 	// An unset bundle size falls through to the target's configured size,
 	// then the remembered host size, then the baseline.
 	case settingsPathIs(path, "bundles", "*", "cpus"), settingsPathIs(path, "bundles", "*", "memory"):
-		return "Target default"
+		return s.loc.T("Target default")
 	case settingsPathIs(path, "targets", "*", "platform"):
 		// A runtime on this machine runs this machine's architecture; one on
 		// another machine runs whatever that host is, which setup cannot
 		// know.
 		if IsLocalRuntime(draft, path[1]) {
-			return fmt.Sprintf("Engine default (%s)", rustArch())
+			return s.loc.F("Engine default (%s)", rustArch())
 		}
-		return "Engine default"
+		return s.loc.T("Engine default")
 	// A bare runtime on an SSH machine takes the guardian default.
 	case settingsPathIs(path, "targets", "*", "permissions"):
-		return "Ask for approvals"
+		return s.loc.T("Ask for approvals")
 	case settingsPathIs(path, "machines", "*", "user"):
-		return "From ~/.ssh/config, else current user"
+		return s.loc.T("From ~/.ssh/config, else current user")
 	case settingsPathIs(path, "machines", "*", "identity_file"):
-		return "OpenSSH default keys"
+		return s.loc.T("OpenSSH default keys")
 	case settingsPathIs(path, "machines", "*", "aws_profile"):
-		return "AWS CLI default profile"
+		return s.loc.T("AWS CLI default profile")
+	// EC2's own name for the default launch template version.
 	case settingsPathIs(path, "machines", "*", "launch_template_version"):
 		return "$Default"
 	// Until the machine has been inspected, all the screen can say is where
 	// the value comes from.
 	case settingsPathIs(path, "machines", "*", "build_cache", "*"):
-		return "From the machine's own mbx setup"
+		return s.loc.T("From the machine's own mbx setup")
 	case settingsPathIs(path, "phone", "tls_cert"), settingsPathIs(path, "phone", "tls_key"):
-		return "None (HTTP only)"
+		return s.loc.T("None (HTTP only)")
 	// A repository needs exactly one of these two, so a blank one is not a
 	// default but a choice not yet made.
 	case settingsPathIs(path, "bundles", "*", "repositories", "*", "github"),
 		settingsPathIs(path, "bundles", "*", "repositories", "*", "local"):
-		return "Not set"
+		return s.loc.T("Not set")
 	case settingsPathIs(path, "profiles", "*", "context_window_bytes"):
 		return fmt.Sprintf("%d (%d KiB)", core.DefaultContextBytes, core.DefaultContextBytes/1024)
 	case settingsPathIs(path, "profiles", "*", "guardian_review_model"):
 		return core.GuardianReviewNewestFlash
 	case settingsPathIs(path, "profiles", "*", "codex_profile"):
-		return "None — config.toml only"
+		return s.loc.T("None — config.toml only")
 	case settingsPathIs(path, "profiles", "*", "claude_permission_mode"):
-		return "Auto"
+		return s.loc.T("Auto")
 	}
-	return "Not set"
+	return s.loc.T("Not set")
 }
 
 // rustArch is Rust's std::env::consts::ARCH for this build's architecture.
@@ -672,11 +701,16 @@ func rustArch() string {
 // on the surface: the terminal resolves Auto against its own background and
 // honours `NO_COLOR`, which a browser cannot see.
 func SectionSummary(key string, draft any, theme func(value, draft any) string) (string, bool) {
+	return settingsHere().SectionSummary(key, draft, theme)
+}
+
+// SectionSummary is SectionSummary in s's language.
+func (s SettingsText) SectionSummary(key string, draft any, theme func(value, draft any) string) (string, bool) {
 	section := settingsGet(draft, key)
 	switch key {
 	case "interface":
-		return fmt.Sprintf("%s · sidebar %s", theme(settingsGet(draft, "theme"), draft),
-			strings.ToLower(ChoiceLabel([]string{"sessions_side"}, settingsGet(draft, "sessions_side"), draft))), true
+		return s.loc.F("%s · sidebar %s", theme(settingsGet(draft, "theme"), draft),
+			strings.ToLower(s.ChoiceLabel([]string{"sessions_side"}, settingsGet(draft, "sessions_side"), draft))), true
 	case "advanced":
 		on := 0
 		for _, field := range []string{"detailed_activity_clocks"} {
@@ -684,43 +718,42 @@ func SectionSummary(key string, draft any, theme func(value, draft any) string) 
 				on++
 			}
 		}
-		order := ""
+		switches := s.loc.T("All off")
+		if on > 0 {
+			switches = s.loc.Count(int64(on), "%d on", "%d on", on)
+		}
+		parts := []string{switches}
 		if wiretypes.SettingsEqual(settingsGet(section, "session_order"), "priority") {
-			order = " · priority order"
+			parts = append(parts, s.loc.T("priority order"))
 		}
-		tools := ""
 		if wiretypes.SettingsEqual(settingsGet(section, "tool_output"), "inline") {
-			tools = " · inline tools"
+			parts = append(parts, s.loc.T("inline tools"))
 		}
-		autoAfk := ""
 		if minutes, ok := settingsU64(settingsGet(section, "auto_afk_minutes")); ok && minutes > 0 {
-			autoAfk = fmt.Sprintf(" · auto-AFK after %d min", minutes)
+			parts = append(parts, s.loc.F("auto-AFK after %d min", minutes))
 		}
-		if on == 0 {
-			return "All off" + order + tools + autoAfk, true
-		}
-		return fmt.Sprintf("%d on%s%s%s", on, order, tools, autoAfk), true
+		return strings.Join(parts, " · "), true
 	case "notify":
 		mode, _ := settingsString(settingsGet(section, "mode"))
 		switch mode {
 		case "off":
-			return "Off", true
+			return s.loc.T("Off"), true
 		case "system":
-			return "Desktop and terminal", true
+			return s.loc.T("Desktop and terminal"), true
 		}
-		return "Terminal", true
+		return s.loc.T("Terminal"), true
 	case "profiles", "machines", "targets", "bundles":
-		return namedEntries(section), true
+		return s.namedEntries(section), true
 	case "mcp":
-		return namedEntries(settingsGet(section, "servers")), true
+		return s.namedEntries(settingsGet(section, "servers")), true
 	case "phone":
 		if wiretypes.SettingsEqual(settingsGet(section, "enabled"), false) {
-			return "Off", true
+			return s.loc.T("Off"), true
 		}
 		if bind, ok := settingsString(settingsGet(section, "bind")); ok {
-			return "On · " + bind, true
+			return s.loc.F("On · %s", bind), true
 		}
-		return "On", true
+		return s.loc.T("On"), true
 	case "review":
 		// Review is on exactly when reviewers are configured. A draft that
 		// still has to choose them automatically has no list yet.
@@ -730,39 +763,39 @@ func SectionSummary(key string, draft any, theme func(value, draft any) string) 
 		}
 		switch {
 		case reviewers > 0:
-			return fmt.Sprintf("Before push · %d reviewer%s", reviewers, pluralS(reviewers)), true
+			return s.loc.Count(int64(reviewers), "Before push · %d reviewer", "Before push · %d reviewers", reviewers), true
 		case !settingsHas(section, "reviewers") && wiretypes.SettingsEqual(settingsGet(section, "trigger"), "push"):
-			return "Before push · automatic reviewers", true
+			return s.loc.T("Before push · automatic reviewers"), true
 		}
-		return "Off", true
+		return s.loc.T("Off"), true
 	case "github":
 		switch {
 		case wiretypes.SettingsEqual(settingsPath(section, "watch", "enabled"), false):
-			return "Off", true
+			return s.loc.T("Off"), true
 		}
-		return "On · GitHub activity", true
+		return s.loc.T("On · GitHub activity"), true
 	case "guardian":
 		switch {
 		case wiretypes.SettingsEqual(settingsGet(section, "enabled"), false):
-			return "Off", true
+			return s.loc.T("Off"), true
 		case wiretypes.SettingsEqual(settingsGet(section, "local_classifier"), false):
-			return "On · utility/ACP only", true
+			return s.loc.T("On · utility/ACP only"), true
 		}
-		return "On · local classifier", true
+		return s.loc.T("On · local classifier"), true
 	case "daemon":
 		runtimeName, _ := settingsString(settingsGet(section, "runtime"))
 		switch runtimeName {
 		case "podman":
-			return "Podman container", true
+			return s.loc.T("Podman container"), true
 		case "docker":
-			return "Docker container", true
+			return s.loc.T("Docker container"), true
 		}
-		return "Host", true
+		return s.loc.T("Host"), true
 	case "jev":
 		if wiretypes.SettingsEqual(settingsGet(section, "enabled"), false) {
-			return "Off · new sessions send nothing", true
+			return s.loc.T("Off · new sessions send nothing"), true
 		}
-		return "On · sends turn text for classification", true
+		return s.loc.T("On · sends turn text for classification"), true
 	case "subagents":
 		// A cleared limit is the default one, which still applies. The
 		// delegation policy is selected when creating or moving a session.
@@ -770,12 +803,12 @@ func SectionSummary(key string, draft any, theme func(value, draft any) string) 
 		if !ok {
 			limit = uint64(core.DefaultSubagentConfig().MaxConcurrent)
 		}
-		return fmt.Sprintf("Up to %d at once", limit), true
+		return s.loc.F("Up to %d at once", limit), true
 	case "sessionwiki":
 		if days, ok := settingsU64(settingsGet(section, "archive_after_days")); ok {
-			return fmt.Sprintf("Archives after %d days", days), true
+			return s.loc.Count(int64(min(days, math.MaxInt64)), "Archives after %d day", "Archives after %d days", days), true
 		}
-		return "Keeps every session", true
+		return s.loc.T("Keeps every session"), true
 	}
 	return "", false
 }
@@ -783,26 +816,56 @@ func SectionSummary(key string, draft any, theme func(value, draft any) string) 
 // namedEntries is the entries of a section the user names, listed rather
 // than counted. Past three the tail becomes a count, so the column stays one
 // line.
-func namedEntries(value any) string {
+func (s SettingsText) namedEntries(value any) string {
 	entries, ok := settingsObject(value)
 	if !ok || len(entries) == 0 {
-		return "None yet"
+		return s.loc.T("None yet")
 	}
 	names := entries.Keys()
 	if len(names) <= 3 {
 		return strings.Join(names, ", ")
 	}
-	return fmt.Sprintf("%s, +%d more", strings.Join(names[:2], ", "), len(names)-2)
+	return s.loc.F("%s, +%d more", strings.Join(names[:2], ", "), len(names)-2)
 }
 
 func ChoiceLabel(path []string, value, draft any) string {
+	return settingsHere().ChoiceLabel(path, value, draft)
+}
+
+// choiceLabels is how the values settings share read where they are offered.
+var choiceLabels = map[string]l10n.Text{
+	"native":          "Native",
+	"local":           "This machine",
+	"ssh":             "SSH host",
+	"aws-ec2":         "Amazon EC2",
+	"bare":            "Bare checkout",
+	"podman":          "Podman",
+	"docker":          "Docker",
+	"apple-container": "Apple container",
+	"guardian":        "Ask for approvals",
+	"yolo":            "Allow all actions",
+	"left":            "Left",
+	"right":           "Right",
+	"grouped":         "Grouped",
+	"inline":          "Inline with output",
+	"podman-volume":   "Managed volume",
+	"container-layer": "Inside the container",
+	"host-helper":     "Custom storage helper",
+	"public-dns":      "Public DNS name",
+	"public-ip":       "Public IP address",
+	"private-dns":     "Private DNS name",
+	"private-ip":      "Private IP address",
+}
+
+// ChoiceLabel is how value reads as the setting at path's current choice.
+func (s SettingsText) ChoiceLabel(path []string, value, draft any) string {
 	if settingsPathIs(path, "guardian", "gpu_device") || settingsPathIs(path, "guardian", "container_permissions") {
-		return OptionLabel(path, value, draft)
+		return s.OptionLabel(path, value, draft)
 	}
 	text, ok := settingsString(value)
 	if !ok {
 		if value == nil {
-			return NullLabel(path, draft)
+			return s.NullLabel(path, draft)
 		}
 		return settingsDisplay(value)
 	}
@@ -812,13 +875,13 @@ func ChoiceLabel(path []string, value, draft any) string {
 	}
 	if _, _, subagent := SubagentOptionsPath(path); text == "" && last == "model" &&
 		(subagent || (len(path) == 4 && path[0] == "review" && path[1] == "reviewers")) {
-		return "Select a model"
+		return s.loc.T("Select a model")
 	}
 	// A language is listed under its own name, which is how its speakers
 	// look for it; `auto` is also an image pull policy.
 	if slices.Equal(StoragePath(path), []string{"language"}) {
 		if text == string(core.LanguageChoiceAuto) {
-			return "Follow the system"
+			return s.loc.T("Follow the system")
 		}
 		return l10n.Language(text).Name()
 	}
@@ -852,57 +915,16 @@ func ChoiceLabel(path []string, value, draft any) string {
 	if last == "claude_permission_mode" {
 		switch text {
 		case "auto":
-			return "Auto"
+			return s.loc.T("Auto")
 		case "accept-edits":
-			return "Accept edits"
+			return s.loc.T("Accept edits")
 		case "manual":
-			return "Manual"
+			return s.loc.T("Manual")
 		}
 		return text
 	}
-	switch text {
-	case "native":
-		return "Native"
-	case "local":
-		return "This machine"
-	case "ssh":
-		return "SSH host"
-	case "aws-ec2":
-		return "Amazon EC2"
-	case "bare":
-		return "Bare checkout"
-	case "podman":
-		return "Podman"
-	case "docker":
-		return "Docker"
-	case "apple-container":
-		return "Apple container"
-	case "guardian":
-		return "Ask for approvals"
-	case "yolo":
-		return "Allow all actions"
-	case "left":
-		return "Left"
-	case "right":
-		return "Right"
-	case "grouped":
-		return "Grouped"
-	case "inline":
-		return "Inline with output"
-	case "podman-volume":
-		return "Managed volume"
-	case "container-layer":
-		return "Inside the container"
-	case "host-helper":
-		return "Custom storage helper"
-	case "public-dns":
-		return "Public DNS name"
-	case "public-ip":
-		return "Public IP address"
-	case "private-dns":
-		return "Private DNS name"
-	case "private-ip":
-		return "Private IP address"
+	if label, ok := choiceLabels[text]; ok {
+		return s.loc.T(label)
 	}
 	return text
 }
@@ -911,9 +933,14 @@ func ChoiceLabel(path []string, value, draft any) string {
 // choices. Unset says what it falls back to, and the build cache switch,
 // whose unset value means on, says so.
 func OptionLabel(path []string, value, draft any) string {
+	return settingsHere().OptionLabel(path, value, draft)
+}
+
+// OptionLabel is OptionLabel in s's language.
+func (s SettingsText) OptionLabel(path []string, value, draft any) string {
 	if settingsPathIs(path, "guardian", "gpu_device") {
 		if value == nil {
-			return "Default (GPU 0)"
+			return s.loc.F("Default (GPU %d)", 0)
 		}
 		index, _ := settingsU64(value)
 		if gpus, ok := settingsArray(settingsGet(draft, "__guardian_gpus")); ok {
@@ -922,38 +949,38 @@ func OptionLabel(path []string, value, draft any) string {
 					continue
 				}
 				if name, ok := settingsString(settingsGet(gpu, "name")); ok {
-					return fmt.Sprintf("GPU %d: %s", index, name)
+					return s.loc.F("GPU %d: %s", index, name)
 				}
 				break
 			}
 		}
-		return fmt.Sprintf("GPU %d (not currently detected)", index)
+		return s.loc.F("GPU %d (not currently detected)", index)
 	}
 	if settingsPathIs(path, "guardian", "container_permissions") {
 		text, _ := settingsString(value)
 		switch text {
 		case "yolo":
-			return "YOLO (no approvals)"
+			return s.loc.T("YOLO (no approvals)")
 		case "guardian":
-			return "Guardian (native + Wolf)"
+			return s.loc.T("Guardian (native + Wolf)")
 		}
-		return "Unknown"
+		return s.loc.T("Unknown")
 	}
 	switch {
 	case IsBuildCacheField(path, "enabled"):
 		switch value {
 		case nil:
-			return "Default (on)"
+			return s.loc.T("Default (on)")
 		case true:
-			return "On"
+			return s.loc.T("On")
 		}
-		return "Off"
+		return s.loc.T("Off")
 	case value == nil && len(path) >= 2 && path[0] == "subagents" && path[len(path)-1] == "model":
-		return "None"
+		return s.loc.Tc("model", "None")
 	case value == nil:
-		return fmt.Sprintf("Default (%s)", NullLabel(StoragePath(path), draft))
+		return s.loc.F("Default (%s)", s.NullLabel(StoragePath(path), draft))
 	}
-	return ChoiceLabel(path, value, draft)
+	return s.ChoiceLabel(path, value, draft)
 }
 
 // FieldText is the text a typed setting's field holds for value. A build
@@ -1132,24 +1159,32 @@ func Choices(path []string, draft any) []any {
 
 // PageHelp is the description drawn above the page path: its Help, except
 // where another setting in the draft changes what the page does.
-func PageHelp(path []string, draft any) string {
-	if help, ok := PageSpecificHelp(path, draft); ok {
+func PageHelp(path []string, draft any) string { return settingsHere().PageHelp(path, draft) }
+
+// PageHelp is PageHelp in s's language.
+func (s SettingsText) PageHelp(path []string, draft any) string {
+	if help, ok := s.PageSpecificHelp(path, draft); ok {
 		return help
 	}
-	return Help(path)
+	return s.Help(path)
 }
 
 // PageSpecificHelp is PageHelp without the general hint every page without
 // help of its own falls back to.
 func PageSpecificHelp(path []string, draft any) (string, bool) {
+	return settingsHere().PageSpecificHelp(path, draft)
+}
+
+// PageSpecificHelp is PageSpecificHelp in s's language.
+func (s SettingsText) PageSpecificHelp(path []string, draft any) (string, bool) {
 	if len(path) == 1 && path[0] == "subagents" {
 		for _, task := range []string{"straightforward", "subtle", "oracle"} {
 			if settingsPath(draft, "_subagent_options", task) == nil {
-				return "Discovering available subagent models. Unset models remain None until you choose one.", true
+				return s.loc.T("Discovering available subagent models. Unset models remain None until you choose one."), true
 			}
 		}
 	}
-	return SpecificHelp(path)
+	return s.SpecificHelp(path)
 }
 
 // SearchAliases is alternate names for a page, which participate in the
@@ -1161,56 +1196,63 @@ func SearchAliases(path []string) []string {
 	return nil
 }
 
-func Help(path []string) string {
-	if help, ok := SpecificHelp(path); ok {
+func Help(path []string) string { return settingsHere().Help(path) }
+
+// Help is what the setting at path does, or how a page is used when it says
+// nothing of its own.
+func (s SettingsText) Help(path []string) string {
+	if help, ok := s.SpecificHelp(path); ok {
 		return help
 	}
 	if len(path) == 0 || path[len(path)-1] == "" {
 		// The first page has no parent setting to describe, so it says what
 		// the whole screen does instead.
-		return "Changes stay in this draft until you save."
+		return s.loc.T("Changes stay in this draft until you save.")
 	}
-	return "Enter opens or edits a setting. Changes stay in this draft until you save."
+	return s.loc.T("Enter opens or edits a setting. Changes stay in this draft until you save.")
 }
 
 // SpecificHelp is what the setting at path does, when it has help of its
 // own.
-func SpecificHelp(path []string) (string, bool) {
+func SpecificHelp(path []string) (string, bool) { return settingsHere().SpecificHelp(path) }
+
+// SpecificHelp is SpecificHelp in s's language.
+func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 	switch {
 	case settingsPathIs(path, "mcp"), settingsPathIs(path, "mcp", "servers"):
-		return "Stdio MCP servers every new session receives, in every harness. Running sessions keep the servers they started with.", true
+		return s.loc.T("Stdio MCP servers every new session receives, in every harness. Running sessions keep the servers they started with."), true
 	case settingsPathIs(path, "mcp", "servers", "*", "command"):
-		return "Executable the session runs to start the server: a name on the session's PATH or an absolute path where the session runs.", true
+		return s.loc.T("Executable the session runs to start the server: a name on the session's PATH or an absolute path where the session runs."), true
 	case settingsPathIs(path, "mcp", "servers", "*", "args"):
-		return "Arguments passed to the command, one per entry.", true
+		return s.loc.T("Arguments passed to the command, one per entry."), true
 	case settingsPathIs(path, "mcp", "servers", "*", "env"):
-		return "Variables set for the server. Values typed here are stored as literal text; `mj mcp add --env-from-env` or `--env-from-secret` stores a reference instead.", true
+		return s.loc.T("Variables set for the server. Values typed here are stored as literal text; `mj mcp add --env-from-env` or `--env-from-secret` stores a reference instead."), true
 	case settingsPathIs(path, "targets", "*", "gpus"):
-		return "Expose NVIDIA GPUs to the container: \"all\" or comma-separated device IDs (for example \"0,1\"). Leave blank to disable.", true
+		return s.loc.T("Expose NVIDIA GPUs to the container: \"all\" or comma-separated device IDs (for example \"0,1\"). Leave blank to disable."), true
 	case settingsPathIs(path, "targets", "*", "shm_size"):
-		return "Size of /dev/shm inside the container (for example \"16g\" or \"2048m\"). Useful for multi-GPU PyTorch/NCCL workloads; leave blank for the engine default.", true
+		return s.loc.T("Size of /dev/shm inside the container (for example \"16g\" or \"2048m\"). Useful for multi-GPU PyTorch/NCCL workloads; leave blank for the engine default."), true
 	case settingsPathIs(path, "targets", "*", "memory_hard_limit"):
-		return "Refuse container launches that ask for more RAM than the host has left or when the RAM left is unknown. Turn off to allow RAM overcommit.", true
+		return s.loc.T("Refuse container launches that ask for more RAM than the host has left or when the RAM left is unknown. Turn off to allow RAM overcommit."), true
 	case settingsPathIs(path, "guardian"):
-		return "Review permission requests using the local classifier and utility/ACP review path.", true
+		return s.loc.T("Review permission requests using the local classifier and utility/ACP review path."), true
 	case settingsPathIs(path, "guardian", "enabled"):
-		return "Controls daemon reviews and new sessions immediately. When off, permission requests are sent to you.", true
+		return s.loc.T("Controls daemon reviews and new sessions immediately. When off, permission requests are sent to you."), true
 	case settingsPathIs(path, "guardian", "local_classifier"):
-		return "Controls daemon reviews and new sessions immediately. When off, Stage 1 is skipped and review goes to utility/ACP.", true
+		return s.loc.T("Controls daemon reviews and new sessions immediately. When off, Stage 1 is skipped and review goes to utility/ACP."), true
 	case settingsPathIs(path, "guardian", "gpu_device"):
-		return "Which GPU device index to use for the local classifier when GPU acceleration is enabled. Blank uses the default GPU (0). Takes effect when the background server next starts.", true
+		return s.loc.T("Which GPU device index to use for the local classifier when GPU acceleration is enabled. Blank uses the default GPU (0). Takes effect when the background server next starts."), true
 	case settingsPathIs(path, "guardian", "container_permissions"):
-		return "Whether newly created containerized sessions run without approvals (yolo) or with guardian approvals (native harness guardian if any, plus Mjolnir's Wolf and Stage 2 guardian on top).", true
+		return s.loc.T("Whether newly created containerized sessions run without approvals (yolo) or with guardian approvals (native harness guardian if any, plus Mjolnir's Wolf and Stage 2 guardian on top)."), true
 	case settingsPathIs(path, "guardian", "use_gpu"):
-		return "Use a GPU for the local classifier. This takes effect when the background server next starts.", true
+		return s.loc.T("Use a GPU for the local classifier. This takes effect when the background server next starts."), true
 	case settingsPathIs(path, "github"), settingsPathIs(path, "github", "watch"):
-		return "Receive activity on watched GitHub issues and pull requests. This switch controls only the GitHub event source. Mailbox hooks, peer messages and child reports remain available at tool boundaries and through idle wakes.", true
+		return s.loc.T("Receive activity on watched GitHub issues and pull requests. This switch controls only the GitHub event source. Mailbox hooks, peer messages and child reports remain available at tool boundaries and through idle wakes."), true
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler"):
-		return "mbx shares this scheduler across all builds on the machine. Blank fields keep mbx's defaults.", true
+		return s.loc.T("mbx shares this scheduler across all builds on the machine. Blank fields keep mbx's defaults."), true
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "cpus"):
-		return "Machine-wide compile permit count shared by all mbx builds. Must be a positive integer; blank uses mbx's default.", true
+		return s.loc.T("Machine-wide compile permit count shared by all mbx builds. Must be a positive integer; blank uses mbx's default."), true
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "memory"):
-		return "Shared admission budget for compiles (e.g. 8GiB). `none` disables weighting; not a hard cap. Blank keeps mbx default.", true
+		return s.loc.T("Shared admission budget for compiles (e.g. 8GiB). `none` disables weighting; not a hard cap. Blank keeps mbx default."), true
 	}
 	last, first := "", ""
 	if len(path) > 0 {
@@ -1218,111 +1260,111 @@ func SpecificHelp(path []string) (string, bool) {
 	}
 	switch {
 	case last == "prefix" && first == "interface":
-		return "Key pressed before global shortcuts. Use ctrl, alt, or cmd/super with a key, or use a function key.", true
+		return s.loc.T("Key pressed before global shortcuts. Use ctrl, alt, or cmd/super with a key, or use a function key."), true
 	case last == "language" && len(path) <= 2:
-		return "Language of the dashboard. Translation is in progress: text not yet translated stays English, and Follow the system shows English until a language is complete.", true
+		return s.loc.T("Language of the dashboard. Translation is in progress: text not yet translated stays English, and Follow the system shows English until a language is complete."), true
 	case last == "theme":
-		return "Auto matches the terminal's background. Terminal Dark and Light use its own colors. Applies after saving.", true
+		return s.loc.T("Auto matches the terminal's background. Terminal Dark and Light use its own colors. Applies after saving."), true
 	case last == "profiles":
-		return "Add a profile, then choose Sign in. Detect profiles finds installed agents.", true
+		return s.loc.T("Add a profile, then choose Sign in. Detect profiles finds installed agents."), true
 	case last == "home":
-		return "The agent's account directory, such as ~/.codex. Save, then choose Sign in.", true
+		return s.loc.T("The agent's account directory, such as ~/.codex. Save, then choose Sign in."), true
 	case last == "machines":
-		return "Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share its build cache settings.", true
+		return s.loc.T("Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share its build cache settings."), true
 	case last == "targets":
-		return "Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH hosts under Machines.", true
+		return s.loc.T("Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH hosts under Machines."), true
 	case last == "machine":
-		return "Which machine this runtime runs on.", true
+		return s.loc.T("Which machine this runtime runs on."), true
 	case last == "phone":
-		return "Web access changes take effect when the background server next starts. Remote access requires a certificate and key.", true
+		return s.loc.T("Web access changes take effect when the background server next starts. Remote access requires a certificate and key."), true
 	case last == "advanced":
-		return "Display options, activity clocks, session order, symbols, tool calls, and automatic AFK.", true
+		return s.loc.T("Display options, activity clocks, session order, symbols, tool calls, and automatic AFK."), true
 	case last == "notify":
-		return "How to be told when a session you are not looking at asks a question, fails, or finishes.", true
+		return s.loc.T("How to be told when a session you are not looking at asks a question, fails, or finishes."), true
 	case last == "mode" && first == "notify":
-		return "Terminal rings the bell and works over SSH. System also posts a desktop notification.", true
+		return s.loc.T("Terminal rings the bell and works over SSH. System also posts a desktop notification."), true
 	case last == "bell":
-		return "Ring the terminal bell with each notification.", true
+		return s.loc.T("Ring the terminal bell with each notification."), true
 	case last == "delay_seconds":
-		return "Wait this long before notifying, so a question the agent answers itself stays quiet.", true
+		return s.loc.T("Wait this long before notifying, so a question the agent answers itself stays quiet."), true
 	case last == "title":
-		return "Keep the terminal window title showing how many sessions are waiting or unread.", true
+		return s.loc.T("Keep the terminal window title showing how many sessions are waiting or unread."), true
 	case last == "detailed_activity_clocks":
-		return "Show elapsed turn and tool clocks in session activity rows.", true
+		return s.loc.T("Show elapsed turn and tool clocks in session activity rows."), true
 	case last == "session_order":
-		return "Group sessions by project, or list the ones that need you first without project headings.", true
+		return s.loc.T("Group sessions by project, or list the ones that need you first without project headings."), true
 	case last == "symbols":
-		return "Draw marks and borders in Unicode or ASCII. Unset: ASCII on the Linux console or without UTF-8.", true
+		return s.loc.T("Draw marks and borders in Unicode or ASCII. Unset: ASCII on the Linux console or without UTF-8."), true
 	case last == "tool_output":
-		return "Grouped folds finished calls into one row of names. Inline shows each call with its command and output, like Codex.", true
+		return s.loc.T("Grouped folds finished calls into one row of names. Inline shows each call with its command and output, like Codex."), true
 	case last == "tool_output_lines":
-		return "Output rows under each inline tool call: the first and last lines, with a count of the rest. 0 hides output.", true
+		return s.loc.T("Output rows under each inline tool call: the first and last lines, with a count of the rest. 0 hides output."), true
 	case last == "auto_afk_minutes":
-		return "Enter AFK after this many minutes without input in the terminal or web UI. Input resets the timer. 0 disables automatic AFK. Use the AFK return action to come back.", true
+		return s.loc.T("Enter AFK after this many minutes without input in the terminal or web UI. Input resets the timer. 0 disables automatic AFK. Use the AFK return action to come back."), true
 	case last == "bundles":
-		return "Projects can contain one or more repositories. Choose the main repository where the agent starts.", true
+		return s.loc.T("Projects can contain one or more repositories. Choose the main repository where the agent starts."), true
 	case last == "repositories":
-		return "Set either a local repository directory or a GitHub source for each repository.", true
+		return s.loc.T("Set either a local repository directory or a GitHub source for each repository."), true
 	case last == "review":
-		return "Reviewers for code review before push. With no reviewers, review is off.", true
+		return s.loc.T("Reviewers for code review before push. With no reviewers, review is off."), true
 	case last == "daemon":
-		return "Where the background daemon runs. Saving a change moves it there; running sessions keep going.", true
+		return s.loc.T("Where the background daemon runs. Saving a change moves it there; running sessions keep going."), true
 	case last == "runtime" && first == "daemon":
-		return "Host: a process on this computer. Podman or Docker: a container sharing this computer's network and processes, where local sessions run too. Linux only.", true
+		return s.loc.T("Host: a process on this computer. Podman or Docker: a container sharing this computer's network and processes, where local sessions run too. Linux only."), true
 	case last == "image" && first == "daemon":
-		return "The daemon container's image. Blank uses this build's daemon image.", true
+		return s.loc.T("The daemon container's image. Blank uses this build's daemon image."), true
 	case last == "mounts" && first == "daemon":
-		return "Directories the daemon container sees, beside your home, Mjolnir's data and settings, and /tmp. Add local projects kept elsewhere.", true
+		return s.loc.T("Directories the daemon container sees, beside your home, Mjolnir's data and settings, and /tmp. Add local projects kept elsewhere."), true
 	case last == "jev":
-		return "Sends turn text to a hosted classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart.", true
+		return s.loc.T("Sends turn text to a hosted classifier; quota recovery needs it. Off stops both; sessions follow on resume or restart."), true
 	case last == "fastino_key" && first == "jev":
-		return "Optional. Use your own Fastino quota instead of the shared Jev limits. Enter a key, { from_secret = \"NAME\" }, or { from_env = \"NAME\" }. Sessions use it when started or resumed after saving.", true
+		return s.loc.T("Optional. Use your own Fastino quota instead of the shared Jev limits. Enter a key, { from_secret = \"NAME\" }, or { from_env = \"NAME\" }. Sessions use it when started or resumed after saving."), true
 	case last == "sessionwiki":
-		return "Sessions are always indexed for search. Archiving drops old checkpoints while keeping transcripts.", true
+		return s.loc.T("Sessions are always indexed for search. Archiving drops old checkpoints while keeping transcripts."), true
 	case last == "archive_after_days":
-		return "Suspended sessions older than this are archived once indexed. Blank keeps every session.", true
+		return s.loc.T("Suspended sessions older than this are archived once indexed. Blank keeps every session."), true
 	case last == "subagents":
-		return "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.", true
+		return s.loc.T("Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents."), true
 	case last == "primary":
-		return "Optional. Top-level primary sessions (bare `mj new`) and orchestrators.", true
+		return s.loc.T("Optional. Top-level primary sessions (bare `mj new`) and orchestrators."), true
 	case last == "straightforward":
-		return "Work with a clear method. Add one or more (model, effort) pairs.", true
+		return s.loc.T("Work with a clear method. Add one or more (model, effort) pairs."), true
 	case last == "subtle":
-		return "Optional. Work needing judgment. Use a smarter model or higher effort than Straightforward.", true
+		return s.loc.T("Optional. Work needing judgment. Use a smarter model or higher effort than Straightforward."), true
 	case last == "oracle":
-		return "For read-only tricky questions that the primary agent isn't sure about.", true
+		return s.loc.T("For read-only tricky questions that the primary agent isn't sure about."), true
 	case last == "build_cache":
-		return "Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and Bazel.", true
+		return s.loc.T("Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and Bazel."), true
 	case last == "tools_directory":
-		return "Go, Gradle, Turbo and Bazel on local disk. Nx 23.2+ uses ~/.nx. Blank uses ~/.cache/mjolnir/build.", true
+		return s.loc.T("Go, Gradle, Turbo and Bazel on local disk. Nx 23.2+ uses ~/.nx. Blank uses ~/.cache/mjolnir/build."), true
 	case last == "directory":
-		return "The cache directory reported by the machine's native mbx installation. Configure its location on that machine.", true
+		return s.loc.T("The cache directory reported by the machine's native mbx installation. Configure its location on that machine."), true
 	case last == "max_total_size":
-		return "Budget for compiler outputs, worktrees, and incremental state, in GB. Blank uses the initial automatic budget.", true
+		return s.loc.T("Budget for compiler outputs, worktrees, and incremental state, in GB. Blank uses the initial automatic budget."), true
 	case settingsPathIs(path, "bundles", "*", "cpus"):
-		return "Default CPUs for this project's container sessions. Set together with Default memory, or leave both blank.", true
+		return s.loc.T("Default CPUs for this project's container sessions. Set together with Default memory, or leave both blank."), true
 	case settingsPathIs(path, "bundles", "*", "memory"):
-		return "Default memory for this project's container sessions (for example \"16g\"). Set together with Default CPUs, or leave both blank.", true
+		return s.loc.T("Default memory for this project's container sessions (for example \"16g\"). Set together with Default CPUs, or leave both blank."), true
 	case last == "memory":
-		return "Examples: 8g or 4096m. Leave blank for no limit.", true
+		return s.loc.T("Examples: 8g or 4096m. Leave blank for no limit."), true
 	case last == "pull_policy":
-		return "When Mjolnir downloads this image. The first choice follows the image and never delays a launch.", true
+		return s.loc.T("When Mjolnir downloads this image. The first choice follows the image and never delays a launch."), true
 	case last == "context_window_bytes":
-		return "Optional positive byte limit for transcript compaction. Leave blank for the default.", true
+		return s.loc.T("Optional positive byte limit for transcript compaction. Leave blank for the default."), true
 	case last == "guardian_review_model":
-		return "Codex with a custom provider: newest-flash, session (the session's model), or a model name. Blank: newest-flash.", true
+		return s.loc.T("Codex with a custom provider: newest-flash, session (the session's model), or a model name. Blank: newest-flash."), true
 	case last == "load_balancing_may_consume_credits":
-		return "When this subscription profile has used up its quota for a model, let load balancing still pick it and spend its paid credits. Off: it is skipped until the quota resets. Does not affect a session you pin to this profile.", true
+		return s.loc.T("When this subscription profile has used up its quota for a model, let load balancing still pick it and spend its paid credits. Off: it is skipped until the quota resets. Does not affect a session you pin to this profile."), true
 	case last == "models":
-		return "Optional. Offer only these models from this profile, one exact model name per entry. Leave empty to offer everything the profile advertises. The profile's current model is always offered.", true
+		return s.loc.T("Optional. Offer only these models from this profile, one exact model name per entry. Leave empty to offer everything the profile advertises. The profile's current model is always offered."), true
 	case last == "codex_profile":
-		return "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.", true
+		return s.loc.T("Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds."), true
 	case last == "third_party_models":
-		return "Antigravity only: offer the Claude and GPT models of the account's third-party quota pool. Off: the profile offers only Gemini models, refuses switching to the others, and hides that pool's quota. A session already on one keeps it until you switch.", true
+		return s.loc.T("Antigravity only: offer the Claude and GPT models of the account's third-party quota pool. Off: the profile offers only Gemini models, refuses switching to the others, and hides that pool's quota. A session already on one keeps it until you switch."), true
 	case last == "mjolnir_guardian":
-		return "On runtimes that keep configured approvals, Mjolnir reviews the tool permission requests that reach it after the harness applies its own rules. The top-level Guardian setting must also be enabled. Off: pending requests go to your permission form. Applies to new sessions.", true
+		return s.loc.T("On runtimes that keep configured approvals, Mjolnir reviews the tool permission requests that reach it after the harness applies its own rules. The top-level Guardian setting must also be enabled. Off: pending requests go to your permission form. Applies to new sessions."), true
 	case last == "claude_permission_mode":
-		return "How new sessions on runtimes that ask for approvals handle Claude's permissions. Auto: Claude's classifier approves or denies each action. Accept edits: file edits run, everything else asks you. Manual: every action that needs permission asks you. Runtimes that allow all actions always bypass permissions.", true
+		return s.loc.T("How new sessions on runtimes that ask for approvals handle Claude's permissions. Auto: Claude's classifier approves or denies each action. Accept edits: file edits run, everything else asks you. Manual: every action that needs permission asks you. Runtimes that allow all actions always bypass permissions."), true
 	}
 	return "", false
 }

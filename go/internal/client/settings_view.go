@@ -489,24 +489,24 @@ type EditResult struct {
 
 // themeLabel is the theme as a surface that cannot see a terminal reports
 // it.
-func themeLabel(value, draft any) string {
-	return ChoiceLabel([]string{"theme"}, value, draft)
+func (s SettingsText) themeLabel(value, draft any) string {
+	return s.ChoiceLabel([]string{"theme"}, value, draft)
 }
 
-func displayed(path []string, value, draft any) string {
+func (s SettingsText) displayed(path []string, value, draft any) string {
 	switch value {
 	case nil:
-		return NullLabel(StoragePath(path), draft)
+		return s.NullLabel(StoragePath(path), draft)
 	case true:
-		return "On"
+		return s.loc.T("On")
 	case false:
-		return "Off"
+		return s.loc.T("Off")
 	}
 	if IsBuildCacheBudget(path) {
 		size, _ := settingsString(value)
-		return BuildCacheGigabytesLabel(size) + " GB"
+		return s.loc.F("%s GB", BuildCacheGigabytesLabel(size))
 	}
-	return ChoiceLabel(path, value, draft)
+	return s.ChoiceLabel(path, value, draft)
 }
 
 // readOnly: settings whose changes the terminal checks against something
@@ -529,18 +529,18 @@ func readOnly(path []string, draft any) bool {
 	return false
 }
 
-func notices(path []string) []string {
+func (s SettingsText) notices(path []string) []string {
 	switch {
 	case settingsPathIs(path, "profiles"):
-		return []string{"Detect profiles and managed setup run in the terminal: open Settings › Agent Profiles in mj."}
+		return []string{s.loc.T("Detect profiles and managed setup run in the terminal: open Settings › Agent Profiles in mj.")}
 	case settingsPathIs(path, "profiles", "*"):
-		return []string{fmt.Sprintf("To sign this profile in, save it, then run `mj login --profile %s` in a terminal.", path[1])}
+		return []string{s.loc.F("To sign this profile in, save it, then run `mj login --profile %s` in a terminal.", path[1])}
 	case settingsPathIs(path, "targets"):
-		return []string{"Detect runtimes runs in the terminal: open Settings › Runtimes in mj."}
+		return []string{s.loc.T("Detect runtimes runs in the terminal: open Settings › Runtimes in mj.")}
 	case len(path) >= 3 && path[0] == "machines" && path[2] == "build_cache":
-		return []string{"Build cache settings change in the terminal Settings, which inspects this machine's mbx installation first."}
+		return []string{s.loc.T("Build cache settings change in the terminal Settings, which inspects this machine's mbx installation first.")}
 	case settingsPathIs(path, "review"):
-		return []string{"Add reviewer to choose up to three reviewers. Review runs before push when at least one reviewer is set."}
+		return []string{s.loc.T("Add reviewer to choose up to three reviewers. Review runs before push when at least one reviewer is set.")}
 	}
 	return nil
 }
@@ -563,7 +563,7 @@ func sectionHasWrongType(path []string, value any) bool {
 	return found && settingsIsObject(defaultValue) && !settingsIsObject(value)
 }
 
-func row(draft any, pagePath []string, parent any, key string, path []string) (SettingsRow, error) {
+func (s SettingsText) row(draft any, pagePath []string, parent any, key string, path []string) (SettingsRow, error) {
 	value, found := settingsPointer(draft, Pointer(path))
 	if !found || sectionHasWrongType(path, value) {
 		return SettingsRow{}, invalidDraft()
@@ -573,23 +573,23 @@ func row(draft any, pagePath []string, parent any, key string, path []string) (S
 	if !found {
 		fieldParent = parent
 	}
-	label := RowLabel(fieldParentPath, fieldParent, key, value)
-	help, _ := SpecificHelp(path)
+	label := s.RowLabel(fieldParentPath, fieldParent, key, value)
+	help, _ := s.SpecificHelp(path)
 	var control SettingsControl
 	switch {
 	case IsMarker(value):
 		if slices.Equal(path, pagePath) {
 			control = SettingsControlHidden{}
 		} else {
-			control = SettingsControlPage{Summary: "Set (hidden)"}
+			control = SettingsControlPage{Summary: s.loc.T("Set (hidden)")}
 		}
 	case len(pagePath) == 0:
-		summary, ok := SectionSummary(key, draft, themeLabel)
+		summary, ok := s.SectionSummary(key, draft, s.themeLabel)
 		if !ok {
-			summary, ok = ContentsSummary(path, value)
+			summary, ok = s.ContentsSummary(path, value)
 		}
 		if !ok {
-			summary = displayed(path, value, draft)
+			summary = s.displayed(path, value, draft)
 		}
 		control = SettingsControlPage{Summary: summary}
 	default:
@@ -598,18 +598,18 @@ func row(draft any, pagePath []string, parent any, key string, path []string) (S
 			return SettingsRow{}, invalidDraft()
 		}
 		if _, isPage := kind.(RowKindPage); isPage {
-			summary, ok := MachineBuildCacheSummary(path, value)
+			summary, ok := s.MachineBuildCacheSummary(path, value)
 			if !ok {
-				summary, ok = ContentsSummary(path, value)
+				summary, ok = s.ContentsSummary(path, value)
 			}
 			if !ok {
-				summary = displayed(path, value, draft)
+				summary = s.displayed(path, value, draft)
 			}
 			control = SettingsControlPage{Summary: summary}
 			break
 		}
 		if readOnly(path, draft) {
-			control = SettingsControlReadOnly{Text: displayed(path, value, draft)}
+			control = SettingsControlReadOnly{Text: s.displayed(path, value, draft)}
 			break
 		}
 		switch typed := kind.(type) {
@@ -619,14 +619,14 @@ func row(draft any, pagePath []string, parent any, key string, path []string) (S
 		case RowKindChoices:
 			choices := make([]SettingsChoice, len(typed.Value))
 			for i, choice := range typed.Value {
-				choices[i] = SettingsChoice{Value: choice, Label: OptionLabel(path, choice, draft)}
+				choices[i] = SettingsChoice{Value: choice, Label: s.OptionLabel(path, choice, draft)}
 			}
 			control = SettingsControlChoice{Value: settingsClone(value), Choices: choices}
 		default:
 			_, isNumber := WholeNumberOf(path)
 			control = SettingsControlText{
 				Value:       FieldText(path, value),
-				Placeholder: NullLabel(StoragePath(path), draft),
+				Placeholder: s.NullLabel(StoragePath(path), draft),
 				Number:      isNumber || IsBuildCacheBudget(path),
 			}
 		}
@@ -636,12 +636,17 @@ func row(draft any, pagePath []string, parent any, key string, path []string) (S
 
 // RenderPage renders the page at path of draft.
 func RenderPage(draft any, path []string) (SettingsPage, error) {
+	return settingsHere().RenderPage(draft, path)
+}
+
+// RenderPage renders the page at path of draft in s's language.
+func (s SettingsText) RenderPage(draft any, path []string) (SettingsPage, error) {
 	if !settingsIsObject(draft) {
 		return SettingsPage{}, &SettingsRenderError{InvalidDraft: true, Message: "a settings draft must be an object"}
 	}
 	current, found := settingsPointer(draft, Pointer(path))
 	if !found {
-		return SettingsPage{}, &SettingsRenderError{Message: "This settings page no longer exists."}
+		return SettingsPage{}, &SettingsRenderError{Message: s.loc.T("This settings page no longer exists.")}
 	}
 	if sectionHasWrongType(path, current) {
 		return SettingsPage{}, invalidDraft()
@@ -650,7 +655,7 @@ func RenderPage(draft any, path []string) (SettingsPage, error) {
 	var groups []SettingsGroup
 	if !isFastinoKey && ((settingsIsObject(current) && !IsMarker(current)) || settingsIsArray(current)) {
 		paths := VisiblePaths(path, current)
-		for _, entry := range PagePlan(path, paths) {
+		for _, entry := range s.PagePlan(path, paths) {
 			switch typed := entry.(type) {
 			case PageRowHeading:
 				heading := typed.Value
@@ -670,7 +675,7 @@ func RenderPage(draft any, path []string) (SettingsPage, error) {
 				if !found {
 					parent = current
 				}
-				item, err := row(draft, path, parent, key, slices.Clone(child))
+				item, err := s.row(draft, path, parent, key, slices.Clone(child))
 				if err != nil {
 					return SettingsPage{}, err
 				}
@@ -685,11 +690,11 @@ func RenderPage(draft any, path []string) (SettingsPage, error) {
 		if !found {
 			return SettingsPage{}, invalidDraft()
 		}
-		single, err := row(draft, path, parent, key, slices.Clone(path))
+		single, err := s.row(draft, path, parent, key, slices.Clone(path))
 		if err != nil {
 			return SettingsPage{}, err
 		}
-		single.Label = RowLabel(parentPath, parent, key, current)
+		single.Label = s.RowLabel(parentPath, parent, key, current)
 		groups = append(groups, SettingsGroup{Rows: []SettingsRow{single}})
 	}
 	isReview := slices.Equal(path, []string{"review"})
@@ -701,38 +706,38 @@ func RenderPage(draft any, path []string) (SettingsPage, error) {
 	reviewersUnset := !settingsHas(settingsGet(draft, "review"), "reviewers")
 	var add *AddEntry
 	if (IsCollection(path, current) && !fullReviewers) || (isReview && reviewersUnset) {
-		label := "Add"
+		label := s.loc.T("Add")
 		switch {
 		case slices.Equal(path, []string{"bundles"}):
-			label = "Create"
+			label = s.loc.T("Create")
 		case isMachines(path):
-			label = "Add machine"
+			label = s.loc.T("Add machine")
 		case isReview || isReviewers:
-			label = "Add reviewer"
+			label = s.loc.T("Add reviewer")
 		}
 		add = &AddEntry{Label: label, Named: settingsIsObject(current) && !isReview}
 		if add.Named {
-			add.Prompt = AddPrompt(path)
+			add.Prompt = s.AddPrompt(path)
 		}
 	}
-	help, ok := PageSpecificHelp(path, draft)
+	help, ok := s.PageSpecificHelp(path, draft)
 	if !ok {
-		help = "Changes stay in this draft until you save."
+		help = s.loc.T("Changes stay in this draft until you save.")
 	}
 	var actions []SettingsAction
 	if isReview {
-		actions = []SettingsAction{{ID: "review.autoconfigure", Label: "Autoconfigure"}}
+		actions = []SettingsAction{{ID: "review.autoconfigure", Label: s.loc.T("Autoconfigure")}}
 	}
-	pageNotices := notices(path)
+	pageNotices := s.notices(path)
 	if isReview && reviewersUnset {
-		pageNotices = append(pageNotices, "Reviewers will be configured automatically after profile discovery. Choose Add reviewer to set them now.")
+		pageNotices = append(pageNotices, s.loc.T("Reviewers will be configured automatically after profile discovery. Choose Add reviewer to set them now."))
 	}
 	if groups == nil {
 		groups = []SettingsGroup{}
 	}
 	return SettingsPage{
 		Path:       slices.Clone(path),
-		Breadcrumb: BreadcrumbSegments(path, draft),
+		Breadcrumb: s.BreadcrumbSegments(path, draft),
 		Help:       help,
 		Groups:     groups,
 		Actions:    actions,
@@ -748,7 +753,12 @@ func RenderPage(draft any, path []string) (SettingsPage, error) {
 // text or a listed choice for a typed or chosen row, a toggle for a
 // checkbox, Add where the page lists entries, Remove on a removable entry.
 func Apply(draft *any, page []string, change SettingsEdit) (EditResult, error) {
-	rendered, err := RenderPage(*draft, page)
+	return settingsHere().Apply(draft, page, change)
+}
+
+// Apply is Apply with its refusals and notices in s's language.
+func (s SettingsText) Apply(draft *any, page []string, change SettingsEdit) (EditResult, error) {
+	rendered, err := s.RenderPage(*draft, page)
 	if err != nil {
 		return EditResult{}, err
 	}
@@ -767,7 +777,7 @@ func Apply(draft *any, page []string, change SettingsEdit) (EditResult, error) {
 	}
 	switch typed := change.(type) {
 	case SettingsEditAction:
-		return EditResult{}, settingsError("This action is available in the web viewer.")
+		return EditResult{}, settingsError(s.loc.T("This action is available in the web viewer."))
 	case SettingsEditSet:
 		control := offered(typed.Path)
 		switch control := control.(type) {
@@ -779,10 +789,10 @@ func Apply(draft *any, page []string, change SettingsEdit) (EditResult, error) {
 						return EditResult{}, settingsError(err.Error())
 					}
 					if needs {
-						return EditResult{}, settingsError("Enter the full path on that machine. Only the terminal Settings resolves ~ on another machine.")
+						return EditResult{}, settingsError(s.loc.T("Enter the full path on that machine. Only the terminal Settings resolves ~ on another machine."))
 					}
 				}
-				if _, err := ApplyValue(draft, typed.Path, SettingInputText{Value: *typed.Text}); err != nil {
+				if _, err := s.ApplyValue(draft, typed.Path, SettingInputText{Value: *typed.Text}); err != nil {
 					return EditResult{}, err
 				}
 				return stay(nil), nil
@@ -794,55 +804,55 @@ func Apply(draft *any, page []string, change SettingsEdit) (EditResult, error) {
 					return wiretypes.SettingsEqual(choice.Value, *typed.Choice)
 				})
 				if !offeredChoice {
-					return EditResult{}, settingsError("That is not one of this setting's choices.")
+					return EditResult{}, settingsError(s.loc.T("That is not one of this setting's choices."))
 				}
-				if _, err := ApplyValue(draft, typed.Path, SettingInputChoice{Value: *typed.Choice}); err != nil {
+				if _, err := s.ApplyValue(draft, typed.Path, SettingInputChoice{Value: *typed.Choice}); err != nil {
 					return EditResult{}, err
 				}
 				return stay(nil), nil
 			}
 		default:
 		}
-		return EditResult{}, settingsError("This setting cannot be changed that way here.")
+		return EditResult{}, settingsError(s.loc.T("This setting cannot be changed that way here."))
 	case SettingsEditToggle:
 		if _, ok := offered(typed.Path).(SettingsControlCheckbox); ok {
-			notice, err := Toggle(draft, typed.Path)
+			notice, err := s.Toggle(draft, typed.Path)
 			if err != nil {
 				return EditResult{}, err
 			}
 			return stay(notice), nil
 		}
-		return EditResult{}, settingsError("This setting is not a checkbox here.")
+		return EditResult{}, settingsError(s.loc.T("This setting is not a checkbox here."))
 	case SettingsEditAdd:
 		if !slices.Equal(typed.Path, page) || rendered.Add == nil {
-			return EditResult{}, settingsError("Entries cannot be added here.")
+			return EditResult{}, settingsError(s.loc.T("Entries cannot be added here."))
 		}
 		collection := slices.Clone(typed.Path)
 		if slices.Equal(typed.Path, []string{"review"}) {
 			review, ok := settingsGet(*draft, "review").(jsonvalue.Object)
 			if !ok {
-				return EditResult{}, settingsError("This list no longer exists.")
+				return EditResult{}, settingsError(s.loc.T("This list no longer exists."))
 			}
 			review.Set("reviewers", []any{})
 			settingsPointerMut(draft, "/review", func(value *any) { *value = review })
 			collection = []string{"review", "reviewers"}
 		}
-		next, err := EditAddEntry(draft, collection, typed.Name)
+		next, err := s.EditAddEntry(draft, collection, typed.Name)
 		if err != nil {
 			return EditResult{}, err
 		}
 		return EditResult{Page: next}, nil
 	case SettingsEditRemove:
 		if !slices.Equal(typed.Path, page) || !rendered.Removable {
-			return EditResult{}, settingsError("This entry cannot be removed.")
+			return EditResult{}, settingsError(s.loc.T("This entry cannot be removed."))
 		}
 		var notice *string
 		if slices.Equal(typed.Path, []string{"jev", "fastino_key"}) {
-			if _, err := ApplyValue(draft, typed.Path, SettingInputText{}); err != nil {
+			if _, err := s.ApplyValue(draft, typed.Path, SettingInputText{}); err != nil {
 				return EditResult{}, err
 			}
 		} else {
-			removal, err := RemoveEntry(draft, typed.Path)
+			removal, err := s.RemoveEntry(draft, typed.Path)
 			if err != nil {
 				return EditResult{}, err
 			}

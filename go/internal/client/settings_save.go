@@ -8,8 +8,8 @@ package client
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -93,7 +93,7 @@ func SaveAtWithCapabilities(path string, original, updated string, state *core.S
 		if err != nil {
 			return struct{}{}, err
 		}
-		merged, err := MergeEdit(&originalValue, &updatedValue, &current, "Setup")
+		merged, err := MergeEdit(&originalValue, &updatedValue, &current, nil)
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -166,8 +166,9 @@ func sortedMapKeys[V any](values map[string]V) []string {
 
 // MergeEdit applies only fields the dialog changed and refuses conflicting
 // concurrent edits. Each value is Rust's Option<&Value>: nil is absent,
-// which differs from a present JSON null.
-func MergeEdit(original, updated, current *any, path string) (*any, error) {
+// which differs from a present JSON null. at is where the values are in
+// the configuration.
+func MergeEdit(original, updated, current *any, at []string) (*any, error) {
 	if optionalValueEqual(original, updated) || optionalValueEqual(updated, current) {
 		return cloneOptionalValue(current), nil
 	}
@@ -189,7 +190,7 @@ func MergeEdit(original, updated, current *any, path string) (*any, error) {
 		merged := jsonvalue.Object{}
 		for _, key := range sortedMapKeys(keys) {
 			child, err := MergeEdit(optionalMember(original, key), optionalMember(updated, key),
-				optionalMember(current, key), fmt.Sprintf("%s / %s", path, key))
+				optionalMember(current, key), append(slices.Clone(at), key))
 			if err != nil {
 				return nil, err
 			}
@@ -200,7 +201,7 @@ func MergeEdit(original, updated, current *any, path string) (*any, error) {
 		var result any = merged
 		return &result, nil
 	}
-	return nil, &EditConflict{Path: path}
+	return nil, &EditConflict{Keys: slices.Clone(at)}
 }
 
 // optionalValueEqual is Option<&Value> equality.
@@ -234,9 +235,15 @@ func optionalMember(value *any, key string) *any {
 // EditConflict is a field this save and another client both changed.
 // Nothing is written.
 type EditConflict struct {
-	Path string
+	// Keys is where the field is in the configuration; none is all of it.
+	Keys []string
 }
 
-func (e *EditConflict) Error() string {
-	return e.Path + " changed in another client. Reopen Settings to edit the latest value."
+func (e *EditConflict) Error() string { return settingsHere().Conflict(e) }
+
+// Conflict is what a person is told about e, in s's language.
+func (s SettingsText) Conflict(e *EditConflict) string {
+	// The whole configuration, where the path to the field starts.
+	where := strings.Join(append([]string{s.loc.Tc("settings conflict", "Setup")}, e.Keys...), " / ")
+	return s.loc.F("%s changed in another client. Reopen Settings to edit the latest value.", where)
 }
