@@ -427,7 +427,7 @@ contiene el historial que el archivo necesita.
 Una sesión local puede moverse o reanudarse en sentido contrario, en un destino
 aislado, cuando su copia de trabajo es una copia de trabajo de Git completa en
 esta máquina con un remoto de red (`https` o `ssh`). El destino clona ese remoto
-y los commits sin push, los archivos preparados, no preparados y sin seguimiento
+y los commits sin push, los archivos preparados, sin preparar y sin seguimiento
 de la sesión se restauran sobre el clon. Una copia de trabajo sin remoto de red
 solo puede usarse con bare: agrega un remoto (`git remote add
 origin <url>`) o sigue reanudando en un destino bare. Un subdirectorio de una

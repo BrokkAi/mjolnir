@@ -6,7 +6,6 @@
 package tui
 
 import (
-	"fmt"
 	"iter"
 	"maps"
 	"reflect"
@@ -15,6 +14,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -305,11 +305,7 @@ func (d *DashboardState) leaveSubagentsStoppedBySuspend(stopped []SubagentStoppe
 		d.SelectActiveSession(parentID)
 		d.clampSelections()
 		named := core.QuotedTitles(titles)
-		if len(titles) == 1 {
-			d.SetNotice(fmt.Sprintf("Sub-agent %s was stopped by the suspend", named))
-		} else {
-			d.SetNotice(fmt.Sprintf("Sub-agents %s were stopped by the suspend", named))
-		}
+		d.SetNotice(l10n.Count(len(titles), "Sub-agent %s was stopped by the suspend", "Sub-agents %s were stopped by the suspend", named))
 		// A parent that left the feed has stopped; there is nothing to
 		// reopen.
 		if d.state.Get().Sessions.ContainsKey(parentID) {

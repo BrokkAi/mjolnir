@@ -124,7 +124,7 @@ semelhantes) em `/var/lib/hel/` dentro do contêiner — por exemplo,
 `/var/lib/hel/workers/<session-id>` e `/var/lib/hel/profiles/<session-id>`.
 
 Os novos contêineres de sessão do Podman são executados com uid e gid `0:0` no
-namespace de usuário rootless padrão. O uid 0 do contêiner é mapeado para a
+namespace de usuário sem root padrão. O uid 0 do contêiner é mapeado para a
 conta do host que executa o Mjolnir, e o Mjolnir define `HOME=/home/hel` ao
 criar o contêiner para manter o Git e as ferramentas baseadas no diretório home
 no caminho home existente da imagem de referência. Os perfis de harness
@@ -139,7 +139,7 @@ precisa de acesso de gravação a `/workspace` e `/var/lib/hel`.
 As imagens precisam de `chown` e `stat -c '%u:%g'` (o GNU coreutils e o BusyBox
 fornecem ambos). A imagem de referência cria `/workspace` e `/var/lib/hel`
 antes de mudar para o usuário `hel` dela; o mapeamento do uid 0 do Podman
-rootless torna esses diretórios graváveis para as novas sessões do Podman sem
+sem root torna esses diretórios graváveis para as novas sessões do Podman sem
 alterar os proprietários das camadas da imagem.
 
 ## Testes de navegador e ferramentas de criação de perfis de desempenho

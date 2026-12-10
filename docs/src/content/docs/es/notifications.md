@@ -30,7 +30,7 @@ delay_seconds = 2
 title = true
 ```
 
-`mode = "terminal"` es el valor predeterminado y usa el timbre del terminal. Funciona a través de SSH y de los multiplexores de terminal que dejan pasar el timbre. `mode = "system"` usa la utilidad de notificaciones del sistema operativo local: `osascript` en macOS, `notify-send` en Linux o una notificación emergente de PowerShell en Windows. `mode = "off"` desactiva estas alertas del cliente de terminal. `bell` controla el timbre de forma independiente, incluido si acompaña a una notificación del sistema. `delay_seconds` es el número de segundos que una sesión debe seguir necesitando atención antes de que se emita una alerta; el retraso predeterminado filtra las solicitudes que el propio agente responde. `title` controla de forma independiente los recuentos de sesiones en espera y no leídas del título de la ventana del terminal, incluso cuando `mode` está en off.
+`mode = "terminal"` es el valor predeterminado y usa el aviso sonoro del terminal. Funciona a través de SSH y de los multiplexores de terminal que dejan pasar el aviso sonoro. `mode = "system"` usa la utilidad de notificaciones del sistema operativo local: `osascript` en macOS, `notify-send` en Linux o una notificación emergente de PowerShell en Windows. `mode = "off"` desactiva estas alertas del cliente de terminal. `bell` controla el aviso sonoro de forma independiente, incluido si acompaña a una notificación del sistema. `delay_seconds` es el número de segundos que una sesión debe seguir necesitando atención antes de que se emita una alerta; el retraso predeterminado filtra las solicitudes que el propio agente responde. `title` controla de forma independiente los recuentos de sesiones en espera y no leídas del título de la ventana del terminal, incluso cuando `mode` está en off.
 
 Estas alertas pertenecen al cliente de terminal conectado. No cambian [Prioridad](#prioridad-en-el-terminal-y-en-la-interfaz-web), la atención del daemon ni las suscripciones push del navegador.
 
@@ -58,7 +58,7 @@ El daemon crea y guarda su clave privada de firma VAPID en su directorio de dato
 
 Si las alertas no llegan:
 
-- Para el timbre del terminal o la alerta de escritorio, revisa **Configuración → Notificaciones**, los permisos de notificación del terminal o del sistema operativo y si el multiplexor de terminal o el terminal remoto deja pasar los eventos de timbre. `mode = "system"` también requiere que la utilidad de la plataforma esté disponible.
+- Para el aviso sonoro del terminal o la alerta de escritorio, revisa **Configuración → Notificaciones**, los permisos de notificación del terminal o del sistema operativo y si el multiplexor de terminal o el terminal remoto deja pasar los eventos de aviso sonoro. `mode = "system"` también requiere que la utilidad de la plataforma esté disponible.
 - Para push, abre **Configuración → Notificaciones → Notificaciones push** y revisa el estado. Usa **Enviar prueba** para distinguir un problema de entrega de una alerta de sesión que falta. Si el permiso del navegador está denegado, permite primero las notificaciones en la configuración del sitio de ese navegador.
 - Confirma que la página se carga por HTTPS en los dispositivos remotos. Una dirección local `http://127.0.0.1` solo la puede usar un navegador en el controlador; no proporciona acceso remoto seguro. Consulta [Acceso a la interfaz web](/es/web-viewer/) para configurar HTTPS y Tailscale.
 - En iOS, usa la aplicación web de la pantalla de inicio. Una pestaña normal de Safari no proporciona la compatibilidad con push necesaria.

@@ -729,7 +729,7 @@ func (s SettingsText) RenderPage(draft any, path []string) (SettingsPage, error)
 	// The Runtimes page asks this computer and every machine in the draft
 	// what they can run.
 	if slices.Equal(path, []string{"targets"}) {
-		actions = append(actions, SettingsAction{ID: DetectRuntimesAction, Label: "Detect runtimes"})
+		actions = append(actions, SettingsAction{ID: DetectRuntimesAction, Label: s.loc.T("Detect runtimes")})
 	}
 	// A machine's page asks the machine itself whether it answers and what
 	// it can run.

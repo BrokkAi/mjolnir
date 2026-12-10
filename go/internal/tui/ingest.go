@@ -7,7 +7,6 @@ package tui
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"math"
 	"reflect"
@@ -18,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -320,7 +320,7 @@ func agentActivityText(item *core.TranscriptItem) (string, bool) {
 	case core.TranscriptBodyThought:
 		text = core.MaterializedChunksText(body.Chunks)
 	case core.TranscriptBodyTool:
-		text = "[invalid tool call]"
+		text = l10n.T("[invalid tool call]")
 		if title, ok := ingestToolCallTitle(body.Call.Value()); ok {
 			text = title
 		}
@@ -1617,9 +1617,9 @@ func (d *DashboardState) NotificationDismissalFinished(sessionID string, target 
 	switch {
 	case !ok:
 	case applied == nil:
-		d.SetNotice("Notification dismissed.")
+		d.SetNotice(l10n.T("Notification dismissed."))
 	default:
-		d.SetNotice("Could not dismiss notification: " + applied.Error())
+		d.SetNotice(l10n.F("Could not dismiss notification: %s", applied.Error()))
 	}
 }
 
@@ -1641,15 +1641,18 @@ func (d *DashboardState) NotificationsDismissed(results []NotificationDismissalR
 	}
 	// A read dismissal advanced local receipts.
 	d.refreshNotificationCards()
-	count := func(n int) string { return counted(n, "notification", "notifications") }
 	switch {
 	case len(failures) == 0 && cleared == 0:
 	case len(failures) == 0:
-		d.SetNotice(fmt.Sprintf("Cleared %s.", count(cleared)))
+		d.SetNotice(l10n.Count(cleared, "Cleared %d notification.", "Cleared %d notifications.", cleared))
 	case cleared == 0:
-		d.SetNotice(fmt.Sprintf("Could not dismiss %s: %s", count(len(failures)), failures[0]))
+		d.SetNotice(l10n.Count(len(failures),
+			"Could not dismiss %d notification: %s",
+			"Could not dismiss %d notifications: %s", len(failures), failures[0]))
 	default:
-		d.SetNotice(fmt.Sprintf("Cleared %s; could not dismiss %d: %s", count(cleared), len(failures), failures[0]))
+		d.SetNotice(l10n.Count(cleared,
+			"Cleared %d notification; could not dismiss %d: %s",
+			"Cleared %d notifications; could not dismiss %d: %s", cleared, len(failures), failures[0]))
 	}
 }
 

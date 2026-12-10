@@ -310,7 +310,7 @@ DSH, aceitam bundles com várias raízes.
 
 Os diretórios anexados não são membros do bundle. Eles são recursos
 complementares por sessão, selecionados no assistente de criação ou de retomada,
-não recebem origens Git e têm um comportamento de copy-on-write ou de snapshot
+não recebem origens Git e têm um comportamento de cópia na gravação ou de snapshot
 específico de cada destino. Consulte
 [Ciclo de vida das sessões](/pt-br/sessions/) e [Destinos](/pt-br/targets/).
 
@@ -389,7 +389,7 @@ estes limites:
 - nenhum limite de tamanho para o snapshot da memória do projeto; o protocolo de
   relay 44 e posteriores compactam as árvores com gzip para a transferência,
   dentro do limite de quadro de 8 MiB do relay;
-- 1024 bytes por caminho.
+- 1.024 bytes por caminho.
 
 Os arquivos vazios, os componentes de caminho inseguros, os segmentos de caminho
 ocultos ou reservados e a travessia de links simbólicos não são sincronizados.

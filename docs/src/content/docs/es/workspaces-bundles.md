@@ -340,8 +340,8 @@ raíz del espacio de trabajo.
 
 Los archivos de memoria del proyecto se sincronizan en los puntos de control y tienen estos límites:
 
-- sin límite de tamaño para la instantánea de la memoria del proyecto; el protocolo de retransmisión 44 y posteriores comprimen con gzip
-  los árboles para la transferencia, dentro del límite de 8 MiB por trama de la retransmisión;
+- sin límite de tamaño para la instantánea de la memoria del proyecto; el protocolo de relay 44 y posteriores comprimen con gzip
+  los árboles para la transferencia, dentro del límite de 8 MiB por trama del relay;
 - 1024 bytes por ruta.
 
 Los archivos vacíos, los componentes de ruta no seguros, los segmentos de ruta ocultos o reservados y
