@@ -123,7 +123,7 @@ recuperación](/es/durability/).
 Antigravity usa su propio guardián y su propio revisor en los destinos sin
 aislamiento. Kimi Code, OpenCode y DSH no tienen revisor propio y ejecutan
 comandos en el host sin sandbox. En un destino sin aislamiento que conserva las
-aprobaciones configuradas, el [guardián de Mjolnir](/es/security/#the-mjolnir-guardian)
+aprobaciones configuradas, el [guardián de Mjolnir](/es/security/#el-guardián-de-mjolnir)
 revisa cada acción por la que preguntan, con el mismo harness y el mismo
 modelo. Actualmente el adaptador `muse` acepta una sola raíz de espacio de
 trabajo, así que usa un bundle de un solo repositorio o un único directorio de
