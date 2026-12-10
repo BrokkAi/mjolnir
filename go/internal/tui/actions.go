@@ -829,12 +829,15 @@ func commandTable() []CommandSpec {
 			available:   notificationReplyAvailable,
 		},
 		{
+			// Kept for the Decision Card's Dismiss button and for `[keys]`
+			// decoding of older configs; it has no key or footer hint, and
+			// ordinary Activity cards are a feed with nothing to clear.
 			id:          CommandIdNotificationClear,
-			label:       "Clear & Next",
-			description: "Clear & Next in the Priority view.",
+			label:       "Dismiss",
+			description: "Dismiss this Decision Card without selecting an option.",
 			scope:       ScopeNotifications,
-			paneKeys:    []KeyHint{keyHintAlt('n', "Alt+n")},
-			footer:      footerWord("next"),
+			paneKeys:    nil,
+			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
 			available:   notificationClearAvailable,
@@ -851,15 +854,18 @@ func commandTable() []CommandSpec {
 			available:   notificationSkipAvailable,
 		},
 		{
+			// Retired from the Priority chrome: Activity is a feed, not an
+			// inbox to triage. The id stays so `[keys]` configs naming it
+			// still decode.
 			id:          CommandIdNotificationIgnoreSession,
 			label:       "Ignore Session",
-			description: "Skip this card and ignore all notifications from its session.",
+			description: "Retired: was to ignore all notifications from a session.",
 			scope:       ScopeNotifications,
 			paneKeys:    nil,
 			footer:      noFooter,
 			footerGroup: FooterGroupPane,
 			footerRank:  0,
-			available:   notificationAvailable,
+			available:   retiredPaneCommand,
 		},
 		{
 			id:          CommandIdNotificationPreviousMessage,
@@ -2018,30 +2024,25 @@ func notificationNavigationAvailable(dashboard *DashboardState, command CommandI
 	return AvailabilityHidden{}
 }
 
+// notificationClearAvailable is Dismiss: only a Decision Card can be
+// dismissed, as an explicit answer that selects no option. Ordinary
+// Activity cards are a feed and clear nothing.
 func notificationClearAvailable(dashboard *DashboardState) Availability {
 	entries := dashboard.notificationEntries()
-	switch {
-	case len(entries) == 0:
+	if len(entries) == 0 || entries[0].decision == nil {
 		return AvailabilityHidden{}
-	case entries[0].decision != nil:
-		// A review check-in has no dismissal.
-		if entries[0].decision.IsReviewCheckin() {
-			return AvailabilityHidden{}
-		}
-		// On a Decision Card, Clear dismisses it: the agent is told to go
-		// on by its own judgment.
-		if entries[0].decision.Suspended {
-			return AvailabilityBlocked{Reason: decisionSuspendedHint}
-		}
-		if dashboard.decisionBlocked(entries[0].decision) {
-			return AvailabilityHidden{}
-		}
-		return AvailabilityReady{}
-	case entries[0].target != nil:
-		return AvailabilityReady{}
-	default:
-		return AvailabilityBlocked{Reason: "Answer this request in the session."}
 	}
+	// A review check-in has no dismissal.
+	if entries[0].decision.IsReviewCheckin() {
+		return AvailabilityHidden{}
+	}
+	if entries[0].decision.Suspended {
+		return AvailabilityBlocked{Reason: decisionSuspendedHint}
+	}
+	if dashboard.decisionBlocked(entries[0].decision) {
+		return AvailabilityHidden{}
+	}
+	return AvailabilityReady{}
 }
 
 // scopeApplies is whether a command in scope can be run while focus owns the

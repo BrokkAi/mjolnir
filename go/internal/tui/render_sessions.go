@@ -1216,7 +1216,10 @@ func (l *SessionsLayout) minimizedContentHeight() int {
 // contentHeight is the content rows the full form wants, including actions,
 // the pinned Priority row(s) with trailing spacing, and excluding its border.
 func (l *SessionsLayout) contentHeight(priorityRows int) int {
-	total := sessionActionsHeight + priorityRows + priorityRowSpacing
+	total := sessionActionsHeight + priorityRows
+	if priorityRows > 0 {
+		total += priorityRowSpacing
+	}
 	for _, height := range l.fullHeights {
 		total = min(total+min(height, math.MaxUint16), math.MaxUint16)
 	}
@@ -1498,6 +1501,9 @@ func sessionsMinimumHeight(priorityRows int, hasSyncLine bool, hasSessions bool)
 // yields before the second Priority row and before core list content (a
 // session's heading, title, and status, or the wrapped empty-state guidance).
 func priorityHeaderLayout(areaHeight, priorityRows int, minimized, hasSyncLine, hasSessions bool, emptyLines int) (drawnRows, spacing int) {
+	if priorityRows == 0 {
+		return 0, 0
+	}
 	if priorityRows > priorityRowHeight && areaHeight < sessionsMinimumHeight(priorityRows, hasSyncLine, hasSessions) {
 		priorityRows = priorityRowHeight
 	}
@@ -1630,7 +1636,9 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 
 	rowY := rowsArea.Min.Y
 	var rendered SessionRowsRendered
-	rendered.priorityRowArea = renderPriorityRow(frame, priorityArea, dashboard)
+	if priorityRows > 0 {
+		rendered.priorityRowArea = renderPriorityRow(frame, priorityArea, dashboard)
+	}
 	for i := range drawn {
 		row := &drawn[i]
 		headingRows := 0

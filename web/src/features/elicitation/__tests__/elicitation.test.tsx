@@ -162,6 +162,22 @@ describe('elicitation rendering', () => {
     expect(screen.getByLabelText(/Name/)).toHaveValue('Grace');
     expect(document.body.className).toBe('');
   });
+
+  it('does not auto-open on a phone when autoOpenPhone is false, until Answer is tapped', async () => {
+    setViewport(false);
+    const elicitation = request([
+      { id: 'name', title: 'Name', kind: 'text', required: true },
+    ]);
+    mockFetch({});
+    render(<ElicitationHost session={sessionFor(elicitation)} autoOpenPhone={false} />);
+
+    expect(screen.getByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Name/)).toBeInTheDocument();
+  });
 });
 
 describe('elicitation companion roles', () => {

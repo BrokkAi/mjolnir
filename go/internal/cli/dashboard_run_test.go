@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 
+	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -533,5 +534,46 @@ func TestRememberedOracleChoiceReachesTheNewSessionDraftFromStartupAndUpdates(t 
 	}
 	if !draftOracle(&state) {
 		t.Fatal("the cleared choice must default to enabled")
+	}
+}
+
+func TestHandleInputBatchPureMotionAndNonMotionCoalescing(t *testing.T) {
+	dashboard := populatedDashboard()
+	dashboard.ShowPriority()
+	buffer := uv.NewBuffer(120, 30)
+	tui.RenderCombined(chat.NewFrame(buffer), dashboard, map[string]*chat.ActiveChat{}, map[tui.PaneId]string{}, false)
+
+	events := make(chan terminalEvent, 8)
+	ctx := &dashboardContext{
+		dashboard: dashboard,
+		chats:     map[string]*chat.ActiveChat{},
+		events:    events,
+		selection: chat.NewSelectionState(),
+		autoAfk:   &autoAfkReporter{},
+	}
+
+	// Unconsumed pure pointer motions coalesce and report needsFrame=false.
+	events <- terminalEvent{msg: tea.MouseMotionMsg{X: 10, Y: 10, Button: tea.MouseNone}}
+	events <- terminalEvent{msg: tea.MouseMotionMsg{X: 11, Y: 10, Button: tea.MouseNone}}
+	var action tui.DashboardAction = tui.DashboardActionNone{}
+	var chatOutcome chat.ChatEventOutcome = chat.ChatEventOutcomeNone{}
+	needsFrame, err := ctx.handleInputBatch(tea.MouseMotionMsg{X: 9, Y: 10, Button: tea.MouseNone}, &action, &chatOutcome)
+	if err != nil {
+		t.Fatalf("handleInputBatch(pure motion): %v", err)
+	}
+	if needsFrame {
+		t.Fatal("unconsumed pure pointer motion must not request an urgent frame")
+	}
+
+	// A non-motion event queued behind a pure pointer motion must report needsFrame=true.
+	events <- terminalEvent{msg: tea.KeyPressMsg{Code: tea.KeyTab}}
+	action = tui.DashboardActionNone{}
+	chatOutcome = chat.ChatEventOutcomeNone{}
+	needsFrame, err = ctx.handleInputBatch(tea.MouseMotionMsg{X: 12, Y: 10, Button: tea.MouseNone}, &action, &chatOutcome)
+	if err != nil {
+		t.Fatalf("handleInputBatch(motion + key): %v", err)
+	}
+	if !needsFrame {
+		t.Fatal("non-motion event coalesced behind pure motion must request an urgent frame")
 	}
 }

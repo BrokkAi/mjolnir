@@ -61,7 +61,25 @@ type NotificationsPane struct {
 	// selection surface; it changes with the message and not with the stream.
 	formTextGeneration uint64
 	textRows           *chat.SelectableText
+	// textSignature and textSignatureWidth identify the stream textRows was
+	// built from, so a redraw that changes neither reuses it untouched.
+	textSignature      uint64
+	textSignatureWidth int
+	textSignatureValid bool
 	formText           *notificationFormText
+	// wrappedCache is the last wrapped layout of each session's card text,
+	// keyed by session: one entry per session, replaced when its text or
+	// width changes and pruned when the session leaves the deck.
+	wrappedCache map[string]wrappedTextEntry
+}
+
+// wrappedTextEntry is one card text's wrapped rows, grouped by source
+// line, with the source line each group wraps.
+type wrappedTextEntry struct {
+	text    string
+	width   int
+	logical []string
+	lines   [][]chat.Line
 }
 
 // cardItem is the message of a stacked card that is shown, found again across
@@ -261,9 +279,17 @@ type SkippedCardLegacy struct{ Value NotificationCard }
 // SkippedCardDecision is a deferred Decision Card, by decision id.
 type SkippedCardDecision struct{ Value string }
 
-func (SkippedCardPublished) isSkippedCard() {}
-func (SkippedCardLegacy) isSkippedCard()    {}
-func (SkippedCardDecision) isSkippedCard()  {}
+// SkippedCardElicitation is a deferred vanilla elicitation request, by the
+// session its card belongs to and that request's id.
+type SkippedCardElicitation struct {
+	SessionID string
+	RequestID string
+}
+
+func (SkippedCardPublished) isSkippedCard()   {}
+func (SkippedCardLegacy) isSkippedCard()      {}
+func (SkippedCardDecision) isSkippedCard()    {}
+func (SkippedCardElicitation) isSkippedCard() {}
 
 // skippedCardEqual is SkippedCard's derived PartialEq.
 func skippedCardEqual(a, b SkippedCard) bool {
@@ -275,15 +301,25 @@ func (c *CardIdentity) skipIdentity() SkippedCard {
 		return SkippedCardDecision{Value: c.decisionID}
 	}
 	if c.published != nil {
+		if form := c.published.Form; form != nil && form.RequiresElicitation() {
+			return SkippedCardElicitation{SessionID: c.action.SessionID, RequestID: form.RequestID}
+		}
 		return SkippedCardPublished{Value: c.action.SessionID}
 	}
 	return SkippedCardLegacy{Value: c.action}
 }
 
-func (p *NotificationsPane) prunePublishedSkips(contains func(string) bool) {
+func (p *NotificationsPane) prunePublishedSkips(cardOf func(string) *wiretypes.NotificationCard) {
 	p.skipped = slices.DeleteFunc(p.skipped, func(card SkippedCard) bool {
-		published, ok := card.(SkippedCardPublished)
-		return ok && !contains(published.Value)
+		switch skipped := card.(type) {
+		case SkippedCardPublished:
+			return cardOf(skipped.Value) == nil
+		case SkippedCardElicitation:
+			live := cardOf(skipped.SessionID)
+			return live == nil || live.Form == nil || !live.Form.RequiresElicitation() || live.Form.RequestID != skipped.RequestID
+		default:
+			return false
+		}
 	})
 }
 
@@ -337,18 +373,73 @@ func (e *NotificationEntry) matches(card *CardIdentity) bool {
 		reflect.DeepEqual(e.published, card.published)
 }
 
-func (e *NotificationEntry) matchesSkip(skipped SkippedCard) bool {
+// entryMatchesSkip is whether entry is the card skipped names. It needs
+// the dashboard only for a deferred elicitation with no published card,
+// whose liveness comes from the session's pending requests.
+func (d *DashboardState) entryMatchesSkip(entry *NotificationEntry, skipped SkippedCard) bool {
 	switch skipped := skipped.(type) {
 	case SkippedCardPublished:
-		return e.published != nil && e.sessionID == skipped.Value
+		return entry.published != nil && entry.sessionID == skipped.Value
 	case SkippedCardLegacy:
-		return e.published == nil && e.decision == nil &&
-			e.sessionID == skipped.Value.SessionID &&
-			reflect.DeepEqual(e.target, skipped.Value.Target)
+		return entry.published == nil && entry.decision == nil &&
+			entry.sessionID == skipped.Value.SessionID &&
+			reflect.DeepEqual(entry.target, skipped.Value.Target)
 	case SkippedCardDecision:
-		return e.decision != nil && e.decision.DecisionID == skipped.Value
+		return entry.decision != nil && entry.decision.DecisionID == skipped.Value
+	case SkippedCardElicitation:
+		return entry.sessionID == skipped.SessionID &&
+			entry.published != nil && entry.published.Form != nil &&
+			entry.published.Form.RequiresElicitation() &&
+			entry.published.Form.RequestID == skipped.RequestID
 	}
 	return false
+}
+
+// hasPendingElicitations is whether the latest accepted full projection of
+// sessionID carries live pending elicitation requests.
+func (d *DashboardState) hasPendingElicitations(sessionID string) bool {
+	_, pending, ok := d.PendingElicitations(sessionID)
+	return ok && len(pending) > 0
+}
+
+// candidateIsElicitation is the one predicate for a vanilla elicitation: a
+// waiting card whose form needs an elicitation, or, with no published card,
+// a waiting session with live pending requests to answer.
+func (d *DashboardState) candidateIsElicitation(candidate *priorityCandidate) bool {
+	if candidate.level != AttentionLevelWaiting {
+		return false
+	}
+	if candidate.published != nil {
+		form := candidate.published.Form
+		return form != nil && form.RequiresElicitation()
+	}
+	if d.hasPendingElicitations(candidate.id) {
+		return true
+	}
+	destination := d.notificationContentSession(candidate.id, candidate.level)
+	return destination != candidate.id && d.hasPendingElicitations(destination)
+}
+
+// entryIsElicitation is [DashboardState.candidateIsElicitation] for a deck
+// entry.
+func (d *DashboardState) entryIsElicitation(entry *NotificationEntry) bool {
+	if entry.decision != nil {
+		return false
+	}
+	return d.candidateIsElicitation(&priorityCandidate{
+		id: entry.sessionID, level: entry.level, published: entry.published,
+	})
+}
+
+// entryIsDecision is the one predicate for the Decisions tab: a Decision
+// Card, or a vanilla elicitation beside it.
+func (d *DashboardState) entryIsDecision(entry *NotificationEntry) bool {
+	return entry.decision != nil || d.entryIsElicitation(entry)
+}
+
+// candidateIsDecision is [DashboardState.entryIsDecision] for a candidate.
+func (d *DashboardState) candidateIsDecision(candidate *priorityCandidate) bool {
+	return candidate.decision != nil || d.candidateIsElicitation(candidate)
 }
 
 func (e *NotificationEntry) retainedItemIndex(previous *CardIdentity, index int) (int, bool) {
@@ -617,11 +708,24 @@ func (d *DashboardState) notificationSession(id string) *core.SessionRecord {
 	return session
 }
 
-// priorityCandidates is every card the deck can show: visible Decision Cards
-// first, then published cards (or, with no published cards, the served
+// priorityCandidates is every card the deck can show, shared across one
+// frame's draws when a frame snapshot is live.
+func (d *DashboardState) priorityCandidates() []priorityCandidate {
+	if snapshot := d.frameSnapshot; snapshot != nil {
+		if !snapshot.candidatesBuilt {
+			snapshot.candidates = d.buildPriorityCandidates()
+			snapshot.candidatesBuilt = true
+		}
+		return snapshot.candidates
+	}
+	return d.buildPriorityCandidates()
+}
+
+// buildPriorityCandidates is every card the deck can show: visible Decision
+// Cards first, then published cards (or, with no published cards, the served
 // questions and updates), and finally failed or unreachable sessions that have
 // no card of their own.
-func (d *DashboardState) priorityCandidates() []priorityCandidate {
+func (d *DashboardState) buildPriorityCandidates() []priorityCandidate {
 	var candidates []priorityCandidate
 	cards := *d.decisionCards.Get()
 	for index := range cards {
@@ -682,15 +786,23 @@ func (d *DashboardState) priorityCandidates() []priorityCandidate {
 	return candidates
 }
 
-// priorityCounts is how many cards wait, and how many of them are Decision
-// Cards, counted from the same candidates the deck is built from, without
-// describing or sorting any of them.
+// priorityCounts is how many cards wait, and how many of them belong on
+// the Decisions tab (Decision Cards and vanilla elicitations), counted from
+// the same candidates the deck is built from, without describing or sorting
+// any of them.
 func (d *DashboardState) priorityCounts() (all, decisions int) {
-	for _, candidate := range d.priorityCandidates() {
+	if snapshot := d.frameSnapshot; snapshot != nil && snapshot.countsBuilt {
+		return snapshot.countsAll, snapshot.countsDecisions
+	}
+	candidates := d.priorityCandidates()
+	for index := range candidates {
 		all++
-		if candidate.decision != nil {
+		if d.candidateIsDecision(&candidates[index]) {
 			decisions++
 		}
+	}
+	if snapshot := d.frameSnapshot; snapshot != nil {
+		snapshot.countsAll, snapshot.countsDecisions, snapshot.countsBuilt = all, decisions, true
 	}
 	return all, decisions
 }
@@ -698,6 +810,17 @@ func (d *DashboardState) priorityCounts() (all, decisions int) {
 // displayableNotificationEntries is every displayable card, in no
 // particular order.
 func (d *DashboardState) displayableNotificationEntries() []NotificationEntry {
+	if snapshot := d.frameSnapshot; snapshot != nil {
+		if !snapshot.displayableBuilt {
+			snapshot.displayable = d.buildDisplayableNotificationEntries()
+			snapshot.displayableBuilt = true
+		}
+		return slices.Clone(snapshot.displayable)
+	}
+	return d.buildDisplayableNotificationEntries()
+}
+
+func (d *DashboardState) buildDisplayableNotificationEntries() []NotificationEntry {
 	candidates := d.priorityCandidates()
 	entries := make([]NotificationEntry, 0, len(candidates))
 	for _, candidate := range candidates {
@@ -735,10 +858,10 @@ func (e *NotificationEntry) marker() string {
 	return "!"
 }
 
-// notificationRecency returns a notification card's newest timestamp in O(1):
-// published.Entries is ordered oldest-first, so the last entry is the latest
-// completion; with nothing stamped on the card, the session's last activity
-// stands in.
+// notificationRecency returns a notification card's newest timestamp across
+// its published entries and form (preserving the maximum even if the worker
+// clock moved backward between unread completions); with nothing stamped on
+// the card, the session's last activity stands in.
 func (d *DashboardState) notificationRecency(
 	id string,
 	session *core.SessionRecord,
@@ -750,8 +873,8 @@ func (d *DashboardState) notificationRecency(
 		if published.Form != nil {
 			recency = max(recency, uint64(max(published.Form.RaisedAtMs, 0)))
 		}
-		if n := len(published.Entries); n > 0 {
-			recency = max(recency, uint64(max(published.Entries[n-1].CompletedAtMs, 0)))
+		for _, item := range published.Entries {
+			recency = max(recency, uint64(max(item.CompletedAtMs, 0)))
 		}
 	}
 	if recency == 0 {
@@ -809,6 +932,7 @@ func (d *DashboardState) resetNotificationItem() {
 	pane := &d.notifications
 	pane.textGeneration++
 	pane.textRows = nil
+	pane.textSignatureValid = false
 	pane.formText = nil
 	pane.formArea = nil
 	pane.messageRead = nil
@@ -861,12 +985,50 @@ func (d *DashboardState) syncNotificationSelection(entry *NotificationEntry) {
 // sessions that left.
 func (d *DashboardState) refreshNotificationItems(deck []NotificationEntry) {
 	items := make(map[string]cardItem, len(deck))
+	sessions := make(map[string]struct{}, len(deck))
+	decisionsTab := d.PriorityTab() == PriorityTabDecisions
 	for index := range deck {
-		if entry := &deck[index]; entry.published != nil {
+		entry := &deck[index]
+		sessions[entry.sessionID] = struct{}{}
+		if entry.published != nil {
+			if decisionsTab && d.entryIsElicitation(entry) {
+				if existing, ok := d.notifications.items[entry.sessionID]; ok {
+					items[entry.sessionID] = existing
+					continue
+				}
+			}
 			items[entry.sessionID] = cardItem{card: entry.identity(), index: d.selectedNotificationItem(entry)}
 		}
 	}
 	d.notifications.items = items
+	// A wrapped layout belongs to its session's card; forget the sessions
+	// that left so the cache holds one entry per card on screen.
+	for sessionID := range d.notifications.wrappedCache {
+		if _, live := sessions[sessionID]; !live {
+			delete(d.notifications.wrappedCache, sessionID)
+		}
+	}
+}
+
+// wrappedNotificationText wraps text to width, reusing the session's last
+// layout when neither its text nor the width changed. Scrolling and
+// redraws therefore never re-wrap a card whose words stayed put.
+func (d *DashboardState) wrappedNotificationText(sessionID, text string, width int) wrappedTextEntry {
+	pane := &d.notifications
+	if pane.wrappedCache == nil {
+		pane.wrappedCache = map[string]wrappedTextEntry{}
+	}
+	if entry, ok := pane.wrappedCache[sessionID]; ok && entry.text == text && entry.width == width {
+		return entry
+	}
+	logical := strings.Split(text, "\n")
+	lines := make([][]chat.Line, 0, len(logical))
+	for _, line := range logical {
+		lines = append(lines, wrappedRows(line, width))
+	}
+	entry := wrappedTextEntry{text: text, width: width, logical: logical, lines: lines}
+	pane.wrappedCache[sessionID] = entry
+	return entry
 }
 
 func (d *DashboardState) canNavigateNotification(command CommandId) bool {
@@ -887,6 +1049,12 @@ func (d *DashboardState) retainedNotificationItem(entry *NotificationEntry) (int
 }
 
 func (d *DashboardState) selectedNotificationItem(entry *NotificationEntry) int {
+	// On the Decisions tab an elicitation card shows only its elicitation
+	// item, never earlier prose stack entries ahead of it.
+	if d.PriorityTab() == PriorityTabDecisions && d.entryIsElicitation(entry) &&
+		entry.published != nil && entry.published.Form != nil {
+		return len(entry.published.Entries)
+	}
 	if index, ok := d.retainedNotificationItem(entry); ok {
 		return index
 	}
@@ -902,6 +1070,9 @@ func (d *DashboardState) showNotificationItem(entry *NotificationEntry, index in
 }
 
 func (d *DashboardState) notificationItemInDirection(entry *NotificationEntry, command CommandId) (int, bool) {
+	if d.PriorityTab() == PriorityTabDecisions && d.entryIsElicitation(entry) {
+		return 0, false
+	}
 	index := d.selectedNotificationItem(entry)
 	switch command {
 	case CommandIdNotificationPreviousMessage:
@@ -928,10 +1099,27 @@ func (d *DashboardState) DisplayedNotificationSessionID() (string, bool) {
 }
 
 // cardFormRequested is whether the card's own form is the item it shows.
+// On the Decisions tab an elicitation always shows its form: there the
+// visit is to answer it, not to read the stack items ahead of it. On
+// Activity the form is shown only while it is the selected item.
 func (d *DashboardState) cardFormRequested(entry *NotificationEntry) bool {
+	if !d.entryIsElicitation(entry) {
+		return false
+	}
+	if d.PriorityTab() == PriorityTabDecisions {
+		return true
+	}
 	card := entry.published
-	return entry.level == AttentionLevelWaiting && card != nil && card.Form != nil &&
-		card.Form.RequiresElicitation() && d.selectedNotificationItem(entry) == len(card.Entries)
+	return card != nil && d.selectedNotificationItem(entry) == len(card.Entries)
+}
+
+// notificationFormDestination is the session whose chat holds the entry's
+// form: the form item's destination, wherever earlier stack items point.
+func (d *DashboardState) notificationFormDestination(entry *NotificationEntry) string {
+	if card := entry.published; card != nil && card.Form != nil {
+		return card.ItemDestination(entry.sessionID, len(card.Entries))
+	}
+	return d.notificationDestination(entry)
 }
 
 // notificationFormContentSession: a card requests a warm chat; only that
@@ -941,7 +1129,7 @@ func (d *DashboardState) notificationFormContentSession() (string, bool) {
 	if len(entries) == 0 || !d.cardFormRequested(&entries[0]) {
 		return "", false
 	}
-	return d.notificationDestination(&entries[0]), true
+	return d.notificationFormDestination(&entries[0]), true
 }
 
 // NotificationFormSession is the session whose form the Priority deck draws
@@ -1550,7 +1738,7 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 			SessionID: card.SessionID,
 			Target:    target,
 		}
-	case command == CommandIdNotificationSkip && identity.decisionID == "":
+	case command == CommandIdNotificationSkip && !d.skippable(&identity):
 		// Only the Decisions inbox defers cards: Activity keeps the order
 		// things happened in.
 		return DashboardActionNone{}
@@ -1593,6 +1781,20 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		return DashboardActionNone{}
 	}
 	return DashboardActionNone{}
+}
+
+// skippable is whether the Decisions tab defers the card identity names:
+// a Decision Card, or a vanilla elicitation beside it.
+func (d *DashboardState) skippable(identity *CardIdentity) bool {
+	if d.PriorityTab() != PriorityTabDecisions {
+		return false
+	}
+	for _, entry := range d.notificationEntries() {
+		if entry.matches(identity) {
+			return d.entryIsDecision(&entry)
+		}
+	}
+	return false
 }
 
 func (d *DashboardState) notificationSkip() DashboardAction {

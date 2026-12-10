@@ -775,8 +775,11 @@ func (d *DashboardState) refreshNotificationCards() bool {
 	// card hidden only while its conversation is on screen keeps its place
 	// behind the others.
 	published := d.publishedCards
-	d.notifications.prunePublishedSkips(func(id string) bool {
-		return published != nil && published.ContainsKey(id)
+	d.notifications.prunePublishedSkips(func(id string) *wiretypes.NotificationCard {
+		if published == nil {
+			return nil
+		}
+		return published.GetShared(id)
 	})
 	if ingestNotificationCardsEqual(d.notificationCards, cards) {
 		return false

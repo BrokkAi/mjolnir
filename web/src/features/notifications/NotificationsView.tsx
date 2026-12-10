@@ -1,5 +1,7 @@
-// Priority: Decision Cards and every session that needs the person in one
-// newest-first feed, with AFK and this device's push controls in the header.
+// Priority: Decision Cards, live vanilla elicitations, and every session
+// that needs the person in one newest-first feed, with AFK and this
+// device's push controls in the header. Activity is a pure feed; Decisions
+// groups the cards and elicitations by session.
 
 import { CheckCircle2 } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
@@ -8,17 +10,16 @@ import { PushBanner } from '../push/PushBanner';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/useUiStore';
 import { DecisionCardItem } from './DecisionCardItem';
+import { InlineElicitationCard } from './InlineElicitationCard';
 import { NotificationItem } from './NotificationItem';
 import {
   decisionSessionGroups,
-  dismissalTarget,
   flattenDecisionGroups,
+  hasLiveElicitation,
   inboxItems,
-  notificationsIgnored,
+  openRouteFor,
   priorityEntries,
-  publishedDismissal,
   visibleDecisionCards,
-  type AcceptedDismissal,
 } from './notificationsLogic';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
@@ -163,8 +164,6 @@ export default function NotificationsView(_props: NotificationsViewProps) {
   const tab = useUiStore(state => state.priorityTab);
   const setTab = useUiStore(state => state.setPriorityTab);
 
-  const [accepted, setAccepted] = useState<Record<string, AcceptedDismissal>>({});
-  const [muted, setMuted] = useState<Record<string, boolean>>({});
   const [afkPending, setAfkPending] = useState<boolean | null>(null);
   const [afkError, setAfkError] = useState<string | null>(null);
   const mounted = useRef(true);
@@ -185,28 +184,24 @@ export default function NotificationsView(_props: NotificationsViewProps) {
     Boolean(meta && meta.auto_afk_minutes > 0 && meta.operator_away !== true),
   );
 
-  const rows = useMemo<SessionRow[]>(
-    () =>
-      Object.values(sessionsById).map(row => {
-        const override = muted[row.id];
-        if (override === undefined || notificationsIgnored(row) === override) return row;
-        return { ...row, notifications_ignored: override } as SessionRow;
-      }),
-    [muted, sessionsById],
-  );
+  const rows = useMemo<SessionRow[]>(() => Object.values(sessionsById), [sessionsById]);
 
-  const items = useMemo(() => inboxItems(rows, accepted), [accepted, rows]);
+  const items = useMemo(() => inboxItems(rows), [rows]);
   const rowMap = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
   const visibleCards = useMemo(() => visibleDecisionCards(decisionCards, rowMap), [decisionCards, rowMap]);
+  const elicitationRows = useMemo(() => rows.filter(hasLiveElicitation), [rows]);
   const entries = useMemo(() => priorityEntries(items, visibleCards), [items, visibleCards]);
-  const groups = useMemo(() => decisionSessionGroups(visibleCards, rowMap), [visibleCards, rowMap]);
+  const groups = useMemo(
+    () => decisionSessionGroups(visibleCards, rowMap, elicitationRows),
+    [elicitationRows, rowMap, visibleCards],
+  );
   const orderedDecisions = useMemo(() => flattenDecisionGroups(groups), [groups]);
   const decisionCount = orderedDecisions.length;
-  // Tracked by id, so a resolved card moves the highlight instead of shifting it.
-  const activeId = orderedDecisions.some(card => card.decision_id === activeDecisionId)
+  // Tracked by id, so a resolved entry moves the highlight instead of shifting it.
+  const activeId = orderedDecisions.some(entry => entry.id === activeDecisionId)
     ? activeDecisionId
-    : orderedDecisions[0]?.decision_id ?? null;
-  const activeIndex = orderedDecisions.findIndex(card => card.decision_id === activeId);
+    : orderedDecisions[0]?.id ?? null;
+  const activeIndex = orderedDecisions.findIndex(entry => entry.id === activeId);
   // `activeId` is the one owner of "which decision". The ref lets a programmatic
   // step claim it before its own scroll event arrives, so the two never fight.
   const activeIdRef = useRef<string | null>(null);
@@ -229,9 +224,9 @@ export default function NotificationsView(_props: NotificationsViewProps) {
       if (!main || orderedDecisions.length === 0) return;
       const target = orderedDecisions[Math.min(orderedDecisions.length - 1, Math.max(0, activeIndex + delta))];
       const targetEl = Array.from(main.querySelectorAll<HTMLElement>('[data-decision-id]'))
-        .find(el => el.dataset.decisionId === target.decision_id);
+        .find(el => el.dataset.decisionId === target.id);
       if (!targetEl) return;
-      setActive(target.decision_id);
+      setActive(target.id);
       const barHeight = navRef.current?.getBoundingClientRect().height ?? 0;
       // Land on the session's header when this is the first card of its group.
       const group = targetEl.closest('[data-decision-session-group]');
@@ -259,7 +254,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
     };
     const current = cards.find(el => el.dataset.decisionId === activeIdRef.current);
     if (current && inView(current)) return;
-    const next = cards.find(inView)?.dataset.decisionId ?? orderedDecisions[0]?.decision_id ?? null;
+    const next = cards.find(inView)?.dataset.decisionId ?? orderedDecisions[0]?.id ?? null;
     if (next && next !== activeIdRef.current) setActive(next);
   }, [tab, orderedDecisions, setActive]);
 
@@ -316,39 +311,6 @@ export default function NotificationsView(_props: NotificationsViewProps) {
       if (mounted.current) setAfkPending(null);
     }
   };
-
-  const onDismiss = useCallback(
-    async (row: SessionRow) => {
-      const target = dismissalTarget(row);
-      if (!target) throw new Error('This notification cannot be dismissed.');
-      await dispatchAction({
-        action: 'dismiss-notification',
-        session_id: row.id,
-        target,
-      });
-      setAccepted(current => ({
-        ...current,
-        [row.id]: {
-          target: JSON.stringify(publishedDismissal(row)),
-          card: Boolean(row.notification_card),
-        },
-      }));
-    },
-    [dispatchAction],
-  );
-
-  const onMute = useCallback(
-    async (row: SessionRow) => {
-      const ignored = !notificationsIgnored(row);
-      await dispatchAction({
-        action: 'set-session-notifications-ignored',
-        session_id: row.id,
-        ignored,
-      });
-      setMuted(current => ({ ...current, [row.id]: ignored }));
-    },
-    [dispatchAction],
-  );
 
   return (
     <div ref={rootRef} className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4 p-4 pb-8">
@@ -479,14 +441,16 @@ export default function NotificationsView(_props: NotificationsViewProps) {
               {groups.map(group => {
                 const { row } = group;
                 const workspaceName = row.workspace_id ? workspaceNames[row.workspace_id] : undefined;
-                const suspended = group.cards.some(card => card.suspended);
+                const suspended =
+                  group.cards.some(card => card.suspended) ||
+                  (group.elicitation !== null && openRouteFor(row) === 'resume');
                 return (
                   <section key={group.sessionId} data-decision-session-group={group.sessionId} className="flex min-w-0 flex-col gap-3">
                     <header className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
                       <h2 className="min-w-0 truncate font-semibold text-fg">{row.title || row.id}</h2>
                       {workspaceName && <span className="text-muted">{workspaceName}</span>}
                       <span className="rounded-full border border-line px-2 py-0.5 text-xs text-muted">
-                        {group.cards.length === 1 ? '1 decision' : `${group.cards.length} decisions`}
+                        {group.entries.length === 1 ? '1 decision' : `${group.entries.length} decisions`}
                       </span>
                       <span className="text-xs text-muted">
                         {suspended ? 'Suspended' : row.attention === 'working' ? '● working' : 'Idle'}
@@ -510,18 +474,31 @@ export default function NotificationsView(_props: NotificationsViewProps) {
                       )}
                     </header>
                     <ul role="list" className="flex min-w-0 flex-col gap-3">
-                      {group.cards.map(card => (
-                        <li
-                          key={card.decision_id}
-                          role="listitem"
-                          data-priority-entry={`decision:${card.decision_id}`}
-                          data-decision-id={card.decision_id}
-                          onClickCapture={() => setActive(card.decision_id)}
-                          onFocusCapture={() => setActive(card.decision_id)}
-                        >
-                          <DecisionCardItem card={card} row={row} workspaceName={workspaceName} now={now} active={card.decision_id === activeId} />
-                        </li>
-                      ))}
+                      {group.entries.map(entry =>
+                        entry.kind === 'card' ? (
+                          <li
+                            key={entry.id}
+                            role="listitem"
+                            data-priority-entry={`decision:${entry.id}`}
+                            data-decision-id={entry.id}
+                            onClickCapture={() => setActive(entry.id)}
+                            onFocusCapture={() => setActive(entry.id)}
+                          >
+                            <DecisionCardItem card={entry.card} row={row} workspaceName={workspaceName} now={now} active={entry.id === activeId} />
+                          </li>
+                        ) : (
+                          <li
+                            key={entry.id}
+                            role="listitem"
+                            data-priority-entry={`decision:${entry.id}`}
+                            data-decision-id={entry.id}
+                            onClickCapture={() => setActive(entry.id)}
+                            onFocusCapture={() => setActive(entry.id)}
+                          >
+                            <InlineElicitationCard row={entry.row} workspaceName={workspaceName} now={now} active={entry.id === activeId} />
+                          </li>
+                        ),
+                      )}
                     </ul>
                   </section>
                 );
@@ -548,8 +525,6 @@ export default function NotificationsView(_props: NotificationsViewProps) {
                     item={item}
                     workspaceName={item.row.workspace_id ? workspaceNames[item.row.workspace_id] : undefined}
                     now={now}
-                    onDismiss={onDismiss}
-                    onMute={onMute}
                   />
                 </li>
               );

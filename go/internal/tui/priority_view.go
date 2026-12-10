@@ -89,10 +89,41 @@ type priorityStream struct {
 	rows  []streamRow
 	spans []streamSpan
 	block *streamBlock
+	// signature hashes every row's card, continuation flag and text as the
+	// stream is laid out, so registering the stream's text can tell an
+	// unchanged deck from a changed one without rescanning it.
+	signature uint64
+}
+
+// appendRow adds a row and folds it into the stream signature.
+func (s *priorityStream) appendRow(row streamRow) {
+	hash := s.signature
+	mixByte := func(b byte) {
+		hash ^= uint64(b)
+		hash *= 1099511628211
+	}
+	mixUint := func(value uint64) {
+		for range 8 {
+			mixByte(byte(value))
+			value >>= 8
+		}
+	}
+	mixUint(uint64(int64(row.card)))
+	if row.continuation {
+		mixByte(1)
+	} else {
+		mixByte(0)
+	}
+	mixUint(uint64(len(row.text)))
+	for index := range len(row.text) {
+		mixByte(row.text[index])
+	}
+	s.signature = hash
+	s.rows = append(s.rows, row)
 }
 
 func (s *priorityStream) add(card int, text string, paint func(*chat.Frame, uv.Rectangle)) {
-	s.rows = append(s.rows, streamRow{card: card, text: text, paint: paint})
+	s.appendRow(streamRow{card: card, text: text, paint: paint})
 }
 
 // addLine adds a row of styled text that cannot be selected.
@@ -100,22 +131,6 @@ func (s *priorityStream) addLine(card int, line chat.Line) {
 	s.add(card, "", func(frame *chat.Frame, row uv.Rectangle) {
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(line)), row)
 	})
-}
-
-// addText adds text, wrapped to width, as rows that can be selected. A hard
-// line break starts a new logical line.
-func (s *priorityStream) addText(card int, text string, width int) {
-	for _, logical := range strings.Split(text, "\n") {
-		for index, line := range wrappedRows(logical, width) {
-			shown := ""
-			if index == 0 {
-				shown = logical
-			}
-			s.rows = append(s.rows, streamRow{card: card, text: shown, continuation: index > 0, paint: func(frame *chat.Frame, row uv.Rectangle) {
-				frame.RenderWidget(chat.NewParagraph(chat.TextFrom(line)), row)
-			}})
-		}
-	}
 }
 
 // streamContext is what laying out and drawing the stream's cards shares.
@@ -193,13 +208,21 @@ func (c *streamContext) drawButtons(frame *chat.Frame, row uv.Rectangle, entry *
 	}
 }
 
+// fnvOffsetBasis64 is the 64-bit FNV-1a offset basis. Starting at zero
+// would leave any number of leading all-zero rows (card 0, non-continuation,
+// empty text) hashing to zero, colliding different row counts.
+const fnvOffsetBasis64 uint64 = 14695981039346656037
+
 // layoutPriorityStream lays out every card of the deck. Whitespace separates
 // cards (no horizontal rules). On the Decisions tab a session's cards share one
 // header row; on Activity adjacent cards from the same session chain together
 // without repeating the session title.
 func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int) *priorityStream {
 	dashboard := c.dashboard
-	stream := &priorityStream{spans: make([]streamSpan, len(deck))}
+	stream := &priorityStream{
+		spans:     make([]streamSpan, len(deck)),
+		signature: fnvOffsetBasis64,
+	}
 	grouped := dashboard.PriorityTab() == PriorityTabDecisions
 	for index := range deck {
 		entry := &deck[index]
@@ -207,7 +230,7 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		opensGroup := grouped && !sameSession
 		chained := !grouped && sameSession
 		if index > 0 {
-			stream.rows = append(stream.rows, streamRow{card: -1, chained: sameSession})
+			stream.appendRow(streamRow{card: -1, chained: sameSession})
 		}
 		reveal := len(stream.rows)
 		if opensGroup {
@@ -529,28 +552,37 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 
 // registerPriorityText makes the stream's message text selectable: one row
 // space over the whole stream, so a selection can run from card to card.
+// The stream's signature and the width say whether the rows already
+// registered are this stream's; a scroll, a spinner tick or a pointer
+// move then registers them again without rescanning every row or
+// rebuilding the source text.
 func registerPriorityText(frame *chat.Frame, dashboard *DashboardState, stream *priorityStream, area uv.Rectangle, top int) {
 	pane := &dashboard.notifications
-	var source strings.Builder
-	selectable := false
-	for index := range stream.rows {
-		if stream.rows[index].continuation {
-			continue
+	if pane.textRows == nil || !pane.textSignatureValid ||
+		pane.textSignature != stream.signature || pane.textSignatureWidth != area.Dx() {
+		var source strings.Builder
+		selectable := false
+		for index := range stream.rows {
+			if stream.rows[index].continuation {
+				continue
+			}
+			if index > 0 {
+				source.WriteByte('\n')
+			}
+			source.WriteString(stream.rows[index].text)
+			selectable = selectable || stream.rows[index].text != ""
 		}
-		if index > 0 {
-			source.WriteByte('\n')
+		if !selectable {
+			pane.textRows = nil
+			pane.textSignatureValid = false
+			return
 		}
-		source.WriteString(stream.rows[index].text)
-		selectable = selectable || stream.rows[index].text != ""
-	}
-	if !selectable {
-		pane.textRows = nil
-		return
-	}
-	if pane.textRows == nil || !pane.textRows.Matches(source.String(), area.Dx()) {
 		pane.textGeneration++
 		rows := chat.NewSelectableText(source.String(), area.Dx())
 		pane.textRows = &rows
+		pane.textSignature = stream.signature
+		pane.textSignatureWidth = area.Dx()
+		pane.textSignatureValid = true
 	}
 	rows := pane.textRows.Rows()
 	if len(rows) != len(stream.rows) {
@@ -580,7 +612,7 @@ func renderPriorityEmpty(frame *chat.Frame, inner uv.Rectangle, dashboard *Dashb
 		lines = append(lines, chat.Line{}, chat.RawLine("No live session in this workspace."), chat.RawLine(advice))
 	}
 	if dashboard.PriorityTab() == PriorityTabDecisions && waiting > 0 {
-		lines = []chat.Line{chat.RawLine("No decisions are waiting")}
+		lines = []chat.Line{chat.RawLine("No decisions or questions are waiting")}
 		hint := "Other updates need you"
 		if waiting == 1 {
 			hint = "One other update needs you"

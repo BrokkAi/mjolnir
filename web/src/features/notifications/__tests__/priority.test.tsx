@@ -1,15 +1,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DecisionCard, NotificationCard, SessionRow } from '../../../api/types';
+import type { DecisionCard, NotificationCard, SessionRow, ViewerSession } from '../../../api/types';
 import { RouteOutlet } from '../../../components/shell/RouteOutlet';
 import { AppShell } from '../../../components/shell/AppShell';
 import { NAV_ITEMS } from '../../../components/shell/NavContent';
 import { routeTitle } from '../../../components/shell/routeMeta';
 import { attentionCount } from '../../../stores/selectors';
-import { decisionSessionGroups, flattenDecisionGroups, inboxItems, priorityEntries } from '../notificationsLogic';
+import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, inboxItems, priorityEntries } from '../notificationsLogic';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore, type Route } from '../../../stores/useUiStore';
-import { liveRow, metadata, mockFetch } from '../../../test-utils';
+import { jsonResponse, liveRow, metadata, mockFetch } from '../../../test-utils';
 import NotificationsView from '../NotificationsView';
 
 const NOW = Date.parse('2026-11-25T12:00:00Z');
@@ -23,6 +23,25 @@ const notification = (overrides: Partial<NotificationCard> = {}): NotificationCa
   since_ms: NOW - 10_000,
   ...overrides,
 });
+
+const elicitationRow = (id: string, overrides: Partial<ViewerSession> = {}): ViewerSession =>
+  liveRow(id, {
+    notification_card: {
+      badge: 'needs_input',
+      entries: [],
+      dismissal: null,
+      holder: null,
+      form: { source: 'elicitation', request_id: 'e1', message: 'Which colour?' },
+    },
+    pending_elicitations: [
+      {
+        id: 'e1',
+        message: 'Which colour?',
+        fields: [{ id: 'colour', title: 'Colour', kind: 'text', required: false }],
+      },
+    ],
+    ...overrides,
+  });
 
 const decision = (id: string, sessionId: string, created: number, extra: Partial<DecisionCard> = {}): DecisionCard => ({
   decision_id: id,
@@ -79,11 +98,16 @@ function fakeLayout(options: { stack?: boolean; bar?: number } = {}): () => void
   };
 }
 
+const originalDispatch = useSessionStore.getState().dispatchAction;
+
 beforeEach(() => {
   useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {} });
 });
 afterEach(() => {
   cleanup();
+  // Tests that mock dispatch (draft/pending retention) must not leak it into
+  // later tests that answer through the real fetch transport.
+  useSessionStore.setState({ dispatchAction: originalDispatch });
   vi.unstubAllGlobals();
 });
 
@@ -386,7 +410,65 @@ describe('Decisions tab', () => {
       ['sA', 100, ['b1', 'old']],
       ['sB', 100, ['a1', 'a2']],
     ]);
-    expect(flattenDecisionGroups(groups).map(card => card.decision_id)).toEqual(['new', 'b1', 'old', 'a1', 'a2']);
+    expect(flattenDecisionGroups(groups).map(entry => entry.id)).toEqual(['new', 'b1', 'old', 'a1', 'a2']);
+  });
+
+  it('recognises live elicitations and groups one per session beside its cards, newest first', () => {
+    const muted = elicitationRow('m', { notifications_ignored: true });
+    const summary = {
+      ...elicitationRow('sum'),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['e1'],
+    } as unknown as SessionRow;
+    const formOnly = liveRow('f', {
+      notification_card: notification({
+        form: { source: 'elicitation', request_id: 'e1', message: 'Q?', raised_at_ms: NOW },
+      }),
+    });
+    // Pending counts alone are not the daemon's fact: a parent-routed
+    // subagent elicitation carries them with no form published.
+    const pendingOnly = liveRow('p', {
+      subagent_parent_id: 's1',
+      notification_card: null,
+      pending_elicitations: [{ id: 'e1', message: 'Q?', fields: [] }],
+    });
+    const summaryPendingOnly = {
+      ...liveRow('sp', { subagent_parent_id: 's1', notification_card: null }),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 2,
+      pending_elicitation_ids: ['e1', 'e2'],
+    } as unknown as SessionRow;
+    expect(hasLiveElicitation(elicitationRow('d'))).toBe(true);
+    expect(hasLiveElicitation(summary)).toBe(true);
+    expect(hasLiveElicitation(formOnly)).toBe(true);
+    expect(hasLiveElicitation(muted)).toBe(false);
+    expect(hasLiveElicitation(liveRow('idle'))).toBe(false);
+    expect(hasLiveElicitation(pendingOnly)).toBe(false);
+    expect(hasLiveElicitation(summaryPendingOnly)).toBe(false);
+    expect(attentionCount([pendingOnly], undefined, [])).toBe(0);
+    expect(attentionCount([summaryPendingOnly], undefined, [])).toBe(0);
+    expect(attentionCount([elicitationRow('d')], undefined, [])).toBe(1);
+    expect(attentionCount([muted], undefined, [])).toBe(0);
+
+    const rowMap = new Map<string, SessionRow>([
+      ['sA', elicitationRow('sA', { last_message_at_ms: 200 })],
+      ['sB', liveRow('sB')],
+    ]);
+    const groups = decisionSessionGroups(
+      [decision('old', 'sA', 100), decision('new', 'sB', 150)],
+      rowMap,
+      [rowMap.get('sA')!],
+    );
+    expect(groups.map(group => [group.sessionId, group.newestTimestampMs, group.entries.map(entry => entry.id)])).toEqual([
+      ['sA', 200, ['elicitation:sA', 'old']],
+      ['sB', 150, ['new']],
+    ]);
+    expect(flattenDecisionGroups(groups).map(entry => entry.id)).toEqual(['elicitation:sA', 'old', 'new']);
+    expect(groups[0].cards.map(card => card.decision_id)).toEqual(['old']);
+    expect(groups[0].elicitation?.id).toBe('sA');
   });
 
   it('shows full cards under session headers, and a muted session’s check-in in both tabs', () => {
@@ -409,6 +491,223 @@ describe('Decisions tab', () => {
     expect(screen.queryByText('Decide hidden')).not.toBeInTheDocument();
     expect(screen.getAllByRole('article')).toHaveLength(3);
     expect(within(groups[0].querySelector('header') as HTMLElement).getByRole('button', { name: 'Open Session ↗' })).toBeInTheDocument();
+  });
+
+  const summaryElicitation = (id: string): SessionRow =>
+    ({
+      ...liveRow(id, {
+        title: 'Asker',
+        notification_card: notification({
+          form: { source: 'elicitation', request_id: 'e1', message: 'Summary question?', raised_at_ms: NOW - 1_000 },
+        }),
+        last_message_at_ms: NOW - 1_000,
+      }),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['e1'],
+    }) as unknown as SessionRow;
+
+  const detailElicitation = (id: string): ViewerSession =>
+    elicitationRow(id, {
+      title: 'Asker',
+      last_message_at_ms: NOW - 1_000,
+      notification_card: notification({
+        form: { source: 'elicitation', request_id: 'e1', message: 'Summary question?', raised_at_ms: NOW - 1_000 },
+      }),
+    });
+
+  it('shows a vanilla elicitation in Decisions, counted and stepped like a card, without auto-opening', () => {
+    hydrate(
+      [elicitationRow('s1', { title: 'Asker', last_message_at_ms: NOW - 1_000 }), liveRow('s2', { title: 'Decider' })],
+      [decision('d1', 's2', NOW - 2_000)],
+    );
+    render(<AppShell><NotificationsView /></AppShell>);
+    expect(screen.getByRole('tab', { name: 'Decisions (2)' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (2)' }));
+    const groups = document.querySelectorAll('[data-decision-session-group]');
+    expect([...groups].map(group => group.getAttribute('data-decision-session-group'))).toEqual(['s1', 's2']);
+    expect(within(groups[0] as HTMLElement).getByText('1 decision')).toBeInTheDocument();
+    expect(within(groups[0].querySelector('header') as HTMLElement).getByRole('button', { name: 'Open Session ↗' })).toBeInTheDocument();
+    const elicitation = screen.getByTestId('elicitation-card-s1');
+    expect(within(elicitation).getByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(within(elicitation).queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+    // The Decision Card keeps its explicit Dismiss answer.
+    expect(within(screen.getByText('Decide d1').closest('article') as HTMLElement).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Next ›' }));
+    expect(screen.getByText('2 / 2')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '‹ Previous' }));
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+  });
+
+  it('groups a session’s elicitation beside its Decision Card under one header pill', () => {
+    hydrate(
+      [elicitationRow('s1', { title: 'Both', last_message_at_ms: NOW - 1_000 })],
+      [decision('d1', 's1', NOW - 3_000)],
+    );
+    render(<NotificationsView />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (2)' }));
+
+    const groups = document.querySelectorAll('[data-decision-session-group]');
+    expect(groups).toHaveLength(1);
+    expect(within(groups[0] as HTMLElement).getByText('2 decisions')).toBeInTheDocument();
+    const items = within(groups[0] as HTMLElement).getAllByRole('listitem');
+    expect(items.map(item => item.getAttribute('data-decision-id'))).toEqual(['elicitation:s1', 'd1']);
+    expect(within(items[0]).getByTestId('elicitation-card-s1')).toBeInTheDocument();
+    expect(within(items[1]).getByText('Decide d1')).toBeInTheDocument();
+  });
+
+  it('does not show a parent-routed subagent elicitation (pending but no published form) in either tab', () => {
+    const summarySubagent = {
+      ...liveRow('sub2', { title: 'Summary subagent', subagent_parent_id: 's1', notification_card: null }),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['e9'],
+    } as unknown as SessionRow;
+    hydrate(
+      [
+        elicitationRow('s1', { title: 'Real asker', last_message_at_ms: NOW - 1_000 }),
+        liveRow('sub', {
+          title: 'Detail subagent',
+          subagent_parent_id: 's1',
+          notification_card: null,
+          pending_elicitations: [{ id: 'e9', message: 'Parent routed?', fields: [] }],
+          last_message_at_ms: NOW - 500,
+        }),
+        summarySubagent,
+      ],
+      [],
+    );
+    render(<AppShell><NotificationsView /></AppShell>);
+
+    // Only the person-owned elicitation counts, in both tabs.
+    expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Activity (1)' })).toBeInTheDocument();
+    expect(screen.queryByTestId('notification-sub')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('notification-sub2')).not.toBeInTheDocument();
+    expect(screen.getByTestId('notification-s1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
+    const groups = document.querySelectorAll('[data-decision-session-group]');
+    expect([...groups].map(group => group.getAttribute('data-decision-session-group'))).toEqual(['s1']);
+    expect(screen.queryByText('Detail subagent')).not.toBeInTheDocument();
+    expect(screen.queryByText('Summary subagent')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('elicitation-card-sub')).not.toBeInTheDocument();
+    expect(screen.getByTestId('elicitation-card-s1')).toBeInTheDocument();
+  });
+
+  it('answers against the form holder when a muted subagent’s elicitation is published on its parent', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const parent: ViewerSession = liveRow('parent-1', {
+      title: 'Parent',
+      notification_card: {
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'child-1',
+        form: { source: 'elicitation', request_id: 'e1', message: 'Child question?', raised_at_ms: NOW - 1_000 },
+      },
+      last_message_at_ms: NOW - 1_000,
+    });
+    const childSummary = {
+      ...liveRow('child-1', { title: 'Child', subagent_parent_id: 'parent-1', notification_card: null }),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['e1'],
+    } as unknown as SessionRow;
+    const childDetail: ViewerSession = liveRow('child-1', {
+      title: 'Child',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [
+        {
+          id: 'e1',
+          message: 'Child question?',
+          fields: [{ id: 'colour', title: 'Colour', kind: 'text', required: false }],
+        },
+      ],
+    });
+    hydrate([parent, childSummary], []);
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/child-1/row': () => jsonResponse({ revision: 1, row: childDetail }),
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<NotificationsView />);
+
+    expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
+    const card = screen.getByTestId('elicitation-card-parent-1');
+    expect(within(card).getByText('Child question?')).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/child-1/row'))).toBe(true));
+    expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/parent-1/row'))).toBe(false);
+    expect(await within(card).findByTestId('elicitation-dock')).toBeInTheDocument();
+    // The child is the holder, not a second Decisions entry.
+    expect(document.querySelectorAll('[data-decision-session-group]')).toHaveLength(1);
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
+    fireEvent.change(await screen.findByLabelText(/Colour/), { target: { value: 'green' } });
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
+    const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
+    expect(body).toMatchObject({
+      action: 'respond-elicitation',
+      session_id: 'child-1',
+      elicitation_id: 'e1',
+      response: { action: 'accept', content: { colour: 'green' } },
+    });
+  });
+
+  it('lazily loads detail for a summary elicitation, shows the published message, then answers live', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    hydrate([summaryElicitation('s1')], []);
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/s1/row': () => jsonResponse({ revision: 1, row: detailElicitation('s1') }),
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<NotificationsView />);
+
+    expect(screen.getByTestId('elicitation-card-s1')).toBeInTheDocument();
+    expect(screen.getByText('Summary question?')).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/s1/row'))).toBe(true));
+    expect(await screen.findByTestId('elicitation-dock')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    fireEvent.change(await screen.findByLabelText(/Colour/), { target: { value: 'blue' } });
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
+    const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
+    expect(body).toMatchObject({
+      action: 'respond-elicitation',
+      session_id: 's1',
+      elicitation_id: 'e1',
+      response: { action: 'accept', content: { colour: 'blue' } },
+    });
+  });
+
+  it('offers a retry when loading a summary elicitation detail fails', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    hydrate([summaryElicitation('s1')], []);
+    let requests = 0;
+    mockFetch({
+      '/api/v1/sessions/s1/row': () => {
+        requests += 1;
+        return requests === 1
+          ? new Response('boom', { status: 500 })
+          : jsonResponse({ revision: 1, row: detailElicitation('s1') });
+      },
+    });
+    render(<NotificationsView />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the question/);
+    expect(screen.getByText('Summary question?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(requests).toBe(2);
   });
 
   it('steps Previous and Next across session groups, lands on headers, focuses cards, and recovers when the active card resolves', () => {

@@ -969,8 +969,8 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 		},
 	})
 	inline.SetNotificationCards(&cards)
-	if _, ok := inline.HandleKey(altKey('n')).(DashboardActionDismissNotification); !ok {
-		t.Fatal("Alt-n dismisses the notification")
+	if _, ok := inline.notificationAction(CommandIdNotificationClear).(DashboardActionDismissNotification); !ok {
+		t.Fatal("dismissing the notification")
 	}
 	inline.NotificationsDismissed([]NotificationDismissalResult{{
 		SessionID: "session-1",

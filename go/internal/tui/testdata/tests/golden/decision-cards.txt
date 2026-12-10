@@ -1,10 +1,10 @@
 === decision card above existing notifications (120x60) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (6) ────────────────────────────────── Activity (6)   Decisions (3) ╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (6) ────────────────────────────────── Activity (6)   Decisions (4) ╮
 │ default ×1                         ≡ ││┃  DECISION  default · Migrate the cache · 5m ago                   • working │
 ╰──────────────────────────────────────╯│┃ Which storage backend should the cache use?                                 │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Both pass the load test; they differ in what they cost to run.              │
 │ Create   Open   Filter: _____________││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
-│› ? Priority                3 sessions││┃                                                                             │
+│› ? Priority                4 sessions││┃                                                                             │
 │  5m ago  Migrate the cache  1 open   ││┃ Load test                                                                   │
 │                                      ││┃ Backend   p50   p99                                                         │
 │hel ──────────────────────────────────││┃ ────────  ────  ─────                                                       │
@@ -58,14 +58,14 @@
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
+Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === option 2 chosen, ?1 open, note typed (120x60) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (6) ────────────────────────────────── Activity (6)   Decisions (3) ╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (6) ────────────────────────────────── Activity (6)   Decisions (4) ╮
 │ default ×1                         ≡ ││┃  DECISION  default · Migrate the cache · 5m ago                   • working │
 ╰──────────────────────────────────────╯│┃ Which storage backend should the cache use?                                 │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Both pass the load test; they differ in what they cost to run.              │
 │ Create   Open   Filter: _____________││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
-│› ? Priority                3 sessions││┃                                                                             │
+│› ? Priority                4 sessions││┃                                                                             │
 │  5m ago  Migrate the cache  1 open   ││┃ Load test                                                                   │
 │                                      ││┃ Backend   p50   p99                                                         │
 │hel ──────────────────────────────────││┃ ────────  ────  ─────                                                       │
@@ -119,14 +119,14 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view �
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
+Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === suspended card (120x60) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (6) ────────────────────────────────── Activity (6)   Decisions (3) ╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (6) ────────────────────────────────── Activity (6)   Decisions (4) ╮
 │ default ×1                         ≡ ││┃  DECISION  default · Migrate the cache · 5m ago                   • working │
 ╰──────────────────────────────────────╯│┃ Which storage backend should the cache use?                                 │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Both pass the load test; they differ in what they cost to run.              │
 │ Create   Open   Filter: _____________││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
-│› ? Priority                3 sessions││┃                                                                             │
+│› ? Priority                4 sessions││┃                                                                             │
 │  5m ago  Migrate the cache  1 open   ││┃ Load test                                                                   │
 │                                      ││┃ Backend   p50   p99                                                         │
 │hel ──────────────────────────────────││┃ ────────  ────  ─────                                                       │
@@ -180,14 +180,14 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view �
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
+Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette
 === failed session's card at a narrow width (80x60) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (6) ── Activity   Decisions ╮
 │ default ×1                         ≡ ││┃  DECISION  default · Mig… • working │
 ╰──────────────────────────────────────╯│┃ Which storage backend should the    │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│┃ cache use?                          │
 │ Create   Open   Filter: _____________││┃ Both pass the load test; they       │
-│› ? Priority                3 sessions││┃ differ in what they cost to run.    │
+│› ? Priority                4 sessions││┃ differ in what they cost to run.    │
 │  5m ago  Migrate the cache  1 open   ││┃ Recommendation: Postgres, because   │
 │                                      ││┃ it is one fewer service to operate. │
 │hel ──────────────────────────────────││┃                                     │
@@ -241,14 +241,14 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view �
 │OPENAI                                                                        │
 │ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+n next │ ctrl+b then : / ? palette
+Alt+g session · Ctrl+Enter send · Alt+↑ scroll │ ctrl+b then : / ? palette
 === every card skipped: the notifications follow unchanged (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (6) ────────────────────────────────── Activity (6)   Decisions (3) ╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (6) ────────────────────────────────── Activity (6)   Decisions (4) ╮
 │ default ×1                         ≡ ││┃  DECISION  default · Migrate the cache · 5m ago                   • working │
 ╰──────────────────────────────────────╯│┃ Which storage backend should the cache use?                                 │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Both pass the load test; they differ in what they cost to run.              │
 │ Create   Open   Filter: _____________││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
-│› ? Priority                3 sessions││┃                                                                             │
+│› ? Priority                4 sessions││┃                                                                             │
 │  5m ago  Migrate the cache  1 open   ││┃ Load test                                                                   │
 │                                      ││┃ Backend   p50   p99                                                         │
 │hel ──────────────────────────────────││┃ ────────  ────  ─────                                                       │
@@ -286,4 +286,4 @@ Alt+g session · Ctrl+Enter send · Alt+n next │ ctrl+b then : / ? palette
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view │ ctrl+b then : / ? palette
+Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/session · Tab pane │ ctrl+b then : / ? palette

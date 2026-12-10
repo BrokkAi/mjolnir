@@ -17,9 +17,15 @@ import { pruneElicitationDrafts } from './elicitationDrafts';
 
 export interface ElicitationHostProps {
   session: ViewerSession;
+  /**
+   * Whether a phone viewport auto-opens the modal sheet for an unseen
+   * request. Defaults to true for a conversation above the composer;
+   * Priority passes false so several cards never pop sheets over the feed.
+   */
+  autoOpenPhone?: boolean;
 }
 
-export function ElicitationHost({ session }: ElicitationHostProps) {
+export function ElicitationHost({ session, autoOpenPhone = true }: ElicitationHostProps) {
   const isPhone = !useMediaQuery('(min-width: 640px)');
   const [expanded, setExpanded] = useState(false);
   const [activeId, setActiveId] = useState<string | undefined>(
@@ -67,8 +73,8 @@ export function ElicitationHost({ session }: ElicitationHostProps) {
         unseen = true;
       }
     }
-    if (unseen && isPhone) setExpanded(true);
-  }, [isPhone, pendingSignature]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (unseen && isPhone && autoOpenPhone) setExpanded(true);
+  }, [autoOpenPhone, isPhone, pendingSignature]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A request that left the stream also loses its draft. A summary row omits
   // `pending_elicitations`; it must not delete drafts the detail row still owns.
