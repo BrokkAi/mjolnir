@@ -343,8 +343,8 @@ function registerIpc(): void {
     if (typeof count === 'number' && Number.isFinite(count)) app.setBadgeCount(Math.max(0, Math.floor(count)));
   });
   ipcMain.on('mj:terminal-focus', (_event, focused: unknown) => {
-    // While the terminal has the keyboard, Ctrl+D, Ctrl+B, Ctrl+K and Ctrl+N
-    // are the shell's, not the menu's. macOS needs none of this: its menu
+    // While the terminal has the keyboard, Ctrl+D, Ctrl+B, Ctrl+K, Ctrl+L and
+    // Ctrl+N are the shell's, not the menu's. macOS needs none of this: its menu
     // shortcuts use Command, which a shell does not, and copy and paste there
     // are menu shortcuts the terminal must keep.
     if (process.platform !== 'darwin') window?.webContents.setIgnoreMenuShortcuts(focused === true);

@@ -3,7 +3,7 @@
 // AFK on: this window, another client, `mj daemon afk on` or auto-AFK. Coming
 // back is one click or one key.
 
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Hammer, LoaderCircle } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
 import { AFK_EXPLANATION, setOperatorAway, useOperatorAway } from '@/features/notifications/operatorPresence';
@@ -41,9 +41,13 @@ const LISTED = 5;
 export function AwayScreen() {
   const { away, error } = useOperatorAway();
   const waiting = useWaiting();
+  const dialog = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!away) return;
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // Take the keyboard from the message box or the terminal frame, whose
+    // keys would otherwise never reach this window's handler.
+    dialog.current?.focus();
     // The screen owns every key while it shows, so nothing typed reaches the
     // message box or a shortcut under it. Enter and Escape come back. Copy
     // still works, so an error shown here can be copied.
@@ -63,7 +67,7 @@ export function AwayScreen() {
   const failed = error && !error.away ? error.message : null;
   return (
     <div className="drag-region fixed inset-0 z-[70] grid place-items-center bg-bg/95 p-6">
-      <div role="dialog" aria-modal="true" aria-labelledby="afk-title" className="no-drag flex w-[520px] max-w-full flex-col items-center gap-4 rounded-lg border border-warn/50 bg-surface p-8 text-center shadow-2xl">
+      <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="afk-title" className="no-drag outline-none flex w-[520px] max-w-full flex-col items-center gap-4 rounded-lg border border-warn/50 bg-surface p-8 text-center shadow-2xl">
         <Hammer size={40} className="text-warn" aria-hidden />
         <h2 id="afk-title" className="text-[22px] font-semibold tracking-wide text-warn">AFK</h2>
         <p className="text-muted">{AFK_EXPLANATION}</p>
