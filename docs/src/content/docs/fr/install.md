@@ -23,7 +23,7 @@ Le programme d'installation choisit la version publiée correspondant à l'archi
 
 Sous Linux, `mj` et `mj-voice-worker` chargent la glibc du système au moyen du
 chargeur GNU standard ; seuls les workers de session sont des binaires statiques. Alpine et
-les autres distributions musl ne sont pas des cibles de publication du contrôleur.
+les autres distributions musl ne sont pas des cibles des versions publiées du contrôleur.
 
 Installez Git 2.39.5 ou une version plus récente sur le contrôleur. Mjolnir utilise Git sur l'hôte
 et sur les cibles SSH ; `mj doctor` vérifie la version locale de Git et les cibles SSH bare

@@ -127,7 +127,7 @@ avec la fraîcheur `unknown (no builder for <platform>)`.
 ## Cache de compilation partagé sur Nitro
 
 Chaque bac à sable Nitro conserve son cache de compilation mbx dans sa VM. Utilisez un dépôt distant S3
-pour réutiliser les résultats de compilation Rust et C/C++ publiés par la CI :
+pour réutiliser les résultats de build Rust et C/C++ publiés par la CI :
 
 ```sh
 mj ec2 create c8id.4xlarge --zone us-east-1a --runtime nitro --cpus 4 --memory-gib 8 \
@@ -167,7 +167,7 @@ de son bundle. Son dépôt principal fournit l'espace de noms par défaut, ou c'
 premier dépôt doté d'un espace de noms qui le fournit lorsque le dépôt principal n'en a pas.
 
 Seule une CI de confiance doit avoir un accès en écriture. Quiconque peut écrire peut écraser des résultats de
-compilation qu'une autre session utilisera. Limitez les autorisations S3 du rôle de la CI
+build qu'une autre session utilisera. Limitez les autorisations S3 du rôle de la CI
 à son propre espace de noms de cache. L'hôte lit S3 avec son rôle d'instance et
 sert l'invité via un proxy en lecture seule. mbx avertit au sujet du HTTP simple non authentifié
 sur la liaison entre l'invité et l'hôte, car le HTTP simple ne protège pas le

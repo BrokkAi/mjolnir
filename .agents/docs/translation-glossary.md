@@ -132,7 +132,8 @@ Settled on 2026-12-10 from the choices the first translators made, so every page
 | to steer (a running turn) / steering | réorienter / réorientation | redirigir / redirección | redirecionar / redirecionamento |
 | Quick reply | réponse rapide | respuesta rápida | resposta rápida |
 | mailbox (event) | boîte aux lettres | buzón | caixa de correio |
-| attachment / to attach (a directory) | pièce jointe / attacher | archivo adjunto / adjuntar | anexo / anexar |
+| attachment (a file or image attached to a message) | pièce jointe | archivo adjunto | anexo |
+| directory attachment, attached directory (a host directory mounted into a session) / to attach a directory | répertoire attaché / attacher | directorio adjunto / adjuntar | diretório anexado / anexar |
 | clipboard | presse-papiers | portapapeles | área de transferência |
 | plan mode | mode plan | modo plan | modo de planejamento |
 | background task | tâche en arrière-plan | tarea en segundo plano | tarefa em segundo plano |
