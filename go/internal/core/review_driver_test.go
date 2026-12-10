@@ -62,6 +62,9 @@ func TestOldPushSnapshotsSkipRetiredReplayAndKeepLiveRequestsStrict(t *testing.T
 		t.Fatal(err)
 	}
 	decoded := reviewDriverDecode(t, stored)
+	if decoded.Seed.PreviousHeads != nil {
+		t.Fatal("legacy snapshot has previous heads")
+	}
 	if decoded.Seed.Brief != nil {
 		t.Fatal("an older snapshot has no brief")
 	}
@@ -82,6 +85,14 @@ func TestOldPushSnapshotsSkipRetiredReplayAndKeepLiveRequestsStrict(t *testing.T
 	}
 	if _, present := seed.(jsonvalue.Object).Get("brief"); present {
 		t.Fatal("an absent brief is written")
+	}
+	if _, present := seed.(jsonvalue.Object).Get("previous_heads"); present {
+		t.Fatal("nil previous heads serialized")
+	}
+	decoded.Seed.PreviousHeads = map[string]string{"/repo": "head"}
+	roundTrip := reviewDriverDecode(t, reviewDriverValue(t, decoded))
+	if roundTrip.Seed.PreviousHeads["/repo"] != "head" {
+		t.Fatalf("previous heads = %v", roundTrip.Seed.PreviousHeads)
 	}
 	briefed := reviewDriverDecodedWithBrief(t, saved)
 	if briefed.Seed.Brief == nil || *briefed.Seed.Brief != "relations" {
