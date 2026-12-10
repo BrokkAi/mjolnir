@@ -163,6 +163,11 @@ func TestRestartRetainedParkedMoveStopsCheckpointWorkerBeforePublishing(t *testi
 	teSourceStopRemoteProbeCase(t, true, true)
 }
 
+func TestParkedMoveContinuesCaptureAfterInterruptedClosing(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	teSourceStopRemoteProbeCase(t, true, true)
+}
+
 // teRemoteProbe is the executor of `source_stop_remote_probe_case`: it
 // answers the remote probes of a source stop and checks that each one runs
 // while the Move has yielded daemon admission.
@@ -374,6 +379,33 @@ func teSourceStopRemoteProbeCase(t *testing.T, restart bool, parked bool) {
 			})
 			if err != nil || !restarted || !probe.stopped || !probe.cleared {
 				t.Fatalf("parked rollback: restarted=%v stopped=%v cleared=%v err=%v", restarted, probe.stopped, probe.cleared, err)
+			}
+			if operation.Checkpoint != nil || operation.SourceSnapshot != nil {
+				t.Fatal("fixture unexpectedly has a pinned capture")
+			}
+			generation, genErr := store.LoadSuspendGeneration(id)
+			requireNoError(t, genErr)
+			if generation != nil {
+				t.Fatal("fixture unexpectedly has a suspend generation")
+			}
+			state := controller.State.Sessions.Index(id).State
+			if !canResumeReconciledCapture(&operation, state, false) || core.RecoveryContinuationOf(&operation, state) != core.RecoveryContinuationResumeCapture {
+				t.Fatalf("interrupted Closing did not continue parked capture: state=%v", state)
+			}
+			operation.CancellationRequested = true
+			if canResumeReconciledCapture(&operation, state, false) {
+				t.Fatal("cancelled move continued capture")
+			}
+			operation.CancellationRequested = false
+			operation.InPlace = true
+			if canResumeReconciledCapture(&operation, state, false) {
+				t.Fatal("in-place move continued parked capture")
+			}
+			operation.InPlace = false
+			failure := "source stop failed"
+			operation.Error = &failure
+			if canResumeReconciledCapture(&operation, state, false) {
+				t.Fatal("failed move continued capture")
 			}
 			record, loadErr := store.LoadSessionRecord(id)
 			if loadErr != nil || record == nil || record.State != core.SessionStateParked || !reflect.DeepEqual(record.Target, previous.Target) || record.Title != session.Title {
