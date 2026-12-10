@@ -418,6 +418,18 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 // filter then filters the computed entries instead. Children actually
 // listed read their turns, handbacks, and mailbox deliveries once,
 // from the one snapshot childSnapshotsWithDeliveries loads.
+//
+// Facts come from two snapshots, each owning its group. Lifecycle
+// facts (visibility and stopped hiding, computed state, parked,
+// wake failure, close intent) come from the single lifecycle
+// observation captured per child. Identity and display facts
+// (profile_id, model and effort via liveAgentSelection, target and
+// the target filter, title, repos, name, provisioning stages) come
+// from the RuntimeProjection's record for the child when it has
+// one, falling back to the observed record only when the
+// projection lacks the child: mixing the observation's newer
+// profile with the projection's older live selection would
+// attribute one profile's model to another.
 func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID string, action core.SubagentToolActionListAgents) (any, error) {
 	if err := action.Validate(); err != nil {
 		return nil, err
@@ -506,8 +518,9 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		resolvedChildID = resolved
 	}
 	type listCandidate struct {
-		detail      store.SubagentListingDetails
-		observation childLifecycleObservation
+		detail        store.SubagentListingDetails
+		observation   childLifecycleObservation
+		displayRecord *core.SessionRecord
 	}
 	candidates := make([]listCandidate, 0, len(details))
 	for index := range details {
@@ -545,7 +558,16 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			}
 		}
 		observation := childLifecycleObservation{record: record, life: lifePtr, closeRequested: closeRequested}
-		if action.Target != nil && (record == nil || record.TargetTemplateID != *action.Target) {
+		// Identity and display facts come from the projection's
+		// record when it has one; the observation above owns the
+		// lifecycle facts. The fallback is the observed record.
+		displayRecord := record
+		if hasProjection {
+			if held, found := projection.Records.Get(childID); found {
+				displayRecord = &held
+			}
+		}
+		if action.Target != nil && (displayRecord == nil || displayRecord.TargetTemplateID != *action.Target) {
 			omittedFiltered++
 			continue
 		}
@@ -561,7 +583,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			omittedStopped++
 			continue
 		}
-		candidates = append(candidates, listCandidate{detail: *detail, observation: observation})
+		candidates = append(candidates, listCandidate{detail: *detail, observation: observation, displayRecord: displayRecord})
 	}
 	childIDs := make([]string, 0, len(candidates))
 	lifecycle := make(map[string]childLifecycleObservation, len(candidates))
@@ -588,12 +610,12 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	}
 	inputs.addMailboxMessages(messages, deliveries)
 	type preparedChild struct {
-		detail      store.SubagentListingDetails
-		record      *core.SessionRecord
-		observation childLifecycleObservation
-		progress    childProgress
-		state       string
-		output      *string
+		detail        store.SubagentListingDetails
+		displayRecord *core.SessionRecord
+		observation   childLifecycleObservation
+		progress      childProgress
+		state         string
+		output        *string
 	}
 	prepared := make([]preparedChild, 0, len(candidates))
 	for _, cand := range candidates {
@@ -629,7 +651,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			omittedStopped++
 			continue
 		}
-		prepared = append(prepared, preparedChild{detail: cand.detail, record: cand.observation.record, observation: cand.observation, progress: *progress, state: state, output: output})
+		prepared = append(prepared, preparedChild{detail: cand.detail, displayRecord: cand.displayRecord, observation: cand.observation, progress: *progress, state: state, output: output})
 	}
 	// The limit is applied once, to the entries that survived every
 	// filter, so a child hidden only after its status is computed can
@@ -643,15 +665,15 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		item := &prepared[index]
 		detail := &item.detail
 		relation := &detail.Relation
-		record := item.record
+		displayRecord := item.displayRecord
 		progress := &item.progress
 		state, output := item.state, item.output
-		name := liveChildName(record, relation.TaskName)
+		name := liveChildName(displayRecord, relation.TaskName)
 		var target any
 		profileID := relation.ProfileID
-		if record != nil {
-			target = record.TargetTemplateID
-			profileID = record.LastProfile
+		if displayRecord != nil {
+			target = displayRecord.TargetTemplateID
+			profileID = displayRecord.LastProfile
 		}
 		entry := &jsonvalue.Object{
 			{Key: "child_session_id", Value: relation.ChildSessionID},
@@ -660,13 +682,13 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			{Key: "name", Value: name},
 			{Key: "role", Value: listedAgentRole(relation, detail.Category)},
 			{Key: "target", Value: target},
-			{Key: "repos", Value: stringsValue(agentRepoURLs(record, projectionPtr))},
+			{Key: "repos", Value: stringsValue(agentRepoURLs(displayRecord, projectionPtr))},
 			{Key: "profile_id", Value: profileID},
 			{Key: "state", Value: state},
 			{Key: "active_children", Value: int64(activeChildren[relation.ChildSessionID])},
 		}
-		if record != nil {
-			entry.Set("title", record.ListedTitle())
+		if displayRecord != nil {
+			entry.Set("title", displayRecord.ListedTitle())
 		}
 		if relation.Orchestrator && hasProjection && progress.ReportDir != nil {
 			if owner, found := projection.EnvironmentOwners.Get(relation.ChildSessionID); found && owner == relation.ChildSessionID {
@@ -674,8 +696,8 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			}
 		}
 		var currentProfile *string
-		if record != nil {
-			currentProfile = &record.LastProfile
+		if displayRecord != nil {
+			currentProfile = &displayRecord.LastProfile
 		}
 		selection := liveAgentSelection(projectionPtr, detail, currentProfile)
 		entry.Set("model", selection.Model)
@@ -686,7 +708,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			entry.Set("error", *output)
 			entry.Set("next_action", core.FailedChildCloseGuidance)
 		}
-		if record != nil && record.State == core.SessionStateProvisioning && hasProjection {
+		if displayRecord != nil && displayRecord.State == core.SessionStateProvisioning && hasProjection {
 			for _, operation := range projection.Metadata.Lifecycles {
 				if operation.SessionID == relation.ChildSessionID && len(operation.ActiveStages) != 0 {
 					labels := make([]any, 0, len(operation.ActiveStages))
@@ -699,7 +721,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			}
 		}
 		markParkedObserved(entry, item.observation)
-		markPromptable(entry, state, progress, record)
+		markPromptable(entry, state, progress, item.observation.record)
 		if held, ok := progress.Report.(core.ReportStateHeld); ok {
 			entry.Set("waiting_on", jsonvalue.Object{
 				{Key: "processes", Value: stringsValue(held.WaitingOn)},

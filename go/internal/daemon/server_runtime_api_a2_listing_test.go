@@ -975,3 +975,99 @@ func TestListAgentsWakeErrorFollowsTheObservedRecord(t *testing.T) {
 	_, agents, _ = parseListing(t, run(core.SubagentToolActionListAgents{State: []string{"failed"}}))
 	listingWantIDs(t, agents)
 }
+
+// switchedProfileListingExports reports a newer profile and target
+// in the lifecycle observation than the projection record holds: a
+// profile switch landed between the projection and the
+// observation, so only one snapshot may describe the entry.
+type switchedProfileListingExports struct {
+	listingExports
+}
+
+func (e switchedProfileListingExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
+	record, life, closeRequested, found := e.listingExports.ChildParkSnapshot(id)
+	record.LastProfile = "profile-b"
+	record.TargetTemplateID = "target-b"
+	return record, life, closeRequested, found
+}
+
+// Identity and display facts follow the projection record while
+// lifecycle facts follow the observation: the switched child shows
+// profile A's id, model, effort and target under its observed
+// parked, completed state, and the target filter follows the
+// displayed target.
+func TestListAgentsDisplayFactsFollowTheProjectionRecord(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	base, err := store.LoadSubagent("child-1")
+	if err != nil || base == nil {
+		t.Fatalf("load child-1: %v, %v", base, err)
+	}
+	listingWorkerChild(t, *base, "switch-1", core.SessionStateParked, "podman", func(record *core.SessionRecord) {
+		record.LastProfile = "profile-a"
+	})
+	conversation := core.MaterializedSessionEmpty("switch-1")
+	conversation.AppliedEventOrdinal = 9
+	conversation.AppliedEventDigest = fmt.Sprintf("%064x", 9)
+	turn := finishedTurnOutcome("task")
+	conversation.LastTurnOutcome = &turn
+	if err := store.SaveMaterializedSession(&conversation); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RecordSubagentHandback("switch-1", &core.SubagentHandback{CommandID: "task", Message: "done", RecordedAtMs: 2}); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := connection.Close(); err != nil {
+			t.Errorf("close store connection: %v", err)
+		}
+	}()
+	if _, err := connection.Exec(`INSERT INTO session_turn_selections(session_id,command_id,profile,model,effort)
+         VALUES ('switch-1','task','profile-a','model-a','high')`); err != nil {
+		t.Fatal(err)
+	}
+	projection := listingProjection(t, 37)
+	view := operationalView("switch-1", readyViewOperational(t, "model-a"))
+	view.Connected = true
+	projection.Sessions.Insert("switch-1", view)
+	exports := switchedProfileListingExports{listingExports: listingExports{projection: projection}}
+	run := func(action core.SubagentToolActionListAgents) core.SubagentToolResult {
+		t.Helper()
+		return runListingWithExports(t, action, exports)
+	}
+
+	_, agents, _ := parseListing(t, run(core.SubagentToolActionListAgents{}))
+	listingWantIDs(t, agents, "child-1", "switch-1")
+	switched := agents[1]
+	if got, _ := switched.Get("profile_id"); got != "profile-a" {
+		t.Fatalf("switch-1 profile_id = %#v, want profile-a from the projection record", got)
+	}
+	if got, _ := switched.Get("model"); got != "model-a" {
+		t.Fatalf("switch-1 model = %#v, want model-a", got)
+	}
+	if got, _ := switched.Get("effort"); got != "high" {
+		t.Fatalf("switch-1 effort = %#v, want high", got)
+	}
+	if got, _ := switched.Get("target"); got != "podman" {
+		t.Fatalf("switch-1 target = %#v, want podman from the projection record", got)
+	}
+	if got, found := switched.Get("parked"); !found || got != true {
+		t.Fatalf("switch-1 parked = %#v (found %t), want true from the observation", got, found)
+	}
+	if got, _ := switched.Get("state"); got != "completed" {
+		t.Fatalf("switch-1 state = %#v, want completed from the observation", got)
+	}
+
+	podman := "podman"
+	_, agents, _ = parseListing(t, run(core.SubagentToolActionListAgents{Target: &podman}))
+	listingWantIDs(t, agents, "child-1", "switch-1")
+	targetB := "target-b"
+	_, agents, _ = parseListing(t, run(core.SubagentToolActionListAgents{Target: &targetB}))
+	listingWantIDs(t, agents)
+}
