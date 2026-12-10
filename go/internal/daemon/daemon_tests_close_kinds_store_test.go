@@ -385,7 +385,9 @@ func TestParkedChildCloseRequestArbitratesCancellationBeforeDestroying(t *testin
 		t.Fatalf("close kind = %v, want Close", snapshot.CloseKind)
 	}
 	resume <- struct{}{}
-	<-task
+	if err := <-task; err != nil {
+		t.Fatalf("committed close = %v", err)
+	}
 	remove()
 }
 

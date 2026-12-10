@@ -331,7 +331,10 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 				break
 			}
 		}
-		fmt.Fprintf(stream, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", len(body))
+		if _, err := fmt.Fprintf(stream, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", len(body)); err != nil {
+			served <- err
+			return
+		}
 		_, err = stream.Write(body)
 		served <- err
 	}()

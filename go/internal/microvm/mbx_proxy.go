@@ -489,7 +489,8 @@ func microvmMbxPlainText(w http.ResponseWriter, status int, text string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(len(text)))
 	w.WriteHeader(status)
-	io.WriteString(w, text)
+	// A failed write means the client is gone.
+	_, _ = io.WriteString(w, text)
 }
 
 func (p *microvmMbxProxy) ServeHTTP(w http.ResponseWriter, request *http.Request) {
@@ -515,7 +516,8 @@ func (p *microvmMbxProxy) ServeHTTP(w http.ResponseWriter, request *http.Request
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-		w.Write(body)
+		// A failed write means the client is gone.
+		_, _ = w.Write(body)
 		return
 	}
 	response, err := p.read(namespace, kind, digest)
@@ -565,12 +567,13 @@ func (r *microvmMbxResponse) write(w http.ResponseWriter) {
 		w.WriteHeader(http.StatusOK)
 		// A failed copy leaves a short body, which the client sees against
 		// Content-Length; there is no status left to report it with.
-		io.Copy(w, r.file)
+		_, _ = io.Copy(w, r.file)
 		return
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(r.body)))
 	w.WriteHeader(http.StatusOK)
-	w.Write(r.body)
+	// A failed write means the client is gone.
+	_, _ = w.Write(r.body)
 }
 
 func microvmNewMbxProxy(remote MicrovmMbxRemote, cache string) *microvmMbxProxy {

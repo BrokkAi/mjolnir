@@ -143,7 +143,7 @@ func TestCloseRefusesRealWorkerStartingWithoutHoldingBarrier(t *testing.T) {
 	defer func() {
 		stopWorker()
 		if !workerFinished {
-			<-workerDone
+			<-workerDone //nolint:errcheck // the stop this asked for
 		}
 	}()
 	for deadline := time.Now().Add(suspendTestBound); ; time.Sleep(10 * time.Millisecond) {

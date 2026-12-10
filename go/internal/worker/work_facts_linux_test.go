@@ -4,6 +4,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -143,7 +144,9 @@ func TestTheWatcherCountsRealProcessesAndIgnoresAReusedPid(t *testing.T) {
 	go func() { watcher <- WatchLiveness(ctx, cell, observer, 50*time.Millisecond) }()
 	defer func() {
 		cancel()
-		<-watcher
+		if err := <-watcher; !errors.Is(err, context.Canceled) {
+			t.Errorf("liveness watcher: %v", err)
+		}
 	}()
 	alive := func() core.WorkLiveness {
 		return RelayReadValue(cell, func(guard *DurableRelay) core.WorkLiveness {

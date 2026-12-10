@@ -140,7 +140,7 @@ func spawn(state *RuntimeState, cancellation context.Context) *core.JoinHandle[a
 			expired, notified := false, false
 			select {
 			case <-cancellation.Done():
-			case <-changed:
+			case <-changed: //nolint:errcheck // fails only when wake ends; cancellation is checked below
 				notified = true
 			case <-timer:
 				expired = true
@@ -152,7 +152,7 @@ func spawn(state *RuntimeState, cancellation context.Context) *core.JoinHandle[a
 			if !notified {
 				// A notification that raced the stop was delivered to this
 				// waiter; the loop reads the clock again either way.
-				<-changed
+				<-changed //nolint:errcheck // joins the stopped waiter
 			}
 			if cancellation.Err() != nil {
 				return async.Result[struct{}]{}

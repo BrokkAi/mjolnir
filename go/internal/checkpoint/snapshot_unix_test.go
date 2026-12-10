@@ -111,7 +111,9 @@ func TestUntrackedRawInventoryUsesMetadataForUnreadableEntries(t *testing.T) {
 	snapMustDo(os.WriteFile(filepath.Join(locked, "secret"), []byte("secret"), 0o644))
 	defer func() {
 		for _, path := range []string{file, locked} {
-			os.Chmod(path, 0o700)
+			if err := os.Chmod(path, 0o700); err != nil {
+				t.Error(err)
+			}
 		}
 	}()
 	for _, path := range []string{file, locked} {
@@ -165,7 +167,7 @@ func TestUntrackedUnreadableFileRequiresAndInvalidatesConsent(t *testing.T) {
 		if opened, err := os.Open(path); err == nil {
 			// Permissions are not enforced for this user (for example root).
 			opened.Close()
-			os.Chmod(path, 0o600)
+			snapMustDo(os.Chmod(path, 0o600))
 			return
 		}
 		inventory := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged()))
@@ -205,8 +207,11 @@ func TestUntrackedNestedRepositoryUnreadableDirectoryRequiresDiscardAll(t *testi
 		snapMustDo(os.Mkdir(locked, 0o777))
 		inner := filepath.Join(locked, "secret.txt")
 		snapMustDo(os.WriteFile(inner, []byte("secret"), 0o644))
-		restore := func() { os.Chmod(locked, 0o700) }
-		defer restore()
+		defer func() {
+			if err := os.Chmod(locked, 0o700); err != nil {
+				t.Error(err)
+			}
+		}()
 		snapMustDo(os.Chmod(locked, mode))
 		var enforced bool
 		if mode == 0o000 {

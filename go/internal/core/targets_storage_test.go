@@ -248,10 +248,10 @@ func TestStorageProbeScriptEndsWhenTheHostLacksDirname(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- child.Wait() }()
 	select {
-	case <-done:
+	case <-done: //nolint:errcheck // only that the probe ends matters; without its tools it fails
 	case <-time.After(10 * time.Second):
-		child.Process.Kill()
-		<-done
+		_ = child.Process.Kill()
+		<-done //nolint:errcheck // reaps the probe this killed
 		t.Fatal("the storage probe kept walking a path it could not shorten")
 	}
 }

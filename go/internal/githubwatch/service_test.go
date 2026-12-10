@@ -153,7 +153,7 @@ func writeJSON(w http.ResponseWriter, value any) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Write(encoded)
+	_, _ = w.Write(encoded)
 }
 
 func githubItem(id, number uint64, title, createdAt string, pullRequest bool) map[string]any {
@@ -315,7 +315,7 @@ func (f *fakeGithub) issues(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Write(encoded)
+	_, _ = w.Write(encoded)
 }
 
 func (f *fakeGithub) item(w http.ResponseWriter, r *http.Request) {

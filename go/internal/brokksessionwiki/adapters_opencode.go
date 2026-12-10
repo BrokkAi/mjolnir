@@ -634,7 +634,7 @@ func (d *ocDB) commit() error {
 // transaction does the same.
 func (d *ocDB) rollback() {
 	if d.open {
-		d.conn.ExecContext(context.Background(), "ROLLBACK")
+		_, _ = d.conn.ExecContext(context.Background(), "ROLLBACK")
 		d.open = false
 	}
 }

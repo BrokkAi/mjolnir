@@ -750,7 +750,7 @@ func ReadCheckpointManifestAndRepositoryBundles(path string) (core.ArchiveManife
 	if err != nil {
 		return core.ArchiveManifest{}, nil, err
 	}
-	defer archive.close()
+	defer func() { _ = archive.close() }()
 	manifest, err := readCheckpointManifestFrom(archive)
 	if err != nil {
 		return core.ArchiveManifest{}, nil, err
@@ -789,7 +789,7 @@ func ReadCheckpointManifest(path string) (core.ArchiveManifest, error) {
 	if err != nil {
 		return core.ArchiveManifest{}, err
 	}
-	defer archive.close()
+	defer func() { _ = archive.close() }()
 	return readCheckpointManifestFrom(archive)
 }
 
@@ -841,7 +841,7 @@ func ReadVerifiedCheckpointPayload(path string, descriptor *core.PayloadDescript
 	if err != nil {
 		return nil, err
 	}
-	defer archive.close()
+	defer func() { _ = archive.close() }()
 	payload, err := readCheckpointPayload(archive, descriptor)
 	if err != nil {
 		return nil, err
@@ -1962,6 +1962,8 @@ func (a *archiveZip) byName(name string) (*zip.File, error) {
 	return a.files[index], nil
 }
 
+// close closes the archive. The file is only read, so a failed close loses
+// nothing; deferred cleanup discards its error.
 func (a *archiveZip) close() error {
 	return a.file.file.Close()
 }
@@ -2040,7 +2042,7 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 	if err != nil {
 		return verifiedZipContents{}, err
 	}
-	defer archive.close()
+	defer func() { _ = archive.close() }()
 	entries := make([]zipEntryMeta, 0, len(archive.files))
 	actualPaths := map[string]struct{}{}
 	manifestCount := 0

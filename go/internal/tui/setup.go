@@ -337,12 +337,13 @@ type SetupSize struct {
 	height int
 }
 
-var managedSetupHarnesses = [6]core.HarnessKind{
+var managedSetupHarnesses = [7]core.HarnessKind{
 	core.HarnessKindCodex,
 	core.HarnessKindClaude,
 	core.HarnessKindKimi,
 	core.HarnessKindGrok,
 	core.HarnessKindMuse,
+	core.HarnessKindMuseNative,
 	core.HarnessKindOpenCode,
 }
 

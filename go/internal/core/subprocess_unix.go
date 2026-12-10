@@ -113,7 +113,8 @@ func runSpawnDetachedIntermediate() {
 	report := os.NewFile(spawnDetachedReportFD, "detached spawn report")
 	spec := os.NewFile(spawnDetachedSpecFD, "detached spawn spec")
 	fail := func(errno syscall.Errno, message string) {
-		fmt.Fprintf(report, "error %d %s", int(errno), message)
+		// The parent reads a missing report as a failed spawn.
+		_, _ = fmt.Fprintf(report, "error %d %s", int(errno), message)
 		os.Exit(0)
 	}
 	encoded, err := io.ReadAll(spec)
@@ -145,7 +146,7 @@ func runSpawnDetachedIntermediate() {
 		}
 		fail(errno, err.Error())
 	}
-	fmt.Fprintf(report, "pid %d", process.Pid)
+	_, _ = fmt.Fprintf(report, "pid %d", process.Pid)
 	os.Exit(0)
 }
 
