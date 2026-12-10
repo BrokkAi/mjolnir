@@ -24,6 +24,7 @@ Commands:
   bundle                    Write the session's committed history as a Git bundle to standard output
   read-file                 Write one file from the session workspace to standard output
   fetch                     Write a file, a zip archive of a directory, or a JSON listing of either to standard output, after one JSON line naming which it is and where it resolved
+  read-lines                Write one bounded text slice of a file, as JSON, to standard output, sliced on this target
   store-fetch               Save fetched bytes in this target's temporary directory
   write-file                Atomically publish stdin as a file in the session workspace
   push-branch               Push the repository's current HEAD to a branch on its push remote
@@ -155,6 +156,7 @@ Commands:
   bundle                    Write the session's committed history as a Git bundle to standard output
   read-file                 Write one file from the session workspace to standard output
   fetch                     Write a file, a zip archive of a directory, or a JSON listing of either to standard output, after one JSON line naming which it is and where it resolved
+  read-lines                Write one bounded text slice of a file, as JSON, to standard output, sliced on this target
   store-fetch               Save fetched bytes in this target's temporary directory
   write-file                Atomically publish stdin as a file in the session workspace
   push-branch               Push the repository's current HEAD to a branch on its push remote

@@ -606,6 +606,25 @@ func daemonCloseRoute(session *core.SessionRecord, ownsEnvironment bool) closeRo
 	}
 }
 
+// String names the route the way a close preview reports it.
+func (r closeRoute) String() string {
+	switch r {
+	case closeRouteBorrower:
+		return "borrowed"
+	case closeRouteGraceful:
+		return "standalone_orchestrator"
+	case closeRouteRecoverInterrupted:
+		return "recover_interrupted"
+	case closeRouteSettleWithoutCheckpoint:
+		return "settle_without_checkpoint"
+	case closeRouteDeferredCleanup:
+		return "deferred_cleanup"
+	case closeRouteDone:
+		return "done"
+	}
+	panic(fmt.Sprintf("unclassified close route %d", r))
+}
+
 // The durable state of one record as the locked controller holds it.
 func durableSessionState(controllerArg *controller.Controller, sessionID string) (core.SessionState, bool) {
 	session, ok := controllerArg.State.Sessions.Get(sessionID)

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
@@ -142,6 +143,83 @@ func TestStandaloneTerminalRetentionPreservesMultibyteErrorAndOutcome(t *testing
 	}
 	if !terminal.DetailTrimmed {
 		t.Fatal("detail not marked trimmed")
+	}
+}
+
+func TestToolErrorSnippetUnwrapsEnvelopesAndCaps(t *testing.T) {
+	exactMessage := strings.Repeat("é", 2100)
+	overMessage := strings.Repeat("é", 2101)
+	// Collapsed JSON with no message/error: `{"detail":"…"}` is 13
+	// runes around the padding, so these collapse to 2,320 and 2,321.
+	jsonExact := `{"detail":"` + strings.Repeat("x", 2320-len(`{"detail":""}`)) + `"}`
+	jsonOver := `{"detail":"` + strings.Repeat("x", 2321-len(`{"detail":""}`)) + `"}`
+	for _, c := range []struct {
+		name   string
+		output string
+		want   string
+		ok     bool
+	}{
+		{"pretty message envelope", "{\n  \"message\": \"backend exploded\",\n  \"is_error\": true,\n  \"request_id\": \"r1\"\n}", "backend exploded", true},
+		{"error envelope", `{"error": "kaput now", "is_error": true}`, "kaput now", true},
+		{"blank message falls back to error", `{"message": "  ", "error": "real problem"}`, "real problem", true},
+		{"message whitespace collapses", `{"message":"a\n\t b   c"}`, "a b c", true},
+		{"escaped controls in decoded message sanitized", `{"message":"bad \u001b[31mred\u0000 end"}`, "bad red end", true},
+		{"message at cap kept whole", `{"message":"` + exactMessage + `"}`, exactMessage, true},
+		{"message over cap cut with ellipsis", `{"message":"` + overMessage + `"}`, strings.Repeat("é", 2099) + "…", true},
+		{"json object at cap kept whole", jsonExact, jsonExact, true},
+		{"json array collapsed whole", "[1,\n 2]", "[1, 2]", true},
+		{"trailing junk is not one json value", `{"message":"x"} trailing`, `{"message":"x"} trailing`, true},
+		{"first line at cap", strings.Repeat("y", 130) + "\nsecond line", strings.Repeat("y", 119) + "…", true},
+		{"execute stderr keeps first line only", "error[E0425]: cannot find value\n   = help: import it\nwarning: unused", "error[E0425]: cannot find value", true},
+		{"leading blank lines skipped", "\n\n  \nreal error here\nmore output", "real error here", true},
+		{"empty", "", "", false},
+		{"whitespace only", " \n\t\n", "", false},
+	} {
+		got, ok := ToolErrorSnippet(c.output)
+		if ok != c.ok || got != c.want {
+			t.Fatalf("%s: got (%q, %v), want (%q, %v)", c.name, got, ok, c.want, c.ok)
+		}
+	}
+	// The 2,321-rune JSON value is cut to the 2,320 cap including the
+	// ellipsis.
+	got, ok := ToolErrorSnippet(jsonOver)
+	if !ok || utf8.RuneCountInString(got) != 2320 || !strings.HasSuffix(got, "…") || !strings.HasPrefix(got, `{"detail":"`) {
+		t.Fatalf("over-cap json: ok=%v runes=%d head=%q", ok, utf8.RuneCountInString(got), got[:min(len(got), 24)])
+	}
+}
+
+func TestCompactionRefreshesToolErrorSnippet(t *testing.T) {
+	callJSON := json.RawMessage(`{"toolCallId":"c1","title":"Run mcp_mj-agents_fetch","kind":"other","status":"failed","content":[{"type":"content","content":{"type":"text","text":"{\n  \"message\": \"backend exploded\",\n  \"is_error\": true\n}"}}]}`)
+	oldLine := "{"
+	lines := uint64(4)
+	isError := true
+	// A row settled by an older build holds the old first line; a fresh
+	// row holds nothing yet. Compaction must store the unwrapped
+	// message either way, while the full output is still available.
+	for _, presentation := range []*core.ToolCallPresentation{
+		nil,
+		{OutputLineCount: &lines, OutputIsError: &isError, FirstErrorLine: &oldLine},
+	} {
+		var body core.TranscriptBody = core.TranscriptBodyTool{
+			Call:         core.OpaqueToolCallFromValue(callJSON),
+			Presentation: presentation,
+		}
+		if !CompactToolCallForRetention(&body) {
+			t.Fatal("compaction changed nothing")
+		}
+		tool, ok := body.(core.TranscriptBodyTool)
+		if !ok || tool.Presentation == nil {
+			t.Fatal("missing compacted presentation")
+		}
+		if !tool.Presentation.DetailTrimmed {
+			t.Fatal("detail not marked trimmed")
+		}
+		if tool.Presentation.ErrorSnippet == nil || *tool.Presentation.ErrorSnippet != "backend exploded" {
+			t.Fatalf("stored snippet %v, want the unwrapped message", tool.Presentation.ErrorSnippet)
+		}
+		if tool.Presentation.FirstErrorLine != nil {
+			t.Fatalf("legacy first line kept: %q", *tool.Presentation.FirstErrorLine)
+		}
 	}
 }
 

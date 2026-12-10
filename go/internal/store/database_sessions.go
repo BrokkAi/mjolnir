@@ -3496,7 +3496,14 @@ func SaveStartupCleanupOutcome(session *core.SessionRecord, archive bool) error 
 			return unitResult{}, err
 		}
 		if sessionCopy.State == core.SessionStateProvisioning {
-			// A retried child start continues its create.
+			// A retried child start continues its create. This branch is
+			// reached only after cleanup stopped the attempt's worker, so
+			// retire its restart intent in the same transaction: a new
+			// launch under the same operation must not be refused as a
+			// duplicate of a boot that no longer exists.
+			if err := deleteWorkerRestartIntentWith(tx, sessionCopy.ID); err != nil {
+				return unitResult{}, err
+			}
 			if err := restoreCreateIntentForRetry(tx, &sessionCopy); err != nil {
 				return unitResult{}, err
 			}

@@ -112,8 +112,7 @@ func ToolTitleToken(title string) (token, suffix string, strippedRun, ok bool) {
 	return token, suffix, strippedRun, true
 }
 
-// subagentMCPAllTools is every tool any mj-agents role lists, plus
-// read_remote, which ToolNames does not list yet.
+// subagentMCPAllTools is every tool any mj-agents role lists.
 var subagentMCPAllTools = func() []string {
 	seen := map[string]bool{}
 	var tools []string
@@ -136,7 +135,6 @@ var subagentMCPAllTools = func() []string {
 			}
 		}
 	}
-	add("read_remote")
 	return tools
 }()
 

@@ -42,6 +42,32 @@ func subagentTestDecodeAction(t *testing.T, text string) SubagentToolAction {
 	return action
 }
 
+func TestReadRemoteKeepsItsRangeOnTheWire(t *testing.T) {
+	text := `{"action":"read_remote","params":{"session_id":"s-1","path":"notes.txt","start_line":5,"byte_offset":3}}`
+	action := subagentTestDecodeAction(t, text)
+	start, offset := uint64(5), uint64(3)
+	want := SubagentToolAction(SubagentToolActionReadRemote{
+		SessionID: "s-1", Path: "notes.txt", StartLine: &start, ByteOffset: &offset,
+	})
+	if !reflect.DeepEqual(action, want) {
+		t.Fatalf("got %#v", action)
+	}
+	if got := string(subagentTestEncode(t, action)); got != text {
+		t.Fatalf("got %s, want %s", got, text)
+	}
+	if name := SubagentToolActionToolName(action); name != "read_remote" {
+		t.Fatalf("tool name = %s", name)
+	}
+	if action.MutatesChildState() {
+		t.Fatal("read_remote mutates child state")
+	}
+	// An unset range stays unset, so the daemon can tell it from zero.
+	bare := subagentTestDecodeAction(t, `{"action":"read_remote","params":{"session_id":"s-1","path":"notes.txt"}}`)
+	if got := string(subagentTestEncode(t, bare)); got != `{"action":"read_remote","params":{"session_id":"s-1","path":"notes.txt"}}` {
+		t.Fatalf("got %s", got)
+	}
+}
+
 // Persisted queues and older workers write the item form; the query form adds
 // fields only when it uses them.
 func TestSubscribeGithubKeepsTheItemEncodingAndAddsTheQueryForm(t *testing.T) {

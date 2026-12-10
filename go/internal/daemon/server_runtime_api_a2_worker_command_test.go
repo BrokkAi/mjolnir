@@ -7,6 +7,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -236,6 +238,101 @@ func TestAFetchFromARootWithoutHelStagesTheControlWorker(t *testing.T) {
 	}
 	if count.Load() != 1 {
 		t.Errorf("staged = %d, want 1", count.Load())
+	}
+}
+
+// read-lines carries fetch's roots (export root and report root, plus
+// --temp) and only the range flags the caller set.
+func TestReadLinesArgumentsCarryFetchRootsAndRange(t *testing.T) {
+	// The shape session_export_layout builds for a bare project session.
+	layout := controller.SessionExportLayout{
+		Backend:           core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/home/dev/.local/share/hel/workers/session"},
+		WorkspaceRoot:     "/home/dev",
+		ReportRoot:        "/home/dev/project/.mj/agents",
+		PrimaryRepository: "project",
+		Repositories: []checkpoint.CheckpointRepositorySpec{{
+			ID:                  "project",
+			RelativeDestination: "project",
+			Capture:             checkpoint.CheckpointRepositoryCapture{Mode: checkpoint.CheckpointRepositoryCaptureMetadataOnly},
+		}},
+	}
+	start, end, offset := uint64(10), uint64(20), uint64(5)
+	arguments, err := readLinesArguments(&layout, "docs/big.txt", &core.SubagentToolActionReadRemote{
+		StartLine: &start, EndLine: &end, ByteOffset: &offset,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"read-lines", "--path", "/home/dev/project/docs/big.txt",
+		"--root", "/home/dev/project", "--root", "/home/dev/project/.mj/agents", "--temp",
+		"--start-line", "10", "--end-line", "20", "--byte-offset", "5",
+	}
+	if !slices.Equal(arguments, want) {
+		t.Fatalf("arguments = %q, want %q", arguments, want)
+	}
+
+	arguments, err = readLinesArguments(&layout, "docs/big.txt", &core.SubagentToolActionReadRemote{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(arguments, "--start-line") || slices.Contains(arguments, "--end-line") || slices.Contains(arguments, "--byte-offset") {
+		t.Fatalf("unset range produced flags: %q", arguments)
+	}
+}
+
+// An older `hel` without `read-lines` answers clap's usage failure; the
+// daemon stages its control worker and retries through it, leaving the
+// root's own `hel` untouched. A staged worker that still cannot serve it
+// surfaces the resume-to-upgrade refusal instead of looping.
+func TestReadLinesFromARootWithoutReadLinesStagesTheControlWorker(t *testing.T) {
+	skipWithoutUnix(t)
+	run := func(controlScript string) (result []byte, staged int64, untouched bool, resultErr error) {
+		directory := t.TempDir()
+		workerRoot := filepath.Join(directory, workerCommandTestSession)
+		if err := os.MkdirAll(workerRoot, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		const oldHel = "#!/bin/sh\necho 'error: unrecognized subcommand' >&2\nexit 2\n"
+		core.InstallScriptOnlyFake(workerRoot, "hel", oldHel)
+		layout := localBareLayout(workerRoot)
+		count := new(atomic.Int64)
+		stager := controlStager{script: controlScript, staged: count}
+		arguments := []string{"read-lines", "--path", "/w/notes.txt", "--root", "/w", "--temp"}
+		result, resultErr = readLinesRemoteStaged(t.Context(), layout, workerCommandTestSession, arguments, stager)
+		script, err := os.ReadFile(filepath.Join(workerRoot, "hel.script"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result, count.Load(), string(script) == oldHel, resultErr
+	}
+
+	const slice = `{"path":"/w/notes.txt","total_lines":3,"start_line":2,"end_line":2,"content":"two\n","truncated":false}`
+	body, staged, untouched, err := run("#!/bin/sh\nprintf '%s' '" + slice + "'\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result checkpoint.ReadLinesResult
+	if err := json.Unmarshal(body, &result); err != nil {
+		t.Fatalf("body is not a read-lines result: %v (%s)", err, body)
+	}
+	if result.Content != "two\n" || result.TotalLines != 3 || result.Truncated {
+		t.Fatalf("result = %+v", result)
+	}
+	if staged != 1 || !untouched {
+		t.Errorf("(staged, untouched) = (%d, %v), want (1, true)", staged, untouched)
+	}
+
+	_, staged, untouched, err = run("#!/bin/sh\nexit 2\n")
+	reason, refused := exportErrorReason(t, err)
+	if !refused {
+		t.Fatalf("expected an upgrade refusal, got %#v", err)
+	}
+	if !strings.Contains(reason, "resume the session to upgrade") {
+		t.Errorf("%s", reason)
+	}
+	if staged != 1 || !untouched {
+		t.Errorf("(staged, untouched) = (%d, %v), want (1, true)", staged, untouched)
 	}
 }
 

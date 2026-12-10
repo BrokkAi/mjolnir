@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 const primaryArgMax = 120
@@ -199,12 +201,12 @@ func RenderSummary(summary *ToolSummary) string {
 		return fmt.Sprintf("%s ⇒ ok · %s", head, count)
 	}
 	first := ""
-	if summary.Output != nil {
-		for _, line := range strLines(*summary.Output) {
-			if strings.TrimSpace(line) != "" {
-				first = oneLine(line, primaryArgMax)
-				break
-			}
+	switch {
+	case summary.ErrorSnippet != nil:
+		first = *summary.ErrorSnippet
+	case summary.Output != nil:
+		if snippet, ok := transcript.ToolErrorSnippet(*summary.Output); ok {
+			first = snippet
 		}
 	}
 	if first == "" {
@@ -401,13 +403,10 @@ func patchPaths(args any) (string, bool) {
 	return strings.Join(paths, ", "), true
 }
 
+// oneLine is transcript.OneLine: collapsing and capping share one
+// owner with the error snippet.
 func oneLine(text string, limit int) string {
-	flat := strings.Join(strings.Fields(text), " ")
-	if utf8.RuneCountInString(flat) <= limit {
-		return flat
-	}
-	keep := max(limit-1, 0)
-	return string([]rune(flat)[:keep]) + "…"
+	return transcript.OneLine(text, limit)
 }
 
 // RenderOutput returns non-empty tool output inside an adaptive Markdown

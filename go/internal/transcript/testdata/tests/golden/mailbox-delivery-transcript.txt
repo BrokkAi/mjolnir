@@ -26,12 +26,14 @@ Please check the final result.
   - Your PR #4623 was reopened.
   - External event: A plain event from the CLI.
   - Child task Check parser finished: failed
+    Child's report:
+    › Fixed ‹parser›.
+    › Tests passed: "parser".
+    Report truncated; see the report directory for details.
+    Mjolnir's record:
     State: failed
     Failure: verification timed out
     Report directory: /reports/child-1
-    Report truncated; see the report directory for details.
-    Fixed ‹parser›.
-    Tests passed: "parser".
   - PR #4623 was merged by dana.
 21: Agent continued on its own
 22: Working on the delivered messages.

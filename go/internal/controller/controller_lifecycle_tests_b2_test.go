@@ -1003,3 +1003,49 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 	}
 	shutdownLatchSessionManager(ctx, t, channels)
 }
+
+// Hard-won: #1873: an environment-owning sub-agent's final sync captured no repositories
+func TestFinalCheckpointWorkerProtocolRequiresBorrowedProtocolOnlyForOwningSubagents(t *testing.T) {
+	const childID = "owned-child"
+	const parentID = "parent-session"
+	owning := failedSubagentController("/workers/"+childID, childID)
+	topLevel := failedSubagentController("/workers/"+childID, childID)
+	topLevel.State.Subagents.Remove(childID)
+	borrowing := failedSubagentController("/workers/"+childID, childID)
+	borrowing.State.EnvironmentOwners.Insert(childID, parentID)
+	borrowing.State.Sessions.Insert(parentID, store.CheckpointTestSession(parentID))
+	unbound := failedSubagentController("/workers/"+childID, childID)
+	unbound.State.EnvironmentOwners.Remove(childID)
+
+	// A worker kept across a daemon upgrade at the protocol before
+	// borrowed existed: the gate must replace it for an owning
+	// sub-agent and leave every other session's worker alone.
+	const keptWorker = core.RelaySyncRepositoryBorrowedProtocol - 1
+	captured := []core.SyncRepository{{ID: "repo"}}
+	borrowedOnly := []core.SyncRepository{{ID: "repo", Borrowed: true}}
+	empty := []core.SyncRepository{}
+	for _, tc := range []struct {
+		name         string
+		controller   *Controller
+		repositories *[]core.SyncRepository
+		historyOnly  bool
+		want         uint32
+	}{
+		{"owning sub-agent resolves repositories", &owning, nil, false, core.RelaySyncRepositoryBorrowedProtocol},
+		{"owning sub-agent sends a captured repository", &owning, &captured, false, core.RelaySyncRepositoryBorrowedProtocol},
+		{"top-level session", &topLevel, nil, false, core.RelayManagedWorktreeSyncProtocol},
+		{"borrowing sub-agent", &borrowing, nil, false, core.RelayManagedWorktreeSyncProtocol},
+		{"owning sub-agent history-only", &owning, nil, true, core.RelayManagedWorktreeSyncProtocol},
+		{"owning sub-agent sends no repository", &owning, &empty, false, core.RelayManagedWorktreeSyncProtocol},
+		{"owning sub-agent sends only borrowed repositories", &owning, &borrowedOnly, false, core.RelayManagedWorktreeSyncProtocol},
+		{"owning sub-agent without ownership binding", &unbound, nil, false, core.RelayManagedWorktreeSyncProtocol},
+	} {
+		got := tc.controller.finalCheckpointWorkerProtocol(childID, tc.repositories, tc.historyOnly)
+		if got != tc.want {
+			t.Fatalf("%s: required protocol %d, want %d", tc.name, got, tc.want)
+		}
+		if upgrade := keptWorker < got; upgrade != (tc.want == core.RelaySyncRepositoryBorrowedProtocol) {
+			t.Fatalf("%s: protocol %d worker upgrade decision %v, want %v", tc.name, keptWorker, upgrade, tc.want == core.RelaySyncRepositoryBorrowedProtocol)
+		}
+	}
+}

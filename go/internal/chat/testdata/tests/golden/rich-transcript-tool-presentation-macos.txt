@@ -1396,13 +1396,15 @@ ctrl+b then q detach · : / ? palette
 │ ▸ External event: A plain event from th…▐│
 │ ▾ Child task Check parser finished:     ▐│
 │   failed                                ▐│
+│ │ Child's report:                       ▐│
+│ │ › Fixed ‹parser›.                     ▐│
+│ │ › Tests passed: "parser".             ▐│
+│ │ Report truncated; see the report      ▐│
+│ │ directory for details.                ▐│
+│ │ Mjolnir's record:                     ▐│
 │ │ State: failed                         ▐│
 │ │ Failure: verification timed out       ▐│
 │ │ Report directory: /reports/child-1    ▐│
-│ │ Report truncated; see the report      ▐│
-│ │ directory for details.                ▐│
-│ │ Fixed ‹parser›.                       ▐│
-│ │ Tests passed: "parser".               ▐│
 │ ▸ PR #4623 was merged by dana.          ▐│
 │ ▾ Child task Check parser finished:     ▐│
 │   failed                                ▐│
@@ -1410,8 +1412,6 @@ ctrl+b then q detach · : / ? palette
 │ │ text</script>.                        ▐│
 │ │ - A report bullet stays in this event.▐│
 │ ▸ Your PR #4625 was merged.             ▐│
-│                                         ▐│
-│                                         ▐│
 │                                         ▐│
 │                                         ▐│
 │                                         ▐│
@@ -1434,16 +1434,16 @@ ctrl+b then q detach · : / ? palette
 
 === mailbox report scrolled before collapse (44x24) ===
 ╭ Conversation · message 1 of 1 · End to f…╮
-│ ▸ External event: A plain event from th…││
-│ ▾ Child task Check parser finished:     ││
 │   failed                                ││
-│ │ State: failed                         ││
-│ │ Failure: verification timed out       ││
+│ │ Child's report:                       ││
+│ │ › Fixed ‹parser›.                     ││
+│ │ › Tests passed: "parser".             ││
+│ │ Report truncated; see the report      ││
+│ │ directory for details.                ││
+│ │ Mjolnir's record:                     ▐│
+│ │ State: failed                         ▐│
+│ │ Failure: verification timed out       ▐│
 │ │ Report directory: /reports/child-1    ▐│
-│ │ Report truncated; see the report      ▐│
-│ │ directory for details.                ▐│
-│ │ Fixed ‹parser›.                       ▐│
-│ │ Tests passed: "parser".               ▐│
 │ ▸ PR #4623 was merged by dana.          ▐│
 │ ▾ Child task Check parser finished:     ▐│
 │   failed                                ▐│
@@ -1472,18 +1472,18 @@ ctrl+b then q detach · : / ? palette
 | ▸ External event: A plain event from th.#|
 | v Child task Check parser finished:     #|
 |   failed                                #|
+| | Child's report:                       #|
+| | › Fixed ‹parser›.                     #|
+| | › Tests passed: "parser".             #|
+| | Report truncated; see the report      #|
+| | directory for details.                #|
+| | Mjolnir's record:                     #|
 | | State: failed                         #|
 | | Failure: verification timed out       #|
 | | Report directory: /reports/child-1    #|
-| | Report truncated; see the report      #|
-| | directory for details.                #|
-| | Fixed ‹parser›.                       #|
-| | Tests passed: "parser".               #|
 | ▸ PR #4623 was merged by dana.          #|
 | ▸ Child task Check parser finished: fai.#|
 | ▸ Your PR #4625 was merged.             #|
-|                                         #|
-|                                         #|
 |                                         #|
 |                                         #|
 |                                         #|
@@ -1510,12 +1510,12 @@ ctrl+b then q detach - : / ? palette
 
 === mailbox header scrolled out of view (44x14) ===
 ╭ Conversation · message 1 of 1 · End to f…╮
-│ │ Failure: verification timed out       ││
-│ │ Report directory: /reports/child-1    ││
+│ │ › Fixed ‹parser›.                     ││
+│ │ › Tests passed: "parser".             ││
 │ │ Report truncated; see the report      ││
 │ │ directory for details.                ▐│
-│ │ Fixed ‹parser›.                       ││
-│ │ Tests passed: "parser".               ││
+│ │ Mjolnir's record:                     ││
+│ │ State: failed                         ││
 ╰──────────────────────────────────────────╯
 ╭  mic ────────────────────────────────────╮
 │> Message the agent, or / for commands    │
@@ -1560,20 +1560,20 @@ ctrl+b then q detach · : / ? palette
 │ │   - Your PR #4623 was reopened.                       ▐│
 │ │   - External event: A plain event from the CLI.       ▐│
 │ │   - Child task Check parser finished: failed          ▐│
+│ │     Child's report:                                   ▐│
+│ │     › Fixed ‹parser›.                                 ▐│
+│ │     › Tests passed: "parser".                         ▐│
+│ │     Report truncated; see the report directory for    ▐│
+│ │     details.                                          ▐│
+│ │     Mjolnir's record:                                 ▐│
 │ │     State: failed                                     ▐│
 │ │     Failure: verification timed out                   ▐│
 │ │     Report directory: /reports/child-1                ▐│
-│ │     Report truncated; see the report directory for    ▐│
-│ │     details.                                          ▐│
-│ │     Fixed ‹parser›.                                   ▐│
-│ │     Tests passed: "parser".                           ▐│
 │ │   - PR #4623 was merged by dana.                      ▐│
 │ │   - Child task Check parser finished: failed          ▐│
 │ │     支 持  Unicode and <script>literal text</script>.   ▐│
 │ │     - A report bullet stays in this event.            ▐│
 │ │   - Your PR #4625 was merged.                         ▐│
-│                                                         ▐│
-│                                                         ▐│
 │                                                         ▐│
 │                                                         ▐│
 │                                                         ▐│

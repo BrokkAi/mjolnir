@@ -571,7 +571,7 @@ func TestClaudeProfileRepairAcceptsSymlinkedAncestorsWithDifferentPathSpellings(
 		// A message-only session is top-level, so it also has the Decision
 		// Card tools; every tool its server lists has a rule.
 		if got := subagentsStrings(subagentsGet(settings, "permissions", "allow")); !slices.Equal(got, []string{
-			"mcp__mj-agents__send_message", "mcp__mj-agents__fetch",
+			"mcp__mj-agents__send_message", "mcp__mj-agents__fetch", "mcp__mj-agents__read_remote",
 			"mcp__mj-agents__propose_decision", "mcp__mj-agents__append_decision_context", "mcp__mj-agents__withdraw_decision",
 			"mcp__mj-agents__ask_oracle",
 		}) {
@@ -1116,7 +1116,7 @@ func TestAMessageOnlySessionGetsSendMessageOnAProfileStagedWithoutIt(t *testing.
 	// A message-only session is top-level, so it also has the Decision Card
 	// tools; every tool its server lists has a rule.
 	if allow := subagentsClaudeAllow(t, home); !slices.Equal(allow, []string{
-		"mcp__mj-agents__send_message", "mcp__mj-agents__fetch",
+		"mcp__mj-agents__send_message", "mcp__mj-agents__fetch", "mcp__mj-agents__read_remote",
 		"mcp__mj-agents__propose_decision", "mcp__mj-agents__append_decision_context", "mcp__mj-agents__withdraw_decision",
 		"mcp__mj-agents__ask_oracle",
 	}) {
@@ -1171,7 +1171,7 @@ func TestTheClaudeProfileAllowsItsOwnSubAgentTools(t *testing.T) {
 	root := profile()
 	subagentsWrite(t, filepath.Join(root, "profile/settings.json"), `{"model":"opus","permissions":{"allow":["Bash(ls:*)"],"deny":["WebFetch"]}}`)
 	settings, _, allow := configure(root, core.SubagentMcpRoleChild, true)
-	if !slices.Equal(allow, []string{"Bash(ls:*)", "mcp__mj-agents__handback", "mcp__mj-agents__fetch", "mcp__mj-agents__send_message"}) {
+	if !slices.Equal(allow, []string{"Bash(ls:*)", "mcp__mj-agents__handback", "mcp__mj-agents__fetch", "mcp__mj-agents__read_remote", "mcp__mj-agents__send_message"}) {
 		t.Fatalf("allow = %q", allow)
 	}
 	if !reflect.DeepEqual(subagentsGet(settings, "permissions", "deny"), []any{"WebFetch"}) || settings["model"] != "opus" {
@@ -1198,7 +1198,7 @@ func TestTheClaudeProfileAllowsItsOwnSubAgentTools(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("allow = %q", allow)
 	}
-	for _, tool := range []string{"spawn_worker", "spawn_orchestrator", "list_agents", "list_targets", "send_message", "close", "fetch"} {
+	for _, tool := range []string{"spawn_worker", "spawn_orchestrator", "list_agents", "list_targets", "send_message", "close", "fetch", "read_remote"} {
 		if !slices.Contains(allow, "mcp__mj-agents__"+tool) {
 			t.Fatalf("%s: %q", tool, allow)
 		}

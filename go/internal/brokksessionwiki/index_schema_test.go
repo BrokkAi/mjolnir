@@ -592,3 +592,94 @@ func TestIndexSchemaIsTen(t *testing.T) {
 		t.Fatalf("schema version: %d", SchemaVersion)
 	}
 }
+
+// An index written before indexed_at existed (same SchemaVersion, no
+// column) gains the column in place on open: no rebuild, no lost rows, and
+// pre-existing rows read as unknown (NULL).
+func TestFilesTableGainsIndexedAtInPlace(t *testing.T) {
+	dir := isolatedIndexDir(t)
+	raw, err := store.OpenConnection(filepath.Join(dir, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, raw, `
+        CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE files(
+            path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL,
+            session_id TEXT NOT NULL, tool TEXT NOT NULL, project TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '', started TEXT, ended TEXT,
+            msg_count INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'main',
+            archived_at TEXT, reader INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX idx_files_session ON files(session_id);
+        CREATE TABLE messages(
+            id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL,
+            text TEXT NOT NULL, full_text TEXT);
+        CREATE INDEX idx_messages_session ON messages(session_id);
+        CREATE TABLE summaries(session_id TEXT PRIMARY KEY, summary TEXT NOT NULL, created TEXT NOT NULL);
+        CREATE TABLE tags(session_id TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (session_id, tag));
+        CREATE INDEX idx_tags_tag ON tags(tag);
+        CREATE TABLE notes(session_id TEXT PRIMARY KEY, note TEXT NOT NULL, updated TEXT NOT NULL);
+        CREATE TABLE archive(
+            session_id TEXT PRIMARY KEY, path TEXT NOT NULL, mtime INTEGER NOT NULL,
+            size INTEGER NOT NULL, tool TEXT NOT NULL, project TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '', started TEXT, ended TEXT,
+            msg_count INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'main',
+            transcript TEXT NOT NULL, touched TEXT NOT NULL, archived_at TEXT NOT NULL);
+        CREATE VIRTUAL TABLE msgs USING fts5(
+            text, content='messages', content_rowid='id', tokenize='trigram');
+        INSERT INTO meta VALUES('durable_version','2');
+        INSERT INTO files(path,mtime,size,session_id,tool,project,title,started,ended,msg_count,kind,reader)
+          VALUES('/s/x.jsonl',7,8,'sx','claude-code','/p','kept title',
+                 '2026-06-10T10:00:00+00:00','2026-06-10T11:00:00+00:00',3,'main',1);
+        PRAGMA user_version = 10`)
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	has, err := FilesHasIndexedAt(conn)
+	if err != nil || !has {
+		t.Fatalf("indexed_at after open: %v, %v", has, err)
+	}
+	var indexedAt *string
+	if err := conn.QueryRow("SELECT indexed_at FROM files WHERE session_id = 'sx'").Scan(&indexedAt); err != nil {
+		t.Fatal(err)
+	}
+	if indexedAt != nil {
+		t.Fatalf("pre-existing row indexed_at = %q, want NULL (unknown)", *indexedAt)
+	}
+	title, err := queryString(conn, "SELECT title FROM files WHERE session_id = 'sx'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if title != "kept title" {
+		t.Fatalf("title after upgrade: %q", title)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopening is a no-op: the column exists, so no ALTER or rebuild loop.
+	conn, err = Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	if rows, err := queryInt(conn, "SELECT count(*) FROM files"); err != nil || rows != 1 {
+		t.Fatalf("rows after reopen: %d, %v", rows, err)
+	}
+	version, err := queryInt(conn, "PRAGMA user_version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version != SchemaVersion {
+		t.Fatalf("user_version: %d", version)
+	}
+}

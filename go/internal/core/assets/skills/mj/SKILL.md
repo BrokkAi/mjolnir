@@ -139,7 +139,11 @@ child sessions in the same target and filesystem:
   is unavailable, Mjolnir queues a new turn. The response includes delivery
   timing when the worker reports it. A mailbox queue receipt is not child
   delivery confirmation; do not resend it. `list_agents` shows pending messages
-  and delivery failures, marked `via: mailbox` or `via: turn`.
+  and delivery failures, marked `via: mailbox` or `via: turn`. To send the same
+  message to several children, pass `session_ids` instead of `session_id`; each
+  recipient gets its own delivery and its own entry in `results`. The call is not
+  marked as an error when some or all recipients fail, so check every entry and
+  resend only to recipients whose entry has `accepted: false`.
 - `close` — stop a child and keep its conversation.
 - `ask_oracle` — listed when the user configured an oracle model. Consult a
   strong read-only advisor before a hard-to-reverse decision; send the decision,
@@ -225,6 +229,9 @@ Moving work in and out:
   Sessions also get the `mj-agents.fetch` tool with `session_id`, `path`, and
   optional `ls`, even with Mjolnir sub-agents disabled. Copies land in the
   calling session's target temporary directory; listings return structured data.
+  Sessions also get the `mj-agents.read_remote` tool, which returns a bounded
+  slice of a text file (at most 800 lines and 46,080 bytes per call, sliced
+  on the source target) instead of copying the file.
 - `mj put-file` — upload one file into an idle session's workspace.
 
 Project environments:

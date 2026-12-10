@@ -397,6 +397,370 @@ func TestADaemonUnavailableRefusalReachesTheModelAsAToolError(t *testing.T) {
 	}
 }
 
+func TestSendMessageToEachRunsConcurrentlyAndPreservesOrderedResults(t *testing.T) {
+	socket := subagentSocket(t)
+	listener := subagentListen(t, socket)
+	type received struct {
+		conn    net.Conn
+		reader  *bufio.Reader
+		request core.SubagentToolRequest
+	}
+	served := make(chan error, 1)
+	go func() {
+		requests := make([]received, 0, 3)
+		for range 3 {
+			conn, err := listener.Accept()
+			if err != nil {
+				served <- err
+				return
+			}
+			reader := bufio.NewReader(conn)
+			line, err := reader.ReadBytes('\n')
+			if err != nil {
+				_ = conn.Close()
+				served <- err
+				return
+			}
+			var request core.SubagentToolRequest
+			if err := json.Unmarshal(line, &request); err != nil {
+				_ = conn.Close()
+				served <- err
+				return
+			}
+			requests = append(requests, received{conn, reader, request})
+		}
+		// Do not answer any recipient until all three requests have arrived.
+		// A serial dispatcher times out its first request before it can reach
+		// this point, and the caller below then observes that failed outcome.
+		requestIDs := make(map[string]bool, len(requests))
+		for _, item := range requests {
+			if item.request.RequestID == "" || requestIDs[item.request.RequestID] {
+				served <- fmt.Errorf("request IDs must be distinct and non-empty: %q", item.request.RequestID)
+				return
+			}
+			requestIDs[item.request.RequestID] = true
+		}
+		for i := len(requests) - 1; i >= 0; i-- {
+			item := requests[i]
+			action, ok := item.request.Action.(core.SubagentToolActionSendMessage)
+			if !ok || action.Message != "same message" {
+				served <- fmt.Errorf("unexpected action: %#v", item.request.Action)
+				return
+			}
+			var payload string
+			switch action.ChildSessionID {
+			case "first-recipient":
+				reply := fmt.Sprintf(`{"accepted":false,"result":{"request_id":%q,"completed_at_ms":123,"is_error":true,"message":"Sub-agent request was not accepted: this operation's queue is full; retry later."}}`, item.request.RequestID)
+				if _, err := item.conn.Write([]byte(reply + "\n")); err != nil {
+					served <- err
+					return
+				}
+				_ = item.conn.Close()
+				continue
+			case "second-recipient":
+				payload = fmt.Sprintf(`{"status":"accepted","via":"mailbox","event_key":"subagent-message-%s","child_session_id":"full-second-id","mailbox_delivery":"wake"}`, item.request.RequestID)
+			case "third-recipient":
+				payload = fmt.Sprintf(`{"status":"accepted","via":"turn","child_session_id":"full-third-id","request_id":"daemon-request-%s"}`, item.request.RequestID)
+			default:
+				served <- fmt.Errorf("unexpected recipient %q", action.ChildSessionID)
+				return
+			}
+			isError := action.ChildSessionID == "first-recipient"
+			message, _ := json.Marshal(payload)
+			reply := fmt.Sprintf(`{"accepted":true,"result":{"is_error":%t,"message":%s}}`, isError, message)
+			if _, err := item.conn.Write([]byte(reply + "\n")); err != nil {
+				served <- err
+				return
+			}
+			_ = item.conn.Close()
+		}
+		served <- nil
+	}()
+
+	params := `{"name":"send_message","arguments":{"session_ids":["first-recipient","second-recipient","third-recipient"],"message":"same message"}}`
+	type callResult struct {
+		value   any
+		isError bool
+		err     error
+	}
+	called := make(chan callResult, 1)
+	go func() {
+		value, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+			params, ProgressSilent(20*time.Millisecond), 700*time.Millisecond)
+		called <- callResult{value, isError, err}
+	}()
+	var result callResult
+	select {
+	case result = <-called:
+	case <-time.After(2 * time.Second):
+		t.Fatal("multi-recipient call did not finish within the concurrency bound")
+	}
+	if result.err != nil || result.isError {
+		t.Fatalf("partial success must not be a tool error: value=%v isError=%t err=%v", result.value, result.isError, result.err)
+	}
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the fake worker did not receive every recipient's request")
+	}
+	results, ok := subagentValue(result.value, "results").([]any)
+	if !ok || len(results) != 3 {
+		t.Fatalf("unexpected results: %#v", result.value)
+	}
+	wantRecipients := []string{"first-recipient", "second-recipient", "third-recipient"}
+	for _, delivered := range results[1:] {
+		if subagentHas(delivered, "accepted") {
+			t.Fatalf("a delivered entry must not be marked unaccepted: %#v", delivered)
+		}
+	}
+	for i, want := range wantRecipients {
+		if got := subagentText(results[i], "recipient"); got != want {
+			t.Fatalf("result %d recipient=%q, want %q", i, got, want)
+		}
+	}
+	if got := subagentText(results[0], "error"); got != "Sub-agent request was not accepted: this operation's queue is full; retry later." ||
+		subagentValue(results[0], "accepted") != false {
+		t.Fatalf("failure result lost its error: %#v", results[0])
+	}
+	if subagentText(results[1], "status") != "accepted" || subagentText(results[1], "via") != "mailbox" ||
+		subagentText(results[1], "child_session_id") != "full-second-id" || subagentText(results[1], "mailbox_delivery") != "wake" ||
+		subagentText(results[1], "event_key") != "subagent-message-"+subagentText(results[1], "request_id") {
+		t.Fatalf("mailbox answer fields changed: %#v", results[1])
+	}
+	if subagentText(results[2], "status") != "accepted" || subagentText(results[2], "via") != "turn" ||
+		subagentText(results[2], "child_session_id") != "full-third-id" || !strings.HasPrefix(subagentText(results[2], "request_id"), "daemon-request-") {
+		t.Fatalf("turn answer fields changed: %#v", results[2])
+	}
+}
+
+func TestSendMessageAllFailedBatchAndSingleRecipientShape(t *testing.T) {
+	// With no listener nothing is written, so every recipient may be resent.
+	socket := filepath.Join(t.TempDir(), "missing.sock")
+	value, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+		`{"name":"send_message","arguments":{"session_ids":["one","two"],"message":"hello"}}`,
+		ProgressSilent(20*time.Millisecond), 100*time.Millisecond)
+	if err != nil || isError {
+		t.Fatalf("a batch must not be a tool error: value=%v isError=%t err=%v", value, isError, err)
+	}
+	results, ok := subagentValue(value, "results").([]any)
+	if !ok || len(results) != 2 {
+		t.Fatalf("unexpected all-failed result: %#v", value)
+	}
+	for _, result := range results {
+		if subagentValue(result, "accepted") != false ||
+			!strings.HasPrefix(subagentText(result, "error"), "Mjolnir was not reached, so this message was not sent; it is safe to resend: connect to the sub-agent socket") {
+			t.Fatalf("a connect failure must say the message was not sent: %#v", result)
+		}
+	}
+
+	// A worker that read the request and closed without a reply may have
+	// delivered it: the outcome is unknown and the batch is still not a
+	// tool error, which would invite a retry that delivers twice.
+	lost := subagentSocket(t)
+	lostListener := subagentListen(t, lost)
+	closeUnanswered := func(net.Conn, *bufio.Reader, []byte) error { return nil }
+	first, second := subagentServeOne(lostListener, closeUnanswered), subagentServeOne(lostListener, closeUnanswered)
+	value, isError, err = subagentCallWithBudget(lost, nil, core.SubagentMcpRoleParent,
+		`{"name":"send_message","arguments":{"session_ids":["one","two"],"message":"hello"}}`,
+		ProgressSilent(20*time.Millisecond), time.Second)
+	if err != nil || isError {
+		t.Fatalf("a batch must not be a tool error: value=%v isError=%t err=%v", value, isError, err)
+	}
+	for _, done := range []<-chan error{first, second} {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	results, ok = subagentValue(value, "results").([]any)
+	if !ok || len(results) != 2 {
+		t.Fatalf("unexpected lost-reply result: %#v", value)
+	}
+	for _, result := range results {
+		if subagentHas(result, "accepted") ||
+			!strings.HasPrefix(subagentText(result, "error"), "The exchange with Mjolnir failed, so whether this message went out is unknown; do not resend it automatically: ") {
+			t.Fatalf("a lost reply must say its outcome is unknown: %#v", result)
+		}
+	}
+
+	socket = subagentSocket(t)
+	listener := subagentListen(t, socket)
+	worker := subagentServeOne(listener, func(conn net.Conn, _ *bufio.Reader, line []byte) error {
+		var request core.SubagentToolRequest
+		if err := json.Unmarshal(line, &request); err != nil {
+			return err
+		}
+		action, ok := request.Action.(core.SubagentToolActionSendMessage)
+		if !ok || action.ChildSessionID != "one" || action.Message != "hello" {
+			return fmt.Errorf("unexpected action: %#v", request.Action)
+		}
+		payload := fmt.Sprintf(`{"status":"accepted","via":"turn","request_id":"%s"}`, request.RequestID)
+		message, _ := json.Marshal(payload)
+		_, err := fmt.Fprintf(conn, `{"accepted":true,"result":{"is_error":false,"message":%s}}`+"\n", message)
+		return err
+	})
+	value, isError, err = subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+		`{"name":"send_message","arguments":{"session_id":"one","message":"hello"}}`,
+		ProgressSilent(20*time.Millisecond), time.Second)
+	if err != nil || isError {
+		t.Fatalf("single recipient failed: value=%v isError=%t err=%v", value, isError, err)
+	}
+	if err := <-worker; err != nil {
+		t.Fatal(err)
+	}
+	if subagentHas(value, "results") || subagentText(value, "status") != "accepted" || subagentText(value, "via") != "turn" || !subagentHas(value, "request_id") {
+		t.Fatalf("single-recipient answer must stay a plain answer object: %#v", value)
+	}
+}
+
+func TestSendMessageToEachRespectsWorkerControlSlots(t *testing.T) {
+	socket := subagentSocket(t)
+	listener := subagentListen(t, socket).(*net.UnixListener)
+	type openedRequest struct {
+		conn    net.Conn
+		request core.SubagentToolRequest
+	}
+	served := make(chan error, 1)
+	go func() {
+		opened := make([]openedRequest, 0, core.SubagentControlRequestSlots)
+		for range core.SubagentControlRequestSlots {
+			conn, err := listener.Accept()
+			if err != nil {
+				served <- err
+				return
+			}
+			line, err := bufio.NewReader(conn).ReadBytes('\n')
+			if err != nil {
+				_ = conn.Close()
+				served <- err
+				return
+			}
+			var request core.SubagentToolRequest
+			if err := json.Unmarshal(line, &request); err != nil {
+				_ = conn.Close()
+				served <- err
+				return
+			}
+			opened = append(opened, openedRequest{conn, request})
+		}
+
+		// Keep all slots occupied briefly and reject any attempt to open the
+		// extra connection before one of these requests has completed.
+		_ = listener.SetDeadline(time.Now().Add(60 * time.Millisecond))
+		if extra, err := listener.Accept(); err == nil {
+			_ = extra.Close()
+			for _, item := range opened {
+				_ = item.conn.Close()
+			}
+			served <- fmt.Errorf("accepted more than %d requests before replying", core.SubagentControlRequestSlots)
+			return
+		} else if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
+			for _, item := range opened {
+				_ = item.conn.Close()
+			}
+			served <- fmt.Errorf("slot-bound probe failed: %w", err)
+			return
+		}
+		_ = listener.SetDeadline(time.Time{})
+		active := len(opened)
+		if active != core.SubagentControlRequestSlots {
+			served <- fmt.Errorf("active requests=%d, want %d", active, core.SubagentControlRequestSlots)
+			return
+		}
+		for _, item := range opened {
+			action, ok := item.request.Action.(core.SubagentToolActionSendMessage)
+			if !ok || action.Message != "bounded batch" || action.ChildSessionID == "" {
+				served <- fmt.Errorf("unexpected action: %#v", item.request.Action)
+				return
+			}
+			if err := subagentWriteLine(item.conn, map[string]any{
+				"accepted": true,
+				"result":   map[string]any{"is_error": false, "message": `{"status":"accepted"}`},
+			}); err != nil {
+				served <- err
+				return
+			}
+			_ = item.conn.Close()
+			active--
+		}
+		if active != 0 {
+			served <- fmt.Errorf("%d requests remained in flight after replies", active)
+			return
+		}
+
+		// The one request beyond capacity must arrive only after the first
+		// batch has been answered and released its slots.
+		conn, err := listener.Accept()
+		if err != nil {
+			served <- err
+			return
+		}
+		line, err := bufio.NewReader(conn).ReadBytes('\n')
+		if err != nil {
+			_ = conn.Close()
+			served <- err
+			return
+		}
+		var request core.SubagentToolRequest
+		if err := json.Unmarshal(line, &request); err != nil {
+			_ = conn.Close()
+			served <- err
+			return
+		}
+		if action, ok := request.Action.(core.SubagentToolActionSendMessage); !ok || action.Message != "bounded batch" || action.ChildSessionID == "" {
+			_ = conn.Close()
+			served <- fmt.Errorf("unexpected trailing action: %#v", request.Action)
+			return
+		}
+		if err := subagentWriteLine(conn, map[string]any{
+			"accepted": true,
+			"result":   map[string]any{"is_error": false, "message": `{"status":"accepted"}`},
+		}); err != nil {
+			_ = conn.Close()
+			served <- err
+			return
+		}
+		_ = conn.Close()
+		served <- nil
+	}()
+
+	recipients := make([]string, core.SubagentControlRequestSlots+1)
+	for i := range recipients {
+		recipients[i] = fmt.Sprintf("recipient-%02d", i)
+	}
+	recipientJSON, err := json.Marshal(recipients)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := fmt.Sprintf(`{"name":"send_message","arguments":{"session_ids":%s,"message":"bounded batch"}}`, recipientJSON)
+	value, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+		params, ProgressSilent(20*time.Millisecond), time.Second)
+	if err != nil || isError {
+		t.Fatalf("bounded batch failed: value=%v isError=%t err=%v", value, isError, err)
+	}
+	// Check the results before waiting for the fake worker: a batch that
+	// never sent one recipient leaves it blocked in Accept until cleanup.
+	results, ok := subagentValue(value, "results").([]any)
+	if !ok || len(results) != len(recipients) {
+		t.Fatalf("got %d results, want %d: %#v", len(results), len(recipients), value)
+	}
+	for i, result := range results {
+		if subagentText(result, "recipient") != recipients[i] || subagentText(result, "status") != "accepted" || subagentHas(result, "error") {
+			t.Fatalf("recipient %q did not succeed: %#v", recipients[i], result)
+		}
+	}
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the fake worker did not finish serving the batch")
+	}
+}
+
 // A request the daemon claimed before it stopped has an unknown outcome.
 // The model must see that it was accepted and must not blindly retry it.
 func TestADaemonUnavailableOutcomeUnknownReachesTheModelAsAToolError(t *testing.T) {
@@ -687,6 +1051,66 @@ func TestAnUnconfirmedCloseSaysItIsStillClosingRatherThanAccepted(t *testing.T) 
 	next := subagentText(value, "next_action")
 	if !strings.Contains(next, "list_agents") || !strings.Contains(next, "stopped") || !strings.Contains(next, "replacement") {
 		t.Fatal(next)
+	}
+}
+
+// A dry-run close parses and reaches the worker like any other close; a
+// non-boolean dry_run is refused before anything is sent. An unanswered
+// preview must not borrow the still_closing reply: a dry run never stops
+// the child, so wait-for-stop guidance would leave the parent waiting
+// forever. It answers dry_run_unanswered instead, on both the timeout
+// and the acknowledged-but-unanswered paths.
+func TestCloseDryRunArgumentsAreAcceptedAndValidated(t *testing.T) {
+	checkUnanswered := func(value any, isError bool) {
+		t.Helper()
+		if !isError {
+			t.Fatalf("an unanswered dry-run preview is a tool error: %v", value)
+		}
+		if subagentText(value, "status") != "dry_run_unanswered" || subagentValue(value, "closed") != false || subagentValue(value, "dry_run") != true || subagentText(value, "child_session_id") != "c1" {
+			t.Fatal(value)
+		}
+		note := subagentText(value, "note")
+		if !strings.Contains(note, "Nothing was changed") || !strings.Contains(note, "dry_run again") {
+			t.Fatalf("note = %q, want nothing-changed plus a safe retry", note)
+		}
+		if next := subagentText(value, "next_action"); strings.Contains(next, "stopping") || strings.Contains(next, "replacement") {
+			t.Fatalf("next_action %q carries wait-for-stop guidance for a dry run", next)
+		}
+	}
+
+	socket := subagentSocket(t)
+	// Fake worker: take the close and never confirm it.
+	subagentSilentWorker(t, socket)
+	value, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+		`{"name":"close","arguments":{"child_session_id":"c1","dry_run":true}}`, ProgressSilent(50*time.Millisecond), 200*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkUnanswered(value, isError)
+
+	// Fake worker: acknowledge the preview without ever answering it.
+	ackSocket := subagentSocket(t)
+	listener := subagentListen(t, ackSocket)
+	worker := subagentServeOne(listener, func(conn net.Conn, reader *bufio.Reader, _ []byte) error {
+		if _, err := conn.Write([]byte(`{"accepted":true}` + "\n")); err != nil {
+			return err
+		}
+		_, _ = reader.Read(make([]byte, 1))
+		return nil
+	})
+	value, isError, err = subagentCallWithBudget(ackSocket, nil, core.SubagentMcpRoleParent,
+		`{"name":"close","arguments":{"child_session_id":"c1","dry_run":true}}`, ProgressSilent(50*time.Millisecond), 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkUnanswered(value, isError)
+	if err := <-worker; err != nil && err != io.EOF {
+		t.Fatal(err)
+	}
+
+	if _, _, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+		`{"name":"close","arguments":{"child_session_id":"c1","dry_run":"yes"}}`, ProgressSilent(50*time.Millisecond), 200*time.Millisecond); err == nil {
+		t.Fatal("a non-boolean dry_run was accepted")
 	}
 }
 

@@ -61,7 +61,7 @@ const mjolnirTool = "mjolnir"
 // sessionParseFormatVersion: the low token slot identifies the Session
 // projection format. Raising it makes rows indexed by older parse rules
 // stale exactly once.
-const sessionParseFormatVersion int64 = 4
+const sessionParseFormatVersion int64 = 6
 const changeTokenSlotBits uint32 = 10
 
 // sessionChangeToken packs a session's change token with the summary and
@@ -342,12 +342,18 @@ func (a *MjolnirAdapter) checkpointedTranscript(sessionID string) (indexedTransc
 	snapshot := verified.CanonicalSession
 	index := newTranscriptIndex[core.CanonicalTerminalOutput]()
 	index.sessionID = sessionID
-	index.databasePath = a.databasePath
+	if a.databasePath != nil {
+		index.databasePath = a.databasePath
+	} else {
+		path := store.DatabasePath()
+		index.databasePath = &path
+	}
 	for i := range snapshot.Transcript {
 		item := &snapshot.Transcript[i]
 		index.observeBoundary(item.StableID, item.Position)
 		var role brokksessionwiki.Role
 		var text string
+		var notice bool
 		switch body := item.Body.(type) {
 		case core.CanonicalTranscriptBodyUser:
 			role, text = userMessage(body.Content)
@@ -372,7 +378,7 @@ func (a *MjolnirAdapter) checkpointedTranscript(sessionID string) (indexedTransc
 			// events; reuse the flatteners every other surface uses.
 			materialized := transcript.MaterializedTranscriptItemFromCanonical(item)
 			role = brokksessionwiki.RoleAssistant
-			if _, system := item.Body.(core.CanonicalTranscriptBodySystem); system {
+			if _, notice = item.Body.(core.CanonicalTranscriptBodySystem); notice {
 				// Failure and recovery notices are not dialogue.
 				role = brokksessionwiki.RoleTool
 			}
@@ -380,7 +386,7 @@ func (a *MjolnirAdapter) checkpointedTranscript(sessionID string) (indexedTransc
 		default:
 			panic(fmt.Sprintf("unknown canonical transcript body %T", item.Body))
 		}
-		index.plain(item.Position, item.CreatedAtMs, role, text)
+		index.plain(item.Position, item.CreatedAtMs, role, text, notice)
 	}
 	if index.err != nil {
 		return indexedTranscript{}, index.err
@@ -411,7 +417,7 @@ func (a *MjolnirAdapter) projectedTranscript(sessionID string) (indexedTranscrip
 	if projection == nil {
 		return indexedTranscript{}, fmt.Errorf("no stored transcript for session %s", sessionID)
 	}
-	databasePath := ""
+	databasePath := store.DatabasePath()
 	if a.databasePath != nil {
 		databasePath = *a.databasePath
 	}
@@ -471,6 +477,10 @@ func (a *MjolnirAdapter) newestArchives() (map[string]archiveFile, bool) {
 type indexedTranscript struct {
 	messages []brokksessionwiki.Message
 	title    *string
+	// lastActivity is the newest timestamp of a message that is not a
+	// notice, including messages before a context reset; nil when none
+	// carries one.
+	lastActivity *time.Time
 }
 
 // checkpointArchiveSession is the session a checkpoint file name belongs to,
@@ -522,8 +532,9 @@ func NewestCheckpointArchive(sessionID string) (string, bool, error) {
 
 // projectedTranscriptOf is Rust's free function `projected_transcript`: a
 // running session's conversation and evidence, as SessionWiki stores them.
-// databasePath is the store reads of spilled tool detail use; empty is the
-// instance's own store.
+// databasePath is the store reads of spilled tool detail use; empty
+// means no detail reads (the in-memory wrapper below never touches a
+// store).
 func projectedTranscriptOf(projection *core.MaterializedSession) (indexedTranscript, error) {
 	return projectedTranscriptOfFrom(projection, "")
 }
@@ -559,7 +570,8 @@ func projectedTranscriptOfFrom(projection *core.MaterializedSession, databasePat
 		default:
 			panic(fmt.Sprintf("unknown transcript body %T", item.Body))
 		}
-		index.plain(item.Position, item.CreatedAtMs, role, text)
+		_, notice := item.Body.(core.TranscriptBodySystem)
+		index.plain(item.Position, item.CreatedAtMs, role, text, notice)
 	}
 	if index.err != nil {
 		return indexedTranscript{}, index.err
@@ -581,6 +593,9 @@ func agentMessage(chunks []json.RawMessage) (brokksessionwiki.Role, string) {
 type positionedMessage struct {
 	position uint64
 	message  brokksessionwiki.Message
+	// notice marks a failure or recovery notice (a system item such as a
+	// restart), which is indexed but is not conversation activity.
+	notice bool
 }
 
 // legacyTool is a settled tool whose output is resolved after the last item:
@@ -602,7 +617,7 @@ type transcriptIndex[R core.TerminalRecord] struct {
 	legacyTools  []legacyTool
 	// sessionID and databasePath identify the store spilled tool detail
 	// is read from for retention-compacted mj-agents/mj-review rows; a nil
-	// databasePath is the instance's own store. err is the first detail
+	// databasePath means no detail reads. err is the first detail
 	// read failure, reported by the caller instead of an index built from
 	// a summary that silently dropped the call's identifiers.
 	sessionID    string
@@ -621,9 +636,9 @@ func (x *transcriptIndex[R]) observeBoundary(stableID string, position uint64) {
 	}
 }
 
-func (x *transcriptIndex[R]) plain(position uint64, createdAtMs int64, role brokksessionwiki.Role, text string) {
+func (x *transcriptIndex[R]) plain(position uint64, createdAtMs int64, role brokksessionwiki.Role, text string, notice bool) {
 	if indexed, ok := message(role, text, createdAtMs); ok {
-		x.messages = append(x.messages, positionedMessage{position: position, message: indexed})
+		x.messages = append(x.messages, positionedMessage{position: position, message: indexed, notice: notice})
 	}
 }
 
@@ -651,8 +666,12 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	}
 	status, hasStatus := member("status").(string)
 	settled := hasStatus && (status == "completed" || status == "failed")
-	// The line count, error flag and first error line a trimmed row keeps.
-	compact := presentation != nil && presentation.OutputLineCount != nil && presentation.OutputIsError != nil
+	// The line count, error flag and error snippet a trimmed row keeps.
+	// A failed row settled before ErrorSnippet existed is trusted only
+	// once trimmed; while its full output is still stored, the output
+	// decides instead of its legacy first line.
+	compact := presentation != nil && presentation.OutputLineCount != nil && presentation.OutputIsError != nil &&
+		(!*presentation.OutputIsError || presentation.ErrorSnippet != nil || presentation.DetailTrimmed)
 	var call *acp.ToolCall
 	if title == nil || (settled && !compact) {
 		var decoded acp.ToolCall
@@ -764,9 +783,20 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	if settled {
 		switch {
 		case compact:
-			if presentation.FirstErrorLine != nil {
+			if presentation.ErrorSnippet != nil {
+				output := *presentation.ErrorSnippet
+				summary.Output = &output
+				snippet := *presentation.ErrorSnippet
+				summary.ErrorSnippet = &snippet
+			} else if presentation.FirstErrorLine != nil {
+				// Legacy trimmed row: a raw first line, rendered by
+				// the legacy rule only (collapse, 120-rune cap).
+				// ErrorSnippet keeps RenderSummary from re-parsing
+				// it as JSON, which would unwrap a one-line fragment.
 				output := *presentation.FirstErrorLine
 				summary.Output = &output
+				snippet := transcript.OneLine(*presentation.FirstErrorLine, transcript.ToolErrorLineMaxRunes)
+				summary.ErrorSnippet = &snippet
 			}
 			lines := int(*presentation.OutputLineCount)
 			isError := *presentation.OutputIsError
@@ -800,15 +830,13 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 }
 
 // readToolDetail reads one row's spilled full tool body. A nil body and
-// no error is a row with no spill (a legacy trimmed row).
+// no error is a row with no spill (a legacy trimmed row), or an index
+// with no store to read from.
 func (x *transcriptIndex[R]) readToolDetail(item *core.TranscriptItem) (core.TranscriptBody, error) {
-	if item == nil {
+	if item == nil || x.databasePath == nil {
 		return nil, nil
 	}
-	if x.databasePath != nil {
-		return store.ReadStoredToolDetailFrom(*x.databasePath, x.sessionID, item)
-	}
-	return store.ReadStoredToolDetail(x.sessionID, item)
+	return store.ReadStoredToolDetailFrom(*x.databasePath, x.sessionID, item)
 }
 
 // finish resolves the legacy tools with legacyOutput and keeps the messages
@@ -828,12 +856,19 @@ func (x *transcriptIndex[R]) finish(title *string, legacyOutput func(records []R
 		}
 	}
 	var messages []brokksessionwiki.Message
+	var lastActivity *time.Time
 	for _, entry := range x.messages {
+		// Activity counts the whole transcript: a context reset hides
+		// earlier messages from the index, not from the conversation. A
+		// timestamp at the epoch is an item that carried none.
+		if ts := entry.message.Ts; !entry.notice && ts != nil && ts.Unix() > 0 && (lastActivity == nil || ts.After(*lastActivity)) {
+			lastActivity = ts
+		}
 		if inContext(entry.position) {
 			messages = append(messages, entry.message)
 		}
 	}
-	return indexedTranscript{messages: messages, title: title}
+	return indexedTranscript{messages: messages, title: title, lastActivity: lastActivity}
 }
 
 func fillToolOutput(call *acp.ToolCall, terminals []core.TerminalOutputRecord) (string, bool) {
@@ -1012,10 +1047,19 @@ func (a *MjolnirAdapter) ParseKey(key string) (*brokksessionwiki.Session, error)
 		if started, ok := parseTime(record.CreatedAt); ok {
 			session.Started = &started
 		}
-		if ended, ok := parseTime(record.UpdatedAt); ok {
-			session.Ended = &ended
+	}
+	// ended is the newest conversation message's timestamp. The record's
+	// UpdatedAt moves on lifecycle changes such as a rename and not on
+	// turns, and a restart adds only a notice, so neither is conversation
+	// activity; UpdatedAt is only the fallback for a transcript whose
+	// messages carry no timestamp.
+	ended := transcribed.lastActivity
+	if ended == nil && record != nil {
+		if updated, ok := parseTime(record.UpdatedAt); ok {
+			ended = &updated
 		}
 	}
+	session.Ended = ended
 	return session, nil
 }
 
