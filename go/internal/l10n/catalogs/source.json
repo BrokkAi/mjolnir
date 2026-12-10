@@ -7,10 +7,29 @@
         ]
       }
     },
+    "decision option": {
+      "recommended": {
+        "in": [
+          "internal/tui/decision_cards.go"
+        ]
+      }
+    },
     "initial of the Sessions pane": {
       "S": {
         "in": [
           "internal/tui/render_sessions.go"
+        ]
+      }
+    },
+    "notification message": {
+      "Next": {
+        "in": [
+          "internal/tui/priority_cards.go"
+        ]
+      },
+      "Previous": {
+        "in": [
+          "internal/tui/priority_cards.go"
         ]
       }
     },
@@ -97,6 +116,11 @@
       ],
       "other": "%d mounts"
     },
+    "%d of %d": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
     "%d open": {
       "in": [
         "internal/tui/render_sessions.go"
@@ -120,25 +144,55 @@
       ],
       "other": "%d subagents"
     },
+    "%d waiting": {
+      "in": [
+        "internal/tui/priority_view.go"
+      ],
+      "other": "%d waiting"
+    },
     "%dd": {
       "in": [
         "internal/tui/render_sessions.go"
       ]
+    },
+    "%dd ago": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ],
+      "other": "%dd ago"
     },
     "%dh": {
       "in": [
         "internal/tui/render_sessions.go"
       ]
     },
+    "%dh ago": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ],
+      "other": "%dh ago"
+    },
     "%dm": {
       "in": [
         "internal/tui/render_sessions.go"
       ]
     },
+    "%dm ago": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ],
+      "other": "%dm ago"
+    },
     "%ds": {
       "in": [
         "internal/tui/render_sessions.go"
       ]
+    },
+    "%ds ago": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ],
+      "other": "%ds ago"
     },
     "%s (in place)": {
       "in": [
@@ -195,6 +249,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "Activity": {
+      "in": [
+        "internal/tui/priority.go"
+      ]
+    },
     "Add SSH hosts or EC2 launch templates and edit their shared settings.": {
       "in": [
         "internal/tui/actions.go"
@@ -213,6 +272,21 @@
     "Add or edit agent accounts, harnesses, and environment settings.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Admission is unconfirmed; checking its status. The text is kept in this notice.": {
+      "in": [
+        "internal/tui/notifications_pane.go"
+      ]
+    },
+    "Alt+1-9 choose option, Enter confirms": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Alt+q 1-9 context": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Answer this request in the session.": {
@@ -302,7 +376,8 @@
     },
     "Clear & Next": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/tui/priority_cards.go"
       ]
     },
     "Clear & Next in the Priority view.": {
@@ -313,6 +388,11 @@
     "Clear the unread marker on every session in this workspace at once; questions, failures, and unreachable sessions stay flagged.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Click this card, or move to it with Alt+[ and Alt+], to answer the form here; or use Go to Session.": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     },
     "Clone of %s": {
@@ -338,6 +418,11 @@
     "Compare each parent session and its sub-agents by model and estimated API cost, highest total first; filter by parent profile and trailing hour, week or month.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Confirm option %d": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     },
     "Confirm suspending workspace sessions, preserving history, and discarding drafts.": {
@@ -370,6 +455,16 @@
         "internal/tui/palette.go"
       ]
     },
+    "Context": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Context: press 1–%d to toggle, Esc to cancel.": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Conversation": {
       "in": [
         "internal/tui/combined.go"
@@ -391,11 +486,47 @@
         "internal/tui/actions.go"
       ]
     },
+    "Could not clear: %s": {
+      "in": [
+        "internal/tui/priority_cards.go",
+        "internal/tui/priority_view.go"
+      ]
+    },
+    "Could not confirm the reply: %s; checking its status.": {
+      "in": [
+        "internal/tui/notifications_pane.go"
+      ]
+    },
     "Could not interrupt %d of %d turn; %s: %s": {
       "in": [
         "internal/tui/dashboard_sessions.go"
       ],
       "other": "Could not interrupt %d of %d turns; %s: %s"
+    },
+    "Could not load form: %s": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
+    "Could not load form: %s. Use Go to Session to answer it there.": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
+    "Could not load form: the session is suspended.": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
+    "Could not send reply: %v": {
+      "in": [
+        "internal/tui/notifications_pane.go"
+      ]
+    },
+    "Could not send: %v": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
     },
     "Create a session to start building.": {
       "in": [
@@ -405,6 +536,11 @@
     "Create a session, or find an existing one, from the buttons above.": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "Create a session, or find an existing one, from the buttons at the left.": {
+      "in": [
+        "internal/tui/priority_view.go"
       ]
     },
     "Create new work or open a session.": {
@@ -430,6 +566,16 @@
     "Cycle the focused pane through minimized, standard, and maximized.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "DECISION": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
+    "Decisions": {
+      "in": [
+        "internal/tui/priority.go"
       ]
     },
     "Delete session in the command palette removes it for good.": {
@@ -477,6 +623,11 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Dismiss": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
     "Dismiss notification": {
       "in": [
         "internal/tui/actions.go"
@@ -492,6 +643,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Dismissing…": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Edit CPU, memory, and mounts for the next time the container is created.": {
       "in": [
         "internal/tui/actions.go"
@@ -505,6 +661,11 @@
     "Elapsed: %s · Profile: %s": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "Enlarge this pane to answer here, or use Go to Session.": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     },
     "Enter for repair details": {
@@ -594,7 +755,8 @@
     },
     "Go to Session": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/tui/priority_cards.go"
       ]
     },
     "Go to the sub-agent whose question or permission request makes this session wait.": {
@@ -609,7 +771,8 @@
     },
     "Ignore Session": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/tui/priority_cards.go"
       ]
     },
     "Ignore notifications": {
@@ -665,6 +828,11 @@
     "List the files the selected session's checkout has changed, with the branch and its distance from upstream.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Loading form…": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     },
     "Manage agent profiles": {
@@ -787,6 +955,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "No decisions are waiting": {
+      "in": [
+        "internal/tui/priority_view.go"
+      ]
+    },
     "No dismissible notification is active": {
       "in": [
         "internal/tui/actions.go"
@@ -799,7 +972,8 @@
     },
     "No live session in this workspace.": {
       "in": [
-        "internal/tui/combined.go"
+        "internal/tui/combined.go",
+        "internal/tui/priority_view.go"
       ]
     },
     "No matching command": {
@@ -827,6 +1001,26 @@
         "internal/tui/dashboard_sessions.go"
       ]
     },
+    "Not sent — %s": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Not sent: %s": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Not sent: %s — %s; Alt+Enter restores; Enter sends restored text.": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
+    "Not sent: %s — %s; Enter sends this text.": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
     "Nothing is running any more.": {
       "in": [
         "internal/tui/dashboard_sessions.go"
@@ -835,6 +1029,11 @@
     "Nothing is waiting for you.": {
       "in": [
         "internal/tui/dashboard_sessions.go"
+      ]
+    },
+    "Nothing needs you": {
+      "in": [
+        "internal/tui/priority_view.go"
       ]
     },
     "Nothing to cancel": {
@@ -846,6 +1045,18 @@
       "in": [
         "internal/tui/render_sessions.go"
       ]
+    },
+    "One other update needs you; choose Activity (%s) to see them.": {
+      "in": [
+        "internal/tui/priority_view.go"
+      ],
+      "other": "Other updates need you; choose Activity (%s) to see them."
+    },
+    "One other update needs you; choose Activity to see them.": {
+      "in": [
+        "internal/tui/priority_view.go"
+      ],
+      "other": "Other updates need you; choose Activity to see them."
     },
     "Open": {
       "in": [
@@ -928,6 +1139,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "Option %d chosen — Enter or Confirm sends it; Alt+%d clears.": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Organize": {
       "in": [
         "internal/tui/palette.go"
@@ -970,7 +1186,8 @@
     },
     "Press %s to create a session or %s to find one.": {
       "in": [
-        "internal/tui/combined.go"
+        "internal/tui/combined.go",
+        "internal/tui/priority_view.go"
       ]
     },
     "Press Enter for recovery, or select another session.": {
@@ -1014,6 +1231,16 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Priority (%d)": {
+      "in": [
+        "internal/tui/priority_view.go"
+      ]
+    },
+    "Priority (%d) clearing…": {
+      "in": [
+        "internal/tui/priority_view.go"
+      ]
+    },
     "Priority: Activity / Decisions": {
       "in": [
         "internal/tui/actions.go"
@@ -1049,6 +1276,16 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Quick reply to %s: %s. %s\nUnsent text:\n%s": {
+      "in": [
+        "internal/tui/notifications_pane.go"
+      ]
+    },
+    "Quick reply:": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
     "Re-probe every target's capacity and ask every profile for its quota again.": {
       "in": [
         "internal/tui/actions.go"
@@ -1062,6 +1299,11 @@
     "Recent messages": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Recommendation:": {
+      "in": [
+        "internal/tui/decision_cards.go"
       ]
     },
     "Recovery copy %s old": {
@@ -1176,7 +1418,13 @@
     },
     "Restore unsent": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/tui/priority_cards.go"
+      ]
+    },
+    "Resume": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     },
     "Resuming": {
@@ -1187,6 +1435,11 @@
     "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Review check-in (round %d)": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     },
     "Reviewer question": {
@@ -1204,6 +1457,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "Saved draft: %s; Alt+Enter restores; Enter sends restored text.": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
+    "Saved draft: %s; Enter sends this text.": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
     "Saving %s spinner…": {
       "in": [
         "internal/tui/actions.go"
@@ -1217,6 +1480,11 @@
     "Scroll notification up": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Scroll the form into view to answer it here, or use Go to Session.": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     },
     "Scroll the selected card down.": {
@@ -1291,7 +1559,13 @@
     },
     "Send": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/tui/priority_cards.go"
+      ]
+    },
+    "Send (reply in flight)": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     },
     "Send a nonempty quick reply, otherwise open the session.": {
@@ -1304,11 +1578,36 @@
         "internal/tui/actions.go"
       ]
     },
+    "Sending earlier reply…": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
+    "Sending your answer…": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Sending…": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
+    "Sent": {
+      "in": [
+        "internal/tui/priority_cards.go"
+      ]
+    },
     "Sent an interrupt to %d turn.": {
       "in": [
         "internal/tui/dashboard_sessions.go"
       ],
       "other": "Sent an interrupt to %d turns."
+    },
+    "Sent — waiting for the card to clear.": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
     },
     "Session actions…": {
       "in": [
@@ -1398,7 +1697,8 @@
     },
     "Skip": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/tui/priority_cards.go"
       ]
     },
     "Skip this card and ignore all notifications from its session.": {
@@ -1475,6 +1775,16 @@
     "Suspend session…": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Suspended — resume session to answer": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "Suspended — resume to answer": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     },
     "Suspending": {
@@ -1607,6 +1917,11 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Unsent reply kept; Alt+Enter restores it.": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
     "Upgrade container and restart…": {
       "in": [
         "internal/tui/actions.go",
@@ -1621,6 +1936,11 @@
     "Waiting for the daemon to confirm your return": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Waiting for the session's form update…": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     },
     "Walk the sessions that need a person in the other direction.": {
@@ -1666,6 +1986,12 @@
     "actions": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "age unknown": {
+      "in": [
+        "internal/tui/decision_cards.go",
+        "internal/tui/priority_cards.go"
       ]
     },
     "an operation is in progress": {
@@ -1728,9 +2054,24 @@
         "internal/tui/session_view.go"
       ]
     },
+    "just now": {
+      "in": [
+        "internal/tui/decision_cards.go"
+      ]
+    },
+    "loading…": {
+      "in": [
+        "internal/tui/notifications_pane.go"
+      ]
+    },
     "menu": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "message not available": {
+      "in": [
+        "internal/tui/notifications_pane.go"
       ]
     },
     "next": {
@@ -1942,6 +2283,11 @@
     "web": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "working": {
+      "in": [
+        "internal/tui/priority_cards.go"
       ]
     }
   }

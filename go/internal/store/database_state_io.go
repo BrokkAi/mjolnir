@@ -1367,6 +1367,9 @@ func updateLifecycleFields(tx *sql.Tx, session *core.SessionRecord) error {
 	} else if changed != 1 {
 		return fmt.Errorf("unknown session %s", session.ID)
 	}
+	if err := pruneChildMailboxAfterStateWith(tx, session); err != nil {
+		return err
+	}
 	if _, err := tx.Exec("UPDATE session_contexts SET profile_id = ?2 WHERE session_id = ?1", session.ID, session.LastProfile); err != nil {
 		return err
 	}

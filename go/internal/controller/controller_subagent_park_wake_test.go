@@ -1,9 +1,9 @@
 // Port of the wake tests of mj-controller/src/controller/subagent_park.rs:
 // unpark, the parked Move boot and its recovery, and readiness observation.
 //
-// Every test runs in a child with a store of its own (`subagentParkInChild`)
-// and skips, naming the stub, while a function it reaches in another unit is
-// not ported yet.
+// Every test runs in a child with a store of its own, once on each placement
+// this host runs (`subagentParkInChild`), and skips, naming the stub, while a
+// function it reaches in another unit is not ported yet.
 
 package controller
 
@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -59,7 +60,11 @@ type failedBootJournal struct {
 // goroutines of the code under test, where a test must not call `t.Fatal`.
 type wakeTarget struct {
 	core.CommandExecutorDefaults
-	t                 *testing.T
+	t *testing.T
+	// container carries out the commands of the parkInContainer placement.
+	// It is nil on the local bare placement, where the commands that install
+	// and read the launch configuration run on this machine.
+	container         *parkContainer
 	cancelled         atomic.Bool
 	deadBeforeStart   atomic.Bool
 	failedBootJournal *failedBootJournal
@@ -70,7 +75,7 @@ type wakeTarget struct {
 }
 
 func newWakeTarget(t *testing.T) *wakeTarget {
-	return &wakeTarget{t: t, gate: core.NewGate(), observing: async.NewNotify()}
+	return &wakeTarget{t: t, container: newParkContainer(t), gate: core.NewGate(), observing: async.NewNotify()}
 }
 
 func (w *wakeTarget) recordPurpose(purpose string) {
@@ -116,11 +121,17 @@ func (w *wakeTarget) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time
 // Rust: `CommandExecutor::execute`.
 func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	w.recordPurpose(command.Purpose)
-	switch command.Purpose {
-	case "install local worker launch configuration",
-		"replace stale Mjolnir worker launch config",
-		"read parked Move worker launch config":
-		return core.ProcessExecutor{}.Execute(command)
+	if w.container != nil {
+		if output, answered := w.container.answer(command); answered {
+			return output, nil
+		}
+	} else {
+		switch command.Purpose {
+		case "install local worker launch configuration",
+			"replace stale Mjolnir worker launch config",
+			"read parked Move worker launch config":
+			return core.ProcessExecutor{}.Execute(command)
+		}
 	}
 	if command.Purpose == "start detached Mjolnir worker" {
 		if journal := w.failedBootJournal; journal != nil {
@@ -267,14 +278,14 @@ func (w *wakeTarget) EndResumableWork(label string) error {
 func wakingController(t *testing.T, root string, startupDelayMs uint64) Controller {
 	t.Helper()
 	registerParkChild(t, root)
-	parent, err := store.ReadDurableSessionRecord("parent-1")
+	parent, err := store.ReadDurableSessionRecord(parkParentID)
 	requireNoError(t, err)
 	if parent == nil {
 		t.Fatal("the parent was not saved")
 	}
 	parent.ProjectDirectory = &root
 	parent.TargetTemplateID = "local-bare"
-	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "parent-1")}
+	placeParkSession(t, parent, root)
 	parent.NoProjectMemory = true
 	requireNoError(t, store.SaveSession(parent))
 	child, err := store.ReadDurableSessionRecord(core.LatchRelaySession)
@@ -284,23 +295,33 @@ func wakingController(t *testing.T, root string, startupDelayMs uint64) Controll
 	}
 	child.State = core.SessionStateParked
 	child.TargetTemplateID = "local-bare"
+	placeParkSession(t, child, root)
 	child.ProjectDirectory = &root
 	child.NoProjectMemory = true
 	requireNoError(t, store.SaveSession(child))
-	workerRoot := filepath.Join(root, core.LatchRelaySession)
-	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+	// The child's worker is the stand-in relay, journaling under root.
 	relay := LatchRelayTarget(root, nil, ReleaseSupportSupported, true)
-	var script strings.Builder
-	script.WriteString("#!/bin/sh\n")
-	for _, key := range slices.Sorted(maps.Keys(relay.Spec.Env)) {
-		fmt.Fprintf(&script, "export %s=%s\n", key, core.PosixQuote(relay.Spec.Env[key]))
-	}
-	fmt.Fprintf(&script, "export MJ_TEST_LATCH_STARTUP_DELAY_MS=%d\nexec %s\n",
-		startupDelayMs,
-		core.JoinRemoteCommand(append([]string{relay.Spec.Program}, relay.Spec.Args...)))
-	core.InstallScriptOnlyFake(workerRoot, "hel", script.String())
 	controller := loadedParkController(t)
 	controller.Config = ResumeCompatibilityConfig()
+	switch currentParkPlacement(t) {
+	case parkOnLocalBare:
+		workerRoot := filepath.Join(root, core.LatchRelaySession)
+		requireNoError(t, os.MkdirAll(workerRoot, 0o777))
+		var script strings.Builder
+		script.WriteString("#!/bin/sh\n")
+		for _, key := range slices.Sorted(maps.Keys(relay.Spec.Env)) {
+			fmt.Fprintf(&script, "export %s=%s\n", key, core.PosixQuote(relay.Spec.Env[key]))
+		}
+		fmt.Fprintf(&script, "export %s=%d\nexec %s\n",
+			core.LatchRelayStartupDelayMs, startupDelayMs,
+			core.JoinRemoteCommand(append([]string{relay.Spec.Program}, relay.Spec.Args...)))
+		core.InstallScriptOnlyFake(workerRoot, "hel", script.String())
+	case parkInContainer:
+		env := maps.Clone(relay.Spec.Env)
+		env[core.LatchRelayStartupDelayMs] = strconv.FormatUint(startupDelayMs, 10)
+		installParkContainerRelay(t, env)
+		controller.Config.Targets[parkContainerTemplateID] = parkContainerTemplate()
+	}
 	home := filepath.Join(root, "profile")
 	requireNoError(t, os.MkdirAll(home, 0o777))
 	controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
@@ -487,16 +508,26 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	installIsolatedWriter(t)
 	root := t.TempDir()
 	controller := wakingController(t, root, 0)
-	scriptPath := filepath.Join(root, core.LatchRelaySession, "hel.script")
-	script, err := os.ReadFile(scriptPath)
-	requireNoError(t, err)
-	var kept []string
-	for _, line := range strings.Split(strings.TrimSuffix(string(script), "\n"), "\n") {
-		if !strings.Contains(line, core.LatchRelayRunning) {
-			kept = append(kept, line)
+	// The destination's worker starts idle.
+	switch currentParkPlacement(t) {
+	case parkOnLocalBare:
+		scriptPath := filepath.Join(root, core.LatchRelaySession, "hel.script")
+		script, err := os.ReadFile(scriptPath)
+		requireNoError(t, err)
+		var kept []string
+		for _, line := range strings.Split(strings.TrimSuffix(string(script), "\n"), "\n") {
+			if !strings.Contains(line, core.LatchRelayRunning) {
+				kept = append(kept, line)
+			}
 		}
+		requireNoError(t, os.WriteFile(scriptPath, []byte(strings.Join(kept, "\n")+"\n"), 0o666))
+	case parkInContainer:
+		env := readParkContainerRelay(t)
+		delete(env, core.LatchRelayRunning)
+		writeParkContainerRelay(t, env)
 	}
-	requireNoError(t, os.WriteFile(scriptPath, []byte(strings.Join(kept, "\n")+"\n"), 0o666))
+	workerRoot := parkWorkerRootOnHost(t, &controller)
+	requireNoError(t, os.MkdirAll(workerRoot, 0o777))
 	seed, err := worker.DurableRelayOpen(root, core.LatchRelaySession, "1.0.0")
 	requireNoError(t, err)
 	_, err = seed.RecordObservation(core.RelayObservationSessionOpened{
@@ -584,6 +615,10 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	}
 	operation := SourceRecoveryOperation(&previous)
 	operation.InPlace = true
+	// In place: the destination is the child's own target, which Rust's
+	// fixture names as `local-bare`.
+	template := previous.TargetTemplateID
+	operation.Selection.TargetTemplateID = &template
 	executor := newWakeTarget(t)
 	if quota {
 		operation.Queue = core.ResumeQueueDispositionStart
@@ -622,7 +657,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 			}
 		}
 		launch.ParkedMove = &parkedMove
-		requireNoError(t, launch.Write(filepath.Join(root, core.LatchRelaySession, "launch.json")))
+		requireNoError(t, launch.Write(filepath.Join(workerRoot, "launch.json")))
 		owner, err := store.WorkerTestPermit(ctx, core.LatchRelaySession, "interrupted parked Move boot")
 		requireNoError(t, err)
 		if owner == nil {
@@ -716,7 +751,7 @@ func runParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 			t.Fatalf("yielded %d, held %d, started %d", yielded, held, started)
 		}
 	}
-	launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, core.LatchRelaySession, "launch.json"))
+	launch, err := core.WorkerLaunchConfigRead(filepath.Join(workerRoot, "launch.json"))
 	requireNoError(t, err)
 	if crossHarness && launch.Environment["ANTHROPIC_API_KEY"] != "test-only-key" {
 		t.Fatalf("ANTHROPIC_API_KEY = %q", launch.Environment["ANTHROPIC_API_KEY"])
@@ -864,7 +899,7 @@ func failedParkedBootCase(t *testing.T, marker failedBootMarker) {
 		executor := newWakeTarget(t)
 		executor.deadBeforeStart.Store(true)
 		executor.failedBootJournal = &failedBootJournal{
-			path:   filepath.Join(root, core.LatchRelaySession, core.RelayStateFile),
+			path:   filepath.Join(parkWorkerRootOnHost(t, &controller), core.RelayStateFile),
 			marker: marker,
 		}
 		admission := store.SessionAdmission(core.LatchRelaySession)
@@ -1009,7 +1044,7 @@ func TestUnparkStartsTheWorkerWithTheProfilesCurrentLogin(t *testing.T) {
 		profile := controller.Config.Profiles["codex"]
 		backend, _, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
 		requireNoError(t, err)
-		staged := filepath.Join(targets.TargetProfileHome(&backend, core.LatchRelaySession, &profile),
+		staged := filepath.Join(parkHostPath(t, targets.TargetProfileHome(&backend, core.LatchRelaySession, &profile)),
 			profile.Kind.CredentialFileName())
 		requireNoError(t, os.MkdirAll(filepath.Dir(staged), 0o777))
 		requireNoError(t, os.WriteFile(staged, []byte(`{"login":"the one the child parked with"}`), 0o666))
