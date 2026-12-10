@@ -168,6 +168,82 @@ func (s *HostState) HasOpenWork(sessionID string) bool {
 
 // ---- the stored row ------------------------------------------------------
 
+// cloneReviewChain is Rust's `ReviewChainState::clone`: the string pointers
+// are copied too, so nothing returned can alias the chain it came from.
+func cloneReviewChain(chain core.ReviewChainState) core.ReviewChainState {
+	if chain.LastCountedReviewID != nil {
+		id := *chain.LastCountedReviewID
+		chain.LastCountedReviewID = &id
+	}
+	if chain.LastHeadCommit != nil {
+		head := *chain.LastHeadCommit
+		chain.LastHeadCommit = &head
+	}
+	return chain
+}
+
+// cloneReviewChains is Rust's `BTreeMap<PathBuf, ReviewChainState>::clone`.
+func cloneReviewChains(chains map[string]core.ReviewChainState) map[string]core.ReviewChainState {
+	if chains == nil {
+		return nil
+	}
+	cloned := make(map[string]core.ReviewChainState, len(chains))
+	for root, chain := range chains {
+		cloned[root] = cloneReviewChain(chain)
+	}
+	return cloned
+}
+
+// chainHeads is the commit each of the session's review chains last reported
+// at HEAD. A chain without one, such as a row saved before workers reported
+// heads, is left out.
+func (s *HostState) chainHeads(sessionID string) map[string]string {
+	owner, held := s.ReviewState[sessionID]
+	if !held {
+		return nil
+	}
+	var heads map[string]string
+	for root, chain := range owner.Part.ReviewChains {
+		if chain.LastHeadCommit == nil || *chain.LastHeadCommit == "" {
+			continue
+		}
+		if heads == nil {
+			heads = map[string]string{}
+		}
+		heads[root] = *chain.LastHeadCommit
+	}
+	return heads
+}
+
+// landedReviewRoots is the captured roots whose tracked head commit the
+// worker found on the remote default branch, and which no other review,
+// pending open or reservation owns. Those roots have their review chains and
+// declined findings cleared once this review's open marker is durable.
+func (s *HostState) landedReviewRoots(sessionID string, ready Prepared) []string {
+	owner, held := s.ReviewState[sessionID]
+	if !held {
+		return nil
+	}
+	var landed []string
+	for _, delta := range ready.Captured {
+		root := delta.Root
+		head := ready.Landed[root]
+		if head == "" {
+			continue
+		}
+		chain, tracked := owner.Part.ReviewChains[root]
+		if !tracked || chain.LastHeadCommit == nil || *chain.LastHeadCommit != head {
+			continue
+		}
+		if s.OpenRefusal(sessionID, ready.Protocol, []string{root}) != nil {
+			continue
+		}
+		landed = append(landed, root)
+	}
+	slices.SortFunc(landed, core.ComparePaths)
+	return slices.Compact(landed)
+}
+
 // cloneDeclined is Rust's `Vec<DeclinedFinding>::clone`: nothing it returns
 // shares a slice with the original, which is edited in place later.
 func cloneDeclined(entries []core.DeclinedFinding) []core.DeclinedFinding {
@@ -224,7 +300,7 @@ func (s *HostState) Adopt(sessionID string, loaded *core.TurnReviewState) {
 	}
 	s.ReviewState[sessionID] = &SessionReviews{
 		Part: core.TurnReviewState{
-			ReviewChains:     maps.Clone(loaded.ReviewChains),
+			ReviewChains:     cloneReviewChains(loaded.ReviewChains),
 			DeclinedFindings: cloneDeclined(loaded.DeclinedFindings),
 			PushFindings:     clonePushFindings(loaded.PushFindings),
 			OpenReviews:      nil,
@@ -251,10 +327,12 @@ func (s *HostState) Compose(sessionID string) (core.TurnReviewState, error) {
 			open = append(open, listed{slot.Epoch, cloneOpenReview(slot.Open)})
 		}
 	}
+	var pendingLanded []string
 	for _, key := range sortedKeys(s.PendingOpen) {
 		if key.SessionID == sessionID {
 			pending := s.PendingOpen[key]
 			open = append(open, listed{pending.Epoch, cloneOpenReview(pending.Open)})
+			pendingLanded = append(pendingLanded, pending.Landed...)
 		}
 	}
 	slices.SortStableFunc(open, func(a, b listed) int {
@@ -267,10 +345,11 @@ func (s *HostState) Compose(sessionID string) (core.TurnReviewState, error) {
 		return 0
 	})
 	state := core.TurnReviewState{
-		ReviewChains:     maps.Clone(owner.Part.ReviewChains),
+		ReviewChains:     cloneReviewChains(owner.Part.ReviewChains),
 		DeclinedFindings: cloneDeclined(owner.Part.DeclinedFindings),
 		PushFindings:     clonePushFindings(owner.Part.PushFindings),
 	}
+	state.AdvanceReviewBases(pendingLanded)
 	for _, review := range open {
 		state.OpenReviews = append(state.OpenReviews, review.open)
 	}

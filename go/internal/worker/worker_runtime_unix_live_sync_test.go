@@ -395,6 +395,26 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 		t.Fatalf("report bytes %q", got)
 	}
 	third.drop()
+	// Hard-won: #1873: an environment-owning sub-agent's final sync captured no repositories
+	testSupportGit(repositories[1].Checkout, "remote", "add", "origin", origin)
+	ownedSync, ownedReply := prepare([]core.KnownFile{}, slices.Clone(repositories))
+	for _, id := range []string{"primary", "second"} {
+		if _, ok := captureOf(ownedReply, id).(core.GitCaptureCaptured); !ok {
+			t.Fatalf("managed marker with an unflagged %s repository reported %#v", id, captureOf(ownedReply, id))
+		}
+	}
+	ownedSync.drop()
+	flagged := slices.Clone(repositories)
+	for i := range flagged {
+		flagged[i].Borrowed = true
+	}
+	borrowedSync, borrowedReply := prepare([]core.KnownFile{}, flagged)
+	for _, id := range []string{"primary", "second"} {
+		if _, ok := captureOf(borrowedReply, id).(core.GitCaptureBorrowed); !ok {
+			t.Fatalf("a flagged %s repository reported %#v", id, captureOf(borrowedReply, id))
+		}
+	}
+	borrowedSync.drop()
 	stale := filepath.Join(root, "sync-staging/stale/file")
 	if err := os.MkdirAll(filepath.Dir(stale), 0o777); err != nil {
 		t.Fatal(err)

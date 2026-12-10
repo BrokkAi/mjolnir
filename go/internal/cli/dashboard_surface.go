@@ -153,6 +153,7 @@ func (c *dashboardContext) drawFrame() (bool, error) {
 		}
 		c.splash = nil
 	}
+	c.syncOpeningNotice()
 	c.drawnNoticeGeneration = c.notices.Generation()
 	_, transcriptSelected := c.selection.ActiveSurface().(chat.SurfaceIdTranscript)
 	loginOpen := c.login != nil

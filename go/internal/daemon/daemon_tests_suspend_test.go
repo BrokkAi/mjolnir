@@ -1054,6 +1054,61 @@ func TestCloseOfParkedOwningChildRollsBackAfterCheckpointOnlyStartFails(t *testi
 	}
 }
 
+// A close that fails inside its lifecycle answers the MCP caller with the
+// reference the persisted public failure carries, so the caller can find
+// the daemon-log entry for the same operation.
+func TestCloseOrchestratorFailureCarriesTheLifecycleReference(t *testing.T) {
+	suspendSkipUnlessUnix(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), suspendTestBound)
+	defer cancel()
+	workspace, err := store.CreateWorkspace("Already quiescent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		parent = "55555555555555555555555555555555"
+		child  = "66666666666666666666666666666666"
+	)
+	parentSession := runtimeTestSession(parent, workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parentSession)
+	record := runtimeTestSession(child, workspace.ID, core.SessionStateParked)
+	root := core.ShortTempDir(t)
+	workerRoot := filepath.Join(root, child)
+	if err := os.Mkdir(workerRoot, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	record.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	project := filepath.Join(root, "project")
+	if err := os.Mkdir(project, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	record.ProjectDirectory = &project
+	resumeRegisterSubagent(t, &record, runtimeTestSubagent(child, parent), true)
+	// Fail before spawning any worker, while attempting to read the installed launch.
+	if err := os.WriteFile(filepath.Join(workerRoot, "launch.json"), []byte("{"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	if _, err := state.closeOrchestrator(ctx, child); err == nil {
+		t.Fatal("closing a parked child with an unreadable launch succeeded")
+	} else {
+		text := errorChainText(err)
+		if !strings.Contains(text, core.CloseFailurePrefix) {
+			t.Fatalf("the close failure %q lacks the public prefix %q", text, core.CloseFailurePrefix)
+		}
+		if !strings.Contains(text, "Reference lifecycle-") {
+			t.Fatalf("the close failure %q lacks the lifecycle reference", text)
+		}
+		if strings.Count(text, "Reference lifecycle-") != 1 {
+			t.Fatalf("the close failure %q repeats the lifecycle reference", text)
+		}
+	}
+}
+
 // Hard-won: #1765: an owning Error session must reserve its live worker before suspension.
 func TestSuspendErrorOwnerRefusesLiveMonitor(t *testing.T) {
 	atomicSuspendStandInCase(t, "error-monitor")

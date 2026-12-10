@@ -2566,11 +2566,11 @@ func DriveReviewer(ctx context.Context, relay *RelayClient, role *string, action
 	}
 	switch action := action.(type) {
 	case client.ReviewerActionCaptureDelta:
-		repositories, err := relay.CaptureReviewDelta(ctx, role, action.Repositories, action.DefaultBase)
+		capture, err := relay.CaptureReviewDelta(ctx, role, action.Repositories, action.DefaultBase, action.ChainHeads)
 		if err != nil {
 			return nil, err
 		}
-		return client.ReviewerOutcomeDelta{Repositories: repositories}, nil
+		return client.ReviewerOutcomeDelta{Repositories: capture.Repositories, LandedRoots: capture.LandedRoots}, nil
 	case client.ReviewerActionRecordReviewed:
 		if err := relay.RecordReviewed(ctx, role, trees(action.Trees), action.Stacked); err != nil {
 			return nil, err

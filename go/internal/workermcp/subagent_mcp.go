@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -73,6 +74,8 @@ func unansweredAdvice(action core.SubagentToolAction) string {
 		return handbackUnansweredAdvice
 	case core.SubagentToolActionFetch:
 		return "The fetch is safe to repeat; call fetch again for its result."
+	case core.SubagentToolActionReadRemote:
+		return "The read is safe to repeat; call read_remote again for its result."
 	case core.SubagentToolActionRequestReview:
 		return reviewUnansweredAdvice
 	default:
@@ -159,7 +162,9 @@ const ReplyTimeout = 120 * time.Second
 // then spawned the replacement child stacked both process trees inside one
 // container until it ran out of process slots (#1087). So say what is true
 // - the close may still be running - and name the one tool that can observe
-// the child being gone.
+// the child being gone. The reply carries no lifecycle reference: that is
+// minted daemon-side when the close is admitted, and by definition no
+// daemon answer has come back on this path to carry it.
 func stillClosingReply(requestID, childSessionID, reason string) jsonvalue.Object {
 	return subagentObject(
 		"request_id", requestID,
@@ -168,6 +173,23 @@ func stillClosingReply(requestID, childSessionID, reason string) jsonvalue.Objec
 		"status", "still_closing",
 		"note", reason,
 		"next_action", "Use list_agents to observe all of your children. This child may remain in state stopping until teardown reaches stopped. Do not spawn a replacement child before then.",
+	)
+}
+
+// dryRunUnansweredReply is the answer to a dry-run close preview Mjolnir
+// has not answered within the call's budget. A dry run never stops the
+// child, so the still_closing guidance (wait for the child to stop before
+// spawning a replacement) would leave a parent waiting forever. Say the
+// preview got no answer instead; nothing changed, and asking again is
+// safe because a preview changes nothing.
+func dryRunUnansweredReply(requestID, childSessionID, reason string) jsonvalue.Object {
+	return subagentObject(
+		"request_id", requestID,
+		"child_session_id", childSessionID,
+		"closed", false,
+		"dry_run", true,
+		"status", "dry_run_unanswered",
+		"note", reason+" Nothing was changed: a dry run changes nothing, and the preview may still be computed. Call close with dry_run again to retry.",
 	)
 }
 
@@ -182,6 +204,10 @@ func replyTimeoutFor(_ core.SubagentToolAction, _ *core.HarnessKind) time.Durati
 func unansweredReply(requestID string, action core.SubagentToolAction, waited time.Duration) (any, bool) {
 	seconds := uint64(waited / time.Second)
 	if closing, ok := action.(core.SubagentToolActionCloseAgent); ok {
+		if closing.DryRun {
+			return dryRunUnansweredReply(requestID, closing.ChildSessionID, fmt.Sprintf(
+				"Mjolnir did not answer this dry-run close preview within %d seconds.", seconds)), true
+		}
 		return stillClosingReply(requestID, closing.ChildSessionID, fmt.Sprintf(
 			"Mjolnir did not confirm this close within %d seconds. The close may still be running, so this child is not known to be gone.",
 			seconds)), false
@@ -485,6 +511,7 @@ func (a *listTargetsArgs) UnmarshalJSON(data []byte) error {
 
 type childArgs struct {
 	ChildSessionID string `json:"child_session_id"`
+	DryRun         bool   `json:"dry_run" serde:"default"`
 }
 
 func (a *childArgs) UnmarshalJSON(data []byte) error {
@@ -492,9 +519,12 @@ func (a *childArgs) UnmarshalJSON(data []byte) error {
 	return serdejson.Decode(data, (*plain)(a), serdejson.Options{Deny: true})
 }
 
+// sendMessageArgs names one recipient in SessionID or several in
+// SessionIDs; a call passes exactly one of them.
 type sendMessageArgs struct {
-	SessionID string `json:"session_id"`
-	Message   string `json:"message"`
+	SessionID  *string   `json:"session_id"`
+	SessionIDs *[]string `json:"session_ids"`
+	Message    string    `json:"message"`
 }
 
 func (a *sendMessageArgs) UnmarshalJSON(data []byte) error {
@@ -510,6 +540,19 @@ type fetchArgs struct {
 
 func (a *fetchArgs) UnmarshalJSON(data []byte) error {
 	type plain fetchArgs
+	return serdejson.Decode(data, (*plain)(a), serdejson.Options{Deny: true})
+}
+
+type readRemoteArgs struct {
+	SessionID  string  `json:"session_id"`
+	Path       string  `json:"path"`
+	StartLine  *uint64 `json:"start_line,omitempty"`
+	EndLine    *uint64 `json:"end_line,omitempty"`
+	ByteOffset *uint64 `json:"byte_offset,omitempty"`
+}
+
+func (a *readRemoteArgs) UnmarshalJSON(data []byte) error {
+	type plain readRemoteArgs
 	return serdejson.Decode(data, (*plain)(a), serdejson.Options{Deny: true})
 }
 
@@ -572,6 +615,12 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 			return nil, false, err
 		}
 		action = core.SubagentToolActionFetch{SessionID: args.SessionID, Path: args.Path, Ls: args.Ls}
+	case "read_remote":
+		var args readRemoteArgs
+		if err := json.Unmarshal(arguments, &args); err != nil {
+			return nil, false, err
+		}
+		action = core.SubagentToolActionReadRemote{SessionID: args.SessionID, Path: args.Path, StartLine: args.StartLine, EndLine: args.EndLine, ByteOffset: args.ByteOffset}
 	case "spawn_worker":
 		for _, key := range []string{"files", "context"} {
 			if subagentMCPHasMember(arguments, key) {
@@ -665,13 +714,21 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 		if err := json.Unmarshal(arguments, &args); err != nil {
 			return nil, false, err
 		}
-		action = core.SubagentToolActionSendMessage{ChildSessionID: args.SessionID, Message: args.Message}
+		switch {
+		case args.SessionID != nil && args.SessionIDs != nil:
+			return nil, false, errors.New("pass either `session_id` or `session_ids`, not both")
+		case args.SessionIDs != nil:
+			return sendMessageToEach(socket, *args.SessionIDs, args.Message, progress, budget)
+		case args.SessionID == nil:
+			return nil, false, errors.New("missing field `session_id` (or `session_ids` for several recipients)")
+		}
+		action = core.SubagentToolActionSendMessage{ChildSessionID: *args.SessionID, Message: args.Message}
 	case "close":
 		var args childArgs
 		if err := json.Unmarshal(arguments, &args); err != nil {
 			return nil, false, err
 		}
-		action = core.SubagentToolActionCloseAgent{ChildSessionID: args.ChildSessionID}
+		action = core.SubagentToolActionCloseAgent{ChildSessionID: args.ChildSessionID, DryRun: args.DryRun}
 	case "handback":
 		if reportBudget != nil {
 			if err := reportBudget.check(); err != nil {
@@ -694,12 +751,20 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 // worker's request queue and turns its answer into what the model reads.
 // Both MCP servers use it, so every tool shares one path to the daemon.
 func subagentMCPExecute(socket string, action core.SubagentToolAction, progress *Progress, budget func(core.SubagentToolAction) time.Duration) (any, bool, error) {
+	value, isError, _, err := subagentMCPExecuteNoting(socket, action, progress, budget)
+	return value, isError, err
+}
+
+// subagentMCPExecuteNoting is subagentMCPExecute that also reports refused:
+// the worker's reply said it did not accept the request (`accepted: false`
+// on the reply, which the model-facing answer leaves out), so nothing ran.
+func subagentMCPExecuteNoting(socket string, action core.SubagentToolAction, progress *Progress, budget func(core.SubagentToolAction) time.Duration) (value any, isError, refused bool, err error) {
 	// Each call is its own request. The id keeps the worker's queue and the
 	// daemon from running one request twice; it is never the model's to
 	// set.
 	requestID, err := core.NewSessionID()
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	timeout := budget(action)
 	request := core.SubagentToolRequest{
@@ -709,26 +774,159 @@ func subagentMCPExecute(socket string, action core.SubagentToolAction, progress 
 	}
 	reply, answered, err := send(socket, &request, timeout, progress)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if !answered {
 		value, isError := unansweredReply(requestID, request.Action, timeout)
-		return value, isError, nil
+		return value, isError, false, nil
 	}
+	accepted, _ := subagentMCPGet(reply, "accepted")
+	refused = accepted == false
 	if result, ok := subagentMCPGet(reply, "result"); ok && result != nil {
-		isError := false
 		if flag, ok := subagentMCPGet(result, "is_error"); ok {
 			isError, _ = flag.(bool)
 		}
-		return modelFacing(requestID, result), isError, nil
+		return modelFacing(requestID, result), isError, refused, nil
 	}
 	daemon := daemonContactFromReply(reply)
 	if closing, ok := request.Action.(core.SubagentToolActionCloseAgent); ok {
+		if closing.DryRun {
+			return dryRunUnansweredReply(requestID, closing.ChildSessionID,
+				"Mjolnir took this dry-run close preview but has not answered it, so no preview is available."), true, refused, nil
+		}
 		return stillClosingReply(requestID, closing.ChildSessionID,
-			"Mjolnir took this close but has not confirmed it, so this child is not known to be gone."), false, nil
+			"Mjolnir took this close but has not confirmed it, so this child is not known to be gone."), false, refused, nil
 	}
-	value, isError := pendingReply(requestID, request.Action, daemon)
-	return value, isError, nil
+	value, isError = pendingReply(requestID, request.Action, daemon)
+	return value, isError, refused, nil
+}
+
+// sendMessageToEach sends one message to several sessions. Each recipient
+// gets its own send_message request, exactly as if the model had made one
+// call per recipient: the daemon resolves, refuses, orders and delivers each
+// one on its own, so a refused or slow recipient (a parked child that must
+// restart first) holds back none of the others. The requests run at once.
+//
+// The answer lists every recipient's result in the order given, each the
+// single-recipient answer with `recipient` set to the ID as the caller wrote
+// it. Once the recipients pass validation the call is never a tool error,
+// even when every recipient failed: whether a failed send went out can be
+// unknown (an accepted request whose daemon stopped, a reply lost after
+// delivery), and a call-level error would invite a retry of the whole batch
+// that delivers twice. Each entry says what happened to its recipient.
+func sendMessageToEach(socket string, recipients []string, message string, progress *Progress, budget func(core.SubagentToolAction) time.Duration) (any, bool, error) {
+	if err := checkRecipients(recipients); err != nil {
+		return nil, false, err
+	}
+	type outcome struct {
+		value   any
+		isError bool
+		refused bool
+		err     error
+	}
+	outcomes := make([]outcome, len(recipients))
+	// Progress goes out from this goroutine alone, so the client sees one
+	// rising count for the call rather than one per recipient.
+	quiet := ProgressSilent(progress.Interval())
+	// The worker runs at most SubagentControlRequestSlots control requests
+	// at once and refuses the rest, so a larger batch waits here for its own
+	// earlier sends.
+	slots := make(chan struct{}, core.SubagentControlRequestSlots)
+	var sends sync.WaitGroup
+	for i, recipient := range recipients {
+		sends.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			action := core.SubagentToolActionSendMessage{ChildSessionID: recipient, Message: message}
+			value, isError, refused, err := subagentMCPExecuteNoting(socket, action, quiet, budget)
+			outcomes[i] = outcome{value, isError, refused, err}
+		})
+	}
+	finished := make(chan struct{})
+	go func() {
+		sends.Wait()
+		close(finished)
+	}()
+	started := time.Now()
+	for waiting := true; waiting; {
+		wait := time.NewTimer(progress.Interval())
+		select {
+		case <-finished:
+			wait.Stop()
+			waiting = false
+		case <-wait.C:
+			progress.Notify(uint64(time.Since(started)/time.Second), nil, "Mjolnir is processing this request")
+		}
+	}
+	results := make([]any, 0, len(recipients))
+	for i, outcome := range outcomes {
+		entry := jsonvalue.Object{{Key: "recipient", Value: recipients[i]}}
+		var notSent requestNotSentError
+		if errors.As(outcome.err, &notSent) {
+			entry = append(entry,
+				jsonvalue.Member{Key: "accepted", Value: false},
+				jsonvalue.Member{Key: "error", Value: "Mjolnir was not reached, so this message was not sent; it is safe to resend: " + outcome.err.Error()})
+		} else if outcome.err != nil {
+			// The exchange can fail after the worker delivered the message.
+			entry = append(entry, jsonvalue.Member{Key: "error", Value: "The exchange with Mjolnir failed, so whether this message went out is unknown; do not resend it automatically: " + outcome.err.Error()})
+		} else if answer, isObject := outcome.value.(jsonvalue.Object); isObject {
+			entry = append(entry, answer...)
+		} else {
+			entry = append(entry, jsonvalue.Member{Key: "result", Value: outcome.value})
+		}
+		// Every entry the worker refused says so the same way, so a caller
+		// resends exactly the entries with accepted false.
+		if _, has := entry.Get("accepted"); outcome.refused && !has {
+			entry.Set("accepted", false)
+		}
+		// A refusal in plain text (a full worker queue) carries no `error`
+		// member of its own; every failed entry must have one.
+		if _, has := entry.Get("error"); outcome.isError && !has {
+			text, _ := entry.Get("message")
+			if _, isText := text.(string); !isText {
+				text = "Mjolnir did not take this message."
+			}
+			entry.Set("error", text)
+		}
+		results = append(results, entry)
+	}
+	return subagentObject("results", results), false, nil
+}
+
+// checkRecipients refuses an empty recipient list and overlapping entries.
+// Two entries can name the same session only when one is a prefix of the
+// other (IDs and prefixes match without regard to case); the daemon orders
+// messages by the target as written, so delivering both could reach one
+// session twice. Refusing overlap needs no resolution, and the only other
+// overlapping case is an ambiguous shorter prefix, which fails anyway.
+func checkRecipients(recipients []string) error {
+	if len(recipients) == 0 {
+		return errors.New("`session_ids` cannot be empty")
+	}
+	type key struct {
+		folded string
+		index  int
+	}
+	keys := make([]key, len(recipients))
+	for i, recipient := range recipients {
+		if recipient == "" {
+			return errors.New("`session_ids` cannot contain an empty ID")
+		}
+		keys[i] = key{strings.ToLower(recipient), i}
+	}
+	// In sorted order an entry that is a prefix of a later one is also a
+	// prefix of every entry between them, so checking neighbours finds
+	// every overlap.
+	slices.SortFunc(keys, func(a, b key) int {
+		return cmp.Or(strings.Compare(a.folded, b.folded), cmp.Compare(a.index, b.index))
+	})
+	for i := 1; i < len(keys); i++ {
+		if strings.HasPrefix(keys[i].folded, keys[i-1].folded) {
+			first, second := min(keys[i-1].index, keys[i].index), max(keys[i-1].index, keys[i].index)
+			return fmt.Errorf("`session_ids` entries %s and %s overlap: one is a prefix of the other, so they name the same session or the shorter one is ambiguous. Nothing was sent; drop one or lengthen the shorter prefix", strconv.Quote(recipients[first]), strconv.Quote(recipients[second]))
+		}
+	}
+	return nil
 }
 
 // send sends the request and waits for the worker's answer, reporting
@@ -905,16 +1103,21 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 		case "close":
 			definition = tool(
 				name,
-				"Stop a child by its full ID or unique hexadecimal prefix of at least 8 characters, retaining its conversation. Closing a standalone orchestrator checkpoints tracked commits, discards untracked files, and tears down the container and report directory. A borrowed worker's report directory is kept. Closed children cannot receive messages. If cleanup is pending, use list_agents to confirm the child is stopped before replacing it.",
+				"Stop a child by its full ID or unique hexadecimal prefix of at least 8 characters, retaining its conversation. Closing a standalone orchestrator checkpoints tracked commits, discards untracked files, and tears down the container and report directory. A borrowed worker's report directory is kept. Closed children cannot receive messages. If cleanup is pending, use list_agents to confirm the child is stopped before replacing it. Set dry_run to true to report what a close would do without changing anything: the close route and, when the close takes a new checkpoint, the suspend preflight (untracked files, checkpoint size estimate and blockers).",
 				subagentObject(
 					"type", "object",
-					"properties", subagentObject("child_session_id", subagentObject("type", "string")),
+					"properties", subagentObject(
+						"child_session_id", subagentObject("type", "string"),
+						"dry_run", subagentObject("type", "boolean", "description", "Report what closing this child would do and change nothing."),
+					),
 					"required", []any{"child_session_id"},
 					"additionalProperties", false,
 				),
 			)
 		case "fetch":
 			definition = fetchTool()
+		case "read_remote":
+			definition = readRemoteTool()
 		case "send_message":
 			definition = sendMessageTool()
 		case "handback":
@@ -1021,7 +1224,7 @@ func reviewToolDefinitions() []jsonvalue.Object {
 		),
 		tool(
 			"set_baseline",
-			"Mark commits through `commit` as reviewed, so later reviews cover only later changes. Accepted only for a commit whose tree a review has passed, clean or by override_review. A clean review already does this. Pass `path` for another worktree.",
+			"Mark commits through `commit` as reviewed to advance the review base earlier on an unmerged branch. Commits that land on the remote default branch reset the review chain and declined findings automatically on the next review. Accepted only for a commit whose tree a review has passed, clean or by override_review. A clean review already does this. Pass `path` for another worktree.",
 			subagentObject(
 				"type", "object",
 				"properties", subagentObject(
@@ -1219,17 +1422,37 @@ func runReview(reader io.Reader, writer io.Writer, socket string, harness *core.
 func sendMessageTool() jsonvalue.Object {
 	return tool(
 		"send_message",
-		"Send a message to another Mjolnir session, including managed children, by `session_id`, using its full ID or a unique case-insensitive hexadecimal prefix of at least 8 characters. Mjolnir refuses your own session, an unknown or destroyed target, and a stopped (suspended) target. A parked child is restarted before delivery. The parked child starts a turn and can take tens of seconds. Supported mid-turn harnesses, including OpenAI-backed Codex, deliver to a busy recipient at the next tool boundary without turn cancellation. An idle recipient wakes. When mailbox delivery is unavailable, Mjolnir queues a turn. A session that is still starting accepts the message and queues it until startup ends. If startup fails, you are told the message was not delivered. The response includes the resolved full session ID and delivery timing when the worker reports it. The recipient sees your full session ID and a reply instruction; they can use send_message with that ID or its unique prefix. Do not poll, and do not resend an acknowledged message.",
+		"Send a message to another Mjolnir session, including managed children, by `session_id`, using its full ID or a unique case-insensitive hexadecimal prefix of at least 8 characters. Mjolnir refuses your own session, an unknown or destroyed target, and a stopped (suspended) target. A parked child is restarted before delivery. The parked child starts a turn and can take tens of seconds. Supported mid-turn harnesses, including OpenAI-backed Codex, deliver to a busy recipient at the next tool boundary without turn cancellation. An idle recipient wakes. When mailbox delivery is unavailable, Mjolnir queues a turn. A session that is still starting accepts the message and queues it until startup ends. If startup fails, you are told the message was not delivered. The response includes the resolved full session ID and delivery timing when the worker reports it. The recipient sees your full session ID and a reply instruction; they can use send_message with that ID or its unique prefix. To send the same message to several sessions, pass `session_ids` instead of `session_id`. Mjolnir delivers to each recipient separately, so one refused recipient does not stop the others, and returns `results` in the order given, each with `recipient` and that recipient's answer or `error`. The call itself is not marked as an error when recipients fail, so check every entry in `results` and resend only to a recipient whose entry has `accepted: false`. Do not poll, and do not resend an acknowledged message.",
 		subagentObject(
 			"type", "object",
 			"properties", subagentObject(
-				"session_id", subagentObject("type", "string", "description", "Full ID or unique case-insensitive hexadecimal prefix (at least 8 characters) of a Mjolnir session, including managed children."),
+				"session_id", subagentObject("type", "string", "description", "Full ID or unique case-insensitive hexadecimal prefix (at least 8 characters) of a Mjolnir session, including managed children. Pass this or `session_ids`, not both."),
+				"session_ids", subagentObject("type", "array", "items", subagentObject("type", "string"), "minItems", 1, "description", "Several recipients for the same message, each a full ID or unique prefix as in `session_id`. Name each session once. Pass this or `session_id`, not both."),
 				"message", subagentObject("type", "string"),
 			),
-			"required", []any{"session_id", "message"},
+			"required", []any{"message"},
 			"additionalProperties", false,
 		),
 	)
+}
+
+func readRemoteTool() jsonvalue.Object {
+	return readOnly(tool(
+		"read_remote",
+		"Read a bounded slice of a text file from a Mjolnir session's target, sliced on that target so only the slice crosses. Returns the resolved path, total_lines, the first and last line with returned bytes, content, and truncated; when truncated, next_start_line and next_byte_offset continue the requested range exactly — call again with start_line=next_start_line, byte_offset=next_byte_offset and the same end_line. Each call returns at most 800 lines and 46,080 bytes of content. Prefer read_remote for reading text files, especially a line range of a large file; use fetch to copy a file or directory into your target, for zip archives of directories, and for listings (ls=true). Relative paths resolve in the source session's working directory; absolute paths must lie in its workspace, sub-agent reports or temporary directory. Symlinks cannot escape those boundaries. Directories and binary files are refused; use fetch for those.",
+		subagentObject(
+			"type", "object",
+			"properties", subagentObject(
+				"session_id", subagentObject("type", "string", "description", "Full ID or unique case-insensitive hexadecimal prefix (at least 8 characters) of the source Mjolnir session."),
+				"path", subagentObject("type", "string", "description", "Text file on the source session's target."),
+				"start_line", subagentObject("type", "integer", "minimum", 1, "description", "First line to return, 1-based inclusive. Defaults to 1."),
+				"end_line", subagentObject("type", "integer", "minimum", 1, "description", "Last line to return, 1-based inclusive. Defaults to the end of the file."),
+				"byte_offset", subagentObject("type", "integer", "minimum", 0, "description", "Bytes to skip from the start of start_line, for continuing a truncated read with next_byte_offset. Defaults to 0."),
+			),
+			"required", []any{"session_id", "path"},
+			"additionalProperties", false,
+		),
+	))
 }
 
 func fetchTool() jsonvalue.Object {

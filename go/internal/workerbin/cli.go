@@ -625,6 +625,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var bundle workerCommandBundle
 	var readFile workerCommandReadFile
 	var fetch workerCommandFetch
+	var readLines workerCommandReadLines
 	var storeFetch workerCommandStoreFetch
 	var writeFile workerCommandWriteFile
 	var pushBranch workerCommandPushBranch
@@ -824,6 +825,24 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				flag(flags, &fetch.temp, "temp", "Also allow this machine's temporary directory", false)
 				flag(flags, &fetch.list, "list", "List the path instead of reading it", false)
 			}, func() workerCommand { return fetch }),
+		leaf("read-lines", "Write one bounded text slice of a file, as JSON, to standard output, sliced on this target", false,
+			func(flags *pflag.FlagSet) {
+				path(flags, &readLines.path, "path", "The text file to read")
+				repeated(flags, &readLines.roots, "roots", "root", "A directory the path may resolve inside; repeatable", true)
+				flag(flags, &readLines.temp, "temp", "Also allow this machine's temporary directory", false)
+				addClapArg(flags, clapOptionValue[uint64]{&readLines.startLine, parseClapU64}, clapArgSpec{
+					id: "start_line", long: "start-line", action: clapSet,
+					help: "First line to return, 1-based; defaults to line 1",
+				})
+				addClapArg(flags, clapOptionValue[uint64]{&readLines.endLine, parseClapU64}, clapArgSpec{
+					id: "end_line", long: "end-line", action: clapSet,
+					help: "Last line to return, 1-based inclusive; defaults to the end of the file",
+				})
+				addClapArg(flags, clapOptionValue[uint64]{&readLines.byteOffset, parseClapU64}, clapArgSpec{
+					id: "byte_offset", long: "byte-offset", action: clapSet,
+					help: "Bytes to skip from the start of the start line; defaults to 0",
+				})
+			}, func() workerCommand { return readLines }),
 		leaf("store-fetch", "Save fetched bytes in this target's temporary directory", false,
 			func(flags *pflag.FlagSet) {
 				text(flags, &storeFetch.session, "session", "")

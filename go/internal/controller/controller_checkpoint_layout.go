@@ -90,6 +90,10 @@ func (c *Controller) LiveSyncRepositories(sessionID string, executor core.Comman
 	if err != nil {
 		return nil, err
 	}
+	// The one borrowed fact: the session works in another session's
+	// environment, the same binding suspend routing reads through
+	// OwnsEnvironment.
+	borrowed := owner.ID != sessionID
 	if err := applyCutoffPolicy(layout.Repositories, session, owner); err != nil {
 		return nil, err
 	}
@@ -128,6 +132,7 @@ func (c *Controller) LiveSyncRepositories(sessionID string, executor core.Comman
 			Checkout:       core.Join(layout.WorkspaceRoot, repository.RelativeDestination),
 			Primary:        primary,
 			Managed:        managed,
+			Borrowed:       borrowed,
 			OriginOverride: originOverride,
 			AcceptedOrigin: core.AcceptedOrigin{},
 			Cutoff:         cutoff,

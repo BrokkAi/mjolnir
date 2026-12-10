@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -296,6 +298,106 @@ func TestFileInjectionStreamsLargeStdinWhileDrainingWorkerOutput(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(interrupted, "nested", "input.bin")); err == nil {
 		t.Fatal("an interrupted upload must not publish a partial file")
+	}
+}
+
+func TestReadLinesCommandLineParsesTheRange(t *testing.T) {
+	parsed, err := parseCli([]string{
+		"hel", "worker", "read-lines",
+		"--path", "/w/notes.txt",
+		"--root", "/w",
+		"--root", "/reports",
+		"--temp",
+		"--start-line", "5",
+		"--end-line", "9",
+		"--byte-offset", "2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, ok := parsed.command.(commandWorker)
+	if !ok {
+		t.Fatalf("parsed %#v", parsed.command)
+	}
+	command, ok := worker.command.(workerCommandReadLines)
+	if !ok {
+		t.Fatalf("parsed %#v", worker.command)
+	}
+	if command.path != "/w/notes.txt" || !command.temp ||
+		len(command.roots) != 2 || command.roots[0] != "/w" || command.roots[1] != "/reports" ||
+		command.startLine == nil || *command.startLine != 5 ||
+		command.endLine == nil || *command.endLine != 9 ||
+		command.byteOffset == nil || *command.byteOffset != 2 {
+		t.Fatalf("parsed %#v", command)
+	}
+}
+
+// The real subcommand on a multi-megabyte file writes only the bounded
+// slice to standard output, never the file.
+func TestReadLinesSubcommandReturnsOnlyTheRequestedSlice(t *testing.T) {
+	const (
+		childPath  = "MJ_TEST_READ_LINES_PATH"
+		childRoot  = "MJ_TEST_READ_LINES_ROOT"
+		childStart = "MJ_TEST_READ_LINES_START"
+	)
+	if path, ok := os.LookupEnv(childPath); ok {
+		start, err := strconv.ParseUint(os.Getenv(childStart), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runCommand(context.Background(), commandWorker{workerArgs{command: workerCommandReadLines{
+			path: path, roots: []string{os.Getenv(childRoot)}, startLine: &start,
+		}}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	directory := t.TempDir()
+	var body strings.Builder
+	const totalLines = 50_000
+	for line := 1; line <= totalLines; line++ {
+		fmt.Fprintf(&body, "line %06d %s\n", line, strings.Repeat("x", 60))
+	}
+	path := filepath.Join(directory, "big.txt")
+	if err := os.WriteFile(path, []byte(body.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	output := runSelf(t, t.Name(), nil, map[string]string{
+		childPath: path, childRoot: directory, childStart: "40000",
+	})
+	if output.Status != 0 {
+		t.Fatalf("status %d: stdout %s stderr %s", output.Status, output.Stdout, output.Stderr)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(output.Stdout))
+	var result checkpoint.ReadLinesResult
+	if err := decoder.Decode(&result); err != nil {
+		t.Fatalf("stdout is not one JSON result: %v (%s)", err, output.Stdout)
+	}
+	if wire := int(decoder.InputOffset()); wire > checkpoint.ReadLinesMaxBytes+2048 {
+		t.Fatalf("subcommand wrote %d bytes to stdout, over the cap plus metadata", wire)
+	}
+	// Each line is 73 bytes, so the byte cap binds before the line cap
+	// does, cutting one line part-way.
+	var tail strings.Builder
+	for line := 40_000; line <= totalLines; line++ {
+		fmt.Fprintf(&tail, "line %06d %s\n", line, strings.Repeat("x", 60))
+	}
+	if result.Content != tail.String()[:checkpoint.ReadLinesMaxBytes] {
+		t.Fatalf("content starts %q, want the first %d bytes from line 40000", result.Content[:40], checkpoint.ReadLinesMaxBytes)
+	}
+	const (
+		lineBytes = 73
+		fullLines = checkpoint.ReadLinesMaxBytes / lineBytes
+		cutInLine = checkpoint.ReadLinesMaxBytes % lineBytes
+		cutLine   = 40_000 + fullLines
+	)
+	if result.TotalLines != totalLines || result.StartLine != 40_000 ||
+		result.EndLine != cutLine || !result.Truncated ||
+		result.NextStartLine == nil || *result.NextStartLine != cutLine ||
+		result.NextByteOffset == nil || *result.NextByteOffset != cutInLine {
+		t.Fatalf("result = %+v", result)
 	}
 }
 

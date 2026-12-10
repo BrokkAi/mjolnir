@@ -211,7 +211,7 @@ func TestTheOracleIsHiddenFromThePrimarysOrdinaryChildTools(t *testing.T) {
 	for _, spec := range []struct {
 		name   string
 		action core.SubagentToolAction
-	}{{"send_message", core.SubagentToolActionSendMessage{ChildSessionID: "oracle-1", Message: "hello"}}, {"close", core.SubagentToolActionCloseAgent{ChildSessionID: "oracle-1"}}, {"fetch", core.SubagentToolActionFetch{SessionID: "oracle-1", Path: "notes.md"}}} {
+	}{{"send_message", core.SubagentToolActionSendMessage{ChildSessionID: "oracle-1", Message: "hello"}}, {"close", core.SubagentToolActionCloseAgent{ChildSessionID: "oracle-1"}}, {"fetch", core.SubagentToolActionFetch{SessionID: "oracle-1", Path: "notes.md"}}, {"read_remote", core.SubagentToolActionReadRemote{SessionID: "oracle-1", Path: "notes.md"}}} {
 		answer := call("hidden-"+spec.name, spec.action)
 		if !answer.IsError || (!strings.Contains(answer.Message, "does not exist") && !strings.Contains(answer.Message, "does not belong")) {
 			t.Fatalf("%s = %#v", spec.name, answer)

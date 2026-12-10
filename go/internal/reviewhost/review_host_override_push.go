@@ -145,8 +145,17 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 	}
 
 	// Keep pending findings until the worker ref is recorded. A retry can
-	// safely repeat either write after a crash.
-	if err := link.AskSaved(ctx, OperationRequestDeclineFindings{Overrides: overrides}); err != nil {
+	// safely repeat either write after a crash. The recaptured heads keep the
+	// chain's landing check current when an amend changed only the message.
+	headCommits := map[string]string{}
+	for _, delta := range deltas {
+		if delta.HeadCommit != nil && *delta.HeadCommit != "" {
+			headCommits[delta.Root] = *delta.HeadCommit
+		} else if pair, held := findings.Trees[delta.Root]; held && pair[1] != "" {
+			headCommits[delta.Root] = pair[1]
+		}
+	}
+	if err := link.AskSaved(ctx, OperationRequestDeclineFindings{Overrides: overrides, HeadCommits: headCommits}); err != nil {
 		return nil, err
 	}
 
@@ -177,8 +186,11 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 			{Key: "head_commit", Value: pair[1]},
 		})
 	}
-	message := "The findings are recorded as declined. You may push these commits. The review base is unchanged: later reviews still cover this change and are told not to report the declined findings again. Call set_baseline (named set_review_baseline in sessions started before it was renamed) with a reviewed commit to move the base."
-	if baseMoved {
+	message := "The findings are recorded as declined. You may push these commits. The review base is unchanged: later reviews still cover this change and are told not to report the declined findings again. Landing these commits on the remote default branch resets the review chain and declined findings automatically on the next review. To advance the base earlier on an unmerged branch, call set_baseline (named set_review_baseline in sessions started before it was renamed) with a reviewed commit."
+	if protocol < core.RelayReviewLandingProtocol {
+		message = "The findings are recorded as declined. You may push these commits. The review base is unchanged: later reviews still cover this change and are told not to report the declined findings again. Call set_baseline (named set_review_baseline in sessions started before it was renamed) with a reviewed commit to move the base."
+	}
+	if protocol < core.RelayReviewBaseProtocol {
 		message = "The findings are recorded as declined. You may push these commits. This session's worker is older than this feature, so the review base moved to these commits: later reviews cover only later changes. Restart the session to get the new behaviour."
 	}
 	return jsonvalue.Object{
