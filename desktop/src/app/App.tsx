@@ -14,6 +14,7 @@ import { CommandPalette, StatusBar, TitleBar } from './Chrome';
 import { Conversation, useSplitConversation } from './Conversation';
 import { rank } from './model';
 import { ConnectionsDialog, isPageRoute, Page } from './Pages';
+import { openSessionMenuFromHeader, SessionMenuHost } from './SessionMenu';
 import { Sidebar, visibleSessionIds } from './Sidebar';
 import { SidePanel } from './SidePanel';
 import { useDesktop, useFocusedSessionId } from './store';
@@ -88,6 +89,12 @@ function useShortcuts(): void {
       if (key === 'n') {
         event.preventDefault();
         runCommand('new-session');
+        return;
+      }
+      if (key === '.') {
+        // The menu of the session in the focused pane, as on the terminal dashboard.
+        const current = desktop.focused === 'split' && desktop.splitId ? desktop.splitId : ui.route.name === 'conversation' ? ui.route.sessionId : null;
+        if (current && openSessionMenuFromHeader(current)) event.preventDefault();
         return;
       }
       if (key === 'j' || key === 'k') {
@@ -350,6 +357,7 @@ export function App() {
         )}
       </div>
       <StatusBar onConnections={() => setConnectionsOpen(true)} />
+      <SessionMenuHost />
       <SessionActionModal />
       <ToastContainer />
       {paletteOpen && <CommandPalette onConnections={() => setConnectionsOpen(true)} />}
