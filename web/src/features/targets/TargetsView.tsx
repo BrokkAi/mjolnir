@@ -5,6 +5,7 @@ import {
   Cpu,
   HardDrive,
   MemoryStick,
+  Plus,
   RefreshCw,
   Server,
   ShieldAlert,
@@ -20,6 +21,7 @@ import type {
   ViewerTargetStorage,
 } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
+import { useUiStore } from '../../stores/useUiStore';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type TargetsViewProps = Record<string, never>;
@@ -469,6 +471,7 @@ function AvailabilityNotes() {
 export default function TargetsView(_props: TargetsViewProps) {
   const meta = useSessionStore(state => state.meta);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
+  const navigate = useUiStore(state => state.navigate);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -513,16 +516,32 @@ export default function TargetsView(_props: TargetsViewProps) {
             {targets.length} target{targets.length === 1 ? '' : 's'} · {counts.available} available
             {counts.missing > 0 ? ` · ${counts.missing} missing` : ''}
           </p>
+          <p className="mt-1 max-w-prose text-xs text-muted">
+            Sessions run on this computer or on any machine you can SSH to, directly or in its Podman or Docker.
+            Adding a machine lists what it can run here.
+          </p>
         </div>
-        <button
-          type="button"
-          disabled={busy === 'check'}
-          onClick={() => void run('check', { action: 'check-availability' })}
-          className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-3 text-sm font-semibold text-accent-fg disabled:opacity-50"
-        >
-          <RefreshCw className={`size-4 ${busy === 'check' ? 'animate-spin' : ''}`} aria-hidden />
-          Check availability
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* The list shows only where a session can run today, so the way
+              to put another computer on it sits beside the list. */}
+          <button
+            type="button"
+            onClick={() => navigate({ name: 'settings', path: ['machines'] })}
+            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-line px-3 text-sm font-semibold text-fg hover:bg-raised"
+          >
+            <Plus className="size-4" aria-hidden />
+            Add machine
+          </button>
+          <button
+            type="button"
+            disabled={busy === 'check'}
+            onClick={() => void run('check', { action: 'check-availability' })}
+            className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-3 text-sm font-semibold text-accent-fg disabled:opacity-50"
+          >
+            <RefreshCw className={`size-4 ${busy === 'check' ? 'animate-spin' : ''}`} aria-hidden />
+            Check availability
+          </button>
+        </div>
       </header>
 
       {error && (

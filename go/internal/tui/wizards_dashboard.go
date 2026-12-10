@@ -57,7 +57,7 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 		}
 		form.SetRowEnabled(WizardControlTargetList, rows)
 		declareResourceControls(form, targetResources(dashboard, wizard))
-		declareWizardButtons(form, wizard.HasBack(), enabled)
+		declareWizardButtons(form, wizard.HasBack(), enabled, WizardControlAddMachine)
 	case WizardStepLaunching:
 		form.DeclareWithEnabled(WizardControlCancel, chat.ControlKindButton{}, true)
 		if _, failed := wizard.LaunchError(); failed {
@@ -84,10 +84,16 @@ func invalidateMovePreparation(wizard *ResumeWizard) {
 	}
 }
 
-func declareWizardButtons(form *chat.Dialog[WizardControl], hasBack bool, nextEnabled bool) {
+// declareWizardButtons declares a picker step's action row in the order it
+// is drawn, which is the order Tab walks it: Cancel, Back, the step's own
+// secondary actions, then Next.
+func declareWizardButtons(form *chat.Dialog[WizardControl], hasBack bool, nextEnabled bool, secondary ...WizardControl) {
 	form.DeclareWithEnabled(WizardControlCancel, chat.ControlKindButton{}, true)
 	if hasBack {
 		form.DeclareWithEnabled(WizardControlBack, chat.ControlKindButton{}, true)
+	}
+	for _, id := range secondary {
+		form.DeclareWithEnabled(id, chat.ControlKindButton{}, true)
 	}
 	form.DeclareActions([]chat.DialogAction[WizardControl]{
 		{ID: WizardControlCancel, Label: "Cancel", Role: chat.ActionRoleCancel, Enabled: true},
@@ -289,6 +295,9 @@ func (d *DashboardState) activateWizardControl(wizard WizardDraft, id WizardCont
 	if id == WizardControlCancel {
 		d.CancelModal()
 		return DashboardActionNone{}
+	}
+	if id == WizardControlAddMachine && wizard.Step() == WizardStepTarget {
+		return d.addMachineFromWizard(wizard)
 	}
 
 	if wizard.Step() == WizardStepMounts {

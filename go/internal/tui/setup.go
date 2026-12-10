@@ -396,6 +396,12 @@ type SetupDialog struct {
 	// configuration. A profile added in this draft has no entry on disk for
 	// `mj login --profile` to find.
 	savedProfiles map[string]struct{}
+	// openedMachines are the machines the configuration had when this
+	// Settings opened, so a save can tell which ones it added. Unlike the
+	// saved profile shapes it is never refreshed: the runtime feed may
+	// install the saved configuration before the save is acknowledged, and
+	// the dashboard's own copy would then already hold the new machine.
+	openedMachines map[core.MachineID]struct{}
 	// savedProfileValues is the saved, expanded value of each profile. Sign
 	// in targets the file on disk, so it is only offered while the draft
 	// still matches that shape.
@@ -575,8 +581,13 @@ func newSetupDialog(config *core.Config) *SetupDialog {
 	for id := range config.Profiles {
 		savedProfiles[id] = struct{}{}
 	}
+	openedMachines := make(map[core.MachineID]struct{}, len(config.Machines))
+	for id := range config.Machines {
+		openedMachines[id] = struct{}{}
+	}
 	preferred := preferredSize(draft)
 	dialog := &SetupDialog{
+		openedMachines:        openedMachines,
 		guardianStats:         GuardianStatsStateIdle{},
 		generation:            setupNextGeneration.Add(1),
 		original:              setupValueDisplay(original),
