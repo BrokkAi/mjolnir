@@ -129,7 +129,7 @@ cola siguen en ejecución. En la TUI, usa `prefix+q`; ejecutar `mj` más tarde v
 
 **Suspender la sesión…** (`prefix+shift+x`) conserva la sesión lógica. Una
 suspensión normal registra su intención,
-crea o reutiliza de forma segura un archivo verificado, cierra y sella la retransmisión en la
+crea o reutiliza de forma segura un archivo verificado, cierra y sella el relay en la
 frontera capturada, y solo entonces elimina el destino gestionado exacto. Si un
 punto de control falla, la suspensión falla sin destruir nada y se puede reintentar. Un reinicio
 del controlador puede continuar una transición de cierre registrada previamente.
@@ -173,14 +173,14 @@ El tamaño de los recursos se hereda del origen salvo que quien hace la llamada 
 explícitamente; los directorios adjuntos permanecen fijados al espacio de trabajo. Un traslado cancelado o
 fallido que conserva un punto de control se muestra con Reintentar el traslado y Reanudar con la
 configuración anterior. Si la admisión en la cola ya había comenzado, la recuperación conserva el mismo
-destino duradero y la misma elección de cola, y se niega a volver a reproducir en una retransmisión
+destino duradero y la misma elección de cola, y se niega a volver a reproducir en un relay
 de reemplazo.
 
 Cuando se selecciona el mismo harness, Mjolnir restaura su estado de sesión nativo incluido en la
 lista de permitidos y verifica que se abrió la sesión nativa esperada. Cuando el
 harness cambia, Mjolnir inicia una nueva sesión nativa y genera, a partir de la transcripción
 canónica, un traspaso de tamaño limitado y sin herramientas. El trabajo en cola que
-elijas conservar se vuelve a reproducir en la nueva retransmisión.
+elijas conservar se vuelve a reproducir en el nuevo relay.
 
 **Requisitos del traspaso entre harness.**
 
@@ -227,7 +227,7 @@ Los comandos de sesión y las pantallas de confirmación se tratan en
 | La TUI se desconecta o se cierra el navegador | El worker, el harness y la cola duradera continúan |
 | `mj daemon stop` o reinicio del controlador | Los workers de destino desconectados continúan; un nuevo daemon se vuelve a conectar y se pone al día a partir de sus diarios |
 | El host del controlador no está disponible | Los workers remotos pueden continuar el trabajo que ya está en cola; los destinos locales siguen dependiendo de que ese host siga activo |
-| El proceso del worker muere o deja de responder | Mjolnir lo diagnostica, reinicia un worker confirmado como muerto o que no responde, y recupera el estado de retransmisión a partir de su instantánea y su diario en el destino |
+| El proceso del worker muere o deja de responder | Mjolnir lo diagnostica, reinicia un worker confirmado como muerto o que no responde, y recupera el estado de relay a partir de su instantánea y su diario en el destino |
 | Se pierde el destino | Reanudar solo puede recuperar mediante el archivo verificado más reciente del lado del controlador |
 | El estado del controlador pierde la pista de un destino gestionado que sigue en ejecución | `mj recover scan` puede encontrar el huérfano y `mj recover adopt` puede volver a agregarlo |
 
@@ -282,7 +282,7 @@ sin actividad conserva su worker actual en lugar de sacrificar trabajo activo. L
 fallidas se reintentan con una espera progresiva acotada. La siguiente reanudación de una sesión detenida siempre
 aprovisiona un destino nuevo e instala el worker capturado por el daemon.
 
-Los protocolos de retransmisión y los esquemas de archivo tienen versiones. Una compilación que no puede entender
+Los protocolos de relay y los esquemas de archivo tienen versiones. Una compilación que no puede entender
 con seguridad un formato almacenado informa de un error de compatibilidad explícito en lugar de
 intentar una conversión parcial. Mantén el controlador actualizado antes de confiar en
 un archivo de larga duración para la recuperación ante desastres.

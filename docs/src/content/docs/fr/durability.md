@@ -16,13 +16,13 @@ cible d'origine et le stockage de son worker existent encore.
 ## Le journal côté cible
 
 Chaque worker de session détient, sur sa cible, un journal d'événements ordonné en ajout seul et un
-instantané opérationnel compact. Les commandes et les observations y deviennent durables
+snapshot opérationnel compact. Les commandes et les observations y deviennent durables
 avant que le worker n'en accuse réception. Cela inclut les prompts en file d'attente : un
 prompt accepté derrière un tour actif ne dépend donc pas d'un terminal ou d'une connexion
 web ouverts.
 
 Les enregistrements du journal portent un numéro d'ordre et une empreinte de leur contenu. Au démarrage, le worker
-charge son instantané durable, valide et rejoue uniquement la queue de crash bornée
+charge son snapshot durable, valide et rejoue uniquement la queue de crash bornée
 qui le suit, et sert l'historique plus ancien à partir des segments du journal lorsque le
 contrôleur le demande. Les enregistrements actuels de Mjolnir 2 sont autodescriptifs : l'empreinte
 de chaque enregistrement vérifie cet enregistrement, tandis que des frontières ordonnées prouvent quel préfixe exact un
@@ -224,7 +224,7 @@ Les commandes de session et les écrans de confirmation sont décrits dans
 | La TUI se détache ou le navigateur se ferme | Le worker, le harness et la file d'attente durable continuent |
 | `mj daemon stop` ou redémarrage du contrôleur | Les workers des cibles détachés continuent ; un nouveau démon se reconnecte et rattrape son retard à partir de leurs journaux |
 | L'hôte du contrôleur est indisponible | Les workers distants peuvent poursuivre le travail déjà en file d'attente ; les cibles locales dépendent toujours du maintien de cet hôte en fonctionnement |
-| Le processus du worker meurt ou ne répond plus | Mjolnir le diagnostique, redémarre un worker dont la mort ou l'absence de réponse est confirmée, et récupère l'état du relais à partir de l'instantané et du journal présents sur la cible |
+| Le processus du worker meurt ou ne répond plus | Mjolnir le diagnostique, redémarre un worker dont la mort ou l'absence de réponse est confirmée, et récupère l'état du relais à partir du snapshot et du journal présents sur la cible |
 | La cible est perdue | La reprise ne peut récupérer qu'à partir de l'archive vérifiée la plus récente côté contrôleur |
 | L'état du contrôleur perd la trace d'une cible gérée toujours en cours d'exécution | `mj recover scan` peut trouver l'orpheline et `mj recover adopt` peut la réintégrer |
 

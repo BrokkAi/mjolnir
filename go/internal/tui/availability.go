@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -104,7 +105,7 @@ func (d *DashboardState) targetUnavailable(id string) (string, bool) {
 	if line, ok := d.targetMissingLine(id); ok {
 		return line, true
 	}
-	return id + " is not available.", true
+	return l10n.F("%s is not available.", id), true
 }
 
 func (d *DashboardState) targetOffered(id string) bool {
@@ -212,7 +213,7 @@ func (d *DashboardState) missingProfilesNotice() (string, bool) {
 	if len(lines) == 0 {
 		return "", false
 	}
-	return "No profile is available here. " + strings.Join(lines, " "), true
+	return l10n.F("No profile is available here. %s", strings.Join(lines, " ")), true
 }
 
 // missingProfileLines is the line under a profile list for each enabled
@@ -458,16 +459,16 @@ func (d *DashboardState) closeWizardWithoutChoices(profileID *string, targetID s
 	var reason string
 	switch {
 	case profileID != nil && noProfiles:
-		reason = "No profile is available here."
+		reason = l10n.T("No profile is available here.")
 		if missing, ok := d.profileMissing(*profileID); ok {
-			reason = fmt.Sprintf("No profile is available here. %s: %s", *profileID, missing)
+			reason = l10n.F("No profile is available here. %s: %s", *profileID, missing)
 		}
 	case noProfiles:
-		reason = "No profile is available here."
+		reason = l10n.T("No profile is available here.")
 	default:
-		reason = "No runtime is available here."
+		reason = l10n.T("No runtime is available here.")
 		if missing, ok := d.targetMissingLine(targetID); ok {
-			reason = fmt.Sprintf("No runtime is available here. %s: %s", targetID, missing)
+			reason = l10n.F("No runtime is available here. %s: %s", targetID, missing)
 		}
 	}
 	d.mode = ModeDashboard{}
@@ -486,9 +487,9 @@ func (d *DashboardState) reportWizardChoiceGone(step WizardStep, profileID strin
 		reason, known = d.targetMissingLine(targetID)
 	}
 	if known {
-		d.SetFailureNotice(fmt.Sprintf("%s is no longer available: %s", id, reason))
+		d.SetFailureNotice(l10n.F("%s is no longer available: %s", id, reason))
 	} else {
-		d.SetFailureNotice(fmt.Sprintf("%s is no longer available.", id))
+		d.SetFailureNotice(l10n.F("%s is no longer available.", id))
 	}
 }
 

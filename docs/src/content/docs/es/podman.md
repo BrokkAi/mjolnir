@@ -288,7 +288,7 @@ grep -E "^$(id -un):" /etc/subgid
 
 Si alguno de los comandos no produce salida, un administrador debe asignar un rango sin usar.
 En una máquina nueva en la que `100000-165535` no esté ya asignado, este comando
-crea un rango de 65,536 ID para el usuario actual:
+crea un rango de 65 536 ID para el usuario actual:
 
 ```console
 sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USER"

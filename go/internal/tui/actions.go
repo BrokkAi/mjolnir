@@ -2065,7 +2065,7 @@ func notificationClearAvailable(dashboard *DashboardState) Availability {
 		return AvailabilityHidden{}
 	}
 	if entries[0].decision.Suspended {
-		return AvailabilityBlocked{Reason: decisionSuspendedHint}
+		return AvailabilityBlocked{Reason: l10n.T(decisionSuspendedHint)}
 	}
 	if dashboard.decisionBlocked(entries[0].decision) {
 		return AvailabilityHidden{}

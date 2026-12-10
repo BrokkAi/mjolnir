@@ -313,8 +313,8 @@ title = true
 
 | Campo | Tipo TOML | Padrão | Comportamento |
 | --- | --- | --- | --- |
-| `mode` | `"off"`, `"terminal"` ou `"system"` | `"terminal"` | `terminal` toca o sino do terminal, que chega até você por SSH e por multiplexadores. `system` também publica uma notificação da área de trabalho por meio do `osascript` no macOS, do `notify-send` no Linux ou de uma notificação do PowerShell no Windows. `off` não informa nada. |
-| `bell` | booleano | `true` | Se cada notificação toca o sino do terminal. Desative-o com `mode = "system"` para ter notificações da área de trabalho silenciosas. |
+| `mode` | `"off"`, `"terminal"` ou `"system"` | `"terminal"` | `terminal` emite o sinal sonoro do terminal, que chega até você por SSH e por multiplexadores. `system` também publica uma notificação da área de trabalho por meio do `osascript` no macOS, do `notify-send` no Linux ou de uma notificação do PowerShell no Windows. `off` não informa nada. |
+| `bell` | booleano | `true` | Se cada notificação emite o sinal sonoro do terminal. Desative-o com `mode = "system"` para ter notificações da área de trabalho silenciosas. |
 | `delay_seconds` | inteiro | `2` | Por quanto tempo uma sessão precisa continuar precisando de você antes de ser informada, para que uma pergunta que o próprio agente responde fique em silêncio. |
 | `title` | booleano | `true` | Manter o título da janela do terminal mostrando as contagens, por exemplo `mj · 2 waiting · 1 unread`, independentemente de `mode`. |
 
@@ -481,7 +481,7 @@ exatamente o que cada solicitação envia e para onde.
 Com `enabled = false`:
 
 - Os workers não classificam os turnos. Um turno termina quando o harness o
-  encerra. Um turno que fica em silêncio enquanto o agente espera por uma
+  encerra. Um turno que fica inativo enquanto o agente espera por uma
   resposta continua **Trabalhando** até que o harness informe o fim do turno, e,
   depois de uma resposta, o estado da sessão segue os relatórios de tarefas em
   segundo plano do próprio harness.
@@ -569,7 +569,7 @@ Uma sessão do Claude, Codex, DSH ou OpenCode pode usar a ferramenta
 Nativos ou Mjolnir. Nativos usa a delegação do próprio harness. O OpenCode
 recebe as ferramentas como `mj-agents_spawn` e assim por diante, fica sabendo
 dos filhos concluídos no fim do turno dele (ele não tem
-direcionamento) e perde a própria ferramenta `subagent`, a menos que a escolha
+redirecionamento) e perde a própria ferramenta `subagent`, a menos que a escolha
 seja Nativos. O ambiente de execução do DSH tem subagentes próprios: o Mjolnir
 remove os plugins deles, a menos que a escolha seja Nativos, de modo que uma
 sessão Mjolnir ou Nenhum não tem uma segunda árvore de delegação. O Mjolnir
@@ -627,7 +627,7 @@ execuções operacionais em várias etapas ou solução de problemas, diagnósti
 ambíguos, escolhas de design e trabalho com alto risco de bugs sutis. Escolha
 pelo escopo e pelas ramificações. Com apenas a escolha simples configurada, o
 `spawn_worker` omite `task_type`, e todos os filhos usam essa
-escolha. O pai delega o trabalho delimitado e cuida ele mesmo do trabalho mais
+escolha. A sessão principal delega o trabalho delimitado e cuida ela mesma do trabalho mais
 complexo. O Mjolnir escolhe o perfil ativado que oferece o modelo e o esforço
 desse tipo de tarefa com a maior folga de cota, ponderada pelos horários de
 renovação.
@@ -666,7 +666,7 @@ um aviso.
 | `straightforward` | tabela ou array de tabelas | não | vazio | Escolhas de modelo e de esforço opcional para o trabalho simples. |
 | `subtle` | tabela ou array de tabelas | não | vazio | Escolhas de modelo e de esforço opcional para o trabalho sutil. |
 | `oracle` | tabela ou array de tabelas | não | vazio | Escolhas de modelo e de esforço opcional para o oráculo somente leitura. |
-| `max_concurrent` | inteiro | não | `8` | Entre `1` e `64` vagas. Os workers ativos que compartilham um ambiente contam para o dono dele. Cada orquestrador ativo com ambiente próprio usa uma vaga sob o pai dele, e os workers dele contam para o limite do próprio orquestrador. Os workers ativos ociosos ocupam uma vaga. [Subagentes estacionados](/pt-br/sessions/#subagentes-estacionados), revisores e oráculos não contam. |
+| `max_concurrent` | inteiro | não | `8` | Entre `1` e `64` vagas. Os workers ativos que compartilham um ambiente contam para o dono dele. Cada orquestrador ativo com ambiente próprio usa uma vaga sob a sessão principal dele, e os workers dele contam para o limite do próprio orquestrador. Os workers ativos ociosos ocupam uma vaga. [Subagentes em repouso](/pt-br/sessions/#subagentes-em-repouso), revisores e oráculos não contam. |
 
 Um arquivo de configuração gravado antes de existir a escolha por sessão ainda
 pode ter uma chave `enabled` aqui. Ela é lida e ignorada, e um salvamento a
@@ -682,17 +682,17 @@ limite para um único modelo, como um limite semanal do Fable, conta apenas para
 esse modelo. Um perfil cobrado por uso conta como exatamente no ritmo, de modo
 que uma assinatura com cota sobrando vem primeiro. Um perfil sem cota restante
 e, depois dele, um sem relatório de cota vêm por último.
-Em caso de empate, o próprio perfil do pai vence. O `mj doctor` mostra, para
+Em caso de empate, o próprio perfil da sessão principal vence. O `mj doctor` mostra, para
 cada perfil, de onde vem a cota dele e que os subagentes podem usá-la.
 
-Um subagente termina a tarefa devolvendo o relatório à sessão que o iniciou.
+Um subagente termina a tarefa entregando o relatório à sessão que o iniciou.
 Suspender essa sessão para os subagentes dela e os remove, sem uma cópia de
-recuperação própria deles; somente a sessão pai é salva.
-O Mjolnir avisa quando um subagente ainda não fez a devolução, porque o trabalho
+recuperação própria deles; somente a sessão principal é salva.
+O Mjolnir avisa quando um subagente ainda não entregou o relatório, porque o trabalho
 que ele não relatou é perdido. A conversa de cada subagente parado continua
-pesquisável pelo Histórico de sessões (`mj sessions --session <id>`). Quando o
-pai é retomado, o agente dele é informado sobre quais subagentes foram parados
-e se cada um tinha feito a devolução, para que possa iniciá-los novamente se
+pesquisável pelo Histórico de sessões (`mj sessions --session <id>`). Quando a
+sessão principal é retomada, o agente dela é informado sobre quais subagentes foram parados
+e se cada um tinha entregado o relatório, para que possa iniciá-los novamente se
 ainda precisar do trabalho deles. Consulte
 [Sessões](/pt-br/sessions/#subagentes-e-suspensão).
 
@@ -858,8 +858,8 @@ Use `mj new --no-github-credentials` para negar a autenticação do GitHub a uma
 sessão e a todos os filhos dela no Mjolnir, incluindo oráculos e revisores. O
 payload de criação da API e a ferramenta `spawn_worker` dos filhos aceitam
 `no_github_credentials: true`.
-Um filho também pode recusar individualmente; ele não pode desfazer a recusa do
-pai.
+Um filho também pode recusar individualmente; ele não pode desfazer a recusa da
+sessão principal.
 Essa escolha é salva com a sessão e sobrevive a reinicializações, retomadas e a
 Mover.
 `--no-github-events` controla de forma independente a entrega do observador.
@@ -879,7 +879,7 @@ repositórios públicos e os dados da API ainda podem ser lidos de forma anônim
 Um destino bare compartilha os arquivos legíveis da conta Unix; essa
 configuração não isola o sistema de arquivos nem impede o uso deliberado de
 outras credenciais nessa conta. Um filho também compartilha o sistema de
-arquivos do pai.
+arquivos da sessão principal.
 O daemon ainda pode autenticar o próprio provisionamento de repositórios sem
 passar a credencial ao worker.
 
@@ -1369,7 +1369,7 @@ EXAMPLE = "value"
 ```
 
 Todos os campos comuns de contêiner são aceitos, e `workspace_storage` aceita
-as três variantes do Podman. Um destino Podman local executa o Podman rootless
+as três variantes do Podman. Um destino Podman local executa o Podman sem root
 no Linux, incluindo o WSL2. No macOS, use o Docker ou o Apple container. Em uma
 máquina SSH Linux, o contêiner e qualquer volume do espaço de trabalho ficam
 nesse host, de modo que as origens dos diretórios complementares são caminhos

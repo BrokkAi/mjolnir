@@ -110,7 +110,7 @@ Node más antiguo no afecta al harness.
 ## El espacio de trabajo y los archivos propios de Mjolnir
 
 Las sesiones trabajan bajo `/workspace`. Por separado, Mjolnir escribe su propio binario
-de retransmisión de la sesión y una copia preparada y filtrada por lista de permitidos del perfil del harness
+de relay de la sesión y una copia preparada y filtrada por lista de permitidos del perfil del harness
 (credenciales, configuración, skills y similares) bajo `/var/lib/hel/` dentro del
 contenedor; por ejemplo, `/var/lib/hel/workers/<session-id>` y
 `/var/lib/hel/profiles/<session-id>`.

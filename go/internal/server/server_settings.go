@@ -739,7 +739,7 @@ func detectRuntimesSettings(ctx context.Context, state *serverState, settings cl
 	}
 	current, err := client.ConfigFromDraft(restored)
 	if err != nil {
-		return settingsEditResponse{}, apiErrorBadRequest(fmt.Sprintf("Review the settings draft before detecting runtimes: %s", err))
+		return settingsEditResponse{}, apiErrorBadRequest(settings.Localizer().F("Review the settings draft before detecting runtimes: %s", err))
 	}
 	machines := []wiretypes.DaemonPair[core.MachineID, core.Machine]{}
 	for _, id := range slices.Sorted(maps.Keys(current.Machines)) {
@@ -758,13 +758,13 @@ func detectRuntimesSettings(ctx context.Context, state *serverState, settings cl
 		return settingsEditResponse{}, err
 	}
 	draft := cloneValue(incoming)
-	merge, err := client.MergeDetection(&draft, current, detection, nil)
+	merge, err := settings.MergeDetection(&draft, current, detection, nil)
 	if err != nil {
 		return settingsEditResponse{}, apiErrorBadRequest(err.Error())
 	}
-	text := client.DetectionNotice(client.DetectScopeRuntimes, merge, nil, "")
-	if lines := client.RejectedRuntimeLines(merge.Rejected); len(lines) > 0 {
-		text += "\n\nLeft out:\n" + strings.Join(lines, "\n")
+	text := settings.DetectionNotice(client.DetectScopeRuntimes, merge, nil, "")
+	if lines := settings.RejectedRuntimeLines(merge.Rejected); len(lines) > 0 {
+		text += settings.Localizer().F("\n\nLeft out:\n%s", strings.Join(lines, "\n"))
 	}
 	unreachable := discover(settings, &draft, capabilities, nil)
 	rendered, err := renderSettingsDraft(settings, draft, []string{"targets"}, unreachable)
@@ -1064,7 +1064,7 @@ func saveDraftSettings(settings client.SettingsText, original, draft any, page [
 		return settingsDocument{}, unreadable(loc.Language(), err)
 	}
 	if saved.ReviewWithoutOracle() {
-		document.Warnings = []string{client.ReviewWithoutOracleWarning}
+		document.Warnings = []string{loc.T(client.ReviewWithoutOracleWarning)}
 	}
 	return document, nil
 }

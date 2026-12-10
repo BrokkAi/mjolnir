@@ -42,7 +42,7 @@ máquina puede, aun así, moverse o reanudarse en un contenedor: Mjolnir vuelve 
 tomar una instantánea de esa copia de trabajo, el contenedor clona el propio
 remoto de red de la copia de trabajo y la instantánea restaura sobre el clon,
 en `/workspace/<session id>/<directory name>`, los commits sin push de la copia
-de trabajo y sus archivos preparados, no preparados y sin seguimiento. Cada
+de trabajo y sus archivos preparados, sin preparar y sin seguimiento. Cada
 sesión obtiene su propio directorio en `/workspace`, de modo que dos sesiones en
 un mismo host nunca trabajan en la misma ruta; las sesiones cuyo contenedor se
 creó antes de esta versión conservan el `/workspace` compartido. Los archivos
@@ -303,7 +303,7 @@ Te guía para elegir un perfil, un destino y un bundle.
 Antes del inicio, puedes ajustar la asignación de CPU y memoria del
 contenedor. El asistente empieza con la asignación recordada para ese host
 físico, o con 4 CPU y 8 GiB cuando no se ha recordado ninguna. La asignación
-mínima aceptada es de 2 CPU y 4 GiB. Marca **Guardar como tamaño
+mínima aceptada es de 2 CPU y 4 GiB. Marca **Guardar como dimensionamiento
 predeterminado** para recordar el tamaño seleccionado para ese host físico;
 déjalo sin marcar para conservar el valor predeterminado anterior:
 
@@ -312,7 +312,7 @@ déjalo sin marcar para conservar el valor predeterminado anterior:
 | `+` | Duplica la asignación actual |
 | `-` | Reduce a la mitad la asignación actual |
 | `c` | Agrega 8 CPU |
-| `m` | Agrega un 50% más de memoria |
+| `m` | Agrega un 50 % más de memoria |
 | `r` | Restablece la base de 4 CPU/8 GiB |
 
 Mjolnir también muestra cuánta CPU y RAM queda después de contar todos los
@@ -351,8 +351,8 @@ adjuntos de lectura y escritura, el espacio de trabajo y la caché de mbx son
 escribibles y los archivos creados allí te pertenecen en el host. Mjolnir
 establece `HOME=/home/hel` al crear estos contenedores. Un shell de inicio de
 sesión de root puede restablecer `HOME` a `/root`, el directorio personal de la
-cuenta root en passwd; Mjolnir escribe la identidad de Git heredada y los
-ajustes de comportamiento en `/home/hel/.gitconfig`. La configuración de Git
+cuenta root en passwd; Mjolnir escribe la identidad de Git heredada y la
+configuración de comportamiento en `/home/hel/.gitconfig`. La configuración de Git
 global de la sesión del worker incluye ese archivo por su ruta absoluta, con
 independencia del `HOME` del worker o del harness. La ruta incluida se guarda
 con la configuración de inicio del worker y se aplica cuando un worker se
