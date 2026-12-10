@@ -1,7 +1,7 @@
 ---
 title: Application de bureau
 description: Une fenêtre de bureau pour Mjolnir, avec une boîte de réception classée selon l'attention requise, des sessions côte à côte, un terminal dans l'espace de travail de chaque session, la dictée, et un panneau pour les modifications, la relecture et les sous-agents.
-sourceHash: "86f54e07b110"
+sourceHash: "c0404c18b984"
 ---
 
 import { Image } from 'astro:assets';
@@ -88,16 +88,29 @@ pour en utiliser un autre ; `mj app` le définit pour vous. Démarrez l'applicat
 Si le démon redémarre, par exemple pour une mise à niveau, la barre d'état affiche
 **reconnexion** et l'application le retrouve d'elle-même.
 
-### Un démon sur une autre machine
+### Mjolnir sur un autre ordinateur
 
-Le nom de la connexion dans la barre d'état ouvre **Connexions au démon**. Ajoutez
-l'adresse de la visionneuse web d'un autre démon, par exemple son adresse Tailscale obtenue avec
-[Démon via SSH](/fr/daemon-ssh/), puis connectez-vous. L'application demande ensuite le code
-de visionneuse de ce démon, qu'affiche `mj daemon status` sur cette machine.
+**Changer…** dans la section **Où s'exécutent les sessions** de la barre latérale, le nom de la connexion dans
+la barre d'état, et **Passer à Mjolnir sur un autre ordinateur…** dans la fenêtre vide
+et dans la palette de commandes ouvrent tous **Mjolnir sur d'autres ordinateurs**. Ajoutez
+l'adresse de la visionneuse web de ce Mjolnir, par exemple son adresse Tailscale obtenue avec
+[Démon via SSH](/fr/daemon-ssh/), puis connectez-vous. L'application demande ensuite son code
+de visionneuse, qu'affiche `mj daemon status` sur cet ordinateur.
 
-Une fenêtre affiche un seul démon à la fois. Un seul démon gère déjà les sessions sur
+Une fenêtre affiche un seul Mjolnir à la fois. Un seul Mjolnir gère déjà les sessions sur
 toutes les [cibles](/fr/targets/) qu'il connaît : les sessions locales, en conteneur, SSH et EC2
-apparaissent donc ensemble.
+apparaissent donc ensemble. Pour exécuter les sessions de ce Mjolnir sur un autre ordinateur, ajoutez plutôt
+cet ordinateur ; voir ci-dessous.
+
+### Où s'exécutent les sessions
+
+Le bas de la barre latérale, **Où s'exécutent les sessions**, liste chaque environnement d'exécution selon la
+machine sur laquelle il s'exécute, en commençant par cet ordinateur, chacun avec un point indiquant s'il
+peut accepter une session maintenant ; un environnement d'exécution qui ne le peut pas en indique la raison lorsque vous le
+survolez. **Ajouter une machine** demande la destination SSH d'un autre ordinateur, puis
+ce qu'il peut exécuter ; **Détecter les environnements d'exécution** demande à cet ordinateur et à chaque machine
+ce qu'ils exécutent maintenant et ajoute ce qui est nouveau. La fenêtre vide propose aussi **Ajouter une
+machine…**, et la palette de commandes propose les deux.
 
 ## La fenêtre
 

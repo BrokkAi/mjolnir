@@ -2,6 +2,7 @@ import { AlertCircle, CheckCircle2, LoaderCircle } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { ApiError, getGitIdentity, saveGitIdentity } from '../../api/client';
 import type { GitIdentity } from '../../api/types';
+import { t, tf } from '../../l10n';
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -56,14 +57,14 @@ export function GitIdentityCard() {
       setIdentity(saved);
       setName(saved.name ?? '');
       setEmail(saved.email ?? '');
-      setNotice('Git identity saved.');
+      setNotice(t('Git identity saved.'));
     } catch (failure) {
       // The daemon answers 422 with the sentence to show beside the fields.
       const message = describe(failure);
       setError(
         failure instanceof ApiError && failure.status === 422
           ? message
-          : `Could not save the Git identity: ${message}`,
+          : tf('Could not save the Git identity: %s', message),
       );
     } finally {
       setSaving(false);
@@ -79,35 +80,34 @@ export function GitIdentityCard() {
     >
       <div>
         <h3 id="git-identity-heading" className="text-sm font-semibold">
-          Git identity
+          {t('Git identity')}
         </h3>
         <p className="text-xs text-muted">
-          Sessions commit as this host&apos;s global Git author.
+          {t("Sessions commit as this host's global Git author.")}
         </p>
       </div>
 
       {loading ? (
         <p role="status" className="flex items-center gap-2 text-xs text-muted">
-          <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> Reading the Git identity…
+          <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> {t('Reading the Git identity…')}
         </p>
       ) : identity ? (
         <>
           {identity.per_directory && (
             <p className="rounded-lg bg-raised p-2 text-xs text-muted">
-              This host sets the Git author per repository directory. Sessions use each
-              repository&apos;s configured identity, so a global value saved here is only a
-              fallback.
+              {t(
+                "This host sets the Git author per repository directory. Sessions use each repository's configured identity, so a global value saved here is only a fallback.",
+              )}
             </p>
           )}
           {incomplete && (
             <p className="rounded-lg bg-warn/10 p-2 text-xs text-warn" role="status">
-              Git has no complete commit author on this host, so sessions may be unable to
-              commit. Set one below.
+              {t('Git has no complete commit author on this host, so sessions may be unable to commit. Set one below.')}
             </p>
           )}
           <form onSubmit={event => void submit(event)} className="flex flex-col gap-2.5">
             <label className="flex flex-col gap-1 text-xs">
-              <span className="text-muted">Name</span>
+              <span className="text-muted">{t('Name')}</span>
               <input
                 type="text"
                 value={name}
@@ -117,7 +117,7 @@ export function GitIdentityCard() {
               />
             </label>
             <label className="flex flex-col gap-1 text-xs">
-              <span className="text-muted">Email</span>
+              <span className="text-muted">{t('Email')}</span>
               <input
                 type="email"
                 value={email}
@@ -144,14 +144,14 @@ export function GitIdentityCard() {
               className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-sm font-semibold text-accent-fg disabled:opacity-50"
             >
               {saving && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-              Save Git identity
+              {t('Save Git identity')}
             </button>
           </form>
         </>
       ) : (
         error && (
           <p role="alert" className="rounded-lg bg-danger/10 p-2 text-xs text-danger">
-            Could not read the Git identity: {error}
+            {tf('Could not read the Git identity: %s', error)}
           </p>
         )
       )}

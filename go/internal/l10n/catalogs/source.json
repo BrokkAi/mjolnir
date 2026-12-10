@@ -1,5 +1,17 @@
 {
   "contexts": {
+    "CPU figure": {
+      "hourly": {
+        "in": [
+          "internal/tui/session_cpu_report.go"
+        ]
+      },
+      "recent": {
+        "in": [
+          "internal/tui/session_cpu_report.go"
+        ]
+      }
+    },
     "CPU metric": {
       "Recent": {
         "in": [
@@ -70,6 +82,68 @@
         ]
       }
     },
+    "month abbreviation": {
+      "Apr": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Aug": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Dec": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Feb": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Jan": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Jul": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Jun": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Mar": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "May": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Nov": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Oct": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Sep": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      }
+    },
     "notification message": {
       "Next": {
         "in": [
@@ -79,6 +153,13 @@
       "Previous": {
         "in": [
           "internal/tui/priority_cards.go"
+        ]
+      }
+    },
+    "pace forecast": {
+      "idle": {
+        "in": [
+          "internal/tui/session_usage_report.go"
         ]
       }
     },
@@ -96,6 +177,39 @@
       "standard": {
         "in": [
           "internal/tui/ui_requests.go"
+        ]
+      }
+    },
+    "profiles": {
+      "none configured": {
+        "in": [
+          "internal/tui/render_quotas.go"
+        ]
+      }
+    },
+    "quota period": {
+      "Month": {
+        "in": [
+          "internal/tui/render_quota_pools.go"
+        ]
+      },
+      "week": {
+        "in": [
+          "internal/tui/render_quota_pools.go"
+        ]
+      }
+    },
+    "quota reset": {
+      "due": {
+        "in": [
+          "internal/tui/render_quotas.go"
+        ]
+      }
+    },
+    "quota window": {
+      "ready": {
+        "in": [
+          "internal/tui/render_quotas.go"
         ]
       }
     },
@@ -174,6 +288,18 @@
         ]
       }
     },
+    "short refreshing status": {
+      "check": {
+        "in": [
+          "internal/tui/render_quotas.go"
+        ]
+      },
+      "refresh": {
+        "in": [
+          "internal/tui/render_quotas.go"
+        ]
+      }
+    },
     "sub-agent policy": {
       "Native": {
         "in": [
@@ -197,6 +323,13 @@
       "missing": {
         "in": [
           "internal/tui/dialogs_render.go"
+        ]
+      }
+    },
+    "targets": {
+      "none configured": {
+        "in": [
+          "internal/tui/render_quotas.go"
         ]
       }
     },
@@ -243,6 +376,50 @@
           "internal/chat/chat_transcript_render.go"
         ]
       }
+    },
+    "usage filter": {
+      "All": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      }
+    },
+    "weekday abbreviation": {
+      "Fri": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Mon": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Sat": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Sun": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Thu": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Tue": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      },
+      "Wed": {
+        "in": [
+          "internal/tui/session_usage_report.go"
+        ]
+      }
     }
   },
   "messages": {
@@ -255,6 +432,12 @@
       "in": [
         "internal/tui/setup_render.go"
       ]
+    },
+    "  %d profile not reporting": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ],
+      "other": "  %d profiles not reporting"
     },
     "  Fix: %s": {
       "in": [
@@ -434,6 +617,21 @@
         "internal/tui/setup_report.go"
       ]
     },
+    "%.0f%% left": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "%3d%% share": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "%[1]s %[2]s %[3]d %[4]s": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "%d CPU": {
       "in": [
         "internal/tui/palette.go"
@@ -497,6 +695,12 @@
         "internal/tui/resume.go"
       ],
       "other": "%d hours ago"
+    },
+    "%d hour selected": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ],
+      "other": "%d hours selected"
     },
     "%d important": {
       "in": [
@@ -573,6 +777,11 @@
         "internal/chat/chat_transcript.go"
       ]
     },
+    "%d sub · %d/%d": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "%d sub-agent has a turn running.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -596,6 +805,12 @@
         "internal/tui/notify.go"
       ],
       "other": "%d unread"
+    },
+    "%d unreported": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ],
+      "other": "%d unreported"
     },
     "%d untracked file stay in the raw checkout:": {
       "in": [
@@ -644,8 +859,14 @@
       ],
       "other": "%dd ago"
     },
+    "%dd%dh": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "%dh": {
       "in": [
+        "internal/tui/render_quotas.go",
         "internal/tui/render_sessions.go"
       ]
     },
@@ -660,9 +881,16 @@
       ],
       "other": "%dh ago"
     },
+    "%dh%02dm": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "%dm": {
       "in": [
+        "internal/tui/render_quotas.go",
         "internal/tui/render_sessions.go",
+        "internal/tui/session_cpu_report.go",
         "internal/tui/setup_previews.go"
       ]
     },
@@ -675,6 +903,7 @@
     "%ds": {
       "in": [
         "internal/tui/render_sessions.go",
+        "internal/tui/session_cpu_report.go",
         "internal/tui/setup_previews.go"
       ]
     },
@@ -689,6 +918,11 @@
         "internal/chat/chat_transcript.go"
       ]
     },
+    "%s %s free of %s%s": {
+      "in": [
+        "internal/tui/render_capacity.go"
+      ]
+    },
     "%s (current)": {
       "in": [
         "internal/tui/palette_workspace.go"
@@ -699,9 +933,19 @@
         "internal/tui/palette.go"
       ]
     },
+    "%s (refreshing)": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "%s (required)": {
       "in": [
         "internal/chat/chat_elicitation.go"
+      ]
+    },
+    "%s (stale)": {
+      "in": [
+        "internal/tui/render_quotas.go"
       ]
     },
     "%s (timed out)": {
@@ -712,6 +956,11 @@
     "%s (unavailable)": {
       "in": [
         "internal/tui/render_sessions.go"
+      ]
+    },
+    "%s (unconfigured)": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "%s +%d line": {
@@ -775,6 +1024,11 @@
         "internal/chat/chat_attachments.go"
       ]
     },
+    "%s fable cap": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "%s from %s": {
       "in": [
         "internal/tui/palette.go"
@@ -783,6 +1037,11 @@
     "%s has an incompatible value": {
       "in": [
         "internal/chat/chat_elicitation.go"
+      ]
+    },
+    "%s hourly / %s recent": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
       ]
     },
     "%s is required": {
@@ -845,6 +1104,16 @@
         "internal/tui/combined.go"
       ]
     },
+    "%s tok": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "%s unknown": {
+      "in": [
+        "internal/tui/render_quota_pools.go"
+      ]
+    },
     "%s | Enter: retry | Esc: live": {
       "in": [
         "internal/chat/chat_active.go"
@@ -866,6 +1135,16 @@
         "internal/tui/setup_previews.go"
       ]
     },
+    "%s%s hourly / %s%s recent": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "%s, pending: %s": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "%s. A review is open now.": {
       "in": [
         "internal/chat/chat.go"
@@ -874,7 +1153,8 @@
     "%s: %s": {
       "in": [
         "internal/chat/chat_config_picker.go",
-        "internal/chat/chat_input_state.go"
+        "internal/chat/chat_input_state.go",
+        "internal/tui/render_quotas.go"
       ]
     },
     "%s: %s → %s": {
@@ -892,6 +1172,11 @@
         "internal/chat/chat.go"
       ],
       "other": "%s; %d reviewers"
+    },
+    "%s; %s": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
+      ]
     },
     "%s; no reviewers": {
       "in": [
@@ -933,6 +1218,16 @@
     "/plan is only available while the agent is idle": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "5H reset due, awaiting reading": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "5H resets %s": {
+      "in": [
+        "internal/tui/render_quotas.go"
       ]
     },
     "64 MiB image input": {
@@ -1012,9 +1307,20 @@
         "internal/tui/actions.go"
       ]
     },
+    "Add a target in Settings.": {
+      "in": [
+        "internal/tui/render_capacity.go"
+      ]
+    },
+    "Add an agent profile in Settings.": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "Add machine": {
       "in": [
         "internal/tui/actions.go",
+        "internal/tui/render_capacity.go",
         "internal/tui/setup_form.go",
         "internal/tui/setup_render.go"
       ]
@@ -1223,6 +1529,11 @@
         "internal/chat/chat.go"
       ]
     },
+    "BANK": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "Back": {
       "in": [
         "internal/tui/dialogs_render.go",
@@ -1268,13 +1579,19 @@
     },
     "CPU": {
       "in": [
-        "internal/tui/palette.go"
+        "internal/tui/palette.go",
+        "internal/tui/render_capacity.go"
       ]
     },
     "CPU by session": {
       "in": [
         "internal/tui/actions.go",
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "CPU unavailable: %s": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
       ]
     },
     "CPUs:": {
@@ -1529,6 +1846,11 @@
         "internal/chat/components_dialog.go"
       ]
     },
+    "Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Clipboard read already in progress…": {
       "in": [
         "internal/chat/chat_composer.go"
@@ -1546,7 +1868,8 @@
     },
     "Close": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/dialogs_render.go",
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Close pane": {
@@ -1926,6 +2249,11 @@
         "internal/tui/setup_previews.go"
       ]
     },
+    "Coverage": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Create": {
       "in": [
         "internal/tui/setup_form.go",
@@ -2225,6 +2553,11 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Disks": {
+      "in": [
+        "internal/tui/render_capacity.go"
+      ]
+    },
     "Dismiss": {
       "in": [
         "internal/tui/actions.go",
@@ -2469,6 +2802,11 @@
         "internal/chat/components_dialog.go"
       ]
     },
+    "Est $": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Expand or collapse the selected provider pool's next 24 hours.": {
       "in": [
         "internal/tui/actions.go"
@@ -2477,6 +2815,21 @@
     "Expand quota pool": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "External / untracked": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Fable reset due, awaiting reading": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "Fable resets %s": {
+      "in": [
+        "internal/tui/render_quotas.go"
       ]
     },
     "Failed: %s": {
@@ -2579,6 +2932,21 @@
         "internal/tui/actions.go"
       ]
     },
+    "Forecast / Models": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Forecast: ": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Forecast: none": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Git checkouts are clean.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2653,6 +3021,11 @@
     "History unavailable: %v": {
       "in": [
         "internal/chat/chat_history.go"
+      ]
+    },
+    "Host / fleet": {
+      "in": [
+        "internal/tui/render_capacity.go"
       ]
     },
     "Hourly": {
@@ -2743,6 +3116,11 @@
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Include suspended sessions": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Index mismatch": {
@@ -2985,6 +3363,11 @@
         "internal/chat/chat_transcript.go"
       ]
     },
+    "Loading usage…": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Loading workspaces": {
       "in": [
         "internal/tui/workspaces.go"
@@ -3028,6 +3411,11 @@
     "Machine %s has no runtime: %s": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Machine CPU share · %s": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
       ]
     },
     "Machines": {
@@ -3417,6 +3805,11 @@
         "internal/tui/operator_away.go"
       ]
     },
+    "No sessions match these filters.": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "No sessions match · Esc clears the filter": {
       "in": [
         "internal/tui/render_sessions.go"
@@ -3668,6 +4061,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Pace": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Pane preset": {
       "in": [
         "internal/tui/actions.go"
@@ -3836,6 +4234,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Profile": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Profile capability hydration failed: %s": {
       "in": [
         "internal/tui/setup_events.go"
@@ -3843,6 +4246,7 @@
     },
     "Profiles": {
       "in": [
+        "internal/tui/render_quotas.go",
         "internal/tui/ui_requests.go"
       ]
     },
@@ -3869,6 +4273,11 @@
     "Prompts that failed with the previous launch are not resent.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Provider": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Publication status unknown": {
@@ -3930,6 +4339,16 @@
     "Quick reply:": {
       "in": [
         "internal/tui/priority_cards.go"
+      ]
+    },
+    "Quota provider discovery failed for %s; refresh profiles to retry.": {
+      "in": [
+        "internal/tui/render_quota_pools.go"
+      ]
+    },
+    "RAM": {
+      "in": [
+        "internal/tui/render_capacity.go"
       ]
     },
     "Raw checkout is kept in place; untracked files do not travel with the snapshot.": {
@@ -4007,6 +4426,11 @@
     "Recovery unavailable": {
       "in": [
         "internal/tui/render_sessions.go"
+      ]
+    },
+    "Refresh": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Refresh (r)": {
@@ -4151,6 +4575,11 @@
     "Repository: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Resets %s": {
+      "in": [
+        "internal/tui/render_quotas.go"
       ]
     },
     "Resize pane down": {
@@ -4420,6 +4849,11 @@
     "Rich transcript rendering enabled": {
       "in": [
         "internal/chat/chat_pointer.go"
+      ]
+    },
+    "Role changes on timeline": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Run": {
@@ -4737,6 +5171,11 @@
     "Session %s is reachable again.": {
       "in": [
         "internal/tui/notify.go"
+      ]
+    },
+    "Session / Model": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Session actions…": {
@@ -5102,6 +5541,11 @@
         "internal/tui/palette.go"
       ]
     },
+    "Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Subagents": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -5259,6 +5703,11 @@
         "internal/chat/components_dialog.go"
       ]
     },
+    "Tank": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Target actions": {
       "in": [
         "internal/tui/actions.go",
@@ -5277,6 +5726,8 @@
     },
     "Targets": {
       "in": [
+        "internal/tui/render_capacity.go",
+        "internal/tui/render_quotas.go",
         "internal/tui/ui_requests.go"
       ]
     },
@@ -5689,9 +6140,19 @@
         "internal/tui/actions.go"
       ]
     },
+    "Tokens": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Tool details unavailable: %s": {
       "in": [
         "internal/chat/chat_transcript.go"
+      ]
+    },
+    "Total %s · %s · estimated API USD": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Transcript · hit %d/%d": {
@@ -5739,9 +6200,19 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
+    "Unattributed profile": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Unknown": {
       "in": [
         "internal/tui/setup_previews.go"
+      ]
+    },
+    "Unknown model": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Unknown, host mbx config": {
@@ -5830,7 +6301,18 @@
     },
     "Usage Dashboard": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Usage Dashboard: %s": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Usage load failed: %s\nUse Refresh to retry.": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Use /goal clear to remove the goal.": {
@@ -5878,6 +6360,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Waiting for target readings.": {
+      "in": [
+        "internal/tui/render_capacity.go"
+      ]
+    },
     "Waiting for the daemon to confirm your return": {
       "in": [
         "internal/tui/actions.go"
@@ -5907,6 +6394,11 @@
     "Web: ": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Weekly Pace": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "Welcome to Mjolnir": {
@@ -6082,6 +6574,11 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "[suspended]": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "[tool calls]": {
       "in": [
         "internal/tui/resume.go"
@@ -6160,6 +6657,11 @@
         "internal/chat/chat_composer.go"
       ]
     },
+    "blocked by other limit": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "browse": {
       "in": [
         "internal/chat/components_dialog.go"
@@ -6194,6 +6696,11 @@
     "change the active reasoning effort, queued while the agent is busy": {
       "in": [
         "internal/chat/chat_autocomplete.go"
+      ]
+    },
+    "check refused": {
+      "in": [
+        "internal/tui/render_quotas.go"
       ]
     },
     "choose": {
@@ -6268,6 +6775,11 @@
         "internal/chat/chat_active.go"
       ]
     },
+    "container": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
+      ]
+    },
     "controlled by parent": {
       "in": [
         "internal/tui/native_agents.go"
@@ -6311,6 +6823,21 @@
     "disk low": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "dry in %dd %dh": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "dry in %dh %dm": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "dry now": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "edit last queued": {
@@ -6358,8 +6885,14 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "idle; usage shows after the next request": {
+      "in": [
+        "internal/tui/render_quota_pools.go"
+      ]
+    },
     "included in parent": {
       "in": [
+        "internal/tui/session_cpu_report.go",
         "internal/tui/session_view.go"
       ]
     },
@@ -6392,6 +6925,11 @@
     "key [value]": {
       "in": [
         "internal/chat/chat_autocomplete.go"
+      ]
+    },
+    "last 24 clock hours": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "leave Mjolnir without stopping the worker": {
@@ -6501,6 +7039,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "no CPU": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "no CPU data yet": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
+      ]
+    },
     "no checkpoint · %s": {
       "in": [
         "internal/tui/resume.go"
@@ -6541,6 +7089,21 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "not refreshed": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "not reported": {
+      "in": [
+        "internal/tui/render_quota_pools.go"
+      ]
+    },
+    "on pace · safe": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "open": {
       "in": [
         "internal/tui/actions.go"
@@ -6554,6 +7117,16 @@
     "open the conversation to interrupt its shell": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "over pace": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "own unmeasured": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
       ]
     },
     "p50 %d ms · avg %.0f ms": {
@@ -6601,6 +7174,26 @@
     "pause goal continuation, preserving the goal": {
       "in": [
         "internal/chat/chat_autocomplete.go"
+      ]
+    },
+    "pay-per-use": {
+      "in": [
+        "internal/tui/render_quota_pools.go"
+      ]
+    },
+    "payg": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "pinned": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "process tree": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
       ]
     },
     "project": {
@@ -6663,9 +7256,17 @@
         "internal/tui/actions.go"
       ]
     },
+    "refreshed %s": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
     "refreshing": {
       "in": [
-        "internal/tui/dashboard_sessions.go"
+        "internal/tui/dashboard_sessions.go",
+        "internal/tui/render_capacity.go",
+        "internal/tui/render_quota_pools.go",
+        "internal/tui/render_quotas.go"
       ]
     },
     "remove the goal without interrupting the current turn": {
@@ -6681,6 +7282,16 @@
     "rendering": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "reset due, awaiting reading": {
+      "in": [
+        "internal/tui/render_quotas.go"
+      ]
+    },
+    "resolving provider": {
+      "in": [
+        "internal/tui/render_quota_pools.go"
       ]
     },
     "restore": {
@@ -6816,6 +7427,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "slack · ~%d%% unused": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "start a new conversation and clear pending mail, keeping workspace and history": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -6839,6 +7455,11 @@
     "subtle": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "susp": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "the cancel key to cancel %s": {
@@ -6876,6 +7497,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "tight · safe 7d": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "toggle Codex Fast mode": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -6901,6 +7527,16 @@
         "internal/chat/chat_active.go"
       ]
     },
+    "tree of %d; %s": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "tree of %d; %s, %d of %d measured": {
+      "in": [
+        "internal/tui/session_cpu_report.go"
+      ]
+    },
     "type %d+ characters": {
       "in": [
         "internal/chat/chat_history.go"
@@ -6919,12 +7555,25 @@
     "unavailable": {
       "in": [
         "internal/tui/dashboard_sessions.go",
+        "internal/tui/render_capacity.go",
+        "internal/tui/render_quota_pools.go",
+        "internal/tui/render_quotas.go",
         "internal/tui/resume.go"
       ]
     },
     "unavailable: %s": {
       "in": [
         "internal/chat/chat_history.go"
+      ]
+    },
+    "unmeasured": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
+    "usage-billed": {
+      "in": [
+        "internal/tui/session_usage_report.go"
       ]
     },
     "usage: !<bash command>": {
@@ -6986,6 +7635,11 @@
     "web": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "week 0%": {
+      "in": [
+        "internal/tui/render_quotas.go"
       ]
     },
     "working": {
