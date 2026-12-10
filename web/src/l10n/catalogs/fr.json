@@ -1,10 +1,16 @@
 {
   "contexts": {
+    "capacity reading": {
+      "Stale": "Obsolète"
+    },
     "checkpoint": {
       "None": "Aucun",
       "Present": "Présent",
       "none": "aucun",
       "present": "présent"
+    },
+    "container size": {
+      "None": "Aucune"
     },
     "current workspace": {
       "Current": "Actuel"
@@ -64,6 +70,11 @@
     "sign in": {
       "Enter": "Valider"
     },
+    "storage condition": {
+      "Full": "Plein",
+      "Low": "Presque plein",
+      "OK": "OK"
+    },
     "sub-agent policy": {
       "Native": "Natifs",
       "None": "Aucun"
@@ -74,6 +85,11 @@
       "disconnected": "déconnecté",
       "failed": "échoué",
       "running": "en cours"
+    },
+    "target availability": {
+      "Available": "Disponible",
+      "Missing": "Manquante",
+      "Unknown": "Inconnue"
     },
     "theme": {
       "Dark": "Sombre",
@@ -91,9 +107,18 @@
       "one": " · %d répertoire attaché",
       "other": " · %d répertoires attachés"
     },
+    "%d / %d total": "%d / %d au total",
     "%d CPU and %s GiB RAM": {
       "one": "%d CPU et %s GiB de RAM",
       "other": "%d CPU et %s GiB de RAM"
+    },
+    "%d CPU · %s RAM": {
+      "one": "%d CPU · %s de RAM",
+      "other": "%d CPU · %s de RAM"
+    },
+    "%d CPU · %s default": {
+      "one": "%d CPU · %s par défaut",
+      "other": "%d CPU · %s par défaut"
     },
     "%d account": {
       "one": "%d compte",
@@ -102,6 +127,10 @@
     "%d agent": {
       "one": "%d agent",
       "other": "%d agents"
+    },
+    "%d available": {
+      "one": "%d disponible",
+      "other": "%d disponibles"
     },
     "%d awaiting you": {
       "one": "%d vous attend",
@@ -138,6 +167,10 @@
     "%d message": {
       "one": "%d message",
       "other": "%d messages"
+    },
+    "%d missing": {
+      "one": "%d manquante",
+      "other": "%d manquantes"
     },
     "%d needs attention": {
       "one": "%d demande votre attention",
@@ -213,6 +246,10 @@
       "one": "%d session suspendue",
       "other": "%d sessions suspendues"
     },
+    "%d target": {
+      "one": "%d cible",
+      "other": "%d cibles"
+    },
     "%d unanswered": {
       "one": "%d sans réponse",
       "other": "%d sans réponse"
@@ -280,6 +317,7 @@
       "one": "Le champ « %s » autorise au plus %d sélection.",
       "other": "Le champ « %s » autorise au plus %d sélections."
     },
+    "%s available": "%s disponibles",
     "%s does not match the required format.": "Le champ « %s » ne respecte pas le format requis.",
     "%s is not one of the offered options.": "La valeur du champ « %s » ne fait pas partie des options proposées.",
     "%s is required when it answers the question.": "Le champ « %s » est obligatoire lorsqu'il répond à la question.",
@@ -306,8 +344,10 @@
       "other": "Le champ « %s » exige au moins %d sélections."
     },
     "%s or %s": "%s ou %s",
+    "%s reserved": "%s réservés",
     "%s runs a shell command in this session": "%s exécute une commande shell dans cette session",
     "%s stays on this machine but stops tracking this session. Push the branch or move the session back to bring changes home.": "%s reste sur cette machine mais ne suit plus cette session. Faites un push de la branche ou ramenez la session ici pour récupérer les modifications.",
+    "%s storage": "Stockage de %s",
     "%s suggestions": "Suggestions pour %s",
     "%s via %s": "%s via %s",
     "%s · %s on %s": "%s · %s sur %s",
@@ -315,6 +355,7 @@
     "%s · folder": "%s · dossier",
     "%s · repository": "%s · dépôt",
     "%s · transitioning": "%s · changement d'état",
+    "%s%%": "%s %%",
     "%s, collapse": "%s, replier",
     "%s, expand": "%s, déplier",
     "%s: %d%% used": "%s : %d %% utilisé",
@@ -391,6 +432,7 @@
     "Automatic review: before every push": "Relecture automatique : avant chaque push",
     "Automatic review: off": "Relecture automatique : désactivée",
     "Availability is the daemon's last check.": "La disponibilité provient de la dernière vérification du démon.",
+    "Availability notes": "Notes de disponibilité",
     "Back": "Retour",
     "Back to %s": "Retour à %s",
     "Back to New session": "Retour à Nouvelle session",
@@ -443,6 +485,7 @@
     "Changes discarded.": "Modifications abandonnées.",
     "Changes, review and agents (%s)": "Modifications, relecture et agents (%s)",
     "Check again": "Vérifier à nouveau",
+    "Check availability": "Vérifier la disponibilité",
     "Check the project and target, then retry. Details are in the daemon logs.": "Vérifiez le projet et la cible, puis réessayez. Les détails se trouvent dans les journaux du démon.",
     "Checked before the move": "Vérifiées avant le déplacement",
     "Checking response": "Vérification de la réponse",
@@ -474,6 +517,8 @@
     "Collapse preview": "Replier l'aperçu",
     "Command palette": "Palette de commandes",
     "Commands": "Commandes",
+    "Committed CPUs": "CPU engagés",
+    "Committed RAM": "RAM engagée",
     "Configuration": "Configuration",
     "Configure orchestrator models in mj's TUI Settings → Sub-agents.": "Configurez les modèles d'orchestrateur dans le terminal de mj, Paramètres → Sous-agents.",
     "Confirm move": "Confirmer le déplacement",
@@ -489,6 +534,8 @@
     "Connection reconnecting": "Reconnexion en cours",
     "Connection upgrading": "Mise à niveau en cours",
     "Connections…": "Connexions…",
+    "Container capacity": "Capacité des conteneurs",
+    "Container host limits": "Limites de l'hôte des conteneurs",
     "Container image replacement": "Remplacement de l'image du conteneur",
     "Container replacement pending.": "Remplacement du conteneur en attente.",
     "Container settings": "Paramètres du conteneur",
@@ -499,6 +546,10 @@
     "Container: %d CPU · %s GiB RAM": {
       "one": "Conteneur : %d CPU · %s GiB de RAM",
       "other": "Conteneur : %d CPU · %s GiB de RAM"
+    },
+    "Containers on this target may use up to %d CPU and %s RAM.": {
+      "one": "Les conteneurs de cette cible peuvent utiliser jusqu'à %d CPU et %s de RAM.",
+      "other": "Les conteneurs de cette cible peuvent utiliser jusqu'à %d CPU et %s de RAM."
     },
     "Conversation": "Conversation",
     "Copied": "Copié",
@@ -552,6 +603,7 @@
     "Decisions": "Décisions",
     "Decisions (%d)": "Décisions (%d)",
     "Decline": "Décliner",
+    "Default candidate": "Candidate par défaut",
     "Default for the target": "Valeur par défaut de la cible",
     "Delegation": "Délégation",
     "Delete bundle %s": "Supprimer le bundle %s",
@@ -584,6 +636,7 @@
     "Discard them": "Les abandonner",
     "Discard workspace Git changes and save the conversation history only. Resuming starts from a fresh checkout.": "Abandonner les modifications Git de l'espace de travail et n'enregistrer que l'historique de la conversation. La reprise part d'une nouvelle copie de travail.",
     "Discover projects": "Découvrir des projets",
+    "Disk": "Disque",
     "Dismiss": "Fermer",
     "Dismiss error": "Fermer l'erreur",
     "Dismiss launch failure": "Fermer l'échec de lancement",
@@ -673,6 +726,7 @@
     "Hide value": "Masquer la valeur",
     "History": "Historique",
     "History index synced.": "Index de l'historique synchronisé.",
+    "Host capacity": "Capacité de l'hôte",
     "Host capacity is not available; the daemon still enforces its provisioning limits.": "La capacité de l'hôte n'est pas disponible ; le démon applique tout de même ses limites de provisionnement.",
     "Host checkout retained": "Copie de travail de l'hôte conservée",
     "Host directory": "Répertoire de l'hôte",
@@ -704,6 +758,7 @@
     "In-progress Git operations will be aborted": "Les opérations Git en cours seront abandonnées",
     "Inactive": "Non active",
     "Inbox": "Réception",
+    "Incomplete": "Incomplète",
     "Info": "Infos",
     "Inherit configuration": "Hériter de la configuration",
     "Input": "Entrée",
@@ -750,6 +805,7 @@
     "Loading sessions…": "Chargement des sessions…",
     "Loading session…": "Chargement de la session…",
     "Loading settings…": "Chargement des paramètres…",
+    "Loading targets…": "Chargement des cibles…",
     "Loading the archived session…": "Chargement de la session archivée…",
     "Loading the briefing…": "Chargement du résumé…",
     "Loading your sessions…": "Chargement de vos sessions…",
@@ -758,8 +814,10 @@
     "Local (Wolf)": "Local (Wolf)",
     "Local classifier stats": "Statistiques du classifieur local",
     "Location": "Emplacement",
+    "Logical cores": "Cœurs logiques",
     "Looking for Mjolnir on this computer…": "Recherche de Mjolnir sur cet ordinateur…",
     "Managed by policy: %s": "Géré par une politique : %s",
+    "Memory": "Mémoire",
     "Memory (GiB)": "Mémoire (GiB)",
     "Memory exceeds the %s GiB on this host.": "La mémoire dépasse les %s GiB de cet hôte.",
     "Memory must be a positive number of GiB.": "La mémoire doit être un nombre positif de GiB.",
@@ -825,6 +883,7 @@
     "No differences in %s.": "Aucune différence dans %s.",
     "No differences in the changed files.": "Aucune différence dans les fichiers modifiés.",
     "No history available yet.": "Aucun historique disponible pour l'instant.",
+    "No host capacity has been sampled yet.": "Aucune capacité d'hôte n'a encore été mesurée.",
     "No matching passages.": "Aucun passage correspondant.",
     "No messages yet. The first message will appear here.": "Aucun message pour l'instant. Le premier message apparaîtra ici.",
     "No microphone was found.": "Aucun microphone n'a été trouvé.",
@@ -846,12 +905,14 @@
     "No sub-agents yet": "Aucun sous-agent pour l'instant",
     "No suspended sessions in this workspace.": "Aucune session suspendue dans cet espace de travail.",
     "No suspended sessions.": "Aucune session suspendue.",
+    "No targets are configured.": "Aucune cible n'est configurée.",
     "No targets configured": "Aucune cible configurée",
     "No tracked changes for this file.": "Aucune modification suivie pour ce fichier.",
     "No tracked changes.": "Aucune modification suivie.",
     "No workspaces are available.": "Aucun espace de travail n'est disponible.",
     "Not compatible with this session: %s.": "Incompatibles avec cette session : %s.",
     "Not connected": "Non connecté",
+    "Not reported": "Non signalées",
     "Nothing is waiting for you. Start a new session or check on a workspace.": "Rien ne vous attend. Démarrez une nouvelle session ou jetez un œil à un espace de travail.",
     "Nothing matches.": "Aucun résultat.",
     "Nothing needs you right now.": "Rien ne vous attend pour l'instant.",
@@ -917,6 +978,7 @@
       "one": "Priorité, %d demande votre attention",
       "other": "Priorité, %d demandent votre attention"
     },
+    "Probe failed": "Échec de la sonde",
     "Profile": "Profil",
     "Profile (subscription)": "Profil (abonnement)",
     "Profile default": "Valeur par défaut du profil",
@@ -954,11 +1016,17 @@
     "Reconnecting to the daemon…": "Reconnexion au démon…",
     "Reconnecting…": "Reconnexion…",
     "Refresh": "Actualiser",
+    "Refresh capacity": "Actualiser la capacité",
+    "Refresh capacity for %s": "Actualiser la capacité de %s",
     "Refresh changes": "Actualiser les modifications",
+    "Refreshing": "Actualisation",
     "Refuse this request once": "Refuser cette demande une seule fois",
     "Relayed through the daemon stream": "Relayé par le flux du démon",
     "Reload Mjolnir": "Recharger Mjolnir",
+    "Remaining CPUs": "CPU restants",
+    "Remaining RAM": "RAM restante",
     "Remember this size for this host": "Mémoriser cette taille pour cet hôte",
+    "Remembered container size": "Taille de conteneur mémorisée",
     "Remove": "Retirer",
     "Remove %s": "Retirer %s",
     "Remove mount %d": "Retirer le montage %d",
@@ -974,6 +1042,9 @@
     "Replace additional mounts": "Remplacer les montages supplémentaires",
     "Repository": "Dépôt",
     "Repository source": "Source du dépôt",
+    "Requires a project directory.": "Nécessite un répertoire de projet.",
+    "Reserved CPUs": "CPU réservés",
+    "Reserved RAM": "RAM réservée",
     "Resource overrides": "Remplacement des ressources",
     "Resource sizing": "Dimensionnement des ressources",
     "Resources": "Ressources",
@@ -1012,11 +1083,14 @@
     "Reviewers": "Relecteurs",
     "Reviewers (%d)": "Relecteurs (%d)",
     "Reviewing": "Relecture en cours",
+    "Routine": "Routine",
     "Run queued work after the destination is ready": "Exécuter le travail en file d'attente une fois la destination prête",
     "Run sessions on another computer you can SSH to": "Exécuter des sessions sur un autre ordinateur accessible en SSH",
     "Run them after resuming": "Les exécuter après la reprise",
+    "Runtime missing": "Environnement d'exécution manquant",
     "Runtimes": "Environnements d'exécution",
     "Same host — no network transfer": "Même hôte — aucun transfert réseau",
+    "Sampled": "Mesuré",
     "Save": "Enregistrer",
     "Save Git identity": "Enregistrer l'identité Git",
     "Save a recovery copy and release the environment. You can resume this session later.": "Enregistrer une copie de récupération et libérer l'environnement. Vous pourrez reprendre cette session plus tard.",
@@ -1056,6 +1130,7 @@
     "Session title": "Titre de la session",
     "Sessions": "Sessions",
     "Sessions commit as this host's global Git author.": "Les sessions font leurs commits avec l'auteur Git global de cet hôte.",
+    "Sessions run on this computer or on any machine you can SSH to, directly or in its Podman or Docker. Adding a machine lists what it can run here; Detect runtimes adds one installed since.": "Les sessions s'exécutent sur cet ordinateur ou sur toute machine accessible en SSH, directement ou dans son Podman ou son Docker. Ajouter une machine liste ici ce qu'elle peut exécuter ; Détecter les environnements d'exécution ajoute ceux installés depuis.",
     "Sessions run on this computer. They can also run on any computer you can SSH to, or you can use Mjolnir that is already running on another computer.": "Les sessions s'exécutent sur cet ordinateur. Elles peuvent aussi s'exécuter sur tout ordinateur auquel vous pouvez vous connecter en SSH, ou vous pouvez utiliser Mjolnir déjà en cours d'exécution sur un autre ordinateur.",
     "Settings": "Paramètres",
     "Settings (%s)": "Paramètres (%s)",
@@ -1274,6 +1349,7 @@
     "Transitioning": "Changement d'état",
     "Try again": "Réessayer",
     "Type the command after “!”.": "Tapez la commande après « ! ».",
+    "Unavailable: ": "Indisponible : ",
     "Uncommitted changes found": "Modifications non commitées détectées",
     "Unconfirmed": "Non confirmé",
     "Unknown": "Inconnu",
@@ -1301,6 +1377,7 @@
     "Use the launch default": "Utiliser la valeur par défaut du lancement",
     "Use the selected provider's default": "Utiliser la valeur par défaut du fournisseur sélectionné",
     "View Activity (%d)": "Voir l'activité (%d)",
+    "Virtual machines": "Machines virtuelles",
     "Wait for every attachment to finish uploading.": "Attendez la fin du téléversement de toutes les pièces jointes.",
     "Waiting for the destination check.": "En attente de la vérification de la destination.",
     "Waiting for the transcript…": "En attente de la transcription…",
