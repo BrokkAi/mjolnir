@@ -65,7 +65,7 @@ Follow the glossary's terms tables strictly; a term in them has one translation 
 - Spanish: neutral international Spanish, addressing the reader as `tú` (`Ejecuta`, `Pulsa`). Questions and exclamations open with `¿` and `¡`.
 - Brazilian Portuguese: address the reader as `você` (`Execute`, `Pressione`), with Brazilian spelling and vocabulary (`contêiner`, `arquivo`, `tela`).
 
-Headings use sentence case. Keep the English's emphasis (bold, italics) on the equivalent words.
+Headings use sentence case. A heading or a frontmatter `description` that starts with a verb uses the infinitive, as the glossary's labels do (`## 1. Ouvrir le tableau de bord`, `## 1. Abrir el tablero`, `## 1. Abrir o dashboard`); prose, including the home page's `<h2>` sentences and `hero.tagline`, addresses the reader. Keep the English's emphasis (bold, italics) on the equivalent words.
 
 ## Refreshing a stale page
 
