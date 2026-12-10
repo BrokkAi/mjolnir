@@ -684,9 +684,8 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The recovery that proved the worker dead recorded the failure, so
-	// the seeded start publishes it with no further probe or stop (#1816).
-	if want := "liveness\nstop\n"; string(log) != want {
+	// Settlement confirms death again before publishing the failure.
+	if want := "liveness\nstop\nliveness\n"; string(log) != want {
 		t.Fatalf("control.log = %q, want %q", log, want)
 	}
 	if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {
@@ -1029,6 +1028,7 @@ func TestSeededStartupRejectingRecoversFromWorkerState(t *testing.T) {
 		{"close-before-commit", core.SessionStateRunning, core.SessionStateStopped, "dismissed", 0, false, 0, false},
 		{"closed-after-refusal", core.SessionStateStopped, core.SessionStateStopped, "failed", 0, true, 0, false},
 		{"modern-negotiated", core.SessionStateError, core.SessionStateError, "failed", 1, false, core.RelayStartupFailureExitProtocol, false},
+		{"modern-live", core.SessionStateError, core.SessionStateError, "failed", 1, false, core.RelayStartupFailureExitProtocol, false},
 		// 87: a Go worker built before the Go port of #1431 advertised it.
 		// A readiness watchdog may record Error while the worker is live.
 		{"legacy", core.SessionStateError, core.SessionStateError, "failed", 1, false, 87, false},
@@ -1058,6 +1058,20 @@ func TestSeededStartupRejectingRecoversFromWorkerState(t *testing.T) {
 			// Only the live legacy Error case should invoke worker control;
 			// a close holds the undecided legacy case.
 			script := "#!/bin/sh\necho invoked >> " + filepath.Join(root, "control.log") + "\nexit 1\n"
+			if tc.initial == core.SessionStateError && tc.name != "legacy" {
+				script = `#!/bin/sh
+if [ "$3" = --help ]; then exit 0; fi
+case "$2" in
+liveness) echo liveness >> "$4/control.log"; if [ -f "$4/worker-live" ]; then echo alive; else echo dead; fi ;;
+*) echo "$2" >> "$4/control.log"; exit 1 ;;
+esac
+`
+				if tc.name == "modern-live" {
+					if err := os.WriteFile(filepath.Join(root, "worker-live"), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			if tc.name == "legacy" {
 				script = `#!/bin/sh
 if [ "$3" = --help ]; then exit 0; fi
@@ -1203,6 +1217,28 @@ esac
 			} else {
 				go func() { done <- state.drainStartupStep(t.Context(), childID, wait) }()
 			}
+			if tc.name == "modern-live" {
+				startupPollUntil(t, 10*time.Second, 10*time.Millisecond, "modern liveness was not probed", func() bool {
+					_, err := os.Stat(filepath.Join(root, "control.log"))
+					return err == nil
+				})
+				select {
+				case <-done:
+					t.Fatal("modern live worker settled before exit")
+				default:
+				}
+				pending, err := store.LoadStartupDelivery(entry.CommandID)
+				if err != nil || pending == nil || pending.Phase != "rejecting" {
+					t.Fatalf("before exit: %#v, %v", pending, err)
+				}
+				finished, err := store.PendingSubagentFinishedChildren(parentID)
+				if err != nil || len(finished) != 0 {
+					t.Fatalf("reported before exit: %v, %v", finished, err)
+				}
+				if err := os.Remove(filepath.Join(root, "worker-live")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.name == "legacy" {
 				startupPollUntil(t, 10*time.Second, 10*time.Millisecond, "legacy worker stop did not start", func() bool {
 					_, err := os.Stat(filepath.Join(root, "stop-entered"))
@@ -1262,7 +1298,12 @@ esac
 			if finished := reports(); len(finished) != tc.reports {
 				t.Fatalf("reports = %v, want %d", finished, tc.reports)
 			}
-			if _, err := os.Stat(filepath.Join(root, "control.log")); tc.name != "legacy" && !os.IsNotExist(err) {
+			if tc.initial == core.SessionStateError && tc.name != "legacy" {
+				log, err := os.ReadFile(filepath.Join(root, "control.log"))
+				if err != nil || strings.Trim(strings.ReplaceAll(string(log), "liveness", ""), "\n") != "" {
+					t.Fatalf("unexpected worker control: %q, %v", log, err)
+				}
+			} else if _, err := os.Stat(filepath.Join(root, "control.log")); tc.name != "legacy" && !os.IsNotExist(err) {
 				t.Fatalf("worker control invoked: %v", err)
 			}
 			count := 0
@@ -1729,8 +1770,8 @@ case "$2" in liveness) echo dead ;; *) exit 1 ;; esac
 	if recorded := row().Error; recorded == nil || (!strings.Contains(*recorded, cause) || !strings.Contains(*recorded, "model=requested-model")) {
 		t.Fatalf("step error = %v, want it to contain %q", recorded, cause)
 	}
-	if _, err := os.Stat(filepath.Join(root, "control.log")); !os.IsNotExist(err) {
-		t.Fatalf("worker control invoked: %v", err)
+	if log, err := os.ReadFile(filepath.Join(root, "control.log")); err != nil || string(log) != "liveness\n" {
+		t.Fatalf("worker control = %q, %v; want one liveness probe", log, err)
 	}
 	if len(reports()) != 1 {
 		t.Fatalf("reports = %v, want one", reports())
@@ -1856,6 +1897,115 @@ func TestAbandonedSeededRejectionObservesPromotedBrief(t *testing.T) {
 	record, err = store.LoadSessionRecord(childID)
 	if err != nil || record == nil || record.State != core.SessionStateRunning {
 		t.Fatalf("undecided child = %#v, %v", record, err)
+	}
+	if err := channels.Shutdown.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacySeededRefusalIsRecordedOnStoppedChild(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !startupPromptTestStore(t) {
+		return
+	}
+	t.Setenv(core.LatchRelayMaxProtocol, "87")
+	const cause = "provider refused the required model"
+	childID := core.LatchRelaySession
+	temp := t.TempDir()
+	root := filepath.Join(temp, childID)
+	seedLiveSession(t, temp, root)
+	parent := runtimeTestSession("legacy-refusal-parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession(childID, core.DefaultWorkspaceID, core.SessionStateRunning)
+	child.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	relation := runtimeTestSubagent(childID, parent.ID)
+	group := relation.StartupGroupID()
+	model := "required-model"
+	entry := store.APIFollowupSteps(group, store.StartFollowup{Model: &model})[0]
+	data, err := core.SerdeJSON(entry.Step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := store.StartupDelivery{SessionID: childID, CommandID: entry.CommandID, StepJSON: string(data), Phase: "pending", GroupID: &group}
+	if err := store.RegisterSubagentWithStartup(&child, &relation, []store.StartupDelivery{row}, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	relay, err := worker.DurableRelayOpen(root, childID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := relay.Handle(core.RelayRequestEnvelope{RequestID: "configure", ProtocolVersion: core.RelayProtocolVersion, Request: core.RelayRequestSubmit{CommandID: entry.CommandID, Command: core.RelayCommandSetConfig{Key: "model", Value: model}}})
+	if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+		t.Fatalf("submit = %#v", response)
+	}
+	if _, err := relay.ClaimPendingCommands(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := relay.RecordCommandRejected(entry.CommandID, core.OutcomeReasonCommandFailed, cause); err != nil {
+		t.Fatal(err)
+	}
+	events, err := relay.EventsAfter(0, core.RelayEventGenesisDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay.Shutdown()
+	generation, err := store.ReadProjectionGeneration(childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyProjectionPage(childID, generation, func(page *store.ProjectionPage) (struct{}, error) {
+		current := core.MaterializedSessionEmpty(childID)
+		for i := range events {
+			event := &events[i]
+			projected, err := transcript.ProjectRelayEvent(&current, event)
+			if err != nil {
+				return struct{}{}, err
+			}
+			if _, err := page.Apply(event.Ordinal, event.PreviousDigest, event.Digest, &projected.Mutation); err != nil {
+				return struct{}{}, err
+			}
+			if err := transcript.ApplyCommittedProjectionEvent(&current, event, projected.Mutation); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordOperatorAwayWorkerProtocol(childID, generation, 87); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE startup_steps SET phase='rejecting', error=NULL WHERE command_id=?", entry.CommandID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	core.InstallScriptOnlyFake(root, "hel", `#!/bin/sh
+if [ "$3" = --help ]; then exit 0; fi
+case "$2" in liveness) echo alive ;; stop) echo stop >> "$4/control.log" ;; *) exit 1 ;; esac
+`)
+	channels, state := serveLiveSession(t, root, false)
+	settled, err := state.settleSeededStartup(t.Context(), t.Context(), childID, group, "session startup failed", true)
+	if err != nil || !settled {
+		t.Fatalf("settled = %v, %v", settled, err)
+	}
+	record, err := store.ReadDurableSessionRecord(childID)
+	if err != nil || record == nil || record.LastError == nil || !strings.Contains(*record.LastError, cause) {
+		t.Fatalf("child failure = %#v, %v", record, err)
+	}
+	got, err := store.LoadStartupDelivery(entry.CommandID)
+	if err != nil || got == nil || got.Error == nil || *got.Error != *record.LastError {
+		t.Fatalf("group failure = %#v, child = %#v, %v", got, record, err)
+	}
+	if log, err := os.ReadFile(filepath.Join(root, "control.log")); err != nil || !strings.Contains(string(log), "stop") {
+		t.Fatalf("worker stop = %q, %v", log, err)
 	}
 	if err := channels.Shutdown.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)

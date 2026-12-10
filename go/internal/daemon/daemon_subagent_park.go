@@ -343,7 +343,7 @@ func seededStartupFacts(ctx context.Context, sessionID string, groupID string) (
 // worker older than RelayStartupFailureExitProtocol never exits on its own,
 // so while its start is undecided the daemon's failed-start stop does what a
 // current worker does itself, stop and record Error; it decides nothing, and
-// every result but a completed stop is read again from the records. A
+// every result but a completed stop is read again from the records.
 // An Error record from a legacy worker may be a readiness-watchdog failure,
 // so its worker must be stopped before the failure is published.
 //
@@ -366,6 +366,38 @@ func (r *RuntimeState) settleSeededStartup(ctx context.Context, wait context.Con
 			if err != nil {
 				return false, err
 			}
+			if exits && outcome == core.SeededStartupFailed {
+				// The readiness watchdog can record Error before a modern
+				// worker exits. A target-bearing Error is not proof of death.
+				stopped, err := startupWorkerStopped(ctx, sessionID)
+				if err != nil {
+					return false, err
+				}
+				if !stopped {
+					stopped, err = blocking(ctx, func() (bool, error) {
+						loaded, err := controller.ControllerLoad()
+						if err != nil {
+							return false, err
+						}
+						executor := core.CancellableProcessExecutorWithTimeout(parkTimeout)
+						return loaded.SuspendWorkerConfirmedDead(sessionID, executor)
+					})
+					if err != nil {
+						return false, err
+					}
+				}
+				if !stopped {
+					outcome = core.SeededStartupPending
+				} else {
+					// Read again after the probe: the worker may have promoted
+					// its brief while the liveness command was in flight.
+					facts, err = seededStartupFacts(ctx, sessionID, groupID)
+					if err != nil {
+						return false, err
+					}
+					outcome = core.SeededStartupOutcomeOf(&facts.input)
+				}
+			}
 			// Exhausted retries do not themselves prove a refusal. An
 			// undecided legacy worker keeps running until its records decide.
 			if !exits && (refusalKnown || facts.input.RequiredSettingRefused ||
@@ -375,7 +407,8 @@ func (r *RuntimeState) settleSeededStartup(ctx context.Context, wait context.Con
 				// The stop reserves the worker and checks its protocol and
 				// the brief's receipt itself, so a current replacement or a
 				// worker that took its brief is never stopped here.
-				parked, err := r.stopIdleSubagent(ctx, sessionID, &reason, &facts.brief, nil)
+				resolvedReason := r.failureCause(sessionID, &facts, reason)
+				parked, err := r.stopIdleSubagent(ctx, sessionID, &resolvedReason, &facts.brief, nil)
 				if err != nil {
 					return false, err
 				}
