@@ -101,6 +101,10 @@ type PreparedDelegation struct {
 	// to target.
 	TurnTarget *string        `json:"turn_target"`
 	Spawn      *PreparedSpawn `json:"spawn"`
+	// ExecutionResumed is whether an earlier execution of this request had
+	// already started, so its effect may have happened. DelegationDelivering
+	// reports it; it is never stored.
+	ExecutionResumed bool `json:"-"`
 }
 
 // UnmarshalJSON requires request, as serde does.
@@ -262,13 +266,34 @@ func PrepareDelegation(parent string, prepared PreparedDelegation) (PreparedDele
 	})
 }
 
-func DelegationDelivering(parent, request string) error {
-	_, err := submitDatabaseWrite("deliver delegation effect", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("UPDATE delegation_effects SET phase='delivering' WHERE parent_session_id=?1 AND request_id=?2 AND result_json IS NULL",
-			parent, request)
-		return struct{}{}, err
+// DelegationDelivering marks a request as executing and reports whether an
+// earlier execution had already marked it, in which case that execution's
+// effect may have happened.
+func DelegationDelivering(parent, request string) (bool, error) {
+	return submitDatabaseWrite("deliver delegation effect", func(connection *Connection) (bool, error) {
+		transaction, err := connection.Begin()
+		if err != nil {
+			return false, err
+		}
+		defer transaction.Rollback()
+		var phase string
+		err = transaction.QueryRow("SELECT phase FROM delegation_effects WHERE parent_session_id=?1 AND request_id=?2 AND result_json IS NULL",
+			parent, request).Scan(&phase)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if _, err := transaction.Exec("UPDATE delegation_effects SET phase='delivering' WHERE parent_session_id=?1 AND request_id=?2 AND result_json IS NULL",
+			parent, request); err != nil {
+			return false, err
+		}
+		if err := transaction.Commit(); err != nil {
+			return false, err
+		}
+		return phase == "delivering", nil
 	})
-	return err
 }
 
 func RecordDelegationResult(parent string, result core.SubagentToolResult) error {

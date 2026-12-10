@@ -153,6 +153,7 @@ type parkingScript struct {
 	onFailure      func()
 	reservedSyncs  atomic.Int64
 	connectedAfter time.Time
+	refusal        error
 	submitted      *async.Unbounded[parkingSubmission]
 }
 type parkingScriptedSession struct {
@@ -182,7 +183,12 @@ func (s *parkingScriptedSession) EnqueueSubmit(_ context.Context, id string, com
 		failure = &v
 		s.script.failures = s.script.failures[1:]
 	}
+	refusal := s.script.refusal
+	s.script.refusal = nil
 	s.script.mu.Unlock()
+	if refusal != nil {
+		return client.PendingRelaySubmit{}, refusal
+	}
 	if failure != nil {
 		if s.script.onFailure != nil {
 			s.script.onFailure()
@@ -194,6 +200,15 @@ func (s *parkingScriptedSession) EnqueueSubmit(_ context.Context, id string, com
 			}
 			return 0, err
 		}), nil
+	}
+	if handback, ok := command.(core.RelayCommandRecordLocalHandback); ok {
+		s.script.mu.Lock()
+		op := s.view.Snapshot.Operational.Mut()
+		journal := core.RelaySnapshot{RecordedHandbacks: core.DeepClone(op.RecordedHandbacks)}
+		if core.RecordLocalHandback(&journal, &handback.Handback, false).Admission == core.HandbackAdmissionRecord {
+			op.RecordedHandbacks = append(op.RecordedHandbacks, handback.Handback)
+		}
+		s.script.mu.Unlock()
 	}
 	if err := s.script.submitted.Send(parkingSubmission{commandID: id, command: command}); err != nil {
 		return client.PendingRelaySubmit{}, err

@@ -994,6 +994,40 @@ func recordSubagentHandbackTo(path string, childSessionID string, handback *core
 	return inserted, nil
 }
 
+// LoadSubagentTurnHandback is the report SQLite holds for the carried turn
+// commandID names, or nil when none is recorded. It reads the turn's own row
+// by its key and falls back to the legacy latest-report row, as turnHandbacks
+// does for a whole session.
+func LoadSubagentTurnHandback(childSessionID string, commandID string) (*core.SubagentHandback, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	root := core.CarriedCommand(commandID)
+	report := core.SubagentHandback{}
+	err = connection.QueryRow("SELECT root_command_id,message,recorded_at_ms FROM subagent_turn_handbacks WHERE session_id=?1 AND root_command_id=?2",
+		childSessionID, root).Scan(&report.CommandID, &report.Message, &report.RecordedAtMs)
+	switch {
+	case err == nil:
+		return &report, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return nil, err
+	}
+	err = connection.QueryRow("SELECT handback_command_id,handback_message,handback_recorded_at_ms FROM subagent_handbacks WHERE child_session_id=?1 AND handback_command_id IS NOT NULL AND handback_message IS NOT NULL AND handback_recorded_at_ms IS NOT NULL",
+		childSessionID).Scan(&report.CommandID, &report.Message, &report.RecordedAtMs)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	if core.CarriedCommand(report.CommandID) != root {
+		return nil, nil
+	}
+	return &report, nil
+}
+
 // SyncSubagentHandbacks records every handback whose carried turn is not
 // stored yet, in one write.
 //

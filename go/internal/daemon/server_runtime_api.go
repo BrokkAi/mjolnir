@@ -1213,16 +1213,25 @@ func (a *ApiBackend) executeSubagentToolDurableWithPeer(ctx context.Context, par
 		return delegationResult{}, errors.New("the review host cannot yet say whether this child's review is open; the handback will be retried")
 	}
 	requestID := prepared.Request.RequestID
-	if _, err := apiBlocking(ctx, "mark delegation delivering", func() (struct{}, error) {
-		return struct{}{}, store.DelegationDelivering(parent, requestID)
-	}); err != nil {
+	resumed, err := apiBlocking(ctx, "mark delegation delivering", func() (bool, error) {
+		return store.DelegationDelivering(parent, requestID)
+	})
+	if err != nil {
 		return delegationResult{}, err
 	}
+	prepared.ExecutionResumed = resumed
 	var handbackReview *childReview
 	if hasReview {
 		handbackReview = &review
 	}
-	result := a.executeSubagentToolPrepared(ctx, parent, prepared.Request, &prepared, handbackReview, peerAccepted, peerEventKey)
+	result, outcomeErr := a.executeSubagentToolPreparedOutcome(ctx, parent, prepared.Request, &prepared, handbackReview, peerAccepted, peerEventKey)
+	// The child's worker may have kept the report while its answer was
+	// lost; storing the error would fix a wrong answer for good. As with an
+	// unknown review, this is a task failure the dispatcher retries.
+	var unsettled *handbackWorkerUnavailable
+	if errors.As(outcomeErr, &unsettled) {
+		return delegationResult{}, outcomeErr
+	}
 	// Rust's task is dropped at the await a cancellation interrupts, so a
 	// cancelled caller records nothing and the next daemon replays the request
 	// from its durable effect. Here the cancellation came back as an error
@@ -1371,6 +1380,14 @@ func logSubagentToolCall(sessionID string, request *core.SubagentToolRequest, st
 }
 
 func (a *ApiBackend) executeSubagentToolPrepared(ctx context.Context, parentSessionID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation, handbackReview *childReview, peerAccepted core.PeerEvidence, peerEventKey *string) core.SubagentToolResult {
+	result, _ := a.executeSubagentToolPreparedOutcome(ctx, parentSessionID, request, prepared, handbackReview, peerAccepted, peerEventKey)
+	return result
+}
+
+// executeSubagentToolPreparedOutcome is executeSubagentToolPrepared that also
+// returns the action's own error, so a durable caller can tell an answer
+// from an outcome that is not known yet.
+func (a *ApiBackend) executeSubagentToolPreparedOutcome(ctx context.Context, parentSessionID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation, handbackReview *childReview, peerAccepted core.PeerEvidence, peerEventKey *string) (core.SubagentToolResult, error) {
 	started := time.Now()
 	outcome, outcomeErr := a.executeSubagentToolInner(ctx, parentSessionID, &request, prepared, handbackReview, peerAccepted, peerEventKey)
 	logSubagentToolCall(parentSessionID, &request, started, outcome, outcomeErr)
@@ -1425,7 +1442,7 @@ func (a *ApiBackend) executeSubagentToolPrepared(ctx context.Context, parentSess
 			CompletedAtMs: core.EpochMillis(),
 			IsError:       isError,
 			Message:       string(message),
-		}
+		}, outcomeErr
 	}
 	if outcomeErr != nil {
 		return core.SubagentToolResult{
@@ -1433,7 +1450,7 @@ func (a *ApiBackend) executeSubagentToolPrepared(ctx context.Context, parentSess
 			CompletedAtMs: core.EpochMillis(),
 			IsError:       true,
 			Message:       errorChainText(outcomeErr),
-		}
+		}, outcomeErr
 	}
 	message, err := core.SerdeJSONPretty(outcome)
 	if err != nil {
@@ -1448,7 +1465,7 @@ func (a *ApiBackend) executeSubagentToolPrepared(ctx context.Context, parentSess
 		CompletedAtMs: core.EpochMillis(),
 		IsError:       false,
 		Message:       string(message),
-	}
+	}, outcomeErr
 }
 
 func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSessionID string, request *core.SubagentToolRequest, prepared *store.PreparedDelegation, handbackReview *childReview, peerAccepted core.PeerEvidence, peerEventKey *string) (any, error) {
@@ -1639,7 +1656,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 	case core.SubagentToolActionHandback:
 		// The requester is the child itself: only a child's worker serves
 		// this action.
-		return a.executeHandback(ctx, parentSessionID, prepared, handbackReview, &action)
+		return a.executeHandback(ctx, parentSessionID, request, prepared, handbackReview, &action)
 	}
 	panic(fmt.Sprintf("unhandled sub-agent tool action %T", request.Action))
 }
