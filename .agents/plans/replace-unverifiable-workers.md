@@ -18,10 +18,11 @@ To see it working: install the build, and the three stuck sessions on the owner'
 - [x] (2026-12-10 05:10Z) Read-only investigations of the daemon side and worker side finished (see Surprises & Discoveries).
 - [x] (2026-12-10 05:40Z) Owner approved parts A, B and C, with a visible transcript notice for skipped events, and installation after pushing.
 - [x] (2026-12-10) Milestone 1 (part C, narrow skip): worker serves the readable prefix of a page and refuses only when the first event after the cursor is self-invalid, naming that event by ordinal and stored digest; the daemon tombstones exactly that event with a notice through the normal apply path. This replaces the live-baseline cut over existing history (see Decision Log); owner chose it on 2026-12-10.
-- [ ] Milestone 1 (previous design): live-baseline cut past unreadable history over existing history — superseded by the narrow skip above.
-- [ ] Milestone 2 (parts A and B): typed verification error, new view state, upgrade observation and no-sync idle reservation for unverifiable workers.
-- [ ] Integrated review, commit, `request_review`, push.
-- [ ] Install, then confirm the three stuck sessions recover.
+- [x] Milestone 1 (previous design): live-baseline cut past unreadable history over existing history. Superseded by the narrow skip above and removed.
+- [x] (2026-12-10) Milestone 2 (parts A and B): typed verification error, new view state, upgrade observation and no-sync idle reservation for unverifiable workers, plus the swap's Status recheck and replacement of older Go workers that refuse their own history (#1935).
+- [x] (2026-12-10) Nine review rounds; declined findings: legacy saved-goal reservations on protocols 21-59 (#1936, won't fix), the swap window shared with the ordinary path (#1938), steering through a skipped event (stated cost of the skip).
+- [x] (2026-12-10 13:28Z) The three stuck sessions recovered on an installed 3.3.0 build carrying upstream 575d22a43 (see Surprises & Discoveries), before this work was pushed.
+- [ ] Merge origin/master, rebuild the unreadable-event test fixtures from genuinely damaged bytes, review, push, install.
 
 
 ## Surprises & Discoveries
@@ -38,6 +39,8 @@ To see it working: install the build, and the three stuck sessions on the owner'
   Evidence: `relayRawOutboxPage.decode` discarded every event on the first failure; the worker prefix test covers the new behaviour.
 - Observation: the daemon already receives the worker's build (relay hello) and full operational state (`RelayClient.Status`) before the event check fails, and throws both away.
   Evidence: `connectStandaloneInner` calls `client.Status` before `SyncInPlace`.
+- Observation: upstream fixed the root cause independently while this work was in review. Commit 575d22a43 ("Verify relay events against the bytes their writer hashed") makes the stored observation bytes an event's identity: `ValidateRelayEventSelf` accepts a digest over those bytes, and `MarshalJSON` re-emits them on the next hop. The float formatting difference no longer makes an event unverifiable, and journals already on disk verify without repair. After it, an unverifiable event means genuine damage, and an older Go worker without the fix can still refuse Rust-written history (#1935). The test fixtures that faked damage with Rust float text verify under it and had to be rebuilt from damaged bytes.
+  Evidence: the three stuck sessions connected on daemon 3.3.0+316d79fe, which contains 575d22a43, with no "digest is invalid" lines in its log; TestSyncSkipsUnreadableHistoryEvent and TestUnreadableOutboxSelfInvalidEventServesPrefixAndNamesDamage failed on the merge until their fixtures were rebuilt.
 
 
 ## Decision Log
@@ -107,7 +110,7 @@ To see it working: install the build, and the three stuck sessions on the owner'
 
 ## Outcomes & Retrospective
 
-Not yet started.
+The observed failure, a Go daemon unable to verify Rust-written float text, was fixed upstream at its root (575d22a43) and the stuck sessions recovered on that build. This work ships what still matters after that fix: a worker whose events the daemon cannot verify is shown as `unverified_events` and replaced with the current build once idle, without syncing; an older Go worker that refuses its own history is replaced the same way; and a journal row that genuinely fails its own digest is skipped with a visible notice instead of leaving the session stuck. The live-baseline cut was abandoned after three review rounds of reconciliation findings in favour of the narrow skip, whose stated cost is that a skipped event's own effects (transcript, questions, steering) are lost. Lesson: an approach that replaces derived state wholesale has to reconcile every table derived from it; routing the exception through the normal event path let the existing store code keep those tables consistent.
 
 
 ## Context and Orientation
