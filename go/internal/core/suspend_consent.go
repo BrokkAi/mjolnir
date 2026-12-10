@@ -921,7 +921,9 @@ func FormatDroppedUntracked(items []UntrackedItem) string {
 		case UntrackedItemPath, UntrackedItemNestedRepository:
 			sample = append(sample, debugString(item.Path))
 		case UntrackedItemKeepDirFile:
-			sample = append(sample, debugString(rustPathPush(".mj/keep", item.Path)))
+			// Join, so the path reads with Git's separators on every host, as
+			// the untracked paths beside it do.
+			sample = append(sample, debugString(Join(".mj/keep", item.Path)))
 		case UntrackedItemStash:
 			sample = append(sample, "stash "+suspendShortCommit(item.Commit))
 		}
