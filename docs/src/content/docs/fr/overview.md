@@ -174,4 +174,4 @@ pas pris en charge ; exécutez plutôt Mjolnir sous WSL2.
   contrainte ou distante.
 - Lisez [Durabilité et récupération](/fr/durability/) avant de confier un
   travail sans surveillance à une session.
-- Découvrez les [notifications](/fr/notifications/), le [tableau de bord d'utilisation et le quota](/fr/usage-and-quota/), la [délégation](/fr/sessions/#how-mjolnir-sub-agents-work) et [GitHub Watch](/fr/github-watch/).
+- Découvrez les [notifications](/fr/notifications/), le [tableau de bord d'utilisation et le quota](/fr/usage-and-quota/), la [délégation](/fr/sessions/#fonctionnement-des-sous-agents-mjolnir) et [GitHub Watch](/fr/github-watch/).
