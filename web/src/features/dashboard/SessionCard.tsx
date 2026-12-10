@@ -16,37 +16,37 @@ import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { notificationsIgnored, openRouteFor } from '../notifications/notificationsLogic';
-import { activeLocale } from '../../l10n';
+import { activeLocale, t, tc, tf, tn } from '../../l10n';
 
-const OPERATION_LABELS: Record<string, string> = {
-  create: 'Starting',
-  resume: 'Resuming',
-  move: 'Moving',
-  suspend: 'Suspending',
-  destroy: 'Destroying',
-  stop: 'Stopping',
-  cleanup: 'Cleaning up',
-  checkpoint: 'Checkpointing',
+const OPERATION_LABELS: Record<string, () => string> = {
+  create: () => t('Starting'),
+  resume: () => t('Resuming'),
+  move: () => t('Moving'),
+  suspend: () => t('Suspending'),
+  destroy: () => t('Destroying'),
+  stop: () => t('Stopping'),
+  cleanup: () => t('Cleaning up'),
+  checkpoint: () => t('Checkpointing'),
 };
 
-const TRANSITION_LABELS: Record<string, string> = {
-  starting: 'Starting',
-  resuming: 'Resuming',
-  moving: 'Moving',
-  suspending: 'Suspending',
-  destroying: 'Destroying',
-  stopping: 'Stopping',
+const TRANSITION_LABELS: Record<string, () => string> = {
+  starting: () => t('Starting'),
+  resuming: () => t('Resuming'),
+  moving: () => t('Moving'),
+  suspending: () => t('Suspending'),
+  destroying: () => t('Destroying'),
+  stopping: () => t('Stopping'),
 };
 
 export function formatElapsed(milliseconds: number): string {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));
-  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 60) return tf('%ds', seconds);
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m${String(seconds % 60).padStart(2, '0')}s`;
+  if (minutes < 60) return tf('%dm%ss', minutes, String(seconds % 60).padStart(2, '0'));
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h${String(minutes % 60).padStart(2, '0')}m`;
+  if (hours < 24) return tf('%dh%sm', hours, String(minutes % 60).padStart(2, '0'));
   const days = Math.floor(hours / 24);
-  return `${days}d${String(hours % 24).padStart(2, '0')}h`;
+  return tf('%dd%sh', days, String(hours % 24).padStart(2, '0'));
 }
 
 /** The one activity line: lifecycle progress, recovery states, then chat phase. */
@@ -63,44 +63,44 @@ export function sessionActivityLabel(row: SessionRow, now = Date.now()): string 
       stages[0]?.started_at_epoch_seconds ?? operation.started_at_epoch_seconds;
     const label =
       stages.map(stage => stage.label).join(' · ') ||
-      OPERATION_LABELS[operation.kind] ||
+      OPERATION_LABELS[operation.kind]?.() ||
       operation.kind;
     const elapsed =
       started == null ? '' : ` ${formatElapsed(now - started * 1000)}`;
     return `${label}${elapsed}`;
   }
   if (row.launch_error) return row.launch_error;
-  if (row.configuration_issue) return 'Needs configuration repair';
+  if (row.configuration_issue) return t('Needs configuration repair');
   if (row.storage_problem) return row.storage_problem;
   if (row.move_recovery?.failure_notice) return row.move_recovery.failure_notice;
-  if (row.has_error && row.lifecycle === 'failed') return 'Launch failed';
+  if (row.has_error && row.lifecycle === 'failed') return t('Launch failed');
   const transition = row.verdict?.transition;
-  if (transition) return TRANSITION_LABELS[transition] ?? transition;
-  if (row.lifecycle === 'starting') return 'Starting';
-  if (row.lifecycle === 'suspending') return 'Suspending';
-  if (row.lifecycle === 'failed') return 'Failed';
+  if (transition) return TRANSITION_LABELS[transition]?.() ?? transition;
+  if (row.lifecycle === 'starting') return t('Starting');
+  if (row.lifecycle === 'suspending') return t('Suspending');
+  if (row.lifecycle === 'failed') return tc('session state', 'Failed');
   if (row.quota_recovery) {
     return row.quota_recovery.retry_at_ms == null
-      ? 'Quota limit · reset time unknown'
-      : `Quota limit · resumes ${new Date(row.quota_recovery.retry_at_ms).toLocaleString(activeLocale())}`;
+      ? t('Quota limit · reset time unknown')
+      : tf('Quota limit · resumes %s', new Date(row.quota_recovery.retry_at_ms).toLocaleString(activeLocale()));
   }
   if (row.capacity_retry) {
     const seconds = Math.max(0, Math.ceil((row.capacity_retry.retry_at_ms - now) / 1000));
-    return `Provider unavailable · retrying in ${formatElapsed(seconds * 1000)}`;
+    return tf('Provider unavailable · retrying in %s', formatElapsed(seconds * 1000));
   }
-  if (row.retry_assessment_pending) return 'Checking response';
-  if (row.chat_phase === 'running') return 'Working';
-  if (row.chat_phase === 'closing') return 'Closing';
-  if (row.chat_phase === 'closed') return 'Closed';
+  if (row.retry_assessment_pending) return t('Checking response');
+  if (row.chat_phase === 'running') return t('Working');
+  if (row.chat_phase === 'closing') return t('Closing');
+  if (row.chat_phase === 'closed') return tc('session state', 'Closed');
   if (row.activity) return row.activity;
-  if (row.attention === 'needs_input') return 'Waiting for your input';
-  if (row.attention === 'important') return 'Important update';
-  if (row.attention === 'failed' || row.attention === 'unreachable') return 'Needs recovery';
-  if (row.verdict?.working) return 'Working';
-  if (row.state === 'parked') return 'Parked';
-  if (row.is_idle) return 'Idle';
-  if (row.lifecycle === 'suspended') return 'Suspended';
-  return row.lifecycle === 'live' ? 'Live' : row.lifecycle;
+  if (row.attention === 'needs_input') return t('Waiting for your input');
+  if (row.attention === 'important') return t('Important update');
+  if (row.attention === 'failed' || row.attention === 'unreachable') return t('Needs recovery');
+  if (row.verdict?.working) return t('Working');
+  if (row.state === 'parked') return t('Parked');
+  if (row.is_idle) return t('Idle');
+  if (row.lifecycle === 'suspended') return t('Suspended');
+  return row.lifecycle === 'live' ? tc('session state', 'Live') : row.lifecycle;
 }
 
 export function statusTone(row: SessionRow): 'working' | 'waiting' | 'important' | 'failed' | 'unread' | 'idle' {
@@ -130,13 +130,13 @@ const DOT_TONE: Record<ReturnType<typeof statusTone>, string> = {
 function attentionBadge(row: SessionRow): { label: string; className: string } | null {
   if (notificationsIgnored(row)) return null;
   if (row.attention === 'needs_input' || row.notification_card?.badge === 'needs_input') {
-    return { label: 'Needs input', className: 'border-warn/50 bg-warn/10 text-warn' };
+    return { label: t('Needs input'), className: 'border-warn/50 bg-warn/10 text-warn' };
   }
   if (row.attention === 'important' || row.notification_card?.badge === 'important') {
-    return { label: 'Important', className: 'border-accent/50 bg-accent/10 text-accent' };
+    return { label: t('Important'), className: 'border-accent/50 bg-accent/10 text-accent' };
   }
   if (row.attention === 'failed' || row.attention === 'unreachable') {
-    return { label: 'Failed', className: 'border-danger/50 bg-danger/10 text-danger' };
+    return { label: tc('session state', 'Failed'), className: 'border-danger/50 bg-danger/10 text-danger' };
   }
   return null;
 }
@@ -208,20 +208,20 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
     if (canOpen) {
       list.push({
         id: 'open',
-        label: openDestination === 'resume' ? 'Resume session' : 'Open conversation',
+        label: openDestination === 'resume' ? t('Resume session') : t('Open conversation'),
         run: () => navigateSession(),
       });
     }
     if (hasWorkers && workers === 0) {
-      list.push({ id: 'subagents', label: 'Sub-agents', run: () => navigate({ name: 'workspace', subagentParentId: session.id }) });
+      list.push({ id: 'subagents', label: t('Sub-agents'), run: () => navigate({ name: 'workspace', subagentParentId: session.id }) });
     }
     if (reviewerIds.length > 0 && activeReviewers === 0 && !reviewWorking) {
-      list.push({ id: 'reviewers', label: 'Reviewers', run: () => navigate({ name: 'workspace', subagentParentId: session.id, childKind: 'reviewer' }) });
+      list.push({ id: 'reviewers', label: t('Reviewers'), run: () => navigate({ name: 'workspace', subagentParentId: session.id, childKind: 'reviewer' }) });
     }
     if (can.move_session === true) {
       list.push({
         id: 'move',
-        label: 'Move…',
+        label: t('Move…'),
         run: () =>
           navigate({
             name: 'move',
@@ -233,14 +233,14 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
     if (can.rename === true) {
       list.push({
         id: 'rename',
-        label: 'Rename…',
+        label: t('Rename…'),
         run: () => useLifecycleModal.getState().openModal({ kind: 'rename', sessionId: session.id }),
       });
     }
     if (can.change_workspace === true) {
       list.push({
         id: 'change_workspace',
-        label: 'Change workspace…',
+        label: t('Change workspace…'),
         run: () =>
           useLifecycleModal.getState().openModal({
             kind: 'change-workspace',
@@ -251,7 +251,7 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
     if (can.container_settings === true) {
       list.push({
         id: 'container_settings',
-        label: 'Container settings…',
+        label: t('Container settings…'),
         run: () =>
           useLifecycleModal.getState().openModal({
             kind: 'container-settings',
@@ -262,14 +262,14 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
     if (can.suspend === true) {
       list.push({
         id: 'suspend',
-        label: 'Suspend…',
+        label: t('Suspend…'),
         run: () => useLifecycleModal.getState().openModal({ kind: 'suspend', sessionId: session.id }),
       });
     }
     if (can.restart === true) {
       list.push({
         id: 'restart',
-        label: 'Restart agent',
+        label: t('Restart agent'),
         run: async () => {
           setPending('restart');
           try {
@@ -277,7 +277,7 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
           } catch (error) {
             useUiStore
               .getState()
-              .pushToast('error', `Could not restart ${session.title || session.id}: ${error instanceof Error ? error.message : String(error)}`);
+              .pushToast('error', tf('Could not restart %s: %s', session.title || session.id, error instanceof Error ? error.message : String(error)));
           } finally {
             setPending(null);
           }
@@ -287,12 +287,12 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
     if (can.destroy === true) {
       list.push({
         id: 'destroy',
-        label: 'Destroy…',
+        label: t('Destroy…'),
         danger: true,
         run: () => useLifecycleModal.getState().openModal({ kind: 'destroy', sessionId: session.id }),
       });
     }
-    list.push({ id: 'copy_session_id', label: 'Copy session ID', run: () => copySessionId(session.id) });
+    list.push({ id: 'copy_session_id', label: t('Copy session ID'), run: () => copySessionId(session.id) });
     return list;
 
     function navigateSession() {
@@ -341,7 +341,7 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
           <div ref={wrapper} className="relative shrink-0">
             <button
               type="button"
-              aria-label={`Actions for ${session.title || session.id}`}
+              aria-label={tf('Actions for %s', session.title || session.id)}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               onClick={() => setMenuOpen(value => !value)}
@@ -376,7 +376,7 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
 
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span
-          aria-label={`Status: ${activity}`}
+          aria-label={tf('Status: %s', activity)}
           className={`size-2.5 shrink-0 rounded-full ${DOT_TONE[tone]} ${tone === 'working' ? 'animate-pulse' : ''}`}
         />
         <span className="min-w-0 flex-1 basis-[12rem] break-words text-[13px] text-fg">
@@ -399,12 +399,12 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
               className="inline-flex min-h-8 items-center gap-1 rounded-full border border-warn/50 bg-warn/10 px-2 text-[12px] font-semibold text-warn"
             >
               <MessageSquare className="size-3.5" aria-hidden />
-              Question waiting
+              {t('Question waiting')}
             </span>
           )}
           {queued > 0 && (
             <span className="rounded-full border border-line bg-raised px-2 py-1 text-[12px] font-medium text-fg">
-              {queued} queued
+              {tn(queued, '%d queued', '%d queued', queued)}
             </span>
           )}
           {workers > 0 && (
@@ -414,7 +414,7 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
               className="inline-flex min-h-11 items-center gap-1 rounded-full border border-line bg-raised px-2.5 text-[12px] font-medium text-fg hover:border-accent"
             >
               <Bot className="size-3.5" aria-hidden />
-              {workers} sub-agent{workers === 1 ? '' : 's'}
+              {tn(workers, '%d sub-agent', '%d sub-agents', workers)}
               <ChevronRight className="size-3" aria-hidden />
             </button>
           )}
@@ -427,7 +427,7 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
               className="inline-flex min-h-11 items-center gap-1 rounded-full border border-line bg-raised px-2.5 text-[12px] font-medium text-fg hover:border-accent"
             >
               <Users className="size-3.5" aria-hidden />
-              {activeReviewers > 0 ? `${activeReviewers} reviewer${activeReviewers === 1 ? '' : 's'}` : 'Reviewing'}
+              {activeReviewers > 0 ? tn(activeReviewers, '%d reviewer', '%d reviewers', activeReviewers) : t('Reviewing')}
               <ChevronRight className="size-3" aria-hidden />
             </button>
           )}

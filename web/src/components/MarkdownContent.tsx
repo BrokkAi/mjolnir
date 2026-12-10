@@ -3,6 +3,7 @@ import { memo, useCallback, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import remarkGfm from 'remark-gfm';
+import { t } from '../l10n';
 
 export interface MarkdownContentProps {
   text: string;
@@ -31,15 +32,15 @@ function CodeBlock({ language, code }: { language?: string; code: string }) {
   return (
     <div className="my-2 overflow-hidden rounded-lg border border-line bg-raised [overflow-anchor:none]">
       <div className="flex items-center justify-between border-b border-line/70 px-3 py-1.5 text-xs text-muted">
-        <span className="font-mono">{language || 'code'}</span>
+        <span className="font-mono">{language || t('code')}</span>
         <button
           type="button"
           onClick={onCopy}
-          aria-label="Copy code"
+          aria-label={t('Copy code')}
           className="inline-flex min-h-7 items-center gap-1 rounded px-1.5 text-xs text-muted hover:bg-surface hover:text-fg"
         >
           {copied ? <Check className="size-3.5 text-ok" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
-          <span>{copied ? 'Copied' : 'Copy'}</span>
+          <span>{copied ? t('Copied') : t('Copy')}</span>
         </button>
       </div>
       <pre className="overflow-x-auto overflow-y-hidden p-3 font-mono text-[13px] leading-relaxed text-fg">
