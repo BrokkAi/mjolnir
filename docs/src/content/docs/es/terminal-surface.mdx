@@ -224,7 +224,7 @@ Selecciona una sesión para ver su conversación en la misma vista principal. Su
 
 Mjolnir usa una tecla de prefijo al estilo de tmux en lugar de una combinación directa por comando: pulsa el prefijo, suéltalo y luego pulsa una segunda tecla. La barra inferior muestra un indicador `PREFIX` mientras hay una pulsación de prefijo pendiente. El prefijo predeterminado es `ctrl+b`, igual que en tmux y en [herdr](https://github.com/herdrdev/herdr), así que se aprovecha la misma memoria muscular. `Esc` cancela un prefijo pendiente sin enviar nada; una tecla sin asignar después del prefijo muestra un aviso en la barra inferior en lugar de no hacer nada en silencio.
 
-Los comandos siguientes se ejecutan desde cualquier panel del tablero y desde el cuadro de redacción, una vez pulsado el prefijo. Aquí se escriben como `prefix+<key>` porque todos ellos, incluido el propio prefijo, se pueden reasignar. La tabla lista todos los comandos que tienen una tecla predeterminada; la [referencia de `[keys]`](/es/configuration/#keys-keys) también lista los que no tienen ninguna:
+Los comandos siguientes se ejecutan desde cualquier panel del tablero y desde el cuadro de redacción, una vez pulsado el prefijo. Aquí se escriben como `prefix+<key>` porque todos ellos, incluido el propio prefijo, se pueden reasignar. La tabla lista todos los comandos que tienen una tecla predeterminada; la [referencia de `[keys]`](/es/configuration/#teclas-keys) también lista los que no tienen ninguna:
 
 | Tecla | Acción |
 | --- | --- |
@@ -264,7 +264,7 @@ Una sesión detenida cuyo fallo te necesita permanece en Sesiones hasta que la r
 
 Pulsar el prefijo dos veces envía la tecla literal a lo que tenga el foco en lugar de ejecutar un comando. En el cuadro de redacción, así es como sigues llegando a `Ctrl-B`, retroceder un carácter: pulsa `ctrl+b ctrl+b`.
 
-Todas las asignaciones anteriores, incluido el propio prefijo, se pueden editar en `config.toml`, en `[keys]`; consulta [Configuración](/es/configuration/#keys-keys).
+Todas las asignaciones anteriores, incluido el propio prefijo, se pueden editar en `config.toml`, en `[keys]`; consulta [Configuración](/es/configuration/#teclas-keys).
 
 ## Sesiones que te necesitan
 
@@ -295,7 +295,7 @@ timbre del terminal tras un breve retraso y mantiene el título de la ventana de
 recuento sin tener que cambiar a ella. Las sesiones con fallo y las inaccesibles se cuentan
 con sus propias palabras, por ejemplo `mj · 1 unreachable · 2 waiting`. **Configuración → Notificaciones** desactiva el timbre,
 agrega una notificación de escritorio o cambia el retraso; consulta
-[Configuración](/es/configuration/#notifications-notify).
+[Configuración](/es/configuration/#notificaciones-notify).
 
 **Configuración → Avanzado → Orden de las sesiones** cambia cómo se ordena el panel Sesiones.
 `project` (el predeterminado) agrupa las sesiones bajo un encabezado por proyecto, en
