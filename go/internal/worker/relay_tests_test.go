@@ -885,6 +885,22 @@ func rtPromptOutcome(stopReason string) core.RelayCommandOutcomePrompt {
 	return core.RelayCommandOutcomePrompt{StopReason: stopReason, Diagnostic: nil, Usage: nil, WorkFacts: nil}
 }
 
+func TestIdleReservationWaitsForAcceptedWakingMail(t *testing.T) {
+	for _, wake := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wake=%t", wake), func(t *testing.T) {
+			relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
+			setVerdictHarness(t, relay, core.HarnessKindClaude)
+			rtMust(relay.RecordObservation(rtSessionConfigured()))
+			submitRelay(relay, "mail-command", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("mail", wake)})
+			response := relay.Handle(relayRequest("reserve", core.RelayRequestReserveIdle{CommandID: "reservation"}))
+			reservation, ok := rtOkPayload(t, response).(core.RelayResponsePayloadIdleReservation)
+			if !ok || (reservation.Ordinal == nil) != wake {
+				t.Fatalf("reservation for wake=%t: %#v", wake, response.Body)
+			}
+		})
+	}
+}
+
 func TestIdleUpgradeReservationIsIdempotentAndDisconnectReleasesQueuedWork(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(openRelay(t, temp, session, "test"))

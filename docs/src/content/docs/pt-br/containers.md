@@ -278,7 +278,7 @@ vez de procurar nomes de verificações específicos.
 Quando todas as verificações passarem, execute o mesmo comando com `--smoke`
 para um teste de ponta a ponta: ele cria e remove um contêiner descartável,
 confirmando que o caminho completo funciona além das verificações estáticas de
-pré-requisitos. No Docker, isso também verifica o anexo de um diretório
+pré-requisitos. No Docker, isso também verifica um anexo de diretório
 temporário. Ele verifica a cópia na gravação e a limpeza de volumes no Docker
 nativo do Linux e o acesso somente leitura no Docker baseado em VM.
 
@@ -334,15 +334,16 @@ tem um modo de acesso:
 O Podman e o Docker constroem o `cow` com OverlayFS, que alguns sistemas de
 arquivos não conseguem hospedar. Quando o Mjolnir encontra uma origem em NFS,
 SMB, FUSE, um sistema de arquivos da família FAT ou outra overlay, o assistente
-não oferece `cow` para ela, e um anexo `cow` existente é montado como somente
-leitura, com um aviso enquanto a sessão é iniciada. O Apple container e o
-Docker por meio de um compartilhamento de arquivos de VM também montam os
-anexos `cow` como somente leitura, tanto em hosts locais quanto via SSH. Os
-anexos `rw` explícitos continuam graváveis.
+não oferece `cow` para ela, e um diretório anexado no modo `cow` já existente é
+montado como somente leitura, com um aviso enquanto a sessão é iniciada. O Apple
+container e o Docker por meio de um compartilhamento de arquivos de VM também
+montam os diretórios anexados no modo `cow` como somente leitura, tanto em hosts
+locais quanto via SSH. Os diretórios anexados com `rw` explícito continuam
+graváveis.
 
 Os novos contêineres de sessão do Podman sem root são executados com uid e gid
 `0:0` no namespace de usuário padrão do Podman. O uid 0 do contêiner é mapeado
-para a conta que executa o Mjolnir, de modo que os anexos de leitura e gravação,
+para a conta que executa o Mjolnir, de modo que os diretórios anexados de leitura e gravação,
 o espaço de trabalho e o cache do mbx são graváveis, e os arquivos criados ali
 pertencem a você no host. O Mjolnir define `HOME=/home/hel` ao criar esses
 contêineres. Um shell de login root pode redefinir `HOME` como `/root`, o

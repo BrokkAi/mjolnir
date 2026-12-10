@@ -498,13 +498,12 @@ func ReviewerWaitsForHandback(hasAnswer, handbackQueued bool) bool {
 	return !hasAnswer && handbackQueued
 }
 
-// ForgetNoticed: retain a settled turn while a parked child's observer is
-// replaced.
-func ForgetNoticed(sessionExists bool) bool { return !sessionExists }
-
-// DispatchCompletion is `dispatch_completion`. noticed is nil for None.
-func DispatchCompletion(noticed *uint64, ordinal uint64, inFlight, retryHolds bool) bool {
-	return (noticed == nil || *noticed != ordinal) && !inFlight && !retryHolds
+// DispatchCompletion is `dispatch_completion`: whether a child's ended turn
+// is judged now. A turn already settled is judged again: the durable noticed
+// turn (SettleChildStep) keeps it from being reported twice, and the child
+// may still need parking.
+func DispatchCompletion(inFlight, retryHolds bool) bool {
+	return !inFlight && !retryHolds
 }
 
 // ReminderDecision is what the reminder step decides.

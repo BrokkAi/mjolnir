@@ -17,26 +17,17 @@ export type DashboardViewProps = {
   childKind?: 'reviewer';
 };
 
-const ATTENTION_RANK: Record<string, number> = {
-  needs_input: 0,
-  important: 1,
-  failed: 2,
-  unreachable: 2,
-  unread: 3,
-  working: 4,
-  idle: 5,
-  inactive: 6,
-  unknown: 7,
-};
+const FLAGGED_ATTENTION = new Set(['needs_input', 'important', 'failed', 'unreachable', 'unread']);
 
 function sessionTime(row: SessionRow): number {
-  return row.last_message_at_ms ?? row.last_activity_at_ms ?? Date.parse(row.updated_at) ?? 0;
+  const timestamp = row.last_agent_text_at_ms ?? Date.parse(row.created_at);
+  return Number.isFinite(timestamp) ? timestamp : 0;
 }
 
 function sortSessions(rows: SessionRow[]): SessionRow[] {
   return [...rows].sort(
     (left, right) =>
-      (ATTENTION_RANK[left.attention] ?? 7) - (ATTENTION_RANK[right.attention] ?? 7) ||
+      Number(FLAGGED_ATTENTION.has(right.attention)) - Number(FLAGGED_ATTENTION.has(left.attention)) ||
       sessionTime(right) - sessionTime(left) ||
       String(left.title || '').localeCompare(String(right.title || '')) ||
       left.id.localeCompare(right.id),

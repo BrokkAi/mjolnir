@@ -229,7 +229,7 @@ Los atajos predeterminados:
 | `previous_pane` | `prefix+shift+tab` | Enfocar el panel auxiliar anterior |
 | `pane_size` | `prefix+shift+z` | Cambiar el tamaño del panel auxiliar enfocado |
 | `pane_preset` | `prefix+b` | Alternar el preajuste de paneles del tablero |
-| `refresh` | `prefix+shift+r` | Actualizar la capacidad de los destinos y la cuota de los perfiles |
+| `refresh` | `prefix+shift+r` | Refrescar la capacidad de los destinos y la cuota de los perfiles |
 | `palette` | `prefix+:` | Abrir la paleta de comandos |
 | `cancel_operation` | `prefix+shift+c` | Cancelar un inicio, una reanudación o una detención en curso |
 | `mark_all_read` | `prefix+a` | Marcar como leída la actividad no leída de las sesiones |
@@ -882,7 +882,7 @@ session_credentials = false
 
 Cambiar este valor predeterminado no cambia las sesiones existentes. Los workers
 excluidos no reciben ninguna variable de entorno ni ningún archivo con el token
-de GitHub, rechazan las actualizaciones del token y usan configuraciones de `gh`
+de GitHub, rechazan las renovaciones del token y usan configuraciones de `gh`
 y de Git independientes y sin autenticar. El nombre y el correo electrónico del
 autor de Git siguen disponibles. Los repositorios públicos y los datos de la API
 se siguen pudiendo leer de forma anónima. Un destino bare comparte los archivos
@@ -950,10 +950,10 @@ instalación en la página de configuración de la App instalada.
 
 Cada sesión gestionada solo puede usar repositorios de una única instalación de
 la App. Un bundle que se resuelve en varias instalaciones se rechaza al crear la
-sesión. Los tokens de la App se actualizan antes de que se acerque su caducidad
+sesión. Los tokens de la App se renuevan antes de que se acerque su caducidad
 y se entregan a las sesiones remotas o en contenedor en ejecución durante la
 sincronización de credenciales. Las sesiones bare locales también reciben
-actualizaciones periódicas cuando las credenciales de sesión están configuradas.
+renovaciones periódicas cuando las credenciales de sesión están configuradas.
 
 Consulta [Credenciales de la GitHub App](/es/github-app/) para crear una App y
 configurar sus permisos sobre los repositorios.
@@ -1118,7 +1118,7 @@ configuración registre los lanzadores de compilador en caché antes de ejecutar
 Cada sesión copia el ejecutable del host en `mbx`, dentro de su propio
 directorio de worker, y el contenedor toma una instantánea de la configuración
 de mbx del host en su propio directorio de control; el montaje de la caché compartida no contiene ninguno de los dos. Mjolnir comprueba la copia en el contenedor antes de agregar sus
-lanzadores marcados de Cargo y `mbx`. Ambos se actualizan cuando el worker de la
+lanzadores marcados de Cargo y `mbx`. Ambos se refrescan cuando el worker de la
 sesión se lanza, se actualiza o se restaura, sin interrumpir los procesos en
 ejecución.
 En Configuración, abre **Máquinas → [máquina] → Cachés de compilación**, o busca
@@ -1334,12 +1334,12 @@ entorno del contenedor.
 Comportamiento de la política de descarga:
 
 - `auto` arranca a partir de una imagen existente y solo la descarga cuando no
-  está. El daemon actualiza en segundo plano las etiquetas móviles elegibles de
+  está. El daemon refresca en segundo plano las etiquetas móviles elegibles de
   Podman, Docker y Apple container.
   Las etiquetas con versión, las referencias por digest y las imágenes locales
   siguen fijadas o en caché.
   Apple container resuelve `auto` durante el aprovisionamiento.
-- `always` y `newer` solicitan una actualización en el momento del inicio;
+- `always` y `newer` solicitan un refresco en el momento del inicio;
   Docker trata `newer` como `always` porque no tiene un modo específico de solo
   versiones más recientes.
 - `missing` solo descarga cuando no existe ninguna copia local.
@@ -1464,7 +1464,7 @@ registro privado, inicia sesión con
 sustituyendo el host, el registro y las credenciales.
 
 `mj ec2 create` precarga la imagen base más las imágenes de bundle asignadas para
-la plataforma del host. Tras una actualización correcta, el host Nitro recupera
+la plataforma del host. Tras un refresco correcto, el host Nitro recupera
 el espacio de las imágenes obsoletas y conserva los discos que usan los
 sandboxes conservados y los reemplazos de raíz preparados.
 

@@ -66,7 +66,7 @@
     },
     "session group": {
       "Needs you": "Vous attendent",
-      "Quiet": "Calmes",
+      "Quiet": "Au repos",
       "Suspended": "Suspendues",
       "Unread": "Non lues",
       "Working": "Au travail"
@@ -102,6 +102,9 @@
       "disconnected": "déconnecté",
       "failed": "échoué",
       "running": "en cours"
+    },
+    "target": {
+      "%s (current)": "%s (actuelle)"
     },
     "target availability": {
       "Available": "Disponible",
@@ -356,7 +359,6 @@
       "one": "il y a %d s",
       "other": "il y a %d s"
     },
-    "%s (current)": "%s (actuelle)",
     "%s (nested repository)": "%s (dépôt imbriqué)",
     "%s (nested repository, unreadable)": "%s (dépôt imbriqué, illisible)",
     "%s (unreadable)": "%s (illisible)",
@@ -1346,9 +1348,9 @@
     "Stopping": "Arrêt",
     "Stopping…": "Arrêt…",
     "Storage": "Stockage",
-    "Straightforward": "Simples",
     "Straightforward effort": "Effort pour les tâches simples",
     "Straightforward model": "Modèle pour les tâches simples",
+    "Straightforward subagents": "Sous-agents simples",
     "Streaming": "Réponse en cours",
     "Sub-agent of %s": "Sous-agent de %s",
     "Sub-agent policy": "Politique des sous-agents",

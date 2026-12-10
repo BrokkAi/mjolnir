@@ -48,6 +48,14 @@ func TestSubagentReportMarksMigrationSelectsEveryExistingChildOnce(t *testing.T)
 	state := schemaTestState(t, connection)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
 	schemaTestMust(t, state.ensureSupportedBy(subagentReportMarksRevision-1))
+	schemaTestMust(t, state.ensureSupportedBy(agentTextWatermarkRevision-1))
+	// A revision-191 writer names only its known columns and leaves the new
+	// watermark intact.
+	schemaTestExec(t, connection, "UPDATE materialized_sessions SET last_agent_text_at_ms=42 WHERE session_id='"+reportMarkParent+"'")
+	schemaTestExec(t, connection, "UPDATE materialized_sessions SET last_activity_at_ms=99 WHERE session_id='"+reportMarkParent+"'")
+	if got := schemaTestInt(t, connection, "SELECT last_agent_text_at_ms FROM materialized_sessions WHERE session_id='"+reportMarkParent+"'"); got != 42 {
+		t.Fatalf("older writer lost text watermark: %d", got)
+	}
 
 	marks, err := readSubagentReportMarksFrom(path, reportMarkParent, nil)
 	schemaTestMust(t, err)

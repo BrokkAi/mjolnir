@@ -193,7 +193,7 @@ un proyecto guardado más grande.
 
 En la primera detección, Mjolnir lee los directorios de proyecto de las diez sesiones nativas
 más recientes de cada directorio personal de harness configurado. No importa esas conversaciones.
-Las aperturas posteriores de Proyectos o del selector de directorios simple se actualizan a partir de los nuevos registros
+Las aperturas posteriores de Proyectos o del selector de directorios simple se refrescan a partir de los nuevos registros
 de sesión de Mjolnir. Se informa de los directorios no disponibles, los demás directorios personales continúan,
 y **Reintentar la detección** reintenta los candidatos fallidos. La resolución local usa Git;
 GitHub CLI solo sigue siendo necesaria para la integración existente de exploración y autenticación
@@ -230,7 +230,7 @@ no locales y se mantiene fuera de los puntos de control y de los archivos de rec
 
 Podman local, Docker, Podman por SSH, Docker por SSH, Apple container y Apple
 Container en una máquina SSH mantienen todos una caché de objetos de Git de solo lectura en el
-host del contenedor, en `~/.cache/mjolnir/git`. Mjolnir actualiza un espejo bare,
+host del contenedor, en `~/.cache/mjolnir/git`. Mjolnir refresca un espejo bare,
 crea una instantánea aislada por sesión con objetos inmutables enlazados con enlaces duros y
 deja que el clon del destino tome objetos prestados de ella. Si la configuración de la caché no está disponible, el inicio recurre a un
 clon normal por red.
