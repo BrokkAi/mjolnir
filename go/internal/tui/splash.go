@@ -28,6 +28,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Scene times, in seconds. The splash opens with the hammer already
@@ -202,7 +203,7 @@ func fill(area uv.Rectangle, buf *uv.Buffer, background chat.Color) {
 // bottom row.
 func drawStatus(area uv.Rectangle, buf *uv.Buffer, status *string, t float32) {
 	dots := asUsize(float32(t*3.0)) % 4
-	notice := "Starting Mjolnir"
+	notice := l10n.T("Starting Mjolnir")
 	if status != nil {
 		notice = *status
 	}

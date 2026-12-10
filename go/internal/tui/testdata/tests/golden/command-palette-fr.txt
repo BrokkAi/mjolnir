@@ -3,7 +3,7 @@
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________││                                                                              │
+│ Créer   Ouvrir   Filtre : ___________││                                                                              │
 │○ Priorité                            ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
@@ -42,13 +42,13 @@
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 actualisation…                                                           │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
+Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b puis c créer · : / ? palette
 === palette (120x44) ===
 ╭ Espaces de tr                                                                                          ──────────────╮
 │ default                                                                                                              │
 ╰──────────────  ╭ × ✦ Commandes ─────────────────────────────────────────────────────── 50 commandes ╮                │
 ╭ Sessions ────  │Rechercher des commandes…                                                           │                │
-│ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
+│ Créer   Ouvri  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
 │○ Priorité      │› Suspendre la session…                                             ctrl+b shift+x ▐│                │
 │                │  Redémarrer l'agent                                                               ▐│                │
 │hel ──────────  │  Renommer la session                                               ctrl+b shift+t ▐│                │
@@ -88,12 +88,160 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                ╰ ↑↓ parcourir · Clic/Enter exécuter · Tab changer de champ · Esc fermer ────────────╯                │
 ╰──────────────                                                                                          ──────────────╯
 Enter ouvrir ·                                                                                           tte
+=== working session with a sub-agent (120x44) ===
+╭ Espaces de travail  ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Créer   Ouvrir   Filtre : ___________││                                                                              │
+│○ Priorité                            ││                                                                              │
+│                                      ││                                                                              │
+│hel ──────────────────────────────────││                                                                              │
+│› ◐ ACP pretty name                 ⋯ ││                                                                              │
+│  Idle  podman  codex-1               ││                                                                              │
+│  │ Aucun message pour l'instant      ││                                                                              │
+│  │                                   ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││             Sélectionnez une session pour ouvrir sa conversation.            │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Aucune conversation ouverte ─────────────────────────────────────────────────╮
+│                                      ││Aucune conversation ouverte.                                                  │
+│                                      ││Appuyez sur Tab pour aller à Sessions, puis sur Enter sur celle à ouvrir.     │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Cibles ▾ ───────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Hôte / flotte  Cibles      CPU           RAM            Ajouter une machine │
+│                                      ││  local          podman [Y]  indisponible                                     │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profils ▾ (non actualisé)───────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + actualisation…                                                             │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 actualisation…                                                           │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b puis c créer · : / ? palette
+=== notice for an unbound chord (120x44) ===
+╭ Espaces de travail  ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Créer   Ouvrir   Filtre : ___________││                                                                              │
+│○ Priorité                            ││                                                                              │
+│                                      ││                                                                              │
+│hel ──────────────────────────────────││                                                                              │
+│› ◐ ACP pretty name                 ⋯ ││                                                                              │
+│  Idle  podman  codex-1               ││                                                                              │
+│  │ Aucun message pour l'instant      ││                                                                              │
+│  │                                   ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││             Sélectionnez une session pour ouvrir sa conversation.            │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Aucune conversation ouverte ─────────────────────────────────────────────────╮
+│                                      ││Aucune conversation ouverte.                                                  │
+│                                      ││Appuyez sur Tab pour aller à Sessions, puis sur Enter sur celle à ouvrir.     │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Cibles ▾ ───────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Hôte / flotte  Cibles      CPU           RAM            Ajouter une machine │
+│                                      ││  local          podman [Y]  indisponible                                     │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profils ▾ (non actualisé)───────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + actualisation…                                                             │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 actualisation…                                                           │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+ctrl+b f12 n'est associé à aucune commande ; ctrl+b : ouvre la palette de commandes
+=== too narrow (50x12) ===
+                Terminal trop petit
+         Au moins 60 colonnes nécessaires.
+              Largeur actuelle : 50.
+
+
+
+
+
+
+
+
+
+=== resuming session (120x44) ===
+╭ Espaces de travail  ✦ MJOLNIR vX.Y.Z ╮╭ Transition · Resuming ──────────────────────────────────────────────────── ? ╮
+│ default                            ≡ ││podman · ACP pretty name                                                      │
+╰──────────────────────────────────────╯│Opération : Resuming                                                          │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│Étape en cours : en attente                                                   │
+│ Créer   Ouvrir   Filtre : ___________││Écoulé : 0s · Profil : codex-1                                                │
+│○ Priorité                            ││                                                                              │
+│                                      ││Sélectionnez une autre session pour continuer à travailler.                   │
+│hel ──────────────────────────────────││                                                                              │
+│› ↻ ACP pretty name Resuming · en…  ⋯ ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭  mic ────────────────────────────────────────────────────────────────────────╮
+│                                      ││> Rédiger un brouillon · l'envoi s'ouvre quand la session est active          │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      │╰ ctrl+b shift+c pour annuler : resuming ──────────────────────────────────────╯
+│                                      │╭ Cibles ▾ ───────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Hôte / flotte  Cibles  CPU  RAM                         Ajouter une machine │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profils ▾ (non actualisé)───────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + actualisation…                                                             │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 actualisation…                                                           │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b puis c créer · : / ? palette
 === French name (120x44) ===
 ╭ Espaces de travail  ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________││                                                                              │
+│ Créer   Ouvrir   Filtre : ___________││                                                                              │
 │○ Priorité                            ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
@@ -132,13 +280,13 @@ Enter ouvrir ·                                                                 
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 actualisation…                                                           │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
+Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b puis c créer · : / ? palette
 === English name (120x44) ===
 ╭ Espaces de travail  ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________││                                                                              │
+│ Créer   Ouvrir   Filtre : ___________││                                                                              │
 │○ Priorité                            ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
@@ -177,13 +325,13 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 actualisation…                                                           │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
+Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b puis c créer · : / ? palette
 === word of a French description (120x44) ===
 ╭ Espaces de travail  ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________││                                                                              │
+│ Créer   Ouvrir   Filtre : ___________││                                                                              │
 │○ Priorité                            ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
@@ -222,13 +370,13 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 actualisation…                                                           │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
+Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b puis c créer · : / ? palette
 === no match (120x44) ===
 ╭ Espaces de travail  ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________││                                                                              │
+│ Créer   Ouvrir   Filtre : ___________││                                                                              │
 │○ Priorité                            ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
@@ -267,4 +415,4 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 actualisation…                                                           │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
+Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b puis c créer · : / ? palette

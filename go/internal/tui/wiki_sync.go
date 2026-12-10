@@ -12,9 +12,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
-
-const syncFailedPrefix = "Index sync failed: "
 
 // filledBlocks is how many of width progress blocks done of total fills;
 // all of them when total is zero.
@@ -40,38 +39,50 @@ func (e *SyncEpisode) waiting() bool {
 	return status.Target != nil && status.Started < *status.Target
 }
 
+// failure is why the sync failed, as the daemon reported it; ok is false
+// unless it failed.
+func (e *SyncEpisode) failure() (string, bool) {
+	if e.Status == nil {
+		return "", false
+	}
+	if e.Status.Err != nil {
+		return *e.Status.Err, true
+	}
+	status := &e.Status.Ok
+	if status.Target != nil && status.Finished >= *status.Target && status.Successful < *status.Target {
+		if failed, ok := status.Outcome.(client.WikiSyncOutcomeFailed); ok {
+			return failed.Reason, true
+		}
+	}
+	return "", false
+}
+
 // Label is the episode's progress sentence; ok is false once the sync
 // finished successfully.
 func (e *SyncEpisode) Label() (string, bool) {
 	if e.Status == nil {
-		return "Syncing session index…", true
+		return l10n.T("Syncing session index…"), true
 	}
-	if e.Status.Err != nil {
-		return syncFailedPrefix + *e.Status.Err, true
+	if cause, failed := e.failure(); failed {
+		return l10n.F("Index sync failed: %s", cause), true
 	}
 	status := &e.Status.Ok
 	if status.Target != nil && status.Finished >= *status.Target {
-		if status.Successful >= *status.Target {
-			return "", false
-		}
-		if failed, ok := status.Outcome.(client.WikiSyncOutcomeFailed); ok {
-			return syncFailedPrefix + failed.Reason, true
-		}
 		return "", false
 	}
 	if e.waiting() {
-		return "Waiting for session index sync…", true
+		return l10n.T("Waiting for session index sync…"), true
 	}
 	progress := status.Running
 	if progress == nil || progress.Tool == "" {
-		return "Syncing session index…", true
+		return l10n.T("Syncing session index…"), true
 	}
 	if progress.Total == nil {
-		return "Scanning " + progress.Tool, true
+		return l10n.F("Scanning %s", progress.Tool), true
 	}
 	total := *progress.Total
 	blocks := filledBlocks(progress.Done, total, 10)
-	return fmt.Sprintf(
+	return l10n.F(
 		"Syncing %s %d/%d ▕%s%s▏ %d/%d",
 		progress.Tool,
 		progress.Adapter,
@@ -108,12 +119,8 @@ func (e *SyncEpisode) LineFitting(spinner core.SpinnerStyle, width int) (chat.Li
 	if full.Width() <= width {
 		return full, true
 	}
-	label, ok := e.Label()
-	if !ok {
-		return chat.Line{}, false
-	}
 	var short string
-	if cause, failed := strings.CutPrefix(label, syncFailedPrefix); failed {
+	if cause, failed := e.failure(); failed {
 		// Keep the actionable cause, rather than spending a narrow row on its prefix.
 		short = cause
 	} else if !e.waiting() && e.Status != nil && e.Status.Err == nil &&
@@ -214,7 +221,7 @@ func (d *DashboardState) sessionsSyncLine(width int) (chat.Line, bool) {
 		return line, true
 	}
 	if text.isPending() {
-		return chat.RawLine("Searching…"), true
+		return chat.RawLine(l10n.T("Searching…")), true
 	}
 	return chat.Line{}, false
 }
