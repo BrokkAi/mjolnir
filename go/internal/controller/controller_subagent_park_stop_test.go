@@ -160,6 +160,10 @@ func TestParkingStopsAnIdleChildKeepsItsRecordAndTurnsAwayARacingPrompt(t *testi
 			ReplacedUnusedNativeSessionID: nil,
 		})
 		requireNoError(t, err)
+		start, err := seed.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1})
+		requireNoError(t, err)
+		ordinal, err := seed.RecordObservation(core.RelayObservationHarnessTurnSettled{Autonomous: &core.SettledHarnessTurn{StartOrdinal: start, StopReason: "end_turn"}})
+		requireNoError(t, err)
 		seed.Shutdown()
 		channels := spawnLatchSessionManager(ctx, t)
 		sendLatchTargets(t, channels, LatchRelayTarget(root, nil, ReleaseSupportSupported, false))
@@ -171,7 +175,7 @@ func TestParkingStopsAnIdleChildKeepsItsRecordAndTurnsAwayARacingPrompt(t *testi
 
 		controller := loadedParkController(t)
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		outcome, err := controller.ParkSubagentWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, nil)
+		outcome, err := controller.ParkSubagentWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, nil, &ordinal)
 		requireNoError(t, err)
 
 		if outcome != ParkOutcomeParked {
@@ -397,6 +401,50 @@ func TestASeededStartFailureDoesNotStopAnUnknownWorker(t *testing.T) {
 	runSeededStartStop(t, seededStopCase{recordError: true, want: ParkOutcomeBusy})
 }
 
+// A judgment of an earlier turn must not stop a worker that completed a newer turn.
+func TestStaleJudgmentDoesNotParkIdleChild(t *testing.T) {
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		ctx := context.Background()
+		root := t.TempDir()
+		registerParkChild(t, root)
+		seed, err := worker.DurableRelayOpen(root, core.LatchRelaySession, "1.0.0")
+		requireNoError(t, err)
+		start, err := seed.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1})
+		requireNoError(t, err)
+		old, err := seed.RecordObservation(core.RelayObservationHarnessTurnSettled{Autonomous: &core.SettledHarnessTurn{StartOrdinal: start, StopReason: "end_turn"}})
+		requireNoError(t, err)
+		start, err = seed.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 2})
+		requireNoError(t, err)
+		_, err = seed.RecordObservation(core.RelayObservationHarnessTurnSettled{Autonomous: &core.SettledHarnessTurn{StartOrdinal: start, StopReason: "end_turn"}})
+		requireNoError(t, err)
+		seed.Shutdown()
+		channels := spawnLatchSessionManager(ctx, t)
+		sendLatchTargets(t, channels, LatchRelayTarget(root, nil, ReleaseSupportSupported, false))
+		waitForLatchSession(ctx, t, channels)
+		executor := newRacingStop(t)
+		controller := loadedParkController(t)
+		admission := store.SessionAdmission(core.LatchRelaySession)
+		outcome, err := controller.ParkSubagentWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, nil, &old)
+		requireNoError(t, err)
+		if outcome != ParkOutcomeBusy {
+			t.Fatalf("outcome = %v, want busy", outcome)
+		}
+		if purposes := executor.recordedPurposes(); len(purposes) != 0 {
+			t.Fatalf("worker commands = %v, want none", purposes)
+		}
+		state, ok, err := store.LoadSessionState(core.LatchRelaySession)
+		requireNoError(t, err)
+		if !ok || state != core.SessionStateRunning {
+			t.Fatalf("state = %v, %v, want running", state, ok)
+		}
+		shutdownLatchSessionManager(ctx, t, channels)
+	})
+}
+
 func TestAChildWithWorkInFlightIsNotParked(t *testing.T) {
 	if !subagentParkInChild(t) {
 		return
@@ -413,7 +461,7 @@ func TestAChildWithWorkInFlightIsNotParked(t *testing.T) {
 
 		controller := loadedParkController(t)
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		outcome, err := controller.ParkSubagentWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, nil)
+		outcome, err := controller.ParkSubagentWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, nil, nil)
 		requireNoError(t, err)
 
 		if outcome != ParkOutcomeBusy {
@@ -601,7 +649,7 @@ func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.
 
 		executor := newRacingStop(t)
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		outcome, err := controller.ParkSubagentWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, nil)
+		outcome, err := controller.ParkSubagentWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, nil, nil)
 		requireNoError(t, err)
 		if outcome != ParkOutcomeParked {
 			t.Fatalf("outcome = %v", outcome)

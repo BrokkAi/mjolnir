@@ -1692,7 +1692,39 @@ type QuotaProviderMoonshot struct{}
 type QuotaProviderDeepSeek struct{}
 type QuotaProviderZai struct{}
 type QuotaProviderMeta struct{}
-type QuotaProviderOther struct{ Value string }
+
+// QuotaProviderOther is a provider that is not one of the named companies: a
+// custom endpoint, or a placeholder for a profile whose provider cannot be
+// named yet.
+type QuotaProviderOther struct {
+	// Value is the provider's name (a host or an id); for a placeholder, the
+	// name of the harness whose provider is unknown.
+	Value string
+	// Placeholder says why Value is not a provider's name yet. It is part of
+	// the provider's identity, which is why it is not folded into Value's
+	// text: the words shown for it are chosen where it is drawn.
+	Placeholder QuotaProviderPlaceholder
+}
+
+// QuotaProviderPlaceholder is what a QuotaProviderOther stands in for.
+type QuotaProviderPlaceholder uint8
+
+const (
+	// QuotaProviderNamed is an ordinary provider named by Value.
+	QuotaProviderNamed QuotaProviderPlaceholder = iota
+	// QuotaProviderResolving is a profile whose provider is still being read.
+	QuotaProviderResolving
+	// QuotaProviderUnavailable is a profile whose provider could not be read.
+	QuotaProviderUnavailable
+)
+
+// The wire form of a placeholder is the English sentence older builds wrote
+// as an ordinary provider's name; UnmarshalQuotaProviderJSON is the one place
+// that reads it back.
+const (
+	quotaProviderResolvingSuffix   = " (resolving)"
+	quotaProviderUnavailableSuffix = " (provider unavailable)"
+)
 
 func (QuotaProviderAnthropic) isQuotaProvider() {}
 func (QuotaProviderOpenAI) isQuotaProvider()    {}
@@ -1733,8 +1765,7 @@ func (p QuotaProviderOther) LaunchPreferenceKey() (string, bool) {
 }
 
 func quotaProviderLaunchPreferenceKey(provider QuotaProvider) (string, bool) {
-	if other, ok := provider.(QuotaProviderOther); ok &&
-		(strings.HasSuffix(other.Value, " (resolving)") || strings.HasSuffix(other.Value, " (provider unavailable)")) {
+	if other, ok := provider.(QuotaProviderOther); ok && other.Placeholder != QuotaProviderNamed {
 		return "", false
 	}
 	encoded, err := SerdeJSON(provider)
@@ -1752,7 +1783,16 @@ func (QuotaProviderMoonshot) DisplayName() string  { return "Moonshot" }
 func (QuotaProviderDeepSeek) DisplayName() string  { return "DeepSeek" }
 func (QuotaProviderZai) DisplayName() string       { return "Z.ai" }
 func (QuotaProviderMeta) DisplayName() string      { return "Meta" }
-func (p QuotaProviderOther) DisplayName() string   { return p.Value }
+func (p QuotaProviderOther) DisplayName() string {
+	switch p.Placeholder {
+	case QuotaProviderResolving:
+		return l10n.F("%s (resolving)", p.Value)
+	case QuotaProviderUnavailable:
+		return l10n.F("%s (provider unavailable)", p.Value)
+	case QuotaProviderNamed:
+	}
+	return p.Value
+}
 
 // QuotaProvider serializes as serde's externally tagged enum: a unit variant
 // is its name and Other is `{"Other": name}`.
@@ -1765,7 +1805,15 @@ func (QuotaProviderDeepSeek) MarshalJSON() ([]byte, error)  { return []byte(`"De
 func (QuotaProviderZai) MarshalJSON() ([]byte, error)       { return []byte(`"Zai"`), nil }
 func (QuotaProviderMeta) MarshalJSON() ([]byte, error)      { return []byte(`"Meta"`), nil }
 func (p QuotaProviderOther) MarshalJSON() ([]byte, error) {
-	return json.Marshal(map[string]string{"Other": p.Value})
+	name := p.Value
+	switch p.Placeholder {
+	case QuotaProviderResolving:
+		name += quotaProviderResolvingSuffix
+	case QuotaProviderUnavailable:
+		name += quotaProviderUnavailableSuffix
+	case QuotaProviderNamed:
+	}
+	return json.Marshal(map[string]string{"Other": name})
 }
 
 // UnmarshalQuotaProviderJSON reads serde's externally tagged QuotaProvider.
@@ -1806,6 +1854,12 @@ func UnmarshalQuotaProviderJSON(data []byte) (QuotaProvider, error) {
 		var value string
 		if err := json.Unmarshal(content, &value); err != nil {
 			return nil, err
+		}
+		if name, ok := strings.CutSuffix(value, quotaProviderResolvingSuffix); ok {
+			return QuotaProviderOther{Value: name, Placeholder: QuotaProviderResolving}, nil
+		}
+		if name, ok := strings.CutSuffix(value, quotaProviderUnavailableSuffix); ok {
+			return QuotaProviderOther{Value: name, Placeholder: QuotaProviderUnavailable}, nil
 		}
 		return QuotaProviderOther{Value: value}, nil
 	}
@@ -1942,7 +1996,7 @@ func codexQuotaSourceResolve(profile HarnessProfile) (CodexQuotaSource, QuotaPro
 	provider, err := profile.CodexProvider()
 	if err != nil {
 		slog.Warn("read quota provider", "home", profile.Home, "error", err.Error())
-		return CodexQuotaSourceUnreadable{Value: err.Error()}, QuotaProviderOther{Value: "Codex (provider unavailable)"}
+		return CodexQuotaSourceUnreadable{Value: err.Error()}, QuotaProviderOther{Value: "Codex", Placeholder: QuotaProviderUnavailable}
 	}
 	if provider == nil {
 		return CodexQuotaSourceChatGptLogin{}, QuotaProviderOpenAI{}

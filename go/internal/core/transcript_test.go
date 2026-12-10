@@ -103,6 +103,19 @@ func TestOnlyMessagesTheUserWroteAreUserAuthored(t *testing.T) {
 
 // Hard-won: ff088d42: A 15,000-chunk thought made daemon RSS grow from gigabytes of stored JSON into many gigabytes.
 func TestPushContentChunkMergesAdjacentTextForTheSameMessageID(t *testing.T) {
+	image := TranscriptItem{Body: TranscriptBodyAgent{Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"image","data":"abc"}}`)}}}
+	if image.HasAgentText() {
+		t.Fatal("image-only message counted as text")
+	}
+	image.Body = TranscriptBodyAgent{Chunks: []json.RawMessage{transcriptTestTextChunk("  \n", nil)}}
+	if image.HasAgentText() {
+		t.Fatal("blank message counted as text")
+	}
+	image.Body = TranscriptBodyAgent{Chunks: []json.RawMessage{transcriptTestTextChunk("answer", nil)}}
+	if !image.HasAgentText() {
+		t.Fatal("agent text not counted")
+	}
+
 	m1 := "m1"
 	chunks := []json.RawMessage{transcriptTestTextChunk("x", &m1)}
 	for i := 1; i < 15_001; i++ {

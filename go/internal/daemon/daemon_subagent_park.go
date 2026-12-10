@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -84,11 +85,14 @@ func (r *RuntimeState) workLiveness(ctx context.Context, sessionID string) core.
 
 // Ask an idle child's worker to stop the background tasks its harness
 // tracks, the capability behind `mj stop-task`. Nothing is stopped while a
-// turn runs or a prompt is queued. One failed stop never skips the rest,
-// and a task that already ended is not a failure. The whole step is bound
-// by [`PARK_TIMEOUT`], the park's own bound; a step that runs out leaves
-// the idle reservation to refuse the park, which is retried.
-func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID string) {
+// turn runs or a prompt is queued, or once the child has completed a turn
+// other than `judgedOrdinal`, the one the park was decided on: the tasks are
+// read from a view idle at that turn, so a task a newer turn started is never
+// among them, and the view is read again before each stop. One failed stop
+// never skips the rest, and a task that already ended is not a failure. The
+// whole step is bound by [`PARK_TIMEOUT`], the park's own bound; a step that
+// runs out leaves the idle reservation to refuse the park, which is retried.
+func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID string, judgedOrdinal uint64) {
 	handle, err := r.sessionManager.Client().Session(ctx, sessionID)
 	if err != nil {
 		return
@@ -103,6 +107,9 @@ func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID st
 		snapshot := view.Snapshot
 		_, executionIdle := snapshot.Materialized.Execution.(core.MaterializedExecutionStateIdle)
 		if !executionIdle || snapshot.Materialized.ActiveTurn != nil || len(snapshot.Materialized.QueuedPrompts) != 0 {
+			return nil, false
+		}
+		if last := snapshot.Materialized.LastTurnOutcome; last == nil || last.CompletedOrdinal != judgedOrdinal {
 			return nil, false
 		}
 		stoppable := []string{}
@@ -121,6 +128,10 @@ func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID st
 	defer cancel()
 	stopped := 0
 	for _, task := range wanted {
+		// A turn that started since leaves the rest to its own judgement.
+		if _, stillIdle := tasks(handle); !stillIdle {
+			break
+		}
 		err := handle.StopBackgroundTask(stopCtx, task)
 		if stopCtx.Err() != nil {
 			break
@@ -145,11 +156,12 @@ func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID st
 	}
 }
 
-// Park a sub-agent whose turn ended and whose parent was told. A child
-// that has work in flight or queued, or that is no longer running, is
-// left as it is. Any failure leaves the child running; the caller logs it.
-func (r *RuntimeState) ParkSubagent(ctx context.Context, childSessionID string) (core.ParkOutcome, error) {
-	return r.stopIdleSubagent(ctx, childSessionID, nil, nil)
+// Park a sub-agent whose turn `completedOrdinal` ended and whose parent was
+// told. A child that has work in flight or queued, that has completed
+// another turn since, or that is no longer running, is left as it is. Any
+// failure leaves the child running; the caller logs it.
+func (r *RuntimeState) ParkSubagent(ctx context.Context, childSessionID string, completedOrdinal uint64) (core.ParkOutcome, error) {
+	return r.stopIdleSubagent(ctx, childSessionID, nil, nil, &completedOrdinal)
 }
 
 // Publish startup failure only after the child's worker has stopped.
@@ -163,7 +175,7 @@ func (r *RuntimeState) failSubagentStart(ctx context.Context, childSessionID str
 	}
 	if !stopped {
 		// A seeded start settles through settleSeededStartup instead.
-		outcome, err := r.stopIdleSubagent(ctx, childSessionID, &cause, nil)
+		outcome, err := r.stopIdleSubagent(ctx, childSessionID, &cause, nil, nil)
 		if err != nil {
 			return false, err
 		}
@@ -360,7 +372,7 @@ func (r *RuntimeState) settleSeededStartup(ctx context.Context, wait context.Con
 				// The stop reserves the worker and checks its protocol and
 				// the brief's receipt itself, so a current replacement or a
 				// worker that took its brief is never stopped here.
-				parked, err := r.stopIdleSubagent(ctx, sessionID, &reason, &facts.brief)
+				parked, err := r.stopIdleSubagent(ctx, sessionID, &reason, &facts.brief, nil)
 				if err != nil {
 					return false, err
 				}
@@ -420,7 +432,7 @@ func parkOutcomeName(outcome core.ParkOutcome) string {
 // start's legacy stop are automatic: each defers, as Busy, to whatever owns
 // the session (a person's queued request, a running lifecycle such as a
 // close, a worker restart), and its caller looks again later.
-func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID string, failure *string, seededBrief *string) (core.ParkOutcome, error) {
+func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID string, failure *string, seededBrief *string, judgedOrdinal *uint64) (core.ParkOutcome, error) {
 	housekeeping := failure == nil
 	yields := housekeeping || seededBrief != nil
 	work := func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
@@ -433,10 +445,15 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 		// failed start has no task to lose.
 		undelivered := false
 		if failure == nil {
-			var err error
-			undelivered, err = blocking(ctx, func() (bool, error) { return store.ChildHasUndeliveredMail(sessionID) })
-			if err != nil {
-				return nil, err
+			// Input still being routed after the wake it needed is not in
+			// the outbox or the worker yet.
+			undelivered = state.childInputRouting(sessionID)
+			if !undelivered {
+				var err error
+				undelivered, err = blocking(ctx, func() (bool, error) { return store.ChildHasUndeliveredMail(sessionID) })
+				if err != nil {
+					return nil, err
+				}
 			}
 		}
 		if decision := core.ParkPrecheck(state.CloseIsRequested(sessionID), failure != nil, undelivered); decision != nil {
@@ -454,7 +471,8 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 			// to stop them. Doing it here, in the serialized decision,
 			// means a later message waits for this park instead of
 			// finding its tasks gone.
-			state.stopIdleBackgroundTasks(ctx, sessionID)
+			// A housekeeping park always carries the turn it was judged on.
+			state.stopIdleBackgroundTasks(ctx, sessionID, *judgedOrdinal)
 		}
 		loaded, err := blocking(ctx, controller.ControllerLoad)
 		if err != nil {
@@ -463,7 +481,7 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 		executor := core.CancellableProcessExecutorWithTimeout(parkTimeout)
 		var outcome core.ParkOutcome
 		if failure == nil {
-			outcome, err = loaded.ParkSubagentWorker(ctx, &sessionAdmission, sessionID, executor, &state.sessionManager, nil)
+			outcome, err = loaded.ParkSubagentWorker(ctx, &sessionAdmission, sessionID, executor, &state.sessionManager, nil, judgedOrdinal)
 		} else {
 			outcome, err = loaded.FailSubagentStartWorker(ctx, &sessionAdmission, sessionID, *failure, seededBrief, executor, &state.sessionManager)
 		}
@@ -569,6 +587,42 @@ func (r *RuntimeState) waitForSubagentPark(ctx context.Context, childSessionID s
 		slog.Debug("the sub-agent park a restart waited for failed", "session_id", childSessionID, "error", errorChainText(err))
 	}
 	r.removeCompletedLifecycle(pending)
+}
+
+// HoldChildInput records that input for the child is being routed, from
+// before any wake it needs until the input is in the child's outbox or with
+// its worker; the returned release ends the hold. The park decision refuses
+// while a hold is registered, so a child woken for input is never parked
+// before that input can be seen in the outbox or the worker. The holder
+// takes it before the wake and the park reads it inside its serialized
+// lifecycle, so a park either finishes before the wake (which then starts the
+// child again) or sees the hold.
+func (r *RuntimeState) HoldChildInput(child string) func() {
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		if owner.inputRouting == nil {
+			owner.inputRouting = map[string]int{}
+		}
+		owner.inputRouting[child]++
+		return struct{}{}
+	})
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			withOwner(r, func(owner *runtimeStateOwner) struct{} {
+				if owner.inputRouting[child] <= 1 {
+					delete(owner.inputRouting, child)
+				} else {
+					owner.inputRouting[child]--
+				}
+				return struct{}{}
+			})
+		})
+	}
+}
+
+// childInputRouting is whether a HoldChildInput for the child is held.
+func (r *RuntimeState) childInputRouting(child string) bool {
+	return withOwner(r, func(owner *runtimeStateOwner) bool { return owner.inputRouting[child] > 0 })
 }
 
 func (r *runtimeStateOwner) subagentParkRunning(child string) bool {

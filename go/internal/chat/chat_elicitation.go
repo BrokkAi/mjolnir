@@ -1337,7 +1337,7 @@ func (d *elicitationDialog) promptText() string {
 	if d.confirmingUnanswered {
 		unanswered := d.unanswered()
 		// The English has always said "questions" for one as well.
-		text := l10n.Count(len(unanswered), "Submit with %d unanswered questions?", "Submit with %d unanswered questions?", len(unanswered)) + "\n\n"
+		text := l10n.Count(len(unanswered), "Submit with %d unanswered question?", "Submit with %d unanswered questions?", len(unanswered)) + "\n\n"
 		for _, index := range unanswered {
 			text += fmt.Sprintf("%d. %s\n", index+1, d.req.Fields[d.displayFields[index].field].Title)
 		}

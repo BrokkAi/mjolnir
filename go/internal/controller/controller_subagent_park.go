@@ -131,8 +131,13 @@ func removeDaemonReturnNotice(executor core.CommandExecutor, backend *core.Targe
 // Any failure before the record changes leaves the child running: the
 // lease is dropped and the actor reconnects, restarting the worker if the
 // stop got that far.
-func (c *Controller) ParkSubagentWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, quotaOrdinal *uint64) (ParkOutcome, error) {
-	return c.stopIdleSubagentWorker(ctx, admission, sessionID, executor, manager, nil, nil, quotaOrdinal)
+//
+// judgedOrdinal, when given, is the completed turn the park was decided on.
+// It is checked against the worker's reserved snapshot, so a turn that
+// started and ended after that decision leaves the child running for its own
+// judgement instead of being stopped under a stale one.
+func (c *Controller) ParkSubagentWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, quotaOrdinal *uint64, judgedOrdinal *uint64) (ParkOutcome, error) {
+	return c.stopIdleSubagentWorker(ctx, admission, sessionID, executor, manager, nil, nil, quotaOrdinal, judgedOrdinal)
 }
 
 // Stop a sub-agent whose first prompt can never run and record it as
@@ -153,12 +158,12 @@ func (c *Controller) ParkSubagentWorker(ctx context.Context, admission *core.Ses
 // core.RelayStartupFailureExitProtocol or has accepted that brief. It stops
 // a legacy worker even if a readiness watchdog already recorded Error.
 func (c *Controller) FailSubagentStartWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, cause string, seededBrief *string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (ParkOutcome, error) {
-	return c.stopIdleSubagentWorker(ctx, admission, sessionID, executor, manager, &cause, seededBrief, nil)
+	return c.stopIdleSubagentWorker(ctx, admission, sessionID, executor, manager, &cause, seededBrief, nil, nil)
 }
 
 // The stop behind a park and a failed start: the record becomes
 // `Parked`, or `Error` with `failure` as its cause.
-func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, failure *string, seededBrief *string, quotaOrdinal *uint64) (ParkOutcome, error) {
+func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, failure *string, seededBrief *string, quotaOrdinal *uint64, judgedOrdinal *uint64) (ParkOutcome, error) {
 	return store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (ParkOutcome, error) {
 		owner, err := store.Require(ctx, sessionID)
 		if err != nil {
@@ -268,7 +273,12 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 					assessment.CompletedOrdinal == *quotaOrdinal
 				quotaDeclined = !recovering
 			}
-			input.Barrier = core.BarrierOutcomeReached{QuotaDeclined: quotaDeclined}
+			stale := false
+			if judgedOrdinal != nil {
+				last := snapshot.Materialized.LastTurnOutcome
+				stale = last == nil || last.CompletedOrdinal != *judgedOrdinal
+			}
+			input.Barrier = core.BarrierOutcomeReached{QuotaDeclined: quotaDeclined, Stale: stale}
 		}
 		if failure != nil && seededBrief != nil && reached {
 			// A seeded start's stop is only for a worker that predates the
