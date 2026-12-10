@@ -76,7 +76,7 @@ func TestOldBridgeRetirementPreservesReplacementTerminalAdmission(t *testing.T) 
 		core.RuntimeEventStopped{},
 	} {
 		temp := t.TempDir()
-		cell := NewRelayCell(rtMust(DurableRelayOpen(temp, session, "test")))
+		cell := NewRelayCell(rtMust(openRelay(t, temp, session, "test")))
 		old := rtMust(NewTerminalRegistry())
 		replacement := rtMust(NewTerminalRegistry())
 		oldID := old.allocateID()

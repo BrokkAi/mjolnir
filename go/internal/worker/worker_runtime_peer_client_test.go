@@ -119,7 +119,7 @@ func startTestPeer(t *testing.T, root, sessionID string, steps []peerStep, once,
 	if err := os.MkdirAll(root, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	relay, err := DurableRelayOpen(root, sessionID, "test")
+	relay, err := openRelay(t, root, sessionID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

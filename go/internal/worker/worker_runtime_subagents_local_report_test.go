@@ -31,7 +31,7 @@ func localReportHandbackRequest(id, message string) core.SubagentToolRequest {
 
 func localReportChildEndpoint(t *testing.T, pair workerPair) (*SubagentEndpoint, *RelayCell) {
 	t.Helper()
-	relay := NewRelayCell(rtMust(DurableRelayOpen(pair.childRoot, peerTestChildID, "test")))
+	relay := NewRelayCell(rtMust(openRelay(t, pair.childRoot, peerTestChildID, "test")))
 	endpoint, err := SubagentEndpointOpen(pair.childRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -482,7 +482,7 @@ func TestAnOracleChildNeverDeliversALocalFinish(t *testing.T) {
 	parentID := peerTestParentID
 	oracle := core.SubagentKindOracle
 	writeWorkerIdentity(t, oracleRoot, peerTestOracleID, &parentID, &oracle, true, peerTestInstance)
-	relay := NewRelayCell(rtMust(DurableRelayOpen(oracleRoot, peerTestOracleID, "test")))
+	relay := NewRelayCell(rtMust(openRelay(t, oracleRoot, peerTestOracleID, "test")))
 	endpoint, err := SubagentEndpointOpen(oracleRoot)
 	if err != nil {
 		t.Fatal(err)

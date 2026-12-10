@@ -65,7 +65,7 @@ const runtimeRelayTestsSessionID = "018f9dd2-a3b4-7c8d-9000-123456789abc"
 // (Rust's DurableRelay::open(..).unwrap()).
 func runtimeRelayOpen(t *testing.T, root, relayVersion string) *DurableRelay {
 	t.Helper()
-	relay, err := DurableRelayOpen(root, runtimeRelayTestsSessionID, relayVersion)
+	relay, err := openRelay(t, root, runtimeRelayTestsSessionID, relayVersion)
 	if err != nil {
 		t.Fatalf("open relay in %s: %v", root, err)
 	}
@@ -7935,7 +7935,7 @@ func TestCheckpointOnlyDaemonPreservesWorkAndSealsWithoutAHarness(t *testing.T) 
 	deadline := time.Now().Add(5 * time.Second)
 	for reopened == nil {
 		var err error
-		reopened, err = DurableRelayOpenForCheckpoint(root, runtimeRelayTestsSessionID, "1.0.0")
+		reopened, err = openRelayForCheckpoint(t, root, runtimeRelayTestsSessionID, "1.0.0")
 		if err == nil {
 			break
 		}
@@ -7964,7 +7964,7 @@ func runtimeRelayIsOk(body core.RelayResponseBody) bool {
 
 func runtimeRelayOpenForCheckpoint(t *testing.T, root string) *DurableRelay {
 	t.Helper()
-	relay, err := DurableRelayOpenForCheckpoint(root, runtimeRelayTestsSessionID, "1.0.0")
+	relay, err := openRelayForCheckpoint(t, root, runtimeRelayTestsSessionID, "1.0.0")
 	runtimeRelayMust(t, err)
 	return relay
 }
@@ -9458,7 +9458,7 @@ func TestAChangeWaitAnswersOnARelayChangeOrAtItsBound(t *testing.T) {
 }
 
 func TestAntigravityConnectedWithHookPublishesSteeringAndEnablesAutomaticSteering(t *testing.T) {
-	durable, err := DurableRelayOpen(t.TempDir(), runtimeRelayTestsSessionID, "1.0.0")
+	durable, err := openRelay(t, t.TempDir(), runtimeRelayTestsSessionID, "1.0.0")
 	runtimeRelayMust(t, err)
 	relay := newTestRelayCell(t, durable)
 	relay.Write(func(guard *DurableRelay) {
@@ -9805,7 +9805,7 @@ func TestFileAttachmentProtocol90TransfersBinaryAndDispatchesFileOnlyPrompt(t *t
 // for the fixture session on Codex.
 func runtimeRelayOpenParkedMove(t *testing.T, root string, parked *core.ParkedMoveLaunch) *DurableRelay {
 	t.Helper()
-	relay, err := DurableRelayOpenForHarnessWithParkedMove(root, runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindCodex, nil, parked)
+	relay, err := openRelayForHarnessWithParkedMove(t, root, runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindCodex, nil, parked)
 	runtimeRelayMust(t, err)
 	t.Cleanup(relay.Shutdown)
 	return relay
@@ -10515,7 +10515,7 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 	}
 
 	// Claude's hook acknowledges the same ownership transfer.
-	relay, err = DurableRelayOpenForHarness(t.TempDir(), runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindClaude, nil)
+	relay, err = openRelayForHarness(t, t.TempDir(), runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindClaude, nil)
 	runtimeRelayMust(t, err)
 	setVerdictHarness(t, relay, core.HarnessKindClaude)
 	relay.SetSteeringDeliveryMode(core.HarnessKindClaude, true)

@@ -98,7 +98,7 @@ func runtimeUnixPayload(t *testing.T, response core.RelayResponseEnvelope) core.
 
 func TestHistoryRoundTripsLargeRepliesWithoutDelegationOrDurableEvents(t *testing.T) {
 	temp := t.TempDir()
-	durable, err := DurableRelayOpen(temp, "history-test", "1.0.0")
+	durable, err := openRelay(t, temp, "history-test", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestHistoryRoundTripsLargeRepliesWithoutDelegationOrDurableEvents(t *testin
 
 func preparationTestRelay(t *testing.T, root string) *RelayCell {
 	t.Helper()
-	durable, err := DurableRelayOpen(root, "preparation-test", "1.0.0")
+	durable, err := openRelay(t, root, "preparation-test", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1141,7 +1141,7 @@ func TestCloseDuringPreparationKillsTheFakeHarnessProcessGroup(t *testing.T) {
 }
 
 func TestGuardianRelayWakesAndPreservesPendingRequestsAcrossDisconnect(t *testing.T) {
-	durable, err := DurableRelayOpen(t.TempDir(), "guardian-test", "1.0.0")
+	durable, err := openRelay(t, t.TempDir(), "guardian-test", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1580,7 +1580,7 @@ func exerciseGitSetupRestart(t *testing.T, rejectOptOut bool) {
 	launch.ExcludedEnvironment = append(slices.Clone(launch.ExcludedEnvironment), "MJ_TOOL_CACHE_DIR")
 	gitInclude := filepath.Join(root, "image-gitconfig")
 	launch.TargetEnvironment[core.SessionGitConfigIncludePath] = gitInclude
-	durable, err := DurableRelayOpen(root, launch.SessionID, "1.0.0")
+	durable, err := openRelay(t, root, launch.SessionID, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2060,7 +2060,7 @@ func TestLiveSyncRefChangeSurvivesBetweenWaitsPerConnection(t *testing.T) {
 
 func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 	root := t.TempDir()
-	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	durable, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2181,7 +2181,7 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 // Hard-won: d796c7d91: in-place reload discarded the new MCP registration mode.
 func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 	root := t.TempDir()
-	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	durable, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2441,7 +2441,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 	if err := os.WriteFile(launchPath, []byte("original-launch-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	durable, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2742,7 +2742,7 @@ func TestRestartHarnessInPlaceDoesNotOverwriteSupervisorSpecWhenRejected(t *test
 
 func TestInPlaceHarnessRestartGuardClearsReservationWhenCompleteFails(t *testing.T) {
 	root := t.TempDir()
-	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	durable, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2782,7 +2782,7 @@ func TestInPlaceHarnessRestartGuardClearsReservationWhenCompleteFails(t *testing
 // only after the wake is journaled.
 func TestADaemonReturnWakeIsJournaledOnceWhenBothQueuesResume(t *testing.T) {
 	temp := t.TempDir()
-	durable, err := DurableRelayOpen(temp, "return-wake", "1.0.0")
+	durable, err := openRelay(t, temp, "return-wake", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2859,7 +2859,7 @@ func TestADaemonReturnWakeIsJournaledOnceWhenBothQueuesResume(t *testing.T) {
 // builds a change wait at the relay's current state.
 func waitForChangeConnection(t *testing.T, name string) (*core.JoinHandle[error], *net.UnixConn, core.RelayRequestEnvelope) {
 	t.Helper()
-	durable, err := DurableRelayOpen(t.TempDir(), name, "1.0.0")
+	durable, err := openRelay(t, t.TempDir(), name, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}

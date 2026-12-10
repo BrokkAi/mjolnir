@@ -20,7 +20,7 @@ import (
 
 func authenticationOpen(t *testing.T, root string) *DurableRelay {
 	t.Helper()
-	relay, err := DurableRelayOpen(root, session, "test")
+	relay, err := openRelay(t, root, session, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

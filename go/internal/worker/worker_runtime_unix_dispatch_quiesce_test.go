@@ -55,7 +55,7 @@ func quiesceSessionStarted() core.RuntimeEvent {
 
 // Hard-won: #1751: a retry could enter the bridge before its failed turn was retired.
 func TestPromptCompletionClosesAdmissionBeforeQueuedPromptCanDispatch(t *testing.T) {
-	relay, err := DurableRelayOpen(t.TempDir(), "mcode-restart", "test")
+	relay, err := openRelay(t, t.TempDir(), "mcode-restart", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestPromptCompletionClosesAdmissionBeforeQueuedPromptCanDispatch(t *testing
 
 func TestQuiescenceACPExitDrainsEventsDespiteLiveShellSender(t *testing.T) {
 	temp := t.TempDir()
-	durable, err := DurableRelayOpen(temp, "quiesce-test", "1.0.0")
+	durable, err := openRelay(t, temp, "quiesce-test", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestQuiescenceACPExitDrainsEventsDespiteLiveShellSender(t *testing.T) {
 
 func TestQuiescenceDrainsAnEventAdmittedAfterTheInitialDrain(t *testing.T) {
 	temp := t.TempDir()
-	durable, err := DurableRelayOpen(temp, "quiesce-test", "1.0.0")
+	durable, err := openRelay(t, temp, "quiesce-test", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestQuiescenceDrainsAnEventAdmittedAfterTheInitialDrain(t *testing.T) {
 
 func TestQuiescenceDrainsQueuedRuntimeEventsBeforeCheckingCut(t *testing.T) {
 	temp := t.TempDir()
-	durable, err := DurableRelayOpen(temp, "quiesce-test", "1.0.0")
+	durable, err := openRelay(t, temp, "quiesce-test", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
