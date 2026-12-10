@@ -2460,14 +2460,12 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 					continue
 				}
 			}
-			if inputs.QueueKnown() {
-				for failed := range inputs.FailedDeliveries(id) {
-					notice, err := failedDeliveryNotice(&inputs, child, &failed)
-					if err != nil {
-						return reconciled{}, err
-					}
-					failures = append(failures, notice)
+			for failed := range inputs.FailedDeliveries(id) {
+				notice, err := failedDeliveryNotice(&inputs, child, &failed)
+				if err != nil {
+					return reconciled{}, err
 				}
+				failures = append(failures, notice)
 			}
 			// A queued handback holds only the finish, and only as "not
 			// finished yet": its report is still to come, so completion
@@ -2594,6 +2592,12 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 	}
 	for _, notice := range failures {
 		reconciledChildren.memory[notice.Report.ChildSessionID] = struct{}{}
+	}
+	if !inputs.QueueKnown() {
+		// Failed deliveries are emitted only once the parent's worker queue is
+		// read; keeping children with untold projected failures in memory
+		// ensures they are revisited when that snapshot returns.
+		failures = nil
 	}
 	if len(ready) == 0 && len(failures) == 0 {
 		return reconciledChildren, nil

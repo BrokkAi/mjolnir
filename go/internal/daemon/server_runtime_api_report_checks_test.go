@@ -357,3 +357,42 @@ func TestReportReconcileTracksQueueChanges(t *testing.T) {
 		t.Fatalf("pending child's reports after clearing = %d, want 2", got)
 	}
 }
+
+func TestReportReconcileKeepsUntoldMailboxFailureUncheckedWhileQueueUnread(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, _ := parkedReportedChildren(t, "child-1")
+	reconcileReports(t, backend, 2)
+
+	backend.sessions = client.NewSessionControl(parkingViewControl{id: "parent-1", view: client.ManagedSessionView{}})
+	key := core.ParentMessageEventKey("lost-while-unread")
+	encoded, err := json.Marshal(core.MailboxEvent{Key: key, Source: "parent", Wake: true, CreatedAtMs: 7, Body: core.MailboxEventBodyParentMessage{Text: "keep going"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnqueueMailboxEvent(key, "child-1", string(encoded), true, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkMailboxEventFailed(key, "recipient unavailable"); err != nil {
+		t.Fatal(err)
+	}
+
+	reconcileReports(t, backend, 1)
+	if got := reportsByChild(t)["child-1"]; got != 1 {
+		t.Fatalf("failure reported while parent queue unread: reports = %d", got)
+	}
+	if parents := unreviewedParents(t); !slices.Equal(parents, []string{"parent-1"}) {
+		t.Fatalf("unchecked parents while queue unread = %v, want [parent-1]", parents)
+	}
+
+	view := continuationTestView("parent-1", false)
+	view.Snapshot.SubagentCompletions = core.NewSharedSnapshot([]core.SubagentCompletion{
+		{RequestID: "lost-while-unread", InputDelivery: json.RawMessage(`{"child_session_id":"child-1","created_at_ms":7,"status":"sent","via":"mailbox"}`)},
+	})
+	backend.sessions = client.NewSessionControl(parkingViewControl{id: "parent-1", view: view})
+	reconcileReports(t, backend, 1)
+	if got := reportsByChild(t)["child-1"]; got != 2 {
+		t.Fatalf("reports after parent queue returned = %d, want 2", got)
+	}
+}
