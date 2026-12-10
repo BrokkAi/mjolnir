@@ -1,0 +1,187 @@
+//go:build windows
+
+package workerstaging
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestMain(m *testing.M) {
+	if os.Getenv("MJ_STORE_HELPER") == "1" {
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func TestWindowsPromotionAndCollection(t *testing.T) {
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	root := filepath.Join(base, "root", "hel.exe")
+	old := filepath.Join(store, "old", "hel.exe")
+	next := filepath.Join(store, "new", "hel.exe")
+	for _, p := range []string{old, next, root} {
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(old, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(next, []byte("new image"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(old, root); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(root)
+	cmd.Env = append(os.Environ(), "MJ_STORE_HELPER=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	time.Sleep(time.Second)
+	prepared := filepath.Join(base, "root", "hel.prepared")
+	if err := os.Link(next, prepared); err != nil {
+		t.Fatal(err)
+	}
+	// A prepared link pins the new image even if staging preceded admission.
+	if err := collectWindowsWorkers(store, time.Now().Add(25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(next); err != nil {
+		t.Fatalf("prepared image collected: %v", err)
+	}
+	if err := promoteWindowsWorker(prepared, root); err != nil {
+		t.Fatal(err)
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextInfo, err := os.Stat(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(rootInfo, nextInfo) {
+		t.Fatal("promoted root is not linked to store")
+	}
+	if err := os.Link(next, prepared); err != nil {
+		t.Fatal(err)
+	}
+	if err := promoteWindowsWorker(prepared, root); err != nil {
+		t.Fatalf("repeat promotion: %v", err)
+	}
+	got, err := os.ReadFile(root)
+	if err != nil || string(got) != "new image" {
+		t.Fatalf("root: %q %v", got, err)
+	}
+	got, err = os.ReadFile(old)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("old image changed: %v", err)
+	}
+	future := time.Now().Add(25 * time.Hour)
+	if err := collectWindowsWorkers(store, future); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("running image collected: %v", err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("helper unexpectedly succeeded")
+	}
+	if err := collectWindowsWorkers(store, future); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("old image remains: %v", err)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root, []byte("copy"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(next, prepared); err != nil {
+		t.Fatal(err)
+	}
+	if err := promoteWindowsWorker(prepared, root); err == nil || !strings.Contains(err.Error(), "destroy and recreate") {
+		t.Fatalf("copied root: %v", err)
+	}
+}
+
+func TestWindowsStoreLock(t *testing.T) {
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	entry := filepath.Join(store, "digest", "hel.exe")
+	root := filepath.Join(base, "hel.exe")
+	if err := os.MkdirAll(filepath.Dir(entry), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entry, []byte("worker"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Publish and link under one lock while collection removes old, unlinked images.
+	errs := make(chan error, 2)
+	go func() {
+		for range 100 {
+			upload := filepath.Join(base, "upload")
+			if err := os.WriteFile(upload, []byte("worker"), 0700); err != nil {
+				errs <- err
+				return
+			}
+			err := publishAndLinkWindowsWorker(store, upload, entry, root)
+			if err != nil {
+				errs <- err
+				return
+			}
+			count, err := windowsLinkCount(root)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if count < 2 {
+				errs <- fmt.Errorf("root is the only link")
+				return
+			}
+			if err := os.Remove(root); err != nil {
+				errs <- err
+				return
+			}
+		}
+		errs <- nil
+	}()
+	go func() {
+		for range 100 {
+			if err := collectWindowsWorkers(store, time.Now().Add(25*time.Hour)); err != nil {
+				errs <- err
+				return
+			}
+		}
+		errs <- nil
+	}()
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
