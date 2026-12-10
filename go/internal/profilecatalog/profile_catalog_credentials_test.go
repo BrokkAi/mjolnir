@@ -876,3 +876,38 @@ func TestClaudeSetupTokenEditWakesRefusedDiscovery(t *testing.T) {
 		}
 	})
 }
+
+func TestUnreadableClaudeSetupTokenDoesNotTriggerCatalogRetry(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	id := "claude-unreadable"
+	path := core.ClaudeOauthTokenPath(id)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("bad\nmultiline"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		calls := newCalls()
+		probe := func(string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				calls.Add(1)
+				return core.ProfileConfig{}, DiscoveryLoginRefused{Err: errors.New("expired")}
+			}
+		}
+		config := TestConfig([]ProfileCandidate{{ID: id, Kind: core.HarnessKindClaude}})
+		profile := config.Profiles[id]
+		profile.Home = home
+		config.Profiles[id] = profile
+		catalog := withProbe(shutdown, probe)
+		catalog.SyncNow(context.Background(), &config)
+		synctest.Wait()
+		for range 3 {
+			catalog.watchHomes()
+			catalog.refreshExpired()
+			synctest.Wait()
+		}
+		expectCalls(t, calls, 1, "unreadable token is not a credential change")
+	})
+}

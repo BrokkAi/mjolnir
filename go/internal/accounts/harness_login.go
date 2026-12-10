@@ -38,7 +38,7 @@ type LoginOptions struct {
 // a terminal-owning process, never directly on the daemon event loop. It
 // returns the login command's exit code and whether stored credentials
 // changed, which may be true alongside an error that came after the write.
-func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, options LoginOptions) (int, bool, error) {
+func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, options LoginOptions) (code int, changed bool, err error) {
 	if options.SetupToken {
 		// A token stored before its verification failed is still a change.
 		changed, err := storeClaudeSetupToken(ctx, profileID, profile)
@@ -47,18 +47,14 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 	// OpenCode keeps its logins in its database, so its fingerprint is the
 	// logins read from there, and a live session reloads to take them up.
 	_, stored := profile.AuthScheme().(core.AuthSchemeNativeLoginStore)
-	before, err := ProfileCredentialFingerprint(profileID, profile)
+	before, beforeErr := ProfileCredentialFingerprint(profileID, profile)
+	defer func() { changed = reportLoginChange(profileID, profile, before, beforeErr == nil, stored) }()
+	plan, signedIn, err := prepareLogin(ctx, profileID, profile, options)
 	if err != nil {
 		return 0, false, err
 	}
-	plan, signedIn, err := prepareLogin(ctx, profileID, profile, options)
-	if err != nil {
-		changed, fingerprintErr := reportLoginChange(profileID, profile, before, stored, false)
-		return 0, changed, errors.Join(err, fingerprintErr)
-	}
 	if signedIn {
-		changed, err := reportLoginChange(profileID, profile, before, stored, true)
-		return 0, changed, err
+		return 0, false, nil
 	}
 	defer plan.release()
 
@@ -91,32 +87,25 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 	case waitErr = <-waited:
 	case <-cancellation.Done():
 		if err := command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			changed, fingerprintErr := reportLoginChange(profileID, profile, before, stored, false)
-			return 0, changed, errors.Join(fmt.Errorf("stop login command: %w", err), fingerprintErr)
+			return 0, false, fmt.Errorf("stop login command: %w", err)
 		}
 		<-waited //nolint:errcheck // the wait reports the kill above
-		changed, fingerprintErr := reportLoginChange(profileID, profile, before, stored, false)
-		return 0, changed, errors.Join(errors.New("login cancelled"), fingerprintErr)
+		return 0, false, errors.New("login cancelled")
 	case <-ctx.Done():
 		_ = command.Process.Kill()
 		<-waited //nolint:errcheck // the wait reports the kill above
-		changed, fingerprintErr := reportLoginChange(profileID, profile, before, stored, false)
-		return 0, changed, errors.Join(ctx.Err(), fingerprintErr)
+		return 0, false, ctx.Err()
 	}
 	var exit *exec.ExitError
 	if waitErr != nil && !errors.As(waitErr, &exit) {
 		return 0, false, waitErr
 	}
 
-	code := command.ProcessState.ExitCode()
+	code = command.ProcessState.ExitCode()
 	if code < 0 {
 		code = 1
 	}
-	changed, err := reportLoginChange(profileID, profile, before, stored, code == 0)
-	if err != nil {
-		return 0, false, err
-	}
-	return code, changed, nil
+	return code, false, nil
 }
 
 func configuredLoginEnvironment(profile *core.HarnessProfile) map[string]string {
@@ -240,6 +229,26 @@ func ProfileCredentialFingerprint(profileID string, profile *core.HarnessProfile
 }
 
 func nativeProfileCredentialFingerprint(profile *core.HarnessProfile) (*string, error) {
+	return nativeProfileCredentialFingerprintForHost(profile, core.HarnessHostCurrent(), core.NewBoundedProcessExecutor(KeychainReadTimeout))
+}
+
+func nativeProfileCredentialFingerprintForHost(profile *core.HarnessProfile, host core.HarnessHost, executor core.CommandExecutor) (*string, error) {
+	if _, keychain := profile.Kind.LoginStore(host, profile.Home).(core.HarnessLoginStoreMacKeychain); keychain {
+		login, err := ReadClaudeKeychainLogin(executor)
+		if err != nil {
+			return nil, err
+		}
+		switch login := login.(type) {
+		case KeychainLoginMissing:
+			return nil, nil
+		case KeychainLoginUnreadable:
+			return nil, fmt.Errorf("read Claude Code's login from the macOS Keychain: security exited with status %d", login.Status)
+		case KeychainLoginPresent:
+			fingerprint := core.CredentialFingerprint(login.Login)
+			return &fingerprint, nil
+		}
+		panic(fmt.Sprintf("unclassified Keychain login %T", login))
+	}
 	if _, stored := profile.AuthScheme().(core.AuthSchemeNativeLoginStore); stored {
 		logins, err := ProfileLogins(profile)
 		if err != nil {
@@ -271,22 +280,16 @@ func nativeProfileCredentialFingerprint(profile *core.HarnessProfile) (*string, 
 	return &snapshot.Fingerprint, nil
 }
 
-// reportLoginChange tells the person whether the login changed the profile's
-// stored credentials, and returns whether it did. Where the fingerprint
-// reads the store itself (a login file or database), the two readings
-// decide, a login absent from both included. Where it cannot (a macOS
-// Keychain login), the change is unknown: a login that succeeded may have
-// changed it, one that failed is taken not to have.
-func reportLoginChange(profileID string, profile *core.HarnessProfile, before *string, stored bool, succeeded bool) (bool, error) {
+// reportLoginChange tells the person whether stored credentials changed.
+// An unreadable fingerprint is unknown, not evidence that nothing changed:
+// notify the daemon so a login that succeeded before an error is not lost.
+func reportLoginChange(profileID string, profile *core.HarnessProfile, before *string, beforeKnown bool, stored bool) bool {
 	after, err := ProfileCredentialFingerprint(profileID, profile)
-	if err != nil {
-		return false, err
+	if !beforeKnown || err != nil {
+		fmt.Println(l10n.F("Mjolnir could not read the stored credentials of profile %s to tell whether they changed.", profileID))
+		return true
 	}
 	changed := !quotaEqualOptional(after, before)
-	if _, keychain := profile.Kind.LoginStore(core.HarnessHostCurrent(), profile.Home).(core.HarnessLoginStoreMacKeychain); keychain && !stored && !changed {
-		fmt.Println(l10n.F("Mjolnir could not read the stored credentials of profile %s to tell whether they changed.", profileID))
-		return succeeded, nil
-	}
 	switch {
 	case changed && after == nil:
 		fmt.Println(l10n.F("Credentials for profile %s were removed.", profileID))
@@ -297,7 +300,7 @@ func reportLoginChange(profileID string, profile *core.HarnessProfile, before *s
 	default:
 		fmt.Printf("Credentials for profile %s are unchanged.\n", profileID)
 	}
-	return changed, nil
+	return changed
 }
 
 // loginSpawnError says which program is missing and how to get it, rather

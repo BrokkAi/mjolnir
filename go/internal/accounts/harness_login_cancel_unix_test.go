@@ -5,6 +5,7 @@ package accounts
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -51,5 +52,39 @@ func TestCancelledLoginReportsWrittenCredentials(t *testing.T) {
 				return
 			}
 		}
+	}
+}
+
+func TestClaudeLoginContinuesWhenSetupTokenUnreadable(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	for _, repair := range []bool{false, true} {
+		t.Run(fmt.Sprintf("repair=%t", repair), func(t *testing.T) {
+			dir := t.TempDir()
+			home := t.TempDir()
+			profileID := fmt.Sprintf("claude-%t", repair)
+			tokenPath := core.ClaudeOauthTokenPath(profileID)
+			if err := os.MkdirAll(filepath.Dir(tokenPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(tokenPath, []byte("bad\nmultiline"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			body := "#!/bin/sh\nprintf '{\"claudeAiOauth\":{\"accessToken\":\"new\"}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n"
+			if repair {
+				body += "rm \"$TEST_TOKEN_PATH\"\n"
+			}
+			if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(body), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
+			profile.Environment = core.EnvironmentFromMap(map[string]string{"PATH": dir + string(os.PathListSeparator) + os.Getenv("PATH"), "TEST_TOKEN_PATH": tokenPath})
+			code, changed, err := Login(t.Context(), profileID, &profile, LoginOptions{CLI: true})
+			if err != nil || code != 0 || !changed {
+				t.Fatalf("code=%d changed=%v error=%v", code, changed, err)
+			}
+			if _, err := os.Stat(filepath.Join(home, ".credentials.json")); err != nil {
+				t.Fatalf("login did not run: %v", err)
+			}
+		})
 	}
 }

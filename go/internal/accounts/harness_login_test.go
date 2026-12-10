@@ -3,6 +3,7 @@
 package accounts
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -90,5 +91,38 @@ func TestClaudeCredentialFingerprintIncludesSetupTokenAndNativeLogin(t *testing.
 	withoutSetup := fingerprint("first")
 	if withoutSetup == nil || *withoutSetup == *withNative {
 		t.Fatal("removing setup token did not change fingerprint")
+	}
+}
+
+type failingKeychainExecutor struct{ *FakeKeychain }
+
+func (f failingKeychainExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	return core.CommandOutput{}, errors.New("security unavailable")
+}
+
+func TestNativeCredentialFingerprintUsesMacKeychain(t *testing.T) {
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	firstLogin := []byte(`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-first"}}`)
+	secondLogin := []byte(`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-second"}}`)
+	read := func(executor core.CommandExecutor) (*string, error) {
+		return nativeProfileCredentialFingerprintForHost(&profile, core.HarnessHostMacOs, executor)
+	}
+	first, err := read(FakeKeychainHolding(firstLogin))
+	if err != nil || first == nil || *first != core.CredentialFingerprint(firstLogin) {
+		t.Fatalf("first=%v error=%v", first, err)
+	}
+	second, err := read(FakeKeychainHolding(secondLogin))
+	if err != nil || second == nil || *first == *second {
+		t.Fatalf("second=%v error=%v", second, err)
+	}
+	missing, err := read(NewFakeKeychain())
+	if err != nil || missing != nil {
+		t.Fatalf("missing=%v error=%v", missing, err)
+	}
+	if value, err := read(NewFakeKeychain().Locked()); err == nil || value != nil {
+		t.Fatalf("locked=%v error=%v", value, err)
+	}
+	if value, err := read(failingKeychainExecutor{NewFakeKeychain()}); err == nil || value != nil {
+		t.Fatalf("exec failure=%v error=%v", value, err)
 	}
 }
