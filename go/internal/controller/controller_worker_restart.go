@@ -777,6 +777,14 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		}
 		defer staging.Close()
 
+		// A foreground caller may leave while an accepted swap is in flight.
+		// Its executor selects the context that owns the committed swap.
+		readinessCtx := ctx
+		if committed, ok := executor.(interface {
+			CommittedWorkerSwapContext(context.Context) context.Context
+		}); ok {
+			ctx = committed.CommittedWorkerSwapContext(ctx)
+		}
 		owner, err := store.Require(ctx, sessionID)
 		if err != nil {
 			return err
@@ -885,7 +893,10 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		}
 		// The process now owns boot/journal recovery. Waiting for its socket
 		// is resumable, and must not hold daemon replacement for minutes.
-		swap.Release()
+		if err := workerRestartBeginReadiness(swap, executor); err != nil {
+			return err
+		}
+		ctx = readinessCtx
 
 		connection, err := sessionruntime.ConnectStartedWorkerWithTimeout(ctx, &reconnect, sessionID, executor, &backend, workerRoot, workerRestartTimeout)
 		if err != nil {
@@ -913,6 +924,9 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err := ensureWorkerRestartReady(sessionID, connection, installed); err != nil {
 			return withWorkerRestartLeftNoWorker(err)
 		}
+		if err := executor.EndResumableWork("finish worker restart"); err != nil {
+			return err
+		}
 		if err := store.AdoptReplacementNativeSession(ctx, sessionID, opened); err != nil {
 			return err
 		}
@@ -923,6 +937,13 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		lease.finishReplacement(*connection)
 		return nil
 	}
+}
+
+// workerRestartBeginReadiness ends the swap's handoff admission after the
+// replacement has been durably launched, before waiting for its socket.
+func workerRestartBeginReadiness(swap *core.UpgradeWork, executor core.CommandExecutor) error {
+	swap.Release()
+	return executor.BeginResumableWork()
 }
 
 // interruptRunningTurn asks a running turn to stop and waits up to five

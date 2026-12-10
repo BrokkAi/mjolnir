@@ -361,3 +361,37 @@ func TestWorkspaceReplacementSwapAdmissionEndsForReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWorkspaceReplacementCommittedSwapOutlivesUploadCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var cancelled atomic.Bool
+	err := withWorkspaceReplacement(ctx, &cancelled, func(ctx context.Context, executor *workspaceReplacementExecutor) error {
+		if err := executor.BeginResumableWork(); err != nil {
+			return err
+		}
+		if err := executor.EndResumableWork("workspace committed swap test"); err != nil {
+			return err
+		}
+		swapCtx := executor.CommittedWorkerSwapContext(ctx)
+		cancelled.Store(true)
+		cancel()
+		if swapCtx.Err() != nil || executor.CancellationRequested() {
+			return errors.New("upload cancelled committed swap")
+		}
+		command := core.NewCommandSpec("sh", []string{"-c", "exit 0"})
+		if _, err := executor.Execute(&command); err != nil {
+			return fmt.Errorf("swap process was cancelled: %w", err)
+		}
+		if err := executor.BeginResumableWork(); !errors.Is(err, context.Canceled) {
+			return fmt.Errorf("readiness did not stop on upload cancellation: %v", err)
+		}
+		if slices.Contains(core.UpgradeGate().ActiveLabels(), "workspace committed swap test") {
+			return errors.New("readiness retained admission")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

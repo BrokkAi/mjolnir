@@ -20,6 +20,23 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+type cancelledRestartExecutor struct {
+	*restartCheckpointExecutor
+	cancel context.CancelFunc
+}
+
+func (e *cancelledRestartExecutor) EndResumableWork(label string) error {
+	if err := e.restartCheckpointExecutor.EndResumableWork(label); err != nil {
+		return err
+	}
+	e.cancel()
+	return nil
+}
+
+func (*cancelledRestartExecutor) CommittedWorkerSwapContext(ctx context.Context) context.Context {
+	return context.WithoutCancel(ctx)
+}
+
 // Hard-won: #1769: `mj restart` refused busy workers with suspend-upgrade wording
 // and reused suspend's swap admission label.
 func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
@@ -88,6 +105,16 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 		}
 		if labels := executor.endResumableLabels(); !slices.Equal(labels, []string{"prepare worker restart"}) {
 			t.Fatalf("end resumable labels = %v", labels)
+		}
+
+		// The real restart path must use the committed context after the
+		// preparation boundary, even when the requester leaves there.
+		abandoned, cancel := context.WithCancel(ctx)
+		detached := &cancelledRestartExecutor{restartCheckpointExecutor: newRestartCheckpointExecutor(t, true, ""), cancel: cancel}
+		err = controller.RestartSessionWorker(abandoned, &admission, core.LatchRelaySession, detached, &channels.Control, false, func() { t.Fatal("busy worker accepted restart") })
+		cancel()
+		if err == nil || !CheckpointWasDeferred(err) {
+			t.Fatalf("committed restart did not reach idle admission after cancellation: %v", err)
 		}
 
 		// Hold the session lease across an interrupt=false restart call so the
@@ -291,4 +318,39 @@ func TestARelayJobRunsOnTheActorsOwnConnectionAndDefersToALease(t *testing.T) {
 		}
 		shutdownLatchSessionManager(ctx, t, channels)
 	})
+}
+
+func TestWorkerRestartReadinessReleasesSwapAdmissions(t *testing.T) {
+	swap, err := core.UpgradeActivity("test worker swap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra, err := core.UpgradeActivity("test restart preparation")
+	if err != nil {
+		swap.Release()
+		t.Fatal(err)
+	}
+	defer extra.Release()
+	executor := &checkpointTestsExecutor{}
+	executor.beginResumable = func() error { extra.Release(); return nil }
+	waiting, finish := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		if err := workerRestartBeginReadiness(swap, executor); err != nil {
+			done <- err
+			return
+		}
+		close(waiting)
+		<-finish
+		done <- nil
+	}()
+	<-waiting
+	labels := core.UpgradeActiveLabels()
+	close(finish)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(labels, "test worker swap") || slices.Contains(labels, "test restart preparation") {
+		t.Fatalf("readiness retained swap admissions: %v", labels)
+	}
 }

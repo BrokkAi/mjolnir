@@ -106,6 +106,7 @@ func (e *workspaceReplacementExecutor) BeginResumableWork() error {
 	defer e.mu.Unlock()
 	e.work.Release()
 	e.work = nil
+	e.CancellableProcessExecutor = core.NewCancellableProcessExecutor(e.cancelled).WithCancellation(e.ctx)
 	if e.ctx.Err() != nil {
 		return e.ctx.Err()
 	}
@@ -136,7 +137,15 @@ func (e *workspaceReplacementExecutor) EndResumableWork(label string) error {
 		return context.Canceled
 	}
 	e.work = work
+	// A committed worker swap must finish even if the upload goes away.
+	e.CancellableProcessExecutor = core.NewCancellableProcessExecutor(new(atomic.Bool))
 	return nil
+}
+
+// CommittedWorkerSwapContext retains admission-scoped values without tying
+// the accepted swap to the upload's cancellation.
+func (e *workspaceReplacementExecutor) CommittedWorkerSwapContext(ctx context.Context) context.Context {
+	return context.WithoutCancel(ctx)
 }
 
 // withWorkspaceReplacement cancels restartable preparation at handoff. The
