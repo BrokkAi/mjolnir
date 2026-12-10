@@ -219,7 +219,7 @@ copie de travail principale et décochée pour un arbre de travail lié existant
 Mjolnir crée un clone indépendant propre à la session sous `.mj/clones/` et
 laisse de côté les modifications de la copie de travail source. Lorsqu'elle est décochée, la session utilise
 directement le répertoire choisi. Consultez
-[Cibles](/fr/targets/#bare-runtimes).
+[Cibles](/fr/targets/#environnements-dexécution-bare).
 
 ## Dépôts GitHub
 
