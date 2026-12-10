@@ -47,6 +47,7 @@ interface DesktopState extends Saved {
   collapsed: Record<string, boolean>;
   shellOpen: boolean;
   paletteOpen: boolean;
+  shortcutsOpen: boolean;
   /** The one open session actions menu, whichever control opened it. */
   sessionMenu: SessionMenuAnchor | null;
   /** The session whose Push branch dialog is open. It outlives the menu that opened it. */
@@ -67,6 +68,7 @@ export const useDesktop = create<DesktopState>((set, get) => ({
   collapsed: {},
   shellOpen: false,
   paletteOpen: false,
+  shortcutsOpen: false,
   sessionMenu: null,
   pushBranchFor: null,
 

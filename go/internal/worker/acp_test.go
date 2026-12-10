@@ -1138,7 +1138,7 @@ func answerArchitectureForm(t *testing.T, harness core.HarnessKind, finishBefore
 		t.Fatalf("reply %v, want %q", resolution.Reply, wantReply)
 	}
 
-	relay, err := DurableRelayOpen(t.TempDir(), "elicitation-echo", "1.0.0")
+	relay, err := openRelay(t, t.TempDir(), "elicitation-echo", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}

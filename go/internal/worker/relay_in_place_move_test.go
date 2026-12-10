@@ -16,7 +16,7 @@ import (
 
 func inPlaceConfigured(t *testing.T, root string) *DurableRelay {
 	t.Helper()
-	relay := rtMust(DurableRelayOpen(root, session, "1.0.0"))
+	relay := rtMust(openRelay(t, root, session, "1.0.0"))
 	rtMust(relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native-session"}))
 	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}))
 	return relay
@@ -172,7 +172,7 @@ func TestInPlaceMoveHoldPersistsAcrossReopenAndReleasesSubmitFrontFirst(t *testi
 	// Reopen from relay-state.json: hold survives and nothing claims while
 	// held.
 	relay.Shutdown()
-	reopened := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	reopened := rtMust(openRelay(t, temp, session, "1.0.0"))
 	if reopened.snapshot.InPlaceMoveHold == nil {
 		t.Fatal("the hold did not survive reopen")
 	}
@@ -210,7 +210,7 @@ func TestInPlaceMovePreservesUncertainSteeringHold(t *testing.T) {
 		t.Fatalf("hold = %#v", held.Body)
 	}
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay = rtMust(openRelay(t, temp, session, "1.0.0"))
 	released := relay.Handle(relayRequest("r-release", core.RelayRequestReleaseInPlaceMoveDispatch{
 		OperationID: "move-op-reopen", ExpectedStoreID: storeID,
 	}))
@@ -238,7 +238,7 @@ func TestRelayStateVersion28WithoutInPlaceMoveHoldDecodesCleanly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reopened := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	reopened := rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtEqual(t, reopened.snapshot.FormatVersion, core.RelayStateVersion)
 	if reopened.snapshot.InPlaceMoveHold != nil {
 		t.Fatal("a version-28 snapshot gained a hold")
@@ -274,7 +274,7 @@ func TestInPlaceHarnessRestartRequiresMatchingHoldAndIsIdempotentAfterMark(t *te
 	// repeat admission returns AlreadyRestarted idempotently.
 	rtNoErr(relay.markInPlaceHarnessRestarted("move-op-1", storeID))
 	relay.Shutdown()
-	reopened := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	reopened := rtMust(openRelay(t, temp, session, "1.0.0"))
 	decision, refusal = reopened.admitInPlaceHarnessRestart("move-op-1", storeID)
 	if refusal != nil {
 		t.Fatalf("refusal = %#v", refusal)

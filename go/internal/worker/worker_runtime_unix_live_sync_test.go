@@ -141,7 +141,7 @@ func TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles(t *testing.T) {
 		}
 	}
 	writeLaunch()
-	durable, err := DurableRelayOpen(root, id, "fixture")
+	durable, err := openRelay(t, root, id, "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}

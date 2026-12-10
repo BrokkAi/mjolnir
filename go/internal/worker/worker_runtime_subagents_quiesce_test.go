@@ -23,7 +23,7 @@ func TestQuiescenceDirectPeerSendSpoilsCutAndHoldsAdmission(t *testing.T) {
 	pair := newWorkerPair(t, peerTestInstance)
 	step, release := delayedPeerStep()
 	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID, step)
-	durable, err := DurableRelayOpen(pair.parentRoot, peerTestParentID, "test")
+	durable, err := openRelay(t, pair.parentRoot, peerTestParentID, "test")
 	subagentsMust(t, err)
 	relay := NewRelayCell(durable)
 	t.Cleanup(relay.Close)
@@ -91,7 +91,7 @@ func TestQuiescenceDirectPeerSendSpoilsCutAndHoldsAdmission(t *testing.T) {
 
 func TestQuiescencePreservesInProcessUtilityReplyAfterDaemonCompletion(t *testing.T) {
 	root := t.TempDir()
-	durable, err := DurableRelayOpen(root, "018f9dd2-a3b4-7c8d-9000-123456789abc", "test")
+	durable, err := openRelay(t, root, "018f9dd2-a3b4-7c8d-9000-123456789abc", "test")
 	subagentsMust(t, err)
 	relay := NewRelayCell(durable)
 	t.Cleanup(relay.Close)

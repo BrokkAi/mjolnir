@@ -111,7 +111,7 @@ func TestInspectRejectsNewerSqliteSchema(t *testing.T) {
 func TestInspectFallsBackToNewerLegacyState(t *testing.T) {
 	root := t.TempDir()
 	rtNoErr(os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o666))
-	relay := rtMust(DurableRelayOpen(root, "inspect-test", "test"))
+	relay := rtMust(openRelay(t, root, "inspect-test", "test"))
 	legacy := rtMust(core.SerdeJSON(&relay.snapshot))
 	exportLegacyRoot(relay)
 	db, _, err := relayDBOpenOrMigrate(root, "inspect-test")
@@ -130,7 +130,7 @@ func TestInspectFallsBackToNewerLegacyState(t *testing.T) {
 func TestInspectReplaysReceiptFromUnpersistedTailWithoutWriting(t *testing.T) {
 	root := t.TempDir()
 	rtNoErr(os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o666))
-	relay := rtMust(DurableRelayOpen(root, "inspect-test", "test"))
+	relay := rtMust(openRelay(t, root, "inspect-test", "test"))
 	path := filepath.Join(root, core.RelayStateFile)
 	old := rtMust(core.SerdeJSON(&relay.snapshot))
 	submitRelay(relay, "tail-command", prompt("hello"))
@@ -152,7 +152,7 @@ func TestInspectTreatsSeedOnlyRootAsUninitialized(t *testing.T) {
 func TestReceiptCheckSkipsSealedSegmentsAlreadyCoveredBySnapshot(t *testing.T) {
 	root := t.TempDir()
 	rtNoErr(os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o666))
-	relay := rtMust(DurableRelayOpen(root, "inspect-test", "test"))
+	relay := rtMust(openRelay(t, root, "inspect-test", "test"))
 	submitRelay(relay, "covered-command", prompt("hello"))
 	rtNoErr(relay.persistSnapshot())
 	latest := relay.LatestOrdinal()
@@ -170,7 +170,7 @@ func TestReceiptCheckSkipsSealedSegmentsAlreadyCoveredBySnapshot(t *testing.T) {
 func TestInspectExportEventsRejectsTamperedSqlitePayload(t *testing.T) {
 	root := t.TempDir()
 	rtNoErr(os.WriteFile(filepath.Join(root, "worker.lock"), nil, 0o666))
-	relay := rtMust(DurableRelayOpen(root, "inspect-test", "test"))
+	relay := rtMust(openRelay(t, root, "inspect-test", "test"))
 	ordinal := rtMust(relay.RecordObservation(core.RelayObservationWarning{Message: "original"}))
 	relay.Shutdown()
 

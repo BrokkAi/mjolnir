@@ -1014,7 +1014,7 @@ func assertUnusedNativeSessionIsReplaced(t *testing.T, harness core.HarnessKind,
 	// An installed worker upgrades a snapshot whose original opening is
 	// already behind its saved frontier, before ACP attempts native resume.
 	root := filepath.Join(temp, "legacy-relay")
-	relay, err := DurableRelayOpen(root, "upgrade-test", "old")
+	relay, err := openRelay(t, root, "upgrade-test", "old")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1044,7 +1044,7 @@ func assertUnusedNativeSessionIsReplaced(t *testing.T, harness core.HarnessKind,
 	if err := os.WriteFile(statePath, rewritten, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	relay, err = DurableRelayOpen(root, "upgrade-test", "new")
+	relay, err = openRelay(t, root, "upgrade-test", "new")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1149,7 +1149,7 @@ func TestAUsedCodexThreadCodexCannotFindFailsInsteadOfStartingOver(t *testing.T)
 // Hard-won: ad4c24b: worker-local retirement must traverse the real FIFO without serialization.
 func TestRealBridgeRetirementRunsThroughWorkerFifoWithoutSerialization(t *testing.T) {
 	temp := t.TempDir()
-	durable, err := DurableRelayOpen(temp, "retirement-fifo", "test")
+	durable, err := openRelay(t, temp, "retirement-fifo", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1554,7 +1554,7 @@ func createTerminal(t *testing.T, agent *scriptedAgent, params any) string {
 // acpTestsRelayCell is a relay cell over a fresh durable relay in root.
 func acpTestsRelayCell(t *testing.T, root, sessionID string) *RelayCell {
 	t.Helper()
-	relay, err := DurableRelayOpen(root, sessionID, "test")
+	relay, err := openRelay(t, root, sessionID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

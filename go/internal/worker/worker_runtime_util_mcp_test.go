@@ -110,7 +110,7 @@ func utilMCPTestService(t *testing.T, root string, relay *RelayCell, wake *dispa
 
 func utilMCPTestRelay(t *testing.T, root string) *RelayCell {
 	t.Helper()
-	relay, err := DurableRelayOpen(root, "test-session", "test")
+	relay, err := openRelay(t, root, "test-session", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestUtilMcpSocketTimersSessionCronAndMonitorPipes(t *testing.T) {
 
 func TestUtilMcpCronFiringAndDeletion(t *testing.T) {
 	root := t.TempDir()
-	relay, err := DurableRelayOpen(root, "cron-test", "test")
+	relay, err := openRelay(t, root, "cron-test", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
