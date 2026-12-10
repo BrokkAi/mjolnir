@@ -97,6 +97,10 @@ You can observe the improvement both by opening the web viewer against a large s
   Rationale: Closes all three Round-8 P2 findings cleanly under single-owner predicates.
   Date/Author: 2026-12-10 / Parent orchestrator (Round 8 review)
 
+- Decision: Extract one shared `useRetainedSessionDetail(id)` hook in `web/src/stores/useSessionStore.ts` for all 7 web + desktop open-session surfaces (`useConversationRoute`, `MoveView`, `SuspendedSessions`, `DashboardView`, `SessionActionModal`, desktop `Conversation`, desktop `SessionMenuHost`), extend `useTranscriptStore` with `watchConversation`/`unwatchConversation` so `startTranscriptSync` owns both primary and desktop split panes (deleting duplicate sync logic in `useSplitConversation`), remove cross-locale `localizedSuspendedLabels` from `server_handlers.go` (searching session data and canonical English lifecycle only), and base desktop `Sidebar` empty/no-match feedback on actual matched rows and loading state.
+  Rationale: Selected by the user on the Round-9 design check-in (`dec_4fbb82b575d4b4143f7b4e64ad511b4e`). Net code reduction across 9 files eliminating all three recurring defect families structurally.
+  Date/Author: 2026-12-10 / User decision + Parent orchestrator (Round 9 check-in)
+
 ## Outcomes & Retrospective
 
 All implementation milestones and Round 1–4 review refinements are complete and validated against Go tests (`store`, `server`, `daemon`), full web checks (`l10n`, `typecheck`, 34 Vitest files / 358 tests, production Vite bundle rebuild into `go/internal/server/data/web/dist`), and desktop `node:test` suites (10/10 passing; note `desktop/node_modules` could not install offline due to uncached `webcrypto-core-1.9.2`).

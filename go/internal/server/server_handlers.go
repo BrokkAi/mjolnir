@@ -224,22 +224,11 @@ func compareChildKey(a, b childCursor) int {
 	return strings.Compare(a.ID, b.ID)
 }
 
-// Localized display labels for suspended sessions across shipped UI catalogs so
-// server-side suspended search matches the status text shown in localized sidebars.
-var localizedSuspendedLabels = []string{"suspendue", "suspendues", "suspendida", "suspendidas", "suspensa", "suspensas"}
-
 func viewerSuspendedMatchesSearch(row *ViewerSession, needle string) bool {
 	matches := func(value string) bool { return strings.Contains(strings.ToLower(value), needle) }
 	for _, value := range []string{row.Title, row.ID, row.ProjectLabel, row.DisplayLocation, row.TargetID, string(row.Lifecycle), row.State, row.Activity} {
 		if matches(value) {
 			return true
-		}
-	}
-	if row.Lifecycle == sessionruntime.ViewerLifecycleCategorySuspended {
-		for _, label := range localizedSuspendedLabels {
-			if strings.Contains(label, needle) {
-				return true
-			}
 		}
 	}
 	for _, value := range []*string{row.QuestionMessage, row.LaunchError, row.StorageProblem} {

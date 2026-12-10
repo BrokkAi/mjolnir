@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import type { SessionRow, ViewerSession, ViewerTarget, ViewerWorkspace } from '../../api/types';
 import { t, tf } from '../../l10n';
-import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { ContainerSettingsDialog } from './ContainerSettingsDialog';
 import { DestroyDialog } from './DestroyDialog';
@@ -49,15 +49,7 @@ export function SessionActionModal() {
     return useUiStore.getState().registerBackLayer(closeModal);
   }, [modal, closeModal]);
 
-  useEffect(() => {
-    if (!modal) return;
-    void useSessionStore
-      .getState()
-      .ensureSessionDetail(modal.sessionId)
-      .catch(() => {
-        // The store keeps the message in `detailErrors`; the dialog shows it.
-      });
-  }, [modal]);
+  useRetainedSessionDetail(modal?.sessionId);
 
   if (!modal) return null;
 

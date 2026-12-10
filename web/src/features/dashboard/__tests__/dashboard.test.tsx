@@ -7,7 +7,7 @@ import { readSelectedWorkspaceId, useUiStore } from '../../../stores/useUiStore'
 import { BottomNav } from '../../../components/shell/BottomNav';
 import { NavContent } from '../../../components/shell/NavContent';
 import { effectiveRoute } from '../../../stores/selectors';
-import { jsonResponse, liveRow, metadata, mockFetch } from '../../../test-utils';
+import { cursor, jsonResponse, liveRow, metadata, mockFetch } from '../../../test-utils';
 import DashboardView from '../DashboardView';
 
 function hydrate(rows: SessionRow[], overrides: Parameters<typeof metadata>[0] = {}) {
@@ -339,5 +339,52 @@ describe('Workspaces dashboard', () => {
     expect(screen.queryByText('Disk is almost full.')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss launch failure' }));
     expect(screen.queryByText('A session could not be started')).not.toBeInTheDocument();
+  });
+
+  it('refreshes a stale on-demand parent row so newly linked children appear', async () => {
+    hydrate([]);
+    useSessionStore.setState({ cursor: cursor(1) });
+    let parentChildren = ['c1'];
+    mockFetch({
+      '/api/v1/sessions/p/row': () =>
+        jsonResponse({
+          row: liveRow('p', {
+            title: 'Stopped parent',
+            workspace_id: 'w1',
+            lifecycle: 'suspended',
+            subagent_session_ids: parentChildren,
+          }),
+        }),
+      '/api/v1/viewer/sessions': () =>
+        jsonResponse({
+          sessions: parentChildren.map(id =>
+            liveRow(id, {
+              title: id === 'c1' ? 'First child' : 'Second child',
+              workspace_id: 'w1',
+              subagent_parent_id: 'p',
+            }),
+          ),
+          total: parentChildren.length,
+          has_more: false,
+        }),
+    });
+    render(<DashboardView subagentParentId="p" />);
+    expect(await screen.findByText('First child')).toBeInTheDocument();
+    expect(screen.queryByText('Second child')).not.toBeInTheDocument();
+
+    parentChildren = ['c1', 'c2'];
+    act(() => {
+      useSessionStore.getState().applyFrame({
+        kind: 'delta',
+        from: cursor(1),
+        cursor: cursor(2),
+        metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' },
+        sessions: [],
+        detail_changed: ['p'],
+        interned: {},
+        children_changed_parents: ['p'],
+      });
+    });
+    expect(await screen.findByText('Second child')).toBeInTheDocument();
   });
 });

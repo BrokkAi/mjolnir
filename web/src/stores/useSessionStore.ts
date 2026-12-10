@@ -15,6 +15,7 @@
 // conversation therefore keeps its scroll, focus, attachments and open
 // elicitations while its detail refreshes.
 
+import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
 import { attentionSessions } from './selectors';
 import {
@@ -136,6 +137,54 @@ export function retainSessionDetail(id: string): () => void {
     if (next <= 0) pinnedOnDemand.delete(id);
     else pinnedOnDemand.set(id, next);
   };
+}
+
+/**
+ * Single owner for keeping an open session's detail row hydrated, pinned against
+ * on-demand LRU eviction, refreshed on live-to-stopped transitions, and refreshed
+ * whenever `staleDetailIds` or summary rows mark it outdated.
+ */
+export function useRetainedSessionDetail(
+  id: string | null | undefined,
+  onError?: (error: unknown) => void,
+): void {
+  const inLive = useSessionStore(state => Boolean(id && state.sessionsById[id]));
+  const needsDetail = useSessionStore(state =>
+    Boolean(id && (state.sessionsById[id]?.detail === false || state.staleDetailIds[id] === true)),
+  );
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const prior = useRef({ id, inLive });
+
+  useEffect(() => {
+    if (!id) return;
+    const release = retainSessionDetail(id);
+    const state = useSessionStore.getState();
+    const liveRow = state.sessionsById[id];
+    if (!liveRow || liveRow.detail === false || state.staleDetailIds[id]) {
+      void state.ensureSessionDetail(id).catch(error => onErrorRef.current?.(error));
+    }
+    return release;
+  }, [id]);
+
+  useEffect(() => {
+    const removed = prior.current.id === id && prior.current.inLive && !inLive;
+    prior.current = { id, inLive };
+    if (removed && id) {
+      void useSessionStore
+        .getState()
+        .ensureSessionDetail(id, { force: true })
+        .catch(error => onErrorRef.current?.(error));
+    }
+  }, [id, inLive]);
+
+  useEffect(() => {
+    if (!id || !needsDetail) return;
+    void useSessionStore
+      .getState()
+      .ensureSessionDetail(id)
+      .catch(error => onErrorRef.current?.(error));
+  }, [id, needsDetail]);
 }
 /** Wait before reading a row again after the stream moved it mid-fetch; one timer per session. */
 export const DETAIL_RETRY_BACKOFF_MS = 1000;

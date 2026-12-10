@@ -711,6 +711,35 @@ describe('conversation fetch gating', () => {
       expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['agent:5']);
     });
 
+    it('keeps a watched split conversation cached and refreshes its stored history on reconnect snapshot', async () => {
+      sessions().applySnapshot(snapshot([liveRow('main')], { sequence: 1 }));
+      let historyCalls = 0;
+      net = mockFetch({
+        '/api/v1/sessions/split/row': () => jsonResponse({ row: { ...stopped('split'), latest_event_ordinal: 2 } }),
+        '/api/v1/sessions/split/history': () => {
+          historyCalls += 1;
+          return jsonResponse({
+            items: [{ stable_id: `split:${historyCalls}`, position: historyCalls, role: 'agent', text: `v${historyCalls}` }],
+            before: null,
+            frontier: historyCalls,
+          });
+        },
+        '/api/v1/conversations/main': () => jsonResponse(transcript()),
+      });
+      await open('main');
+      await sessions().ensureSessionDetail('split');
+      await transcripts().watchConversation('split');
+      expect(historyCalls).toBe(1);
+      expect(transcripts().entries.split.olderItems.map(item => item.stable_id)).toEqual(['split:1']);
+
+      // Reconnect snapshot leaves the stopped split row's ordinal unchanged, yet marks history stale and refreshes.
+      sessions().applySnapshot(snapshot([liveRow('main')], { sequence: 5 }));
+      await flush();
+      expect(historyCalls).toBe(2);
+      expect(transcripts().entries.split.olderItems.map(item => item.stable_id)).toEqual(['split:2']);
+      transcripts().unwatchConversation('split');
+    });
+
     it('falls back to stored history when the live conversation answers 404', async () => {
       const row = liveRow('c2');
       sessions().applySnapshot(

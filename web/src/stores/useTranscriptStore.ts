@@ -175,9 +175,13 @@ interface TranscriptState {
   /** Least recently used first. */
   order: string[];
   activeId: string | null;
+  /** Additional open conversations watched alongside `activeId` (e.g. desktop split pane). */
+  watchedIds: string[];
 
   openConversation: (id: string) => Promise<void>;
   closeConversation: () => void;
+  watchConversation: (id: string) => Promise<void>;
+  unwatchConversation: (id: string) => void;
   syncConversation: (id: string, options?: { force?: boolean }) => Promise<void>;
   loadEarlierHistory: (id: string) => Promise<void>;
   addOptimisticPrompt: (id: string, commandId: string, text: string) => void;
@@ -218,7 +222,9 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       const order = [...state.order.filter(other => other !== id), id];
       const entries = { ...state.entries };
       while (order.length > TRANSCRIPT_CACHE_CAPACITY) {
-        const evict = order.findIndex(other => other !== state.activeId && other !== id);
+        const evict = order.findIndex(
+          other => other !== state.activeId && other !== id && !state.watchedIds.includes(other),
+        );
         if (evict < 0) break;
         const [gone] = order.splice(evict, 1);
         delete entries[gone];
@@ -317,6 +323,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
     entries: {},
     order: [],
     activeId: null,
+    watchedIds: [],
 
     openConversation: id => {
       set({ activeId: id });
@@ -326,6 +333,22 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
     },
 
     closeConversation: () => set({ activeId: null }),
+
+    watchConversation: id => {
+      set(state => ({
+        watchedIds: state.watchedIds.includes(id) ? state.watchedIds : [...state.watchedIds, id],
+        entries: state.entries[id] ? state.entries : { ...state.entries, [id]: emptyTranscript(id) },
+      }));
+      touch(id);
+      return get().syncConversation(id);
+    },
+
+    unwatchConversation: id =>
+      set(state =>
+        state.watchedIds.includes(id)
+          ? { watchedIds: state.watchedIds.filter(other => other !== id) }
+          : state,
+      ),
 
     syncConversation: (id, options = {}) => {
       const force = options.force ?? false;
@@ -440,48 +463,63 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
         return { entries, order: state.order.filter(other => other !== id) };
       });
       if (get().activeId === id) void get().openConversation(id);
+      else if (get().watchedIds.includes(id)) void get().watchConversation(id);
     },
 
     clearAll: () => {
       for (const id of get().order) epochs.set(id, epochOf(id) + 1);
       inflight.clear();
       queued.clear();
-      set({ entries: {}, order: [], activeId: null });
+      set({ entries: {}, order: [], activeId: null, watchedIds: [] });
     },
   };
 });
 
+function openConversationIds(state: Pick<TranscriptState, 'activeId' | 'watchedIds'>): string[] {
+  if (!state.activeId) return state.watchedIds;
+  return state.watchedIds.includes(state.activeId) ? state.watchedIds : [state.activeId, ...state.watchedIds];
+}
+
 /**
- * Follow the runtime stream for the open conversation. A delta triggers a
- * fetch only when the server's sequence for that conversation moved past the
- * cache, or when the conversation becomes readable again (a transition ended).
- * A stream that comes back, or a browser that comes back online, retries a
- * conversation whose earlier fetch failed. Returns the unsubscribe function.
+ * Follow the runtime stream for every open conversation (`activeId` plus any
+ * watched panes such as the desktop split pane). A delta triggers a fetch only
+ * when the server's sequence moved past the cache, a transition ended, or
+ * cached stored history became stale. A stream that comes back, or a browser
+ * that comes back online, retries a conversation whose earlier fetch failed.
+ * Returns the unsubscribe function.
  */
 export function startTranscriptSync(): () => void {
-  /** Fetch the open conversation if, and only if, the cache is behind. */
+  /** Fetch any open conversation whose cache is behind or stale. */
   const catchUp = () => {
     const transcripts = useTranscriptStore.getState();
-    const id = transcripts.activeId;
-    if (!id) return;
-    if (needsSync(transcripts.entries[id], useSessionStore.getState().conversationVersions[id])) {
-      void transcripts.syncConversation(id);
+    const sessions = useSessionStore.getState();
+    for (const id of openConversationIds(transcripts)) {
+      const cached = transcripts.entries[id];
+      if (!cached) continue;
+      const row = selectSessionRow(sessions, id);
+      if (isHistoryOnly(row) ? isHistoryStale(cached, row) : needsSync(cached, sessions.conversationVersions[id])) {
+        void transcripts.syncConversation(id);
+      }
     }
   };
 
-  let removedLiveId: string | undefined;
+  const removedLiveIds = new Set<string>();
   const unsubscribe = useSessionStore.subscribe((state, previous) => {
     const transcripts = useTranscriptStore.getState();
-    const id = transcripts.activeId;
-    if (state.detailEpochs !== previous.detailEpochs || state.catalogResetEpoch !== previous.catalogResetEpoch) {
-      const reconnected = state.catalogResetEpoch !== previous.catalogResetEpoch;
+    const openIds = openConversationIds(transcripts);
+    const openSet = new Set(openIds);
+    for (const staleRemoved of removedLiveIds) {
+      if (!openSet.has(staleRemoved)) removedLiveIds.delete(staleRemoved);
+    }
+    const reconnected = state.catalogResetEpoch !== previous.catalogResetEpoch;
+    if (state.detailEpochs !== previous.detailEpochs || reconnected) {
       const staleIds: string[] = [];
       for (const [cachedId, entry] of Object.entries(transcripts.entries)) {
         if (!entry.historyLoaded || entry.historyStale) continue;
         const liveRow = state.sessionsById[cachedId];
         const woke = Boolean(liveRow) && !isHistoryOnly(liveRow);
         const epochMoved = (state.detailEpochs[cachedId] ?? 0) !== (previous.detailEpochs[cachedId] ?? 0);
-        if (reconnected || woke || (cachedId !== id && epochMoved)) staleIds.push(cachedId);
+        if (reconnected || woke || (!openSet.has(cachedId) && epochMoved)) staleIds.push(cachedId);
       }
       if (staleIds.length > 0) {
         useTranscriptStore.setState(current => {
@@ -494,31 +532,32 @@ export function startTranscriptSync(): () => void {
         });
       }
     }
-    if (!id) return;
-    const cached = useTranscriptStore.getState().entries[id];
-    if (!cached) return;
-    if (removedLiveId && removedLiveId !== id) removedLiveId = undefined;
-    if (previous.sessionsById[id] && !state.sessionsById[id]) removedLiveId = id;
-    // A transition ended or the conversation appeared. The first snapshot after boot is not
-    // such a change: boot already asked for this conversation.
-    const row = selectSessionRow(state, id);
-    const before = selectSessionRow(previous, id);
-    const becameReadable = isReadable(row) && !isReadable(before) && (before !== undefined || cached.blocked !== null || removedLiveId === id);
-    const rowChanged = row !== before;
-    const becameHistoryReadable =
-      isHistoryOnly(row) &&
-      rowChanged &&
-      ((!isHistoryOnly(before) && (isHistoryStale(cached, row) || cached.blocked !== null || removedLiveId === id)) ||
-        (cached.historyLoaded && isHistoryStale(cached, row)));
-    if (becameReadable || becameHistoryReadable) {
-      removedLiveId = undefined;
-      void transcripts.syncConversation(id, { force: true });
-      return;
-    }
-    const version = state.conversationVersions[id];
-    if (version !== previous.conversationVersions[id] && version !== undefined && needsSync(cached, version)) {
-      void transcripts.syncConversation(id);
-      return;
+    if (openIds.length === 0) return;
+    const latestEntries = useTranscriptStore.getState().entries;
+    for (const id of openIds) {
+      const cached = latestEntries[id];
+      if (!cached) continue;
+      if (previous.sessionsById[id] && !state.sessionsById[id]) removedLiveIds.add(id);
+      // A transition ended or the conversation appeared. The first snapshot after boot is not
+      // such a change: boot already asked for this conversation.
+      const row = selectSessionRow(state, id);
+      const before = selectSessionRow(previous, id);
+      const becameReadable =
+        isReadable(row) && !isReadable(before) && (before !== undefined || cached.blocked !== null || removedLiveIds.has(id));
+      const rowChanged = row !== before;
+      const becameHistoryReadable =
+        isHistoryOnly(row) &&
+        ((!isHistoryOnly(before) && rowChanged && (isHistoryStale(cached, row) || cached.blocked !== null || removedLiveIds.has(id))) ||
+          (cached.historyLoaded && isHistoryStale(cached, row) && (rowChanged || reconnected)));
+      if (becameReadable || becameHistoryReadable) {
+        removedLiveIds.delete(id);
+        void transcripts.syncConversation(id, { force: true });
+        continue;
+      }
+      const version = state.conversationVersions[id];
+      if (version !== previous.conversationVersions[id] && version !== undefined && needsSync(cached, version)) {
+        void transcripts.syncConversation(id);
+      }
     }
     // The stream (re)connected: a fetch that failed during the drop is not
     // otherwise retried while the server's sequence stays the same.

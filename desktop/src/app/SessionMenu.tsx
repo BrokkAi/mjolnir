@@ -17,7 +17,7 @@ import { copySessionId } from '@/components/copySessionId';
 import { describeError } from '@/features/conversation/format';
 import { useLifecycleModal } from '@/features/lifecycle/useLifecycleModal';
 import { notificationsIgnored } from '@/features/notifications/notificationsLogic';
-import { retainSessionDetail, selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
+import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '@/stores/useSessionStore';
 import { useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -374,21 +374,11 @@ export function SessionMenuHost() {
   const storeSession = useSessionStore(state => (menu ? selectSessionRow(state, menu.sessionId) : undefined));
   const pushing = useSessionStore(state => (pushId ? selectSessionRow(state, pushId) : undefined));
   const menuId = menu?.sessionId;
-  const menuStale = useSessionStore(state => (menuId ? state.staleDetailIds[menuId] === true : false));
   const menuLoading = useSessionStore(state => (menuId ? state.detailLoadingIds[menuId] === true : false));
   const menuError = useSessionStore(state => (menuId ? state.detailErrors[menuId] : undefined));
   const session = storeSession ?? (menuError ? undefined : menu?.row);
-  useEffect(() => {
-    if (!menuId) return;
-    const release = retainSessionDetail(menuId);
-    const store = useSessionStore.getState();
-    if (!store.sessionsById[menuId]) void store.ensureSessionDetail(menuId).catch(() => {});
-    return release;
-  }, [menuId]);
-  useEffect(() => (pushId ? retainSessionDetail(pushId) : undefined), [pushId]);
-  useEffect(() => {
-    if (menuId && menuStale) void useSessionStore.getState().ensureSessionDetail(menuId).catch(() => {});
-  }, [menuId, menuStale]);
+  useRetainedSessionDetail(menuId);
+  useRetainedSessionDetail(pushId);
   // A session that goes away takes its menu and its dialog with it.
   useEffect(() => {
     const current = useSessionStore.getState();

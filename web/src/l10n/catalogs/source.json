@@ -3525,6 +3525,7 @@
     "Loading…": {
       "in": [
         "desktop/src/app/SessionMenu.tsx",
+        "desktop/src/app/Sidebar.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",

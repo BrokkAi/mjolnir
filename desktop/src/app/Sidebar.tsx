@@ -235,8 +235,12 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
   const filter = useDesktop(state => state.filter);
   const collapsed = useDesktop(state => state.collapsed);
   const width = useDesktop(state => state.sidebarWidth);
+  const total = Object.keys(rows).length;
   const suspendedQuery = filter.trim() || undefined;
-  const suspended = useViewerSessionsPage({ scope: 'suspended', q: suspendedQuery }, { enabled: !isGroupFolded(collapsed, 'suspended') || Boolean(suspendedQuery) });
+  const suspended = useViewerSessionsPage(
+    { scope: 'suspended', q: suspendedQuery },
+    { enabled: !isGroupFolded(collapsed, 'suspended') || Boolean(suspendedQuery) || total === 0 },
+  );
   suspendedRows = suspended.rows;
   suspendedRowsQuery = suspendedQuery;
   const { set, setCollapsed } = useDesktop.getState();
@@ -245,13 +249,17 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
   const tree = useMemo(() => buildTree({ ...Object.fromEntries(suspended.rows.map(row => [row.id, row])), ...rows }), [rows, suspended.rows]);
   const groups = useMemo(
     () => {
-      const groups = buildGroups(tree, groupBy, filter, meta, serverMatched).filter(group => group.rows.length > 0);
-      if (!groups.some(group => group.key === 'suspended')) groups.push({ key: 'suspended', label: tc('session group', 'Suspended'), rows: [] });
-      return groups;
+      const matched = buildGroups(tree, groupBy, filter, meta, serverMatched).filter(group => group.rows.length > 0);
+      const showEmptySuspended = !suspendedQuery
+        ? total > 0 || Boolean(suspended.error) || suspended.hasMore
+        : Boolean(suspended.error) || suspended.hasMore;
+      if (showEmptySuspended && !matched.some(group => group.key === 'suspended')) {
+        matched.push({ key: 'suspended', label: tc('session group', 'Suspended'), rows: [] });
+      }
+      return matched;
     },
-    [tree, groupBy, filter, meta, serverMatched],
+    [tree, groupBy, filter, meta, serverMatched, suspendedQuery, total, suspended.error, suspended.hasMore],
   );
-  const total = Object.keys(rows).length;
 
   const newSession = () => {
     const ui = useUiStore.getState();
@@ -325,8 +333,12 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
           );
         })}
         {groups.length === 0 && (
-          <p className="px-3 py-6 text-center text-muted">
-            {total === 0 ? t('No sessions yet. Start one with New.') : tf('No session matches “%s”.', filter)}
+          <p className="px-3 py-6 text-center text-muted" role={suspended.loading ? 'status' : undefined}>
+            {suspended.loading
+              ? t('Loading…')
+              : !suspendedQuery && total === 0 && suspended.total === 0
+                ? t('No sessions yet. Start one with New.')
+                : tf('No session matches “%s”.', filter)}
           </p>
         )}
       </div>

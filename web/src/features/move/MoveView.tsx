@@ -16,7 +16,7 @@ import {
   type SessionResourceAllocation,
 } from '../../api/types';
 import { t, tc, tf, tn } from '../../l10n';
-import { retainSessionDetail, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
@@ -86,16 +86,7 @@ function normalizeSubagents(policy: SubagentPolicy | undefined): SubagentMode {
 
 export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const row = useSessionStore(state => selectSessionRow(state, sessionId));
-  const live = useSessionStore(state => Boolean(state.sessionsById[sessionId]));
-  const previousLive = useRef({ id: sessionId, live });
-  useEffect(() => {
-    const removed = previousLive.current.id === sessionId && previousLive.current.live && !live;
-    previousLive.current = { id: sessionId, live };
-    if (removed) void useSessionStore.getState().ensureSessionDetail(sessionId, { force: true }).catch(() => {});
-  }, [sessionId, live]);
   const meta = useSessionStore(state => state.meta);
-  const ensureSessionDetail = useSessionStore(state => state.ensureSessionDetail);
-  const staleDetail = useSessionStore(state => state.staleDetailIds[sessionId] === true);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const pushToast = useUiStore(state => state.pushToast);
   const navigate = useUiStore(state => state.navigate);
@@ -104,6 +95,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const loading = useSessionStore(state => state.detailLoadingIds[sessionId] === true);
   const detailError = useSessionStore(state => state.detailErrors[sessionId] ?? '');
   const [localDetailError, setLocalDetailError] = useState('');
+  useRetainedSessionDetail(sessionId, error => setLocalDetailError(describe(error)));
 
   const [profileId, setProfileId] = useState('');
   const [targetId, setTargetId] = useState('');
@@ -129,16 +121,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const initialized = useRef('');
   const allocationTarget = useRef('');
   const prepareController = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    if (staleDetail) void ensureSessionDetail(sessionId).catch(error => setLocalDetailError(describe(error)));
-  }, [sessionId, ensureSessionDetail, staleDetail]);
-
-  useEffect(() => {
-    const release = retainSessionDetail(sessionId);
-    void ensureSessionDetail(sessionId).catch(error => setLocalDetailError(describe(error)));
-    return release;
-  }, [sessionId, ensureSessionDetail]);
 
   useEffect(() => {
     initialized.current = '';

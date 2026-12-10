@@ -451,26 +451,25 @@ func TestViewerSessionsSearchesSnippetAndLocation(t *testing.T) {
 			t.Fatalf("%s: %v", tc.query, rows)
 		}
 	}
-	// Localized status labels match suspended rows but not non-suspended resumable rows.
+	// Substrings from unrelated translations must not falsely match ordinary suspended rows.
 	app2 := newViewerApp(t, nil, func(s *ViewerSnapshot) {
-		susp := feedRow(t, "susp", "suspended")
-		susp.State = "suspended"
-		susp.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
-		failed := feedRow(t, "failed-resumable", "error")
-		failed.State = "error"
-		failed.Lifecycle = sessionruntime.ViewerLifecycleCategoryFailed
-		failed.Capabilities.Resume = true
-		s.Sessions = ViewerSessionsFromRows([]ViewerSession{susp, failed})
+		db := feedRow(t, "db", "suspended")
+		db.State = "suspended"
+		db.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+		db.Title = "database migration"
+		other := feedRow(t, "other", "suspended")
+		other.State = "suspended"
+		other.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+		other.Title = "frontend layout"
+		s.Sessions = ViewerSessionsFromRows([]ViewerSession{db, other})
 	}, nil)
 	cookie2 := loginCookie(t, app2.handler)
-	for _, query := range []string{"Suspendue", "Suspendida", "Suspensa"} {
-		response := request(app2.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=suspended&q="+query, cookieHeader(cookie2), "")
-		if response.Code != 200 {
-			t.Fatalf("%s: %d %s", query, response.Code, response.Body.String())
-		}
-		rows := jsonBody(t, response)["sessions"].([]any)
-		if len(rows) != 1 || rows[0].(map[string]any)["id"] != "susp" {
-			t.Fatalf("%s: %v", query, rows)
-		}
+	response := request(app2.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=suspended&q=da", cookieHeader(cookie2), "")
+	if response.Code != 200 {
+		t.Fatalf("da: %d %s", response.Code, response.Body.String())
+	}
+	rows := jsonBody(t, response)["sessions"].([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["id"] != "db" {
+		t.Fatalf("da: %v", rows)
 	}
 }

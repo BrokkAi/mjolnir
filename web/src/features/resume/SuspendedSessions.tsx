@@ -13,7 +13,7 @@ import {
   type ViewerProfile,
   type ViewerTarget,
 } from '../../api/types';
-import { retainSessionDetail, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
@@ -108,7 +108,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
 
   const [allWorkspaces, setAllWorkspaces] = useState(false);
   const [selectedId, setSelectedId] = useState(sessionId ?? '');
-  const staleDetail = useSessionStore(state => selectedId ? state.staleDetailIds[selectedId] === true : false);
+  useRetainedSessionDetail(selectedId || null);
   const [profileId, setProfileId] = useState('');
   const [targetId, setTargetId] = useState('');
   const [queue, setQueue] = useState<ResumeQueueDisposition>('start');
@@ -155,17 +155,6 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     selectedId ? state.detailLoadingIds[selectedId] === true : false,
   );
   const detailError = useSessionStore(state => (selectedId ? (state.detailErrors[selectedId] ?? '') : ''));
-
-  useEffect(() => {
-    if (selectedId && staleDetail) void ensureSessionDetail(selectedId).catch(() => {});
-  }, [selectedId, ensureSessionDetail, staleDetail]);
-
-  useEffect(() => {
-    if (!selectedId) return;
-    const release = retainSessionDetail(selectedId);
-    void ensureSessionDetail(selectedId).catch(() => {});
-    return release;
-  }, [selectedId, ensureSessionDetail]);
 
   useEffect(() => {
     if (!detail || initialized.current === detail.id) return;
