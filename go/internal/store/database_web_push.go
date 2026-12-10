@@ -22,6 +22,9 @@ func PushSubscribe(subscription Subscription) error {
 	_, err := submitDatabaseWrite("subscribe Web Push device", func(db *Connection) (struct{}, error) {
 		return struct{}{}, pushSubscribeWith(db, subscription)
 	})
+	if err == nil {
+		Wake()
+	}
 	return err
 }
 
@@ -84,6 +87,9 @@ func PushRenew(oldEndpoint string, subscription Subscription) error {
 	_, err := submitDatabaseWrite("renew Web Push subscription", func(db *Connection) (struct{}, error) {
 		return struct{}{}, pushRenewWith(db, oldEndpoint, subscription)
 	})
+	if err == nil {
+		Wake()
+	}
 	return err
 }
 
@@ -123,6 +129,9 @@ func PushUnsubscribe(endpoint string) error {
 	_, err := submitDatabaseWrite("unsubscribe Web Push device", func(db *Connection) (struct{}, error) {
 		return struct{}{}, pushUnsubscribeWith(db, endpoint)
 	})
+	if err == nil {
+		Wake()
+	}
 	return err
 }
 
@@ -205,44 +214,60 @@ func ReconcileNotifications(runtime *wiretypes.RuntimeProjection) (*Notification
 		return nil, nil
 	}
 	defer work.Release()
-	return submitDatabaseWrite("observe notification entries", func(db *Connection) (*NotificationReconcile, error) {
+	type outcome struct {
+		reconcile *NotificationReconcile
+		active    bool
+	}
+	result, err := submitDatabaseWrite("observe notification entries", func(db *Connection) (outcome, error) {
 		before, _, err := alertEventsSinceWith(db, nil)
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
 		tx, err := db.Begin()
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
 		defer tx.Rollback()
 		complete := true
 		if entries, ok := CardEntries(runtime); ok {
 			if complete, err = pushObserveIn(tx, runtime, entries, time.Now().Unix()); err != nil {
-				return nil, err
+				return outcome{}, err
 			}
 		}
+		active, err := pushAutomaticWakeNeededWith(tx)
+		if err != nil {
+			return outcome{}, err
+		}
 		if err := tx.Commit(); err != nil {
-			return nil, err
+			return outcome{}, err
 		}
 		after, _, err := alertEventsSinceWith(db, nil)
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
-		return &NotificationReconcile{AlertsChanged: after != before, Complete: complete}, nil
+		return outcome{reconcile: &NotificationReconcile{AlertsChanged: after != before, Complete: complete}, active: active}, nil
 	})
+	if err == nil && result.active {
+		Wake()
+	}
+	return result.reconcile, err
 }
 
-// PushReady claims the due deliveries, and the next deadline if any.
-func PushReady(runtime *wiretypes.RuntimeProjection) ([]PushDelivery, *int64, error) {
+// PushReady claims the due deliveries, the next deadline if any, and whether
+// any eligible automatic delivery was deferred because runtime lagged behind
+// committed push_entries visibility.
+func PushReady(runtime *wiretypes.RuntimeProjection) ([]PushDelivery, *int64, bool, error) {
 	type ready struct {
-		due  []PushDelivery
-		next *int64
+		due            []PushDelivery
+		next           *int64
+		snapshotLagged bool
 	}
 	result, err := submitDatabaseWrite("claim Web Push deliveries", func(db *Connection) (ready, error) {
-		due, next, err := pushReconcileWith(db, runtime, time.Now().Unix(), false)
-		return ready{due, next}, err
+		var snapshotLagged bool
+		due, next, err := pushReconcileStateWith(db, runtime, time.Now().Unix(), false, nil, &snapshotLagged)
+		return ready{due, next, snapshotLagged}, err
 	})
-	return result.due, result.next, err
+	return result.due, result.next, result.snapshotLagged, err
 }
 
 // PushReconcile reconciles the authoritative card snapshot and admits its
@@ -253,13 +278,15 @@ func PushReconcile(runtime *wiretypes.RuntimeProjection) ([]PushDelivery, *int64
 		due     []PushDelivery
 		next    *int64
 		changed bool
+		active  bool
 	}
 	result, err := submitDatabaseWrite("reconcile Web Push entries", func(db *Connection) (reconciled, error) {
 		before, _, err := alertEventsSinceWith(db, nil)
 		if err != nil {
 			return reconciled{}, err
 		}
-		due, next, err := pushReconcileWith(db, runtime, time.Now().Unix(), true)
+		var active bool
+		due, next, err := pushReconcileStateWith(db, runtime, time.Now().Unix(), true, &active, nil)
 		if err != nil {
 			return reconciled{}, err
 		}
@@ -267,12 +294,31 @@ func PushReconcile(runtime *wiretypes.RuntimeProjection) ([]PushDelivery, *int64
 		if err != nil {
 			return reconciled{}, err
 		}
-		return reconciled{due, next, after != before}, nil
+		return reconciled{due, next, after != before, active}, nil
 	})
+	if err == nil && result.active {
+		Wake()
+	}
 	return result.due, result.next, result.changed, err
 }
 
+func pushHasActiveStateWith(queryer Queryer) (bool, error) {
+	var active bool
+	err := queryer.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices)").Scan(&active)
+	return active, err
+}
+
+func pushAutomaticWakeNeededWith(queryer Queryer) (bool, error) {
+	var needed bool
+	err := queryer.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices) AND EXISTS(SELECT 1 FROM operator_away WHERE singleton=1 AND away=1)").Scan(&needed)
+	return needed, err
+}
+
 func pushReconcileWith(db *Connection, runtime *wiretypes.RuntimeProjection, now int64, observe bool) ([]PushDelivery, *int64, error) {
+	return pushReconcileStateWith(db, runtime, now, observe, nil, nil)
+}
+
+func pushReconcileStateWith(db *Connection, runtime *wiretypes.RuntimeProjection, now int64, observe bool, active *bool, snapshotLagged *bool) ([]PushDelivery, *int64, error) {
 	entries, present := CardEntries(runtime)
 	automatic := runtime.Metadata.OperatorPresence.Away && present
 	tx, err := db.Begin()
@@ -288,15 +334,34 @@ func pushReconcileWith(db *Connection, runtime *wiretypes.RuntimeProjection, now
 	if present && entries == nil {
 		entries = map[string]PushEntry{}
 	}
-	due, err := pushClaimIn(tx, runtime, entries, automatic, now)
+	due, lagged, err := pushClaimIn(tx, runtime, entries, automatic, now)
 	if err != nil {
 		return nil, nil, err
+	}
+	if snapshotLagged != nil {
+		if !lagged && runtime.Metadata.OperatorPresence.Away && !present {
+			if err := tx.QueryRow(`SELECT EXISTS(
+				SELECT 1 FROM push_entries e CROSS JOIN push_devices d
+				LEFT JOIN push_entry_deliveries q ON q.endpoint=d.endpoint AND q.identity=e.identity
+				WHERE e.visible=1 AND e.session IS NOT NULL
+				  AND ((e.baseline=0 AND q.endpoint IS NULL) OR (q.accepted=0 AND q.retry_at<9223372036854775807))
+			)`).Scan(&lagged); err != nil {
+				return nil, nil, err
+			}
+		}
+		*snapshotLagged = lagged
 	}
 	// Ready entries absent from this snapshot await the observer's wake,
 	// rather than spinning on an already-expired delivery deadline.
 	var next *int64
 	if err := tx.QueryRow(readyPush+" SELECT min(due) FROM ranked WHERE rank=1 AND due>?2", automatic, now).Scan(&next); err != nil {
 		return nil, nil, err
+	}
+	if active != nil {
+		var err error
+		if *active, err = pushHasActiveStateWith(tx); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
@@ -382,6 +447,9 @@ func PushTest(endpoint string) error {
 	_, err := submitDatabaseWrite("reserve Web Push test", func(db *Connection) (struct{}, error) {
 		return struct{}{}, pushTestWith(db, endpoint)
 	})
+	if err == nil {
+		Wake()
+	}
 	return err
 }
 
@@ -441,12 +509,12 @@ const readyPush = `WITH ranked AS (
 
 // pushClaimIn admits the due sends. A nil entries is a snapshot without a
 // card map.
-func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[string]PushEntry, automatic bool, now int64) ([]PushDelivery, error) {
+func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[string]PushEntry, automatic bool, now int64) ([]PushDelivery, bool, error) {
 	if automatic {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO push_entry_deliveries(endpoint,identity)
              SELECT d.endpoint,e.identity FROM push_entries e CROSS JOIN push_devices d
              WHERE e.visible=1 AND e.session IS NOT NULL AND e.baseline=0`); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	type dueRow struct {
@@ -472,27 +540,31 @@ func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[s
 		return rows.Err()
 	}()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	admitted := []PushDelivery{}
+	snapshotLagged := false
 	notices := map[string]string{}
 	for _, row := range due {
 		var subscription Subscription
 		if err := json.Unmarshal([]byte(row.subscription), &subscription); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		var payload string
 		if row.session != nil {
 			entry, ok := entries[row.identity]
 			if entries == nil || !ok {
 				// The delivery snapshot can advance before the notification
-				// owner hides its ledger row. Its reconciliation wakes us.
+				// owner hides its ledger row. Its reconciliation wakes us, and
+				// snapshotLagged covers an ABA flip coalesced before then.
+				snapshotLagged = true
 				continue
 			}
 			if entry.Paused {
 				// Availability can change before the observer hides the
 				// ledger row. The consumer must not admit that stale
 				// decision.
+				snapshotLagged = true
 				continue
 			}
 			if cached, ok := notices[row.identity]; ok {
@@ -500,11 +572,11 @@ func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[s
 			} else {
 				message, err := pushEntryText(tx, runtime, &entry)
 				if err != nil {
-					return nil, err
+					return nil, false, err
 				}
 				encoded, err := databaseMarshalJSON(entry.Notice(runtime, row.identity, message))
 				if err != nil {
-					return nil, err
+					return nil, false, err
 				}
 				payload = string(encoded)
 				notices[row.identity] = payload
@@ -520,13 +592,13 @@ func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[s
 				ObservedRevision: 0,
 			})
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			payload = string(encoded)
 		}
 		if _, err := tx.Exec("UPDATE push_entry_deliveries SET accepted=3,flight_session=?3 WHERE endpoint=?1 AND identity=?2",
 			subscription.Endpoint, row.identity, row.session); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		admitted = append(admitted, PushDelivery{
 			Subscription: subscription,
@@ -536,7 +608,7 @@ func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[s
 			Failures:     row.failures,
 		})
 	}
-	return admitted, nil
+	return admitted, snapshotLagged, nil
 }
 
 // pushTranscriptItems is the items of a transcript tail in tail order.
@@ -595,6 +667,9 @@ func PushRecover() error {
 	_, err := submitDatabaseWrite("recover uncertain Web Push sends", func(db *Connection) (struct{}, error) {
 		return struct{}{}, pushRecoverWith(db)
 	})
+	if err == nil {
+		Wake()
+	}
 	return err
 }
 
