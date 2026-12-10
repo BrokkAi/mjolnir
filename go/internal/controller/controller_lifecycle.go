@@ -1281,7 +1281,23 @@ func (c *Controller) ResolveSuspendBlockers(sessionID string, executor core.Comm
 
 func (c *Controller) SuspendPreflight(sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, executor core.CommandExecutor) (core.SuspendPreflight, error) {
 	preflight, _, err := c.checkpointPreflight(sessionID, dryRun, withoutCheckpoint, historyOnly, preflightCapture{}, executor)
-	return preflight, err
+	if err != nil {
+		return preflight, err
+	}
+	// The close refuses this Move before it looks at Git, so a preflight
+	// that left it out would report a session ready that cannot suspend.
+	operation, err := store.LoadMoveOperation(sessionID)
+	if err != nil {
+		return core.SuspendPreflight{}, err
+	}
+	if operation != nil && closeRefusedByUnsealedMove(operation) {
+		preflight.Blockers = append(preflight.Blockers, core.SuspendBlocker{
+			Kind:   core.SuspendBlockerUnsealedMoveSource,
+			Paths:  []string{},
+			Remedy: sessiontypes.UnsealedMoveSourceRemedy,
+		})
+	}
+	return preflight, nil
 }
 
 func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, capture preflightCapture, executor core.CommandExecutor) (core.SuspendPreflight, []struct {

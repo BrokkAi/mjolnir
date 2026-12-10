@@ -48,7 +48,7 @@ Re-run the installer to update or repair an installation. Its checksum cache avo
 
 ## Moving from a Rust release
 
-Releases up to v3.1.0 were built from Mjolnir's original Rust source. Every later release is the Go build: the same `mj`, daemon and workers, reading the same configuration and data, published under the same archive and package names for Linux, macOS and Windows. `mj --version` says which one you have; a Go build prints `mj X.Y.Z (go)`.
+Releases up to v3.1.0 were built from Mjolnir's original Rust source. Every later release is the Go build: the same `mj`, daemon and workers, reading the same configuration and data, published under the same archive and package names for Linux, macOS and Windows.
 
 An installed Rust `mj` needs nothing done to it. Its ordinary update check (see [Keeping Mjolnir current](#keeping-mjolnir-current)) finds the next release and asks `Upgrade now? [Y/n]` as for any other release; answering `y` installs the Go build in place and restarts into it. This holds for release-installer, npm and Homebrew installs alike. The new `mj` replaces the running daemon, sessions keep running, and each session's worker moves to the new build once the session is idle.
 
@@ -57,7 +57,7 @@ An installed Rust `mj` needs nothing done to it. Its ordinary update check (see 
 Two things that existed for the Rust build are gone:
 
 - **Cargo is no longer an install channel.** No further version is published to crates.io, so an `mj` installed with Cargo stays on its last version and is never offered an update. Install with the release installer, npm or Homebrew instead, and remove the old `mj`, `mj-worker` and `mj-voice-worker` from Cargo's binary directory (normally `~/.cargo/bin`) so that they do not shadow the new ones on `PATH`.
-- **There is no choice of build.** v3.1.0 offered the Go build for Linux beside the Rust one, chosen with **Settings → Advanced → Implementation** (`advanced.implementation` in `config.toml`) or with `MJOLNIR_IMPLEMENTATION=go` for the installer. Neither is needed any more. Settings shows Implementation only while `config.toml` still sets it, so that you can clear it; `"rust"` there is ignored, with a notice that says why, and the installer refuses `MJOLNIR_IMPLEMENTATION=rust`. A v3.1.0 Go install upgrades like any other.
+- **There is no choice of build.** v3.1.0 offered the Go build for Linux beside the Rust one, chosen with **Settings → Advanced → Implementation** (`advanced.implementation` in `config.toml`) or with `MJOLNIR_IMPLEMENTATION=go` for the installer. Both are gone: the setting no longer appears, and a value left in `config.toml` or on an installer command line is ignored. A v3.1.0 Go install upgrades like any other.
 
 In daemon-container mode (`daemon.runtime = "podman"` or `"docker"`) the daemon runs the release's container image, which is the Go build of the same release as the `mj` that starts it.
 

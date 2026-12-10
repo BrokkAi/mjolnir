@@ -36,7 +36,7 @@ export function TitleBar() {
         <span className="ml-auto"><kbd>{MOD} K</kbd></span>
       </button>
       <span className="relative">
-        <IconButton title="Notifications" active={route === 'notifications'} onClick={() => navigate({ name: 'notifications' })}><Bell size={15} /></IconButton>
+        <IconButton title="Priority" active={route === 'priority'} onClick={() => navigate({ name: 'priority' })}><Bell size={15} /></IconButton>
         {attention > 0 && <span className="pointer-events-none absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-danger px-1 text-center text-[10px] font-semibold leading-4 text-white">{attention}</span>}
       </span>
       <IconButton title="Targets" active={route === 'targets'} onClick={() => navigate({ name: 'targets' })}><Server size={15} /></IconButton>
@@ -135,7 +135,7 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
       { id: 'inbox', label: 'Group sessions by attention (inbox)', run: () => set({ groupBy: 'attention' }) },
       { id: 'project', label: 'Group sessions by project', run: () => set({ groupBy: 'project' }) },
       { id: 'target', label: 'Group sessions by target', run: () => set({ groupBy: 'target' }) },
-      { id: 'notifications', label: 'Open notifications', run: () => navigate({ name: 'notifications' }) },
+      { id: 'priority', label: 'Open priority', run: () => navigate({ name: 'priority' }) },
       { id: 'targets', label: 'Open targets', run: () => navigate({ name: 'targets' }) },
       { id: 'quota', label: 'Open quota', run: () => navigate({ name: 'quota' }) },
       { id: 'usage', label: 'Open usage', run: () => navigate({ name: 'usage' }) },

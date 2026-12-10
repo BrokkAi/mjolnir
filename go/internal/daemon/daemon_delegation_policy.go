@@ -26,6 +26,12 @@ import (
 type services struct {
 	Backend *ApiBackend
 	refresh *async.Unbounded[quotaRefreshIntent]
+	// quotaRefresherStopped closes once the quota refresher has ended, which
+	// the delegation coordinator asks of it when it ends itself. The daemon
+	// does not wait for it: a check can take a minute, restarts under the
+	// next daemon, and holds no handoff admission. A test waits, because
+	// its process goes on to remove the profile homes the checks write to.
+	quotaRefresherStopped <-chan struct{}
 }
 
 func (s *services) refreshQuotas() {
@@ -315,7 +321,7 @@ func newPolicy(state *RuntimeState, manager *sessionruntime.SessionManagerContro
 	// A surface's Refresh reaches this poller through the daemon.
 	state.attachQuotaRefresh(refresh)
 	// The stored report is a rebuildable cache: a failed read only costs a probe.
-	profilesTx, quotaRx := SpawnQuotaRefresher(func(request *accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool) {
+	profilesTx, quotaRx, quotaRefresherStopped := SpawnQuotaRefresher(func(request *accounts.QuotaRefreshRequest) (wiretypes.ProfileQuota, bool) {
 		cached, err := store.LoadQuotaCache(request.CacheIdentity())
 		if err != nil {
 			slog.Warn("could not read the stored quota report", "error", err)
@@ -328,7 +334,7 @@ func newPolicy(state *RuntimeState, manager *sessionruntime.SessionManagerContro
 	})
 	credentials := sessionruntime.SpawnGuardedCredentialSyncCoordinator(stop, *manager, state, rejected)
 	built := policy{
-		Services:           services{Backend: backend, refresh: refresh},
+		Services:           services{Backend: backend, refresh: refresh, quotaRefresherStopped: quotaRefresherStopped},
 		state:              state,
 		QuotaSourceReader:  quotaSourceReader,
 		catalog:            catalog,

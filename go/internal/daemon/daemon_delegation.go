@@ -535,6 +535,11 @@ const maxConcurrentCompletions = 32
 
 func delegationRun(ctx context.Context, state *RuntimeState, updates sessionruntime.DelegationUpdates, pol policy, cancellation context.Context) error {
 	backend := pol.Services.Backend
+	// This coordinator owns the quota refresher and is the only sender of
+	// its batches. Closing the sender is what ends the refresher, which
+	// then stops its `codex app-server` clients; nothing else would, and
+	// they would keep writing to their profile homes.
+	defer pol.profilesTx.Close()
 	spawnPowerRankingRefresh(state, cancellation)
 	spawnQuotaTelemetryRefresh(state, pol.reports, pol.quotasTx.Subscribe(), cancellation)
 	// Housekeeping for stores written by builds that kept acknowledged rows.

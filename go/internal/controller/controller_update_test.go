@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -43,7 +42,7 @@ func mustSemver(t *testing.T, text string) semverVersion {
 	return version
 }
 
-func TestGoldenInstallMethodDetectionUsesCargoAndPackageManagerFormats(t *testing.T) {
+func TestGoldenInstallMethodDetectionUsesPackageManagerFormats(t *testing.T) {
 	for _, suffix := range []string{"", ".exe"} {
 		rendered := renderInstallMethodDetection(t, suffix)
 		core.AssertGolden(t, "testdata", "install-method-detection", rendered)
@@ -53,35 +52,6 @@ func TestGoldenInstallMethodDetectionUsesCargoAndPackageManagerFormats(t *testin
 func renderInstallMethodDetection(t *testing.T, suffix string) string {
 	t.Helper()
 	root := t.TempDir()
-	version := core.PackageVersion
-	mj := "mj" + suffix
-	voiceWorker := "mj-voice-worker" + suffix
-	source := fmt.Sprintf("brokk-mjolnir %s (registry+https://github.com/rust-lang/crates.io-index)", version)
-	voiceSource := fmt.Sprintf("brokk-mj-voice-worker %s (registry+https://github.com/rust-lang/crates.io-index)", version)
-
-	// Cargo's documented v1 install record shape, as written to .crates2.json.
-	cargoJSON := filepath.Join(root, "cargo-json")
-	requireNoError(t, os.MkdirAll(filepath.Join(cargoJSON, "bin"), 0o777))
-	record, err := json.Marshal(map[string]any{
-		"v1": 1,
-		"installs": map[string]any{
-			source:      map[string]any{"version": version, "bins": []string{mj}, "features": []string{}},
-			voiceSource: map[string]any{"version": version, "bins": []string{voiceWorker}, "features": []string{}},
-		},
-	})
-	requireNoError(t, err)
-	requireNoError(t, os.WriteFile(filepath.Join(cargoJSON, ".crates2.json"), record, 0o666))
-	cargoJSONExe := fakeUpdateExecutable(t, filepath.Join(cargoJSON, "bin", mj))
-
-	// Cargo's compatibility v1 TOML install record, including a stale version
-	// that must not be mistaken for the executable at the current version.
-	cargoTOML := filepath.Join(root, "cargo-toml")
-	requireNoError(t, os.MkdirAll(filepath.Join(cargoTOML, "bin"), 0o777))
-	requireNoError(t, os.WriteFile(filepath.Join(cargoTOML, ".crates.toml"), []byte(fmt.Sprintf(
-		"[v1]\n\"%s\" = [\"%s\"]\n\"%s\" = [\"%s\"]\n\"brokk-mjolnir 0.0.1 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"%s\"]\n",
-		source, mj, voiceSource, voiceWorker, mj)), 0o666))
-	cargoTOMLExe := fakeUpdateExecutable(t, filepath.Join(cargoTOML, "bin", mj))
-
 	homebrewExe := fakeUpdateExecutable(t, filepath.Join(root, "homebrew/Cellar/mjolnir/2.4.0/bin/mj"))
 	npmExe := fakeUpdateExecutable(t, filepath.Join(root, "npm/node_modules/@brokkai/mjolnir/bin/mj"))
 	directExe := fakeUpdateExecutable(t, filepath.Join(root, "direct/mj"))
@@ -107,8 +77,6 @@ func renderInstallMethodDetection(t *testing.T, suffix string) string {
 		{"Homebrew marker", directExe, variables([2]string{homebrewManagedEnv, "1"})},
 		{"Homebrew Cellar layout", homebrewExe, variables()},
 		{"npm bundle layout", npmExe, variables()},
-		{"Cargo .crates2.json", cargoJSONExe, variables()},
-		{"Cargo .crates.toml", cargoTOMLExe, variables()},
 		{"unrecorded executable", directExe, variables()},
 	}
 
@@ -130,17 +98,6 @@ func renderInstallMethodDetection(t *testing.T, suffix string) string {
 	fmt.Fprintf(&rendered, "brew update: %s\n", updateCommandText(brewUpdateCommand()))
 	fmt.Fprintf(&rendered, "brew upgrade: %s", updateCommandText(brewUpgradeCommand()))
 	return rendered.String()
-}
-
-func TestCargoIndexUsesLatestNonYankedVersion(t *testing.T) {
-	index := `{"vers":"2.4.0","yanked":false}` + "\n" +
-		`{"vers":"2.5.0","yanked":true}` + "\n" +
-		`{"vers":"2.4.2","yanked":false}` + "\n"
-	version, err := parseCargoIndexVersion(index)
-	requireNoError(t, err)
-	if version != mustSemver(t, "2.4.2") {
-		t.Fatalf("version = %v, want 2.4.2", version)
-	}
 }
 
 func updateTestAsset(name string) releaseAsset {
@@ -165,14 +122,9 @@ func updateTestRelease(tag string, names ...string) gitHubRelease {
 	return release
 }
 
-// Rust: `selected`.
-func selectedArchive(t *testing.T, release *gitHubRelease, implementation core.Implementation, host platform) string {
+func selectedArchive(t *testing.T, release *gitHubRelease, host platform) string {
 	t.Helper()
-	name, published := releaseArchiveName(implementation, release.TagName, &host)
-	if !published {
-		t.Fatalf("the %s build is not published for %+v", implementation, host)
-	}
-	asset, _, err := releaseArchive(release, name, &host)
+	asset, _, err := releaseArchive(release, releaseArchiveName(release.TagName, &host), &host)
 	requireNoError(t, err)
 	return asset.Name
 }
@@ -186,10 +138,10 @@ func TestMacosUpdateSelectsTheRunningArchitectureEvenWithAUniversalAsset(t *test
 		"brokk-mjolnir-v2.37.0-x86_64-apple-darwin.tar.gz",
 		"brokk-mjolnir-v2.37.0-aarch64-apple-darwin.tar.gz",
 	)
-	if selected := selectedArchive(t, &release, core.ImplementationGo, macos("aarch64")); selected != "brokk-mjolnir-v2.37.0-aarch64-apple-darwin.tar.gz" {
+	if selected := selectedArchive(t, &release, macos("aarch64")); selected != "brokk-mjolnir-v2.37.0-aarch64-apple-darwin.tar.gz" {
 		t.Fatalf("Apple silicon asset = %q", selected)
 	}
-	if selected := selectedArchive(t, &release, core.ImplementationGo, macos("x86_64")); selected != "brokk-mjolnir-v2.37.0-x86_64-apple-darwin.tar.gz" {
+	if selected := selectedArchive(t, &release, macos("x86_64")); selected != "brokk-mjolnir-v2.37.0-x86_64-apple-darwin.tar.gz" {
 		t.Fatalf("Intel asset = %q", selected)
 	}
 }
@@ -202,12 +154,12 @@ func deployedRustUpdaterTakes(name string, host platform) bool {
 	return strings.HasPrefix(name, "brokk-mjolnir-") && strings.HasSuffix(name, "-"+host.rustTarget+platformArchiveExt(&host))
 }
 
-func TestTheGoBuildTakesTheArchiveADeployedRustInstallTakes(t *testing.T) {
-	// Mjolnir is released as the Go build only, under the names the Rust
-	// archives had, so a Rust install's next update is the Go build. On each
-	// of the five platforms the Go build must look for that same archive,
-	// and never for the copy a release still carries under the name the
-	// 3.1.0 Go build looks for, which GitHub may list first.
+func TestTheUpdaterTakesTheArchiveADeployedRustInstallTakes(t *testing.T) {
+	// Releases keep the archive names the Rust releases had, so a Rust
+	// install's next update is this build. On each of the five platforms the
+	// updater must look for that same archive, and never for the copy a
+	// release still carries under the name the 3.1.0 Go build looks for,
+	// which GitHub may list first.
 	release := updateTestRelease("v3.2.0",
 		"brokk-mjolnir-go-v3.2.0-linux-amd64.tar.gz",
 		"brokk-mjolnir-go-v3.2.0-linux-arm64.tar.gz",
@@ -230,8 +182,8 @@ func TestTheGoBuildTakesTheArchiveADeployedRustInstallTakes(t *testing.T) {
 		{macos("aarch64"), "brokk-mjolnir-v3.2.0-aarch64-apple-darwin.tar.gz"},
 		{windows("x86_64"), "brokk-mjolnir-v3.2.0-x86_64-pc-windows-msvc.zip"},
 	} {
-		if selected := selectedArchive(t, &release, core.ImplementationGo, entry.host); selected != entry.archive {
-			t.Fatalf("Go archive for %s = %q, want %q", entry.host.rustTarget, selected, entry.archive)
+		if selected := selectedArchive(t, &release, entry.host); selected != entry.archive {
+			t.Fatalf("archive for %s = %q, want %q", entry.host.rustTarget, selected, entry.archive)
 		}
 		index := slices.IndexFunc(release.Assets, func(asset releaseAsset) bool { return deployedRustUpdaterTakes(asset.Name, entry.host) })
 		if index < 0 {
@@ -239,10 +191,6 @@ func TestTheGoBuildTakesTheArchiveADeployedRustInstallTakes(t *testing.T) {
 		}
 		if deployed := release.Assets[index]; deployed.Name != entry.archive {
 			t.Fatalf("a deployed Rust install would take %+v, not %q", deployed, entry.archive)
-		}
-		// No release carries the Rust build.
-		if name, published := releaseArchiveName(core.ImplementationRust, release.TagName, &entry.host); published {
-			t.Fatalf("the Rust build is published for %s as %q", entry.host.rustTarget, name)
 		}
 	}
 
@@ -256,101 +204,10 @@ func TestTheGoBuildTakesTheArchiveADeployedRustInstallTakes(t *testing.T) {
 		"brokk-mjolnir-go-v3.2.0-linux-amd64.tar.gz",
 		"brokk-mjolnir-v3.2.0-aarch64-unknown-linux-gnu.tar.gz",
 	)
-	_, _, err := updateInfoFromRelease(&broken, current, &host, core.ImplementationGo)
+	_, _, err := updateInfoFromRelease(&broken, current, &host)
 	if err == nil || !strings.Contains(err.Error(), "no mj archive found for target x86_64-unknown-linux-gnu; available assets: "+
 		"brokk-mjolnir-go-v3.2.0-linux-amd64.tar.gz, brokk-mjolnir-v3.2.0-aarch64-unknown-linux-gnu.tar.gz") {
 		t.Fatalf("a release without this platform's archive: %v", err)
-	}
-	// Where the Go build is not published there is nothing newer to take,
-	// which is not an error.
-	arm := windows("aarch64")
-	_, found, err := updateInfoFromRelease(&release, current, &arm, core.ImplementationGo)
-	requireNoError(t, err)
-	if found {
-		t.Fatal("an update was found for Windows on ARM")
-	}
-}
-
-// A Rust install whose Settings ask for Go. (Rust's test also runs the other
-// direction; the Go build made that move one way, below.)
-func TestASwitchNeverDowngradesAndABrokenReleaseIsAnError(t *testing.T) {
-	running, other := core.ImplementationRust, core.ImplementationGo
-	current := mustSemver(t, "3.1.0")
-	host := linuxX64()
-	release := func(tag string) gitHubRelease {
-		return updateTestRelease(tag,
-			"brokk-mjolnir-go-"+tag+"-linux-amd64.tar.gz",
-			"brokk-mjolnir-"+tag+"-x86_64-unknown-linux-gnu.tar.gz",
-		)
-	}
-	decide := func(release gitHubRelease, wanted core.Implementation) availableUpdate {
-		t.Helper()
-		decision, err := updateFromRelease(&release, current, &host, running, wanted)
-		requireNoError(t, err)
-		return decision
-	}
-
-	// The release this build already is: switching to the other build of it
-	// is allowed, while the running build has nothing newer.
-	switched, ok := decide(release("v3.1.0"), other).(availableUpdateSwitch)
-	if !ok {
-		t.Fatalf("expected a switch, got %#v", decide(release("v3.1.0"), other))
-	}
-	if switched.value.implementation != other || switched.value.version != current {
-		t.Fatalf("switch = %+v", switched.value)
-	}
-	if want := "brokk-mjolnir-v3.1.0-x86_64-unknown-linux-gnu.tar.gz"; switched.value.asset.Name != want {
-		t.Fatalf("switch asset = %q, want %q", switched.value.asset.Name, want)
-	}
-	if decision := decide(release("v3.1.0"), running); decision != nil {
-		t.Fatalf("the running build of its own release offered %#v", decision)
-	}
-
-	// An older release is never installed, whichever build it is.
-	if _, ok := decide(release("v3.0.0"), other).(availableUpdateSwitchUnavailable); !ok {
-		t.Fatalf("an older release was offered: %#v", decide(release("v3.0.0"), other))
-	}
-
-	// Every release carries the Go build, so its absence is a broken
-	// release, reported as an error rather than waited for.
-	broken := updateTestRelease("v3.2.0", "brokk-mjolnir-go-v3.2.0-linux-amd64.tar.gz")
-	if _, err := updateFromRelease(&broken, current, &host, running, other); err == nil {
-		t.Fatal("a release without the Go build was accepted")
-	}
-}
-
-// The move to the Go build is one way: the Go build upgrades the store to a
-// revision the Rust build refuses to open. A Go install whose Settings ask
-// for Rust therefore never installs it, says why, and keeps upgrading as the
-// Go build.
-func TestAGoInstallNeverSwitchesBackToTheRustBuild(t *testing.T) {
-	current := mustSemver(t, "3.1.0")
-	host := linuxX64()
-	release := func(tag string) gitHubRelease {
-		return updateTestRelease(tag,
-			"brokk-mjolnir-go-"+tag+"-linux-amd64.tar.gz",
-			"brokk-mjolnir-"+tag+"-x86_64-unknown-linux-gnu.tar.gz",
-		)
-	}
-	decide := func(release gitHubRelease) availableUpdate {
-		t.Helper()
-		decision, err := updateFromRelease(&release, current, &host, core.ImplementationGo, core.ImplementationRust)
-		requireNoError(t, err)
-		return decision
-	}
-	const notice = "Settings ask for the Rust build, but the move to the Go build is one way: it upgraded the store, " +
-		"and the Rust build cannot open it. mj 3.1.0 stays on the Go build; clear Implementation under Settings, Advanced."
-	staying, ok := decide(release("v3.1.0")).(availableUpdateSwitchUnavailable)
-	if !ok || staying.notice != notice {
-		t.Fatalf("its own release: %#v", decide(release("v3.1.0")))
-	}
-	upgrade, ok := decide(release("v3.2.0")).(availableUpdateDirect)
-	if !ok || upgrade.value.implementation != core.ImplementationGo || upgrade.value.tag != "v3.2.0" ||
-		upgrade.value.asset.Name != "brokk-mjolnir-v3.2.0-x86_64-unknown-linux-gnu.tar.gz" {
-		t.Fatalf("a newer release: %#v", decide(release("v3.2.0")))
-	}
-	if core.ImplementationGo.CanSwitchTo(core.ImplementationRust) || !core.ImplementationRust.CanSwitchTo(core.ImplementationGo) {
-		t.Fatal("the move must be allowed from Rust to Go only")
 	}
 }
 
@@ -360,7 +217,7 @@ func TestReleaseNewerThanCurrentRequiresChecksumAsset(t *testing.T) {
 		Assets:  []releaseAsset{updateTestAsset("brokk-mjolnir-v2.5.0-x86_64-unknown-linux-gnu.tar.gz")},
 	}
 	host := linuxX64()
-	_, _, err := updateInfoFromRelease(&release, mustSemver(t, "2.4.0"), &host, core.ImplementationGo)
+	_, _, err := updateInfoFromRelease(&release, mustSemver(t, "2.4.0"), &host)
 	if err == nil {
 		t.Fatal("a missing checksum was accepted")
 	}
@@ -412,7 +269,7 @@ func TestUpdatePromptWarnsAboutTheSSHDaemonAndDefaultsToNo(t *testing.T) {
 
 func TestNoticeOnlyUpdateNamesTheSSHDaemonAndRequiredVersion(t *testing.T) {
 	version := mustSemver(t, "2.5.0")
-	for _, method := range []InstallMethod{InstallMethodNpx{}, InstallMethodCargo{VoiceWorker: false}} {
+	for _, method := range []InstallMethod{InstallMethodNpx{}} {
 		local, ok := managedUpdateNotice(version, method, "2.4.0", nil)
 		if !ok {
 			t.Fatalf("%v has no notice", method)
@@ -436,7 +293,7 @@ func TestGoldenMjUpdateOutput(t *testing.T) {
 		method InstallMethod
 	}{
 		{"Homebrew", InstallMethodHomebrew{}},
-		{"Cargo", InstallMethodCargo{VoiceWorker: false}},
+		{"npx", InstallMethodNpx{}},
 	} {
 		notice, ok := managedUpdateNotice(version, entry.method, "2.4.0", nil)
 		if !ok {
@@ -444,46 +301,6 @@ func TestGoldenMjUpdateOutput(t *testing.T) {
 		}
 		fmt.Fprintf(&output, "=== %s update notice (stdout) ===\n%s\n\n", entry.label, notice)
 	}
-	// Settings ask for the Go build of a Rust install.
-	current := mustSemver(t, "2.5.0")
-	host := linuxX64()
-	goRelease := updateTestRelease("v2.5.0",
-		"brokk-mjolnir-v2.5.0-x86_64-unknown-linux-gnu.tar.gz",
-		"brokk-mjolnir-go-v2.5.0-linux-amd64.tar.gz",
-	)
-	decision, err := updateFromRelease(&goRelease, current, &host, core.ImplementationRust, core.ImplementationGo)
-	requireNoError(t, err)
-	switched, ok := decision.(availableUpdateSwitch)
-	if !ok {
-		t.Fatalf("expected a switch, got %#v", decision)
-	}
-	fmt.Fprintf(&output, "=== Switch announcement (stdout) ===\n%s\n\n", switchAnnouncement(&switched.value, core.ImplementationRust, "2.5.0"))
-	older := updateTestRelease("v2.4.0",
-		"brokk-mjolnir-v2.4.0-x86_64-unknown-linux-gnu.tar.gz",
-		"brokk-mjolnir-go-v2.4.0-linux-amd64.tar.gz",
-	)
-	// Rust's golden also has a notice for a release without the Go build;
-	// every release carries it now, so that is an error instead (above). The
-	// Go build is published for macOS too, so the platform without it is
-	// Windows on ARM.
-	for _, entry := range []struct {
-		label   string
-		release *gitHubRelease
-		host    platform
-	}{
-		{"platform without the Go build", &goRelease, platform{osFamily: "windows", arch: "aarch64", rustTarget: "aarch64-pc-windows-msvc"}},
-		{"release older than this build", &older, linuxX64()},
-	} {
-		decision, err := updateFromRelease(entry.release, current, &entry.host, core.ImplementationRust, core.ImplementationGo)
-		requireNoError(t, err)
-		unavailable, ok := decision.(availableUpdateSwitchUnavailable)
-		if !ok {
-			t.Fatalf("expected a switch notice for the %s, got %#v", entry.label, decision)
-		}
-		fmt.Fprintf(&output, "=== Switch notice, %s (dashboard) ===\n%s\n\n", entry.label, unavailable.notice)
-	}
-	fmt.Fprintf(&output, "=== Switch notice, npm install (dashboard) ===\n%s\n\n",
-		managedSwitchNotice(core.ImplementationRust, core.ImplementationGo, InstallMethodNpm{}))
 	core.AssertGolden(t, "testdata", "mj-update-output", strings.TrimSuffix(output.String(), "\n"))
 }
 
@@ -880,14 +697,13 @@ func serveUpdateSources(t *testing.T, routes []updateRoute) updateSources {
 		latestRelease:   base + "/release",
 		npmLatest:       base + "/npm",
 		homebrewFormula: base + "/formula",
-		cargoIndex:      base + "/index",
 	}
 }
 
 func TestNpmRegistryUpdateIsOfferedWhenNewer(t *testing.T) {
 	sources := serveUpdateSources(t, []updateRoute{{"/npm", `{"version":"9.9.9"}`}})
 
-	update, err := latestUpdate(context.Background(), &sources, InstallMethodNpm{}, core.RunningImplementation, core.RunningImplementation)
+	update, err := latestUpdate(context.Background(), &sources, InstallMethodNpm{})
 	requireNoError(t, err)
 
 	if update != (availableUpdateManaged{version: mustSemver(t, "9.9.9"), method: InstallMethodNpm{}}) {
@@ -898,7 +714,7 @@ func TestNpmRegistryUpdateIsOfferedWhenNewer(t *testing.T) {
 func TestUpToDateChannelOffersNothing(t *testing.T) {
 	sources := serveUpdateSources(t, []updateRoute{{"/npm", `{"version":"0.0.1"}`}})
 
-	update, err := latestUpdate(context.Background(), &sources, InstallMethodNpm{}, core.RunningImplementation, core.RunningImplementation)
+	update, err := latestUpdate(context.Background(), &sources, InstallMethodNpm{})
 	requireNoError(t, err)
 
 	if update != nil {
@@ -910,7 +726,7 @@ func TestHomebrewFormulaUpdateIsOfferedWhenNewer(t *testing.T) {
 	formula := "class Mjolnir < Formula\n  version \"9.9.9\"\nend\n"
 	sources := serveUpdateSources(t, []updateRoute{{"/formula", formula}})
 
-	update, err := latestUpdate(context.Background(), &sources, InstallMethodHomebrew{}, core.RunningImplementation, core.RunningImplementation)
+	update, err := latestUpdate(context.Background(), &sources, InstallMethodHomebrew{})
 	requireNoError(t, err)
 
 	if update != (availableUpdateManaged{version: mustSemver(t, "9.9.9"), method: InstallMethodHomebrew{}}) {
@@ -928,7 +744,6 @@ func TestGithubTokenIsOfferedOnlyToTheGithubAPIOverHTTPS(t *testing.T) {
 		"https://api.github.com@example.net/releases/latest",
 		homebrewFormulaURL,
 		npmLatestURL,
-		cargoIndexURL,
 	} {
 		if isGithubAPIURL(url) {
 			t.Fatalf("%s must not receive a GitHub token", url)
@@ -940,7 +755,7 @@ func TestFailedChannelFetchIsReportedAsAnError(t *testing.T) {
 	// No route matches /npm, so the stub answers 404.
 	sources := serveUpdateSources(t, []updateRoute{{"/formula", "unused"}})
 
-	_, err := latestUpdate(context.Background(), &sources, InstallMethodNpm{}, core.RunningImplementation, core.RunningImplementation)
+	_, err := latestUpdate(context.Background(), &sources, InstallMethodNpm{})
 	if err == nil {
 		t.Fatal("a 404 did not fail the check")
 	}
@@ -961,7 +776,7 @@ func TestDirectInstallsReadTheReleaseEndpoint(t *testing.T) {
 		`"browser_download_url":"https://example.com/mj.tar.gz.sha256"}]}`
 	sources := serveUpdateSources(t, []updateRoute{{"/release", release}})
 
-	update, err := latestUpdate(context.Background(), &sources, InstallMethodDirect{}, core.RunningImplementation, core.RunningImplementation)
+	update, err := latestUpdate(context.Background(), &sources, InstallMethodDirect{})
 	requireNoError(t, err)
 	if update == nil {
 		t.Fatal("no newer release")

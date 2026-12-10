@@ -66,9 +66,11 @@ type MigrationDaemonControl interface {
 	ConnectOrStartHolding(ctx context.Context, guard any /* Self::StartGuard */) error
 }
 
-// The directories where the standard Linux installer puts `mj`, but that
-// OpenSSH's non-login `PATH` (`/usr/local/bin:/usr/bin:/bin`) omits.
-const installerBinDirs = "$HOME/.cargo/bin:$HOME/.local/bin"
+// The directories where the installers put `mj`, but that OpenSSH's
+// non-login `PATH` (`/usr/local/bin:/usr/bin:/bin`) omits: ~/.local/bin, and
+// Cargo's bin, where an install from a checkout went before it moved to
+// ~/.local/bin and may still be.
+const installerBinDirs = "$HOME/.local/bin:$HOME/.cargo/bin"
 
 // The remote command line for `mj migrate-receive`.
 //

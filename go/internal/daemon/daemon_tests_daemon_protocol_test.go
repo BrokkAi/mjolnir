@@ -33,6 +33,9 @@ import (
 )
 
 func TestDaemonClientEOFDoesNotCancelASubmittedMutation(t *testing.T) {
+	// The dashboard API subscribes to the browser views, which writes the
+	// store.
+	isolateTestStore(t)
 	manager := newTestRemoteManager(t, "session-1")
 	state := testRuntimeStateWithManager(t, manager)
 	api := startTestDashboardHTTPAPI(t, state)

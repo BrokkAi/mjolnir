@@ -117,8 +117,8 @@ jobs:
           test -x npm-smoke/node_modules/@brokkai/mjolnir-linux-x64-gnu/bin/mj
           test -x npm-smoke/node_modules/@brokkai/mjolnir-linux-x64-gnu/bin/mj-voice-worker
           reported="$(npm-smoke/node_modules/.bin/mj --version)"
-          if [ "$reported" != "mj $version (go)" ]; then
-            echo "the npm package's mj reports '$reported', not 'mj $version (go)'" >&2
+          if [ "$reported" != "mj $version" ]; then
+            echo "the npm package's mj reports '$reported', not 'mj $version'" >&2
             exit 1
           fi
 

@@ -1269,11 +1269,11 @@ func SaveResumedSession(session *core.SessionRecord, containerSize *HostContaine
 
 // AcceptResumedSession commits explicit dialog choices together with the
 // first provisioning publication.
-func AcceptResumedSession(session *core.SessionRecord, containerSize *HostContainerSizeChoice, requests *SessionResumeOptions) error {
+func AcceptResumedSession(session *core.SessionRecord, requests *SessionResumeOptions) error {
 	sessionCopy := *session
 	requestsCopy := *requests
 	_, err := submitDatabaseWrite("accept resumed session", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, containerSize, nil, &requestsCopy, nil, nil)
+		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, nil, &requestsCopy, nil, nil)
 	})
 	return err
 }
