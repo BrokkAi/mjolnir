@@ -4267,8 +4267,8 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 			}
 			script := core.WindowsVerbatimPathPowerShell + "$dir=" + dir + "; if (-not [IO.Path]::IsPathRooted($dir)) { $dir=[IO.Path]::Combine($env:USERPROFILE,$dir) }; " +
 				"if (-not [IO.Directory]::Exists((V $dir))) { exit 0 }; " +
-				"$common = & git -C $dir rev-parse --git-common-dir; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; " +
-				"if (-not [IO.Path]::IsPathRooted($common)) { $common=[IO.Path]::Combine($dir,$common) }; $common=V $common; " +
+				"$common = & git -C $dir rev-parse --path-format=absolute --git-common-dir; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; " +
+				"$common=V $common; " +
 				"$record=[IO.Path]::Combine($common,'mj\\sessions'," + id + "); " +
 				"[IO.File]::Delete([IO.Path]::Combine($record,'launch')); " +
 				"if ([IO.Directory]::Exists($record) -and [IO.Directory]::GetFileSystemEntries($record).Length -eq 0) { [IO.Directory]::Delete($record) }"
