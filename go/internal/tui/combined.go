@@ -592,7 +592,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		{pane: SupportPaneSessions, dimensions: PaneDimensions{
 			minimized: minimizedSessionRows(area.Dy(), sessionsLayout.minimizedContentHeight()) +
 				sessionActionsHeight + priorityRowHeight + combinedFlag(syncing) + 2,
-			full:        sessionsLayout.contentHeight() + 2 + combinedFlag(syncing),
+			full:        sessionsLayout.contentHeight(dashboard.prioritySidebarRows(false)) + 2 + combinedFlag(syncing),
 			standardCap: area.Dy() / 3,
 		}},
 		{pane: SupportPaneTargets, dimensions: PaneDimensions{
@@ -670,7 +670,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		// the Create/Open/Filter controls and the Priority row. The workspace
 		// pane gives up rows for that row, but never shrinks below its own
 		// minimum, and Sessions' minimum frame always wins.
-		sessionsFloor := paneMinimum + priorityRowHeight + 1
+		sessionsFloor := paneMinimum + dashboard.prioritySidebarHeight() + 1
 		workspaceHeight = min(
 			min(workspaceTarget, max(max(sidebarHeight-sessionsFloor, 0), paneMinimum)),
 			max(sidebarHeight-paneMinimum, 0),

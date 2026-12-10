@@ -187,7 +187,9 @@ func TestThePriorityRowIsPinnedFirstAndSwitchesTheViewport(t *testing.T) {
 	}
 	rowsOf := func() []string { return drawn(dashboard, 140, 40) }
 	priorityRow := func(lines []string) int {
-		return slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "Priority (1)") })
+		return slices.IndexFunc(lines, func(line string) bool {
+			return strings.Contains(line, "Priority") && strings.Contains(line, "1 session")
+		})
 	}
 	sessionRow := func(lines []string) int {
 		return slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "ACP pretty name") })
@@ -1775,6 +1777,104 @@ func TestNeighbouringCardsStaySelectableBesideALiveInlineForm(t *testing.T) {
 	below = point(lines, "Click this card")
 	if hit := dashboard.FrameSurfaces().SurfaceAt(below.X, below.Y); hit == nil || hit.ID != chat.SurfaceIdNotificationText(dashboard.notifications.textGeneration) {
 		t.Fatalf("the neighbour after the form was clipped: %#v", hit)
+	}
+}
+
+// sidebarPriorityRows is the Sessions pane's Priority row as drawn: the row
+// holding its name, and the row under it.
+func sidebarPriorityRows(t *testing.T, dashboard *DashboardState, width int) (first, second string) {
+	t.Helper()
+	lines := drawn(dashboard, width, 40)
+	index := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "Priority") && !strings.Contains(line, "╭") })
+	if index < 0 {
+		t.Fatalf("no Priority row:\n%s", strings.Join(lines, "\n"))
+	}
+	return lines[index], lines[index+1]
+}
+
+// The Sessions pane's Priority row is one row when nothing waits, and two while
+// something does: the second says which session is newest and, for decisions,
+// how many are open in it. The whole of both rows is the hitbox.
+func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
+	now := time.Now().UnixMilli()
+
+	empty := dashboardWithSession(runningSession())
+	if rows := empty.prioritySidebarHeight(); rows != 1 {
+		t.Fatalf("an empty Priority takes %d rows", rows)
+	}
+	first, _ := sidebarPriorityRows(t, empty, 140)
+	if strings.Contains(first, "session") || strings.Contains(first, "(") {
+		t.Fatalf("an empty row has a count: %q", first)
+	}
+
+	// Three decisions in two sessions, and updates waiting in three others.
+	dashboard := priorityDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{
+		decisionAt("dec_a", "d1", now-4*60*1000), decisionAt("dec_b", "d1", now-9*60*1000), decisionAt("dec_c", "d2", now-60*60*1000),
+	})
+	if rows := dashboard.prioritySidebarHeight(); rows != 2 {
+		t.Fatalf("a waiting Priority takes %d rows", rows)
+	}
+	first, second := sidebarPriorityRows(t, dashboard, 140)
+	if !strings.Contains(first, "2 sessions") || strings.Contains(first, "(") {
+		t.Fatalf("first row %q: two sessions have a decision open, and the others' updates do not count", first)
+	}
+	if !strings.Contains(second, "4m ago  Decider d1  2 open") {
+		t.Fatalf("second row %q", second)
+	}
+	// Either row is the hitbox.
+	area := *dashboard.priorityRowArea
+	if area.Dy() != 2 {
+		t.Fatalf("the hitbox is %v", area)
+	}
+	paneControlsClick(dashboard, uv.Pos(area.Min.X+2, area.Min.Y+1))
+	if !dashboard.ViewingPriority() {
+		t.Fatal("a click on the second row shows Priority")
+	}
+
+	// One session wording.
+	one := priorityDashboard()
+	one.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000)})
+	if first, second := sidebarPriorityRows(t, one, 140); !strings.Contains(first, "1 session") || strings.Contains(first, "1 sessions") ||
+		!strings.Contains(second, "4m ago  Decider d1  1 open") {
+		t.Fatalf("rows %q and %q", first, second)
+	}
+
+	// With no decision open, the count and the title are of what waits, and no
+	// count of open decisions is drawn.
+	updates := priorityDashboard()
+	first, second = sidebarPriorityRows(t, updates, 140)
+	if !strings.Contains(first, "3 sessions") || !strings.Contains(second, "Newest question") || strings.Contains(second, "open") {
+		t.Fatalf("rows %q and %q", first, second)
+	}
+
+	// A minimized Sessions pane keeps one row.
+	updates.SetPaneSize(SupportPaneSessions, core.PaneSizeMinimized)
+	if rows := updates.prioritySidebarHeight(); rows != 1 {
+		t.Fatalf("a minimized pane takes %d rows", rows)
+	}
+}
+
+// A narrow row cuts only the title: the age and the count of open decisions
+// are kept, and the age gives up its " ago" before the count is touched.
+func TestThePrioritySidebarDetailCutsOnlyTheTitle(t *testing.T) {
+	const now = 10_000_000
+	summary := prioritySidebarSummary{sessions: 2, open: 12, title: "A very long session title", recencyMs: now - 4*60*1000}
+	for _, check := range []struct {
+		width int
+		want  string
+	}{
+		{80, "  4m ago  A very long session title  12 open"},
+		{30, "  4m ago  A very lon…  12 open"},
+		{20, "  4m  A ve…  12 open"},
+	} {
+		if got := prioritySidebarDetail(summary, now, check.width); got != check.want {
+			t.Errorf("width %d: %q, want %q", check.width, got, check.want)
+		}
+	}
+	// With nothing stamped, there is no age to show.
+	if got := prioritySidebarDetail(prioritySidebarSummary{title: "Quiet"}, now, 40); got != "  Quiet" {
+		t.Errorf("unstamped: %q", got)
 	}
 }
 

@@ -233,6 +233,75 @@ func (d *DashboardState) PriorityWaiting() int {
 	return all
 }
 
+// prioritySidebarSummary is what the Sessions pane's Priority row says about
+// what waits, made in one pass over the cards without ordering them.
+type prioritySidebarSummary struct {
+	// sessions is how many sessions wait: those with an open Decision Card,
+	// or, when there are none, those with anything waiting.
+	sessions int
+	// open is the open Decision Cards of the newest one's session; zero when
+	// no Decision Card is open.
+	open int
+	// title and recencyMs are the newest card's session title and time.
+	title     string
+	recencyMs int64
+}
+
+// prioritySidebarSummary summarizes what waits. Decision Cards come first:
+// they are what the person must answer.
+func (d *DashboardState) prioritySidebarSummary() prioritySidebarSummary {
+	var newest, newestDecision *NotificationEntry
+	withDecisions, waiting := map[string]int{}, map[string]struct{}{}
+	entries := d.displayableNotificationEntries()
+	newer := func(a, b *NotificationEntry) bool {
+		return b == nil || a.recency > b.recency || (a.recency == b.recency && a.sortID() < b.sortID())
+	}
+	for index := range entries {
+		entry := &entries[index]
+		waiting[entry.sessionID] = struct{}{}
+		if newer(entry, newest) {
+			newest = entry
+		}
+		if entry.decision != nil {
+			withDecisions[entry.sessionID]++
+			if newer(entry, newestDecision) {
+				newestDecision = entry
+			}
+		}
+	}
+	switch {
+	case newestDecision != nil:
+		return prioritySidebarSummary{
+			sessions:  len(withDecisions),
+			open:      withDecisions[newestDecision.sessionID],
+			title:     newestDecision.title,
+			recencyMs: int64(newestDecision.recency),
+		}
+	case newest != nil:
+		return prioritySidebarSummary{sessions: len(waiting), title: newest.title, recencyMs: int64(newest.recency)}
+	}
+	return prioritySidebarSummary{}
+}
+
+// prioritySidebarRows is the rows the Priority row takes in the Sessions
+// pane: two while something waits, for what is newest, and one when nothing
+// does or the pane is minimized. It is the one owner of that height.
+func (d *DashboardState) prioritySidebarRows(minimized bool) int {
+	if minimized {
+		return priorityRowHeight
+	}
+	if waiting, _ := d.priorityCounts(); waiting > 0 {
+		return priorityRowHeight + 1
+	}
+	return priorityRowHeight
+}
+
+// prioritySidebarHeight is [DashboardState.prioritySidebarRows] for the pane
+// as it is now.
+func (d *DashboardState) prioritySidebarHeight() int {
+	return d.prioritySidebarRows(d.SessionsMinimized())
+}
+
 // priorityDecisionCount is how many of the waiting cards are Decision Cards.
 func (d *DashboardState) priorityDecisionCount() int {
 	_, decisions := d.priorityCounts()

@@ -32,7 +32,7 @@ type SessionRowsRendered struct {
 }
 
 // priorityRowHeight is the rows the pinned Priority row takes below the
-// action row.
+// action row when nothing waits; see [DashboardState.prioritySidebarRows].
 const priorityRowHeight = 1
 
 // paneSizeControlsWidthWithMaximum is the width of the three size controls.
@@ -1211,8 +1211,8 @@ func (l *SessionsLayout) minimizedContentHeight() int {
 
 // contentHeight is the content rows the full form wants, including actions
 // and excluding its border.
-func (l *SessionsLayout) contentHeight() int {
-	total := sessionActionsHeight + priorityRowHeight
+func (l *SessionsLayout) contentHeight(priorityRows int) int {
+	total := sessionActionsHeight + priorityRows
 	for _, height := range l.fullHeights {
 		total = min(total+min(height, math.MaxUint16), math.MaxUint16)
 	}
@@ -1471,8 +1471,9 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if hasSyncLine {
 		headerHeight++
 	}
-	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRowHeight))
-	headerHeight += priorityRowHeight
+	priorityRows := dashboard.prioritySidebarHeight()
+	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRows))
+	headerHeight += priorityRows
 	rowsArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), max(content.Dy()-headerHeight, 0))
 	// Rust debug-asserts here that layout.width == content.Dx(): the
 	// Sessions layout must be made for this width.
@@ -1614,30 +1615,106 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 
 // renderPriorityRow draws the Priority row pinned above the session rows,
 // and returns its hitbox. It is not a session: it names the view the main
-// area shows, with how many cards are waiting.
+// area shows. While cards wait it takes a second row that says which are
+// newest, and the whole of both rows is the hitbox.
 func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState) *uv.Rectangle {
 	if area.Dx() == 0 || area.Dy() == 0 {
 		return nil
 	}
 	glyphs := chat.ThemeGlyphs()
-	waiting := dashboard.PriorityWaiting()
 	selected := dashboard.ViewingPriority()
 	caret := "  "
 	if selected {
 		caret = glyphs.Selected
 	}
+	summary := dashboard.prioritySidebarSummary()
 	symbol, style := glyphs.Idle, chat.Style{}.Foreground(attentionColor(AttentionLevelIdle))
-	badge := ""
-	if waiting > 0 {
+	if summary.sessions > 0 {
 		symbol, style = glyphs.Waiting, chat.Style{}.Foreground(attentionColor(AttentionLevelWaiting)).Bold()
-		badge = fmt.Sprintf(" (%d)", waiting)
 	}
 	if selected && dashboard.Focus() == FocusSessions {
 		style = style.Add(chat.ModifierBold)
 	}
-	text := truncateToCells(caret+symbol+" Priority"+badge, area.Dx(), TruncateSummary)
-	frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(text, style))), area)
+	left := caret + symbol + " Priority"
+	first := uv.Rect(area.Min.X, area.Min.Y, area.Dx(), 1)
+	if summary.sessions == 0 {
+		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(left, area.Dx(), TruncateSummary), style))), first)
+		return &area
+	}
+	// The count goes at the right, in the longest form that leaves the name
+	// whole, and is left out before the name is cut.
+	count := ""
+	noun := "sessions"
+	if summary.sessions == 1 {
+		noun = "session"
+	}
+	for _, form := range []string{
+		fmt.Sprintf("%d %s", summary.sessions, noun),
+		fmt.Sprintf("%d sess", summary.sessions),
+	} {
+		if cellWidth(left)+1+cellWidth(form) <= area.Dx() {
+			count = form
+			break
+		}
+	}
+	name := truncateToCells(left, area.Dx(), TruncateSummary)
+	frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(name, style))), first)
+	if count != "" {
+		frame.RenderWidget(
+			chat.NewParagraph(chat.RawText(count)).WithStyle(chat.Muted()),
+			uv.Rect(area.Max.X-cellWidth(count), area.Min.Y, cellWidth(count), 1),
+		)
+	}
+	if area.Dy() >= 2 {
+		second := uv.Rect(area.Min.X, area.Min.Y+1, area.Dx(), 1)
+		detail := chat.Muted()
+		if selected {
+			detail = chat.Style{}
+		}
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(prioritySidebarDetail(summary, time.Now().UnixMilli(), area.Dx()))).WithStyle(detail), second)
+	}
 	return &area
+}
+
+// prioritySidebarDetail is the second row: `<age>  <title>  <M> open`, or
+// without the open count when no Decision Card waits. Only the title is cut to
+// fit; when the age and the count alone do not fit, the age drops its " ago".
+func prioritySidebarDetail(summary prioritySidebarSummary, nowMs int64, width int) string {
+	const indent = "  "
+	age := ""
+	if summary.recencyMs > 0 {
+		age = decisionAge(nowMs, summary.recencyMs)
+	}
+	open := ""
+	if summary.open > 0 {
+		open = fmt.Sprintf("%d open", summary.open)
+	}
+	compose := func(age string) (string, int) {
+		fixed := cellWidth(indent)
+		if age != "" {
+			fixed += cellWidth(age) + 2
+		}
+		if open != "" {
+			fixed += 2 + cellWidth(open)
+		}
+		return age, width - fixed
+	}
+	age, room := compose(age)
+	// A title cut to a few cells says nothing; the age gives way first.
+	if room < 4 && age != "" {
+		age, room = compose(strings.TrimSuffix(strings.Replace(age, "just now", "now", 1), " ago"))
+	}
+	parts := []string{}
+	if age != "" {
+		parts = append(parts, age)
+	}
+	if room >= 1 {
+		parts = append(parts, truncateToCells(summary.title, room, TruncatePlain))
+	}
+	if open != "" {
+		parts = append(parts, open)
+	}
+	return truncateToCells(indent+strings.Join(parts, "  "), width, TruncatePlain)
 }
 
 // sessionTransitionLine is the single row used while a lifecycle owns a
