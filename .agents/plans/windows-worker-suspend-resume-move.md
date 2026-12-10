@@ -36,7 +36,7 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 - Decision: resume under a different profile or harness is in scope. Trace and port cross-harness target operations, and validate Claude-to-Codex resume with checkout edits. If disproportionately large, report scope to parent before implementing.
   Date/Author: 2026-12-11, parent after advisor review.
 
-- Decision: use the Windows volume serial and file index from the open file as the append-log identity. The former non-Unix implementation supplied no identity, forcing every append to transfer in full.
+- Decision: use the Windows volume serial and full 128-bit file ID from the open file as the append-log identity. The former non-Unix implementation supplied no identity, forcing every append to transfer in full.
   Date/Author: 2026-12-11, implementer.
 
 - Decision: use the one live, incremental checkpoint mechanism that POSIX sessions use (worker capture, bulk relay of changed ranges, daemon publication). Add no quiescing step and no separate full-snapshot path for Windows.
