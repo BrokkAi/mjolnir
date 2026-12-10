@@ -1,7 +1,7 @@
 ---
 title: Destinos de contêiner
 description: Configurar um destino de contêiner descartável para o Mjolnir e iniciar sua primeira sessão isolada.
-sourceHash: "df00f2853e2b"
+sourceHash: "712c3a0d6979"
 ---
 
 ## O que os destinos de contêiner oferecem
@@ -201,8 +201,7 @@ para verificar novamente.
 
 Use **prefix+s Configurações → Ambientes de execução** para substituir a imagem
 do contêiner, os padrões de recursos ou o ambiente, ou para adicionar uma
-conexão SSH ou EC2. O comando opcional de configuração pela CLI continua
-disponível.
+conexão SSH ou EC2.
 
 Uma imagem simples como `ubuntu:24.04` ainda funciona se você a informar aqui: o
 Mjolnir instala o Git e a GitHub CLI pelo gerenciador de pacotes da imagem e
