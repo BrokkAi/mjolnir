@@ -144,7 +144,7 @@ mj github-token --repo <owner>/<repository> [--repo <owner>/<repository> ...]
 Exibe um token de instalação válido no momento para o GitHub App configurado.
 O daemon é dono do cache de tokens compartilhado; este comando não precisa da
 chave privada no host de quem o chama. `--owner` retorna um token válido para a
-instalação inteira. Uma ou mais opções `--repo` descobrem uma instalação e
+instalação inteira. Uma ou mais flags `--repo` descobrem uma instalação e
 limitam o token a esses repositórios; todos os repositórios selecionados
 precisam pertencer à mesma instalação. O comando falha com uma mensagem clara
 quando nenhum GitHub App está configurado. Trate a saída dele como um segredo.
@@ -307,7 +307,7 @@ suprime o progresso no stdout e emite um único objeto final contendo o ID da
 operação, o ID da sessão, o perfil e o destino resolvidos, o resultado e
 qualquer orientação de recuperação. As falhas retornam um status diferente de
 zero. Ctrl-C pede o cancelamento ao daemon; desconectar um cliente não cancela
-um move desacoplado.
+um move desconectado.
 
 ## Fazer upgrade do contêiner de uma sessão
 
@@ -458,7 +458,7 @@ mj new --workspace eval --bundle product --target builder \
   Mjolnir esteja disponível.
   Um perfil nomeado do Antigravity recusa uma escolha `native` explícita.
   Todos os perfis aceitam `none`, que desativa a delegação.
-  A delegação do Mjolnir aceita sessões pai do Claude, Codex, DSH, OpenCode e
+  A delegação do Mjolnir aceita sessões principais do Claude, Codex, DSH, OpenCode e
   Antigravity e exige uma escolha em `[subagents.straightforward]` ou uma
   substituição da sessão. A escolha para o tipo sutil é opcional. Configure as escolhas
   globais em config.toml ou na TUI, em Configurações → Subagentes.
@@ -474,7 +474,7 @@ mj new --workspace eval --bundle product --target builder \
   `straightforward` ou `subtle`. Com apenas o tipo simples configurado, a
   ferramenta de criação omite o campo de tipo de tarefa, e todos os filhos usam
   a escolha do tipo simples. Consulte os [tipos de tarefa dos
-  subagentes](/pt-br/profiles/) para ver como as sessões pai encaminham o
+  subagentes](/pt-br/profiles/) para ver como as sessões principais encaminham o
   trabalho. O Mjolnir escolhe pela cota um perfil ativado que ofereça o modelo
   e o esforço dela.
 - `mj new --oracle enabled|disabled` escolhe se a sessão pode consultar o
@@ -519,7 +519,7 @@ mj new --workspace eval --bundle product --target builder \
 - Por padrão, o `mj transcript` omite as entradas `tool` e `terminal`. Repita
   `--role` para selecionar vários tipos de entrada entre `user`, `agent`,
   `thought`, `tool`, `terminal`, `plan`, `plan_proposal` e `system`. Para
-  incluir todos os tipos, liste os oito papéis; não existe uma opção
+  incluir todos os tipos, liste os oito papéis; não existe uma flag
   `--all-roles`. `--finished-only` seleciona mensagens do agente fechadas e só
   pode ser combinada com `--role agent`; ela implica o papel `agent` quando
   nenhum papel é informado.

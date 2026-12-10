@@ -46,7 +46,7 @@ mj doctor instructions --platform macos
 
 La sortie lisible de `mj doctor` est pratique dans un terminal ; le JSON
 convient mieux pour les ID exacts des vérifications, l'automatisation et les
-rapports de bogue. Un avertissement peut tout de même compter, mais seul
+issues. Un avertissement peut tout de même compter, mais seul
 `fixable` signifie que la boucle de doctor n'a pas convergé.
 
 `mj doctor` signale un problème lorsque Git, sur le contrôleur ou sur une cible
@@ -542,7 +542,7 @@ données de la plateforme. Les échecs de connexion au worker comprennent
 l'enregistrement de sortie du worker et la fin de `worker.log` lorsque Mjolnir
 peut encore joindre la cible : conservez donc la chaîne d'erreurs complète.
 
-Ne joignez pas à un ticket les fichiers d'authentification bruts des harness,
+Ne joignez pas à une issue les fichiers d'authentification bruts des harness,
 les jetons GitHub, les clés privées TLS, les archives de récupération ni un
 répertoire personnel de profil complet. Les chemins et les empreintes non
 secrètes des identifiants peuvent tout de même permettre une identification ;

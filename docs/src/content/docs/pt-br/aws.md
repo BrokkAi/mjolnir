@@ -22,7 +22,7 @@ mj ec2 destroy builder
 As flags obrigatórias `--cpus` e `--memory-gib` definem o tamanho padrão de cada contêiner de sessão.
 
 O `create` inicia a imagem oficial atual do Ubuntu 24.04 para a arquitetura de
-CPU da instância, instala o Podman rootless e aguarda as verificações de status
+CPU da instância, instala o Podman sem root e aguarda as verificações de status
 do EC2 e o cloud-init. Ele adiciona a máquina SSH e o destino Podman à sua
 configuração ativa e, em seguida, pré-carrega a imagem de desenvolvimento do mj
 por meio do mesmo atualizador de imagens usado pelo daemon. Uma sessão iniciada
@@ -65,7 +65,7 @@ criptografado de 200 GiB formatado como XFS (`reflink=1`, montado em
 `/mnt/ebs`). `--disk-gib` define o tamanho do disco de dados, `--disk-mbps`
 define a taxa de transferência dele em MiB/s e `--disk-iops` define as IOPS
 provisionadas.
-As opções de desempenho omitidas usam os padrões gp3 da AWS (125 MiB/s e 3,000
+As opções de desempenho omitidas usam os padrões gp3 da AWS (125 MiB/s e 3.000
 IOPS). A AWS valida a combinação de tamanho e desempenho solicitada em relação
 aos seus [limites do gp3](https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html).
 Por exemplo:
@@ -81,7 +81,7 @@ os arquivos temporários fora do disco do sistema operacional. Todo host Podman
 recebe o `mbx` do mj na versão fixada, sem seleção de linker, porque os
 contêineres leem a configuração do mbx do host como está (consulte
 [Cache de compilação](/pt-br/containers/#cache-de-compilação-mbx)). Sem SSDs
-NVMe locais, o Podman usa o OverlayFS nativo rootless em
+NVMe locais, o Podman usa o OverlayFS nativo sem root em
 `/home/ubuntu/.local/share/containers/storage`, e o `mbx` usa `/mnt/ebs/mbx` no
 volume EBS XFS.
 
@@ -93,7 +93,7 @@ recusa um tipo de instância sem armazenamento NVMe local adequado.
 
 O pool é montado em `/mnt/nvme` com compressão lz4, registros de 128 KiB,
 `xattr=sa` e tempos de acesso relativos. As camadas graváveis e os volumes
-nomeados do Podman ficam em `/mnt/nvme/podman`, usando o OverlayFS rootless por
+nomeados do Podman ficam em `/mnt/nvme/podman`, usando o OverlayFS sem root por
 meio do `fuse-overlayfs`. Cada contêiner do mj tem o próprio volume Podman
 montado em `/tmp`, de modo que tanto a camada do espaço de trabalho quanto os
 arquivos temporários dele usam NVMe. Em hosts com NVMe local, o `mbx` fica em
@@ -105,7 +105,7 @@ os espaços de trabalho dos contêineres e os volumes `/tmp`. Suspenda as sessõ
 em pontos de controle verificados antes de parar o host quando o trabalho delas
 precisar sobreviver. Um serviço de inicialização importa o pool existente ou
 recria um armazenamento vazio após a perda do armazenamento de instância. Os
-serviços de usuário rootless aguardam por ele; discos com assinaturas não
+serviços de usuário sem root aguardam por ele; discos com assinaturas não
 relacionadas nunca são formatados.
 
 O `list` mostra os hosts com tags e as criações locais não concluídas. Sem
@@ -158,4 +158,4 @@ tipos do EC2, a criação e exclusão de pares de chaves e grupos de segurança 
 tags, a autorização de entrada, a inicialização, as verificações de status, o
 encerramento, a alocação, associação e liberação de Elastic IPs e o
 `GetParameter` do SSM para a imagem pública do Ubuntu.
-Nenhuma função IAM nem VPC é criada.
+Nenhuma função do IAM nem VPC é criada.

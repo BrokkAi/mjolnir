@@ -23,6 +23,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // KeyRoute is what the router decided about one key press: [KeyRouteForward],
@@ -378,9 +379,9 @@ func (d *DashboardState) RouteBoundKey(key tea.KeyMsg) KeyRoute {
 	paletteLabels := commandActionLabels(&d.keybinds, CommandIdPalette, core.KeyActionPalette, false)
 	var notice string
 	if len(paletteLabels) > 0 {
-		notice = fmt.Sprintf("%s %s is not bound; %s opens the command palette", prefix, pressed, paletteLabels[0])
+		notice = l10n.F("%s %s is not bound; %s opens the command palette", prefix, pressed, paletteLabels[0])
 	} else {
-		notice = fmt.Sprintf("%s %s is not bound", prefix, pressed)
+		notice = l10n.F("%s %s is not bound", prefix, pressed)
 	}
 	d.SetNotice(notice)
 	return KeyRouteConsumed{}

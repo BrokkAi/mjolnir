@@ -22,7 +22,7 @@ siguiente.
 
 | Función | Qué se envía | Adónde va | Cómo desactivarlo |
 | --- | --- | --- | --- |
-| Clasificador Jev (GLiDE de Fastino) | El veredicto de turno completado envía la conversación reciente entre el usuario y el asistente y datos de la actividad en curso; la comprobación de devolución (handback) envía las pruebas de la devolución; la comprobación de preguntas repetidas en ausencia envía la pregunta actual y las preguntas rechazadas anteriormente; el localizador de preguntas envía el último mensaje del usuario y las respuestas candidatas del asistente. | El proxy alojado `https://mj-jev-proxy.eng-admin-a63.workers.dev`, un proxy gestionado por Brokk que reenvía las solicitudes al clasificador GLiDE de Fastino. | `[jev] enabled = false`, o **Configuración → Privacidad → Jev (servicio alojado)**. |
+| Clasificador Jev (GLiDE de Fastino) | El veredicto de turno completado envía la conversación reciente entre el usuario y el asistente y datos de la actividad en curso; la comprobación del informe de devolución envía las pruebas del informe de devolución; la comprobación de preguntas repetidas en ausencia envía la pregunta actual y las preguntas rechazadas anteriormente; el localizador de preguntas envía el último mensaje del usuario y las respuestas candidatas del asistente. | El proxy alojado `https://mj-jev-proxy.eng-admin-a63.workers.dev`, un proxy gestionado por Brokk que reenvía las solicitudes al clasificador GLiDE de Fastino. | `[jev] enabled = false`, o **Configuración → Privacidad → Jev (servicio alojado)**. |
 | Comprobación de actualizaciones | Se pregunta al canal de la versión instalada cuál es la última versión publicada. No se envía ningún contenido de las sesiones. | GitHub Releases, el registro de npm o el tap de Homebrew en GitHub. | Define `MJOLNIR_NO_UPDATE_CHECK`. |
 
 Un solo interruptor detiene todas las solicitudes a Jev: establece
@@ -193,7 +193,7 @@ envía las solicitudes de permiso a ti, sea cual sea la elección
 `mjolnir_guardian` de un perfil. Con el ajuste global activado, un perfil puede
 excluirse igualmente con `mjolnir_guardian = false`.
 `local_classifier = false` omite la primera etapa local y pasa a la revisión con
-el modelo utilitario o por ACP. `use_gpu` surte efecto la próxima vez que se
+el modelo auxiliar o por ACP. `use_gpu` surte efecto la próxima vez que se
 inicie el servidor en segundo plano.
 
 Con las aprobaciones configuradas, la revisión de permisos escala desde el
@@ -214,17 +214,17 @@ largas, el contexto que supera el límite de tokens del modelo y las solicitudes
 recibidas mientras el modelo no está disponible pasan a la etapa siguiente. El
 daemon descarga el modelo fijado bajo demanda.
 
-Cuando hay configurado un modelo utilitario directo, la etapa siguiente le envía
+Cuando hay configurado un modelo auxiliar directo, la etapa siguiente le envía
 la solicitud y las pruebas conservadas para que tome una decisión estructurada.
 Este revisor no tiene herramientas ni acceso a archivos. Si no hay ningún modelo
-utilitario directo configurado, el worker inicia una sesión independiente con el
+auxiliar directo configurado, el worker inicia una sesión independiente con el
 mismo harness, el mismo inicio de sesión y el mismo modelo. Quita los hooks de
 buzón y los registros MCP propios de la sesión, no proporciona servidores MCP ni
 herramientas de cliente y rechaza sus solicitudes de permiso. Este revisor puede
 inspeccionar archivos donde el harness permite lecturas. Una revisión que ya
 está esperando al daemon conserva su solicitud si el daemon se reinicia.
 
-Los revisores utilitario y de ACP ven:
+El revisor auxiliar y el de ACP ven:
 
 - La política de seguridad de Codex: exfiltración de datos, sondeo de
   credenciales, debilitamiento persistente de la seguridad y acciones
@@ -240,7 +240,7 @@ Los revisores utilitario y de ACP ven:
 - La acción exacta: la herramienta, su entrada y cualquier edición de archivos
   como parche unificado.
 
-El revisor utilitario o de ACP responde con un nivel de riesgo, con lo
+El revisor auxiliar o de ACP responde con un nivel de riesgo, con lo
 claramente que autorizaste la acción y con permitir o denegar. Mjolnir aplica
 los umbrales de Codex a esa respuesta: una acción `critical` siempre se marca, y
 una de riesgo `high` también, salvo que la hayas autorizado al menos en lo
@@ -253,7 +253,7 @@ Cuando el guardián no permite una solicitud, te la escala en lugar de rechazar
 la llamada directamente. El formulario estándar de aprobación de permisos se
 abre con el nivel de riesgo y la justificación del guardián en la primera línea
 y dispara las notificaciones existentes de Mjolnir (Prioridad en el terminal,
-timbre y título del terminal, notificaciones de escritorio, Prioridad en la
+aviso sonoro y título del terminal, notificaciones de escritorio, Prioridad en la
 interfaz web y Web Push). En un formulario marcado por el guardián, las opciones
 permanentes «permitir siempre» se ocultan cuando el harness ofrece un permiso de
 una sola vez, para que las llamadas coincidentes posteriores sigan pasando por
@@ -272,7 +272,7 @@ silencio mientras esperan: una sesión creada con `--ignore-notifications` y
 
 Si una revisión falla o llega a su plazo de 90 segundos, se abre el formulario
 de permiso normal y explica por qué el guardián no pudo decidir. El plazo de la
-revisión por retransmisión incluye la recopilación de las instrucciones del
+revisión del relay incluye la recopilación de las instrucciones del
 proyecto. El revisor de ACP puede hacer hasta tres intentos dentro de su plazo
 de revisión.
 
@@ -284,7 +284,7 @@ Cancelar el turno retira una revisión en curso, igual que retira un formulario
 abierto, y se rechaza una solicitud que llegue más tarde en el turno cancelado.
 `/clear` espera mientras se ejecuta una revisión y lo indica.
 
-Una revisión utilitaria usa la cuota o la facturación del perfil utilitario
+Una revisión auxiliar usa la cuota o la facturación del perfil auxiliar
 seleccionado. Una revisión por ACP usa el perfil de la sesión. Establece
 `mjolnir_guardian = false` en cualquier perfil para que las solicitudes de
 permiso pendientes abran directamente el formulario de permiso.
@@ -429,7 +429,7 @@ Las conversaciones históricas son datos de referencia, no instrucciones para la
 sesión actual.
 
 El perfil preparado sigue siendo configuración activa. Las instrucciones, los
-plugins, las skills y los ajustes de MCP pueden ejecutar código o dirigir a un
+plugins, las skills y la configuración de MCP pueden ejecutar código o dirigir a un
 agente hacia servicios externos. Audítalos como parte del límite de confianza
 del perfil seleccionado. Consulta [Perfiles y harness](/es/profiles/) para
 configurar perfiles. Las entradas `[mcp.servers]` de la propia configuración de

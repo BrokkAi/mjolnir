@@ -89,7 +89,7 @@ subagente global por tipo de tarefa que nenhum perfil ativado oferece.
 
 | Status | Significado |
 | --- | --- |
-| `400` | A solicitação estava malformada: um prompt vazio, um tempo limite fora do intervalo de 1 a 3600 segundos, um caminho de arquivo absoluto ou que contém `..`. |
+| `400` | A solicitação estava malformada: um prompt vazio, um tempo limite fora do intervalo de 1 a 3.600 segundos, um caminho de arquivo absoluto ou que contém `..`. |
 | `401` | Nenhum token bearer e nenhum cookie de visualizador válido. |
 | `404` | A sessão não existe, ou não há transcrição registrada para ela. |
 | `409` | A sessão não pode fazer isso agora: sem capacidade de prompt, sem destino ativo, um turno ainda em execução, nenhum commit para o bundle, nenhuma base registrada para um diff, nenhum remoto de push configurado. |
@@ -466,7 +466,7 @@ faz o checkout de `at`. O espaço de trabalho passa então a conter:
   árvores e blobs ancestrais, com os IDs de objeto reais deles. Ele não é
   shallow. `base` não precisa ser um ancestral de `at`; ele é mantido como a
   ref `refs/mj/base`.
-- a `branch` que você indicou, ou um HEAD destacado.
+- a `branch` que você indicou, ou um HEAD desanexado.
 - nenhum remoto `origin`, nenhuma branch de rastreamento remoto, nenhuma tag e
   nenhuma outra ref.
 
@@ -523,7 +523,7 @@ gerenciados pelo Mjolnir ou `none` para desativar a delegação. Quando omitido,
 o Mjolnir é o padrão. Se ele não estiver configurado ou estiver indisponível, a
 sessão usa `native` onde houver suporte e `none` no Antigravity. A resposta
 inclui um `notice` que descreve essa alternativa. Um perfil nomeado do Antigravity recusa uma escolha `native` explícita. Uma política Mjolnir explícita, incluindo uma com `"orchestrators": true`, exige que a delegação do
-Mjolnir esteja disponível. A delegação do Mjolnir aceita sessões pai do
+Mjolnir esteja disponível. A delegação do Mjolnir aceita sessões principais do
 Claude, Codex, DSH, OpenCode e Antigravity e exige uma escolha para o tipo simples,
 global ou como substituição da sessão. Uma escolha para o tipo sutil é opcional.
 
@@ -1615,7 +1615,7 @@ esquema fornecido pelo harness; inspecione a solicitação pendente antes de
 montar a resposta. Essas solicitações explícitas emitem `input_required`, e a
 resolução delas emite `input_resolved` no fluxo de eventos. Uma pergunta do
 assistente escrita apenas no texto do chat não é uma elicitação ACP. Quando o
-Jev identifica com confiança uma pergunta assim durante um turno silencioso, um
+Jev identifica com confiança uma pergunta assim durante um turno inativo, um
 evento `input_required` sem `request` precede o `turn_ended`; responda com um
 novo prompt em vez de usar o endpoint de resposta a elicitações.
 

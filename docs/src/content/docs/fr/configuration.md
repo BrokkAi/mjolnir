@@ -397,12 +397,12 @@ effort = "medium"
 
 | Champ | Type TOML | Obligatoire | Par défaut | Validation et comportement |
 | --- | --- | --- | --- | --- |
-| `brief_writer` | table | non | non défini | Rédacteur facultatif du résumé de relation : `enabled` (booléen, `false` par défaut), `model` (chaîne, obligatoire lorsqu'il est activé) et `effort` (chaîne facultative). |
+| `brief_writer` | table | non | non défini | Rédacteur facultatif de note de relations : `enabled` (booléen, `false` par défaut), `model` (chaîne, obligatoire lorsqu'il est activé) et `effort` (chaîne facultative). |
 | `reviewers` | tableau de tables | non | vide | Jusqu'à trois choix, chacun avec un `model` non vide et un `effort` facultatif. Chaque choix est servi par un profil activé qui propose ce modèle et cet effort. |
 
 Une liste de relecteurs vide signifie qu'aucun relecteur n'est configuré. Appuyez sur **Configurer automatiquement** dans Paramètres → Relecture de code pour choisir des relecteurs parmi les modèles annoncés par les profils activés. La première combinaison disponible l'emporte : Terra en effort élevé plus Sol en effort moyen ; deux relecteurs Sonnet en effort élevé ; deux relecteurs DeepSeek Pro en effort élevé ; deux relecteurs Grok en effort élevé ; ou deux relecteurs Kimi en effort élevé. Les autres fournisseurs, dont Gemini, GLM et Muse, utilisent deux exemplaires de leur meilleur modèle complet annoncé en effort élevé. Lorsque Terra et Sol sont disponibles, les modèles Anthropic ne sont pas ajoutés. Au sein d'une famille, les modèles complets sont préférés aux variantes réduites comme Flash ou Mini, puis les offres par abonnement l'emportent sur les offres facturées à l'usage, puis les modèles proposés par davantage de profils activés, puis la version annoncée la plus récente. Si aucune correspondance n'existe, choisissez les relecteurs dans **Paramètres → Relecture de code**. Les relecteurs s'exécutent comme des sessions enfants masquées avec des conversations indépendantes. Consultez [Relecture de code](/fr/turn-review/).
 
-La relecture avant push est disponible pour les sessions principales Claude Code, Codex, DSH, Antigravity et Kimi. Elles reçoivent `request_review` et une barrière avant push ; les autres harness s'exécutent sans relecture et reçoivent un avis dans la transcription.
+La relecture avant push est disponible pour les sessions principales Claude Code, Codex, DSH, Antigravity et Kimi. Elles reçoivent `request_review` et un verrou de push ; les autres harness s'exécutent sans relecture et reçoivent un avis dans la transcription.
 
 Les anciens paramètres `enabled`, `count`, `profile`, `model`, `effort` et `tier` restent lisibles. L'enregistrement écrit la nouvelle liste de relecteurs. Un ancien modèle explicite devient jusqu'à trois choix de relecteurs. Au démarrage du démon, une ancienne sélection Auto est mise à niveau une seule fois après la découverte des capacités et enregistrée sous forme de lignes de relecteurs choisis, ou sous forme de liste vide lorsqu'aucun modèle ne convient.
 
@@ -506,7 +506,7 @@ L'ancienne clé `[mailbox] enabled` se charge toujours silencieusement ;
 l'enregistrement écrit `[github.watch] enabled`.
 
 `interval_seconds` contrôle l'intervalle d'interrogation, et `api_base` choisit
-le point de terminaison de l'API GitHub.
+l'endpoint de l'API GitHub.
 
 `mj new --no-github-events` empêche la surveillance GitHub d'enregistrer la
 session comme destinataire des remises. Les sous-agents héritent de l'option.
@@ -1111,7 +1111,7 @@ Pour les projets Autoconf, exécutez `mbx exec ./configure` afin que la
 configuration enregistre les lanceurs de compilateur mis en cache avant
 d'exécuter `make`.
 Chaque session copie l'exécutable de l'hôte sous le nom `mbx` dans son propre
-répertoire de worker, et le conteneur prend un instantané de la configuration
+répertoire de worker, et le conteneur prend un snapshot de la configuration
 mbx de l'hôte dans son propre répertoire de contrôle ; le montage du cache
 partagé ne contient ni l'un ni l'autre. Mjolnir vérifie la copie dans le conteneur avant d'ajouter ses
 lanceurs marqués Cargo et `mbx`. Les deux sont actualisés lorsque le worker de
@@ -1171,10 +1171,10 @@ memory = "24GiB"
 
 | Champ | Type TOML | Obligatoire | Par défaut | Validation et comportement |
 | --- | --- | --- | --- | --- |
-| `scheduler.cpus` | entier | non | non défini (mbx utilise les CPU logiques qui lui sont visibles) | Doit être un entier positif. Définit le pool d'autorisations de compilation à l'échelle de la machine, partagé par toutes les compilations. |
+| `scheduler.cpus` | entier | non | non défini (mbx utilise les CPU logiques qui lui sont visibles) | Doit être un entier positif. Définit le pool d'autorisations de compilation à l'échelle de la machine, partagé par tous les builds. |
 | `scheduler.memory` | chaîne | non | non défini (mbx utilise 85 % de la mémoire détectée, dans la limite d'une contrainte cgroup Linux) | Une taille mbx comme `24GiB`, `24GB` ou `1.5GiB`, ou `none` pour désactiver la pondération par la mémoire. Il s'agit d'un budget d'admission partagé pour les compilations, et non d'un plafond de mémoire strict. |
 
-mbx partage ce pool entre les compilations indépendantes de la machine. Le
+mbx partage ce pool entre les builds indépendants de la machine. Le
 travail du compilateur utilise des autorisations selon sa demande de mémoire
 estimée, de sorte qu'une compilation peut utiliser plus d'une autorisation.
 Configurez les valeurs du planificateur dans la configuration mbx de l'hôte ;
@@ -1333,7 +1333,7 @@ Comportement des politiques de téléchargement :
 
 - `auto` démarre à partir d'une image existante et ne la télécharge qu'en cas
   d'absence. Le démon actualise en arrière-plan les tags mobiles éligibles pour Podman, Docker et Apple container.
-  Les tags versionnés, les références par condensé et les images locales restent
+  Les tags versionnés, les références par digest et les images locales restent
   épinglés ou en cache.
   Apple container résout `auto` pendant le provisionnement.
 - `always` et `newer` demandent une actualisation au lancement ; Docker traite

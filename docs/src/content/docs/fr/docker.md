@@ -90,7 +90,7 @@ couche du conteneur, des montages temporaires en copie sur écriture, des conten
 des paramètres de moteur non pris en charge produisent un refus de préservation avant l'arrêt du
 worker. En particulier, une session Docker par défaut dont l'espace de travail se trouve dans la
 couche du conteneur ne peut pas utiliser cette voie de mise à niveau. Les conteneurs Apple ne sont pas pris en charge.
-Il n'existe pas de solution de repli destructrice.
+Il n'existe pas de repli destructeur.
 
 Prévisualisez et mettez en file d'attente via la CLI :
 
@@ -104,9 +104,9 @@ La valeur par défaut `pull_policy = "auto"` lance avec `docker run --pull=missi
 session démarre donc à partir de l'image en cache. Le démon maintient plutôt à jour les images
 `:latest` distantes : une fois par heure, il exécute `docker pull` puis
 `docker image prune -f` pour chacune de ces images. Les tags versionnés, les noms locaux et les
-références épinglées par condensé restent en cache. Docker n'a pas d'option `--pull=newer` :
+références épinglées par digest restent en cache. Docker n'a pas d'option `--pull=newer` :
 Mjolnir associe donc un `newer` et un `always` explicites à `docker run --pull=always` :
-Docker vérifie le condensé du manifeste dans le registre et réutilise les couches inchangées.
+Docker vérifie le digest du manifeste dans le registre et réutilise les couches inchangées.
 `missing` et `never` correspondent directement aux politiques d'exécution Docker du même nom.
 
 ## Répertoires attachés en écriture
@@ -197,9 +197,9 @@ Colima avant de pouvoir être attachés. Résolvez chaque résultat `fixable` av
 ## Cache de clones Git et récupération
 
 Les cibles Docker utilisent le même cache de clones Git de l'hôte que les cibles Podman locales. Pour
-Docker sur une machine SSH, ce cache se trouve sur l'hôte SSH. Mjolnir monte en lecture seule un instantané
+Docker sur une machine SSH, ce cache se trouve sur l'hôte SSH. Mjolnir monte en lecture seule un snapshot
 de session, laisse le clone situé dans le conteneur emprunter ses objets, et se rabat sur un
-clone réseau normal si la préparation du cache échoue. Les instantanés de session sont supprimés
+clone réseau normal si la préparation du cache échoue. Les snapshots de session sont supprimés
 après le conteneur qui les détient.
 
 Si Mjolnir se termine alors qu'un conteneur survit, `mj recover scan` trouve les conteneurs Docker

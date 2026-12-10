@@ -75,10 +75,10 @@ privé distinct, adossé au disque, sur `/tmp`. Le répertoire parent `/workspac
 reste sur la couche overlay inscriptible du conteneur ; les anciennes sessions dont
 l'espace de travail enregistré est `/workspace` conservent cet emplacement de montage. `/tmp` a le mode
 1777 et son contenu est exclu des points de contrôle. Chaque session reçoit un volume
-différent : des compilations simultanées ne partagent donc jamais un répertoire cible Cargo. À l'arrêt,
+différent : des builds simultanés ne partagent donc jamais un répertoire cible Cargo. À l'arrêt,
 Mjolnir prend et vérifie d'abord le point de contrôle, arrête exactement ce conteneur, et
 marque la session comme arrêtée. Il supprime ensuite le conteneur, les volumes de l'espace de travail et temporaire, et
-l'instantané du cache Git, dans une opération d'arrière-plan supervisée. Une suppression lente du stockage
+le snapshot du cache Git, dans une opération d'arrière-plan supervisée. Une suppression lente du stockage
 ne maintient donc pas la session logiquement en cours d'exécution, et l'étape de nettoyage en cours
 reste visible. Aucun service supplémentaire sur l'hôte ni aucun outil auxiliaire privilégié n'est nécessaire
 pour ce comportement par défaut.
@@ -112,7 +112,7 @@ couche du conteneur ne peut pas utiliser cette voie de mise à niveau. Les conte
 Les bacs à sable Nitro (`kind = "nitro"`) sont pris en charge : le disque racine du bac à sable est
 remplacé sur place par un clone de la nouvelle image, ses volumes d'espace de travail et `/tmp`
 sont conservés, et l'ancien disque racine reste sur l'hôte jusqu'à ce que le nouveau worker
-soit prêt. Il n'existe pas de solution de repli destructrice.
+soit prêt. Il n'existe pas de repli destructeur.
 
 Prévisualisez et mettez en file d'attente via la CLI :
 
@@ -134,8 +134,8 @@ workspace_storage = { kind = "container-layer" }
 
 Le mode couche du conteneur existe pour la compatibilité ; `/tmp` reçoit toujours un stockage
 temporaire natif. Il fait supprimer par `podman rm`
-toute l'arborescence de l'espace de travail et peut donc rendre le nettoyage lent après de grosses
-compilations.
+toute l'arborescence de l'espace de travail et peut donc rendre le nettoyage lent après de gros
+builds.
 
 ### Stockage d'espace de travail facultatif géré par l'hôte
 
@@ -165,7 +165,7 @@ pendant un lancement, le démon exécute `podman pull` pour chaque image `:lates
 une fois par heure, puis `podman image prune -f`, ce qui garde à jour les tags mobiles en cache
 et supprime les couches orphelines. Le premier lancement attend tout de même si l'image n'a pas
 été téléchargée. Les tags versionnés et
-locaux restent en cache, et une image épinglée par condensé n'est jamais remplacée. Définissez `pull_policy`
+locaux restent en cache, et une image épinglée par digest n'est jamais remplacée. Définissez `pull_policy`
 sur `always`, `newer`, `missing` ou `never` pour remplacer cette déduction ; `always`
 et `newer` téléchargent aussi pendant le lancement. La politique `newer` de Podman conserve une
 image en cache lorsque son registre est temporairement indisponible.
@@ -179,23 +179,23 @@ politique `always` ou `newer` explicite.
 
 Pour les bundles adossés à GitHub, Mjolnir conserve des miroirs d'objets bare sous
 `~/.cache/mjolnir/git/mirrors` sur l'hôte Podman. Un lancement actualise le miroir,
-crée un instantané local propre à la session sous `~/.cache/mjolnir/git/sessions`,
-et ne monte que cet instantané, en lecture seule, dans le conteneur. Le clone normal
+crée un snapshot local propre à la session sous `~/.cache/mjolnir/git/sessions`,
+et ne monte que ce snapshot, en lecture seule, dans le conteneur. Le clone normal
 l'utilise ensuite comme référence d'objets Git, ce qui évite de télécharger les objets à répétition
 tout en préservant le comportement de la copie de travail de l'image. Les fichiers d'objets Git sont
-immuables : les instantanés locaux peuvent donc les partager par liens physiques ; ni les reflinks
+immuables : les snapshots locaux peuvent donc les partager par liens physiques ; ni les reflinks
 du système de fichiers ni des autorisations ZFS ne sont nécessaires.
 
 Les lancements simultanés partagent une actualisation de miroir qui se chevauche. Chaque lancement épingle son
-propre instantané local avant de libérer le verrou du miroir, puis construit indépendamment tout
-bundle à historique limité et définit les autorisations de l'instantané. Un bundle
+propre snapshot local avant de libérer le verrou du miroir, puis construit indépendamment tout
+bundle à historique limité et définit les autorisations du snapshot. Un bundle
 lent ne bloque pas les autres lancements, et l'éviction du cache ne peut pas supprimer d'objets
-d'un instantané déjà en préparation.
+d'un snapshot déjà en préparation.
 
 Le cache est opportuniste. L'absence de Git sur l'hôte, un problème d'authentification ou un
 échec de préparation du cache produit un avis de lancement et se rabat sur le
 clone ordinaire dans le conteneur. Un premier défaut de cache télécharge tout de même le miroir
-complet ; les lancements suivants ne récupèrent que les mises à jour. Mjolnir supprime les instantanés de session après
+complet ; les lancements suivants ne récupèrent que les mises à jour. Mjolnir supprime les snapshots de session après
 le conteneur qui les détient et élague les miroirs inutilisés depuis 30 jours, puis applique un
 plafond souple LRU de 20 Gio. Les répertoires du cache sont privés pour l'utilisateur
 Podman, car ils peuvent conserver des objets provenant de dépôts privés. Vous pouvez

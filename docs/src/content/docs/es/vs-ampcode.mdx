@@ -98,13 +98,13 @@ DeepSeek que tienes como un único grupo ([Uso y cuota](/es/usage-and-quota/)):
   de consumo de cada cuenta, e inicia el trabajo nuevo en la que está en mejor estado.
 - **Traslado automático en las paradas por cuota:** cuando una sesión alcanza un límite de suscripción,
   se mueve sin cambiar de host a otra cuenta del mismo harness, conservando su contenedor,
-  sus archivos y su conversación. Si no hay ninguna cuenta libre, se reanuda después del restablecimiento.
+  sus archivos y su conversación. Si no hay ninguna cuenta libre, se reanuda después del reinicio.
 - **Funciones de subagente:** los hijos son `straightforward` (un modelo más barato para
   trabajo acotado como compilaciones, pruebas y ediciones mecánicas) o `subtle` (un
   modelo de frontera para diseño y cambios en varios archivos), y cada uno va a la
   cuenta que tenga más cuota. En nuestras pruebas comparativas,
   [dejar que Opus dirija subagentes más baratos de otros proveedores](https://blog.slopcop.com/a-cheapskates-guide-to-coding-with-expensive-models/)
-  redujo el gasto alrededor de un 60% sin pérdida de calidad, a costa de aproximadamente el doble de
+  redujo el gasto alrededor de un 60 % sin pérdida de calidad, a costa de aproximadamente el doble de
   tiempo real en las tareas delegadas.
 
 ### 4. Quieres mover el trabajo entre máquinas
@@ -167,7 +167,7 @@ Mjolnir integra la revisión en el bucle del agente ([Revisión de código](/es/
   de modelos distinta compruebe el código del autor.
 - **Resultados medidos:** en [nuestra prueba comparativa de 70 diffs](https://blog.slopcop.com/sol-6-2-is-god-tier-at-code-review/),
   Sol 6.2/medium + Terra 6.1/xhigh en Mjolnir obtuvo 222 hallazgos confirmados por
-  $0.28 en 111 segundos, frente a los 117 por $1.00 en 147 segundos de Greptile.
+  $0,28 en 111 segundos, frente a los 117 por $1,00 en 147 segundos de Greptile.
 - **Obligatoria antes del push:** los agentes reciben `request_review`, `override_review` y
   `set_baseline` a través del servidor MCP `mj-review`, y el hook pre-push de Git de Mjolnir
   rechaza los commits sin revisar, con exenciones automáticas para los cambios que son solo

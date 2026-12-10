@@ -101,7 +101,7 @@ DeepSeek que vous possédez comme un seul pool ([Utilisation et quota](/fr/usage
   est déplacée sur place vers un autre compte du même harness, en conservant son conteneur,
   ses fichiers et sa conversation. Si aucun compte n'est libre, elle reprend après la réinitialisation.
 - **Rôles de sous-agents :** les enfants sont `straightforward` (un modèle moins cher pour un travail
-  délimité comme les compilations, les tests et les modifications mécaniques) ou `subtle` (un
+  délimité comme les builds, les tests et les modifications mécaniques) ou `subtle` (un
   modèle de pointe pour la conception et les modifications sur plusieurs fichiers), et chacun va vers le
   compte qui a le plus de quota. Dans nos benchmarks,
   [laisser Opus piloter des sous-agents moins chers d'autres fournisseurs](https://blog.slopcop.com/a-cheapskates-guide-to-coding-with-expensive-models/)
@@ -115,7 +115,7 @@ orb à un autre — un autre fournisseur ou une autre taille — en emportant le
 et un dossier de sauvegarde.
 
 Mjolnir déplace n'importe quelle session entre tous les hôtes que vous rattachez — votre ordinateur portable, des machines
-de compilation SSH, des instances EC2, des conteneurs locaux ou distants
+de build SSH, des instances EC2, des conteneurs locaux ou distants
 ([Durabilité et récupération](/fr/durability/)) :
 
 - **Déplacement entre hôtes :** Mjolnir enregistre un point de contrôle de l'état Git de la session et de la

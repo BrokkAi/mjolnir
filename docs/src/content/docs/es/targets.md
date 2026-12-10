@@ -427,7 +427,7 @@ contiene el historial que el archivo necesita.
 Una sesión local puede moverse o reanudarse en sentido contrario, en un destino
 aislado, cuando su copia de trabajo es una copia de trabajo de Git completa en
 esta máquina con un remoto de red (`https` o `ssh`). El destino clona ese remoto
-y los commits sin push, los archivos preparados, no preparados y sin seguimiento
+y los commits sin push, los archivos preparados, sin preparar y sin seguimiento
 de la sesión se restauran sobre el clon. Una copia de trabajo sin remoto de red
 solo puede usarse con bare: agrega un remoto (`git remote add
 origin <url>`) o sigue reanudando en un destino bare. Un subdirectorio de una
@@ -480,7 +480,7 @@ Los valores `cpus` y `memory` de un destino de contenedor son valores de reserva
 del backend para las solicitudes de inicio que no aportan una asignación
 por sesión. El asistente del terminal no parte de ellos: empieza con el tamaño
 recordado para ese host físico o con una base de 4 CPU y 8 GiB. Marcar
-**Guardar como tamaño predeterminado** en una sesión nueva convierte la elección
+**Guardar como dimensionamiento predeterminado** en una sesión nueva convierte la elección
 de esa sesión en el tamaño recordado para el host. El tamaño mínimo aceptado es
 de 2 CPU y 4 GiB. La elección por sesión prevalece sobre el valor de reserva.
 Más adelante, **Configuración del contenedor** edita la misma asignación en CPU
