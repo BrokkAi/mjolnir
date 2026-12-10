@@ -1039,6 +1039,37 @@ func TestCanonicalRenderRepairsPlantedLinkAndExtraFile(t *testing.T) {
 	}
 }
 
+func TestCanonicalRenderRejectsInvalidPlanningPaths(t *testing.T) {
+	paths := []string{"", "../note.md", string(filepath.Separator)}
+	if runtime.GOOS == "windows" {
+		paths = append(paths, "C:notes.md", "C:/notes.md", "C:")
+	}
+	for _, relative := range paths {
+		t.Run(relative, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "view")
+			prepared := PreparedMemoryTree{files: map[string]string{relative: "note"}}
+			if err := prepared.Render(root, true); err == nil || !strings.Contains(err.Error(), "not a plain relative path below a confined directory") {
+				t.Fatalf("Render(%q) error = %v", relative, err)
+			}
+			if _, err := os.Stat(root); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("invalid path changed render root: %v", err)
+			}
+		})
+	}
+	if runtime.GOOS == "windows" {
+		for _, virtual := range []string{"/C:notes.md", "/C:/notes.md"} {
+			tree := memorySnapshotOf(map[string]string{virtual: "note"})
+			prepared, err := PrepareMemoryTree(&tree)
+			if err == nil {
+				err = prepared.Render(filepath.Join(t.TempDir(), "view"), true)
+			}
+			if err == nil {
+				t.Fatalf("virtual path %q was accepted", virtual)
+			}
+		}
+	}
+}
+
 func TestCanonicalRenderSealsNewIntermediateDirectories(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows does not use Unix directory modes")

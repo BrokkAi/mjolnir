@@ -2644,6 +2644,17 @@ type renderReconciler struct {
 // and a hidden name stays only at the root. Returns the rendered documents
 // (with stamps only for readOnly) and whether the view changed.
 func (p PreparedMemoryTree) reconcile(root string, readOnly bool, trusted map[string]renderedFile) (map[string]renderedFile, bool, error) {
+	// Check before deriving parents: on Windows a drive prefix is a volume,
+	// not a directory component, and cannot be passed to documentLocation.
+	for relative := range p.files {
+		components, err := normalComponents(relative)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(components) == 0 {
+			return nil, false, fmt.Errorf("%s is not a plain relative path below a confined directory", relative)
+		}
+	}
 	directory, err := ConfinedDirOpenRoot(root)
 	if err != nil {
 		return nil, false, err
