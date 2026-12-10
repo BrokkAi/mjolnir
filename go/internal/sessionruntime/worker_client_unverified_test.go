@@ -388,7 +388,8 @@ func TestRepairDesyncClassifiesAsVerificationForOlderBuild(t *testing.T) {
 	latestDigest := durable.OperationalState().LatestDigest
 	target := LeasedRelayTarget(root)
 
-	connect := func(build *string) error {
+	// acknowledged, when set, is the worker's retained boundary in Status.
+	connect := func(build *string, acknowledged uint64) error {
 		t.Helper()
 		controller, peerConn := bufferedDuplex(t)
 		relayClient := duplexRelayClient(controller, core.LeasedRelaySession)
@@ -420,6 +421,7 @@ func TestRepairDesyncClassifiesAsVerificationForOlderBuild(t *testing.T) {
 							Message:   "relay cursor is desynchronized",
 							Retryable: false,
 							Detail: core.RelayErrorDetailDesynchronized{
+								RequestedAfter:    request.Request.(core.RelayRequestAttach).AfterOrdinal,
 								EarliestAvailable: 2,
 								EarliestDigest:    latestDigest,
 							},
@@ -433,6 +435,12 @@ func TestRepairDesyncClassifiesAsVerificationForOlderBuild(t *testing.T) {
 					}
 				default:
 					response = durable.Handle(request)
+					if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk && acknowledged != 0 {
+						if status, isStatus := ok.Payload.(core.RelayResponsePayloadStatus); isStatus {
+							status.State.AcknowledgedThrough = acknowledged
+							response.Body = core.RelayResponseBodyOk{Payload: status}
+						}
+					}
 				}
 				if err := core.WriteRelayFrame(peerConn, response); err != nil {
 					return
@@ -444,7 +452,7 @@ func TestRepairDesyncClassifiesAsVerificationForOlderBuild(t *testing.T) {
 		return err
 	}
 
-	err = connect(&oldBuild)
+	err = connect(&oldBuild, 0)
 	failure, ok := RelayEventVerificationFailure(err)
 	if !ok {
 		t.Fatalf("older-build desync surviving repair must classify as verification: %v", err)
@@ -482,7 +490,7 @@ func TestRepairDesyncClassifiesAsVerificationForOlderBuild(t *testing.T) {
 	if err := store.SaveSession(&withCheckpoint); err != nil {
 		t.Fatal(err)
 	}
-	err = connect(&oldBuild)
+	err = connect(&oldBuild, 0)
 	if _, isVerification := RelayEventVerificationFailure(err); isVerification {
 		t.Fatalf("a local repair failure must keep the ordinary error: %v", err)
 	}
@@ -493,8 +501,20 @@ func TestRepairDesyncClassifiesAsVerificationForOlderBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The daemon's cursor (1) is within the worker's retained history, but
+	// the repair's own attach (from genesis) is behind it: that refusal is
+	// pruning, which a new worker cannot undo, so it keeps the ordinary
+	// error.
+	err = connect(&oldBuild, 1)
+	if _, isVerification := RelayEventVerificationFailure(err); isVerification {
+		t.Fatalf("a repair refused behind retained history must keep the ordinary error: %v", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "cannot catch up from ordinal 1") {
+		t.Fatalf("pruned repair error = %v, want the ordinary catch-up failure", err)
+	}
+
 	currentBuild := core.WorkerBuildID()
-	err = connect(&currentBuild)
+	err = connect(&currentBuild, 0)
 	if _, isVerification := RelayEventVerificationFailure(err); isVerification {
 		t.Fatalf("current-build desync must keep the ordinary error: %v", err)
 	}

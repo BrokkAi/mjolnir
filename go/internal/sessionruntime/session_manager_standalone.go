@@ -963,12 +963,19 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 // worker itself flagged. The flag travels on the detail, so the daemon
 // never infers unreadability from cursor arithmetic.
 func unreadableHistoryRefusal(err error) (core.RelayErrorDetailDesynchronized, bool) {
+	detail, ok := desynchronizedRefusal(err)
+	return detail, ok && detail.UnreadableHistory
+}
+
+// desynchronizedRefusal is the detail of the worker's Desynchronized
+// rejection in err's chain.
+func desynchronizedRefusal(err error) (core.RelayErrorDetailDesynchronized, bool) {
 	var rejected *RelayRejected
 	if !errors.As(err, &rejected) || !rejected.IsDesynchronized() {
 		return core.RelayErrorDetailDesynchronized{}, false
 	}
 	detail, ok := rejected.Err.Detail.(core.RelayErrorDetailDesynchronized)
-	return detail, ok && detail.UnreadableHistory
+	return detail, ok
 }
 
 // olderWorkerRefusal classifies err, a failure to catch up, as unverified
@@ -982,13 +989,17 @@ func unreadableHistoryRefusal(err error) (core.RelayErrorDetailDesynchronized, b
 // the ordinary error, so the classification cannot repeat. refusal must be
 // what the worker said (a repair's attach error, or catch-up's refusal
 // after a successful repair), never a local checkpoint or store failure.
-// ordinal is the first event the daemon could not get. No message text is
-// matched.
+// A refused cursor behind the worker's retained history is pruning, not
+// damage: a new worker inherits the same journal and cannot bring it back,
+// so that refusal keeps the ordinary error. ordinal is the first event the
+// daemon could not get. No message text is matched.
 func (s *StandaloneSession) olderWorkerRefusal(refusal error, ordinal uint64, err error) error {
-	if RelayDesynchronized(refusal) && !workerBuildIsCurrent(s.Client.WorkerBuild()) {
-		return &RelayEventVerificationError{Ordinal: ordinal, Err: err}
+	detail, desynchronized := desynchronizedRefusal(refusal)
+	if !desynchronized || workerBuildIsCurrent(s.Client.WorkerBuild()) ||
+		detail.RequestedAfter < s.Operational.Get().RetainedEventOrdinal() {
+		return err
 	}
-	return err
+	return &RelayEventVerificationError{Ordinal: ordinal, Err: err}
 }
 
 // skipUnreadableHistoryEvent tombstones the one event the worker refused
