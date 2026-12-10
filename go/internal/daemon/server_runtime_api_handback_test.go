@@ -159,6 +159,50 @@ func TestWorkerHandbackJournalIsAuthoritative(t *testing.T) {
 	if !kept.Answers("turn-4") || kept.Message != upgraded.Message {
 		t.Fatalf("journal after upgrade: %#v", journal)
 	}
+	// A replay of the old request keeps its accepted result even though the
+	// old daemon recorded at a different time from request creation.
+	replaySeed := core.SubagentHandback{CommandID: "turn-replay", Message: "same report", RecordedAtMs: 200}
+	if recorded, err := store.RecordSubagentHandback("child-1", &replaySeed); err != nil || !recorded {
+		t.Fatalf("seed replay: %v, %v", recorded, err)
+	}
+	replayTurn := "turn-replay"
+	replay := core.SubagentToolRequest{OriginatingCommandID: &replayTurn, RequestID: "request-replay", CreatedAtMs: 190, Action: core.SubagentToolActionHandback{Message: "same report"}}
+	if _, err := store.PrepareDelegation("child-1", store.PreparedDelegation{Request: replay, TurnTarget: &replayTurn}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DelegationDelivering("child-1", replay.RequestID); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := backend.executeSubagentToolDurableWithPeer(t.Context(), "child-1", replay, core.PeerEvidenceFromMailbox(false), nil)
+	if err != nil || replayed.result.IsError || !strings.Contains(replayed.result.Message, `"delivered": true`) {
+		t.Fatalf("replayed report: %#v, %v", replayed, err)
+	}
+	journal = session.view.Snapshot.Operational.Get().RecordedHandbacks
+	if got := journal[len(journal)-1]; got != replaySeed {
+		t.Fatalf("replay did not adopt stored report: %#v", got)
+	}
+
+	// If a local report reached the worker after an older daemon's write,
+	// the worker's report replaces both SQLite representations.
+	old := core.SubagentHandback{CommandID: "turn-conflict", Message: "old daemon", RecordedAtMs: 210}
+	if recorded, err := store.RecordSubagentHandback("child-1", &old); err != nil || !recorded {
+		t.Fatalf("seed conflict: %v, %v", recorded, err)
+	}
+	winnerAfterUpgrade := core.SubagentHandback{CommandID: "turn-conflict", Message: "worker winner", RecordedAtMs: 211}
+	operationalAfterUpgrade := session.view.Snapshot.Operational.Mut()
+	operationalAfterUpgrade.RecordedHandbacks = append(operationalAfterUpgrade.RecordedHandbacks, winnerAfterUpgrade)
+	settled, delivered, err := backend.handbackFromJournal(t.Context(), "child-1", true, &old)
+	if err != nil || !settled || delivered {
+		t.Fatalf("conflict: settled=%v delivered=%v err=%v", settled, delivered, err)
+	}
+	stored, err := store.LoadSubagentTurnHandback("child-1", old.CommandID)
+	if err != nil || stored == nil || *stored != winnerAfterUpgrade {
+		t.Fatalf("turn mirror: %#v, %v", stored, err)
+	}
+	report, err = store.LoadSubagentReport("child-1")
+	if err != nil || report.Handback == nil || *report.Handback != winnerAfterUpgrade {
+		t.Fatalf("latest mirror: %#v, %v", report, err)
+	}
 	// A submit whose acknowledgement was lost leaves the request unanswered,
 	// so its retry reads the outcome from the worker instead of a stored error.
 	origin := "turn-5"

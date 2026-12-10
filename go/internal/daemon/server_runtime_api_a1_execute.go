@@ -985,8 +985,8 @@ func (a *ApiBackend) handbackFromJournal(ctx context.Context, childID string, ma
 // The worker already kept it, so a failure only leaves the mirror missing,
 // and the retry writes it.
 func mirrorKeptHandback(ctx context.Context, childID string, kept *core.SubagentHandback) error {
-	if _, err := apiBlocking(ctx, "record sub-agent report", func() (bool, error) {
-		return store.RecordSubagentHandback(childID, kept)
+	if _, err := apiBlocking(ctx, "record sub-agent report", func() (struct{}, error) {
+		return struct{}{}, store.MirrorSubagentHandback(childID, kept)
 	}); err != nil {
 		return &handbackWorkerUnavailable{fmt.Errorf("Mjolnir could not store the report your worker kept yet: %w", err)}
 	}
@@ -1059,7 +1059,7 @@ func (a *ApiBackend) recordHandbackWithWorker(ctx context.Context, childID strin
 		if err != nil {
 			return false, unreachable(err)
 		}
-		if submitted == nil || sameHandback(submitted, handback) {
+		if submitted == nil {
 			submitted = handback
 		}
 		if _, err := handle.Submit(ctx, "handback-"+requestID, core.RelayCommandRecordLocalHandback{Handback: core.DeepClone(*submitted)}); err != nil {
@@ -1107,7 +1107,7 @@ func keptHandback(handle *client.SessionHandle, commandID string) *core.Subagent
 // report. A stored report carries its turn's root command ID, so the turn is
 // matched by the caller and only the report itself is compared here.
 func sameHandback(a, b *core.SubagentHandback) bool {
-	return a.Message == b.Message && a.RecordedAtMs == b.RecordedAtMs
+	return a.Message == b.Message
 }
 
 // handbackWorkerUnavailable is a handback whose outcome is not settled yet:

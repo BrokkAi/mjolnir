@@ -994,6 +994,45 @@ func recordSubagentHandbackTo(path string, childSessionID string, handback *core
 	return inserted, nil
 }
 
+// MirrorSubagentHandback makes the worker journal's settled report authoritative
+// in both the per-turn row and the latest-report projection.
+func MirrorSubagentHandback(childSessionID string, handback *core.SubagentHandback) error {
+	copy := *handback
+	_, err := submitDatabaseWrite("mirror_subagent_handback", func(connection *Connection) (struct{}, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		inserted, err := insertSubagentHandbackIn(tx, childSessionID, &copy)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if !inserted {
+			root := core.CarriedCommand(copy.CommandID)
+			if _, err := tx.Exec(`INSERT INTO subagent_turn_handbacks(session_id,root_command_id,message,recorded_at_ms) VALUES (?1,?2,?3,?4)
+				ON CONFLICT(session_id,root_command_id) DO UPDATE SET message=excluded.message, recorded_at_ms=excluded.recorded_at_ms`, childSessionID, root, copy.Message, copy.RecordedAtMs); err != nil {
+				return struct{}{}, err
+			}
+			var latest *string
+			err := tx.QueryRow("SELECT handback_command_id FROM subagent_handbacks WHERE child_session_id=?1", childSessionID).Scan(&latest)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return struct{}{}, err
+			}
+			if latest != nil && core.CarriedCommand(*latest) == root {
+				if _, err := tx.Exec("UPDATE subagent_handbacks SET handback_command_id=?2, handback_message=?3, handback_recorded_at_ms=?4 WHERE child_session_id=?1", childSessionID, copy.CommandID, copy.Message, copy.RecordedAtMs); err != nil {
+					return struct{}{}, err
+				}
+			}
+		}
+		return struct{}{}, tx.Commit()
+	})
+	if err == nil {
+		NotifyReportTargetChanged(childSessionID)
+	}
+	return err
+}
+
 // LoadSubagentTurnHandback is the report SQLite holds for the carried turn
 // commandID names, or nil when none is recorded. It reads the turn's own row
 // by its key and falls back to the legacy latest-report row, as turnHandbacks
