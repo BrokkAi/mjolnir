@@ -35,6 +35,10 @@ type SessionRowsRendered struct {
 // action row when nothing waits; see [DashboardState.prioritySidebarRows].
 const priorityRowHeight = 1
 
+// priorityRowSpacing is the blank row separating the pinned Priority row(s)
+// from the project lists below when space permits.
+const priorityRowSpacing = 1
+
 // paneSizeControlsWidthWithMaximum is the width of the three size controls.
 // Rust's PANE_SIZE_CONTROLS_WIDTH; renamed because its camelCase form is the
 // function paneSizeControlsWidth.
@@ -1209,10 +1213,10 @@ func (l *SessionsLayout) minimizedContentHeight() int {
 	return total
 }
 
-// contentHeight is the content rows the full form wants, including actions
-// and excluding its border.
+// contentHeight is the content rows the full form wants, including actions,
+// the pinned Priority row(s) with trailing spacing, and excluding its border.
 func (l *SessionsLayout) contentHeight(priorityRows int) int {
-	total := sessionActionsHeight + priorityRows
+	total := sessionActionsHeight + priorityRows + priorityRowSpacing
 	for _, height := range l.fullHeights {
 		total = min(total+min(height, math.MaxUint16), math.MaxUint16)
 	}
@@ -1458,15 +1462,29 @@ func attentionBadge(level AttentionLevel, count int, ok bool) *chat.Span {
 
 // sessionsMinimumHeight is the minimum outer pane height (including borders)
 // needed to show the action bar, optional sync line, priorityRows Priority
-// rows, and the first list item (project heading plus clickable session title
-// when sessions exist, else one empty-state row). Shared by combined layout's
-// sessionsFloor and renderSessions's Priority detail collapse check.
-func sessionsMinimumHeight(priorityRows int, hasSyncLine bool, hasSessions bool) int {
+// rows, trailing spacing, and the first list item (project heading plus
+// clickable session title when sessions exist, else one empty-state row).
+// Shared by combined layout's sessionsFloor and priorityHeaderLayout.
+func sessionsMinimumHeight(priorityRows, spacing int, hasSyncLine, hasSessions bool) int {
 	minListRows := 1
 	if hasSessions {
 		minListRows = 2
 	}
-	return 2 + sessionActionsHeight + combinedFlag(hasSyncLine) + priorityRows + minListRows
+	return 2 + sessionActionsHeight + combinedFlag(hasSyncLine) + priorityRows + spacing + minListRows
+}
+
+// priorityHeaderLayout decides how many Priority rows and trailing blank
+// spacing rows fit in a Sessions pane of outer height areaHeight while keeping
+// the first list item visible. The blank row yields before the second Priority
+// detail row, and both yield before the clickable session row.
+func priorityHeaderLayout(areaHeight, priorityRows int, hasSyncLine, hasSessions bool) (drawnRows, spacing int) {
+	if areaHeight >= sessionsMinimumHeight(priorityRows, priorityRowSpacing, hasSyncLine, hasSessions) {
+		return priorityRows, priorityRowSpacing
+	}
+	if areaHeight >= sessionsMinimumHeight(priorityRows, 0, hasSyncLine, hasSessions) {
+		return priorityRows, 0
+	}
+	return priorityRowHeight, 0
 }
 
 // renderSessions draws the Sessions pane from the frame's layout of it, and
@@ -1484,12 +1502,9 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if hasSyncLine {
 		headerHeight++
 	}
-	priorityRows := dashboard.prioritySidebarHeight()
-	if priorityRows > priorityRowHeight && area.Dy() < sessionsMinimumHeight(priorityRows, hasSyncLine, len(layout.shapes) > 0) {
-		priorityRows = priorityRowHeight
-	}
+	priorityRows, priorityGap := priorityHeaderLayout(area.Dy(), dashboard.prioritySidebarHeight(), hasSyncLine, len(layout.shapes) > 0)
 	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRows))
-	headerHeight += priorityRows
+	headerHeight += priorityRows + priorityGap
 	rowsArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), max(content.Dy()-headerHeight, 0))
 	// Rust debug-asserts here that layout.width == content.Dx(): the
 	// Sessions layout must be made for this width.

@@ -5,12 +5,12 @@
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
 │○ Priority           │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
-│hel ───────────────  │ sub-agents.                                                                                  │                     │
-│› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │ Maximum concurrent children       8                                                          │                     │
-│  │ No messages yet  │   Primary and orchestrator        0 entries  ›                                               │                     │
-│  │                  │   Straightforward                 0 entries  ›                                               │                     │
-│                     │   Subtle                          0 entries  ›                                               │                     │
+│                     │ sub-agents.                                                                                  │                     │
+│hel ───────────────  │                                                                                              │                     │
+│› ■ ACP pretty name  │ Maximum concurrent children       8                                                          │                     │
+│  Stopped  podman    │   Primary and orchestrator        0 entries  ›                                               │                     │
+│  │ No messages yet  │   Straightforward                 0 entries  ›                                               │                     │
+│  │                  │   Subtle                          0 entries  ›                                               │                     │
 │                     │   Oracle                          0 entries  ›                                               │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -47,12 +47,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Straightforward                                                      │                     │
 │○ Priority           │ Work with a clear method. Add one or more (model, effort) pairs.                             │                     │
-│hel ───────────────  │                                                                                              │                     │
-│› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │     Model                                   Effort                                     Add   │                     │
-│  │ No messages yet  │   1 Select a model ▾                        —                              Remove            │                     │
-│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
+│hel ───────────────  │                                                                                              │                     │
+│› ■ ACP pretty name  │     Model                                   Effort                                     Add   │                     │
+│  Stopped  podman    │   1 Select a model ▾                        —                              Remove            │                     │
+│  │ No messages yet  │                                                                                              │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -89,12 +89,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Straightforward                                                      │                     │
 │○ Priority           │ Work with a clear method. Add one or more (model, effort) pairs.                             │                     │
-│hel ───────────────  │                                                                                              │                     │
-│› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │     Model                                   Effort                                     Add   │                     │
-│  │ No messages yet  │   1 shared ▾                                high ▾                         Remove            │                     │
-│  │                  │   2 smarter ▾                               Default (Harness default) ▾    Remove            │                     │
 │                     │                                                                                              │                     │
+│hel ───────────────  │                                                                                              │                     │
+│› ■ ACP pretty name  │     Model                                   Effort                                     Add   │                     │
+│  Stopped  podman    │   1 shared ▾                                high ▾                         Remove            │                     │
+│  │ No messages yet  │   2 smarter ▾                               Default (Harness default) ▾    Remove            │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -131,12 +131,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Subtle                                                               │                     │
 │○ Priority           │ Optional. Work needing judgment. Use a smarter model or higher effort than Straightforward.  │                     │
-│hel ───────────────  │                                                                                              │                     │
-│› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │     Model                                   Effort                                     Add   │                     │
-│  │ No messages yet  │   1 smarter ▾                               high ▾                         Remove            │                     │
-│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
+│hel ───────────────  │                                                                                              │                     │
+│› ■ ACP pretty name  │     Model                                   Effort                                     Add   │                     │
+│  Stopped  podman    │   1 smarter ▾                               high ▾                         Remove            │                     │
+│  │ No messages yet  │                                                                                              │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -173,12 +173,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Oracle                                                               │                     │
 │○ Priority           │ For read-only tricky questions that the primary agent isn't sure about.                      │                     │
-│hel ───────────────  │                                                                                              │                     │
-│› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │     Model                                   Effort                                     Add   │                     │
-│  │ No messages yet  │   1 smarter ▾                               high ▾                         Remove            │                     │
-│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
+│hel ───────────────  │                                                                                              │                     │
+│› ■ ACP pretty name  │     Model                                   Effort                                     Add   │                     │
+│  Stopped  podman    │   1 smarter ▾                               high ▾                         Remove            │                     │
+│  │ No messages yet  │                                                                                              │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -215,12 +215,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
 │○ Priority           │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
-│hel ───────────────  │ sub-agents.                                                                                  │                     │
-│› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │ Maximum concurrent children       8                                                          │                     │
-│  │ No messages yet  │   Primary and orchestrator        0 entries  ›                                               │                     │
-│  │                  │   Straightforward                 0 entries  ›                                               │                     │
-│                     │   Subtle                          1 entry  ›                                                 │                     │
+│                     │ sub-agents.                                                                                  │                     │
+│hel ───────────────  │                                                                                              │                     │
+│› ■ ACP pretty name  │ Maximum concurrent children       8                                                          │                     │
+│  Stopped  podman    │   Primary and orchestrator        0 entries  ›                                               │                     │
+│  │ No messages yet  │   Straightforward                 0 entries  ›                                               │                     │
+│  │                  │   Subtle                          1 entry  ›                                                 │                     │
 │                     │   Oracle                          1 entry  ›                                                 │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -257,12 +257,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents                                                                        │                     │
 │○ Priority           │ Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir   │                     │
-│hel ───────────────  │ sub-agents.                                                                                  │                     │
-│› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │ Maximum concurrent children       8                                                          │                     │
-│  │ No messages yet  │   Primary and orchestrator        0 entries  ›                                               │                     │
-│  │                  │   Straightforward                 0 entries  ›                                               │                     │
-│                     │   Subtle                          1 entry  ›                                                 │                     │
+│                     │ sub-agents.                                                                                  │                     │
+│hel ───────────────  │                                                                                              │                     │
+│› ■ ACP pretty name  │ Maximum concurrent children       8                                                          │                     │
+│  Stopped  podman    │   Primary and orchestrator        0 entries  ›                                               │                     │
+│  │ No messages yet  │   Straightforward                 0 entries  ›                                               │                     │
+│  │                  │   Subtle                          1 entry  ›                                                 │                     │
 │                     │   Oracle                          1 entry  ›                                                 │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │

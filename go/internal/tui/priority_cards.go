@@ -15,9 +15,11 @@ import (
 )
 
 // addDecisionCard lays out a Decision Card: header, everything it says, a
-// status row, its own quick reply and its buttons. It returns the quick reply's
-// row.
-func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry *NotificationEntry, active bool) int {
+// status row, its own quick reply and its buttons. When chained is true
+// (immediately following another card from the same session in Activity), the
+// repeated workspace and session title are omitted from the header. It returns
+// the quick reply's row.
+func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry *NotificationEntry, active, chained bool) int {
 	dashboard := c.dashboard
 	state := &dashboard.notifications.decisions
 	state.ensure()
@@ -27,7 +29,7 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		palette := chat.ThemePalette()
-		// Header: badge, where it is from, how old it is, and the live state.
+		// Header: badge, where it is from (unless chained), how old it is, and the live state.
 		workspace := entry.project
 		if session := dashboard.state.Get().Sessions.GetShared(card.SessionID); session != nil {
 			workspace = dashboard.workspaceDisplayName(session.WorkspaceID)
@@ -51,10 +53,18 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 				where = filepath.Base(card.ReviewRoot) + " · " + workspace
 			}
 		}
+		age := decisionAge(c.now.UnixMilli(), card.CreatedAtMs)
+		meta := fmt.Sprintf(" %s · %s · %s", where, entry.title, age)
+		if chained {
+			if card.IsReviewCheckin() && card.ReviewRoot != "" {
+				meta = fmt.Sprintf(" %s · %s", filepath.Base(card.ReviewRoot), age)
+			} else {
+				meta = " " + age
+			}
+		}
 		left := chat.LineFrom(
 			chat.StyledSpan(badge, chat.FocusControl()),
-			chat.StyledSpan(fmt.Sprintf(" %s · %s · %s", where, entry.title, decisionAge(c.now.UnixMilli(), card.CreatedAtMs)),
-				chat.Style{}.Foreground(palette.Secondary).Add(chat.ModifierBold)),
+			chat.StyledSpan(meta, chat.Style{}.Foreground(palette.Secondary).Add(chat.ModifierBold)),
 		)
 		leftWidth := max(row.Dx()-statusWidth, 0)
 		area := uv.Rect(row.Min.X, row.Min.Y, leftWidth, 1)
@@ -207,9 +217,11 @@ func (c *streamContext) notificationCardText(entry *NotificationEntry, active, i
 }
 
 // addNotificationCard lays out an ordinary card: header, message (or the form
-// when it is the active card's and fits), quick reply and buttons. It returns
-// the quick reply's row, or -1.
-func (c *streamContext) addNotificationCard(stream *priorityStream, index int, entry *NotificationEntry, active bool) int {
+// when it is the active card's and fits), quick reply and buttons. When chained
+// is true (immediately following another card from the same session in
+// Activity), the repeated session title and project are omitted from the
+// header. It returns the quick reply's row, or -1.
+func (c *streamContext) addNotificationCard(stream *priorityStream, index int, entry *NotificationEntry, active, chained bool) int {
 	dashboard := c.dashboard
 	cardControl := c.cardControl(entry)
 	sessionID := dashboard.notificationDestination(entry)
@@ -226,7 +238,11 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 			}
 			age = fmt.Sprintf("%ds ago", elapsed)
 		}
-		header := chat.RawLine(fmt.Sprintf("%s %s · %s · %s", entry.marker(), entry.title, entry.project, age))
+		headerText := fmt.Sprintf("%s %s · %s · %s", entry.marker(), entry.title, entry.project, age)
+		if chained {
+			headerText = fmt.Sprintf("%s %s", entry.marker(), age)
+		}
+		header := chat.RawLine(headerText)
 		headerWidth := c.drawMessageNavigation(frame, row, entry, active && c.focused, header.Width())
 		area := uv.Rect(row.Min.X, row.Min.Y, headerWidth, 1)
 		if headerWidth > 0 {

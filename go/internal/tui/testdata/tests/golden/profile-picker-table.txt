@@ -5,12 +5,12 @@
 ╭ Sessions ─────  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │○ Priority       │   PROVIDER     PROFILE   WEEKLY      5H                                          │                 │
-│hel ───────────  │   ▸ ANTHROPIC  claude-1  refreshing                                              │                 │
-│› · ACP pretty   │   ▸ OPENAI     codex-1   refreshing                                              │                 │
+│                 │   ▸ ANTHROPIC  claude-1  refreshing                                              │                 │
+│hel ───────────  │   ▸ OPENAI     codex-1   refreshing                                              │                 │
+│› · ACP pretty   │                                                                                  │                 │
 │  Idle  podman   │                                                                                  │                 │
 │  │ No messages  │                                                                                  │                 │
 │  │              │                                                                                  │                 │
-│                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
@@ -37,12 +37,12 @@ action: None
 ╭ Sessions ─────  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │○ Priority       │   PROVIDER     PROFILE   WEEKLY      5H                                          │                 │
-│hel ───────────  │   ▾ ANTHROPIC  claude-1  refreshing                                              │                 │
-│› · ACP pretty   │                claude-1  refreshing                                              │                 │
-│  Idle  podman   │   ▸ OPENAI     codex-1   refreshing                                              │                 │
+│                 │   ▾ ANTHROPIC  claude-1  refreshing                                              │                 │
+│hel ───────────  │                claude-1  refreshing                                              │                 │
+│› · ACP pretty   │   ▸ OPENAI     codex-1   refreshing                                              │                 │
+│  Idle  podman   │                                                                                  │                 │
 │  │ No messages  │                                                                                  │                 │
 │  │              │                                                                                  │                 │
-│                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
@@ -68,12 +68,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ─────  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │○ Priority       │   PROVIDER     PROFILE   WEEKLY      5H                                          │                 │
-│hel ───────────  │   ▸ ANTHROPIC  claude-1  refreshing                                              │                 │
-│› · ACP pretty   │   ▸ OPENAI     codex-1   refreshing                                              │                 │
+│                 │   ▸ ANTHROPIC  claude-1  refreshing                                              │                 │
+│hel ───────────  │   ▸ OPENAI     codex-1   refreshing                                              │                 │
+│› · ACP pretty   │                                                                                  │                 │
 │  Idle  podman   │                                                                                  │                 │
 │  │ No messages  │                                                                                  │                 │
 │  │              │                                                                                  │                 │
-│                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
@@ -100,9 +100,9 @@ action: None
 ╭ Sessions ─────  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │○ Priority       │   PROVIDER     PROFILE   WEEKLY      5H                                          │                 │
-│No sessions yet  │   ▾ ANTHROPIC  claude-1  refreshing                                              │                 │
-│Create new work  │                claude-1  refreshing                                              │                 │
-│                 │   ▸ OPENAI     codex-1   refreshing                                              │                 │
+│                 │   ▾ ANTHROPIC  claude-1  refreshing                                              │                 │
+│No sessions yet  │                claude-1  refreshing                                              │                 │
+│Create new work  │   ▸ OPENAI     codex-1   refreshing                                              │                 │
 │                 │   ▾ MOONSHOT   kimi-1    refreshing                                              │                 │
 │                 │                kimi-1    refreshing                                              │                 │
 │                 │                                                                                  │                 │
@@ -132,12 +132,12 @@ action: None
 ╭ Sessions ─────  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │○ Priority       │   PROVIDER     PROFILE   WEEKLY      5H                                          │                 │
-│hel ───────────  │   ▾ ANTHROPIC  claude-1  63%         40%                                         │                 │
-│› · ACP pretty   │                claude-1  63%         40%                                         │                 │
-│  Idle  podman   │   ▸ OPENAI     codex-1   refreshing                                              │                 │
+│                 │   ▾ ANTHROPIC  claude-1  63%         40%                                         │                 │
+│hel ───────────  │                claude-1  63%         40%                                         │                 │
+│› · ACP pretty   │   ▸ OPENAI     codex-1   refreshing                                              │                 │
+│  Idle  podman   │                                                                                  │                 │
 │  │ No messages  │                                                                                  │                 │
 │  │              │                                                                                  │                 │
-│                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │  ───────────────╯
@@ -163,12 +163,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ─────  │                                                                                  │                 │
 │ Create   Open   │   PROFILE   HARNESS      WEEKLY      5H                                          │                 │
 │○ Priority       │   claude-1  Claude Code  refreshing      (lossy: text-only transcript)           │                 │
-│hel ───────────  │   codex-1   Codex        refreshing                                              │                 │
-│› ■ ACP pretty   │   codex-2   Codex        refreshing                                              │                 │
-│  Stopped  podm  │   kimi-1    Kimi Code    refreshing      (lossy: text-only transcript)           │                 │
-│  │ No messages  │                                                                                  │  ───────────────╯
-│  │              │ Same agent: the conversation continues natively.                                 │  ───────────────╮
-│                 │                                                                                  │                 │
+│                 │   codex-1   Codex        refreshing                                              │                 │
+│hel ───────────  │   codex-2   Codex        refreshing                                              │                 │
+│› ■ ACP pretty   │   kimi-1    Kimi Code    refreshing      (lossy: text-only transcript)           │                 │
+│  Stopped  podm  │                                                                                  │  ───────────────╯
+│  │ No messages  │ Same agent: the conversation continues natively.                                 │  ───────────────╮
+│  │              │                                                                                  │                 │
 │                 │                                                                                  │                 │
 │                 │                                                                                  │  ───────────────╯
 │                 │                                                                                  │  ──────── ▁   ▄ ╮
@@ -189,9 +189,9 @@ action: None
 ╭ Sessions ─────  ╭ × New session · 1/4 profile ─────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │○ Priority       │   PROVIDER     PROFILE   WEEKLY      5H                                          │                 │
-│No sessions yet  │   ▾ ANTHROPIC  claude-1  refreshing                                              │                 │
-│Create new work  │                claude-1  refreshing                                              │                 │
-│                 │   ▸ OPENAI     codex-1   refreshing                                              │                 │
+│                 │   ▾ ANTHROPIC  claude-1  refreshing                                              │                 │
+│No sessions yet  │                claude-1  refreshing                                              │                 │
+│Create new work  │   ▸ OPENAI     codex-1   refreshing                                              │                 │
 │                 │                                                                                  │                 │
 │                 │ kimi-1: Kimi Code is not installed here: /profiles/kimi does not exist and       │                 │
 │                 │ `kimi` is not on PATH. Install Kimi Code, or turn the profile off in Settings    │                 │

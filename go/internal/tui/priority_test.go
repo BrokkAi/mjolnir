@@ -1927,25 +1927,30 @@ func TestThePrioritySidebarDetailCutsOnlyTheTitle(t *testing.T) {
 }
 
 // When Sessions is squeezed to a short pane where a project heading plus one
-// session row needs both list rows, Priority collapses its second detail row
-// so a clickable session title hitbox stays visible.
+// session row needs both list rows, Priority drops its trailing blank row
+// first, then its second detail row, so a clickable session title hitbox stays
+// visible. With room to spare, a blank row separates Priority from the project
+// lists.
 func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
-	now := time.Now().UnixMilli()
+	now := decisionFixtureNow.UnixMilli()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", now-2*60*1000)})
 	layout := newSessionsLayout(dashboard, 38)
 	for _, tc := range []struct {
 		height         int
 		wantPriority   int
+		wantGap        int
 		wantSessionRow bool
 	}{
 		// 5-row pane (3 interior rows) only has 1 list row after action + 1-row Priority.
-		{5, 1, false},
+		{5, 1, 0, false},
 		// 6-row pane (4 interior rows) collapses Priority to 1 row so both the
 		// project heading and a clickable session title row fit.
-		{6, 1, true},
-		// 7-row pane (5 interior rows) fits action + 2-row Priority + heading + session row.
-		{7, 2, true},
+		{6, 1, 0, true},
+		// 7-row pane (5 interior rows) fits action + 2-row Priority + heading + session row without the blank gap.
+		{7, 2, 0, true},
+		// 8-row pane (6 interior rows) fits action + 2-row Priority + 1 blank row + heading + session row.
+		{8, 2, 1, true},
 	} {
 		area := uv.Rect(0, 0, 40, tc.height)
 		terminal := newRatatuiTestTerminal(40, tc.height)
@@ -1956,6 +1961,19 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 		if rendered.priorityRowArea == nil || rendered.priorityRowArea.Dy() != tc.wantPriority {
 			t.Fatalf("height %d: Priority area %v, want %d rows", tc.height, rendered.priorityRowArea, tc.wantPriority)
 		}
+		if len(rendered.projectHeadingAreas) == 0 {
+			t.Fatalf("height %d: Sessions pane left zero project headings", tc.height)
+		}
+		if gap := rendered.projectHeadingAreas[0].Second.Min.Y - rendered.priorityRowArea.Max.Y; gap != tc.wantGap {
+			t.Fatalf("height %d: gap between Priority (%v) and heading (%v) = %d, want %d",
+				tc.height, rendered.priorityRowArea, rendered.projectHeadingAreas[0].Second, gap, tc.wantGap)
+		}
+		if tc.wantGap == 1 {
+			blankRow := bufferLines(terminal.buffer)[rendered.priorityRowArea.Max.Y]
+			if strings.TrimSpace(strings.Trim(blankRow, "│")) != "" {
+				t.Fatalf("height %d: expected blank separator row between Priority and project list, got %q", tc.height, blankRow)
+			}
+		}
 		if tc.wantSessionRow && len(rendered.sessionRowAreas) == 0 {
 			t.Fatalf("height %d: Sessions pane left zero clickable session row hitboxes", tc.height)
 		}
@@ -1964,19 +1982,28 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 		}
 	}
 	// Combined layout: when Workspaces can spare a row above paneMinimum,
-	// sessionsFloor reserves all 7 rows so the 2-line Priority preview renders
-	// alongside the project heading and a clickable session row.
+	// sessionsFloor reserves all 8 rows so the 2-line Priority preview and its
+	// trailing blank row render alongside the project heading and a clickable session row.
+	dashboard.ShowSession()
 	terminal := newRatatuiTestTerminal(120, 22)
 	dashboard.SetPaneSize(SupportPaneTargets, core.PaneSizeStandard)
 	terminal.drawCombined(dashboard, nil)
 	if dashboard.paneAreas == nil || dashboard.priorityRowArea == nil {
 		t.Fatal("combined layout did not record pane areas")
 	}
-	if dashboard.paneAreas[0].Dy() >= 7 && dashboard.priorityRowArea.Dy() != 2 {
+	if dashboard.paneAreas[0].Dy() >= 8 && dashboard.priorityRowArea.Dy() != 2 {
 		t.Fatalf("Sessions got %d rows but Priority collapsed to %d", dashboard.paneAreas[0].Dy(), dashboard.priorityRowArea.Dy())
 	}
-	if len(dashboard.sessionRowAreas) == 0 {
+	if len(dashboard.sessionRowAreas) == 0 || len(dashboard.projectHeadingAreas) == 0 {
 		t.Fatal("combined layout left zero clickable session hitboxes")
+	}
+	if gap := dashboard.projectHeadingAreas[0].Second.Min.Y - dashboard.priorityRowArea.Max.Y; gap != 1 {
+		t.Fatalf("combined layout gap between Priority and heading = %d, want 1", gap)
+	}
+	// Clicking the blank spacer row does not activate Priority or collapse the project.
+	paneControlsClick(dashboard, uv.Pos(dashboard.priorityRowArea.Min.X+2, dashboard.priorityRowArea.Max.Y))
+	if dashboard.ViewingPriority() {
+		t.Fatal("clicking the blank spacer row opened Priority")
 	}
 	// Narrow 18-cell Priority row keeps a bare numeric count instead of dropping it.
 	narrow := newRatatuiTestTerminal(18, 1)
@@ -1985,6 +2012,136 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	})
 	if line := bufferLines(narrow.buffer)[0]; !strings.Contains(line, "Priority") || !strings.HasSuffix(strings.TrimSpace(line), "1") {
 		t.Fatalf("narrow Priority row dropped count: %q", line)
+	}
+}
+
+// Activity separates cards with whitespace instead of horizontal rules, and
+// chains adjacent cards from the same session together without repeating the
+// session title.
+func TestPriorityActivityChainsAdjacentSameSessionCardsWithoutHR(t *testing.T) {
+	dashboard := decisionFixtureDashboard()
+	now := decisionFixtureNow.UnixMilli()
+	// Replace published cards so d1 also has a notification right after its two decisions.
+	published := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	published.Insert("d1", wiretypes.NotificationCard{
+		SinceMs: now - 4*60*1000,
+		Badge:   core.NotificationKindNeedsInput,
+		Entries: []core.NotificationStackEntry{{
+			CompletedAtMs:    now - 4*60*1000,
+			CompletedOrdinal: 4,
+			Kind:             core.NotificationKindNeedsInput,
+			Message:          core.EntryMessageFound{Value: "Follow-up question on the cache migration?"},
+		}},
+		Dismissal: core.NotificationDismissalStack{Revision: 10},
+	})
+	dashboard.SetNotificationCards(&published)
+	dec1 := decisionAt("dec_1", "d1", now-2*60*1000)
+	dec1.Headline = "First cache decision"
+	dec1.Evidence = nil
+	dec1.ContextQA = nil
+	dec2 := decisionAt("dec_2", "d1", now-3*60*1000)
+	dec2.Headline = "Second cache decision"
+	dec2.Evidence = nil
+	dec2.ContextQA = nil
+	checkin := reviewCheckinCard()
+	checkin.SessionID = "d1"
+	checkin.CreatedAtMs = now - 4*60*1000 - 30*1000
+	dec3 := decisionAt("dec_3", "d2", now-5*60*1000)
+	dec3.Headline = "Billing decision"
+	dec3.Evidence = nil
+	dec3.ContextQA = nil
+	dashboard.SetDecisionCards([]core.DecisionCard{dec1, dec2, checkin, dec3})
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(PriorityTabActivity)
+	dashboard.focus = FocusNotifications
+
+	lines := drawn(dashboard, 120, 90)
+	if dashboard.notificationsArea == nil {
+		t.Fatal("Priority area not recorded")
+	}
+	paneX0 := dashboard.notificationsArea.Min.X + 1
+	paneX1 := dashboard.notificationsArea.Max.X - 1
+	paneText := func(line string) string {
+		runes := []rune(line)
+		if paneX0 >= len(runes) {
+			return ""
+		}
+		return string(runes[paneX0:min(paneX1, len(runes))])
+	}
+	hr := strings.Repeat("─", 20)
+	firstHeaderRow, secondHeaderRow, notifHeaderRow, checkinHeaderRow, billingHeaderRow := -1, -1, -1, -1, -1
+	for row := dashboard.notificationsArea.Min.Y + 1; row < dashboard.notificationsArea.Max.Y-1; row++ {
+		inner := paneText(lines[row])
+		if strings.Contains(inner, "DECISION") && strings.Contains(inner, "Migrate the cache") && strings.Contains(inner, "2m ago") {
+			firstHeaderRow = row
+		}
+		if strings.Contains(inner, "DECISION") && strings.Contains(inner, "3m ago") {
+			secondHeaderRow = row
+		}
+		if strings.Contains(inner, "? 240s ago") {
+			notifHeaderRow = row
+		}
+		if strings.Contains(inner, "Review check-in (round 3)") && strings.Contains(inner, "mj-1891-worktree · 4m ago") {
+			checkinHeaderRow = row
+		}
+		if strings.Contains(inner, "DECISION") && strings.Contains(inner, "Refactor billing") && strings.Contains(inner, "5m ago") {
+			billingHeaderRow = row
+		}
+	}
+	if firstHeaderRow < 0 || secondHeaderRow < 0 || notifHeaderRow < 0 || checkinHeaderRow < 0 || billingHeaderRow < 0 {
+		t.Fatalf("missing expected headers (first=%d second=%d notif=%d checkin=%d billing=%d):\n%s",
+			firstHeaderRow, secondHeaderRow, notifHeaderRow, checkinHeaderRow, billingHeaderRow, strings.Join(lines, "\n"))
+	}
+	// No horizontal rule between cards inside the Priority viewport.
+	for row := dashboard.notificationsArea.Min.Y + 1; row < dashboard.notificationsArea.Max.Y-1; row++ {
+		if inner := paneText(lines[row]); strings.Contains(inner, hr) {
+			t.Fatalf("unexpected horizontal rule on row %d: %q", row, inner)
+		}
+	}
+	// Chained same-session cards omit the repeated session title and keep a muted
+	// connecting rail on the whitespace row above them.
+	if inner := paneText(lines[secondHeaderRow]); strings.Contains(inner, "Migrate the cache") {
+		t.Fatalf("chained second Decision Card repeated session title: %q", inner)
+	}
+	if inner := paneText(lines[notifHeaderRow]); strings.Contains(inner, "Migrate the cache") {
+		t.Fatalf("chained Notification Card repeated session title: %q", inner)
+	}
+	if inner := paneText(lines[checkinHeaderRow]); strings.Contains(inner, "Migrate the cache") {
+		t.Fatalf("chained review check-in repeated session title: %q", inner)
+	}
+	for _, chainedRow := range []int{secondHeaderRow, notifHeaderRow, checkinHeaderRow} {
+		if sep := paneText(lines[chainedRow-1]); !strings.HasPrefix(sep, "│ ") || strings.TrimSpace(sep[len("│ "):]) != "" {
+			t.Fatalf("expected muted rail connector above chained row %d: %q", chainedRow, sep)
+		}
+	}
+	// A different session breaks the rail with pure whitespace and shows its title.
+	if sep := paneText(lines[billingHeaderRow-1]); strings.TrimSpace(sep) != "" {
+		t.Fatalf("different session kept chrome across the gap: %q", sep)
+	}
+	// Clicking the chained card's header still activates that card.
+	paneControlsClick(dashboard, point(lines, "DECISION  3m ago"))
+	if active := dashboard.priorityDeck()[dashboard.priorityActiveIndex(dashboard.priorityDeck())]; active.decisionID() != "dec_2" {
+		t.Fatalf("clicking chained card header activated %q, want dec_2", active.decisionID())
+	}
+
+	// Decisions tab also omits horizontal rules and separates session groups with whitespace.
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	decLines := drawn(dashboard, 120, 60)
+	var billingGroupRow = -1
+	for row := dashboard.notificationsArea.Min.Y + 1; row < dashboard.notificationsArea.Max.Y-1; row++ {
+		inner := paneText(decLines[row])
+		if strings.Contains(inner, hr) {
+			t.Fatalf("unexpected horizontal rule in Decisions tab on row %d: %q", row, inner)
+		}
+		if strings.Contains(inner, "Refactor billing · hel (1)") {
+			billingGroupRow = row
+		}
+	}
+	if billingGroupRow <= dashboard.notificationsArea.Min.Y+1 {
+		t.Fatalf("expected Refactor billing group header in Decisions tab:\n%s", strings.Join(decLines, "\n"))
+	}
+	if sep := paneText(decLines[billingGroupRow-1]); strings.TrimSpace(sep) != "" {
+		t.Fatalf("expected blank whitespace above second Decisions group header, got %q", sep)
 	}
 }
 

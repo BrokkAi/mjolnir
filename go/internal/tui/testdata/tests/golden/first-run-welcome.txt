@@ -5,9 +5,9 @@
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                     ✦  M J O L N I R                     │
 │○ Priority                            ││                                                          │
+│                                                                                                  │
 │No sess                                                                                           │
-│Create                                                                                            │
-│         ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮         │
+│Create   ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮         │
 │         │No coding agent found yet. Mjolnir can install one and sign you in.           │         │
 │         │                                                                              │         │
 │         │Already have an account? Choose Continue and add it in Settings (ctrl+b s).   │         │
@@ -30,9 +30,9 @@
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                     ✦  M J O L N I R                     │
 │○ Priority                            ││                                                          │
+│                                                                                                  │
 │No sess                                                                                           │
-│Create                                                                                            │
-│         ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮         │
+│Create   ╭ ×  Welcome to Mjolnir  ──────────────────────────────────────────────────────╮         │
 │         │Agents: Codex, Claude Code.                                                   │         │
 │         │                                                                              │         │
 │         │Press ctrl+b c to create a session.                                           │         │
