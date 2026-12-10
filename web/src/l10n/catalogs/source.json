@@ -65,6 +65,33 @@
         ]
       }
     },
+    "menu": {
+      "Edit": {
+        "in": [
+          "desktop/electron/main.ts"
+        ]
+      },
+      "File": {
+        "in": [
+          "desktop/electron/main.ts"
+        ]
+      },
+      "Help": {
+        "in": [
+          "desktop/electron/main.ts"
+        ]
+      },
+      "View": {
+        "in": [
+          "desktop/electron/main.ts"
+        ]
+      },
+      "Window": {
+        "in": [
+          "desktop/electron/main.ts"
+        ]
+      }
+    },
     "navigation": {
       "Primary": {
         "in": [
@@ -552,6 +579,11 @@
         "web/src/features/conversation/format.ts"
       ]
     },
+    "%s answered, but not as a Mjolnir daemon (HTTP %d).": {
+      "in": [
+        "desktop/electron/connections.ts"
+      ]
+    },
     "%s or %s": {
       "in": [
         "desktop/src/app/Away.tsx"
@@ -687,6 +719,11 @@
         "desktop/src/app/Away.tsx"
       ]
     },
+    "About %s": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Access": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
@@ -717,6 +754,11 @@
     "Activity (%d)": {
       "in": [
         "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Actual Size": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Add Mjolnir on another computer": {
@@ -955,6 +997,11 @@
     "Breadcrumb": {
       "in": [
         "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Bring All to Front": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Browse folder": {
@@ -1199,10 +1246,16 @@
     },
     "Close": {
       "in": [
+        "desktop/electron/main.ts",
         "desktop/src/app/Pages.tsx",
         "desktop/src/app/PhoneDialog.tsx",
         "web/src/features/conversation/OverlaySheet.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Close Window": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Close dialog": {
@@ -1234,6 +1287,11 @@
     "Collapse %s accounts": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Command Palette…": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Command palette": {
@@ -1387,6 +1445,7 @@
     },
     "Copy": {
       "in": [
+        "desktop/electron/main.ts",
         "desktop/src/app/PhoneDialog.tsx",
         "web/src/components/MarkdownContent.tsx"
       ]
@@ -1448,6 +1507,16 @@
         "desktop/src/app/SessionMenu.tsx"
       ]
     },
+    "Could not download the Mjolnir installer (HTTP %d from %s).": {
+      "in": [
+        "desktop/electron/installer.ts"
+      ]
+    },
+    "Could not download the Mjolnir installer: %s": {
+      "in": [
+        "desktop/electron/installer.ts"
+      ]
+    },
     "Could not end AFK: %s": {
       "in": [
         "desktop/src/app/Away.tsx"
@@ -1505,9 +1574,24 @@
         "desktop/src/terminal/main.ts"
       ]
     },
+    "Could not reach %s: %s": {
+      "in": [
+        "desktop/electron/connections.ts"
+      ]
+    },
     "Could not reach the Mjolnir daemon: %s": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Could not reach the daemon: %s": {
+      "in": [
+        "desktop/electron/proxy.ts"
+      ]
+    },
+    "Could not reach the local daemon: %s": {
+      "in": [
+        "desktop/electron/connections.ts"
       ]
     },
     "Could not read the message: %s": {
@@ -1529,6 +1613,16 @@
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Could not run %s: %s": {
+      "in": [
+        "desktop/electron/installer.ts"
+      ]
+    },
+    "Could not run `%s`: %s": {
+      "in": [
+        "desktop/electron/daemon.ts"
       ]
     },
     "Could not select an account: %s": {
@@ -1580,6 +1674,11 @@
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
+    "Cut": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Daemon": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -1613,6 +1712,11 @@
     "Delegation": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Delete": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Delete bundle %s": {
@@ -1942,6 +2046,11 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Exit": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Expand %s accounts": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -2017,8 +2126,14 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Give the daemon a name and an address.": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Go AFK": {
       "in": [
+        "desktop/electron/main.ts",
         "desktop/src/app/Away.tsx",
         "desktop/src/app/Chrome.tsx",
         "web/src/features/notifications/NotificationsView.tsx"
@@ -2063,6 +2178,16 @@
     "Hide": {
       "in": [
         "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Hide %s": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Hide Others": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Hide form message": {
@@ -2306,6 +2431,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Keyboard Shortcuts": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Keyboard shortcuts": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -2444,6 +2574,11 @@
         "desktop/src/app/App.tsx"
       ]
     },
+    "MJ_BIN is set to %s, which is not an executable file.": {
+      "in": [
+        "desktop/electron/daemon.ts"
+      ]
+    },
     "Managed by policy: %s": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -2495,9 +2630,24 @@
         "web/src/features/conversation/dictation.ts"
       ]
     },
+    "Minimize": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Mjolnir Documentation": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Mjolnir cannot compute the RAM left on this host because a live container has no recorded size.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Mjolnir is not installed on this computer: no `mj` command was found.": {
+      "in": [
+        "desktop/electron/daemon.ts"
       ]
     },
     "Mjolnir is upgrading. Your requests will go through when it is back.": {
@@ -2520,6 +2670,11 @@
         "desktop/src/app/Pages.tsx"
       ]
     },
+    "Mjolnir on this computer is older than this app, and cannot sign it in. Update Mjolnir, and the app connects.": {
+      "in": [
+        "desktop/electron/daemon.ts"
+      ]
+    },
     "Mjolnir on this computer is older than this app, so the app cannot sign in to it. Updating downloads the latest release from GitHub and replaces the %s command in your user account. It does not need administrator rights. Your sessions keep running.": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -2528,6 +2683,11 @@
     "Mjolnir this window shows: choose to switch to Mjolnir on another computer": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Mjolnir update ready": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Model": {
@@ -2680,6 +2840,11 @@
     "New": {
       "in": [
         "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "New Session": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "New session": {
@@ -2982,6 +3147,11 @@
         "web/src/components/shell/MobileHeader.tsx"
       ]
     },
+    "Open on Your Phone…": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Open on phone": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -3078,6 +3248,16 @@
     "Parked": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Paste": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Paste and Match Style": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Permanently remove this session, its environment, and its recovery archive. Work held only in the environment will be lost. This also destroys its sub-agents.": {
@@ -3276,6 +3456,16 @@
         "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
+    "Quit": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Quit %s": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Quota": {
       "in": [
         "desktop/src/app/Chrome.tsx",
@@ -3339,6 +3529,11 @@
         "web/src/components/shell/UpgradeBanner.tsx"
       ]
     },
+    "Redo": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Refresh": {
       "in": [
         "desktop/src/app/SessionMenu.tsx",
@@ -3354,6 +3549,11 @@
     "Relayed through the daemon stream": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Reload": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Reload Mjolnir": {
@@ -3465,6 +3665,11 @@
         "web/src/features/notifications/DecisionCardItem.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
         "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Resume Session…": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Resume a suspended session…": {
@@ -3648,6 +3853,11 @@
         "desktop/src/app/Chrome.tsx"
       ]
     },
+    "Select All": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Select a session": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -3672,6 +3882,11 @@
       "in": [
         "web/src/features/conversation/Composer.tsx",
         "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Services": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Session": {
@@ -3767,6 +3982,11 @@
         "desktop/src/app/Chrome.tsx"
       ]
     },
+    "Settings…": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Shell command (!command)…": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -3795,6 +4015,11 @@
     "Shells (%d)": {
       "in": [
         "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Show All": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Show all files": {
@@ -3899,9 +4124,19 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Speech": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Split view (%s)": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Start Speaking": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Start a new session in this workspace to see it here.": {
@@ -3912,6 +4147,11 @@
     "Start an agent on a project. It keeps running when this window closes.": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Start or Stop Dictation": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Start or stop dictation": {
@@ -3980,6 +4220,11 @@
     "Stop": {
       "in": [
         "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Stop Speaking": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Stop background task: %s": {
@@ -4208,9 +4453,29 @@
         "web/src/features/auth/LoginView.tsx"
       ]
     },
+    "That is not a valid address. Use the form https://host:port.": {
+      "in": [
+        "desktop/electron/connections.ts"
+      ]
+    },
     "That shell has ended.": {
       "in": [
         "desktop/src/terminal/main.ts"
+      ]
+    },
+    "The Mjolnir daemon is not reachable.": {
+      "in": [
+        "desktop/electron/proxy.ts"
+      ]
+    },
+    "The Mjolnir installer failed (exit %d).": {
+      "in": [
+        "desktop/electron/installer.ts"
+      ]
+    },
+    "The Mjolnir installer was stopped by a signal.": {
+      "in": [
+        "desktop/electron/installer.ts"
       ]
     },
     "The Web UI could not start on %s: %s": {
@@ -4231,6 +4496,11 @@
     "The code is printed by `mj daemon status` on the daemon's machine.": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "The daemon at %s refused to sign this app in (HTTP %d).": {
+      "in": [
+        "desktop/electron/daemon.ts"
       ]
     },
     "The daemon can isolate this directory into a session-owned checkout.": {
@@ -4390,7 +4660,8 @@
     },
     "This computer": {
       "in": [
-        "desktop/src/app/Runtimes.tsx"
+        "desktop/src/app/Runtimes.tsx",
+        "desktop/src/app/bridge.ts"
       ]
     },
     "This conversation is moving between states. The transcript resumes automatically.": {
@@ -4582,6 +4853,36 @@
         "desktop/src/app/Pages.tsx"
       ]
     },
+    "Toggle Changes Panel": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Toggle Developer Tools": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Toggle Full Screen": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Toggle Sidebar": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Toggle Split View": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Toggle Terminal": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Toggle changes, review and agents": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -4655,6 +4956,11 @@
     "Unconfirmed": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Undo": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Unknown": {
@@ -4770,6 +5076,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Version %s installs when you quit Mjolnir.": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "View Activity (%d)": {
       "in": [
         "web/src/features/notifications/NotificationsView.tsx"
@@ -4859,6 +5170,21 @@
         "desktop/src/terminal/main.ts"
       ]
     },
+    "Zoom": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Zoom In": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Zoom Out": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "[file attachment]": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -4867,6 +5193,21 @@
     "[image attachment]": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "`%s` failed:\n%s": {
+      "in": [
+        "desktop/electron/daemon.ts"
+      ]
+    },
+    "`%s` printed no local API address.": {
+      "in": [
+        "desktop/electron/daemon.ts"
+      ]
+    },
+    "`%s` printed something other than JSON:\n%s": {
+      "in": [
+        "desktop/electron/daemon.ts"
       ]
     },
     "and %d more": {
@@ -4907,6 +5248,11 @@
     "destination default": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "exit status %d": {
+      "in": [
+        "desktop/electron/daemon.ts"
       ]
     },
     "failed": {
@@ -4983,6 +5329,11 @@
     "stash %s (%s)": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "stopped by %s": {
+      "in": [
+        "desktop/electron/daemon.ts"
       ]
     },
     "sub-agent": {

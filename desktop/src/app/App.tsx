@@ -400,6 +400,8 @@ function useConfiguredLanguage(): void {
 export function App() {
   const language = useLanguage();
   useConfiguredLanguage();
+  // The menus and what the main process says follow the window's language.
+  useEffect(() => bridge?.setLanguage(language), [language]);
   const auth = useSessionStore(state => state.auth);
   const loaded = useSessionStore(state => state.meta !== null);
   const route = useUiStore(state => state.route);
