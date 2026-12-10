@@ -52,10 +52,10 @@ root footer alignment: save=(24,35); body=(26,11)
   │                                                                                              │
   │                                                                                              │
   │ Prefix key                        ctrl+b                                                     │
+  │ Language                          Follow the system ▾                                        │
   │ Session sidebar position          Left ▾                                                     │
   │ Activity animation                scan ▾                                                     │
   │ Theme                             Midnight ▾                                                 │
-  │                                                                                              │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │
@@ -84,6 +84,7 @@ root footer alignment: save=(24,35); body=(26,11)
   │                                                                                              │
   │                                                                                              │
   │ Prefix key                        ctrl+b                                                     │
+  │ Language                          Follow the system ▾                                        │
   │ Session sidebar position          Left ▾                                                     │
   │ Activity animation                scan ▾                                                     │
   │ Theme                             Midnight ▾                                                 │
@@ -97,7 +98,6 @@ root footer alignment: save=(24,35); body=(26,11)
   │                                   │Colorblind Dark                        ││                 │
   │                                   │Colorblind Light                       ││                 │
   │                                   ╰────────────────────────────────────────╯                 │
-  │                                                                                              │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │
@@ -116,10 +116,10 @@ root footer alignment: save=(24,35); body=(26,11)
   │                                                                                              │
   │                                                                                              │
   │ Prefix key                        ctrl+b                                                     │
+  │ Language                          Follow the system ▾                                        │
   │ Session sidebar position          Left ▾                                                     │
   │ Activity animation                scan ▾                                                     │
   │ Theme                             Light ▾                                                    │
-  │                                                                                              │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │
@@ -182,10 +182,10 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
   │                                                                                              │
   │                                                                                              │
   │ Prefix key                        ctrl+b                                                     │
+  │ Language                          Follow the system ▾                                        │
   │ Session sidebar position          Left ▾                                                     │
   │ Activity animation                scan ▾                                                     │
   │ Theme                             Midnight ▾                                                 │
-  │                                                                                              │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │
@@ -215,6 +215,7 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
   │                                                                                              │
   │                                                                                              │
   │ Prefix key                        ctrl+b                                                     │
+  │ Language                          Follow the system ▾                                        │
   │ Session sidebar position          Left ▾                                                     │
   │ Activity animation                scan ▾                                                     │
   │ Theme                             Midnight ▾                                                 │
@@ -228,7 +229,6 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
   │                                   │Colorblind Dark                        ││                 │
   │                                   │Colorblind Light                       ││                 │
   │                                   ╰────────────────────────────────────────╯                 │
-  │                                                                                              │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │
@@ -723,10 +723,10 @@ entry editor adding: false
   │                                                                                              │
   │                                                                                              │
   │ Prefix key                        ctrl+b                                                     │
+  │ Language                          Follow the system ▾                                        │
   │ Session sidebar position          Left ▾                                                     │
   │ Activity animation                scan ▾                                                     │
   │ Theme                             Light ▾                                                    │
-  │                                                                                              │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │
@@ -757,10 +757,10 @@ saved theme: Light
   │                                                                                              │
   │                                                                                              │
   │ Prefix key                        ctrl+b                                                     │
+  │ Language                          Follow the system ▾                                        │
   │ Session sidebar position          Left ▾                                                     │
   │ Activity animation                scan ▾                                                     │
   │ Theme                             Light ▾                                                    │
-  │                                                                                              │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │
@@ -823,6 +823,7 @@ rendered colors: text fg=Rgb(38, 51, 46) bg=Rgb(251, 250, 247); accent fg=Rgb(35
   │                                                                                              │
   │                                                                                              │
   │ Prefix key                        ctrl+b                                                     │
+  │ Language                          Follow the system ▾                                        │
   │ Session sidebar position          Left ▾                                                     │
   │ Activity animation                scan ▾                                                     │
   │ Theme                             Light ▾                                                    │
@@ -836,7 +837,6 @@ rendered colors: text fg=Rgb(38, 51, 46) bg=Rgb(251, 250, 247); accent fg=Rgb(35
   │                                   │Colorblind Dark                        ││                 │
   │                                   │Colorblind Light                       ││                 │
   │                                   ╰────────────────────────────────────────╯                 │
-  │                                                                                              │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │

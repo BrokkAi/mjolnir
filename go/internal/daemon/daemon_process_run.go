@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/githubrelevance"
 	"github.com/BrokkAi/mjolnir/go/internal/githubwatch"
@@ -41,6 +42,10 @@ import (
 // process's runtime: it bounds the startup waits, and never the shutdown ones,
 // which always finish (the writer commits what it accepted before it stops).
 func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) error {
+	// The daemon serves clients in different languages, so its own text is
+	// English whatever its environment says; what it draws for a client takes
+	// that client's l10n.Localizer.
+	l10n.Configure(string(l10n.English))
 	if worker, found := core.FindWorkerAncestor(uint32(os.Getpid())); found {
 		slog.Warn(core.DaemonAncestryWarning(&worker), "worker_root", worker.Root)
 	}

@@ -607,13 +607,19 @@ var projectKeyCache sync.Map
 // ProjectKey is a project path as the index stores it: NFC, and spelled as on
 // disk.
 //
-// On a case-insensitive filesystem (WSL's /mnt/<drive>, macOS by default) a
-// shell can `cd` into the same directory as `apo` or `APO`, and each tool
-// records what it was given, so one project split into case-variant rows. A
-// component is respelled only when the path exists, its parent does not list
-// that exact name, and exactly one entry matches it ignoring case. A
+// On a case-insensitive filesystem (NTFS, WSL's /mnt/<drive>, macOS by
+// default) a shell can `cd` into the same directory as `apo` or `APO`, and
+// each tool records what it was given, so one project split into case-variant
+// rows. A component is respelled only when the path exists, its parent does
+// not list that exact name, and exactly one entry matches it ignoring case. A
 // case-sensitive filesystem never reaches that: a variant spelling there does
 // not exist. Results are cached; listing a drvfs directory is slow.
+//
+// On Windows the drive letter and the separators are part of that spelling:
+// tools record `C:\Users\me\Proj`, `c:\users\me\proj` and `C:/Users/me/Proj`
+// for one directory. A path that exists is keyed with the drive letter in
+// upper case and `\` between components, the spelling filepath.EvalSymlinks
+// (and so CanonicalizeAsRecorded) gives it.
 func ProjectKey(project string) string {
 	normalized := NFC(project)
 	if hit, ok := projectKeyCache.Load(normalized); ok {
@@ -627,19 +633,29 @@ func ProjectKey(project string) string {
 	return keyed
 }
 
+// onDiskCase walks an absolute path from its volume's root, listing each
+// directory on the way. A path that is missing, relative, or under a
+// directory it cannot list is left as recorded.
 func onDiskCase(path string) (string, bool) {
-	// Rust walks Path::components from RootDir; a Windows path starts with a
-	// Prefix component instead and is never respelled.
-	if runtime.GOOS == "windows" || !strings.HasPrefix(path, "/") {
+	recordedVolume := filepath.VolumeName(path)
+	volume, ok := volumeAsOnDisk(recordedVolume)
+	if !ok || !filepath.IsAbs(path) {
 		return "", false
 	}
 	if _, err := os.Stat(path); err != nil {
 		return "", false
 	}
-	out := "/"
-	for _, name := range strings.Split(path, "/") {
+	rest := path[len(recordedVolume):]
+	if rest == "" {
+		// A UNC share named without a trailing separator.
+		return volume, true
+	}
+	separator := string(filepath.Separator)
+	out := volume + separator
+	isSeparator := func(r rune) bool { return r < utf8.RuneSelf && os.IsPathSeparator(byte(r)) }
+	for _, name := range strings.FieldsFunc(rest, isSeparator) {
 		switch name {
-		case "", ".":
+		case ".":
 			continue
 		case "..":
 			return "", false
@@ -669,11 +685,32 @@ func onDiskCase(path string) (string, bool) {
 			out = filepath.Join(out, name)
 		}
 	}
-	// Keep a trailing slash if the caller had one.
-	if strings.HasSuffix(path, "/") && !strings.HasSuffix(out, "/") {
-		out += "/"
+	// Keep a trailing separator if the caller had one.
+	if os.IsPathSeparator(path[len(path)-1]) && !strings.HasSuffix(out, separator) {
+		out += separator
 	}
 	return out, true
+}
+
+// volumeAsOnDisk is how a key spells the volume a path starts on, or false
+// when the path is not respelled at all. Unix paths have none. A drive letter
+// is upper case. A UNC share (`\\server\share`) keeps its server and share as
+// recorded, with `\` separators: the filesystem lists neither, so nothing on
+// disk says how to spell them. A device path (`\\?\`, `\\.\`, `\??\`) is left
+// as recorded: no tool records one (CanonicalizeAsRecorded strips the
+// prefix), and under `\\?\` Windows does not take `/` as a separator or `..`
+// as the parent, as the walk would.
+func volumeAsOnDisk(volume string) (string, bool) {
+	if len(volume) == 2 && volume[1] == ':' {
+		return strings.ToUpper(volume), true
+	}
+	native := filepath.FromSlash(volume)
+	for _, device := range []string{`\\.`, `\\?`, `\??`} {
+		if native == device || strings.HasPrefix(native, device+`\`) {
+			return "", false
+		}
+	}
+	return native, true
 }
 
 // HumanSize is a byte count with a binary unit, one decimal past bytes.

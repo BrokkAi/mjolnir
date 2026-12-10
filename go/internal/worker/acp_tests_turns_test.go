@@ -212,7 +212,13 @@ func TestTheFirstPromptOfAnOlderOpencodeWaitsForTheToolRegistryAnd226DoesNot(t *
 		}
 		client, bridgeStream := acpTestsDuplex(64 * 1024)
 		observed := make(chan string, 256)
-		go promptEchoingBridgeReporting(t, bridgeStream, observed, scenario.version)
+		// The bridge's own clock: it reads session/new before the worker's
+		// hold starts and the prompt after it ends, while this goroutine may
+		// take the report of either late.
+		var readAt sync.Map
+		go promptEchoingBridgeReporting(t, bridgeStream, observed, scenario.version, func(report string) {
+			readAt.Store(report, time.Now())
+		})
 		spec := reloadFallbackSpec(core.HarnessKindOpenCode)
 		spec.ResumeSession = nil
 		requests := newCommandChannel(4)
@@ -224,7 +230,8 @@ func TestTheFirstPromptOfAnOlderOpencodeWaitsForTheToolRegistryAnd226DoesNot(t *
 			t.Helper()
 			for {
 				if acpTestsReceive(t, observed, ioTimeout, "the bridge keeps reporting") == expected {
-					return time.Now()
+					at, _ := readAt.Load(expected)
+					return at.(time.Time)
 				}
 			}
 		}
