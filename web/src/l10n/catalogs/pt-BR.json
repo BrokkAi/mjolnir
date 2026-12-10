@@ -5,9 +5,6 @@
       "Thought": "Raciocínio",
       "Write": "Escrita"
     },
-    "capacity reading": {
-      "Stale": "Desatualizada"
-    },
     "checkpoint": {
       "None": "Nenhum",
       "Present": "Presente",
@@ -50,11 +47,19 @@
       "In progress": "Em andamento",
       "Pending": "Pendente"
     },
+    "profile availability": {
+      "Available": "Disponível",
+      "Missing": "Ausente",
+      "Unknown": "Desconhecido"
+    },
     "prompt history scope": {
       "All": "Tudo"
     },
     "push URLs": {
       "none": "nenhuma"
+    },
+    "reading": {
+      "Stale": "Desatualizada"
     },
     "recent bundle": {
       "Recent": "Recente"
@@ -161,6 +166,10 @@
       "one": "%d esperando por você",
       "other": "%d esperando por você"
     },
+    "%d banked reset": {
+      "one": "%d redefinição acumulada",
+      "other": "%d redefinições acumuladas"
+    },
     "%d changed": {
       "one": "%d alterado",
       "other": "%d alterados"
@@ -222,6 +231,10 @@
       "one": "%d pergunta pendente",
       "other": "%d perguntas pendentes"
     },
+    "%d profile": {
+      "one": "%d perfil",
+      "other": "%d perfis"
+    },
     "%d queued": {
       "one": "%d na fila",
       "other": "%d na fila"
@@ -233,6 +246,10 @@
     "%d queued prompt": {
       "one": "%d prompt na fila",
       "other": "%d prompts na fila"
+    },
+    "%d reporting quota": {
+      "one": "%d informa a cota",
+      "other": "%d informam a cota"
     },
     "%d review": {
       "one": "%d revisão",
@@ -314,12 +331,14 @@
     },
     "%d%% share": "%d%% de participação",
     "%dd": "%d d",
+    "%dd %dh": "%d d %d h",
     "%dd ago": {
       "one": "há %d d",
       "other": "há %d d"
     },
     "%dd%sh": "%d d %s h",
     "%dh": "%d h",
+    "%dh %dm": "%d h %d min",
     "%dh ago": {
       "one": "há %d h",
       "other": "há %d h"
@@ -380,11 +399,14 @@
       "other": "O campo \"%s\" precisa de pelo menos %d seleções."
     },
     "%s or %s": "%s ou %s",
+    "%s remaining": "%s restante",
     "%s reserved": "%s reservados",
     "%s runs a shell command in this session": "%s executa um comando de shell nesta sessão",
     "%s stays on this machine but stops tracking this session. Push the branch or move the session back to bring changes home.": "%s fica nesta máquina, mas deixa de acompanhar esta sessão. Faça push do branch ou traga a sessão de volta para recuperar as alterações.",
     "%s storage": "Armazenamento de %s",
     "%s suggestions": "Sugestões para %s",
+    "%s usage": "Uso de %s",
+    "%s used": "%s usado",
     "%s via %s": "%s via %s",
     "%s · %s on %s": "%s · %s em %s",
     "%s · %s vCPU · %s": "%s · %s vCPU · %s",
@@ -528,6 +550,7 @@
     "Check availability": "Verificar a disponibilidade",
     "Check the project and target, then retry. Details are in the daemon logs.": "Verifique o projeto e o destino e tente novamente. Os detalhes estão nos logs do daemon.",
     "Checked before the move": "Verificadas antes da movimentação",
+    "Checking notifications…": "Verificando as notificações…",
     "Checking response": "Verificando a resposta",
     "Checking the destination…": "Verificando o destino…",
     "Checking the workspace…": "Verificando o espaço de trabalho…",
@@ -615,6 +638,7 @@
     "Could not end AFK: %s": "Não foi possível encerrar a ausência: %s",
     "Could not go AFK: %s": "Não foi possível ficar ausente: %s",
     "Could not load Mjolnir: %s": "Não foi possível carregar o Mjolnir: %s",
+    "Could not load notification support. Reload and try again.": "Não foi possível carregar o suporte a notificações. Recarregue a página e tente novamente.",
     "Could not load prompt history: %s": "Não foi possível carregar o histórico de prompts: %s",
     "Could not load provider groups: %s": "Não foi possível carregar os grupos de provedores: %s",
     "Could not load settings: %s": "Não foi possível carregar as configurações: %s",
@@ -680,6 +704,7 @@
     "Direct pull from the source": "Pull direto da origem",
     "Direct push to the destination": "Push direto para o destino",
     "Direct transfer, or the daemon stream when the hosts cannot reach each other": "Transferência direta, ou o fluxo do daemon quando os hosts não conseguem se comunicar",
+    "Disable": "Desativar",
     "Disable plan mode": "Desativar o modo de plano",
     "Disabled": "Desativado",
     "Discard": "Descartar",
@@ -695,6 +720,7 @@
     "Dismiss launch failure": "Dispensar a falha de inicialização",
     "Dismiss notice": "Dispensar o aviso",
     "Dismiss notification": "Dispensar a notificação",
+    "Dismiss notification prompt": "Dispensar a sugestão de notificações",
     "Draft not saved — will retry when online": "Rascunho não salvo — nova tentativa quando a conexão voltar",
     "EC2: %s (%d vCPU · %s GiB RAM)": {
       "one": "EC2: %s (%d vCPU · %s GiB de RAM)",
@@ -704,9 +730,12 @@
     "Effort": "Esforço",
     "Elicitation": "Elicitação",
     "Email": "E-mail",
+    "Enable": "Ativar",
+    "Enable notifications first.": "Ative as notificações primeiro.",
     "Enable plan mode": "Ativar o modo de plano",
     "Enable the oracle tool": "Ativar a ferramenta oracle",
     "Enabled": "Ativado",
+    "Enabled on this device": "Ativadas neste dispositivo",
     "End AFK": "Encerrar a ausência",
     "End AFK: questions go to you again (Enter or Esc)": "Encerrar a ausência: as perguntas voltam para você (Enter ou Esc)",
     "End AFK: questions go to you again.": "Encerrar a ausência: as perguntas voltam a chegar para você.",
@@ -761,6 +790,7 @@
     "From %s / %s to %s / %s.": "De %s / %s para %s / %s.",
     "Full detail": "Detalhe completo",
     "Full output is unavailable": "A saída completa está indisponível",
+    "Get notified on this device when a session needs you.": "Receba uma notificação neste dispositivo quando uma sessão precisar de você.",
     "Git has no complete commit author on this host, so sessions may be unable to commit. Set one below.": "O Git não tem um autor de commits completo neste host, então as sessões podem não conseguir fazer commit. Defina um abaixo.",
     "Git identity": "Identidade do Git",
     "Git identity saved.": "Identidade do Git salva.",
@@ -845,6 +875,7 @@
     "Keyboard shortcuts (%s)": "Atalhos de teclado (%s)",
     "Last 24 hours": "Últimas 24 horas",
     "Last 24h": "Últimas 24 h",
+    "Last check failed": "A última verificação falhou",
     "Launch": "Iniciar",
     "Launch failed": "Falha ao iniciar",
     "Launch failures": "Falhas de inicialização",
@@ -867,6 +898,7 @@
     "Loading native agent history…": "Carregando o histórico do agente nativo…",
     "Loading page…": "Carregando a página…",
     "Loading question…": "Carregando a pergunta…",
+    "Loading quota…": "Carregando as cotas…",
     "Loading session details…": "Carregando os detalhes da sessão…",
     "Loading sessions…": "Carregando sessões…",
     "Loading session…": "Carregando a sessão…",
@@ -961,12 +993,15 @@
     "No messages yet. The first message will appear here.": "Ainda não há mensagens. A primeira mensagem aparecerá aqui.",
     "No microphone was found.": "Nenhum microfone foi encontrado.",
     "No paths reported.": "Nenhum caminho informado.",
+    "No profiles are configured.": "Nenhum perfil está configurado.",
     "No profiles configured": "Nenhum perfil configurado",
     "No project": "Sem projeto",
     "No project memory": "Sem memória do projeto",
     "No prompts found.": "Nenhum prompt encontrado.",
     "No provider returned for %s.": "Nenhum provedor foi retornado para %s.",
     "No providers over 100%": "Nenhum provedor acima de 100%",
+    "No quota has been reported for this profile.": "Nenhuma cota foi informada para este perfil.",
+    "No quota windows reported.": "Nenhuma janela de cota informada.",
     "No recovery copy is saved; only the session history can be resumed.": "Nenhuma cópia de recuperação é salva; apenas o histórico da sessão poderá ser retomado.",
     "No review has run on this session.": "Nenhuma revisão foi executada nesta sessão.",
     "No reviewers yet": "Ainda não há revisores",
@@ -987,11 +1022,19 @@
     "No workspaces are available.": "Nenhum espaço de trabalho está disponível.",
     "Not compatible with this session: %s.": "Não compatíveis com esta sessão: %s.",
     "Not connected": "Não conectado",
+    "Not enabled (permission: %s)": "Não ativadas (permissão: %s)",
     "Not reported": "Não informados",
     "Nothing is waiting for you. Start a new session or check on a workspace.": "Nada está esperando por você. Inicie uma nova sessão ou confira um espaço de trabalho.",
     "Nothing matches.": "Nenhum resultado.",
     "Nothing needs you right now.": "Nada precisa de você agora.",
     "Notices": "Avisos",
+    "Notification delivery: %s": "Entrega de notificações: %s",
+    "Notification permission was not granted. Allow it in this browser’s site settings to enable notifications.": "A permissão de notificação não foi concedida. Permita-a nas configurações do site deste navegador para ativar as notificações.",
+    "Notification support did not initialize. Reload and try again.": "O suporte a notificações não foi inicializado. Recarregue a página e tente novamente.",
+    "Notifications are blocked in this browser’s site settings.": "As notificações estão bloqueadas nas configurações do site deste navegador.",
+    "Notifications are unavailable in this browser.": "As notificações não estão disponíveis neste navegador.",
+    "Notifications are unavailable on this device.": "As notificações não estão disponíveis neste dispositivo.",
+    "Notifications need a supported browser and HTTPS. On iOS, add Mjolnir to the Home Screen.": "As notificações exigem um navegador compatível e HTTPS. No iOS, adicione o Mjolnir à Tela de Início.",
     "Off": "Desligado",
     "Offline. Showing the last state received.": "Sem conexão. Mostrando o último estado recebido.",
     "Older prompts are not shown.": "Prompts mais antigos não são exibidos.",
@@ -1071,6 +1114,7 @@
     "Project directory": "Diretório do projeto",
     "Project directory (optional)": "Diretório do projeto (opcional)",
     "Project, title, or message text": "Projeto, título ou texto da mensagem",
+    "Projects may exhaust before reset": "Pode se esgotar antes da redefinição",
     "Prompt history": "Histórico de prompts",
     "Prompt history scope": "Escopo do histórico de prompts",
     "Provider": "Provedor",
@@ -1079,6 +1123,7 @@
     "Push": "Push",
     "Push branch": "Fazer push da branch",
     "Push branch…": "Fazer push da branch…",
+    "Push notifications": "Notificações push",
     "Pushed %s to %s.": "Push de %s para %s concluído.",
     "Pushes the session's committed work to this branch on the repository's push remote. Uncommitted changes stay in the session.": "Faz push do trabalho commitado da sessão para esta branch no remoto de push do repositório. As alterações sem commit ficam na sessão.",
     "QR code that signs a phone in to the Web UI": "Código QR que conecta um celular à interface web",
@@ -1091,6 +1136,10 @@
     "Quota": "Cota",
     "Quota limit · reset time unknown": "Limite de cota · horário de redefinição desconhecido",
     "Quota limit · resumes %s": "Limite de cota · retoma em %s",
+    "Quota pools": "Pools de cota",
+    "Quota windows": "Janelas de cota",
+    "Rate limited": "Limite de requisições",
+    "Rate limited until %s": "Limite de requisições até %s",
     "Raw checkout is kept in place; untracked files and unsupported Git state do not travel with the snapshot.": "A cópia de trabalho bruta é mantida no lugar; arquivos não rastreados e estado do Git sem suporte não acompanham o snapshot.",
     "Read only": "Somente leitura",
     "Read-only": "Somente leitura",
@@ -1107,6 +1156,9 @@
     "Refresh capacity": "Atualizar a capacidade",
     "Refresh capacity for %s": "Atualizar a capacidade de %s",
     "Refresh changes": "Atualizar as alterações",
+    "Refresh quota for %s": "Atualizar a cota de %s",
+    "Refreshed %s": "Atualizado em %s",
+    "Refreshed unknown": "Atualização: desconhecida",
     "Refreshing": "Atualizando",
     "Refuse this request once": "Recusar esta solicitação uma única vez",
     "Relayed through the daemon stream": "Retransmitido pelo fluxo do daemon",
@@ -1134,6 +1186,9 @@
     "Requires a project directory.": "Requer um diretório de projeto.",
     "Reserved CPUs": "CPUs reservadas",
     "Reserved RAM": "RAM reservada",
+    "Reset due": "Redefinição pendente",
+    "Reset time unavailable": "Horário de redefinição indisponível",
+    "Resets in %s": "Redefine em %s",
     "Resource overrides": "Substituição de recursos",
     "Resource sizing": "Dimensionamento de recursos",
     "Resources": "Recursos",
@@ -1203,6 +1258,7 @@
     "Select at most %d.": "Selecione no máximo %d.",
     "Selected bundle": "Bundle selecionado",
     "Send": "Enviar",
+    "Send test": "Enviar um teste",
     "Sending answer…": "Enviando a resposta…",
     "Sending…": "Enviando…",
     "Services": "Serviços",
@@ -1339,6 +1395,7 @@
     "Terminal": "Terminal",
     "Terminal (%s)": "Terminal (%s)",
     "Terminal for %s": "Terminal de %s",
+    "Test notification requested.": "Notificação de teste solicitada.",
     "That code is not correct. Check the six digits and try again.": "Esse código não está correto. Confira os seis dígitos e tente novamente.",
     "That is not a valid address. Use the form https://host:port.": "Esse endereço não é válido. Use o formato https://host:port.",
     "That shell has ended.": "Esse shell foi encerrado.",
@@ -1348,6 +1405,7 @@
     "The Web UI could not start on %s: %s": "A interface web não conseguiu iniciar em %s: %s",
     "The Web UI is running, but only this computer can reach it. A phone needs it served over HTTPS at an address it can reach.": "A interface web está em execução, mas só este computador consegue acessá-la. Um celular precisa que ela seja servida por HTTPS em um endereço que ele consiga acessar.",
     "The Web UI is starting…": "A interface web está iniciando…",
+    "The app is still preparing notifications. Reload and try again.": "O aplicativo ainda está preparando as notificações. Recarregue a página e tente novamente.",
     "The code is printed by `mj daemon status` on the daemon's machine.": "O código é exibido por `mj daemon status` na máquina do daemon.",
     "The daemon at %s refused to sign this app in (HTTP %d).": "O daemon em %s recusou conectar este aplicativo (HTTP %d).",
     "The daemon can isolate this directory into a session-owned checkout.": "O daemon pode isolar este diretório em uma cópia de trabalho própria da sessão.",
@@ -1547,8 +1605,10 @@
     "failed": "falhou",
     "in review": "em revisão",
     "just now": "agora mesmo",
+    "less than a minute": "menos de um minuto",
     "new": "novo",
     "new file": "arquivo novo",
+    "next check %s": "próxima verificação em %s",
     "not loaded": "não carregado",
     "now": "agora",
     "on pace · safe": "no ritmo · seguro",

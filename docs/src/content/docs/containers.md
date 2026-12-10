@@ -317,7 +317,7 @@ profiles remain staged under `/var/lib/hel/profiles/<session>`. This avoids
 copying and changing ownership of image layers. Existing containers keep the
 user and HOME recorded when they were created; Podman exec uses those saved
 defaults when a stopped legacy session resumes, and the same absolute Git
-config include applies. Docker and Apple Container keep their existing
+config include applies. Docker and Apple container keep their existing
 image-user behavior.
 
 ## Build cache (mbx)

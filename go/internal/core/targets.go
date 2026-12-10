@@ -32,6 +32,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const SessionLabel = "dev.mj.session"
@@ -211,53 +213,60 @@ func (s *ProvisionStage) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Label is the stage's name in launch progress.
-func (s ProvisionStage) Label() string {
+// Label is the stage's name in launch progress, in English: the daemon logs
+// it and sends it to the web viewer and the API.
+func (s ProvisionStage) Label() string { return s.label(l10n.For(l10n.English)) }
+
+// DisplayLabel is Label in the interface's language, for the terminal's
+// launch progress.
+func (s ProvisionStage) DisplayLabel() string { return s.label(l10n.Current()) }
+
+func (s ProvisionStage) label(l l10n.Localizer) string {
 	switch s.Kind {
 	case ProvisionStagePullingImage:
-		return "Pull image"
+		return l.T("Pull image")
 	case ProvisionStageWaitingForImagePull:
-		return "Waiting for another image pull"
+		return l.T("Waiting for another image pull")
 	case ProvisionStageWaitingForContainerUpgrade:
-		return "Container upgrade pending; waiting for accepted work"
+		return l.T("Container upgrade pending; waiting for accepted work")
 	case ProvisionStageWaitingForWorkerStore:
-		return "Waiting for shared target content"
+		return l.T("Waiting for shared target content")
 	case ProvisionStageWaitingForSshConnection:
-		return "Waiting for an SSH connection to open"
+		return l.T("Waiting for an SSH connection to open")
 	case ProvisionStageWaitingForStartSlot:
-		return "Waiting for a start slot"
+		return l.T("Waiting for a start slot")
 	case ProvisionStageProvisioning:
-		return "Provision"
+		return l.Tc("launch stage", "Provision")
 	case ProvisionStageBooting:
-		return "Boot"
+		return l.Tc("launch stage", "Boot")
 	case ProvisionStageCloning:
-		return "Clone"
+		return l.Tc("launch stage", "Clone")
 	case ProvisionStageSyncing:
-		return "Sync"
+		return l.Tc("launch stage", "Sync")
 	case ProvisionStageRestoring:
-		return "Restore"
+		return l.Tc("launch stage", "Restore")
 	case ProvisionStageStarting:
-		return "Start"
+		return l.Tc("launch stage", "Start")
 	case ProvisionStageInstalling:
-		return "Installing " + s.Harness.DisplayName()
+		return l.F("Installing %s", s.Harness.DisplayName())
 	case ProvisionStagePreparingHarness:
-		return fmt.Sprintf("Preparing %s: %s", s.Harness.DisplayName(), s.Step)
+		return l.F("Preparing %s: %s", s.Harness.DisplayName(), s.Step)
 	case ProvisionStageCompacting:
-		return "Compact"
+		return l.Tc("launch stage", "Compact")
 	case ProvisionStageRecoveryCopy:
-		return "Recovery copy"
+		return l.T("Recovery copy")
 	case ProvisionStageVerifying:
-		return "Verify"
+		return l.Tc("launch stage", "Verify")
 	case ProvisionStageClosing:
-		return "Shut down agent"
+		return l.T("Shut down agent")
 	case ProvisionStageStoppingTarget:
-		return "Stop target"
+		return l.T("Stop target")
 	case ProvisionStageRemovingContainer:
-		return "Remove container"
+		return l.T("Remove container")
 	case ProvisionStageRemovingStorage:
-		return "Remove container storage"
+		return l.T("Remove container storage")
 	default:
-		return "Clean cache"
+		return l.T("Clean cache")
 	}
 }
 
@@ -3976,22 +3985,23 @@ func (p ImagePullPolicy) AtLaunch(image string) ImagePullPolicy {
 // Describe is what this policy does to image, in the words a settings screen
 // can show. Auto is derived rather than an alias, so it names the launch
 // behavior and the background refresh it implies, from the same image
-// reading Resolve uses.
+// reading Resolve uses. It is in the interface's language; only settings
+// show it.
 func (p ImagePullPolicy) Describe(image string) string {
 	switch p {
 	case ImagePullPolicyAlways:
-		return "Pull every launch"
+		return l10n.T("Pull every launch")
 	case ImagePullPolicyNewer:
-		return "Pull when the registry is newer"
+		return l10n.T("Pull when the registry is newer")
 	case ImagePullPolicyMissing:
-		return "Pull only if missing"
+		return l10n.T("Pull only if missing")
 	case ImagePullPolicyNever:
-		return "Never pull"
+		return l10n.T("Never pull")
 	case ImagePullPolicyAuto, "": // the zero value is Rust's default, Auto
 		if p.Resolve(image) == ImagePullPolicyNewer {
-			return "Pull if missing at launch; refresh :latest in background"
+			return l10n.T("Pull if missing at launch; refresh :latest in background")
 		}
-		return "Pull if missing"
+		return l10n.T("Pull if missing")
 	}
 	panic(fmt.Sprintf("unclassified image pull policy %v", p))
 }

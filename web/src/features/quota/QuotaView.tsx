@@ -16,7 +16,7 @@ import type {
   ViewerQuotaWindow,
 } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { activeLocale } from '../../l10n';
+import { activeLocale, t, tc, tf, tn } from '../../l10n';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type QuotaViewProps = Record<string, never>;
@@ -27,25 +27,26 @@ function clampPercent(value: number): number {
 
 function formatPercent(value: number): string {
   const rounded = Math.round(value * 10) / 10;
-  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+  const digits = Number.isInteger(rounded) ? 0 : 1;
+  return tf('%s%%', rounded.toLocaleString(activeLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits }));
 }
 
 /** Countdown text in the server's style: compact hours for 5-hour windows, days for long ones. */
 export function formatResetCountdown(style: ResetCountdownStyle, seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
-  if (total === 0) return 'now';
+  if (total === 0) return t('now');
   const days = Math.floor(total / 86_400);
   const hours = Math.floor((total % 86_400) / 3_600);
   const minutes = Math.floor((total % 3_600) / 60);
   if (style === 'long') {
-    if (days > 0) return `${days}d ${hours}h`;
-    if (hours > 0) return `${hours}h ${minutes}m`;
-    if (minutes > 0) return `${minutes}m`;
-    return 'less than a minute';
+    if (days > 0) return tf('%dd %dh', days, hours);
+    if (hours > 0) return tf('%dh %dm', hours, minutes);
+    if (minutes > 0) return tf('%dm', minutes);
+    return t('less than a minute');
   }
-  if (hours > 0) return `${hours}h ${minutes}m`;
-  if (minutes > 0) return `${minutes}m`;
-  return 'less than a minute';
+  if (hours > 0) return tf('%dh %dm', hours, minutes);
+  if (minutes > 0) return tf('%dm', minutes);
+  return t('less than a minute');
 }
 
 function formatTimestamp(epochSeconds: number | undefined): string | undefined {
@@ -57,7 +58,7 @@ function AvailabilityBadge({ verdict }: { verdict: AvailabilityVerdict }) {
   if (verdict.status === 'available') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-ok/10 px-2 py-0.5 text-xs font-medium text-ok">
-        <CheckCircle2 className="size-3" aria-hidden /> Available
+        <CheckCircle2 className="size-3" aria-hidden /> {tc('profile availability', 'Available')}
       </span>
     );
   }
@@ -67,13 +68,13 @@ function AvailabilityBadge({ verdict }: { verdict: AvailabilityVerdict }) {
         className="inline-flex items-center gap-1 rounded-full bg-danger/10 px-2 py-0.5 text-xs font-medium text-danger"
         title={verdict.reason}
       >
-        <XCircle className="size-3" aria-hidden /> Missing
+        <XCircle className="size-3" aria-hidden /> {tc('profile availability', 'Missing')}
       </span>
     );
   }
   return (
     <span className="inline-flex items-center gap-1 rounded-full bg-raised px-2 py-0.5 text-xs font-medium text-muted">
-      <CircleHelp className="size-3" aria-hidden /> Unknown
+      <CircleHelp className="size-3" aria-hidden /> {tc('profile availability', 'Unknown')}
     </span>
   );
 }
@@ -107,12 +108,12 @@ function QuotaWindow({ window, nowMs }: { window: ViewerQuotaWindow; nowMs: numb
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           {window.projects_exhaustion_before_reset && (
             <span className="inline-flex items-center gap-1 rounded-full bg-warn/10 px-2 py-0.5 text-[10px] font-semibold text-warn">
-              <AlertTriangle className="size-3" aria-hidden /> Projects may exhaust before reset
+              <AlertTriangle className="size-3" aria-hidden /> {t('Projects may exhaust before reset')}
             </span>
           )}
           {window.banked_resets !== undefined && window.banked_resets > 0 && (
             <span className="rounded-full bg-accent/10 px-2 py-0.5 text-[10px] font-semibold text-accent">
-              {window.banked_resets} banked reset{window.banked_resets === 1 ? '' : 's'}
+              {tn(window.banked_resets, '%d banked reset', '%d banked resets', window.banked_resets)}
             </span>
           )}
         </div>
@@ -122,7 +123,7 @@ function QuotaWindow({ window, nowMs }: { window: ViewerQuotaWindow; nowMs: numb
         <>
           <div
             role="progressbar"
-            aria-label={`${window.label} usage`}
+            aria-label={tf('%s usage', window.label)}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={Math.round(used)}
@@ -133,11 +134,11 @@ function QuotaWindow({ window, nowMs }: { window: ViewerQuotaWindow; nowMs: numb
           <div className="flex items-baseline justify-between gap-2 text-xs tabular-nums">
             <span className="text-fg">
               {window.percent_used !== undefined
-                ? `${formatPercent(used)} used`
-                : `${formatPercent(remaining ?? 0)} remaining`}
+                ? tf('%s used', formatPercent(used))
+                : tf('%s remaining', formatPercent(remaining ?? 0))}
             </span>
             {remaining !== undefined && window.percent_used === undefined && (
-              <span className="text-muted">{formatPercent(used)} used</span>
+              <span className="text-muted">{tf('%s used', formatPercent(used))}</span>
             )}
           </div>
         </>
@@ -148,10 +149,10 @@ function QuotaWindow({ window, nowMs }: { window: ViewerQuotaWindow; nowMs: numb
           <Timer className="size-3.5" aria-hidden />
           {resetSeconds !== undefined ? (
             <>
-              {resetSeconds <= 0 ? 'Reset due' : `Resets in ${formatResetCountdown(window.reset_countdown_style, resetSeconds)}`}
+              {resetSeconds <= 0 ? t('Reset due') : tf('Resets in %s', formatResetCountdown(window.reset_countdown_style, resetSeconds))}
             </>
           ) : (
-            'Reset time unavailable'
+            t('Reset time unavailable')
           )}
         </span>
         {resetTimestamp && (
@@ -174,11 +175,9 @@ function QuotaWindow({ window, nowMs }: { window: ViewerQuotaWindow; nowMs: numb
 function QuotaSection({
   quota,
   nowMs,
-  staleLabel,
 }: {
   quota: ViewerQuota;
   nowMs: number;
-  staleLabel?: string;
 }) {
   const rateLimitedUntil = formatTimestamp(quota.rate_limited_until_epoch_seconds);
   return (
@@ -188,36 +187,38 @@ function QuotaSection({
         <div className="flex flex-wrap justify-end gap-1">
           {quota.stale && (
             <span className="rounded-full bg-warn/10 px-2 py-0.5 text-[10px] font-semibold text-warn">
-              Stale
+              {tc('reading', 'Stale')}
             </span>
           )}
           {quota.has_error && (
             <span className="rounded-full bg-danger/10 px-2 py-0.5 text-[10px] font-semibold text-danger">
-              Last check failed
+              {t('Last check failed')}
             </span>
           )}
           {quota.rate_limited_until_epoch_seconds !== undefined && (
             <span className="rounded-full bg-warn/10 px-2 py-0.5 text-[10px] font-semibold text-warn">
-              Rate limited{rateLimitedUntil ? ` until ${rateLimitedUntil}` : ''}
+              {rateLimitedUntil ? tf('Rate limited until %s', rateLimitedUntil) : t('Rate limited')}
             </span>
           )}
         </div>
       </div>
 
       {quota.windows?.length ? (
-        <ul aria-label="Quota windows" className="flex flex-col gap-2">
+        <ul aria-label={t('Quota windows')} className="flex flex-col gap-2">
           {quota.windows.map((window, index) => (
             <QuotaWindow key={`${window.label}-${window.pool ?? ''}-${index}`} window={window} nowMs={nowMs} />
           ))}
         </ul>
       ) : (
-        <p className="text-xs text-muted">No quota windows reported.</p>
+        <p className="text-xs text-muted">{t('No quota windows reported.')}</p>
       )}
 
       <p className="text-xs text-muted">
-        {staleLabel ?? 'Refreshed'} {formatTimestamp(quota.refreshed_at_epoch_seconds) ?? 'unknown'}
+        {quota.refreshed_at_epoch_seconds !== undefined
+          ? tf('Refreshed %s', formatTimestamp(quota.refreshed_at_epoch_seconds) ?? '')
+          : t('Refreshed unknown')}
         {quota.next_check_at_epoch_seconds !== undefined && (
-          <> · next check {formatTimestamp(quota.next_check_at_epoch_seconds)}</>
+          <> · {tf('next check %s', formatTimestamp(quota.next_check_at_epoch_seconds) ?? '')}</>
         )}
       </p>
     </div>
@@ -253,24 +254,24 @@ function ProfileCard({
             type="button"
             onClick={onRefresh}
             disabled={refreshing}
-            aria-label={`Refresh quota for ${profile.id}`}
+            aria-label={tf('Refresh quota for %s', profile.id)}
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line px-2.5 text-xs font-medium text-fg hover:bg-raised disabled:opacity-50"
           >
             <RefreshCw className={`size-3.5 ${refreshing ? 'animate-spin' : ''}`} aria-hidden />
-            Refresh
+            {t('Refresh')}
           </button>
         </div>
       </div>
 
       {profile.availability.status === 'missing' && (
         <p className="rounded-lg bg-danger/10 p-2 text-xs text-danger" role="alert">
-          <span className="font-semibold">Unavailable: </span>
+          <span className="font-semibold">{t('Unavailable: ')}</span>
           {profile.availability.reason}
         </p>
       )}
 
       {profile.quota_pools?.length ? (
-        <div className="flex flex-wrap gap-1.5" aria-label="Quota pools">
+        <div className="flex flex-wrap gap-1.5" aria-label={t('Quota pools')}>
           {profile.quota_pools.map(pool => (
             <span
               key={pool}
@@ -285,7 +286,7 @@ function ProfileCard({
       {profile.quota ? (
         <QuotaSection quota={profile.quota} nowMs={nowMs} />
       ) : (
-        <p className="text-xs text-muted">No quota has been reported for this profile.</p>
+        <p className="text-xs text-muted">{t('No quota has been reported for this profile.')}</p>
       )}
     </article>
   );
@@ -316,9 +317,9 @@ export default function QuotaView(_props: QuotaViewProps) {
   if (!meta) {
     return (
       <section className="mx-auto flex max-w-3xl flex-col gap-3 p-4" aria-busy="true">
-        <h2 className="text-lg font-semibold tracking-tight">Quota</h2>
+        <h2 className="text-lg font-semibold tracking-tight">{t('Quota')}</h2>
         <p role="status" className="text-sm text-muted">
-          Loading quota…
+          {t('Loading quota…')}
         </p>
       </section>
     );
@@ -329,10 +330,11 @@ export default function QuotaView(_props: QuotaViewProps) {
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="flex items-center gap-1.5 text-lg font-semibold tracking-tight">
-            <Gauge className="size-5 text-muted" aria-hidden /> Quota
+            <Gauge className="size-5 text-muted" aria-hidden /> {t('Quota')}
           </h2>
           <p className="text-xs text-muted">
-            {profiles.length} profile{profiles.length === 1 ? '' : 's'} · {refreshed} reporting quota
+            {tn(profiles.length, '%d profile', '%d profiles', profiles.length)} ·{' '}
+            {tn(refreshed, '%d reporting quota', '%d reporting quota', refreshed)}
           </p>
         </div>
       </header>
@@ -345,7 +347,7 @@ export default function QuotaView(_props: QuotaViewProps) {
 
       {profiles.length === 0 ? (
         <p className="rounded-xl border border-line bg-surface p-3.5 text-sm text-muted">
-          No profiles are configured.
+          {t('No profiles are configured.')}
         </p>
       ) : (
         <div className="grid gap-3 lg:grid-cols-2">

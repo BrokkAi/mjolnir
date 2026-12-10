@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // RuntimeReviewView is what the host tells a surface about one running
@@ -130,32 +131,66 @@ func (v RuntimeReviewView) IsWorking() bool {
 	}
 }
 
-// ActivityLabel is a compact activity label for session lists and headers;
-// false for none. It reads typed state rather than matching the driver's
-// human-facing progress text.
-func (v RuntimeReviewView) ActivityLabel() (string, bool) {
+// reviewActivity is what a review is doing, as its activity label says, in
+// the order MostNotable prefers: a question first, because it waits for a
+// person; then work in progress; then the most severe settled state.
+type reviewActivity int
+
+const (
+	reviewActivityQuestion reviewActivity = iota
+	reviewActivityReviewing
+	reviewActivityFailed
+	reviewActivityFindings
+	reviewActivityComplete
+)
+
+// activity reads typed state rather than matching the driver's human-facing
+// progress text; false for none.
+func (v RuntimeReviewView) activity() (reviewActivity, bool) {
 	switch phase := v.Phase.(type) {
 	case core.TurnReviewPhaseResolved:
-		return "", false
+		return 0, false
 	case core.TurnReviewPhaseVerdict:
 		if len(v.Questions) > 0 {
-			return "Question", true
+			return reviewActivityQuestion, true
 		}
 		switch phase.Verdict.(type) {
 		case core.ReviewVerdictFindings:
-			return "Findings", true
+			return reviewActivityFindings, true
 		case core.ReviewVerdictFailed:
-			return "Review failed", true
+			return reviewActivityFailed, true
 		case nil, core.ReviewVerdictClean:
-			return "Review complete", true
+			return reviewActivityComplete, true
 		}
 		panic(fmt.Sprintf("unclassified ReviewVerdict %T", phase.Verdict))
 	default:
 	}
 	if len(v.Questions) > 0 {
-		return "Question", true
+		return reviewActivityQuestion, true
 	}
-	return "Reviewing", true
+	return reviewActivityReviewing, true
+}
+
+// ActivityLabel is a compact activity label for session lists and headers,
+// in the interface's language; false for none. Only the terminal shows it.
+func (v RuntimeReviewView) ActivityLabel() (string, bool) {
+	activity, ok := v.activity()
+	if !ok {
+		return "", false
+	}
+	switch activity {
+	case reviewActivityQuestion:
+		return l10n.T("Question"), true
+	case reviewActivityReviewing:
+		return l10n.T("Reviewing"), true
+	case reviewActivityFailed:
+		return l10n.T("Review failed"), true
+	case reviewActivityFindings:
+		return l10n.T("Findings"), true
+	case reviewActivityComplete:
+		return l10n.T("Review complete"), true
+	}
+	panic(fmt.Sprintf("unclassified review activity %d", activity))
 }
 
 // MostNotable is the review that stands for a session's others: one with a
@@ -163,28 +198,15 @@ func (v RuntimeReviewView) ActivityLabel() (string, bool) {
 // otherwise the most severe settled state. Nil when none has an activity
 // label.
 func MostNotable(reviews iter.Seq[*RuntimeReviewView]) *RuntimeReviewView {
-	rank := func(label string) int {
-		switch label {
-		case "Question":
-			return 0
-		case "Reviewing":
-			return 1
-		case "Review failed":
-			return 2
-		case "Findings":
-			return 3
-		}
-		return 4
-	}
 	var best *RuntimeReviewView
-	bestRank := 0
+	var bestActivity reviewActivity
 	for review := range reviews {
-		label, ok := review.ActivityLabel()
+		activity, ok := review.activity()
 		if !ok {
 			continue
 		}
-		if r := rank(label); best == nil || r < bestRank {
-			best, bestRank = review, r
+		if best == nil || activity < bestActivity {
+			best, bestActivity = review, activity
 		}
 	}
 	return best
