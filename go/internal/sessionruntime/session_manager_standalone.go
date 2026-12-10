@@ -1673,6 +1673,7 @@ func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.R
 	if err != nil {
 		return err
 	}
+	recordInBandReadings(ctx, sessionID, result.rateLimitReadings)
 	s.Materialized = result.projection
 	s.Window = result.window
 	if result.credentialSignal != nil {
@@ -1681,12 +1682,77 @@ func (s *StandaloneSession) applyEventChunk(ctx context.Context, events []core.R
 	return nil
 }
 
+// inBandTurnReading is an in-band rate-limit reading and the command of the
+// turn that was active when the relay recorded it. The turn's stored profile
+// selection attributes the reading to the login that served it (#1775).
+type inBandTurnReading struct {
+	commandID string
+	reading   core.InBandRateLimitReading
+}
+
+// recordInBandReadings records committed readings in the shared shadow
+// tracker under the profile each reading's turn ran on. A failed lookup skips
+// the reading; it never fails projection.
+func recordInBandReadings(ctx context.Context, sessionID string, readings []inBandTurnReading) {
+	type identity struct {
+		profileID string
+		found     bool
+	}
+	identities := make(map[string]identity)
+	for _, item := range readings {
+		if item.commandID == "" {
+			slog.Debug("in-band rate-limit has no turn command", "session_id", sessionID)
+			continue
+		}
+		id, ok := identities[item.commandID]
+		if !ok {
+			var err error
+			id, err = relayBlocking(ctx, "in-band rate-limit identity lookup task failed", func() (identity, error) {
+				profile, found, err := store.LoadSessionTurnSelectedProfile(sessionID, item.commandID)
+				return identity{profile, found}, err
+			})
+			if err != nil {
+				slog.Warn("could not load in-band rate-limit turn identity", "session_id", sessionID, "command_id", item.commandID, "error", err)
+				identities[item.commandID] = identity{}
+				continue
+			}
+			identities[item.commandID] = id
+			if !id.found {
+				slog.Debug("in-band rate-limit has no stored turn selection", "session_id", sessionID, "command_id", item.commandID)
+			}
+		}
+		if id.found {
+			accounts.RecordSharedInBandRateLimit(id.profileID, item.reading)
+		}
+	}
+}
+
+// inBandEventCommand identifies the turn at the event's journal position:
+// the command the worker stamped on the event, otherwise the active turn.
+// A steered turn is still executed by the prompt in SteeredInto, which holds
+// the turn's profile selection; the steering prompt's own selection is
+// discarded when it joins the turn.
+func inBandEventCommand(event *core.RelayEvent, projection *core.MaterializedSession) (string, bool) {
+	if event.CommandID != nil {
+		return *event.CommandID, *event.CommandID != ""
+	}
+	if turn := projection.ActiveTurn; turn != nil {
+		if turn.SteeredInto != nil {
+			return *turn.SteeredInto, *turn.SteeredInto != ""
+		}
+		return turn.CommandID, turn.CommandID != ""
+	}
+	return "", false
+}
+
 // projectedChunk is a projection page that is durable: the projection and
-// window it left, and the credential sync signal its events raised.
+// window it left, the credential sync signal its events raised, and the
+// in-band rate-limit readings to record once the page has committed.
 type projectedChunk struct {
-	projection       core.MaterializedSession
-	window           core.ProjectionWindow
-	credentialSignal *core.CredentialSyncSignal
+	rateLimitReadings []inBandTurnReading
+	projection        core.MaterializedSession
+	window            core.ProjectionWindow
+	credentialSignal  *core.CredentialSyncSignal
 }
 
 // projectEventChunk projects a chunk of events onto a working copy of the
@@ -1719,6 +1785,7 @@ func projectEventChunk(sessionID string, projectionGeneration uint64, projection
 	}
 	projectionIndex := transcript.NewProjectionIndex(&projection)
 	var credentialSignal *core.CredentialSyncSignal
+	var rateLimitReadings []inBandTurnReading
 	type preparedEvent struct {
 		ordinal        uint64
 		previousDigest string
@@ -1734,6 +1801,13 @@ func projectEventChunk(sessionID string, projectionGeneration uint64, projection
 			return applied{}, err
 		}
 		mutation := projected.Mutation
+		if mutation.RateLimitReading != nil {
+			if commandID, ok := inBandEventCommand(event, &projection); ok {
+				rateLimitReadings = append(rateLimitReadings, inBandTurnReading{commandID, *mutation.RateLimitReading})
+			} else {
+				slog.Debug("in-band rate-limit event has no turn command", "session_id", sessionID, "ordinal", event.Ordinal)
+			}
+		}
 		steering, _ := core.SteeringEventOf(event)
 		prepared = append(prepared, preparedEvent{event.Ordinal, event.PreviousDigest, event.Digest, mutation, steering})
 		if err := transcript.ApplyCommittedProjectionEventIndexed(&projection, projectionIndex, event, mutation); err != nil {
@@ -1774,7 +1848,7 @@ func projectEventChunk(sessionID string, projectionGeneration uint64, projection
 		if err := committed.SetResolvedTitle(title); err != nil {
 			return applied{}, err
 		}
-		return applied{projection, window, credentialSignal}, nil
+		return applied{projection: projection, window: window, credentialSignal: credentialSignal, rateLimitReadings: rateLimitReadings}, nil
 	})
 }
 

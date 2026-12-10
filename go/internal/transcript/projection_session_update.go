@@ -90,6 +90,7 @@ func projectSessionUpdate(
 	case update.SessionInfoUpdate != nil:
 		return projectSessionInfoUpdate(current, index, event, update.SessionInfoUpdate, mutation)
 	case update.UsageUpdate != nil:
+		mutation.RateLimitReading = core.ParseInBandRateLimit(update.UsageUpdate.Meta, event.RecordedAtMs)
 		if cost := update.UsageUpdate.Cost; cost != nil {
 			mutation.ProviderCost = &core.ProviderCost{
 				Amount:       cost.Amount,

@@ -3602,3 +3602,36 @@ func TestUnqueuedClearRejectionLeavesAcceptedOrdinalNone(t *testing.T) {
 		t.Fatalf("accepted ordinal = %d", *result.AcceptedOrdinal)
 	}
 }
+
+func TestProjectionInBandRateLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, meta string
+		reading    bool
+	}{
+		{"reading", `,"_meta":{"_claude/rateLimit":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1765000000}}`, true},
+		{"malformed", `,"_meta":{"_claude/rateLimit":42}`, false},
+		{"absent", ``, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := core.MaterializedSessionEmpty("session")
+			event := projectionEvent(t, &session, projectionUpdateJSON(t, `{"sessionUpdate":"usage_update","used":1,"size":10,"cost":{"amount":2.5,"currency":"USD"}`+tc.meta+`}`))
+			projected, err := ProjectRelayEvent(&session, &event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if projected.Mutation.ProviderCost == nil || projected.Mutation.ProviderCost.Amount != 2.5 {
+				t.Fatalf("cost: %#v", projected.Mutation.ProviderCost)
+			}
+			reading := projected.Mutation.RateLimitReading
+			if (reading != nil) != tc.reading {
+				t.Fatalf("reading: %#v", reading)
+			}
+			if reading != nil && (reading.Provider != core.HarnessKindClaude || reading.ObservedAtMs != event.RecordedAtMs || len(reading.Windows) != 1) {
+				t.Fatalf("reading: %#v", reading)
+			}
+			if err := ApplyCommittedProjectionEvent(&session, &event, projected.Mutation); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

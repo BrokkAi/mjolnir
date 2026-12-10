@@ -302,7 +302,11 @@ type MaterializedSessionMutation struct {
 	LastCommandResult *CommandResult
 	ConfigResults     []MaterializedConfigResult
 	ProviderCost      *ProviderCost
-	APIEvents         []ApiEventData
+	// RateLimitReading is the in-band rate-limit reading a usage_update
+	// carried (#1775). It is a shadow observation for the daemon's
+	// per-login tracker; the store does not persist it.
+	RateLimitReading *InBandRateLimitReading
+	APIEvents        []ApiEventData
 }
 
 // ClientSessionState is one viewer's stored state for one session.

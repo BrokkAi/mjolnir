@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -762,4 +763,44 @@ func TestPublishedQuotaSnapshotKeepsClaudeFableAndHidesOtherScopes(t *testing.T)
 	if got := snapshot.Reports["gemini"].Windows; !reflect.DeepEqual(got, want) {
 		t.Fatalf("published gemini windows = %+v, want %+v", got, want)
 	}
+}
+
+// The first source scan after startup holds every profile for the first
+// time, which says nothing about a login change, so in-band readings
+// recorded before it survive; repointing a held profile ends them (#1775).
+func TestQuotaSourceScanEndsInBandReadingsOnlyForReplacedIdentities(t *testing.T) {
+	if isolateRuntimeFeedTest(t, policyTestModule) {
+		return
+	}
+	skipWhenUnported(t, func() {
+		state := testRuntimeState(t)
+		stop, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		p := newPolicy(state, &state.sessionManager, stop, func(controller.Controller) []accounts.QuotaRefreshRequest {
+			return nil
+		})
+		const profile = "inband-reconcile"
+		used := .5
+		reading := func(at int64) core.InBandRateLimitReading {
+			return core.InBandRateLimitReading{ObservedAtMs: at, Windows: []core.InBandRateLimitWindow{{Key: "five_hour", Utilization: &used}}}
+		}
+		tracker := accounts.InBandRateLimitsShared()
+		emitted := time.Now().UnixMilli() - 60_000
+		if !tracker.Record(profile, reading(emitted)) {
+			t.Fatal("catch-up reading refused before the first scan")
+		}
+		request := accounts.QuotaRefreshRequest{ProfileID: profile, Harness: core.HarnessKindClaude, SourceHome: "/logins/first"}
+		p.reconcilePublications([]accounts.QuotaRefreshRequest{request})
+		if _, ok := tracker.Observation(profile); !ok {
+			t.Fatal("the first scan discarded a reading of an unchanged login")
+		}
+		request.SourceHome = "/logins/second"
+		p.reconcilePublications([]accounts.QuotaRefreshRequest{request})
+		if _, ok := tracker.Observation(profile); ok {
+			t.Fatal("the previous login's reading survived a repoint")
+		}
+		if tracker.Record(profile, reading(emitted+1)) {
+			t.Fatal("a late reading of the previous login was accepted")
+		}
+	})
 }

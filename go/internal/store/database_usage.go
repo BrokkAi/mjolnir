@@ -343,6 +343,24 @@ func selectionFor(connection Queryer, session, command string) (core.UsageSelect
 	return selection, err
 }
 
+// LoadSessionTurnSelectedProfile returns only the profile recorded for this turn.
+func LoadSessionTurnSelectedProfile(session, command string) (string, bool, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return "", false, err
+	}
+	defer connection.Close()
+	var profile string
+	err = connection.QueryRow(`SELECT profile FROM session_turn_selections WHERE session_id=?1 AND command_id=?2 AND profile IS NOT NULL`, session, command).Scan(&profile)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return profile, true, nil
+}
+
 // LoadSessionTurnProfileModel is the profile and model selected when a turn
 // started, if its selection row has committed. A same-page failure can
 // precede that row's projection commit, so the profile falls back to the

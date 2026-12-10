@@ -362,11 +362,28 @@ func newPolicy(state *RuntimeState, manager *sessionruntime.SessionManagerContro
 
 // publishReports is `quotas_tx.send_replace(reports.clone())` with the
 // catalog's copy: the caller holds the lock of `p.reports`.
-func (p *policy) publishReports(reports accounts.QuotaReportMap) {
+// publishReports publishes reports. replaced names the profiles whose held
+// quota identity this publication drops or replaces; their in-band readings
+// end with it.
+func (p *policy) publishReports(reports accounts.QuotaReportMap, replaced []string) {
 	p.quotasTx.SendReplace(maps.Clone(reports))
 	p.catalogReports.Lock()
 	p.catalogReports.Reports = maps.Clone(reports)
 	p.catalogReports.Unlock()
+	accounts.InBandRateLimitsShared().Publish(inBandPolledWindows(reports), replaced)
+}
+
+// inBandPolledWindows is each profile's last good polled windows, which
+// in-band readings are compared with (#1775). A usage-priced profile has no
+// allowance to compare.
+func inBandPolledWindows(reports accounts.QuotaReportMap) map[string][]wiretypes.QuotaWindow {
+	windows := make(map[string][]wiretypes.QuotaWindow, len(reports))
+	for id, publication := range reports {
+		if good := publication.LastGood; good != nil && !good.IsUsagePriced() {
+			windows[id] = slices.Clone(good.Windows)
+		}
+	}
+	return windows
 }
 
 func (p *policy) Sync(force bool) {
@@ -546,9 +563,22 @@ func (p *policy) reconcilePublications(requests []accounts.QuotaRefreshRequest) 
 			desired[request.ProfileID] = request.CacheIdentity()
 		}
 	}
+	var replaced []string
 	changed := func() []string {
 		reports := p.reports.Lock()
 		defer p.reports.Unlock()
+		// An identity this policy already held and now drops or replaces
+		// ends that login's in-band readings for the profile. A profile it
+		// has not held yet (every profile on the first scan after startup)
+		// keeps them: nothing says its login changed. A profile repointed
+		// while no daemon ran is therefore first held after the change and
+		// keeps its catch-up readings, a stated limitation of attributing
+		// by profile name.
+		for id, publication := range *reports {
+			if identity, wanted := desired[id]; !wanted || identity != publication.CacheIdentity {
+				replaced = append(replaced, id)
+			}
+		}
 		changed := reconcileQuotaPublications(reports, desired)
 		// A restart can fail its first probe before the poller republishes
 		// the stored reading. Seed the last good report now, including one
@@ -571,7 +601,7 @@ func (p *policy) reconcilePublications(requests []accounts.QuotaRefreshRequest) 
 		}
 		// ReconcileSources must wake readers even when the source reverted
 		// to an identity whose report is still reusable.
-		p.publishReports(*reports)
+		p.publishReports(*reports, replaced)
 		return changed
 	}()
 	for _, id := range changed {
@@ -681,7 +711,7 @@ func (p *policy) Quota(update QuotaUpdate) {
 				notice = &text
 			}
 			if changed {
-				p.publishReports(*reports)
+				p.publishReports(*reports, nil)
 			}
 			return notice
 		}()
@@ -719,7 +749,7 @@ func (p *policy) Quota(update QuotaUpdate) {
 			defer p.reports.Unlock()
 			accepted := publishQuotaOutcome(reports, &outcome)
 			if accepted {
-				p.publishReports(*reports)
+				p.publishReports(*reports, nil)
 			}
 			return accepted
 		}()
