@@ -416,7 +416,7 @@ while True:
 		t.Fatal(held.err)
 	}
 	guard := held.guard
-	record, manifest := liveSyncRealWorkerPublished(t)
+	_, manifest := liveSyncRealWorkerPublished(t)
 	mirror := core.CurrentDataLayout().SessionMirrorBuildDir(SessionID, "")
 	live := false
 	for _, file := range manifest.Files {
@@ -738,7 +738,7 @@ while True:
 	}
 	hold.Release()
 	receipt = liveSyncRealWorkerReceipt(t, response3)
-	record, manifest = liveSyncRealWorkerPublished(t)
+	record, manifest := liveSyncRealWorkerPublished(t)
 	if record.Generation != receipt.Generation {
 		t.Fatalf("published generation %d, receipt %d", record.Generation, receipt.Generation)
 	}

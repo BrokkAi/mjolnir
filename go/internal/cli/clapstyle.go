@@ -428,7 +428,6 @@ func withLong(long string) argOption      { return func(a *clapArg) { a.long = l
 func multiple() argOption                 { return func(a *clapArg) { a.multiple = true } }
 func withValueName(name string) argOption { return func(a *clapArg) { a.valueName = name } }
 func withEnv(name string) argOption       { return func(a *clapArg) { a.env = name } }
-func withID(id string) argOption          { return func(a *clapArg) { a.id = id } }
 func required() argOption                 { return func(a *clapArg) { a.required = true } }
 func hidden() argOption                   { return func(a *clapArg) { a.hidden = true } }
 func global() argOption                   { return func(a *clapArg) { a.global = true } }

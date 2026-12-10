@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -57,6 +58,13 @@ func checkWindowsRuntime() error {
 		cause:  fmt.Sprintf("Microsoft Visual C++ Redistributable x64 DLLs missing: %s", strings.Join(missing, ", ")),
 		notice: RuntimeNoticeWindowsRuntimeMissing{Missing: missing},
 	}
+}
+
+// runtimeWindowsLibraries is environment()'s LIBRARY static on Windows: the
+// verified DLLs preloaded by absolute path, kept loaded for the process.
+var runtimeWindowsLibraries struct {
+	mu     sync.Mutex
+	loaded []uintptr
 }
 
 // preloadWindowsLibraries loads the verified main DLL and every bundled

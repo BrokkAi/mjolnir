@@ -101,7 +101,7 @@ func microvmMbxS3Connect(remote MicrovmMbxRemote) (*microvmMbxS3, error) {
 	if err != nil {
 		var status *microvmIMDSStatusError
 		listing := strings.HasPrefix(err.Error(), microvmIMDSListRolesContext+": ")
-		if errors.Is(err, microvmIMDSNoRoleError) || listing && errors.As(err, &status) && status.status == http.StatusNotFound {
+		if errors.Is(err, errMicrovmIMDSNoRole) || listing && errors.As(err, &status) && status.status == http.StatusNotFound {
 			return nil, nil
 		}
 		return nil, err

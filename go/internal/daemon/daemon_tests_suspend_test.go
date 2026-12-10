@@ -189,11 +189,9 @@ func TestCloseRefusesRealWorkerStartingWithoutHoldingBarrier(t *testing.T) {
 	if got, found := resumeDurableState(t, id); !found || got != core.SessionStateRunning {
 		t.Fatalf("session state = %v (found %v), want Running", got, found)
 	}
-	released := false
-	for deadline := time.Now().Add(suspendTestBound); !released; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(suspendTestBound); ; time.Sleep(10 * time.Millisecond) {
 		if handle.SyncNow(ctx) == nil {
 			if snapshot := handle.CurrentView().Snapshot; snapshot != nil && snapshot.Operational.Get().CheckpointBarrier == nil {
-				released = true
 				break
 			}
 		}

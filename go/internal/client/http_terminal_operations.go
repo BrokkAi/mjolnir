@@ -611,7 +611,7 @@ func (c *HttpDaemonClient) ImportSessionObserved(
 	// writing, which bounds the wait.
 	stop()
 	owner.Lock()
-	owner.Unlock()
+	owner.Unlock() //nolint:staticcheck // SA2001: waits for the body to close
 	return err
 }
 

@@ -1684,7 +1684,7 @@ func TestADisappearedTerminalOwnerRefusesSpawn(t *testing.T) {
 	root := t.TempDir()
 	owner := acpTestsRelayCell(t, root, "terminal-adoption")
 	weakOwner := weak.Make(owner)
-	owner = nil
+	owner = nil //nolint:ineffassign // drops the strong reference the collector must not see
 	// Go reclaims the cell only at a collection; Rust's drop is immediate.
 	for range 10 {
 		if weakOwner.Value() == nil {

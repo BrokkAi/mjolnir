@@ -362,9 +362,8 @@ func relayAckRace(t *testing.T, commitWinner bool) {
 	firstOrdinal := relay.record(t, "observer's frontier")
 
 	type raced struct {
-		cursor      core.RelayCursor
-		expected    *core.MaterializedSession
-		operational core.RelayOperationalState
+		cursor   core.RelayCursor
+		expected *core.MaterializedSession
 	}
 	race := make(chan raced, 1)
 	go func() {

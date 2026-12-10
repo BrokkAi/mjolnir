@@ -207,11 +207,6 @@ func (g *requestMutationGuard) release() {
 	})
 }
 
-// tryEnterMutation admits a mutation under the gate; nil once quiesced.
-func (c *RelayCell) tryEnterMutation() *quiesceMutationGuard {
-	return c.mutationGate.tryEnter()
-}
-
 // enterArchivedMutation admits a non-relay archived-state mutation under the
 // mutation gate and invalidates any live checkpoint cut on its last release
 // before it releases the gate; nil once quiesced.

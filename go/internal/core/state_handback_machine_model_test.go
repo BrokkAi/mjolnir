@@ -1078,20 +1078,6 @@ func (m handbackModel) Key(s hmState) string { return modelKey(s) }
 // function.
 func (m handbackModel) ValueKey(s hmState) any { return s }
 
-// hmAssertFaultWitnesses is the model.rs assert_fault_witnesses: the
-// checker discovered the property of every fault the scenario requires.
-func hmAssertFaultWitnesses(t *testing.T, checker *ModelChecker[hmState, hmAction], model handbackModel) {
-	t.Helper()
-	required := model.requiredFaults()
-	for _, entry := range hmActions {
-		for _, fault := range entry.faults {
-			if required&fault.bit() != 0 {
-				checker.AssertAnyDiscovery(t, hmFaultProperty(fault).Name)
-			}
-		}
-	}
-}
-
 // hmDefectNames is defect_discoveries: the defect property and every fault
 // property the scenario requires, which the search waits for.
 func hmDefectNames(model handbackModel, defect string) []string {

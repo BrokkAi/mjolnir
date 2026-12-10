@@ -269,11 +269,6 @@ func awaitResponse(t *testing.T, done <-chan *httptest.ResponseRecorder) *httpte
 	return receive(t, done, "the response")
 }
 
-// bodyJSON is the response body as a JSON value of any shape.
-func bodyText(response *httptest.ResponseRecorder) string {
-	return strings.TrimSpace(response.Body.String())
-}
-
 // streamRecorder is a response writer for a stream that does not end: it keeps
 // what was written and says when the first write came.
 type streamRecorder struct {

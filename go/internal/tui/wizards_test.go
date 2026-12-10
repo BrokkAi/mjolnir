@@ -4328,18 +4328,6 @@ func wzStateWith(sessions ...core.SessionRecord) core.StateState {
 	return state
 }
 
-// wzNthEnabledProfile is the id of the index-th enabled profile.
-func wzNthEnabledProfile(configuration *core.Config, index int) string {
-	position := 0
-	for id := range configuration.EnabledProfiles() {
-		if position == index {
-			return id
-		}
-		position++
-	}
-	panic(fmt.Sprintf("no enabled profile %d", index))
-}
-
 func newSessionPrefersInteractiveChoicesOverNewerUnattendedSessions(t *testing.T) {
 	configuration := config()
 	configuration.Targets["docker"] = configuration.Targets["podman"]

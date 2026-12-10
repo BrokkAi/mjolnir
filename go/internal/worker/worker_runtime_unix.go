@@ -5608,7 +5608,7 @@ func (c *sharedCredentials) write() (credentialEndpointResult, func()) {
 // drain waits for every request holding a read guard.
 func (c *sharedCredentials) drain() {
 	c.mu.Lock()
-	c.mu.Unlock()
+	c.mu.Unlock() //nolint:staticcheck // SA2001: waits for the read guards
 }
 
 func (c *sharedCredentials) set(updated credentialEndpointResult) {

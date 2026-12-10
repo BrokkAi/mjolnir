@@ -1137,12 +1137,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	remoteOriginDeltaCloneRestore := false
 	result, resultErr := func() (core.MaterializedSession, error) {
 		if originDelta {
-			if isHistoryCutoffOriginDelta || plan == client.ResumePlanRawToWorkspace {
+			switch {
+			case isHistoryCutoffOriginDelta || plan == client.ResumePlanRawToWorkspace:
 				// Provisioning clones from the origin/bundle; restore_into_target
 				// then applies the origin-delta snapshot into the workspace.
-			} else if plan == client.ResumePlanWorkspaceToRaw {
+			case plan == client.ResumePlanWorkspaceToRaw:
 				// Handled in the WorkspaceToRaw conversion block below.
-			} else if upgradedOriginDeltaClone != nil {
+			case upgradedOriginDeltaClone != nil:
 				outcome, err := restoreManagedCloneOriginDelta(executor, upgradedOriginDeltaClone, archivePath, archiveManifest)
 				if err != nil {
 					return none, err
@@ -1153,7 +1154,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				case managedCloneRestoreOutcomeSeededForRemoteRestore:
 					remoteOriginDeltaCloneRestore = true
 				}
-			} else if previousManagedWorktree != nil {
+			case previousManagedWorktree != nil:
 				outcome, err := restoreManagedCloneOriginDelta(executor, previousManagedWorktree, archivePath, archiveManifest)
 				if err != nil {
 					return none, err
@@ -1165,9 +1166,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					remoteOriginDeltaCloneRestore = true
 				}
 				recreatedManagedWorktree = true
-			} else if isAttachedCheckout {
+			case isAttachedCheckout:
 				// Raw checkout resuming in place: the existing checkout is authoritative.
-			} else {
+			default:
 				// ManagedWorkspace resuming in place: provisioning clones from origin;
 				// restore_into_target applies the origin-delta snapshot.
 			}

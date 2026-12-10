@@ -301,10 +301,6 @@ func (commandMcp) isCommand()              {}
 func (commandClose) isCommand()            {}
 func (commandCancelTurn) isCommand()       {}
 
-// errNotPorted marks a command whose Rust behaviour the Go build does not
-// have yet. It fails visibly instead of pretending to work.
-var errNotPorted = errors.New("this command is not yet ported to the Go build of mj")
-
 // leaf makes cmd run run once clap's checks pass.
 func leaf(cmd *cobra.Command, run func() error) { clapOf(cmd).run = run }
 

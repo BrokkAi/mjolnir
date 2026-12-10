@@ -455,7 +455,7 @@ func microvmTarAppendFile(builder *tar.Writer, name string, path string) error {
 // type flag.
 func microvmTarEntryTypeName(flag byte) string {
 	switch flag {
-	case tar.TypeReg, tar.TypeRegA:
+	case tar.TypeReg:
 		return "Regular"
 	case tar.TypeLink:
 		return "Link"

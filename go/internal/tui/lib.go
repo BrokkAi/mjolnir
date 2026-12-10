@@ -1906,15 +1906,6 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 	return dashboard
 }
 
-// dashboardVersionLabel is the build stamped on the workspace pane:
-// testVersionLabel in tests, `v` and the package version otherwise.
-func dashboardVersionLabel() string {
-	if testing.Testing() {
-		return testVersionLabel
-	}
-	return "v" + core.PackageVersion
-}
-
 func rectContains(area uv.Rectangle, column, row int) bool {
 	return column >= area.Min.X && column < area.Max.X && row >= area.Min.Y && row < area.Max.Y
 }

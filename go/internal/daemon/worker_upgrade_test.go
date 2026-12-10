@@ -376,7 +376,7 @@ func TestPreparationFailureSettlementPreservesAdmissionAndLifecycle(t *testing.T
 	}
 	finished := make(chan outcome, 1)
 	go func() {
-		value, err, attempt := core.RecoveryRunBlocking(admission, context.Background(), func(attempt *core.RecoveryAttempt) settled {
+		value, attempt, err := core.RecoveryRunBlocking(admission, context.Background(), func(attempt *core.RecoveryAttempt) settled {
 			notice, applied, err := settlePreparationFailure(session.ID, &failure, session.UpdatedAt, attempt.Cancellation())
 			return settled{notice: notice, applied: applied, err: err}
 		})
@@ -404,7 +404,7 @@ func TestPreparationFailureSettlementPreservesAdmissionAndLifecycle(t *testing.T
 	if refusal != nil {
 		t.Fatal("an unrelated session was refused")
 	}
-	completed, err, independent := core.RecoveryRunBlocking(independent, context.Background(), func(*core.RecoveryAttempt) int { return 42 })
+	completed, independent, err := core.RecoveryRunBlocking(independent, context.Background(), func(*core.RecoveryAttempt) int { return 42 })
 	if err != nil || completed != 42 {
 		t.Fatalf("unrelated attempts remain concurrent: %v %v", completed, err)
 	}

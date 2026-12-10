@@ -1127,9 +1127,6 @@ func ValidateRelayEventFrontier(ordinal uint64, digest, name string) error {
 	return nil
 }
 
-// stateIsFalse is state.rs is_false (the serde skip predicate; Go uses omitempty).
-func stateIsFalse(value bool) bool { return !value }
-
 // AsStr is the persisted and wire spelling, matching the serde encoding.
 func (s SessionState) AsStr() string { return string(s) }
 

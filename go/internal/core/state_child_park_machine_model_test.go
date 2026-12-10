@@ -33,7 +33,7 @@ import (
 type cpMutant int
 
 const (
-	cpMutantNone cpMutant = iota
+	cpMutantNone cpMutant = iota //nolint:unused // the zero value is the unmutated model
 	// 6d36ecf2c: a housekeeping park preempts the worker owner.
 	cpMutantParkPreemptsOwner
 	// 594ffba6f: the deferring admission also guards the failed-start stop.

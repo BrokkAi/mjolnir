@@ -290,7 +290,7 @@ func wrapInputLineWithTrim(line string, offset int, width int, trim bool) [][]in
 		// mouse editing, while excluding them from word-boundary decisions.
 		control := strings.ContainsFunc(symbol, unicode.IsControl)
 		whitespace := !control &&
-			(symbol == "​" || (isAllWhitespace(symbol) && symbol != " "))
+			(symbol == "\u200b" || (isAllWhitespace(symbol) && symbol != " "))
 		grapheme := inputGrapheme{
 			start:      offset + cluster.start,
 			end:        offset + cluster.start + len(symbol),

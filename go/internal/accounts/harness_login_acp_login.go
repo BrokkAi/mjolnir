@@ -488,7 +488,7 @@ func hasDesktopSession(environment map[string]string) bool {
 		value, ok := environment[name]
 		return ok && strings.TrimSpace(value) != ""
 	}
-	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+	if runtime.GOOS == "darwin" {
 		return !set("SSH_CONNECTION") && !set("SSH_TTY") && !set("SSH_CLIENT")
 	}
 	return set("DISPLAY") || set("WAYLAND_DISPLAY")

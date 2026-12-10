@@ -1613,21 +1613,6 @@ func subagentMCPHasMember(arguments json.RawMessage, key string) bool {
 	return ok
 }
 
-// subagentMCPDecodeValue is serde_json::from_slice::<Value>: one JSON value
-// with nothing after it, numbers kept exact as json.Number.
-func subagentMCPDecodeValue(data []byte) (any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return nil, err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return nil, errors.New("trailing characters")
-	}
-	return value, nil
-}
-
 // subagentPathStartsWith is Rust's Path::starts_with: base's components are
 // the leading components of path.
 func subagentPathStartsWith(path, base string) bool {

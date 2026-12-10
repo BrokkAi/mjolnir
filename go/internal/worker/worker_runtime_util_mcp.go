@@ -459,7 +459,7 @@ func (g *UtilMCPShutdownGuard) Shutdown() {
 		// Every monitor started before the cancellation kills and reaps its
 		// process group before Shutdown returns; none starts after it.
 		s.monitorsMu.Lock()
-		s.monitorsMu.Unlock()
+		s.monitorsMu.Unlock() //nolint:staticcheck // SA2001: waits for monitors still starting
 		s.supervisors.Wait()
 		g.listener.Close()
 		g.socket.Drop()

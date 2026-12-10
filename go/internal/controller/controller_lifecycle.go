@@ -311,7 +311,6 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 			}
 			if !owningSuspend && restart != nil {
 				reason := *restart
-				restart = nil
 				dropHeldRelay(heldRelay)
 				return false, false, c.restartAfterRefusedOriginDelta(ctx, admission, sessionID, executor, manager, attempt, previous, errors.New(reason))
 			}
@@ -944,7 +943,6 @@ seal:
 				return nil, errors.New("source-cut rollback has no failure")
 			}
 			rolledBack := c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, failure)
-			failure = nil
 			if checkpointFailure {
 				rolledBack = withLifecycleFailureReason(rolledBack, sessiontypes.LifecycleFailureReasonCheckpoint)
 			}

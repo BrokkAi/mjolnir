@@ -712,10 +712,6 @@ func (a *ApiBackend) subagentQueueSnapshot(ctx context.Context, parent string) (
 	return *snapshot, true, nil
 }
 
-func (a *ApiBackend) inputProgressWithMailbox(ctx context.Context, parent string, snapshot *core.ManagedSessionSnapshot) (inputProgress, error) {
-	return a.inputProgressAmong(ctx, parent, snapshot, nil)
-}
-
 // inputProgressAmong reads the mailbox's part for among, or for every child
 // of parent when among is nil.
 func (a *ApiBackend) inputProgressAmong(ctx context.Context, parent string, snapshot *core.ManagedSessionSnapshot, among []string) (inputProgress, error) {

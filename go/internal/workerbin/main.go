@@ -204,8 +204,8 @@ type workerCommandPrepareHarness struct {
 
 // workerCommandLaunch launches a detached native worker (Windows only).
 type workerCommandLaunch struct {
-	root   string
-	config string
+	root   string //nolint:unused // read in main_windows.go
+	config string //nolint:unused // read in main_windows.go
 }
 
 // workerCommandProxy proxies JSON-lines between stdio and a detached worker.

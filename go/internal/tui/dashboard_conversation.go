@@ -113,33 +113,6 @@ func (d *DashboardState) TakeSessionToOpen() (string, bool) {
 	return navigation.sessionID, true
 }
 
-// unmeasuredConversationArea is the conversation band used before the first
-// frame has measured one.
-var unmeasuredConversationArea = uv.Rect(0, 0, 120, 30)
-
-// conversationArea is the band the panes are laid out in. Before the first
-// frame, and while the surface is too small to draw a conversation, the
-// layout still has to answer questions about pane sizes, so a nominal band
-// stands in.
-//
-// DashboardState's measured band must not be named conversationArea in Go:
-// the method has the name.
-func (d *DashboardState) conversationArea() uv.Rectangle {
-	if d.conversationAreaField != nil {
-		return *d.conversationAreaField
-	}
-	if d.paneAreas != nil {
-		sessions, targets := d.paneAreas[0], d.paneAreas[1]
-		return uv.Rect(
-			sessions.Max.X,
-			sessions.Min.Y,
-			max(targets.Max.X-sessions.Max.X, 0),
-			sessions.Dy(),
-		)
-	}
-	return unmeasuredConversationArea
-}
-
 // ExportConversationLayout is the live arrangement in the form the
 // workspace store keeps.
 func (d *DashboardState) ExportConversationLayout() core.ConversationLayout {

@@ -237,29 +237,21 @@ func testMetadata(address netip.AddrPort) client.DaemonMetadata {
 	}
 }
 
-// controlForTest is `TestRemoteManager::control_for_test`: the session
-// manager's control, for starting the delegation loop on it.
-func (m *testRemoteManager) controlForTest() sessionruntime.SessionManagerControl {
-	return m.control
-}
-
 // nextSubmit is the free `next_submit`: the text of the next prompt the
 // daemon submits, and the reply to answer it with.
 func nextSubmit(t *testing.T, manager *testRemoteManager) (string, *async.OneshotSender[sessionruntime.ClientSubmitReply]) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	for {
-		request, ok := manager.requests.Recv(ctx)
-		if !ok {
-			t.Fatal("a queued prompt did not reach the session manager")
-		}
-		submit, isSubmit := request.(sessionruntime.RemoteSessionRequestSubmit)
-		if !isSubmit {
-			t.Fatalf("expected a submitted prompt, got %T", request)
-		}
-		return submittedPromptText(t, submit.Command), submit.Reply
+	request, ok := manager.requests.Recv(ctx)
+	if !ok {
+		t.Fatal("a queued prompt did not reach the session manager")
 	}
+	submit, isSubmit := request.(sessionruntime.RemoteSessionRequestSubmit)
+	if !isSubmit {
+		t.Fatalf("expected a submitted prompt, got %T", request)
+	}
+	return submittedPromptText(t, submit.Command), submit.Reply
 }
 
 // submittedPromptText is `submitted_prompt_text`.

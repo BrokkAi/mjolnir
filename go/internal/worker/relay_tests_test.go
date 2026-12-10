@@ -2389,18 +2389,6 @@ func TestAnAttachSkipsAStateTheControllerAlreadyHolds(t *testing.T) {
 	}
 }
 
-// rtSealedSegments counts the compressed journal segments under a relay root.
-func rtSealedSegments(root string) int {
-	entries := rtMust(os.ReadDir(filepath.Join(root, core.RelayJournalDir)))
-	count := 0
-	for _, entry := range entries {
-		if filepath.Ext(entry.Name()) == ".gz" {
-			count++
-		}
-	}
-	return count
-}
-
 func TestRelayRunsQueuedPromptsInOrderWithoutAController(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))

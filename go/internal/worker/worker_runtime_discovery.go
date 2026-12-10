@@ -245,7 +245,6 @@ func probeWithCloseTimeout(ctx context.Context, launch LaunchSpec, model *string
 				var models []core.SessionConfigChoice
 				if initialModels != nil {
 					models = *initialModels
-					initialModels = nil
 				}
 				return discoveryOutcome{kind: discoveryReady, config: discovered(harness, event.ConfigOptions, models)}
 			case core.RuntimeEventCommandRejected:

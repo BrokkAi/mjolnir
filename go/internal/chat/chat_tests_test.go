@@ -233,23 +233,6 @@ func testImage() ClipboardImage {
 	return result
 }
 
-func testReferenceImage() ClipboardImage {
-	picture := testImage()
-	data, err := base64.StdEncoding.DecodeString(picture.DataBase64)
-	if err != nil {
-		panic(err)
-	}
-	reference, err := core.NewAttachmentRef(data, picture.MimeType, 2, 2)
-	if err != nil {
-		panic(err)
-	}
-	result, err := ClipboardImageFromReference(reference)
-	if err != nil {
-		panic(err)
-	}
-	return result
-}
-
 func backgroundTask(id, command string, canStop bool) core.BackgroundCommand {
 	return core.BackgroundCommand{
 		ID:          id,

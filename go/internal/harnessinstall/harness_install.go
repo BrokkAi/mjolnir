@@ -2687,12 +2687,6 @@ func downloadVerifiedFirstAsync(ctx context.Context, urls []string, destination,
 	return fmt.Errorf("could not download a verified managed runtime from any configured source: %s", strings.Join(failures, "; "))
 }
 
-func runBoundedChecked(ctx context.Context, program string, args []string, dir string, environment map[string]string, operation string, timeout time.Duration) error {
-	command := harnessCommand(program, args, environment)
-	command.Dir = dir
-	return runBoundedCommandChecked(ctx, command, operation, timeout)
-}
-
 // runBoundedCommandChecked runs a prepared command with Rust's
 // run_bounded_checked bounds and failure text.
 func runBoundedCommandChecked(ctx context.Context, command *exec.Cmd, operation string, timeout time.Duration) error {

@@ -91,8 +91,6 @@ func DefaultPhoneBindFor(instance *string) string {
 	return fmt.Sprintf("127.0.0.1:%d", uint32(InstanceViewerPortsStart)+offset)
 }
 
-func defaultTrue() bool { return true }
-
 func isTrue(value bool) bool { return value }
 
 // isFalse is shared by every module of this package that skips a false flag.

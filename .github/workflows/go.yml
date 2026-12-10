@@ -112,12 +112,13 @@ jobs:
         CGO_ENABLED=1 go -C voice-worker vet -vettool="$RUNNER_TEMP/sumcheck" ./...
     # golangci-lint runs the linters in .golangci.yml: its standard set
     # (errcheck, govet, ineffassign, staticcheck, unused) and the checks above
-    # (exhaustive, gochecksumtype, gofmt). The code predates it and has about
-    # 4,100 findings, so a push or pull request fails only on issues in the
-    # lines it changes (--new-from-rev); the steps above still check the
-    # whole tree for what they cover. A call from release.yml or a manual run
-    # lints nothing new: its commit was linted when it was pushed. The build
-    # is the one mise.lock pins, checked against its checksum.
+    # (exhaustive, gochecksumtype, gofmt). The code predates it and still has
+    # about 200 unchecked errors (errcheck), so a push or pull request fails
+    # only on issues in the lines it changes (--new-from-rev); the steps above
+    # still check the whole tree for what they cover. A call from release.yml
+    # or a manual run lints nothing new: its commit was linted when it was
+    # pushed. The build is the one mise.lock pins, checked against its
+    # checksum.
     - name: golangci-lint (changed lines)
       if: github.event_name == 'push' || github.event_name == 'pull_request'
       env:

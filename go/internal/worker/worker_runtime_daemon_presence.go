@@ -412,10 +412,6 @@ func (p *DaemonPresence) waitUntilQueueUnavailable(ctx context.Context) error {
 	return p.waitUntil(ctx, presenceQueue)
 }
 
-func (p *DaemonPresence) waitUntilHistoryUnavailable(ctx context.Context) error {
-	return p.waitUntil(ctx, presenceHistory)
-}
-
 func (p *DaemonPresence) waitUntil(ctx context.Context, link queueOrHistory) error {
 	for {
 		// Take the wake-up before looking, so a change between the look and

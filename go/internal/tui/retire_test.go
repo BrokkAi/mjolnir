@@ -22,7 +22,7 @@ func TestARetiredValueIsDroppedOnAnotherThread(t *testing.T) {
 	value := &retireReportsItsRelease{payload: make([]byte, 64)}
 	runtime.AddCleanup(value, func(released chan struct{}) { released <- struct{}{} }, released)
 	retire(value)
-	value = nil
+	value = nil //nolint:ineffassign // drops the test's own reference, so only retire holds the value
 	deadline := time.After(5 * time.Second)
 	for {
 		runtime.GC()

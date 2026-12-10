@@ -262,15 +262,6 @@ func spawnDetachedProgram() string {
 	return os.Args[0]
 }
 
-// disinheritStandardHandles keeps this process's standard handles out of
-// every child that is not handed them explicitly (Windows only).
-func disinheritStandardHandles() {}
-
-// spawnDetachedUnix double-forks command and reports the grandchild's PID.
-func spawnDetachedUnix(command *exec.Cmd) (uint32, error) {
-	return spawnDetachedPlatform(command)
-}
-
 // inheritedDescriptorLimit is one past the highest descriptor this process
 // can hold, for the last-resort per-fd loop in
 // markInheritedDescriptorsCloexec.

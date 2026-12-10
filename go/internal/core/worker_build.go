@@ -105,7 +105,7 @@ func TestWorkerExecutable() string {
 
 // testWorkerStampSink holds the test stamp so the linker keeps it, as Rust's
 // black_box does.
-var testWorkerStampSink string
+var testWorkerStampSink string //nolint:unused // written so the linker keeps the stamp
 
 func installed() BuildIdentity {
 	installedIdentity.mu.Lock()

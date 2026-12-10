@@ -258,7 +258,7 @@ func (s *HostState) Shutdown(ctx context.Context) error {
 	// review covers the same changes.
 	for _, row := range rows {
 		state := row.state
-		var queued error = errPersistenceStopped
+		queued := errPersistenceStopped
 		if lane != nil {
 			if err := lane.Send(PersistenceRequestSave{SessionID: row.sessionID, State: &state}); err == nil {
 				queued = nil

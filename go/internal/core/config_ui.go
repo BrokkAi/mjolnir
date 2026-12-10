@@ -642,7 +642,7 @@ func (s *SessionOrder) UnmarshalText(text []byte) error {
 }
 
 func (a AdvancedConfig) isDefault() bool {
-	return a.DetailedActivityClocks == false && a.SessionOrder == DefaultSessionOrder() && a.Symbols == nil &&
+	return !a.DetailedActivityClocks && a.SessionOrder == DefaultSessionOrder() && a.Symbols == nil &&
 		a.ToolOutput == DefaultToolOutput() && a.ToolOutputLines == DefaultToolOutputLines && a.AutoAfkMinutes == 0 &&
 		a.Implementation == nil
 }
