@@ -246,7 +246,7 @@ puede ejecutar, con una llamada SSH por máquina que ejecuta todas las comprobac
 se desconecta, y agrega cada entorno de ejecución que puede ejecutar por primera vez: un entorno de ejecución `bare` con el nombre de
 la máquina cuando el host es Linux o macOS en x86_64 o arm64,
 `<machine>-podman` y `<machine>-docker` para cada motor que supera la misma
-comprobación que ejecuta un lanzamiento, y `<machine>-apple-container` cuando la máquina es
+comprobación que ejecuta un inicio, y `<machine>-apple-container` cuando la máquina es
 macOS 26 o posterior con Apple silicon y una instalación de Apple container que funciona. Esto
 incluye las máquinas que ya tienen entornos de ejecución, así que Docker instalado más tarde en un
 host que ya usas aparece sin ninguna configuración. Configuración › Entornos de ejecución › Detectar entornos de ejecución lo comprueba a petición. Un entorno de ejecución
