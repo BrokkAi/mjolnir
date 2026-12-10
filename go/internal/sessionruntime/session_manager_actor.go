@@ -2092,7 +2092,9 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 		<-watcherDone
 	}()
 	if a.connection != nil {
-		if _, err := syncActorConnectionWithRepair(a.ctx, a.updates.SessionGate, &a.target, &a.connection, &a.repairWaiting); err == nil {
+		// A requester that leaves mid-sync cancels it; the failure branch
+		// then drops the interrupted connection and returns unanswered.
+		if _, err := syncActorConnectionWithRepair(reqCtx, a.updates.SessionGate, &a.target, &a.connection, &a.repairWaiting); err == nil {
 			idleContext := core.NewIdleContext(mode.Harness, mode.Replacement)
 			if !a.connection.OperationalState().IdleFor(&idleContext, core.EpochMillis()).IsIdle() {
 				return notIdle()
