@@ -1100,11 +1100,18 @@ func readLocalStorageConfig(path string) (*string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("inspect %s: %w", path, err)
 	}
-	data, err := os.ReadFile(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		if meta.Mode()&os.ModeSymlink != 0 && os.IsNotExist(err) {
 			return nil, fmt.Errorf("read %s: dangling symlink: %w", path, err)
 		}
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("read %s: not a regular file", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	if !utf8.Valid(data) {

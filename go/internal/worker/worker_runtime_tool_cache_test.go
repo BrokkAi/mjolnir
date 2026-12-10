@@ -822,4 +822,45 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			t.Fatalf("expected captured tool cache label for %s, got %v", canonicalFirst, negotiated.Notice)
 		}
 	})
+
+	t.Run("resolves_dotdot_after_symlink_before_cleaning", func(t *testing.T) {
+		root := t.TempDir()
+		realParent := filepath.Join(root, "real")
+		realSub := filepath.Join(realParent, "sub")
+		realCache := filepath.Join(realParent, "cache")
+		realTargets := filepath.Join(realParent, "targets")
+		decoyCache := filepath.Join(root, "cache")
+		outside := filepath.Join(root, "outside")
+		for _, dir := range []string{realSub, realCache, realTargets, decoyCache, outside} {
+			toolCacheMust(t, os.MkdirAll(dir, 0o755))
+		}
+		link := filepath.Join(root, "link")
+		toolCacheMust(t, os.Symlink(realSub, link))
+		cacheLink := filepath.Join(root, "cache-link")
+		toolCacheMust(t, os.Symlink(realCache, cacheLink))
+		toolCacheMust(t, os.Symlink(outside, filepath.Join(realCache, "sub")))
+
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = filepath.Join(root, "checkout")
+
+		// `link/../cache` resolves to real/cache under POSIX, not root/cache.
+		env := map[string]string{
+			"MBX_CACHE_DIR":   link + "/../cache",
+			"MBX_TARGET_ROOT": "../targets",
+		}
+		want := []string{gitSandboxCanonical(realCache), gitSandboxCanonical(realTargets)}
+		if got := acpSessionDirectories(&config, env); !slices.Equal(got, want) {
+			t.Fatalf("symlink dotdot env = %q, want %q", got, want)
+		}
+
+		// Stepping into a cache entry and back out via `..` must not earn a separate root.
+		escapeEnv := map[string]string{
+			"MBX_CACHE_DIR":   cacheLink,
+			"MBX_TARGET_ROOT": "sub/../outside",
+		}
+		if got := acpSessionDirectories(&config, escapeEnv); !slices.Equal(got, []string{gitSandboxCanonical(realCache)}) {
+			t.Fatalf("cache entry dotdot escape = %q, want %q", got, []string{gitSandboxCanonical(realCache)})
+		}
+	})
 }

@@ -227,7 +227,7 @@ func toolCacheWritableDirectories(environment map[string]string, warn bool) []st
 }
 
 type hostMbxRootCandidate struct {
-	cleaned   string
+	raw       string
 	canonical string
 	ok        bool
 }
@@ -240,38 +240,77 @@ func pathWithinDirectory(parent, child string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
+func unixRawPathParts(path string) (string, []string) {
+	root := "/"
+	rest := path
+	if strings.HasPrefix(path, "//") && !strings.HasPrefix(path, "///") {
+		root = "//"
+		rest = path[2:]
+	} else {
+		rest = strings.TrimLeft(path, "/")
+	}
+	var segments []string
+	for part := range strings.SplitSeq(rest, "/") {
+		if part != "" && part != "." {
+			segments = append(segments, part)
+		}
+	}
+	return root, segments
+}
+
+func unixRawPathPrefix(root string, segments []string) string {
+	if len(segments) == 0 {
+		return root
+	}
+	return root + strings.Join(segments, "/")
+}
+
+// rawLexicallyEnters reports whether traversing childRaw steps into a child
+// entry beneath parentRaw without collapsing `..` across symlinks. Stepping
+// straight out via `<parent>/..` does not look up an entry inside parentRaw.
+func rawLexicallyEnters(parentRaw, childRaw string) bool {
+	pRoot, pSegs := unixRawPathParts(parentRaw)
+	cRoot, cSegs := unixRawPathParts(childRaw)
+	return pRoot == cRoot && len(cSegs) > len(pSegs) && slices.Equal(cSegs[:len(pSegs)], pSegs) && cSegs[len(pSegs)] != ".."
+}
+
 func mbxRootNestedUnder(parent, child hostMbxRootCandidate) bool {
-	if parent.cleaned == "" || child.cleaned == "" {
+	if parent.raw == "" || child.raw == "" {
 		return false
 	}
-	if pathWithinDirectory(parent.cleaned, child.cleaned) {
+	if rawLexicallyEnters(parent.raw, child.raw) {
 		return true
 	}
 	// Never let a path lexically beneath parent invert the relationship by
 	// symlinking to an ancestor of parent.
-	if pathWithinDirectory(child.cleaned, parent.cleaned) || !parent.ok {
+	if rawLexicallyEnters(child.raw, parent.raw) || !parent.ok {
 		return false
 	}
-	// Walk ancestor directories because an intermediate symlink planted inside
-	// an alias of parent can redirect filepath.Dir(child.cleaned) outside parent.
-	for dir := filepath.Dir(child.cleaned); ; dir = filepath.Dir(dir) {
-		if resolved, err := core.Canonicalize(dir); err == nil && pathWithinDirectory(parent.canonical, resolved) {
+	// Walk raw prefixes left to right so `..` after a symlink is evaluated
+	// with POSIX ordering rather than collapsed lexically beforehand.
+	root, segments := unixRawPathParts(child.raw)
+	for i, next := range segments {
+		prefix := unixRawPathPrefix(root, segments[:i])
+		resolved, err := core.Canonicalize(prefix)
+		if err != nil || !pathWithinDirectory(parent.canonical, resolved) {
+			continue
+		}
+		if next != ".." || !workerRuntimePathEqual(resolved, parent.canonical) {
 			return true
 		}
-		if filepath.Dir(dir) == dir {
-			return false
-		}
 	}
+	return false
 }
 
 // hostMbxWritableDirectories returns existing canonical storage directories
 // configured for a host-installed mbx when Mjolnir has not staged a build
 // cache (which supplies MJ_MBX_BIN or MJ_MBX_CONFIG_DIR). Reading trusted host
 // environment and configuration avoids widening the sandbox from
-// repository-controlled target symlinks, omitting missing directories avoids
-// failing ACP adapters that reject nonexistent additionalDirectories, and
-// skipping any root nested under another mbx root keeps a symlink planted
-// inside a writable cache from gaining its own grant outside it.
+// repository-controlled target symlinks; omitting missing directories avoids
+// creating uninitialized host paths or failing ACP adapters that reject
+// nonexistent additionalDirectories; skipping any root whose traversal enters
+// another mbx root keeps a symlink planted inside a writable cache from
+// gaining its own grant outside it.
 func hostMbxWritableDirectories(environment map[string]string, warn bool) []string {
 	if runtime.GOOS == "windows" {
 		return nil
@@ -299,10 +338,12 @@ func hostMbxWritableDirectories(environment map[string]string, warn bool) []stri
 		if !filepath.IsAbs(path) {
 			continue
 		}
-		candidate := hostMbxRootCandidate{cleaned: filepath.Clean(path)}
-		info, statErr := os.Stat(candidate.cleaned)
+		// Resolve the raw path before cleaning so `..` following a symlink
+		// matches the directory mbx opens.
+		candidate := hostMbxRootCandidate{raw: path}
+		info, statErr := os.Stat(path)
 		if statErr == nil && info.IsDir() {
-			if canonical, canonErr := core.Canonicalize(candidate.cleaned); canonErr == nil && filepath.IsAbs(canonical) {
+			if canonical, canonErr := core.Canonicalize(path); canonErr == nil && filepath.IsAbs(canonical) {
 				candidate.canonical = canonical
 				candidate.ok = true
 			}
@@ -319,17 +360,10 @@ func hostMbxWritableDirectories(environment map[string]string, warn bool) []stri
 			if i == j {
 				continue
 			}
-			if workerRuntimePathEqual(candidate.cleaned, other.cleaned) {
-				if i > j {
-					skip = true
-					break
-				}
-				continue
-			}
 			if mbxRootNestedUnder(other, candidate) {
 				if warn && (!other.ok || !pathWithinDirectory(other.canonical, candidate.canonical)) {
 					slog.Warn("skipping mbx storage directory whose resolved target leaves its parent root",
-						"path", candidate.cleaned, "parent", other.cleaned)
+						"path", candidate.raw, "parent", other.raw)
 				}
 				skip = true
 				break
