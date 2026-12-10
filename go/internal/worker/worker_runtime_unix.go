@@ -2000,13 +2000,12 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	var capture *WorkObserver
 	if config.IsManagedSubagent() && config.ReviewerLaunch == nil {
 		capture = &WorkObserver{
-			SessionID:          config.SessionID,
-			WorkerPID:          uint32(os.Getpid()),
-			Directory:          config.Cwd,
-			Git:                "git",
-			HarnessReadyMs:     durableRelay.HarnessReadyClock(),
-			HarnessInstallRoot: durableRelay.HarnessInstallRootClock(),
-			Children:           &ObserverChildren{},
+			SessionID:     config.SessionID,
+			WorkerPID:     uint32(os.Getpid()),
+			Directory:     config.Cwd,
+			Git:           "git",
+			HarnessLaunch: durableRelay.HarnessLaunchClock(),
+			Children:      &ObserverChildren{},
 		}
 	}
 	relay := NewRelayCell(durableRelay)
@@ -3753,7 +3752,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 			// Recorded before the harness starts, beside the readiness it
 			// will be promoted with at configuration: the work-facts scan
 			// judges a lazily spawned helper by this launch's install root.
-			guard.SetHarnessInstallRoot(preparedHarness.harnessInstallRoot())
+			guard.SetHarnessLaunch(preparedHarness.harnessLaunch())
 			// Resolved before the harness starts, so no hook can drain earlier.
 			if environment.mailboxDeliveryMode != nil {
 				guard.SetMailboxDeliveryMode(*environment.mailboxDeliveryMode)

@@ -229,12 +229,12 @@ func TestRenamesAndPathsWithSpacesAreOneChangeEach(t *testing.T) {
 // workFactsTestObserver is an observer whose Git must never run.
 func workFactsTestObserver(session string, worker uint32) WorkObserver {
 	return WorkObserver{
-		SessionID:      session,
-		WorkerPID:      worker,
-		Directory:      "/nonexistent",
-		Git:            "/nonexistent/git-must-not-run",
-		HarnessReadyMs: new(atomic.Int64),
-		Children:       &ObserverChildren{},
+		SessionID:     session,
+		WorkerPID:     worker,
+		Directory:     "/nonexistent",
+		Git:           "/nonexistent/git-must-not-run",
+		HarnessLaunch: new(atomic.Pointer[harnessLaunchRecord]),
+		Children:      &ObserverChildren{},
 	}
 }
 
@@ -260,7 +260,7 @@ func TestASlowScanDoesNotTurnAHelperIntoTheAgentsWork(t *testing.T) {
 	worker := uint32(4_000_000)
 	observer := workFactsTestObserver("one-sampling-instant", worker)
 	sampledMs := core.EpochMillis()
-	observer.HarnessReadyMs.Store(sampledMs - 1_000)
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 1_000})
 	row := func(pid uint32, ageMs int64) ProcRow {
 		return ProcRow{Pid: pid, Ppid: worker, AgeMs: ageMs, Marker: WorkFactsMarkerAbsent}
 	}
@@ -387,7 +387,7 @@ func TestAProcessNearReadinessCountsAsWorkAtWholeSecondResolution(t *testing.T) 
 	worker := uint32(4_000_000)
 	observer := workFactsTestObserver("whole-second-ages", worker)
 	sampledMs := core.EpochMillis()
-	observer.HarnessReadyMs.Store(sampledMs - 10_000)
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 10_000})
 	row := func(pid uint32, ageMs int64) ProcRow {
 		return ProcRow{Pid: pid, Ppid: worker, AgeMs: ageMs, Marker: WorkFactsMarkerAbsent}
 	}
@@ -510,16 +510,14 @@ func TestHarnessOwnedHelpersAreNotTheAgentsWork(t *testing.T) {
 
 func workFactsPtr(s string) *string { return &s }
 
-// The scan reads the install root and its declared helpers from the
-// shared owner the relay writes, beside readiness.
+// The scan reads readiness, the install root and its declared helpers
+// from the one launch record the relay writes.
 func TestAScanReadsTheInstallRootFromTheSharedOwner(t *testing.T) {
 	worker := uint32(4_000_000)
 	observer := workFactsTestObserver("shared-owner", worker)
 	sampledMs := core.EpochMillis()
-	observer.HarnessReadyMs.Store(sampledMs - 700_000)
 	root := "/harness/root"
-	observer.HarnessInstallRoot = new(atomic.Pointer[harnessInstallRoot])
-	observer.HarnessInstallRoot.Store(&harnessInstallRoot{Root: root, Helpers: []string{"codex-code-mode-host"}})
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 700_000, Root: root, Helpers: []string{"codex-code-mode-host"}})
 	described := map[uint32]Described{
 		11: {Command: "codex app-server", Exe: workFactsPtr(root + "/bin/codex"), Identity: "boot:11"},
 		12: {Command: "code-mode-host", Exe: workFactsPtr(root + "/bin/codex-code-mode-host"), ExeAuthoritative: true, Identity: "boot:12"},
@@ -547,6 +545,54 @@ func TestAScanReadsTheInstallRootFromTheSharedOwner(t *testing.T) {
 	}
 	// Longest running first: the agent's cargo build, then the snapshot
 	// shell; the declared helper under codex is the harness's own.
+	if pids := workFactsShownPids(facts.Value); !slices.Equal(pids, []uint32{14, 13}) {
+		t.Fatalf("%v %+v", pids, *facts.Value)
+	}
+}
+
+// The scan loads the launch record once, before the table: a harness
+// restart that stores a new launch while the table is read cannot pair
+// the old launch's readiness with the new one's root. Under the new
+// launch (readiness 1 s ago, another root) process 14 — started after
+// the first launch's readiness, long before the second's — would read
+// as a helper, and the declared helper 12 as unproven work. Under the
+// one record the scan loaded, 12 is the harness's own and 14 is work.
+func TestAScanCannotMixTwoLaunchesReadinessAndRoot(t *testing.T) {
+	worker := uint32(4_000_000)
+	observer := workFactsTestObserver("one-launch", worker)
+	sampledMs := core.EpochMillis()
+	root := "/harness/root"
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 700_000, Root: root, Helpers: []string{"codex-code-mode-host"}})
+	described := map[uint32]Described{
+		11: {Command: "codex app-server", Exe: workFactsPtr(root + "/bin/codex"), Identity: "boot:11"},
+		12: {Command: "code-mode-host", Exe: workFactsPtr(root + "/bin/codex-code-mode-host"), ExeAuthoritative: true, Identity: "boot:12"},
+		13: {Command: "bash -lc cargo build", Exe: workFactsPtr("/bin/bash"), Identity: "boot:13"},
+		14: {Command: "codex app-server", Exe: workFactsPtr(root + "/bin/codex"), Identity: "boot:14"},
+	}
+	row := func(pid, ppid uint32, ageMs int64) ProcRow {
+		return ProcRow{Pid: pid, Ppid: ppid, AgeMs: ageMs, Marker: WorkFactsMarkerAbsent}
+	}
+	facts := scanProcessesFrom(&observer, func(string) (ProcessTable, error) {
+		// The restart stores its launch while the table is being read.
+		observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 1_000, Root: "/other/root", Helpers: []string{"codex-code-mode-host"}})
+		return ProcessTable{
+			Rows: []ProcRow{
+				row(11, worker, 800_000),
+				row(12, 11, 100),
+				row(13, 11, 100),
+				// Started after the first launch's readiness, before
+				// the second launch's: only the loaded record
+				// reports it.
+				row(14, worker, 500_000),
+			},
+			Reader:       newProcessReader(func(row *ProcRow) Described { return described[row.Pid] }),
+			SampledMs:    sampledMs,
+			ResolutionMs: 0,
+		}, nil
+	})
+	if facts.Value == nil {
+		t.Fatal(facts.Reason)
+	}
 	if pids := workFactsShownPids(facts.Value); !slices.Equal(pids, []uint32{14, 13}) {
 		t.Fatalf("%v %+v", pids, *facts.Value)
 	}

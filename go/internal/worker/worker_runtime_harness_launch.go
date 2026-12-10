@@ -115,15 +115,16 @@ type PreparedHarnessLaunch struct {
 	managedNode *harnessinstall.ManagedNodeRuntime
 }
 
-// harnessInstallRoot is the directory this launch's harness executables
-// were installed under and the harness's declared lazy-helper basenames,
-// or the zero value for a launch Mjolnir did not manage (the harness's
-// own install, whose root nobody names).
-func (l *PreparedHarnessLaunch) harnessInstallRoot() harnessInstallRoot {
+// harnessLaunch is the directory this launch's harness executables were
+// installed under and the harness's declared lazy-helper basenames, or
+// the zero value for a launch Mjolnir did not manage (the harness's own
+// install, whose root nobody names). ReadyMs is stamped by the relay
+// when the session is configured.
+func (l *PreparedHarnessLaunch) harnessLaunch() harnessLaunchRecord {
 	if l == nil || l.managed == nil {
-		return harnessInstallRoot{}
+		return harnessLaunchRecord{}
 	}
-	return harnessInstallRoot{
+	return harnessLaunchRecord{
 		Root:    l.managed.InstallRoot(),
 		Helpers: l.harness.LazyHelperExecutables(),
 	}

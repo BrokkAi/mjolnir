@@ -35,12 +35,12 @@ func workFactsKill(pid uint32) {
 
 func workFactsRealObserver(session string) WorkObserver {
 	return WorkObserver{
-		SessionID:      session,
-		WorkerPID:      uint32(os.Getpid()),
-		Directory:      os.TempDir(),
-		Git:            "git",
-		HarnessReadyMs: new(atomic.Int64),
-		Children:       &ObserverChildren{},
+		SessionID:     session,
+		WorkerPID:     uint32(os.Getpid()),
+		Directory:     os.TempDir(),
+		Git:           "git",
+		HarnessLaunch: new(atomic.Pointer[harnessLaunchRecord]),
+		Children:      &ObserverChildren{},
 	}
 }
 
@@ -179,13 +179,13 @@ func TestTheObserversOwnGitIsNotReportedAsTheAgentsWork(t *testing.T) {
 		// This test process stands in for the worker, so a git the collector
 		// starts is one of its descendants, as in a real worker, and it
 		// started after the harness was configured.
-		WorkerPID:      uint32(os.Getpid()),
-		Directory:      directory,
-		Git:            slowGit,
-		HarnessReadyMs: new(atomic.Int64),
-		Children:       &ObserverChildren{},
+		WorkerPID:     uint32(os.Getpid()),
+		Directory:     directory,
+		Git:           slowGit,
+		HarnessLaunch: new(atomic.Pointer[harnessLaunchRecord]),
+		Children:      &ObserverChildren{},
 	}
-	observer.HarnessReadyMs.Store(core.EpochMillis() - 1)
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: core.EpochMillis() - 1})
 	facts := WorkFactsCapture(context.Background(), &observer)
 	if facts.Processes.Value == nil {
 		t.Fatal(facts.Processes.Reason)

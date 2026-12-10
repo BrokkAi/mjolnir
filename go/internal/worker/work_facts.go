@@ -24,7 +24,9 @@
 // its executable is one of the harness's declared lazy helpers from this
 // launch's managed install root (a helper the harness spawns lazily, on
 // its first tool call — never any other installed binary, which an agent
-// shell can itself exec). Ownership is per process, never a
+// shell can itself exec; the proof needs the kernel's own executable
+// path, so it is inactive where the reader has none — macOS, whose ps
+// word is a hint the shell can rewrite). Ownership is per process, never a
 // subtree: a child of a harness-owned process matching neither proof
 // — the agent's shell under the harness — is work, and so are its
 // descendants. Uncertainty (the install root unknown, no declared helper
@@ -74,15 +76,13 @@ type WorkObserver struct {
 	Directory string
 	// Git is the Git program. Only a test names another than "git".
 	Git string
-	// HarnessReadyMs is epoch milliseconds at which the harness session was
-	// last configured, or 0 while no configured harness exists. The relay
-	// writes it.
-	HarnessReadyMs *atomic.Int64
-	// HarnessInstallRoot is this launch's managed harness install root
-	// and its declared lazy-helper executables, or nil while the launch
-	// does not name one. The relay writes it when the harness is
-	// (re)configured, beside HarnessReadyMs.
-	HarnessInstallRoot *atomic.Pointer[harnessInstallRoot]
+	// HarnessLaunch is the current harness launch — when its session was
+	// configured and, for a managed launch, its install root and declared
+	// lazy helpers — or nil while no harness is configured. One immutable
+	// record behind one atomic: the relay stores a new one on every
+	// (re)configuration, and the scan loads it once, so readiness and
+	// provenance always judge the same launch.
+	HarnessLaunch *atomic.Pointer[harnessLaunchRecord]
 	// Children are the processes this worker has started to collect facts
 	// (its Git reads), whichever request started them, while they run.
 	// Shared by every connection's copy of the observer, so a scan for one
@@ -94,11 +94,16 @@ type WorkObserver struct {
 // core owns it, because the sub-agent spawn reads the worktree through it too.
 type ObserverChildren = core.ObserverChildren
 
-// harnessInstallRoot is one launch's managed harness install root and the
-// declared lazy-helper executable base names inside it (see
-// core.HarnessPin.LazyHelpers). The zero value names no install: no
-// provenance proof is possible from it.
-type harnessInstallRoot struct {
+// harnessLaunchRecord is one harness launch: ReadyMs is epoch
+// milliseconds at which its session was configured, Root its managed
+// install root ("" for a launch Mjolnir did not manage, which leaves the
+// provenance proof inactive) and Helpers the declared lazy-helper
+// executable base names inside Root (see core.HarnessPin.LazyHelpers).
+// Stored immutably behind one atomic in the relay; a scan loads the one
+// record current when it starts and derives readiness, root and helpers
+// from it, so a restart mid-scan cannot pair two launches' state.
+type harnessLaunchRecord struct {
+	ReadyMs int64
 	Root    string
 	Helpers []string
 }
@@ -136,8 +141,10 @@ type Described struct {
 	Command string
 	Exe     *string
 	// ExeAuthoritative is whether Exe is the OS-reported executable path
-	// (Linux /proc exe link, macOS kern.procargs2), as opposed to a path
-	// guessed from listing text. Provenance requires it.
+	// (Linux /proc exe link), as opposed to a path guessed from listing
+	// text. Provenance requires it: the proof needs a kernel-owned path,
+	// which macOS has none of without libproc, so there it is always
+	// false and the provenance exception never applies.
 	ExeAuthoritative bool
 	Identity         string
 	// Gone is whether the reader confirmed the process exited after the
@@ -455,7 +462,13 @@ func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) 
 		exe = strings.TrimSuffix(exe, " (deleted)")
 		ownExe = &exe
 	}
-	readyMs := observer.HarnessReadyMs.Load()
+	// The launch is loaded once, before the table: a harness restart
+	// during the scan stores a new record, and mixing two launches'
+	// readiness and root would judge provenance against neither.
+	var launch *harnessLaunchRecord
+	if observer.HarnessLaunch != nil {
+		launch = observer.HarnessLaunch.Load()
+	}
 	table, err := readTable(observer.SessionID)
 	if err != nil {
 		return core.ObservedUnavailable[core.ProcessFacts](err.Error())
@@ -468,15 +481,13 @@ func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) 
 	}
 	// The configured moment is wall-clock; ages are monotonic, so convert
 	// through the instant the ages were sampled at, not the present.
-	if readyMs > 0 {
-		age := core.SaturatingSubInt64(table.SampledMs, readyMs)
+	if launch != nil && launch.ReadyMs > 0 {
+		age := core.SaturatingSubInt64(table.SampledMs, launch.ReadyMs)
 		scan.HarnessAgeMs = &age
 	}
-	if observer.HarnessInstallRoot != nil {
-		if root := observer.HarnessInstallRoot.Load(); root != nil {
-			scan.HarnessRoot = root.Root
-			scan.HarnessHelpers = root.Helpers
-		}
+	if launch != nil {
+		scan.HarnessRoot = launch.Root
+		scan.HarnessHelpers = launch.Helpers
 	}
 	return core.ObservedKnown(selectProcesses(table.Rows, &scan, table.Reader.describe))
 }

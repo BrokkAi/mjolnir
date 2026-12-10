@@ -11,7 +11,6 @@
 package worker
 
 import (
-	"bytes"
 	"fmt"
 	"math"
 	"os"
@@ -98,26 +97,6 @@ func ps(args []string) (string, error) {
 
 // listing is the ps arguments of the scan's process listing.
 var listing = []string{"-axww", "-o", "pid=,ppid=,uid=,etime=,stat=,command="}
-
-// parseProcArgs2 reads the executable path from a kern.procargs2 buffer:
-// an argc count, then the exec path as a NUL-terminated string, then the
-// argv strings. False when the buffer is truncated or names no absolute
-// path (the kernel redacts it for processes it will not describe).
-func parseProcArgs2(buffer []byte) (string, bool) {
-	if len(buffer) <= 4 {
-		return "", false
-	}
-	rest := buffer[4:]
-	end := bytes.IndexByte(rest, 0)
-	if end <= 0 {
-		return "", false
-	}
-	path := string(rest[:end])
-	if !strings.HasPrefix(path, "/") {
-		return "", false
-	}
-	return path, true
-}
 
 // classifyMarker is whether a process's environment carries the session
 // marker, from the line `ps -E` printed for it (nil when it printed none).
