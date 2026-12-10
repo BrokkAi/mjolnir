@@ -332,7 +332,6 @@
     "%.1fM": "%.1fM",
     "%.1fT": "%.1fT",
     "%3d%% share": "%3d %% de proporción",
-    "%[1]s %[2]s %[3]d %[4]s": "%[1]s %[3]d %[2]s %[4]s",
     "%d (default)": "%d (predeterminado)",
     "%d (disabled)": "%d (desactivado)",
     "%d CPU": {
@@ -494,7 +493,7 @@
     },
     "%d%%": "%d %%",
     "%d%% of host memory": "%d %% de la memoria del host",
-    "%d. %s (%d items)": {
+    "%d. %s (%d item)": {
       "one": "%d. %s (%d elemento)",
       "other": "%d. %s (%d elementos)"
     },
@@ -531,8 +530,10 @@
     "%s %s is not bound": "%s %s no está asignado",
     "%s %s is not bound; %s opens the command palette": "%s %s no está asignado; %s abre la paleta de comandos",
     "%s (in place)": "%s (in situ)",
+    "%s (provider unavailable)": "%s (proveedor no disponible)",
     "%s (refreshing)": "%s (refrescando)",
     "%s (required)": "%s (obligatorio)",
+    "%s (resolving)": "%s (resolviendo)",
     "%s (stale)": "%s (desactualizado)",
     "%s (timed out)": "%s (tiempo agotado)",
     "%s (unavailable)": "%s (no disponible)",
@@ -636,7 +637,7 @@
       "other": "*[… %d mensajes omitidos …]*"
     },
     "+%d more": "+%d más",
-    ".mj/keep/ size: %d bytes (not saved on suspend)": {
+    ".mj/keep/ size: %d byte (not saved on suspend)": {
       "one": "Tamaño de .mj/keep/: %d byte (no se guarda al suspender)",
       "other": "Tamaño de .mj/keep/: %d bytes (no se guardan al suspender)"
     },
@@ -673,7 +674,7 @@
     "Activity animation": "Animación de actividad",
     "Add": "Agregar",
     "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.": "Agrega pares (modelo, esfuerzo) por categoría (uno por proveedor). Sencillo activa los subagentes de Mjolnir.",
-    "Add SSH hosts or EC2 launch templates and edit their shared settings.": "Agregar hosts SSH o plantillas de lanzamiento de EC2 y editar su configuración compartida.",
+    "Add SSH hosts and edit the shared settings of SSH and EC2 machines.": "Agregar hosts SSH y editar la configuración compartida de las máquinas SSH y EC2.",
     "Add a follow-up while the agent works…": "Agregar un seguimiento mientras el agente trabaja…",
     "Add a profile, then choose Sign in. Detect profiles finds installed agents.": "Agrega un perfil y luego elige Iniciar sesión. Detectar perfiles encuentra los agentes instalados.",
     "Add a runtime (the engine or directory a target runs in) and choose the machine it runs on.": "Agregar un entorno de ejecución (el motor o el directorio en el que se ejecuta un destino) y elegir la máquina en la que se ejecuta.",
@@ -936,6 +937,7 @@
     "Could not build session search: %s": "No se pudo preparar la búsqueda de sesiones: %s",
     "Could not calculate diff summary: %v": "No se pudo calcular el resumen de diferencias: %v",
     "Could not check %s: %s": "No se pudo comprobar %s: %s",
+    "Could not check the container engine on %s: %s": "No se pudo comprobar el motor de contenedores en %s: %s",
     "Could not clear: %s": "No se pudo limpiar: %s",
     "Could not confirm reviewer efforts for %s (discovery failed or timed out); using defaults.": "No se pudieron confirmar los esfuerzos de los revisores para %s (el descubrimiento falló o agotó el tiempo); se usan los predeterminados.",
     "Could not confirm the reply: %s; checking its status.": "No se pudo confirmar la respuesta: %s; comprobando su estado.",
@@ -964,10 +966,14 @@
     "Could not open %s: %s": "No se pudo abrir %s: %s",
     "Could not open Session %s: %s. Press Enter in Sessions to retry, or select another session.": "No se pudo abrir la sesión %s: %s. Pulsa Enter en Sesiones para reintentar, o selecciona otra sesión.",
     "Could not open Session %s: %s. Press Enter in Sessions to retry, or select another session. %s quits.": "No se pudo abrir la sesión %s: %s. Pulsa Enter en Sesiones para reintentar, o selecciona otra sesión. %s sale.",
+    "Could not prepare the image refresh on %s: %s": "No se pudo preparar la actualización de imágenes en %s: %s",
+    "Could not pull image %s for %s on %s: %s": "No se pudo descargar la imagen %s para %s en %s: %s",
+    "Could not pull image %s on %s: %s": "No se pudo descargar la imagen %s en %s: %s",
     "Could not read goal update: %v": "No se pudo leer la actualización del objetivo: %v",
     "Could not read the Git identity on this host: %s": "No se pudo leer la identidad de Git en este host: %s",
     "Could not read the checkout: %s": "No se pudo leer la copia de trabajo: %s",
     "Could not read this sub-agent's transcript: %s\nOpen it again to retry.": "No se pudo leer la transcripción de este subagente: %s\nÁbrelo de nuevo para reintentar.",
+    "Could not reconcile Nitro sandbox images on %s: %s": "No se pudieron conciliar las imágenes de sandbox de Nitro en %s: %s",
     "Could not reconnect to session relay: %v": "No se pudo reconectar con el relay de la sesión: %v",
     "Could not remove project: %s": "No se pudo quitar el proyecto: %s",
     "Could not resolve the build cache defaults: %s": "No se pudieron resolver los valores predeterminados de la caché de compilación: %s",
@@ -1404,6 +1410,7 @@
     "Mjolnir will permanently destroy the recovery archive and session record.": "Mjolnir destruirá de forma permanente el archivo de recuperación y el registro de la sesión.",
     "Model": "Modelo",
     "Model %d": "Modelo %d",
+    "Mon Jan 2 15:04": "Mon 2 Jan 15:04",
     "Monochrome (NO_COLOR; configured: %s)": "Monocromo (NO_COLOR; configurado: %s)",
     "Move": "Mover",
     "Move failed at destination %s / %s.": "El traslado al destino %s / %s falló.",
@@ -1669,6 +1676,7 @@
     "Projects can contain one or more repositories. Choose the main repository where the agent starts.": "Los proyectos pueden contener uno o varios repositorios. Elige el repositorio principal donde empieza el agente.",
     "Prompts that failed with the previous launch are not resent.": "Los prompts que fallaron en el inicio anterior no se reenvían.",
     "Provider": "Proveedor",
+    "Provider unavailable · retrying in %dm%02ds": "Proveedor no disponible · reintentando en %d min %02d s",
     "Provisioning": "Aprovisionando",
     "Public DNS name": "Nombre DNS público",
     "Public IP address": "Dirección IP pública",
@@ -2060,7 +2068,7 @@
     "Sub-agents: %s is not available, so this session uses %s.": "Subagentes: %s no está disponible, así que esta sesión usa %s.",
     "Subagents": "Subagentes",
     "Submit these answers": "Enviar estas respuestas",
-    "Submit with %d unanswered questions?": {
+    "Submit with %d unanswered question?": {
       "one": "¿Enviar con %d pregunta sin responder?",
       "other": "¿Enviar con %d preguntas sin responder?"
     },
@@ -2392,7 +2400,7 @@
     "all projects": "todos los proyectos",
     "an operation is in progress": "hay una operación en curso",
     "applies queued": "aplicar la cola",
-    "archived · %d messages": {
+    "archived · %d message": {
       "one": "archivada · %d mensaje",
       "other": "archivada · %d mensajes"
     },
@@ -2428,6 +2436,7 @@
     "connection lost: %v": "conexión perdida: %v",
     "container": "contenedor",
     "controlled by parent": "controlado por el principal",
+    "could not inspect Git repo: %v": "no se pudo examinar el repositorio Git: %v",
     "cow · container-private copy-on-write": "cow · copia en escritura privada del contenedor",
     "create": "crear",
     "credential expired": "credenciales vencidas",
@@ -2486,6 +2495,7 @@
     "message": "mensaje",
     "message %d of %d": "mensaje %d de %d",
     "message not available": "mensaje no disponible",
+    "missing Git repo": "falta el repositorio Git",
     "move needs recovery": "traslado por recuperar",
     "move queue needs retry": "cola de Mover por reintentar",
     "name at least one setting to change": "indica al menos un ajuste que cambiar",
