@@ -72,3 +72,32 @@ func TestReconcileSyncsWorkerRecordedHandbacksBeforeJudging(t *testing.T) {
 		t.Fatalf("report = %#v", found)
 	}
 }
+
+func TestSyncChildHandbacksReconcilesBatch(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	matching := core.SubagentHandback{CommandID: "turn-a", Message: "same", RecordedAtMs: 1}
+	conflicting := core.SubagentHandback{CommandID: "turn-b", Message: "old", RecordedAtMs: 2}
+	for _, report := range []core.SubagentHandback{matching, conflicting} {
+		if recorded, err := store.RecordSubagentHandback("child-1", &report); err != nil || !recorded {
+			t.Fatalf("seed report: %v, %v", recorded, err)
+		}
+	}
+	winner := core.SubagentHandback{CommandID: "turn-b", Message: "worker", RecordedAtMs: 3}
+	missing := core.SubagentHandback{CommandID: "turn-c", Message: "new", RecordedAtMs: 4}
+	op := &core.RelayOperationalState{RecordedHandbacks: []core.SubagentHandback{matching, winner, missing}}
+	if err := syncChildHandbacksFromView(t.Context(), "child-1", op); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.LoadSubagentTurnHandbacks("child-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range op.RecordedHandbacks {
+		if got := stored[expected.CommandID]; got != expected {
+			t.Fatalf("turn %s = %#v, want %#v", expected.CommandID, got, expected)
+		}
+	}
+}

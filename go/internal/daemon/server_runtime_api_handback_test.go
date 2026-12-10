@@ -267,9 +267,18 @@ func TestWorkerHandbackJournalIsAuthoritative(t *testing.T) {
 	}
 	operational = session.view.Snapshot.Operational.Mut()
 	operational.RecordedHandbacks = append(operational.RecordedHandbacks, core.SubagentHandback{CommandID: resumedTurn, Message: "accepted earlier", RecordedAtMs: 133})
-	exports.awaitingReview.Store(true)
+	exports.reviewUnknown.Store(true)
+	reviewCalls := exports.reviewCalls.Load()
 	response, err = backend.executeSubagentToolDurableWithPeer(t.Context(), "child-1", resumed, core.PeerEvidenceFromMailbox(false), nil)
-	exports.awaitingReview.Store(false)
+	if exports.reviewCalls.Load() != reviewCalls {
+		t.Fatal("settled handback consulted the recovering review host")
+	}
+	newTurn := "turn-review-recovery"
+	newRequest := core.SubagentToolRequest{OriginatingCommandID: &newTurn, RequestID: "new-review-recovery", CreatedAtMs: 134, Action: core.SubagentToolActionHandback{Message: "new report"}}
+	if _, err := backend.executeSubagentToolDurableWithPeer(t.Context(), "child-1", newRequest, core.PeerEvidenceFromMailbox(false), nil); err == nil || exports.reviewCalls.Load() != reviewCalls+1 {
+		t.Fatalf("new handback must wait for review recovery: %v", err)
+	}
+	exports.reviewUnknown.Store(false)
 	if err != nil || response.result.IsError || !strings.Contains(response.result.Message, `"delivered": true`) {
 		t.Fatalf("resumed: %#v, %v", response, err)
 	}

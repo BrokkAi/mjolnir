@@ -1199,32 +1199,57 @@ func (a *ApiBackend) executeSubagentToolDurableWithPeer(ctx context.Context, par
 			return delegationResult{}, err
 		}
 	}
-	// A child's handback is final only once the review host can say
-	// whether the child's review is open. The state is read once, here,
-	// and the handback is decided from that one answer. While the host
-	// restores reviews or the daemon stops, the request stays unanswered:
-	// this error is a task failure, which the dispatcher retries with
-	// backoff, and no refusal is stored for a child that may never read it.
-	review, hasReview, err := a.handbackReview(ctx, parent, &prepared.Request)
-	if err != nil {
-		return delegationResult{}, err
+	// A report already kept by the worker is final even while review recovery
+	// is unavailable. Unsettled calls still pass through the review gate.
+	var result core.SubagentToolResult
+	var outcomeErr error
+	settled := false
+	if action, ok := prepared.Request.Action.(core.SubagentToolActionHandback); ok && prepared.TurnTarget != nil {
+		relation, err := apiBlocking(ctx, "load sub-agent record", func() (*core.SubagentRecord, error) {
+			return store.LoadSubagent(parent)
+		})
+		if err != nil {
+			return delegationResult{}, err
+		}
+		if relation != nil && relation.HandbackTool {
+			started := time.Now()
+			handback := core.SubagentHandback{CommandID: *prepared.TurnTarget, Message: action.Message, RecordedAtMs: prepared.Request.CreatedAtMs}
+			var delivered bool
+			settled, delivered, err = a.handbackFromJournal(ctx, parent, false, &handback)
+			if err != nil {
+				return delegationResult{}, err
+			}
+			if settled {
+				outcome := handbackReply(delivered)
+				logSubagentToolCall(parent, &prepared.Request, started, outcome, nil)
+				result = subagentToolOutcomeResult(&prepared.Request, outcome, nil)
+			}
+		}
 	}
-	if hasReview && review == childReviewUnknown {
-		return delegationResult{}, errors.New("the review host cannot yet say whether this child's review is open; the handback will be retried")
+	if !settled {
+		// A new handback waits for the review host's answer. An unknown
+		// state stays unanswered so the dispatcher retries it.
+		review, hasReview, err := a.handbackReview(ctx, parent, &prepared.Request)
+		if err != nil {
+			return delegationResult{}, err
+		}
+		if hasReview && review == childReviewUnknown {
+			return delegationResult{}, errors.New("the review host cannot yet say whether this child's review is open; the handback will be retried")
+		}
+		requestID := prepared.Request.RequestID
+		resumed, err := apiBlocking(ctx, "mark delegation delivering", func() (bool, error) {
+			return store.DelegationDelivering(parent, requestID)
+		})
+		if err != nil {
+			return delegationResult{}, err
+		}
+		prepared.ExecutionResumed = resumed
+		var handbackReview *childReview
+		if hasReview {
+			handbackReview = &review
+		}
+		result, outcomeErr = a.executeSubagentToolPreparedOutcome(ctx, parent, prepared.Request, &prepared, handbackReview, peerAccepted, peerEventKey)
 	}
-	requestID := prepared.Request.RequestID
-	resumed, err := apiBlocking(ctx, "mark delegation delivering", func() (bool, error) {
-		return store.DelegationDelivering(parent, requestID)
-	})
-	if err != nil {
-		return delegationResult{}, err
-	}
-	prepared.ExecutionResumed = resumed
-	var handbackReview *childReview
-	if hasReview {
-		handbackReview = &review
-	}
-	result, outcomeErr := a.executeSubagentToolPreparedOutcome(ctx, parent, prepared.Request, &prepared, handbackReview, peerAccepted, peerEventKey)
 	// The child's worker may have kept the report while its answer was
 	// lost; storing the error would fix a wrong answer for good. As with an
 	// unknown review, this is a task failure the dispatcher retries.
@@ -1391,6 +1416,10 @@ func (a *ApiBackend) executeSubagentToolPreparedOutcome(ctx context.Context, par
 	started := time.Now()
 	outcome, outcomeErr := a.executeSubagentToolInner(ctx, parentSessionID, &request, prepared, handbackReview, peerAccepted, peerEventKey)
 	logSubagentToolCall(parentSessionID, &request, started, outcome, outcomeErr)
+	return subagentToolOutcomeResult(&request, outcome, outcomeErr), outcomeErr
+}
+
+func subagentToolOutcomeResult(request *core.SubagentToolRequest, outcome any, outcomeErr error) core.SubagentToolResult {
 	var childSessionID, kind string
 	switch action := request.Action.(type) {
 	case core.SubagentToolActionSendInput:
@@ -1442,7 +1471,7 @@ func (a *ApiBackend) executeSubagentToolPreparedOutcome(ctx context.Context, par
 			CompletedAtMs: core.EpochMillis(),
 			IsError:       isError,
 			Message:       string(message),
-		}, outcomeErr
+		}
 	}
 	if outcomeErr != nil {
 		return core.SubagentToolResult{
@@ -1450,7 +1479,7 @@ func (a *ApiBackend) executeSubagentToolPreparedOutcome(ctx context.Context, par
 			CompletedAtMs: core.EpochMillis(),
 			IsError:       true,
 			Message:       errorChainText(outcomeErr),
-		}, outcomeErr
+		}
 	}
 	message, err := core.SerdeJSONPretty(outcome)
 	if err != nil {
@@ -1465,7 +1494,7 @@ func (a *ApiBackend) executeSubagentToolPreparedOutcome(ctx context.Context, par
 		CompletedAtMs: core.EpochMillis(),
 		IsError:       false,
 		Message:       string(message),
-	}, outcomeErr
+	}
 }
 
 func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSessionID string, request *core.SubagentToolRequest, prepared *store.PreparedDelegation, handbackReview *childReview, peerAccepted core.PeerEvidence, peerEventKey *string) (any, error) {

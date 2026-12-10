@@ -29,6 +29,7 @@ type parkingTestExports struct {
 	deferUnpark    atomic.Bool
 	awaitingReview atomic.Bool
 	reviewUnknown  atomic.Bool
+	reviewCalls    atomic.Int64
 	protocol       uint32
 }
 
@@ -98,6 +99,7 @@ func parkingTestBackend(exports *parkingTestExports) *ApiBackend {
 }
 
 func (e *parkingTestExports) ChildReview(context.Context, string) childReview {
+	e.reviewCalls.Add(1)
 	if e.reviewUnknown.Load() {
 		return childReviewUnknown
 	}

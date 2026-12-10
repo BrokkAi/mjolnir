@@ -1092,15 +1092,16 @@ func syncChildHandbacksFromView(ctx context.Context, childID string, operational
 	if len(handbacks) == 0 {
 		return nil
 	}
+	stored, err := joinBlocking(ctx, func() (map[string]core.SubagentHandback, error) {
+		return store.LoadSubagentTurnHandbacks(childID)
+	})
+	if err != nil {
+		return err
+	}
 	for i := range handbacks {
 		kept := &handbacks[i]
-		stored, err := joinBlocking(ctx, func() (*core.SubagentHandback, error) {
-			return store.LoadSubagentTurnHandback(childID, kept.CommandID)
-		})
-		if err != nil {
-			return err
-		}
-		if stored != nil && stored.Message == kept.Message && stored.RecordedAtMs == kept.RecordedAtMs {
+		old, found := stored[core.CarriedCommand(kept.CommandID)]
+		if found && old.Message == kept.Message && old.RecordedAtMs == kept.RecordedAtMs {
 			continue
 		}
 		if err := mirrorKeptHandback(ctx, childID, kept); err != nil {

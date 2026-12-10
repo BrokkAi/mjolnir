@@ -1067,6 +1067,17 @@ func LoadSubagentTurnHandback(childSessionID string, commandID string) (*core.Su
 	return &report, nil
 }
 
+// LoadSubagentTurnHandbacks reads the per-turn reports and the legacy latest
+// report together, keyed by carried turn.
+func LoadSubagentTurnHandbacks(childSessionID string) (map[string]core.SubagentHandback, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return turnHandbacks(connection, childSessionID)
+}
+
 // SyncSubagentHandbacks records every handback whose carried turn is not
 // stored yet, in one write.
 //
