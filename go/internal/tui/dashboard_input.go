@@ -656,9 +656,13 @@ func (d *DashboardState) handleDashboardKey(key tea.KeyMsg) DashboardAction {
 			d.recordEventHandled()
 			return DashboardActionNone{}
 		case code == tea.KeyHome && d.focus == FocusSessions:
-			// The first row of Sessions is Priority.
+			// The first row of Sessions is Priority, where it is shown.
 			d.setSessionActionFocus(nil)
-			d.ShowPriority()
+			if d.prioritySidebarVisible() {
+				d.ShowPriority()
+			} else {
+				d.setSelectionFor(FocusSessions, 0)
+			}
 			d.recordEventHandled()
 			return DashboardActionNone{}
 		case code == tea.KeyHome:
@@ -723,7 +727,11 @@ func (d *DashboardState) handleSessionActionKey(key tea.KeyMsg) DashboardAction 
 			return DashboardActionNone{}
 		case code == tea.KeyDown:
 			d.setSessionActionFocus(nil)
-			d.ShowPriority()
+			if d.prioritySidebarVisible() {
+				d.ShowPriority()
+			} else if sessionCount > 0 {
+				d.setSelectionFor(FocusSessions, 0)
+			}
 			return DashboardActionNone{}
 		case code == tea.KeyEnter:
 			d.setSessionActionFocus(nil)
@@ -741,7 +749,7 @@ func (d *DashboardState) handleSessionActionKey(key tea.KeyMsg) DashboardAction 
 	case code == tea.KeyUp && d.ViewingPriority():
 		d.sessionActionFocus = firstEnabled()
 		return DashboardActionNone{}
-	case code == tea.KeyUp && sessionCount == 0:
+	case code == tea.KeyUp && sessionCount == 0 && d.prioritySidebarVisible():
 		d.ShowPriority()
 		return DashboardActionNone{}
 	case (code == tea.KeyLeft || code == tea.KeyRight) && sessionCount == 0:

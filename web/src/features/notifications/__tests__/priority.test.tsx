@@ -1,15 +1,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DecisionCard, NotificationCard, SessionRow } from '../../../api/types';
+import type { DecisionCard, NotificationCard, SessionRow, ViewerSession } from '../../../api/types';
 import { RouteOutlet } from '../../../components/shell/RouteOutlet';
 import { AppShell } from '../../../components/shell/AppShell';
 import { NAV_ITEMS } from '../../../components/shell/NavContent';
 import { routeTitle } from '../../../components/shell/routeMeta';
 import { attentionCount } from '../../../stores/selectors';
-import { decisionSessionGroups, flattenDecisionGroups, inboxItems, priorityEntries } from '../notificationsLogic';
-import { useSessionStore } from '../../../stores/useSessionStore';
+import { decisionSessionGroups, flattenDecisionGroups, hasLiveElicitation, inboxItems, priorityEntries } from '../notificationsLogic';
+import { pruneElicitationSubmissionsForSessions, useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore, type Route } from '../../../stores/useUiStore';
-import { liveRow, metadata, mockFetch } from '../../../test-utils';
+import { jsonResponse, liveRow, metadata, mockFetch } from '../../../test-utils';
+import { ElicitationHost } from '../../elicitation/ElicitationHost';
 import NotificationsView from '../NotificationsView';
 
 const NOW = Date.parse('2026-11-25T12:00:00Z');
@@ -23,6 +24,25 @@ const notification = (overrides: Partial<NotificationCard> = {}): NotificationCa
   since_ms: NOW - 10_000,
   ...overrides,
 });
+
+const elicitationRow = (id: string, overrides: Partial<ViewerSession> = {}): ViewerSession =>
+  liveRow(id, {
+    notification_card: {
+      badge: 'needs_input',
+      entries: [],
+      dismissal: null,
+      holder: null,
+      form: { source: 'elicitation', request_id: 'e1', message: 'Which colour?' },
+    },
+    pending_elicitations: [
+      {
+        id: 'e1',
+        message: 'Which colour?',
+        fields: [{ id: 'colour', title: 'Colour', kind: 'text', required: false }],
+      },
+    ],
+    ...overrides,
+  });
 
 const decision = (id: string, sessionId: string, created: number, extra: Partial<DecisionCard> = {}): DecisionCard => ({
   decision_id: id,
@@ -79,11 +99,16 @@ function fakeLayout(options: { stack?: boolean; bar?: number } = {}): () => void
   };
 }
 
+const originalDispatch = useSessionStore.getState().dispatchAction;
+
 beforeEach(() => {
-  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {} });
+  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {}, elicitationSubmissions: {} });
 });
 afterEach(() => {
   cleanup();
+  // Tests that mock dispatch (draft/pending retention) must not leak it into
+  // later tests that answer through the real fetch transport.
+  useSessionStore.setState({ dispatchAction: originalDispatch });
   vi.unstubAllGlobals();
 });
 
@@ -230,7 +255,8 @@ describe('Priority navigation', () => {
 
   it('labels the route and navigation item Priority', () => {
     expect(routeTitle({ name: 'priority' }, () => undefined)).toBe('Priority');
-    expect(NAV_ITEMS[0]).toMatchObject({ name: 'priority', label: 'Priority' });
+    expect(NAV_ITEMS[0].name).toBe('priority');
+    expect(NAV_ITEMS[0].label()).toBe('Priority');
   });
 
   it('keeps a submission pending across Open Session and Back, then clears it when the response lands', async () => {
@@ -386,7 +412,65 @@ describe('Decisions tab', () => {
       ['sA', 100, ['b1', 'old']],
       ['sB', 100, ['a1', 'a2']],
     ]);
-    expect(flattenDecisionGroups(groups).map(card => card.decision_id)).toEqual(['new', 'b1', 'old', 'a1', 'a2']);
+    expect(flattenDecisionGroups(groups).map(entry => entry.id)).toEqual(['new', 'b1', 'old', 'a1', 'a2']);
+  });
+
+  it('recognises live elicitations and groups one per session beside its cards, newest first', () => {
+    const muted = elicitationRow('m', { notifications_ignored: true });
+    const summary = {
+      ...elicitationRow('sum'),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['e1'],
+    } as unknown as SessionRow;
+    const formOnly = liveRow('f', {
+      notification_card: notification({
+        form: { source: 'elicitation', request_id: 'e1', message: 'Q?', raised_at_ms: NOW },
+      }),
+    });
+    // Pending counts alone are not the daemon's fact: a parent-routed
+    // subagent elicitation carries them with no form published.
+    const pendingOnly = liveRow('p', {
+      subagent_parent_id: 's1',
+      notification_card: null,
+      pending_elicitations: [{ id: 'e1', message: 'Q?', fields: [] }],
+    });
+    const summaryPendingOnly = {
+      ...liveRow('sp', { subagent_parent_id: 's1', notification_card: null }),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 2,
+      pending_elicitation_ids: ['e1', 'e2'],
+    } as unknown as SessionRow;
+    expect(hasLiveElicitation(elicitationRow('d'))).toBe(true);
+    expect(hasLiveElicitation(summary)).toBe(true);
+    expect(hasLiveElicitation(formOnly)).toBe(true);
+    expect(hasLiveElicitation(muted)).toBe(false);
+    expect(hasLiveElicitation(liveRow('idle'))).toBe(false);
+    expect(hasLiveElicitation(pendingOnly)).toBe(false);
+    expect(hasLiveElicitation(summaryPendingOnly)).toBe(false);
+    expect(attentionCount([pendingOnly], undefined, [])).toBe(0);
+    expect(attentionCount([summaryPendingOnly], undefined, [])).toBe(0);
+    expect(attentionCount([elicitationRow('d')], undefined, [])).toBe(1);
+    expect(attentionCount([muted], undefined, [])).toBe(0);
+
+    const rowMap = new Map<string, SessionRow>([
+      ['sA', elicitationRow('sA', { last_message_at_ms: 200 })],
+      ['sB', liveRow('sB')],
+    ]);
+    const groups = decisionSessionGroups(
+      [decision('old', 'sA', 100), decision('new', 'sB', 150)],
+      rowMap,
+      [rowMap.get('sA')!],
+    );
+    expect(groups.map(group => [group.sessionId, group.newestTimestampMs, group.entries.map(entry => entry.id)])).toEqual([
+      ['sA', 200, ['elicitation:sA', 'old']],
+      ['sB', 150, ['new']],
+    ]);
+    expect(flattenDecisionGroups(groups).map(entry => entry.id)).toEqual(['elicitation:sA', 'old', 'new']);
+    expect(groups[0].cards.map(card => card.decision_id)).toEqual(['old']);
+    expect(groups[0].elicitation?.id).toBe('sA');
   });
 
   it('shows full cards under session headers, and a muted session’s check-in in both tabs', () => {
@@ -409,6 +493,618 @@ describe('Decisions tab', () => {
     expect(screen.queryByText('Decide hidden')).not.toBeInTheDocument();
     expect(screen.getAllByRole('article')).toHaveLength(3);
     expect(within(groups[0].querySelector('header') as HTMLElement).getByRole('button', { name: 'Open Session ↗' })).toBeInTheDocument();
+  });
+
+  const summaryElicitation = (id: string): SessionRow =>
+    ({
+      ...liveRow(id, {
+        title: 'Asker',
+        notification_card: notification({
+          form: { source: 'elicitation', request_id: 'e1', message: 'Summary question?', raised_at_ms: NOW - 1_000 },
+        }),
+        last_message_at_ms: NOW - 1_000,
+      }),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['e1'],
+    }) as unknown as SessionRow;
+
+  const detailElicitation = (id: string): ViewerSession =>
+    elicitationRow(id, {
+      title: 'Asker',
+      last_message_at_ms: NOW - 1_000,
+      notification_card: notification({
+        form: { source: 'elicitation', request_id: 'e1', message: 'Summary question?', raised_at_ms: NOW - 1_000 },
+      }),
+    });
+
+  it('shows a vanilla elicitation in Decisions, counted and stepped like a card, without auto-opening', () => {
+    hydrate(
+      [elicitationRow('s1', { title: 'Asker', last_message_at_ms: NOW - 1_000 }), liveRow('s2', { title: 'Decider' })],
+      [decision('d1', 's2', NOW - 2_000)],
+    );
+    render(<AppShell><NotificationsView /></AppShell>);
+    expect(screen.getByRole('tab', { name: 'Decisions (2)' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (2)' }));
+    const groups = document.querySelectorAll('[data-decision-session-group]');
+    expect([...groups].map(group => group.getAttribute('data-decision-session-group'))).toEqual(['s1', 's2']);
+    expect(within(groups[0] as HTMLElement).getByText('1 decision')).toBeInTheDocument();
+    expect(within(groups[0].querySelector('header') as HTMLElement).getByRole('button', { name: 'Open Session ↗' })).toBeInTheDocument();
+    const elicitation = screen.getByTestId('elicitation-card-s1');
+    expect(within(elicitation).getByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(within(elicitation).queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+    // The Decision Card keeps its explicit Dismiss answer.
+    expect(within(screen.getByText('Decide d1').closest('article') as HTMLElement).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument();
+
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Next ›' }));
+    expect(screen.getByText('2 / 2')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '‹ Previous' }));
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+  });
+
+  it('groups a session’s elicitation beside its Decision Card under one header pill', () => {
+    hydrate(
+      [elicitationRow('s1', { title: 'Both', last_message_at_ms: NOW - 1_000 })],
+      [decision('d1', 's1', NOW - 3_000)],
+    );
+    render(<NotificationsView />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (2)' }));
+
+    const groups = document.querySelectorAll('[data-decision-session-group]');
+    expect(groups).toHaveLength(1);
+    expect(within(groups[0] as HTMLElement).getByText('2 decisions')).toBeInTheDocument();
+    const items = within(groups[0] as HTMLElement).getAllByRole('listitem');
+    expect(items.map(item => item.getAttribute('data-decision-id'))).toEqual(['elicitation:s1', 'd1']);
+    expect(within(items[0]).getByTestId('elicitation-card-s1')).toBeInTheDocument();
+    expect(within(items[1]).getByText('Decide d1')).toBeInTheDocument();
+  });
+
+  it('does not show a parent-routed subagent elicitation (pending but no published form) in either tab', () => {
+    const summarySubagent = {
+      ...liveRow('sub2', { title: 'Summary subagent', subagent_parent_id: 's1', notification_card: null }),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['e9'],
+    } as unknown as SessionRow;
+    hydrate(
+      [
+        elicitationRow('s1', { title: 'Real asker', last_message_at_ms: NOW - 1_000 }),
+        liveRow('sub', {
+          title: 'Detail subagent',
+          subagent_parent_id: 's1',
+          notification_card: null,
+          pending_elicitations: [{ id: 'e9', message: 'Parent routed?', fields: [] }],
+          last_message_at_ms: NOW - 500,
+        }),
+        summarySubagent,
+      ],
+      [],
+    );
+    render(<AppShell><NotificationsView /></AppShell>);
+
+    // Only the person-owned elicitation counts, in both tabs.
+    expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Activity (1)' })).toBeInTheDocument();
+    expect(screen.queryByTestId('notification-sub')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('notification-sub2')).not.toBeInTheDocument();
+    expect(screen.getByTestId('notification-s1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
+    const groups = document.querySelectorAll('[data-decision-session-group]');
+    expect([...groups].map(group => group.getAttribute('data-decision-session-group'))).toEqual(['s1']);
+    expect(screen.queryByText('Detail subagent')).not.toBeInTheDocument();
+    expect(screen.queryByText('Summary subagent')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('elicitation-card-sub')).not.toBeInTheDocument();
+    expect(screen.getByTestId('elicitation-card-s1')).toBeInTheDocument();
+  });
+
+  it('answers against the form holder when a muted subagent’s elicitation is published on its parent', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const parent: ViewerSession = liveRow('parent-1', {
+      title: 'Parent',
+      notification_card: {
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'child-1',
+        form: { source: 'elicitation', request_id: 'e1', message: 'Child question?', raised_at_ms: NOW - 1_000 },
+      },
+      last_message_at_ms: NOW - 1_000,
+    });
+    const childSummary = {
+      ...liveRow('child-1', { title: 'Child', subagent_parent_id: 'parent-1', notification_card: null }),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['e1'],
+    } as unknown as SessionRow;
+    const childDetail: ViewerSession = liveRow('child-1', {
+      title: 'Child',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [
+        {
+          id: 'e1',
+          message: 'Child question?',
+          fields: [{ id: 'colour', title: 'Colour', kind: 'text', required: false }],
+        },
+      ],
+    });
+    hydrate([parent, childSummary], []);
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/child-1/row': () => jsonResponse({ revision: 1, row: childDetail }),
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<NotificationsView />);
+
+    expect(screen.getByRole('tab', { name: 'Decisions (1)' })).toBeInTheDocument();
+    const card = screen.getByTestId('elicitation-card-parent-1');
+    expect(within(card).getByText('Child question?')).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/child-1/row'))).toBe(true));
+    expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/parent-1/row'))).toBe(false);
+    expect(await within(card).findByTestId('elicitation-dock')).toBeInTheDocument();
+    // The child is the holder, not a second Decisions entry.
+    expect(document.querySelectorAll('[data-decision-session-group]')).toHaveLength(1);
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
+    fireEvent.change(await screen.findByLabelText(/Colour/), { target: { value: 'green' } });
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
+    const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
+    expect(body).toMatchObject({
+      action: 'respond-elicitation',
+      session_id: 'child-1',
+      elicitation_id: 'e1',
+      response: { action: 'accept', content: { colour: 'green' } },
+    });
+  });
+
+  it('lazily loads detail for a summary elicitation, shows the published message, then answers live', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    hydrate([summaryElicitation('s1')], []);
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/s1/row': () => jsonResponse({ revision: 1, row: detailElicitation('s1') }),
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<NotificationsView />);
+
+    expect(screen.getByTestId('elicitation-card-s1')).toBeInTheDocument();
+    expect(screen.getByText('Summary question?')).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/s1/row'))).toBe(true));
+    expect(await screen.findByTestId('elicitation-dock')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    fireEvent.change(await screen.findByLabelText(/Colour/), { target: { value: 'blue' } });
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
+    const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
+    expect(body).toMatchObject({
+      action: 'respond-elicitation',
+      session_id: 's1',
+      elicitation_id: 'e1',
+      response: { action: 'accept', content: { colour: 'blue' } },
+    });
+  });
+
+  it('offers a retry when loading a summary elicitation detail fails', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    hydrate([summaryElicitation('s1')], []);
+    let requests = 0;
+    mockFetch({
+      '/api/v1/sessions/s1/row': () => {
+        requests += 1;
+        return requests === 1
+          ? new Response('boom', { status: 500 })
+          : jsonResponse({ revision: 1, row: detailElicitation('s1') });
+      },
+    });
+    render(<NotificationsView />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the question/);
+    expect(screen.getByText('Summary question?')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(requests).toBe(2);
+  });
+
+  it('refreshes a cached detail holder marked stale when a new elicitation arrives', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    // Cached detail row has an empty pending_elicitations list, while a newer
+    // notification_card advertises a live elicitation and marks the row stale.
+    const staleRow = liveRow('s1', {
+      title: 'Stale holder',
+      pending_elicitations: [],
+      notification_card: {
+        since_ms: NOW - 500,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 's1',
+        form: { source: 'elicitation', request_id: 'e2', message: 'Fresh question?', raised_at_ms: NOW - 500 },
+      },
+      last_message_at_ms: NOW - 500,
+    });
+    const freshRow = liveRow('s1', {
+      title: 'Stale holder',
+      notification_card: staleRow.notification_card,
+      pending_elicitations: [
+        {
+          id: 'e2',
+          message: 'Fresh question?',
+          fields: [{ id: 'target', title: 'Target', kind: 'text', required: false }],
+        },
+      ],
+      last_message_at_ms: NOW - 500,
+    });
+    hydrate([staleRow], []);
+    useSessionStore.setState({ staleDetailIds: { s1: true } });
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/s1/row': () => jsonResponse({ revision: 2, row: freshRow }),
+    });
+    render(<NotificationsView />);
+
+    const card = screen.getByTestId('elicitation-card-s1');
+    expect(within(card).queryByText('This question is no longer waiting.')).not.toBeInTheDocument();
+    await waitFor(() => expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/s1/row'))).toBe(true));
+    expect(await within(card).findByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(within(card).getByText('Fresh question?')).toBeInTheDocument();
+  });
+
+  it('keeps the elicitation editor mounted during a background stale refresh for the same request', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const row = detailElicitation('s1');
+    hydrate([row], []);
+    let resolveRefresh: ((res: Response) => void) | undefined;
+    mockFetch({
+      '/api/v1/sessions/s1/row': () =>
+        new Promise<Response>(resolve => {
+          resolveRefresh = resolve;
+        }),
+    });
+    render(<NotificationsView />);
+
+    // Open the answer form and focus the input (simulates mid-answer typing / open sheet).
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    const input = await screen.findByLabelText(/Colour/);
+    input.focus();
+    expect(input).toHaveFocus();
+
+    // A summary/detail_changed update marks the holder stale while e1 is still pending.
+    act(() => {
+      useSessionStore.setState({ staleDetailIds: { s1: true } });
+    });
+    // The editor stays mounted and keeps focus while the refresh is in flight.
+    expect(screen.getByLabelText(/Colour/)).toBe(input);
+    expect(input).toHaveFocus();
+    resolveRefresh?.(jsonResponse({ revision: 2, row }));
+    await waitFor(() => expect(useSessionStore.getState().staleDetailIds.s1).toBeUndefined());
+    expect(screen.getByLabelText(/Colour/)).toBe(input);
+  });
+
+  it('restricts inline answers to the daemon-published person-owned request id when a subagent also has a parent-routed request', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const child = liveRow('child-1', {
+      title: 'Subagent',
+      subagent_parent_id: 'parent-1',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'child-1',
+        form: { source: 'elicitation', request_id: 'person-req', message: 'Approve deploy?', raised_at_ms: NOW - 1_000 },
+      },
+      // Parent-routed request appears FIRST in pending_elicitations; the human
+      // card must only render and submit `person-req`.
+      pending_elicitations: [
+        {
+          id: 'parent-req',
+          message: 'Parent-agent internal question',
+          fields: [{ id: 'internal', title: 'Internal', kind: 'text', required: false }],
+        },
+        {
+          id: 'person-req',
+          message: 'Approve deploy?',
+          fields: [{ id: 'env', title: 'Environment', kind: 'text', required: false }],
+        },
+      ],
+      last_message_at_ms: NOW - 1_000,
+    });
+    hydrate([child], []);
+    const fetchMock = mockFetch({
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<NotificationsView />);
+
+    const card = screen.getByTestId('elicitation-card-child-1');
+    expect(within(card).queryByText('Parent-agent internal question')).not.toBeInTheDocument();
+    expect(within(card).getByText('Approve deploy?')).toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
+    fireEvent.change(await screen.findByLabelText(/Environment/), { target: { value: 'prod' } });
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
+    const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
+    expect(body).toMatchObject({
+      action: 'respond-elicitation',
+      session_id: 'child-1',
+      elicitation_id: 'person-req',
+      response: { action: 'accept', content: { env: 'prod' } },
+    });
+  });
+
+  it('does not steal focus on desktop when a Priority elicitation mounts an alternative free-text field', async () => {
+    // Simulate a desktop viewport (>= 640px) so ElicitationHost mounts the inline sheet.
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('min-width: 640px'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    try {
+      useUiStore.setState({ priorityTab: 'decisions' });
+      const cardRow = liveRow('s1', {
+        title: 'Decider',
+        notification_card: null,
+        last_message_at_ms: NOW - 2_000,
+      });
+      const elicitRow = liveRow('s2', {
+        title: 'Asker',
+        notification_card: {
+          since_ms: NOW - 500,
+          badge: 'needs_input',
+          entries: [],
+          dismissal: null,
+          holder: 's2',
+          form: { source: 'elicitation', request_id: 'e-alt', message: 'Pick or write custom', raised_at_ms: NOW - 500 },
+        },
+        pending_elicitations: [
+          {
+            id: 'e-alt',
+            message: 'Pick or write custom',
+            fields: [
+              {
+                id: 'choice',
+                title: 'Approach',
+                kind: 'single_select',
+                required: false,
+                default: 'custom',
+                options: [
+                  { value: 'a', title: 'Option A' },
+                  { value: 'custom', title: 'Other' },
+                ],
+              },
+              {
+                id: 'choice_other',
+                title: 'Custom approach',
+                kind: 'text',
+                required: false,
+                custom_answer_for: 'choice',
+                custom_answer_option: 'custom',
+              },
+            ],
+          },
+        ],
+        last_message_at_ms: NOW - 500,
+      });
+      hydrate([cardRow], [decision('d1', 's1', NOW - 2_000)]);
+      render(<NotificationsView />);
+
+      const replyInput = screen.getByLabelText('Quick Reply');
+      replyInput.focus();
+      expect(replyInput).toHaveFocus();
+
+      // A new elicitation with an already-visible alternative companion arrives.
+      act(() => {
+        useSessionStore.setState(state => ({
+          sessionsById: { ...state.sessionsById, s2: elicitRow },
+        }));
+      });
+      // Passive inline mount must NOT steal focus from the user's Quick Reply draft.
+      expect(replyInput).toHaveFocus();
+      expect(screen.getByLabelText(/Custom approach/)).not.toHaveFocus();
+
+      // Explicitly clicking Expand opens the modal sheet, which DOES autofocus.
+      fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+
+  it('routes fallback Open/Resume using the elicitation holder instead of the ancestor', () => {
+    useUiStore.setState({ priorityTab: 'decisions', route: { name: 'priority' } });
+    const parent = liveRow('parent-1', {
+      title: 'Live Parent',
+      workspace_id: 'ws-parent',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'child-1',
+        form: { source: 'elicitation', request_id: 'e1', message: 'Child question?', raised_at_ms: NOW - 1_000 },
+      },
+      last_message_at_ms: NOW - 1_000,
+    });
+    const suspendedChild = liveRow('child-1', {
+      title: 'Suspended Child',
+      workspace_id: 'ws-child',
+      subagent_parent_id: 'parent-1',
+      lifecycle: 'suspended',
+      capabilities: {
+        open: false,
+        resume: true,
+        suspend: false,
+        destroy: false,
+        move: false,
+        rename: false,
+        read_history: false,
+      } as unknown as ViewerSession['capabilities'],
+      notification_card: null,
+      pending_elicitations: [
+        {
+          id: 'e1',
+          message: 'Child question?',
+          fields: [{ id: 'colour', title: 'Colour', kind: 'text', required: false }],
+        },
+      ],
+    });
+    hydrate([parent, suspendedChild], []);
+    render(<NotificationsView />);
+
+    const card = screen.getByTestId('elicitation-card-parent-1');
+    expect(within(card).getByText('Resume the session to answer.')).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole('button', { name: 'Resume' }));
+    expect(useUiStore.getState().route).toMatchObject({
+      name: 'resume',
+      workspaceId: 'ws-child',
+      sessionId: 'child-1',
+      from: 'priority',
+    });
+  });
+
+  it('treats raised_at_ms: 0 as missing and falls back to since_ms in Decisions ordering', () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const olderDecision = decision('d-old', 's1', NOW - 5_000);
+    const s1 = liveRow('s1', { title: 'Older Decision', notification_card: null, last_message_at_ms: NOW - 5_000 });
+    const s2 = liveRow('s2', {
+      title: 'Zero Raise Time',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 's2',
+        form: { source: 'elicitation', request_id: 'e-zero', message: 'Zero ts?', raised_at_ms: 0 },
+      },
+      pending_elicitations: [
+        {
+          id: 'e-zero',
+          message: 'Zero ts?',
+          fields: [{ id: 'x', title: 'X', kind: 'text', required: false }],
+        },
+      ],
+      last_message_at_ms: NOW - 1_000,
+    });
+    hydrate([s1, s2], [olderDecision]);
+    render(<NotificationsView />);
+
+    const items = Array.from(document.querySelectorAll('[data-decision-id]')).map(el => el.getAttribute('data-decision-id'));
+    expect(items).toEqual(['elicitation:s2', 'd-old']);
+  });
+
+  it('matches a daemon-prefixed reviewer permission id against the reviewer child raw id and submits cleanly', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const parent = liveRow('parent-1', {
+      title: 'Reviewed Parent',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'reviewer-child',
+        form: {
+          source: 'elicitation',
+          request_id: 'review.reviewer-child.perm-1',
+          message: 'Allow git diff?',
+          raised_at_ms: NOW - 1_000,
+        },
+      },
+      last_message_at_ms: NOW - 1_000,
+    });
+    const reviewerChild = liveRow('reviewer-child', {
+      title: 'Reviewer 1',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [
+        {
+          id: 'perm-1',
+          message: 'Allow git diff?',
+          fields: [{ id: 'allow', title: 'Allow', kind: 'boolean', required: false, default: true }],
+        },
+      ],
+    });
+    hydrate([parent, reviewerChild], []);
+    const fetchMock = mockFetch({
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<NotificationsView />);
+
+    const card = screen.getByTestId('elicitation-card-parent-1');
+    expect(within(card).queryByText('This question is no longer waiting.')).not.toBeInTheDocument();
+    expect(within(card).getByTestId('elicitation-dock')).toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
+    const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
+    expect(body).toMatchObject({
+      action: 'respond-elicitation',
+      session_id: 'reviewer-child',
+      elicitation_id: 'perm-1',
+    });
+  });
+
+  it('falls back to the reviewed parent prefixed request when a reviewer permission is only projected on the parent', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const parent = liveRow('parent-1', {
+      title: 'Reviewed Parent',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'reviewer-child',
+        form: {
+          source: 'elicitation',
+          request_id: 'review.reviewer-child.perm-2',
+          message: 'Allow read file?',
+          raised_at_ms: NOW - 1_000,
+        },
+      },
+      pending_elicitations: [
+        {
+          id: 'review.reviewer-child.perm-2',
+          message: 'Allow read file?',
+          fields: [{ id: 'allow', title: 'Allow', kind: 'boolean', required: false, default: true }],
+        },
+      ],
+      last_message_at_ms: NOW - 1_000,
+    });
+    const reviewerChild = liveRow('reviewer-child', {
+      title: 'Reviewer 1',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [],
+    });
+    hydrate([parent, reviewerChild], []);
+    const fetchMock = mockFetch({
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<NotificationsView />);
+
+    const card = screen.getByTestId('elicitation-card-parent-1');
+    expect(within(card).getByTestId('elicitation-dock')).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
+    const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
+    expect(body).toMatchObject({
+      action: 'respond-elicitation',
+      session_id: 'parent-1',
+      elicitation_id: 'review.reviewer-child.perm-2',
+    });
   });
 
   it('steps Previous and Next across session groups, lands on headers, focuses cards, and recovers when the active card resolves', () => {
@@ -611,5 +1307,512 @@ describe('Decisions tab', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Next ›' }));
       expect(screen.getByText('3 / 3')).toBeInTheDocument();
     } finally { restore(); }
+  });
+
+  it('exposes the holder Resume button inside embedded Activity cards when a suspended child permission bubbles to a live ancestor', () => {
+    useUiStore.setState({ priorityTab: 'activity' });
+    const parent = liveRow('parent-1', {
+      title: 'Live parent',
+      workspace_id: 'ws-1',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'child-1',
+        form: { source: 'elicitation', request_id: 'perm-1', message: 'Allow tool call?', raised_at_ms: NOW - 1_000 },
+      },
+      last_message_at_ms: NOW - 1_000,
+    });
+    const suspendedChild = liveRow('child-1', {
+      title: 'Suspended child',
+      workspace_id: 'ws-1',
+      subagent_parent_id: 'parent-1',
+      lifecycle: 'suspended',
+      notification_card: null,
+      capabilities: {
+        ...liveRow('child-1').capabilities,
+        open: false,
+        resume: true,
+      },
+      pending_elicitations: [
+        {
+          id: 'perm-1',
+          message: 'Allow tool call?',
+          fields: [{ id: 'decision', title: 'Decision', kind: 'text', required: false }],
+        },
+      ],
+    });
+    hydrate([parent, suspendedChild], []);
+    render(<NotificationsView />);
+
+    const embedded = screen.getByTestId('elicitation-card-parent-1');
+    expect(within(embedded).getByText('Resume the session to answer.')).toBeInTheDocument();
+    const resumeButton = within(embedded).getByRole('button', { name: 'Resume' });
+    fireEvent.click(resumeButton);
+    expect(useUiStore.getState().route).toEqual({
+      name: 'resume',
+      workspaceId: 'ws-1',
+      sessionId: 'child-1',
+      from: 'priority',
+    });
+  });
+
+  it('shares permission submission and answered state across Activity and Decisions tabs', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const permRow = elicitationRow('s1', {
+      title: 'Worker',
+      pending_elicitations: [
+        {
+          id: 'perm-1',
+          message: 'Run git push?',
+          fields: [
+            {
+              id: 'decision',
+              title: 'Decision',
+              kind: 'single_select',
+              required: true,
+              options: [
+                { value: 'allow', title: 'Allow' },
+                { value: 'deny', title: 'Deny' },
+              ],
+            },
+          ],
+        },
+      ],
+      notification_card: notification({
+        form: { source: 'elicitation', request_id: 'perm-1', message: 'Run git push?', raised_at_ms: NOW - 1_000 },
+      }),
+    });
+    hydrate([permRow], []);
+    let resolveSubmit: ((response: Response) => void) | undefined;
+    const fetchMock = mockFetch({
+      '/api/v1/actions': () =>
+        new Promise<Response>(resolve => {
+          resolveSubmit = resolve;
+        }),
+    });
+    render(<NotificationsView />);
+
+    // Submit on Decisions while the HTTP action remains in flight.
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
+    expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
+
+    // Switch to Activity while the response is still in flight: the newly mounted
+    // permission editor must stay disabled and show "Sending answer…", refusing a
+    // second response.
+    fireEvent.click(screen.getByRole('tab', { name: 'Activity (1)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
+    const submitOnActivity = screen.getByRole('button', { name: /Submit/ });
+    expect(submitOnActivity).toBeDisabled();
+    fireEvent.click(submitOnActivity);
+    expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
+
+    // Once the action succeeds (before the stream removes perm-1), switching back
+    // to Decisions keeps the answered permission hidden rather than re-offering it.
+    await act(async () => {
+      resolveSubmit?.(new Response(null, { status: 202 }));
+    });
+    await waitFor(() => expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
+    expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Answer' })).not.toBeInTheDocument();
+  });
+
+  it('shares reviewer permission submission state when switching from reviewed parent projection to reviewer child detail', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const permFields = [
+      {
+        id: 'decision',
+        title: 'Decision',
+        kind: 'single_select' as const,
+        required: true,
+        options: [
+          { value: 'allow', title: 'Allow' },
+          { value: 'deny', title: 'Deny' },
+        ],
+      },
+    ];
+    const parentRow = liveRow('parent-1', {
+      title: 'Reviewed parent',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'reviewer-1',
+        form: {
+          source: 'elicitation',
+          request_id: 'review.reviewer-1.perm-9',
+          message: 'Allow reviewer read?',
+          raised_at_ms: NOW - 1_000,
+        },
+      },
+      pending_elicitations: [
+        { id: 'review.reviewer-1.perm-9', message: 'Allow reviewer read?', fields: permFields },
+      ],
+      last_message_at_ms: NOW - 1_000,
+    });
+    const reviewerSummary = {
+      ...liveRow('reviewer-1', { title: 'Reviewer', subagent_parent_id: 'parent-1', notification_card: null }),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['perm-9'],
+    } as unknown as SessionRow;
+    const reviewerDetail = liveRow('reviewer-1', {
+      title: 'Reviewer',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [
+        { id: 'perm-9', message: 'Allow reviewer read?', fields: permFields },
+      ],
+    });
+    hydrate([parentRow, reviewerSummary], []);
+
+    let resolveChildDetail: ((response: Response) => void) | undefined;
+    let resolveSubmit: ((response: Response) => void) | undefined;
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/reviewer-1/row': () =>
+        new Promise<Response>(resolve => {
+          resolveChildDetail = resolve;
+        }),
+      '/api/v1/actions': () =>
+        new Promise<Response>(resolve => {
+          resolveSubmit = resolve;
+        }),
+    });
+    render(<NotificationsView />);
+
+    // While reviewer child detail is still loading, Decisions renders from the
+    // reviewed parent's prefixed `review.reviewer-1.perm-9` projection, and
+    // Open Session navigates to that parent where Conversation exposes the form.
+    const card = screen.getByTestId('elicitation-card-parent-1');
+    fireEvent.click(within(card).getByRole('button', { name: 'Open Session ↗' }));
+    expect(useUiStore.getState().route).toEqual({
+      name: 'conversation',
+      sessionId: 'parent-1',
+      from: 'priority',
+    });
+    useUiStore.setState({ route: { name: 'priority' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
+    expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
+
+    // Reviewer child detail now arrives with raw `perm-9` while submission is in flight:
+    // the card switches to the child but shares the canonical submission key.
+    await act(async () => {
+      resolveChildDetail?.(jsonResponse({ revision: 2, row: reviewerDetail }));
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Answer' }));
+    expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Submit/ })).toBeDisabled();
+
+    // Once the submission resolves, the child projection also stays hidden.
+    await act(async () => {
+      resolveSubmit?.(new Response(null, { status: 202 }));
+    });
+    await waitFor(() => expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument());
+    expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
+  });
+
+  it('routes a nested metadata-only reviewer permission published on an unmuted grandparent through the muted reviewed parent', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const permFields = [
+      {
+        id: 'decision',
+        title: 'Decision',
+        kind: 'single_select' as const,
+        required: true,
+        options: [{ value: 'allow', title: 'Allow' }],
+      },
+    ];
+    const grandparent = liveRow('grandparent-1', {
+      title: 'Lead',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'reviewer-nested',
+        form: {
+          source: 'elicitation',
+          request_id: 'review.reviewer-nested.perm-nested',
+          message: 'Allow nested reviewer check?',
+          raised_at_ms: NOW - 1_000,
+        },
+      },
+      pending_elicitations: [],
+      last_message_at_ms: NOW - 1_000,
+    });
+    const orchestratorSummary = {
+      ...liveRow('orch-1', {
+        title: 'Orchestrator',
+        subagent_parent_id: 'grandparent-1',
+        notifications_ignored: true,
+        notification_card: null,
+      }),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['review.reviewer-nested.perm-nested'],
+    } as unknown as SessionRow;
+    const orchestratorDetail = liveRow('orch-1', {
+      title: 'Orchestrator',
+      subagent_parent_id: 'grandparent-1',
+      notifications_ignored: true,
+      notification_card: null,
+      pending_elicitations: [
+        { id: 'review.reviewer-nested.perm-nested', message: 'Allow nested reviewer check?', fields: permFields },
+      ],
+    });
+    const reviewerDetail = liveRow('reviewer-nested', {
+      title: 'Nested Reviewer',
+      subagent_parent_id: 'orch-1',
+      notifications_ignored: true,
+      notification_card: null,
+      // Reviewer transcript lacks the raw request; only orchestrator has the review projection.
+      pending_elicitations: [],
+    });
+    hydrate([grandparent, orchestratorSummary, reviewerDetail], []);
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/orch-1/row': () => jsonResponse({ revision: 2, row: orchestratorDetail }),
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<NotificationsView />);
+
+    await waitFor(() =>
+      expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/orch-1/row'))).toBe(true),
+    );
+    const card = screen.getByTestId('elicitation-card-grandparent-1');
+    expect(await within(card).findByTestId('elicitation-dock')).toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Open Session ↗' }));
+    expect(useUiStore.getState().route).toEqual({
+      name: 'conversation',
+      sessionId: 'orch-1',
+      from: 'priority',
+    });
+    useUiStore.setState({ route: { name: 'priority' } });
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
+    const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
+    expect(body).toMatchObject({
+      action: 'respond-elicitation',
+      session_id: 'orch-1',
+      elicitation_id: 'review.reviewer-nested.perm-nested',
+    });
+  });
+
+  it('preserves the answered marker until both parent and reviewer child projections clear', async () => {
+    const permFields = [
+      {
+        id: 'decision',
+        title: 'Decision',
+        kind: 'single_select' as const,
+        required: true,
+        options: [{ value: 'allow', title: 'Allow' }],
+      },
+    ];
+    const parentWithPerm = liveRow('parent-1', {
+      title: 'Parent',
+      reviewer_session_ids: ['reviewer-1'],
+      notification_card: null,
+      pending_elicitations: [
+        { id: 'review.reviewer-1.perm-1', message: 'Allow git status?', fields: permFields },
+      ],
+    });
+    const parentCleared = liveRow('parent-1', {
+      title: 'Parent',
+      reviewer_session_ids: ['reviewer-1'],
+      notification_card: null,
+      pending_elicitations: [],
+    });
+    const reviewerWithPerm = liveRow('reviewer-1', {
+      title: 'Reviewer',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [
+        { id: 'perm-1', message: 'Allow git status?', fields: permFields },
+      ],
+    });
+    const reviewerCleared = liveRow('reviewer-1', {
+      title: 'Reviewer',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [],
+    });
+
+    // Direction 1: answered via parent; parent detail clears before reviewer child updates.
+    hydrate([parentWithPerm, reviewerWithPerm], []);
+    mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    const { rerender, unmount } = render(<ElicitationHost session={parentWithPerm} autoOpenPhone={false} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() =>
+      expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-1']?.status).toBe('answered'),
+    );
+
+    // Parent clears first while reviewer child still holds raw `perm-1`.
+    act(() => {
+      useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, 'parent-1': parentCleared } }));
+      pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
+    });
+    rerender(<ElicitationHost session={parentCleared} autoOpenPhone={false} />);
+    expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-1']?.status).toBe('answered');
+
+    // Opening the reviewer child before its detail updates must NOT re-offer `perm-1`.
+    rerender(<ElicitationHost session={reviewerWithPerm} autoOpenPhone={false} />);
+    expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument();
+
+    // Once the reviewer child clears too, the shared marker is retired cleanly.
+    act(() => {
+      useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, 'reviewer-1': reviewerCleared } }));
+      pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
+    });
+    rerender(<ElicitationHost session={reviewerCleared} autoOpenPhone={false} />);
+    expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-1']).toBeUndefined();
+    unmount();
+
+    // Direction 2: answered via reviewer child; child clears while parent still lists prefixed `review.reviewer-1.perm-2`.
+    const parentWithPerm2 = liveRow('parent-1', {
+      title: 'Parent',
+      reviewer_session_ids: ['reviewer-1'],
+      notification_card: null,
+      pending_elicitations: [
+        { id: 'review.reviewer-1.perm-2', message: 'Allow diff?', fields: permFields },
+      ],
+    });
+    const reviewerWithPerm2 = liveRow('reviewer-1', {
+      title: 'Reviewer',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [
+        { id: 'perm-2', message: 'Allow diff?', fields: permFields },
+      ],
+    });
+    hydrate([parentWithPerm2, reviewerWithPerm2], []);
+    const second = render(<ElicitationHost session={reviewerWithPerm2} autoOpenPhone={false} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() =>
+      expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-2']?.status).toBe('answered'),
+    );
+
+    act(() => {
+      useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, 'reviewer-1': reviewerCleared } }));
+      pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
+    });
+    second.rerender(<ElicitationHost session={reviewerCleared} autoOpenPhone={false} />);
+    expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-2']?.status).toBe('answered');
+
+    // Viewing parent before its detail updates must NOT re-offer `review.reviewer-1.perm-2`.
+    second.rerender(<ElicitationHost session={parentWithPerm2} autoOpenPhone={false} />);
+    expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument();
+
+    act(() => {
+      useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, 'parent-1': parentCleared } }));
+      pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
+    });
+    second.rerender(<ElicitationHost session={parentCleared} autoOpenPhone={false} />);
+    expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-2']).toBeUndefined();
+    second.unmount();
+
+    // Summary-row lag: parent clears while reviewer child is an unfetched summary listing `perm-3`.
+    const reviewerSummaryWithPerm3 = {
+      ...reviewerCleared,
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['perm-3'],
+    } as unknown as SessionRow;
+    hydrate([parentCleared, reviewerSummaryWithPerm3], []);
+    useUiStore.getState().setElicitationSubmission('parent-1', 'review.reviewer-1.perm-3', { status: 'answered' });
+    pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
+    expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-3']?.status).toBe('answered');
+
+    act(() => {
+      useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, 'reviewer-1': reviewerCleared } }));
+      pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById);
+    });
+    expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-3']).toBeUndefined();
+  });
+
+  it('preserves an open mobile reviewer sheet and typed draft when holder detail arrives', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const fields = [{ id: 'reason', title: 'Reason', kind: 'text' as const, required: false }];
+    const parent = liveRow('parent-1', {
+      title: 'Parent',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'reviewer-1',
+        form: {
+          source: 'elicitation',
+          request_id: 'review.reviewer-1.perm-draft',
+          message: 'Allow reviewer command?',
+          raised_at_ms: NOW - 1_000,
+        },
+      },
+      pending_elicitations: [
+        { id: 'review.reviewer-1.perm-draft', message: 'Allow reviewer command?', fields },
+      ],
+      last_message_at_ms: NOW - 1_000,
+    });
+    const reviewerSummary = {
+      ...liveRow('reviewer-1', { title: 'Reviewer', subagent_parent_id: 'parent-1', notification_card: null }),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['perm-draft'],
+    } as unknown as SessionRow;
+    const reviewerDetail = liveRow('reviewer-1', {
+      title: 'Reviewer',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [{ id: 'perm-draft', message: 'Allow reviewer command?', fields }],
+    });
+
+    hydrate([parent, reviewerSummary], []);
+    let resolveChildDetail: ((res: Response) => void) | undefined;
+    mockFetch({
+      '/api/v1/sessions/reviewer-1/row': () =>
+        new Promise<Response>(resolve => {
+          resolveChildDetail = resolve;
+        }),
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<NotificationsView />);
+
+    // Open the mobile modal sheet while rendered via the reviewed parent and type a draft.
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    const dialog = await screen.findByRole('dialog');
+    const input = within(dialog).getByLabelText(/Reason/) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'keep this draft' } });
+    expect(input.value).toBe('keep this draft');
+
+    // Reviewer child detail arrives and InlineElicitationCard switches from parent to child:
+    // the open modal sheet and typed draft must stay mounted and intact.
+    await act(async () => {
+      resolveChildDetail?.(jsonResponse({ revision: 2, row: reviewerDetail }));
+    });
+    const stillOpen = screen.getByRole('dialog');
+    const stillInput = within(stillOpen).getByLabelText(/Reason/) as HTMLInputElement;
+    expect(stillInput).toBe(input);
+    expect(stillInput.value).toBe('keep this draft');
   });
 });

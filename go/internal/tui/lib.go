@@ -1534,6 +1534,10 @@ type DashboardState struct {
 	// and Quota.
 	paneSizes     PaneSizes
 	notifications NotificationsPane
+	// frameSnapshot shares one frame's Priority candidates, entries and
+	// counts between every reader that frame; nil outside a frame, where
+	// each reader computes its own. See prioritySnapshot.
+	frameSnapshot *prioritySnapshot
 	// navigation is the active pane and its assignment, the sole session
 	// selection.
 	navigation        ConversationNavigation

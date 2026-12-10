@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserTranscriptEntry } from '../../../api/types';
+import { activeLocale } from '../../../l10n';
 import { entryKey } from '../../../stores/useTranscriptStore';
 
 /**
@@ -57,9 +58,9 @@ describe('TranscriptRow', () => {
       const row = entry(1, { role: 'agent', recorded_at_ms: recordedAt.getTime() });
       const { container } = render(<TranscriptDayProvider><Harness rows={[row]} /></TranscriptDayProvider>);
       const timestamp = container.querySelector('time');
-      expect(timestamp?.textContent).toBe(recordedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+      expect(timestamp?.textContent).toBe(recordedAt.toLocaleTimeString(activeLocale(), { hour: '2-digit', minute: '2-digit' }));
       act(() => vi.advanceTimersByTime(1000));
-      expect(timestamp).toHaveTextContent(recordedAt.toLocaleString([], datedOptions));
+      expect(timestamp).toHaveTextContent(recordedAt.toLocaleString(activeLocale(), datedOptions));
     } finally {
       cleanup();
       vi.useRealTimers();
@@ -75,7 +76,7 @@ describe('TranscriptRow', () => {
     const button = within(receipt).getByRole('button');
     expect(button).toHaveAttribute('aria-expanded', 'false');
     expect(button).toHaveTextContent('From a child');
-    expect(button).toHaveTextContent(new Date(recordedAt).toLocaleString([], datedOptions));
+    expect(button).toHaveTextContent(new Date(recordedAt).toLocaleString(activeLocale(), datedOptions));
     expect(receipt).toHaveTextContent('←');
     expect(screen.queryByText('**mail body**')).not.toBeInTheDocument();
     fireEvent.click(button);
@@ -101,7 +102,7 @@ describe('TranscriptRow', () => {
     render(<TranscriptRow entry={system} sessionId="s1" isStreaming={false} onBeforeExpand={onBeforeExpand} />);
     const button = screen.getByRole('button', { name: /Mailbox event/ });
     expect(button).toHaveAttribute('aria-expanded', 'false');
-    expect(button).toHaveTextContent(new Date(recordedAt).toLocaleString([], datedOptions));
+    expect(button).toHaveTextContent(new Date(recordedAt).toLocaleString(activeLocale(), datedOptions));
     expect(screen.queryByText('Mailbox events:')).not.toBeInTheDocument();
     expect(screen.queryByText('private body')).not.toBeInTheDocument();
     fireEvent.click(button);

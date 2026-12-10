@@ -4,6 +4,7 @@ import { getUsageReport } from '../../api/client';
 import type { ModelUsageEstimate, SessionUsageReport } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { money, providerRows } from './usageMath';
+import { activeLocale } from '../../l10n';
 
 const HOUR = 3600000;
 const pins = (n: number) => n < 20 ? String.fromCodePoint(0x2460 + n) : `(${n + 1})`;
@@ -26,14 +27,14 @@ function counterPartial(models: ModelUsageEstimate[], keys: string[], basePartia
 }
 
 function tokenText(value: number | null, partial = false) {
-  return value === null ? '—' : `${value.toLocaleString()}${partial ? '+' : ''}`;
+  return value === null ? '—' : `${value.toLocaleString(activeLocale())}${partial ? '+' : ''}`;
 }
 
 function cachedTitle(models: ModelUsageEstimate[]) {
   return [['cached_read_tokens', 'Read'], ['cached_write_tokens', 'Write'], ['thought_tokens', 'Thought']]
     .flatMap(([key, label]) => {
       const value = tokenSum(models, [key]);
-      return value === null ? [] : [`${label}: ${value.toLocaleString()}`];
+      return value === null ? [] : [`${label}: ${value.toLocaleString(activeLocale())}`];
     }).join(' · ') || undefined;
 }
 
@@ -178,7 +179,7 @@ export default function UsageView() {
               <div className="grid min-w-0 flex-1 touch-none grid-cols-[repeat(24,minmax(0,1fr))] gap-0.5">
                 {hours.map(h => <div key={h.start_ms} className="min-w-0">
                   <button
-                    aria-label={`Hour ${new Date(h.start_ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}
+                    aria-label={`Hour ${new Date(h.start_ms).toLocaleTimeString(activeLocale(), { hour: '2-digit', minute: '2-digit' })}`}
                     aria-pressed={selection?.includes(h.start_ms) ?? false}
                     className={`flex h-36 w-full items-end border-b-2 ${selection?.includes(h.start_ms) ? 'border-accent bg-accent/10' : 'border-line'}`}
                     onClick={e => { if (e.detail === 0) choose(h.start_ms, e.shiftKey, e.ctrlKey || e.metaKey); }}
@@ -216,7 +217,7 @@ export default function UsageView() {
                   <div className="h-6 text-center text-xs text-warn">
                     {(report.role_changes ?? []).map((c, i) => Math.floor(c.changed_at_ms / HOUR) * HOUR === h.start_ms ? pins(i) : null)}
                   </div>
-                  <div className="overflow-hidden text-[9px] text-muted">{new Date(h.start_ms).toLocaleTimeString([], { hour: 'numeric' })}</div>
+                  <div className="overflow-hidden text-[9px] text-muted">{new Date(h.start_ms).toLocaleTimeString(activeLocale(), { hour: 'numeric' })}</div>
                 </div>)}
               </div>
             </div>
@@ -229,7 +230,7 @@ export default function UsageView() {
                 const isSelected = selected !== null && selected.length === postChange.length && postChange.every(h => selected.includes(h));
                 return <button key={change.id} aria-pressed={active} className={`block rounded px-1 py-1 text-left text-accent ${active ? 'bg-accent/15 font-semibold' : ''}`}
                   onClick={() => { const clear = isSelected || !postChange.length; setSelected(clear ? null : postChange); anchor.current = clear ? null : start; }}>
-                  {pins(i)} {new Date(change.changed_at_ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} {change.summary}
+                  {pins(i)} {new Date(change.changed_at_ms).toLocaleTimeString(activeLocale(), { hour: '2-digit', minute: '2-digit' })} {change.summary}
                 </button>;
               })}
             </div>}
@@ -301,7 +302,7 @@ export default function UsageView() {
                         <td className="px-2 py-2 text-right tabular-nums">{tokenText(tokenSum([m], ['input_tokens']), counterPartial([m], ['input_tokens'], false))}</td>
                         <td className="px-2 py-2 text-right tabular-nums">{tokenText(tokenSum([m], ['output_tokens']), counterPartial([m], ['output_tokens'], false))}</td>
                         <td title={cachedTitle([m])} className="px-2 py-2 text-right tabular-nums">{tokenText(tokenSum([m], ['cached_read_tokens', 'cached_write_tokens']), counterPartial([m], ['cached_read_tokens', 'cached_write_tokens'], false))}</td>
-                        <td className="px-2 py-2 text-left text-xs text-muted">{[(m.unreported_turns ?? 0) > 0 ? `${m.unreported_turns} unreported` : '', (m.totals.thought_tokens?.tokens ?? 0) > 0 ? `thought: ${m.totals.thought_tokens.tokens.toLocaleString()}` : ''].filter(Boolean).join(' · ')}</td>
+                        <td className="px-2 py-2 text-left text-xs text-muted">{[(m.unreported_turns ?? 0) > 0 ? `${m.unreported_turns} unreported` : '', (m.totals.thought_tokens?.tokens ?? 0) > 0 ? `thought: ${m.totals.thought_tokens.tokens.toLocaleString(activeLocale())}` : ''].filter(Boolean).join(' · ')}</td>
                       </tr>)}
                     </Fragment>;
                   })}
