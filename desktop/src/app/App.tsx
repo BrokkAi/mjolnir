@@ -173,8 +173,9 @@ function useSystemAttention(): void {
   useEffect(() => bridge?.onOpenSession(id => useDesktop.getState().open(id)), []);
 }
 
-function Welcome() {
+function Welcome({ onConnections }: { onConnections: () => void }) {
   const count = useSessionStore(state => Object.keys(state.sessionsById).length);
+  const ui = () => useUiStore.getState();
   return (
     <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 text-center text-muted">
       <p className="text-[15px] text-fg">{count === 0 ? 'No sessions yet' : 'Select a session'}</p>
@@ -182,6 +183,16 @@ function Welcome() {
         {count === 0 ? 'Start an agent on a project. It keeps running when this window closes.' : 'Pick one from the sidebar, or press J and K to move through them.'}
       </p>
       <Button primary onClick={() => runCommand('new-session')}>New session <kbd className="border-accent-fg/40 bg-transparent text-accent-fg">{shortcutKeys('new-session')}</kbd></Button>
+      {/* Where sessions run is the first thing to settle, so its two ways out sit under New session. */}
+      {count === 0 && (
+        <div className="mt-3 flex max-w-md flex-col items-center gap-2 border-t border-line pt-4">
+          <p>Sessions run on this computer. They can also run on any computer you can SSH to, or you can use Mjolnir that is already running on another computer.</p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button onClick={() => ui().addMachine(ui().route)}>Add machine…</Button>
+            {bridge && <Button onClick={onConnections}>Switch to Mjolnir on another computer…</Button>}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -318,7 +329,7 @@ function Starting({ connection, onConnections }: { connection: ConnectionState |
         {hint && <p className="text-[12px] text-muted">{hint}</p>}
         {elapsed >= SLOW_START_SECONDS && <p className="text-[11px] tabular-nums text-muted">{elapsed} s</p>}
         {bridge && elapsed >= OFFER_OTHERS_SECONDS && (
-          <div className="no-drag"><Button onClick={onConnections}>Connect to another machine…</Button></div>
+          <div className="no-drag"><Button onClick={onConnections}>Use Mjolnir on another computer…</Button></div>
         )}
       </div>
     </main>
@@ -449,7 +460,7 @@ export function App() {
       <div className="flex min-h-0 flex-1">
         {sidebarOpen && (
           <>
-            <Sidebar />
+            <Sidebar onConnections={() => setConnectionsOpen(true)} />
             <Divider onDrag={x => set({ sidebarWidth: Math.max(220, Math.min(520, x)) })} />
           </>
         )}
@@ -461,7 +472,7 @@ export function App() {
               <Page route={page} onBack={back} />
             ) : (
               <>
-                {mainId ? <Conversation key={mainId} sessionId={mainId} pane="main" /> : <Welcome />}
+                {mainId ? <Conversation key={mainId} sessionId={mainId} pane="main" /> : <Welcome onConnections={() => setConnectionsOpen(true)} />}
                 {mainId && splitId && (
                   <>
                     <div className="w-px shrink-0 bg-line" aria-hidden />

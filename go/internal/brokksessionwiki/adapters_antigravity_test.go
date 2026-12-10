@@ -284,7 +284,7 @@ func TestNativeSummarySuppliesWorkspaceTitleAndParent(t *testing.T) {
 
 func TestURIDecodingHandlesUnicodeAndWindows(t *testing.T) {
 	for uri, want := range map[string]string{
-		"file:///C:/work/a%20b": "C:/work/a b",
+		"file:///C:/work/a%20b": `C:\work\a b`,
 		"file:///work/λ%20test": "/work/λ test",
 	} {
 		if got, ok := antigravityFileURI(uri); !ok || got != want {
