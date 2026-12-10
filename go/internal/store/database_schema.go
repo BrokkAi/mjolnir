@@ -5783,6 +5783,31 @@ PRAGMA user_version=%[1]d;`, decisionCardsRevision, goneSessionRowsV189SQL("OLD"
 		}
 	}
 
+	// Breaking: older versions cannot enforce the review gate on card responses.
+	if version < reviewCheckinCardsRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`
+ALTER TABLE decision_cards ADD COLUMN kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE decision_cards ADD COLUMN review_root TEXT;
+ALTER TABLE decision_cards ADD COLUMN review_round INTEGER;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_decision_cards_open_review_gate ON decision_cards(session_id, review_root, review_round) WHERE status = 'open' AND kind = 'review_checkin';
+UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, reviewCheckinCardsRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

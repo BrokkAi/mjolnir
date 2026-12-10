@@ -36,6 +36,12 @@ func TestReviewChainDeduplicatesRetriesAndRearmsAfterCheckin(t *testing.T) {
 	if got, want := state.ArmedRoots([]string{a, b}), []ArmedReviewRoot{{Root: a, Round: 6}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("armed %v, want %v", got, want)
 	}
+	if state.RecordRootCheckin(a, 3) || len(state.ArmedRoots([]string{a})) != 1 {
+		t.Fatal("stale round 3 check-in disarmed round 6")
+	}
+	if !state.RecordRootCheckin(a, 6) || len(state.ArmedRoots([]string{a})) != 0 {
+		t.Fatal("round 6 check-in did not disarm its root")
+	}
 	state.AdvanceReviewBases([]string{a})
 	if got := state.ArmedRoots([]string{a, b}); len(got) != 0 {
 		t.Fatalf("armed after the base moved: %v", got)
@@ -109,5 +115,93 @@ func TestTheDeclinedListKeepsTheNewestEntriesWithinItsByteBudget(t *testing.T) {
 	}
 	if size > DeclinedFindingsBytes {
 		t.Fatalf("size %d", size)
+	}
+}
+
+func TestReviewChainSupervisorCheckinSkipsCardBackedRoots(t *testing.T) {
+	var state TurnReviewState
+	for _, id := range []string{"1", "2", "3"} {
+		state.RecordFindingsRound([]string{"/card", "/legacy", "/parent", "/direct"}, id)
+	}
+	card := "dec_review_test"
+	user := ReviewCheckinTargetUser
+	parent := ReviewCheckinTargetParent
+	for root, target := range map[string]*ReviewCheckinTarget{"/card": &user, "/parent": &parent, "/direct": &user} {
+		chain := state.ReviewChains[root]
+		chain.CheckinTarget = target
+		if root == "/card" {
+			chain.CheckinDecisionID = &card
+		}
+		state.ReviewChains[root] = chain
+	}
+	roots := state.RecordSupervisorCheckinRoots()
+	if !reflect.DeepEqual(roots, []string{"/direct", "/legacy", "/parent"}) {
+		t.Fatalf("cleared: %v", roots)
+	}
+	if len(state.ArmedRoots([]string{"/card"})) != 1 {
+		t.Fatal("chat cleared card gate")
+	}
+	if !state.RecordRootCheckin("/card", 3) || state.ReviewChains["/card"].CheckinDecisionID != nil || state.ReviewChains["/card"].CheckinTarget != nil {
+		t.Fatal("answer did not clear gate metadata")
+	}
+}
+
+func TestReviewChainHeadsRoundTripAndRecordOnlyTheLatestReview(t *testing.T) {
+	var legacy TurnReviewState
+	if err := json.Unmarshal([]byte(`{
+		"declined_findings": [],
+		"review_chains": {"/a": {"round": 1, "checked_in_round": 0}}
+	}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if head := legacy.ReviewChains["/a"].LastHeadCommit; head != nil {
+		t.Fatalf("a row saved before heads has none, got %q", *head)
+	}
+	encoded, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "last_head_commit") {
+		t.Fatalf("a nil head is omitted: %s", encoded)
+	}
+
+	reviewID := "review-1"
+	legacy.RecordFindingsRound([]string{"/a"}, reviewID)
+	legacy.RecordChainHeads(map[string]string{"/a": "aaaa111", "/b": "bbbb222"}, &reviewID)
+	chain := legacy.ReviewChains["/a"]
+	if chain.LastHeadCommit == nil || *chain.LastHeadCommit != "aaaa111" {
+		t.Fatalf("the matching review records its head: %+v", chain)
+	}
+	if _, tracked := legacy.ReviewChains["/b"]; tracked {
+		t.Fatal("a root without a chain gains none")
+	}
+	encoded, err = json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored TurnReviewState
+	if err := json.Unmarshal(encoded, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if head := restored.ReviewChains["/a"].LastHeadCommit; head == nil || *head != "aaaa111" {
+		t.Fatalf("the head survives a round trip: %s", encoded)
+	}
+
+	// An already superseded replay leaves the newer round's head alone.
+	other := "review-2"
+	legacy.RecordChainHeads(map[string]string{"/a": "stale999"}, &other)
+	if got := *legacy.ReviewChains["/a"].LastHeadCommit; got != "aaaa111" {
+		t.Fatalf("a superseded replay recorded %q", got)
+	}
+	// An override recaptures a same-tree amend without a review id and may
+	// always refresh the head.
+	legacy.RecordChainHeads(map[string]string{"/a": "cccc333"}, nil)
+	if got := *legacy.ReviewChains["/a"].LastHeadCommit; got != "cccc333" {
+		t.Fatalf("an override recorded %q", got)
+	}
+	// An empty head is not a landing candidate.
+	legacy.RecordChainHeads(map[string]string{"/a": ""}, nil)
+	if got := *legacy.ReviewChains["/a"].LastHeadCommit; got != "cccc333" {
+		t.Fatalf("an empty head replaced the commit with %q", got)
 	}
 }

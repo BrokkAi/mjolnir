@@ -156,36 +156,6 @@ func (c *ControllerEnvironment) ReviewRefusal(sessionID string) error {
 	return nil
 }
 
-// Rust: `ReviewEnvironment::enqueue_verdict`.
-func (c *ControllerEnvironment) EnqueueVerdict(sessionID string, event *core.MailboxEvent) error {
-	subagent, err := store.LoadSubagent(sessionID)
-	if err != nil {
-		return alternateError(err)
-	}
-	queued := *event
-	if body, ok := queued.Body.(core.MailboxEventBodyReviewVerdict); ok {
-		if findings, ok := body.Verdict.(core.ReviewVerdictFindings); ok && findings.Evidence.Checkin != nil {
-			target := core.ReviewCheckinTargetUser
-			if subagent != nil && subagent.HandbackTool {
-				target = core.ReviewCheckinTargetParent
-			}
-			findings.Evidence.Checkin = &target
-			body.Verdict = findings
-			queued.Body = body
-		}
-	}
-	encoded, err := core.SerdeJSON(queued)
-	if err != nil {
-		return err
-	}
-	// A parked sub-agent is woken by the verdict.
-	unpark := subagent != nil
-	if _, err := store.EnqueueMailboxEvent(queued.Key, sessionID, string(encoded), true, unpark); err != nil {
-		return alternateError(err)
-	}
-	return nil
-}
-
 // Rust: `ReviewEnvironment::reviewer_children`.
 func (c *ControllerEnvironment) ReviewerChildren() ([]reviewhost.ReviewerChildRelation, error) {
 	controllerArg, err := controller.ControllerLoad()
@@ -456,4 +426,21 @@ func validateReviewProfile(sessionID string, session *core.SessionRecord, profil
 		return errors.New("this session is archived")
 	}
 	return nil
+}
+
+func (c *ControllerEnvironment) DeliverVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (map[string]core.ReviewChainState, error) {
+	changed, chains, err := store.DeliverReviewVerdict(sessionID, reviewID, state, resolution, events)
+	if err == nil && changed {
+		if r, ok := c.runtimeField.Get(); ok && r != nil {
+			r.publishRevision()
+		}
+	}
+	return chains, err
+}
+func (c *ControllerEnvironment) CommitSupervisorCheckin(sessionID string, state *core.TurnReviewState) ([]string, error) {
+	return store.CommitSupervisorCheckin(sessionID, state)
+}
+
+func (c *ControllerEnvironment) RespondReviewCheckinDecision(in store.RespondDecisionInput, state *core.TurnReviewState) (store.RespondDecisionOutcome, error) {
+	return store.RespondReviewCheckinDecision(in, state)
 }

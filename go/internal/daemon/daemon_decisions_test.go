@@ -845,3 +845,137 @@ func TestDestroyedSessionCardsAreNotHeldAfterTheStoreDeletesThem(t *testing.T) {
 		t.Fatalf("after: shown %d, raw %d, indexed %d", shown, raw, indexed)
 	}
 }
+
+func TestDecisionReviewCheckinValidationAndDurableUnlock(t *testing.T) {
+	const child = "MJ_TEST_REVIEW_CHECKIN_RESPONSE"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("mj_daemon::decision::tests", t.Name())).Env(child, "1").Env("MJ_INSTANCE", "review-checkin-test").IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("checkin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := runtimeTestSession("checkin-lead", workspace.ID, core.SessionStateRunning)
+	if err = store.SaveSession(&lead); err != nil {
+		t.Fatal(err)
+	}
+	var review core.TurnReviewState
+	for _, id := range []string{"one", "two", "three"} {
+		review.RecordFindingsRound([]string{"/repo", "/other"}, id)
+	}
+	if err = store.SaveTurnReviewState(lead.ID, &review); err != nil {
+		t.Fatal(err)
+	}
+	card, err := store.UpsertReviewCheckinCard(lead.ID, "three", "/repo", 3, "recurring finding")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	lead.State = core.SessionStateStopped
+	if err = store.SaveSession(&lead); err != nil {
+		t.Fatal(err)
+	}
+	_, err = state.RespondDecision(t.Context(), store.RespondDecisionInput{SessionID: lead.ID, DecisionID: card.DecisionID, Kind: core.DecisionResponseKindOption, OptionID: "continue"})
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.Kind() != core.RefusalKindPrecondition {
+		t.Fatalf("stopped response: %v", err)
+	}
+	savedWhileStopped, err := store.TurnReviewState(lead.ID)
+	if err != nil || len(savedWhileStopped.ArmedRoots([]string{"/repo"})) != 1 {
+		t.Fatalf("stopped gate: %#v %v", savedWhileStopped, err)
+	}
+	openCard, err := store.LoadDecisionCard(lead.ID, card.DecisionID)
+	if err != nil || openCard.Status != core.DecisionCardStatusOpen {
+		t.Fatalf("stopped card: %#v %v", openCard, err)
+	}
+	lead.State = core.SessionStateRunning
+	if err = store.SaveSession(&lead); err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []store.RespondDecisionInput{
+		{Kind: core.DecisionResponseKindDismiss},
+		{Kind: core.DecisionResponseKindOption, OptionID: "missing"},
+		{Kind: core.DecisionResponseKindNote, Note: " "},
+		{Kind: core.DecisionResponseKindNote, Note: strings.Repeat("x", core.RelayCommandByteBudget)},
+	} {
+		in.SessionID, in.DecisionID = lead.ID, card.DecisionID
+		if _, err = state.RespondDecision(t.Context(), in); err == nil {
+			t.Fatalf("accepted invalid response %s", in.Kind)
+		}
+		saved, e := store.TurnReviewState(lead.ID)
+		if e != nil || len(saved.ArmedRoots([]string{"/repo"})) != 1 {
+			t.Fatalf("invalid response unlocked gate: %#v %v", saved, e)
+		}
+	}
+	if _, err = state.RespondDecision(t.Context(), store.RespondDecisionInput{SessionID: lead.ID, DecisionID: card.DecisionID, Kind: core.DecisionResponseKindOption, OptionID: "continue"}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.TurnReviewState(lead.ID)
+	if err != nil || len(saved.ArmedRoots([]string{"/repo"})) != 0 {
+		t.Fatalf("gate not durably unlocked: %#v %v", saved, err)
+	}
+	if len(saved.ArmedRoots([]string{"/other"})) != 1 {
+		t.Fatal("answer unlocked another root")
+	}
+	card, err = store.LoadDecisionCard(lead.ID, card.DecisionID)
+	if err != nil || card.Status != core.DecisionCardStatusAnswered {
+		t.Fatalf("card not answered: %#v %v", card, err)
+	}
+	pending, err := store.PendingMailboxEvents(10)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("mailbox: %#v %v", pending, err)
+	}
+	var event core.MailboxEvent
+	if err = json.Unmarshal([]byte(pending[0].EventJSON), &event); err != nil {
+		t.Fatal(err)
+	}
+	body, ok := event.Body.(core.MailboxEventBodySessionMessage)
+	if !ok || body.From.Type != core.SenderUser {
+		t.Fatalf("sender: %#v", event.Body)
+	}
+}
+
+func TestDecisionSupervisorCheckinPreservesGate(t *testing.T) {
+	const child = "MJ_TEST_REVIEW_SUPERVISOR_CHECKIN"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("mj_daemon::decision::tests", t.Name())).Env(child, "1").Env("MJ_INSTANCE", "supervisor-checkin-test").IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("checkin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead := runtimeTestSession("checkin-supervisor", workspace.ID, core.SessionStateRunning)
+	if err = store.SaveSession(&lead); err != nil {
+		t.Fatal(err)
+	}
+	var state core.TurnReviewState
+	for _, id := range []string{"one", "two", "three"} {
+		state.RecordFindingsRound([]string{"/repo"}, id)
+	}
+	if err = store.SaveTurnReviewState(lead.ID, &state); err != nil {
+		t.Fatal(err)
+	}
+	card, err := store.UpsertReviewCheckinCard(lead.ID, "three", "/repo", 3, "findings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := testRuntimeStateLoadingTheStore(t)
+	runtime.reviewHost.RecordSupervisorCheckin(lead.ID)
+	_, err = runtime.RespondDecision(t.Context(), store.RespondDecisionInput{SessionID: lead.ID, DecisionID: card.DecisionID, Kind: core.DecisionResponseKindOption, OptionID: "continue"})
+	if err != nil {
+		t.Fatalf("chat withdrew card before its answer: %v", err)
+	}
+	got, err := store.LoadDecisionCard(lead.ID, card.DecisionID)
+	if err != nil || got.Status != core.DecisionCardStatusAnswered {
+		t.Fatalf("card: %#v %v", got, err)
+	}
+	saved, err := store.TurnReviewState(lead.ID)
+	if err != nil || len(saved.ArmedRoots([]string{"/repo"})) != 0 {
+		t.Fatalf("answer did not clear gate: %#v %v", saved, err)
+	}
+
+}

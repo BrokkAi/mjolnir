@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -1079,6 +1080,7 @@ func TestParallelFindingsKeepLaunchOrderWhenChildrenFinishOutOfOrder(t *testing.
 	transcript := strings.NewReplacer(reviewID, "review-id", children[0], "reviewer-one", children[1], "reviewer-two").Replace(rendered)
 	gaShutdown(t, host)
 	transcript += "\n\n" + reviewChainTranscript(t)
+	transcript = regexp.MustCompile(`dec_review_[0-9a-f]{16}`).ReplaceAllString(transcript, "dec_review_ID")
 	gaRequireNotContains(t, transcript, "<untrusted-mailbox-events>")
 	core.AssertGolden(t, "testdata", "asynchronous-review-results", transcript)
 }
@@ -1124,9 +1126,13 @@ func reviewChainTranscript(t *testing.T) string {
 					t.Fatal("the override of a paused review is refused after the restart")
 				}
 				host.RecordSupervisorCheckin(session)
-				waitUntil(t, "the supervisor check-in is recorded", func() bool {
-					return gaChain(t, environment.storedState()).CheckedInRound == 3
-				})
+				chain := gaChain(t, environment.storedState())
+				if chain.CheckinDecisionID == nil {
+					t.Fatal("missing check-in card")
+				}
+				if _, err := host.RespondReviewCheckin(testContext(t), store.RespondDecisionInput{SessionID: session, DecisionID: *chain.CheckinDecisionID, Kind: core.DecisionResponseKindOption, OptionID: "continue"}, "/workspace/app", 3); err != nil {
+					t.Fatal(err)
+				}
 				overridden := make(chan error, 1)
 				go func() {
 					_, err := host.OverridePush(t.Context(), session, nil, oneOverride("no"))
@@ -1135,7 +1141,7 @@ func reviewChainTranscript(t *testing.T) string {
 				answerOverrideCapture(t, manager, []core.RepoDelta{pushDelta("/workspace/app", "different")})
 				failure := gaRefusal(t, "override that reached capture", gaAwaitError(t, overridden))
 				gaRequireNotContains(t, failure, "Review paused")
-				output.WriteString("Supervisor check-in released the gate after restart; override reached capture.\n\n")
+				output.WriteString("Card response released the gate after restart; override reached capture.\n\n")
 			}
 		}
 	}

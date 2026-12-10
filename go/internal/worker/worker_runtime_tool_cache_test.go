@@ -5,9 +5,12 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -436,4 +439,129 @@ func TestBazelPathRemovesMbxLaunchers(t *testing.T) {
 	if string(output) != "/usr/bin" {
 		t.Fatalf("PATH %q", output)
 	}
+}
+
+func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
+	newEnv := func(root, checkout string) map[string]string {
+		t.Helper()
+		tools := filepath.Join(root, "tools")
+		toolCacheMust(t, os.MkdirAll(tools, 0o777))
+		toolCacheMust(t, writeLauncher(filepath.Join(tools, "go"), "printf 'off\\n'\n"))
+		env := toolCacheTestEnvironment(root, checkout)
+		toolCacheMust(t, os.MkdirAll(env["HOME"], 0o777))
+		env["PATH"] = tools
+		return env
+	}
+
+	for _, manifest := range []string{"go.mod", "go.work"} {
+		t.Run("immediate_"+manifest, func(t *testing.T) {
+			root := t.TempDir()
+			checkout := filepath.Join(root, "checkout")
+			toolCacheMust(t, os.MkdirAll(filepath.Join(checkout, "go"), 0o777))
+			toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "go", manifest), nil, 0o666))
+			env := newEnv(root, checkout)
+			toolCacheMust(t, toolCachePrepare(checkout, env))
+			wantCache := filepath.Join(env["MJ_TOOL_CACHE_DIR"], "go")
+			if env["GOCACHE"] != wantCache {
+				t.Fatalf("GOCACHE = %q, want %q", env["GOCACHE"], wantCache)
+			}
+			if env["GOFLAGS"] != "-trimpath" {
+				t.Fatalf("GOFLAGS = %q, want -trimpath", env["GOFLAGS"])
+			}
+		})
+	}
+
+	t.Run("preserves_explicit_go_settings", func(t *testing.T) {
+		root := t.TempDir()
+		checkout := filepath.Join(root, "checkout")
+		toolCacheMust(t, os.MkdirAll(filepath.Join(checkout, "go"), 0o777))
+		toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "go", "go.mod"), nil, 0o666))
+		env := newEnv(root, checkout)
+		env["GOCACHE"] = "/explicit/go-cache"
+		env["GOFLAGS"] = "-trimpath=false"
+		toolCacheMust(t, toolCachePrepare(checkout, env))
+		if env["GOCACHE"] != "/explicit/go-cache" || env["GOFLAGS"] != "-trimpath=false" {
+			t.Fatalf("got GOCACHE=%q GOFLAGS=%q", env["GOCACHE"], env["GOFLAGS"])
+		}
+	})
+
+	t.Run("skips_hidden_nested_and_symlinked_dirs", func(t *testing.T) {
+		root := t.TempDir()
+		checkout := filepath.Join(root, "checkout")
+		outside := filepath.Join(root, "outside")
+		for _, dir := range []string{
+			filepath.Join(checkout, ".mj"),
+			filepath.Join(checkout, "nested", "go"),
+			outside,
+		} {
+			toolCacheMust(t, os.MkdirAll(dir, 0o777))
+			toolCacheMust(t, os.WriteFile(filepath.Join(dir, "go.mod"), nil, 0o666))
+		}
+		toolCacheMust(t, os.Symlink(outside, filepath.Join(checkout, "linked")))
+		env := newEnv(root, checkout)
+		toolCacheMust(t, toolCachePrepare(checkout, env))
+		if _, set := env["GOCACHE"]; set {
+			t.Fatalf("unexpected GOCACHE = %q", env["GOCACHE"])
+		}
+		if _, set := env["GOFLAGS"]; set {
+			t.Fatalf("unexpected GOFLAGS = %q", env["GOFLAGS"])
+		}
+	})
+
+	t.Run("root_gradle_ignores_child_opt_out", func(t *testing.T) {
+		root := t.TempDir()
+		checkout := filepath.Join(root, "checkout")
+		sub := filepath.Join(checkout, "android")
+		toolCacheMust(t, os.MkdirAll(sub, 0o777))
+		toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "settings.gradle"), nil, 0o666))
+		toolCacheMust(t, os.WriteFile(filepath.Join(sub, "settings.gradle.kts"), nil, 0o666))
+		toolCacheMust(t, os.WriteFile(filepath.Join(sub, "gradle.properties"), []byte("org.gradle.caching=false\n"), 0o666))
+		env := newEnv(root, checkout)
+		toolCacheMust(t, toolCachePrepare(checkout, env))
+		props, err := os.ReadFile(filepath.Join(env["GRADLE_USER_HOME"], "gradle.properties"))
+		toolCacheMust(t, err)
+		if !strings.Contains(string(props), "org.gradle.caching=true") {
+			t.Fatalf("expected root Gradle caching enabled, got %q", string(props))
+		}
+	})
+
+	t.Run("search_only_root_still_checks_root_manifest", func(t *testing.T) {
+		root := t.TempDir()
+		checkout := filepath.Join(root, "checkout")
+		toolCacheMust(t, os.MkdirAll(checkout, 0o755))
+		toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "go.mod"), nil, 0o644))
+		toolCacheMust(t, os.Chmod(checkout, 0o111))
+		t.Cleanup(func() {
+			_ = os.Chmod(checkout, 0o755)
+		})
+		if _, err := os.ReadDir(checkout); !errors.Is(err, fs.ErrPermission) {
+			t.Skipf("environment permits reading mode-0111 directory: %v", err)
+		}
+		env := newEnv(root, checkout)
+		toolCacheMust(t, toolCachePrepare(checkout, env))
+		wantCache := filepath.Join(env["MJ_TOOL_CACHE_DIR"], "go")
+		if env["GOCACHE"] != wantCache || env["GOFLAGS"] != "-trimpath" {
+			t.Fatalf("got GOCACHE=%q GOFLAGS=%q", env["GOCACHE"], env["GOFLAGS"])
+		}
+	})
+
+	t.Run("nested_nx_mismatched_mount_warns_without_failing", func(t *testing.T) {
+		root := t.TempDir()
+		checkout := filepath.Join(root, "checkout")
+		sub := filepath.Join(checkout, "web")
+		toolCacheMust(t, os.MkdirAll(sub, 0o777))
+		toolCacheMust(t, os.WriteFile(filepath.Join(sub, "nx.json"), nil, 0o666))
+		env := newEnv(root, checkout)
+		env["MJ_NX_HOME_DIR"] = filepath.Join(root, "other-home/.nx")
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		t.Cleanup(func() {
+			slog.SetDefault(previous)
+		})
+		toolCacheMust(t, toolCachePrepare(checkout, env))
+		if !strings.Contains(logs.String(), "nested Nx cache mount does not match HOME") {
+			t.Fatalf("expected warning for unused nested Nx cache mount, got %q", logs.String())
+		}
+	})
 }

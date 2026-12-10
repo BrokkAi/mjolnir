@@ -385,6 +385,25 @@ type workerCommandFetch struct {
 	list bool
 }
 
+// workerCommandReadLines writes one bounded text slice of a file to
+// standard output as JSON, sliced on this target.
+type workerCommandReadLines struct {
+	// path is the file to read.
+	path string
+	// roots is the repeatable `--root`: directories the path may resolve
+	// inside.
+	roots []string
+	// temp also allows this machine's temporary directory.
+	temp bool
+	// startLine and endLine are the 1-based inclusive line range; nil
+	// means the first line and the end of the file.
+	startLine *uint64
+	endLine   *uint64
+	// byteOffset skips that many bytes from the start of the start line;
+	// nil means 0.
+	byteOffset *uint64
+}
+
 // workerCommandStoreFetch saves fetched bytes in this target's temporary
 // directory.
 type workerCommandStoreFetch struct {
@@ -449,6 +468,7 @@ func (workerCommandDiff) isWorkerCommand()                   {}
 func (workerCommandBundle) isWorkerCommand()                 {}
 func (workerCommandReadFile) isWorkerCommand()               {}
 func (workerCommandFetch) isWorkerCommand()                  {}
+func (workerCommandReadLines) isWorkerCommand()              {}
 func (workerCommandStoreFetch) isWorkerCommand()             {}
 func (workerCommandWriteFile) isWorkerCommand()              {}
 func (workerCommandPushBranch) isWorkerCommand()             {}
@@ -1034,6 +1054,28 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return err
 		}
 		return flushStdout(stdout)
+	case workerCommandReadLines:
+		// The session temporary directory is part of the caller's `--temp`
+		// permission, as fetch's is.
+		roots := command.roots
+		if command.temp {
+			if sessionTemp, ok := recordedSessionTempDir(); ok {
+				roots = append(slices.Clone(roots), sessionTemp)
+			}
+		}
+		var byteOffset uint64
+		if command.byteOffset != nil {
+			byteOffset = *command.byteOffset
+		}
+		result, err := checkpoint.ReadSessionLines(command.path, roots, command.temp, command.startLine, command.endLine, byteOffset)
+		if err != nil {
+			return exportError(err)
+		}
+		data, err := serdeJSON(result)
+		if err != nil {
+			return err
+		}
+		return writeStdout(data)
 	case workerCommandStoreFetch:
 		kind := checkpoint.FetchedKindFile
 		if command.directory {

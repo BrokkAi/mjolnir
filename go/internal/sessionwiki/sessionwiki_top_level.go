@@ -39,6 +39,10 @@ type topLevelSnapshot struct {
 	// topLevelSessionIDs is the top-level sessions Mjolnir records, whether
 	// or not they are indexed.
 	topLevelSessionIDs map[string]struct{}
+	// activeSessionIDs is the subset of topLevelSessionIDs that are not
+	// stopped: their durable state has, or is starting or stopping, a
+	// worker (core.SessionState.HasLiveWorker).
+	activeSessionIDs map[string]struct{}
 	// childPointers is every sub-agent keyed by its Mjolnir id and
 	// lowercased native id, so a query for a child can say where its report
 	// lives instead of "absent".
@@ -83,6 +87,12 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 	for id := range state.Sessions.Keys() {
 		if _, child := childSessionIDs[id]; !child {
 			topLevelSessionIDs[id] = struct{}{}
+		}
+	}
+	activeSessionIDs := map[string]struct{}{}
+	for id := range topLevelSessionIDs {
+		if record, ok := state.Sessions.Get(id); ok && record.State.HasLiveWorker() {
+			activeSessionIDs[id] = struct{}{}
 		}
 	}
 
@@ -154,6 +164,7 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 		childSessionIDs:    childSessionIDs,
 		childNativeIDs:     childNativeIDs,
 		topLevelSessionIDs: topLevelSessionIDs,
+		activeSessionIDs:   activeSessionIDs,
 		childPointers:      childPointers,
 		nativeToSession:    nativeToSession,
 	}
@@ -183,6 +194,22 @@ func (s *topLevelSnapshot) ownsIndexedChild(sessionID, path, tool, kind string) 
 func (s *topLevelSnapshot) ownsSession(sessionID string) bool {
 	_, ok := s.childSessionIDs[sessionID]
 	return ok
+}
+
+// sessionActive reports whether this daemon holds sessionID as a top-level
+// session and, when it does, whether that session is active: it has a
+// worker, or is starting or stopping one, so its transcript may still
+// grow. A resuming session is active before its worker exists; stopped
+// and closed sessions report false. The fact has one
+// owner, core.SessionState.HasLiveWorker, applied when the snapshot is
+// built; known is false for sessions this daemon does not hold (another
+// instance's row, or a native tool's), where no answer exists.
+func (s *topLevelSnapshot) sessionActive(sessionID string) (active, known bool) {
+	if _, ok := s.topLevelSessionIDs[sessionID]; !ok {
+		return false, false
+	}
+	_, active = s.activeSessionIDs[sessionID]
+	return active, true
 }
 
 // childPointer is the child idOrPrefix names: an exact Mjolnir or native

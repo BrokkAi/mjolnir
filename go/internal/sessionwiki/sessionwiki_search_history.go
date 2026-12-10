@@ -273,6 +273,8 @@ type searchHistoryOutputSession struct {
 	title         string
 	started       *string
 	ended         *string
+	indexedAt     *string
+	active        *bool
 	hitsInSession int
 	total         int
 	hits          []*searchHistoryOutputHit
@@ -624,6 +626,10 @@ func searchHistoryExecute(conn store.Queryer, params *searchHistoryParams, calle
 		session.title = row.Title
 		session.started = row.Started
 		session.ended = row.LastActive
+		session.indexedAt = row.IndexedAt
+		if active, known := historyResponseActive(visibility.ownershipSnapshot(), row); known {
+			session.active = &active
+		}
 		output = append(output, session)
 	}
 	// Materialize every anchor before sharing the remaining space among all
@@ -691,6 +697,12 @@ func searchHistoryExecute(conn store.Queryer, params *searchHistoryParams, calle
 		if session.ended != nil {
 			value.Set("ended", *session.ended)
 		}
+		if session.indexedAt != nil {
+			value.Set("indexed_at", *session.indexedAt)
+		}
+		if session.active != nil {
+			value.Set("active", *session.active)
+		}
 		sessionValues = append(sessionValues, value)
 	}
 	result := jsonvalue.Object{{Key: "sessions", Value: sessionValues}}
@@ -743,8 +755,18 @@ func searchHistoryOptionalString(value *string) any {
 }
 
 // searchHistoryFiles reads every indexed file's metadata, keyed by session.
+// An index no writer of this build has opened has no indexed_at column yet:
+// IndexedAt then stays unknown instead of failing the search.
 func searchHistoryFiles(conn store.Queryer) (map[string]*searchHistoryFileMeta, error) {
-	rows, err := conn.Query("SELECT session_id, tool, path, project, title, started, ended, msg_count, kind, archived_at IS NOT NULL FROM files")
+	supported, err := brokksessionwiki.FilesHasIndexedAt(conn)
+	if err != nil {
+		return nil, err
+	}
+	query := "SELECT session_id, tool, path, project, title, started, ended, msg_count, kind, archived_at IS NOT NULL FROM files"
+	if supported {
+		query = "SELECT session_id, tool, path, project, title, started, ended, indexed_at, msg_count, kind, archived_at IS NOT NULL FROM files"
+	}
+	rows, err := conn.Query(query)
 	if err != nil {
 		return nil, err
 	}
@@ -752,15 +774,24 @@ func searchHistoryFiles(conn store.Queryer) (map[string]*searchHistoryFileMeta, 
 	files := map[string]*searchHistoryFileMeta{}
 	for rows.Next() {
 		var row brokksessionwiki.SessionRow
-		var started, ended sql.NullString
-		if err := rows.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &started, &ended, &row.MsgCount, &row.Kind, &row.Archived); err != nil {
-			return nil, err
+		var started, ended, indexedAt sql.NullString
+		var scanErr error
+		if supported {
+			scanErr = rows.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &started, &ended, &indexedAt, &row.MsgCount, &row.Kind, &row.Archived)
+		} else {
+			scanErr = rows.Scan(&row.SessionID, &row.Tool, &row.Path, &row.Project, &row.Title, &started, &ended, &row.MsgCount, &row.Kind, &row.Archived)
+		}
+		if scanErr != nil {
+			return nil, scanErr
 		}
 		if started.Valid {
 			row.Started = &started.String
 		}
 		if ended.Valid {
 			row.LastActive = &ended.String
+		}
+		if indexedAt.Valid {
+			row.IndexedAt = &indexedAt.String
 		}
 		files[row.SessionID] = &searchHistoryFileMeta{row: row}
 	}

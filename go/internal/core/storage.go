@@ -498,10 +498,17 @@ const ReviewCheckinInterval uint32 = 3
 
 // ReviewChainState counts the findings rounds of one repository root.
 type ReviewChainState struct {
-	Round               uint32  `json:"round"`
-	CheckedInRound      uint32  `json:"checked_in_round"`
-	LastCountedReviewID *string `json:"last_counted_review_id,omitempty"`
-	LastCountedArmed    bool    `json:"last_counted_armed,omitempty"`
+	CheckinDecisionID   *string              `json:"checkin_decision_id,omitempty"`
+	CheckinTarget       *ReviewCheckinTarget `json:"checkin_target,omitempty"`
+	Round               uint32               `json:"round"`
+	CheckedInRound      uint32               `json:"checked_in_round"`
+	LastCountedReviewID *string              `json:"last_counted_review_id,omitempty"`
+	LastCountedArmed    bool                 `json:"last_counted_armed,omitempty"`
+	// LastHeadCommit is the commit the latest counted findings review
+	// captured. The next review asks the worker whether it has landed on the
+	// remote default branch, which resets this chain. Nil for rows saved
+	// before the worker reported heads.
+	LastHeadCommit *string `json:"last_head_commit,omitempty"`
 }
 
 // IsArmed reports whether enough rounds have passed since the last check-in
@@ -652,10 +659,35 @@ func (s *TurnReviewState) RecordFindingsRound(roots []string, reviewID string) {
 		}
 		chain := s.ReviewChains[root]
 		if chain.LastCountedReviewID == nil || *chain.LastCountedReviewID != reviewID {
+			chain.CheckinDecisionID = nil
+			chain.CheckinTarget = nil
 			chain.Round = saturatingAddUint32(chain.Round, 1)
 			chain.LastCountedReviewID = &reviewID
 			chain.LastCountedArmed = chain.IsArmed()
 		}
+		s.ReviewChains[root] = chain
+	}
+}
+
+// RecordChainHeads records the commit each root's latest counted findings
+// review reported at HEAD. A review the chain has already superseded records
+// nothing, so a replayed older verdict cannot replace a newer head. A nil
+// reviewID records the heads unconditionally, for an override whose recapture
+// changed the commit without changing the tree.
+func (s *TurnReviewState) RecordChainHeads(heads map[string]string, reviewID *string) {
+	for root, head := range heads {
+		if head == "" {
+			continue
+		}
+		chain, ok := s.ReviewChains[root]
+		if !ok {
+			continue
+		}
+		if reviewID != nil && (chain.LastCountedReviewID == nil || *chain.LastCountedReviewID != *reviewID) {
+			continue
+		}
+		commit := head
+		chain.LastHeadCommit = &commit
 		s.ReviewChains[root] = chain
 	}
 }
@@ -681,15 +713,54 @@ func (s *TurnReviewState) ArmedRoots(roots []string) []ArmedReviewRoot {
 // RecordSupervisorCheckin records a check-in at the round of every armed
 // chain, and reports whether there was one.
 func (s *TurnReviewState) RecordSupervisorCheckin() bool {
-	changed := false
+	return len(s.RecordSupervisorCheckinRoots()) != 0
+}
+
+// RecordSupervisorCheckinRoots disarms all armed non-card chains and returns their roots.
+func (s *TurnReviewState) RecordSupervisorCheckinRoots() []string {
+	var roots []string
 	for root, chain := range s.ReviewChains {
-		if chain.IsArmed() {
+		if chain.IsArmed() && chain.CheckinDecisionID == nil {
 			chain.CheckedInRound = chain.Round
+			chain.CheckinTarget = nil
+			s.ReviewChains[root] = chain
+			roots = append(roots, root)
+		}
+	}
+	slices.Sort(roots)
+	return roots
+}
+
+func (s *TurnReviewState) ClearSupervisorRoots(roots []string) bool {
+	changed := false
+	for _, root := range roots {
+		chain, ok := s.ReviewChains[root]
+		if ok && chain.IsArmed() && chain.CheckinDecisionID == nil {
+			chain.CheckedInRound = chain.Round
+			chain.CheckinTarget = nil
 			s.ReviewChains[root] = chain
 			changed = true
 		}
 	}
 	return changed
+}
+
+// RecordRootCheckin only clears the exact armed round.
+func (s *TurnReviewState) RecordRootCheckin(root string, round uint32) bool {
+	return s.RecordRootCheckinForDecision(root, round, "")
+}
+
+// RecordRootCheckinForDecision also requires the card to match the current gate.
+func (s *TurnReviewState) RecordRootCheckinForDecision(root string, round uint32, decisionID string) bool {
+	chain, ok := s.ReviewChains[root]
+	if !ok || !chain.IsArmed() || chain.Round != round || (decisionID != "" && chain.CheckinDecisionID != nil && *chain.CheckinDecisionID != decisionID) {
+		return false
+	}
+	chain.CheckedInRound = round
+	chain.CheckinDecisionID = nil
+	chain.CheckinTarget = nil
+	s.ReviewChains[root] = chain
+	return true
 }
 
 // ReplaceFindings stores record as the outstanding verdict for its roots,

@@ -107,6 +107,12 @@ type ToolSummary struct {
 	Output  *string
 	IsError *bool
 	Lines   *int
+	// ErrorSnippet, when set, is rendered as-is after
+	// "⇒ error · N lines — ". It carries an already-unwrapped snippet
+	// (transcript.ToolErrorSnippet) that Output itself holds, which
+	// RenderSummary would otherwise recut. In-memory only; the compact
+	// line is what persists.
+	ErrorSnippet *string
 }
 
 // Session is one parsed session.

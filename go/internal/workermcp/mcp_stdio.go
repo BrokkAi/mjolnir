@@ -357,6 +357,14 @@ func mcpRPCError(id any, code int64, message string) any {
 // means the worker has stopped accepting.
 const ConnectTimeout = 10 * time.Second
 
+// requestNotSentError is a SocketRequest failure before any of the request
+// was written: the worker cannot have acted on it, so resending is safe.
+// Its text is the wrapped error's.
+type requestNotSentError struct{ err error }
+
+func (e requestNotSentError) Error() string { return e.err.Error() }
+func (e requestNotSentError) Unwrap() error { return e.err }
+
 // SocketRequest sends one JSON request line over a worker Unix socket and
 // reads one JSON reply line. what names the exchange in errors. The connect
 // is bounded by ConnectTimeout; the reply must arrive within replyTimeout,
@@ -365,18 +373,18 @@ const ConnectTimeout = 10 * time.Second
 // Workers run on Unix; elsewhere this says plainly that it cannot run.
 func SocketRequest[A any](socket string, request any, what string, replyTimeout time.Duration) (*A, error) {
 	if runtime.GOOS == "windows" {
-		return nil, fmt.Errorf("the %s socket %s needs a Unix platform", what, socket)
+		return nil, requestNotSentError{fmt.Errorf("the %s socket %s needs a Unix platform", what, socket)}
+	}
+	body, err := jsonvalue.Marshal(request)
+	if err != nil {
+		return nil, requestNotSentError{err}
 	}
 	stream, err := mcpConnectWithTimeout(socket)
 	if err != nil {
-		return nil, fmt.Errorf("connect to the %s socket %s: %w", what, socket, err)
+		return nil, requestNotSentError{fmt.Errorf("connect to the %s socket %s: %w", what, socket, err)}
 	}
 	defer stream.Close()
 	connection := timeoutConn{conn: stream, read: replyTimeout, write: replyTimeout}
-	body, err := jsonvalue.Marshal(request)
-	if err != nil {
-		return nil, err
-	}
 	if _, err := connection.Write(append(body, '\n')); err != nil {
 		return nil, fmt.Errorf("send the %s request: %w", what, err)
 	}

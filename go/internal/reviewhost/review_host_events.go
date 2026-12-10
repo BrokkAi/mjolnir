@@ -26,6 +26,32 @@ import (
 //sumtype:decl
 type HostEvent interface{ isHostEvent() }
 
+type HostEventRecordRootCheckin struct {
+	SessionID, Root string
+	Round           uint32
+	Reply           *async.OneshotSender[error]
+}
+
+type HostEventRespondReviewCheckin struct {
+	In    store.RespondDecisionInput
+	Root  string
+	Round uint32
+	Reply *async.OneshotSender[async.Result[store.RespondDecisionOutcome]]
+}
+
+type HostEventRootCheckinSaved struct {
+	SessionID, Root string
+	DecisionID      string
+	Round           uint32
+	SupervisorRoots []string
+	Supervisor      bool
+	Response        *async.OneshotSender[async.Result[store.RespondDecisionOutcome]]
+	Outcome         store.RespondDecisionOutcome
+	Changed         bool
+	Err             error
+	Reply           *async.OneshotSender[error]
+}
+
 // HostEventRecordSupervisorCheckin records a supervisor check-in.
 type HostEventRecordSupervisorCheckin struct {
 	SessionID string
@@ -66,6 +92,12 @@ type HostEventConfirmReviewOpen struct {
 // MaterializedSession per session ever observed and never releases it.
 type HostEventRetain struct {
 	Live map[string]struct{}
+}
+
+// hostEventRetainSession finishes cleanup for one session that had an in-flight
+// save when HostEventRetain arrived, revalidated against LastRetainLive.
+type hostEventRetainSession struct {
+	SessionID string
 }
 
 // HostEventStartPush starts a push review.
@@ -297,10 +329,14 @@ type HostEventChildClosed struct {
 }
 
 func (HostEventRecordSupervisorCheckin) isHostEvent() {}
+func (HostEventRecordRootCheckin) isHostEvent()       {}
+func (HostEventRespondReviewCheckin) isHostEvent()    {}
+func (HostEventRootCheckinSaved) isHostEvent()        {}
 func (HostEventView) isHostEvent()                    {}
 func (HostEventReviewOpenPublished) isHostEvent()     {}
 func (HostEventConfirmReviewOpen) isHostEvent()       {}
 func (HostEventRetain) isHostEvent()                  {}
+func (hostEventRetainSession) isHostEvent()           {}
 func (HostEventStartPush) isHostEvent()               {}
 func (HostEventOverridePush) isHostEvent()            {}
 func (HostEventSetPushBase) isHostEvent()             {}
@@ -334,6 +370,17 @@ func (HostEventChildClosed) isHostEvent()             {}
 // sender it holds is dropped, so its waiter learns the host stopped.
 func dropHostEvent(event HostEvent) {
 	switch event := event.(type) {
+	case HostEventRecordRootCheckin:
+		event.Reply.Drop()
+	case HostEventRespondReviewCheckin:
+		event.Reply.Drop()
+	case HostEventRootCheckinSaved:
+		if event.Response != nil {
+			event.Response.Drop()
+		}
+		if event.Reply != nil {
+			event.Reply.Drop()
+		}
 	case HostEventConfirmReviewOpen:
 		event.Reply.Drop()
 	case HostEventStartPush:
@@ -483,9 +530,12 @@ type OperationRequestReserveCaptured struct {
 }
 
 // OperationRequestDeclineFindings records the declined findings of the
-// selected verdict, and answers with the save's acknowledgement.
+// selected verdict, and answers with the save's acknowledgement. HeadCommits
+// are the commits the override's recapture reported, so a same-tree amend
+// updates the chain's recorded head.
 type OperationRequestDeclineFindings struct {
-	Overrides []core.ReviewOverride
+	Overrides   []core.ReviewOverride
+	HeadCommits map[string]string
 }
 
 // OperationRequestFinishOverride: the override's ref is recorded: retire the
@@ -555,6 +605,19 @@ type PersistenceRequestSaveAcknowledged struct {
 	Reply     *async.OneshotSender[error]
 }
 
+type PersistenceRequestSaveRootCheckin struct {
+	SessionID, Root string
+	DecisionID      string
+	Round           uint32
+	SupervisorRoots []string
+	Supervisor      bool
+	ResponseInput   *store.RespondDecisionInput
+	Response        *async.OneshotSender[async.Result[store.RespondDecisionOutcome]]
+	Changed         bool
+	State           *core.TurnReviewState
+	Reply           *async.OneshotSender[error]
+}
+
 // PersistenceRequestSaveReviewerOutcome saves a reviewer's settled outcome.
 type PersistenceRequestSaveReviewerOutcome struct {
 	SessionID string
@@ -590,6 +653,7 @@ type PersistenceRequestSave struct {
 func (PersistenceRequestSweepInterrupted) isPersistenceRequest()    {}
 func (PersistenceRequestLoad) isPersistenceRequest()                {}
 func (PersistenceRequestSaveAcknowledged) isPersistenceRequest()    {}
+func (PersistenceRequestSaveRootCheckin) isPersistenceRequest()     {}
 func (PersistenceRequestSaveReviewerOutcome) isPersistenceRequest() {}
 func (PersistenceRequestFinishPush) isPersistenceRequest()          {}
 func (PersistenceRequestDeliver) isPersistenceRequest()             {}
@@ -631,6 +695,8 @@ type ReviewStepPushRecorded struct {
 // ReviewStepPushDelivered: the verdict was delivered.
 type ReviewStepPushDelivered struct {
 	Result async.Result[core.ReviewVerdict]
+	Chains map[string]core.ReviewChainState
+	State  core.TurnReviewState
 }
 
 // ReviewStepPushRetry: delivery failed and the requesting session still
@@ -675,6 +741,10 @@ type Prepared struct {
 	BriefSkipped *string
 	// Captured is the committed work captured before choosing reviewers.
 	Captured []core.RepoDelta
+	// Landed maps each root the worker reported landed on the remote default
+	// branch to the head commit the controller asked it to check. Empty for a
+	// worker that predates landing detection.
+	Landed map[string]string
 	// Background keeps recovery copies and worker upgrades off the session
 	// from preparation until the review closes; moved into the review's slot.
 	// nil when nothing is held.
@@ -708,11 +778,21 @@ type PendingOpen struct {
 	Cancel   *async.CancellationToken
 	Driver   *review.TurnReviewDriver
 	Requests []core.ReviewRequest
+	// Landed names the roots whose review chain and declined-finding coverage
+	// clear once this review's durable marker is saved. Kept off owner.Part
+	// until PersistenceCompletionOpen succeeds (and overlaid in Compose) so a
+	// failed open needs no rollback.
+	Landed          []string
+	WaitingCheckins []HostEvent
 }
 
 // release is Rust dropping a PendingOpen whose review did not open: the
 // prepared review's background hold is released.
 func (p *PendingOpen) release() {
+	for _, event := range p.WaitingCheckins {
+		dropHostEvent(event)
+	}
+	p.WaitingCheckins = nil
 	p.Prepared.release()
 }
 
@@ -786,11 +866,7 @@ type ReviewSlot struct {
 	Finishing  bool
 	// LeavingRow: the host queued a save that takes this review out of the
 	// stored row, so later saves leave it out too.
-	LeavingRow bool
-	// DeliveryUndo is the outstanding findings verdicts a queued delivery
-	// replaced, for a delivery that does not finish: its verdict was never
-	// delivered, so it must not stay recorded. nil is Rust's None.
-	DeliveryUndo   *[]core.PushFindingsRecord
+	LeavingRow     bool
 	Delivery       *Delivery
 	RetryDelay     time.Duration
 	StartReply     *OpenReply
@@ -911,7 +987,10 @@ type HostState struct {
 	ReviewState map[string]*SessionReviews
 	// Loading is the events that wait for a session's stored state to be
 	// read.
-	Loading map[string][]HostEvent
+	Loading             map[string][]HostEvent
+	PendingDeliveries   map[string]*pendingDeliveryBarrier
+	PendingRootCheckins map[string][]HostEvent
+	LastRetainLive      map[string]struct{}
 	// NextEpoch distinguishes reviews. Every asynchronous step carries the
 	// epoch of the review that asked for it, so a late result cannot land on
 	// its successor.
@@ -932,6 +1011,11 @@ type HostState struct {
 	// ctx is what the tasks this state spawns run under (see taskContext).
 	// HostLoop sets it.
 	ctx context.Context
+}
+
+type pendingDeliveryBarrier struct {
+	Epoch  uint64
+	Events []HostEvent
 }
 
 // DeferredHandback is a reviewer's report held until the startup sweep ends
@@ -964,6 +1048,16 @@ func (s *HostState) drop() {
 	}
 	for _, waiting := range s.Loading {
 		for _, event := range waiting {
+			dropHostEvent(event)
+		}
+	}
+	for _, waiting := range s.PendingRootCheckins {
+		for _, event := range waiting {
+			dropHostEvent(event)
+		}
+	}
+	for _, pending := range s.PendingDeliveries {
+		for _, event := range pending.Events {
 			dropHostEvent(event)
 		}
 	}
@@ -1185,6 +1279,38 @@ func PersistenceLoop(ctx context.Context, environment ReviewEnvironment, events 
 				return environment.LoadState(request.SessionID)
 			})
 			request.Reply.Send(async.Result[core.TurnReviewState]{Value: state, Err: err})
+		case PersistenceRequestSaveRootCheckin:
+			admission, err := core.UpgradeActivity("review-checkin-unlock")
+			var result store.RespondDecisionOutcome
+			if err == nil {
+				type saveResult struct {
+					response store.RespondDecisionOutcome
+					cleared  []string
+				}
+				saved, saveErr := blockingResult(ctx, "review check-in save stopped", func() (saveResult, error) {
+					defer admission.Release()
+					if request.ResponseInput != nil {
+						out, err := environment.RespondReviewCheckinDecision(*request.ResponseInput, request.State)
+						return saveResult{response: out}, err
+					}
+					if request.Supervisor {
+						roots, err := environment.CommitSupervisorCheckin(request.SessionID, request.State)
+						return saveResult{cleared: roots}, err
+					}
+					if err := environment.SaveState(request.SessionID, request.State); err != nil {
+						return saveResult{}, err
+					}
+					return saveResult{}, nil
+				})
+				result, err = saved.response, saveErr
+				if request.Supervisor {
+					request.SupervisorRoots = saved.cleared
+				}
+			}
+			saved := HostEventRootCheckinSaved{SessionID: request.SessionID, Root: request.Root, Round: request.Round, DecisionID: request.DecisionID, SupervisorRoots: request.SupervisorRoots, Supervisor: request.Supervisor, Err: err, Reply: request.Reply, Response: request.Response, Outcome: result, Changed: request.Changed}
+			if err := events.Send(saved); err != nil {
+				dropHostEvent(saved)
+			}
 		case PersistenceRequestSaveAcknowledged:
 			// Only local persistence holds admission, never worker queues.
 			admission, err := core.UpgradeActivityUnlessDraining(request.Operation)
@@ -1235,11 +1361,11 @@ func PersistenceLoop(ctx context.Context, environment ReviewEnvironment, events 
 			// takes another request, so the rows the host composed reach the
 			// store in the order it composed them.
 			commit := request.Commit
-			verdict, err := CommitDelivery(ctx, environment, *commit)
+			delivered, err := CommitDelivery(ctx, environment, *commit)
 			_ = events.Send(HostEventStep{
 				SessionID: commit.SessionID,
 				Epoch:     commit.Epoch,
-				Step:      ReviewStepPushDelivered{Result: async.Result[core.ReviewVerdict]{Value: verdict, Err: err}},
+				Step:      ReviewStepPushDelivered{Result: async.Result[core.ReviewVerdict]{Value: delivered.verdict, Err: err}, Chains: delivered.chains, State: delivered.state},
 			})
 		case PersistenceRequestSweepInterrupted:
 			sweepInterrupted(ctx, environment, events)
