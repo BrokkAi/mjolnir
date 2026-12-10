@@ -33,14 +33,14 @@
 │                                      ││Aucune conversation ouverte.                                                  │
 │                                      ││Appuyez sur Tab pour aller à Sessions, puis sur Enter sur celle à ouvrir.     │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╭ Cibles ▾ ───────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Hôte / flotte  Cibles  CPU  RAM                         Ajouter une machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      │╭ Profils ▾ (non actualisé)───────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
+│                                      ││ + actualisation…                                                             │
 │                                      ││OPENAI                                                                        │
-│                                      ││ + 2 refreshing…                                                              │
+│                                      ││ + 2 actualisation…                                                           │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
 === palette (120x44) ===
@@ -79,7 +79,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                │  Gérer les profils d'agent                                                        ││  à ouvrir.     │
 │                │  Ajouter une machine                                                              ││  ──────────────╯
 │                │  Gérer les machines                                                               ││  ─────── ▁   ▄ ╮
-│                │  Gérer les environnements d'exécution                                             ││    Add machine │
+│                │  Gérer les environnements d'exécution                                             ││  r une machine │
 │                │  Ouvrir les paramètres                                                   ctrl+b s ││  ──────────────╯
 │                │  Indicateur d'activité suivant                                                     │  ─────── ▁   ▄ ╮
 │                │Enregistrer une copie de récupération et libérer l'environnement. Reprendre cette   │                │
@@ -123,14 +123,14 @@ Enter ouvrir ·                                                                 
 │                                      ││Aucune conversation ouverte.                                                  │
 │                                      ││Appuyez sur Tab pour aller à Sessions, puis sur Enter sur celle à ouvrir.     │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╭ Cibles ▾ ───────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Hôte / flotte  Cibles  CPU  RAM                         Ajouter une machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      │╭ Profils ▾ (non actualisé)───────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
+│                                      ││ + actualisation…                                                             │
 │                                      ││OPENAI                                                                        │
-│                                      ││ + 2 refreshing…                                                              │
+│                                      ││ + 2 actualisation…                                                           │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
 === English name (120x44) ===
@@ -168,14 +168,14 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                                      ││Aucune conversation ouverte.                                                  │
 │                                      ││Appuyez sur Tab pour aller à Sessions, puis sur Enter sur celle à ouvrir.     │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╭ Cibles ▾ ───────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Hôte / flotte  Cibles  CPU  RAM                         Ajouter une machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      │╭ Profils ▾ (non actualisé)───────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
+│                                      ││ + actualisation…                                                             │
 │                                      ││OPENAI                                                                        │
-│                                      ││ + 2 refreshing…                                                              │
+│                                      ││ + 2 actualisation…                                                           │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
 === word of a French description (120x44) ===
@@ -213,14 +213,14 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                                      ││Aucune conversation ouverte.                                                  │
 │                                      ││Appuyez sur Tab pour aller à Sessions, puis sur Enter sur celle à ouvrir.     │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╭ Cibles ▾ ───────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Hôte / flotte  Cibles  CPU  RAM                         Ajouter une machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      │╭ Profils ▾ (non actualisé)───────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
+│                                      ││ + actualisation…                                                             │
 │                                      ││OPENAI                                                                        │
-│                                      ││ + 2 refreshing…                                                              │
+│                                      ││ + 2 actualisation…                                                           │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
 === no match (120x44) ===
@@ -258,13 +258,13 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                                      ││Aucune conversation ouverte.                                                  │
 │                                      ││Appuyez sur Tab pour aller à Sessions, puis sur Enter sur celle à ouvrir.     │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
+│                                      │╭ Cibles ▾ ───────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Hôte / flotte  Cibles  CPU  RAM                         Ajouter une machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      │╭ Profils ▾ (non actualisé)───────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
-│                                      ││ + refreshing…                                                                │
+│                                      ││ + actualisation…                                                             │
 │                                      ││OPENAI                                                                        │
-│                                      ││ + 2 refreshing…                                                              │
+│                                      ││ + 2 actualisation…                                                           │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
