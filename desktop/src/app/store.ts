@@ -29,6 +29,17 @@ function load(): Saved {
   }
 }
 
+/** An open session actions menu: whose it is, what opened it, and where it hangs. */
+export interface SessionMenuAnchor {
+  sessionId: string;
+  /** A row's menu also offers what the conversation header shows as buttons. */
+  from: 'row' | 'header';
+  x: number;
+  y: number;
+  /** `end` hangs the menu's right edge from x (under a button); `start` its left edge (at the pointer). */
+  align: 'start' | 'end';
+}
+
 interface DesktopState extends Saved {
   /** The session in the second pane, when the view is split. */
   splitId: string | null;
@@ -43,6 +54,10 @@ interface DesktopState extends Saved {
   paletteOpen: boolean;
   phoneOpen: boolean;
   shortcutsOpen: boolean;
+  /** The one open session actions menu, whichever control opened it. */
+  sessionMenu: SessionMenuAnchor | null;
+  /** The session whose Push branch dialog is open. It outlives the menu that opened it. */
+  pushBranchFor: string | null;
 
   open: (id: string, inSplit?: boolean) => void;
   closeSplit: () => void;
@@ -66,6 +81,8 @@ export const useDesktop = create<DesktopState>((set, get) => ({
   paletteOpen: false,
   phoneOpen: false,
   shortcutsOpen: false,
+  sessionMenu: null,
+  pushBranchFor: null,
 
   open(id, inSplit) {
     const { focused, splitId } = get();

@@ -11,13 +11,60 @@ project directory. The target decides where work runs, what isolation
 contains unrestricted agent actions, how the workspace is created, and what is
 removed after a verified stop.
 
-Local target choices are supplied automatically. Add SSH and AWS connections
-or customize runtime defaults in **prefix+s Settings → Machines** and
-**prefix+s Settings → Runtimes**. No setup command is required.
+Local target choices are supplied automatically, and no setup command is
+required. Sessions run on this computer until you give Mjolnir somewhere else
+to run them.
 
-Mjolnir checks what is there when the dashboard starts and each time you open
-the new-session or resume picker, in the background. It looks at this
-computer directly and at each SSH machine with one SSH call, and adds what is
+## Run on another machine
+
+Choose **Add machine** and enter the machine's SSH destination: `user@host`, or
+a `Host` from your SSH configuration. **Add machine** is in each place that
+lists where a session can run:
+
+- on the dashboard's Targets pane, at the right of its heading row, and in
+  the menu under its title (**Add machine…**);
+- on the target step of the new-session, Resume and Move wizards
+  (**Add machine…**), and, when a wizard skips that step because there is
+  only one runtime, on the step it lands on instead, beside a line that says
+  where the session runs;
+- in the command palette (**Add machine**);
+- in the Web UI and desktop app, on the Targets page and under the target list
+  of New session.
+
+The destination is all Mjolnir needs. It names the machine after the host
+(`builder` for `ubuntu@builder.example.com`) and fills in the host and the
+user. The connection is plain OpenSSH, so keys, ports and jump hosts come from
+your SSH configuration; the machine's page in **Settings → Machines** also has
+a key file and extra SSH arguments.
+
+Mjolnir asks the machine what it can run as soon as you enter the destination,
+with one SSH call, and the machine's page shows the answer under its settings.
+A machine that answers gets a runtime for each thing found there: a bare
+worker, and Podman, Docker or Apple container where one is installed. A
+machine that does not answer is named with the reason and the fix, for example
+installing your public key with `ssh-copy-id`; **Test** on its page asks again
+once you have fixed it.
+
+Save, and the new runtimes appear in the Targets pane and in the wizards. A
+wizard you left to add the machine opens again on its target step. A machine
+saved before it answered is asked again in the background, and a notice says
+what it runs or why it runs nothing.
+
+## Use another runtime on this computer
+
+Install Podman or Docker (or Apple container on Apple-silicon macOS 26).
+Mjolnir finds the engine at its next check and lists a runtime for it; nothing
+needs configuring. Until then the new-session wizard says that no container
+engine was found here and that installing one is all it takes. **prefix+s
+Settings → Runtimes** changes a runtime's image, size and permissions, and
+turns one off.
+
+## What Mjolnir checks
+
+Mjolnir checks what is there when the dashboard starts, each time you open
+the new-session or resume picker, and when Settings saves a new machine, in
+the background. It looks at this computer directly and at each SSH machine
+with one SSH call, and adds what is
 new: a runtime for every engine a machine newly runs (Podman, Docker, Apple
 container, or a bare worker), on every machine. The pickers list only what the
 latest check found there. Nothing is shown as "checking": until an answer
@@ -25,7 +72,8 @@ arrives the picker shows the last one, and the list changes only when an
 answer does. A runtime that is gone, such as Docker that stopped or a host that
 did not answer, is left out and named under the list with the reason and the
 fix; a standard local runtime whose engine was never installed is left out
-without a word. A machine that still has no runtime says why in Settings, in
+without a line of its own, and when none of them is installed one line says
+so. A machine that still has no runtime says why in Settings, in
 the picker and in `mj doctor`. Launching still checks the runtime, so one that
 disappears after the last check is refused with its reason.
 
@@ -44,8 +92,9 @@ out of every picker and refused by launch, resume and move; sessions already
 on it keep running. Dashboard **prefix+shift+r** refreshes host capacity and
 checks again what is there. So does **Refresh** in the menu
 under the dashboard's Targets title (click the title, or press `.` while the
-pane has focus). The same menu's **Runtimes…** opens Settings → Runtimes, and
-its **Machines…** opens Settings → Machines. The optional `mj doctor --smoke`
+pane has focus). The same menu's **Add machine…** asks for a new machine's SSH
+destination, its **Runtimes…** opens Settings → Runtimes, and its
+**Machines…** opens Settings → Machines. The optional `mj doctor --smoke`
 command exercises container creation and removal.
 
 ## Capability matrix

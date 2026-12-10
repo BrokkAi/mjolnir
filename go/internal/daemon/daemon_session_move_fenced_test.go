@@ -110,10 +110,19 @@ func fencedFailingRuntime(t *testing.T) (*RuntimeState, *WorkerUpgradeCoordinato
 	return state, upgrades, channels
 }
 
+// fencedInPlaceFixture is the controller's `in_place_fixture`, which Rust
+// compiles for Unix only: its session is a local bare one whose worker is a
+// shell script under a root on this machine.
+func fencedInPlaceFixture(t *testing.T) controller.InPlaceFixture {
+	t.Helper()
+	skipWithoutLocalBareFixture(t)
+	return controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+}
+
 // fencedSaveFencedMove is `save_fenced_move`.
 func fencedSaveFencedMove(t *testing.T, phase core.MovePhase, queueAdmissionStarted bool) core.MoveOperation {
 	t.Helper()
-	fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	fixture := fencedInPlaceFixture(t)
 	source := fixture.Controller.State.Sessions.GetShared(core.LatchRelaySession)
 	if source == nil {
 		t.Fatalf("the fixture has no session %s", core.LatchRelaySession)
@@ -373,7 +382,7 @@ func TestSourceStopRecoveryIgnoresHistoricalMovesAndRetainedSnapshots(t *testing
 	}
 	installFencedWriter(t)
 	skipWhenUnported(t, func() {
-		fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+		fixture := fencedInPlaceFixture(t)
 		session := *fixture.Controller.State.Sessions.GetShared(core.LatchRelaySession)
 		session.State = core.SessionStateClosing
 		fencedSaveSession(t, &session)
@@ -457,7 +466,7 @@ func TestSourceStopRecoveryStaleTimerPreservesNewMove(t *testing.T) {
 	}
 	installFencedWriter(t)
 	skipWhenUnported(t, func() {
-		fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+		fixture := fencedInPlaceFixture(t)
 		session := *fixture.Controller.State.Sessions.GetShared(core.LatchRelaySession)
 		session.State = core.SessionStateClosing
 		fencedSaveSession(t, &session)
@@ -495,7 +504,7 @@ func TestSourceStopRecoveryRetriesAndDormantCancelWakesIt(t *testing.T) {
 	}
 	installFencedWriter(t)
 	skipWhenUnported(t, func() {
-		fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+		fixture := fencedInPlaceFixture(t)
 		session := *fixture.Controller.State.Sessions.GetShared(core.LatchRelaySession)
 		session.State = core.SessionStateClosing
 		fencedSaveSession(t, &session)
@@ -559,6 +568,8 @@ func TestSourceStopRecoveryRestoresRunningWithoutDaemonRestart(t *testing.T) {
 	installFencedWriter(t)
 	capture := captureUnportedPanics(t)
 	skipWhenUnported(t, func() {
+		// The close-cut stand-in is a local bare session too.
+		skipWithoutLocalBareFixture(t)
 		loaded, channels, _ := controller.CloseCutControllerWith(t.Context(), core.SessionStateClosing, false)
 		t.Cleanup(channels.Shutdown.Close)
 		id := core.LatchRelaySession
@@ -1245,7 +1256,7 @@ func TestDormantFencedFailedMoveCancelSettlesCancelled(t *testing.T) {
 	installFencedWriter(t)
 	capture := captureUnportedPanics(t)
 	skipWhenUnported(t, func() {
-		fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+		fixture := fencedInPlaceFixture(t)
 		relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
 		relay, err := worker.DurableRelayOpen(relayRoot, core.LatchRelaySession, "1.0.0")
 		fencedMustNoError(t, "open the source relay", err)

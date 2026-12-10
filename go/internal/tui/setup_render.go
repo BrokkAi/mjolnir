@@ -73,7 +73,7 @@ func preferredSize(draft any) SetupSize {
 	// dialog is as wide as the widest page body plus that column. Back and
 	// the commit sit in the footer row instead and take no width here.
 	column := 0
-	for _, label := range []string{"Add", "Create", "Remove", "Detect profiles", "Detect runtimes", "Use default", "Apply"} {
+	for _, label := range []string{"Add", "Add machine", "Create", "Remove", "Detect profiles", "Detect runtimes", "Use default", "Apply"} {
 		column = max(column, chat.RawLine(label).Width()+4)
 	}
 	column += chat.ButtonColumnBodyGap
@@ -147,7 +147,7 @@ func renderSetup(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState
 	var pathPopup *setupPathPopup
 	var initial SetupControl
 	if editor := dialog.editor; editor != nil {
-		frame.RenderWidget(chat.RawLine("Name for the new entry"), uv.Rect(body.Min.X, body.Min.Y, body.Dx(), 1))
+		frame.RenderWidget(chat.RawLine(client.AddPrompt(editor.path)), uv.Rect(body.Min.X, body.Min.Y, body.Dx(), 1))
 		fieldHeight := 0
 		if body.Dy() > 1 {
 			fieldHeight = 1
@@ -331,6 +331,10 @@ func renderControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rectangle, d
 		tailLines = append(tailLines, chat.StyledLine(line, chat.Muted()))
 	}
 	tailLines = chat.WrapLines(tailLines, body.Dx())
+	// What the machine answered comes first, set off from its settings.
+	if check := dialog.machineCheckLines(body.Dx()); len(check) > 0 {
+		tailLines = append(append([]chat.Line{chat.RawLine("")}, check...), tailLines...)
+	}
 	if slices.Equal(dialog.path, []string{"guardian"}) {
 		tailLines = append(tailLines, guardianStatsLines(dialog.guardianStats, body.Dx())...)
 	}

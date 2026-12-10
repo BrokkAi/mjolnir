@@ -1413,6 +1413,9 @@ func readinessPeerState(t *testing.T) core.RelayOperationalState {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The state is all the test needs. A relay left open keeps relay.db open,
+	// and Windows cannot then remove the test's directory.
+	defer relay.Shutdown()
 	state := relay.OperationalState()
 	state.HarnessPreparation = core.HarnessPreparationPreparing{Step: "prepare", SinceMs: 0}
 	return state

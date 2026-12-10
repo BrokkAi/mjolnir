@@ -92,7 +92,7 @@
                   "machines"
                 ],
                 "label": "Machines",
-                "help": "Add an SSH host or EC2 launch template; saving one adds its runtimes. Its runtimes share its build cache settings.",
+                "help": "Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share its build cache settings.",
                 "control": "page",
                 "summary": "local"
               },
@@ -467,7 +467,7 @@
                   "machines"
                 ],
                 "label": "Machines",
-                "help": "Add an SSH host or EC2 launch template; saving one adds its runtimes. Its runtimes share its build cache settings.",
+                "help": "Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share its build cache settings.",
                 "control": "page",
                 "summary": "local"
               },
@@ -854,7 +854,7 @@
                   "machines"
                 ],
                 "label": "Machines",
-                "help": "Add an SSH host or EC2 launch template; saving one adds its runtimes. Its runtimes share its build cache settings.",
+                "help": "Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share its build cache settings.",
                 "control": "page",
                 "summary": "local"
               },
@@ -2378,6 +2378,259 @@
           "named": false
         },
         "removable": false
+      }
+    }
+  },
+  {
+    "uri": "/api/v1/settings/page",
+    "request": {
+      "path": [
+        "machines"
+      ]
+    },
+    "status": 200,
+    "response": {
+      "page": {
+        "path": [
+          "machines"
+        ],
+        "breadcrumb": [
+          "Settings",
+          "Machines"
+        ],
+        "help": "Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share its build cache settings.",
+        "groups": [
+          {
+            "rows": [
+              {
+                "path": [
+                  "machines",
+                  "local"
+                ],
+                "label": "local",
+                "control": "page",
+                "summary": "1 setting"
+              }
+            ]
+          }
+        ],
+        "add": {
+          "label": "Add machine",
+          "named": true,
+          "prompt": "SSH destination: user@host, or a Host from your SSH config"
+        },
+        "removable": false
+      },
+      "subagent_options": {
+        "primary": {},
+        "straightforward": {
+          "0": {
+            "models": [
+              {
+                "value": "opus",
+                "name": "Opus",
+                "description": null
+              },
+              {
+                "value": "sonnet",
+                "name": "Sonnet",
+                "description": null
+              }
+            ],
+            "efforts": [
+              {
+                "value": "high",
+                "name": "High",
+                "description": null
+              },
+              {
+                "value": "max",
+                "name": "Max",
+                "description": null
+              }
+            ],
+            "unavailable": []
+          }
+        },
+        "subtle": {
+          "0": {
+            "models": [
+              {
+                "value": "opus",
+                "name": "Opus",
+                "description": null
+              },
+              {
+                "value": "sonnet",
+                "name": "Sonnet",
+                "description": null
+              }
+            ],
+            "efforts": [
+              {
+                "value": "high",
+                "name": "High",
+                "description": null
+              },
+              {
+                "value": "max",
+                "name": "Max",
+                "description": null
+              }
+            ],
+            "unavailable": []
+          }
+        },
+        "oracle": {}
+      }
+    }
+  },
+  {
+    "uri": "/api/v1/settings/edit",
+    "request": {
+      "page": [
+        "machines"
+      ],
+      "edit": {
+        "kind": "add",
+        "path": [
+          "machines"
+        ],
+        "name": "ops@builder.example.test"
+      }
+    },
+    "status": 200,
+    "response": {
+      "draft_environments": {
+        "profiles.claude": {
+          "ANTHROPIC_API_KEY": {
+            "mj_hidden_value": true
+          },
+          "PROXY_TOKEN": {
+            "from_secret": "PROXY_TOKEN"
+          }
+        },
+        "targets.lab": {
+          "LAB_TOKEN": {
+            "mj_hidden_value": true
+          }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
+          }
+        }
+      },
+      "page": {
+        "path": [
+          "machines",
+          "builder"
+        ],
+        "breadcrumb": [
+          "Settings",
+          "Machines",
+          "builder"
+        ],
+        "help": "Changes stay in this draft until you save.",
+        "groups": [
+          {
+            "rows": [
+              {
+                "path": [
+                  "machines",
+                  "builder",
+                  "kind"
+                ],
+                "label": "Type",
+                "control": "choice",
+                "value": "ssh",
+                "choices": [
+                  {
+                    "value": "local",
+                    "label": "This machine"
+                  },
+                  {
+                    "value": "ssh",
+                    "label": "SSH host"
+                  }
+                ]
+              },
+              {
+                "path": [
+                  "machines",
+                  "builder",
+                  "host"
+                ],
+                "label": "SSH host",
+                "control": "text",
+                "value": "builder.example.test",
+                "placeholder": "Not set",
+                "number": false
+              },
+              {
+                "path": [
+                  "machines",
+                  "builder",
+                  "user"
+                ],
+                "label": "SSH username",
+                "control": "text",
+                "value": "ops",
+                "placeholder": "From ~/.ssh/config, else current user",
+                "number": false
+              },
+              {
+                "path": [
+                  "machines",
+                  "builder",
+                  "identity_file"
+                ],
+                "label": "SSH key file",
+                "control": "text",
+                "value": "",
+                "placeholder": "OpenSSH default keys",
+                "number": false
+              },
+              {
+                "path": [
+                  "machines",
+                  "builder",
+                  "extra_args"
+                ],
+                "label": "SSH arguments",
+                "control": "page",
+                "summary": "0 entries"
+              },
+              {
+                "path": [
+                  "machines",
+                  "builder",
+                  "workspace_prefix"
+                ],
+                "label": "Workspace directory for bare runtimes",
+                "control": "text",
+                "value": ".local/share/mjolnir/workspaces",
+                "placeholder": "Not set",
+                "number": false
+              },
+              {
+                "path": [
+                  "machines",
+                  "builder",
+                  "build_cache"
+                ],
+                "label": "Build caches",
+                "help": "Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and Bazel.",
+                "control": "page",
+                "summary": "Enabled by default · automatic budget"
+              }
+            ]
+          }
+        ],
+        "removable": true
       }
     }
   },

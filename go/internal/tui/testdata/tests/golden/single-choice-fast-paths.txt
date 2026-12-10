@@ -8,8 +8,8 @@
 │       │                                                                                  │       │
 │No se  │                                                                                  │       │
 │Creat  │                                                                                  │       │
-│       │                                                                                  │       │
-│       │                                                                                  │       │
+│       │ Runs on local, the only runtime available. Choose Add machine… to run sessions   │       │
+│       │ on another computer.                                                             │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
@@ -22,9 +22,9 @@
 │       │                                                                                  │  d    │
 ╰─────  │                                                                                  │  ─────╯
 ╭ Targ  │                                                                                  │     ▄ ╮
-│  Hos  │                                                                                  │       │
+│  Hos  │                                                                                  │  hine │
 ╰─────  │                                                                                  │  ─────╯
-╭ Prof  │   Cancel     Create                                                              │     ▄ ╮
+╭ Prof  │   Cancel     Add machine…     Create                                             │     ▄ ╮
 │ANTHR  ╰──────────────────────────────────────────────────────────────────────────────────╯       │
 │ + re                                                                                             │
 ╰─────                                                                                        ─────╯
@@ -54,7 +54,7 @@ action: ValidateProjectDirectory { target_template_id: "local", directory: "/wor
 │       │                                                                                  │  d    │
 ╰─────  │                                                                                  │  ─────╯
 ╭ Targ  │                                                                                  │     ▄ ╮
-│  Hos  │                                                                                  │       │
+│  Hos  │                                                                                  │  hine │
 ╰─────  │                                                                                  │  ─────╯
 ╭ Prof  │   Cancel                                                                         │     ▄ ╮
 │ANTHR  ╰──────────────────────────────────────────────────────────────────────────────────╯       │
@@ -86,9 +86,9 @@ action: CreateSession with managed worktree enabled
 │                 │                                                                                  │                 │
 │                 │                                                                                  │  ───────────────╯
 │                 │                                                                                  │  ──────── ▁   ▄ ╮
-│                 │                                                                                  │                 │
+│                 │                                                                                  │     Add machine │
 │                 │                                                                                  │  ───────────────╯
-│                 │   Cancel     Next                                                                │  ──────── ▁   ▄ ╮
+│                 │   Cancel     Add machine…     Next                                               │  ──────── ▁   ▄ ╮
 │                 ╰──────────────────────────────────────────────────────────────────────────────────╯                 │
 │                                                                                                                      │
 ╰───────────────                                                                                        ───────────────╯
@@ -118,7 +118,7 @@ action: None
 │                 │                                                                                  │                 │
 │                 │                                                                                  │  ───────────────╯
 │                 │                                                                                  │  ──────── ▁   ▄ ╮
-│                 │                                                                                  │                 │
+│                 │                                                                                  │     Add machine │
 │                 │                                                                                  │  ───────────────╯
 │                 │   Cancel     Back     Next                                                       │  ──────── ▁   ▄ ╮
 │                 ╰──────────────────────────────────────────────────────────────────────────────────╯                 │
@@ -149,7 +149,7 @@ action: None
 │                 │                                                                                  │                 │
 │                 │                                                                                  │  ───────────────╯
 │                 │                                                                                  │  ──────── ▁   ▄ ╮
-│                 │                                                                                  │                 │
+│                 │                                                                                  │     Add machine │
 │                 │                                                                                  │  ───────────────╯
 │                 │   Cancel     Back     Add directory…     Create                                  │  ──────── ▁   ▄ ╮
 │                 ╰──────────────────────────────────────────────────────────────────────────────────╯                 │
@@ -181,10 +181,135 @@ action: PreflightResumeRepositories
 │       │                                                                                  │  .    │
 ╰─────  │                                                                                  │  ─────╯
 ╭ Targ  │                                                                                  │     ▄ ╮
-│  Hos  │                                                                                  │       │
+│  Hos  │                                                                                  │  hine │
 ╰─────  │                                                                                  │  ─────╯
 ╭ Prof  │   Cancel                                                                         │     ▄ ╮
 │ANTHR  ╰──────────────────────────────────────────────────────────────────────────────────╯       │
 │ + re                                                                                             │
 ╰─────                                                                                        ─────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+=== a_skipped_target_step_still_offers_add_machine_and_comes_back_to_the_step (100x30) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ defa                                                                                             │
+╰─────                                                                                             │
+╭ Sess  ╭ × New session · 1/1 local project ───────────────────────────────────────────────╮       │
+│ Crea  │                                                                                  │       │
+│○ Pri  │ Absolute project directory on this machine:                                      │       │
+│       │                                                                                  │       │
+│No se  │                                                                                  │       │
+│Creat  │                                                                                  │       │
+│       │ Runs on local, the only runtime available. Choose Add machine… to run sessions   │       │
+│       │ on another computer.                                                             │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │  ─────╯
+│       │                                                                                  │  ─────╮
+│       │                                                                                  │       │
+│       │                                                                                  │  d    │
+╰─────  │                                                                                  │  ─────╯
+╭ Targ  │                                                                                  │     ▄ ╮
+│  Hos  │                                                                                  │  hine │
+╰─────  │                                                                                  │  ─────╯
+╭ Prof  │   Cancel     Add machine…     Create                                             │     ▄ ╮
+│ANTHR  ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+│ + re                                                                                             │
+╰─────                                                                                        ─────╯
+/ search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
+=== a_skipped_target_step_still_offers_add_machine_and_comes_back_to_the_step (100x30) ===
+
+
+  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮
+  │ Settings › Machines › builder                                                                │
+  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │
+  │                                                                                              │
+  │                                                                                              │
+  │ Type                              SSH host ▾                                        Remove   │
+  │ SSH host                          builder.example.test                              Test     │
+  │ SSH username                      dev                                                        │
+  │ SSH key file                      Default                                                    │
+  │   SSH arguments                   0 entries  ›                                               │
+  │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │
+  │   Build caches                    Enabled by default · automatic budget  ›                   │
+  │                                                                                              │
+  │ dev@builder.example.test answered. Added its runtimes: builder. Save to use                  │
+  │ them.                                                                                        │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │                                                                                              │
+  │   Back     Save and Close                                                                    │
+  ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯
+
+
+action: None
+=== a_skipped_target_step_still_offers_add_machine_and_comes_back_to_the_step (100x30) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ defa                                                                                             │
+╰─────                                                                                             │
+╭ Sess  ╭ × New session · 1/3 target ──────────────────────────────────────────────────────╮       │
+│ Crea  │                                                                                  │       │
+│○ Pri  │   TARGET  KIND       CPU     MEM (GiB)     STATUS                                │       │
+│       │   local   localhost  —       —                                                   │       │
+│No se  │                                                                                  │       │
+│Creat  │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │  ─────╯
+│       │                                                                                  │  ─────╮
+│       │                                                                                  │       │
+│       │                                                                                  │  d    │
+╰─────  │                                                                                  │  ─────╯
+╭ Targ  │                                                                                  │     ▄ ╮
+│  Hos  │                                                                                  │  hine │
+╰─────  │                                                                                  │  ─────╯
+╭ Prof  │   Cancel     Add machine…     Next                                               │     ▄ ╮
+│ANTHR  ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+│ + re                                                                                             │
+╰─────                                                                                        ─────╯
+Saved. builder runs builder.
+=== a_skipped_target_step_still_offers_add_machine_and_comes_back_to_the_step (100x30) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────╮
+│ defa                                                                                             │
+╰─────                                                                                             │
+╭ Sess  ╭ × New session · 1/3 target ──────────────────────────────────────────────────────╮       │
+│ Crea  │                                                                                  │       │
+│○ Pri  │   TARGET   KIND               CPU     MEM (GiB)     STATUS                       │       │
+│       │   builder  named SSH machine  —       —                                          │       │
+│No se  │   local    localhost          —       —                                          │       │
+│Creat  │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │       │
+│       │                                                                                  │  ─────╯
+│       │                                                                                  │  ─────╮
+│       │                                                                                  │       │
+│       │                                                                                  │  d    │
+╰─────  │                                                                                  │  ─────╯
+╭ Targ  │                                                                                  │     ▄ ╮
+│  Hos  │                                                                                  │  hine │
+╰─────  │                                                                                  │  ─────╯
+╭ Prof  │   Cancel     Add machine…     Next                                               │     ▄ ╮
+│ANTHR  ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+│ + re                                                                                             │
+╰─────                                                                                        ─────╯
+Saved. builder runs builder.

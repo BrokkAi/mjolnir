@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -307,21 +308,25 @@ func TestLiveSyncMaterializeAppendAndFallback(t *testing.T) {
 		}
 	}
 	old := liveSyncWhole(t, dir, []byte("before"), nil)
-	for _, path := range loosened {
-		info, err := os.Stat(path)
+	// A Windows file has no permission bits to tighten: its mode reads as 0777
+	// or 0666 whatever is set.
+	if runtime.GOOS != "windows" {
+		for _, path := range loosened {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != 0o700 {
+				t.Fatalf("%s mode %o", path, info.Mode().Perm())
+			}
+		}
+		info, err := os.Stat(filepath.Join(dir, old.Manifest.Files[0].Storage))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Mode().Perm() != 0o700 {
-			t.Fatalf("%s mode %o", path, info.Mode().Perm())
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("storage mode %o", info.Mode().Perm())
 		}
-	}
-	info, err := os.Stat(filepath.Join(dir, old.Manifest.Files[0].Storage))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("storage mode %o", info.Mode().Perm())
 	}
 	appendDelta := liveSyncAnswer(core.SyncFileDeltaAppend{From: 6, To: 12, RangeSha256: liveSyncDigest([]byte(" after"))}, core.SyncTypeAppendLog)
 	next, err := materializeGeneration(context.Background(), dir, &old.Manifest, appendDelta, "test", liveSyncBytes("before after"))

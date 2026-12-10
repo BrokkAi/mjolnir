@@ -72,6 +72,8 @@ type AddEntry struct {
 	Label string `json:"label"`
 	// Named is whether the new entry needs a name; a list grows without one.
 	Named bool `json:"named"`
+	// Prompt is what the name field asks for (AddPrompt), set when Named.
+	Prompt string `json:"prompt,omitempty"`
 }
 
 func (e *AddEntry) UnmarshalJSON(data []byte) error {
@@ -703,10 +705,15 @@ func RenderPage(draft any, path []string) (SettingsPage, error) {
 		switch {
 		case slices.Equal(path, []string{"bundles"}):
 			label = "Create"
+		case isMachines(path):
+			label = "Add machine"
 		case isReview || isReviewers:
 			label = "Add reviewer"
 		}
 		add = &AddEntry{Label: label, Named: settingsIsObject(current) && !isReview}
+		if add.Named {
+			add.Prompt = AddPrompt(path)
+		}
 	}
 	help, ok := PageSpecificHelp(path, draft)
 	if !ok {

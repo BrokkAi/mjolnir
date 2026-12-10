@@ -37,9 +37,9 @@ func TestConcurrentQuotaDestinationReservationsSpillToPeerAndDropReleases(t *tes
 	session.HarnessKind = core.HarnessKindClaude
 	session.LastProfile = "source"
 	session.ProjectDirectory = &checkout
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "one")}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot("one")}
 	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
-	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "parent")}
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot("parent")}
 	parent.ProjectDirectory = &checkout
 	if err := store.SaveSession(&parent); err != nil {
 		t.Fatal(err)

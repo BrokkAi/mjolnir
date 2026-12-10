@@ -38,6 +38,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -1390,14 +1391,10 @@ func bridgeExecutable(command string, environment map[string]string) (string, er
 	if !ok {
 		return exec.LookPath(command)
 	}
-	for _, directory := range filepath.SplitList(path) {
-		if directory == "" {
-			directory = "."
-		}
-		candidate := filepath.Join(directory, command)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return candidate, nil
-		}
+	// The platform's own search: on Windows a bare name is found by its
+	// executable extension, and no file there carries an execute bit.
+	if program, found := harnessinstall.FindExecutableOnPath(command, path, true); found {
+		return program, nil
 	}
 	return "", &exec.Error{Name: command, Err: exec.ErrNotFound}
 }

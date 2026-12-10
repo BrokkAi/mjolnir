@@ -87,7 +87,11 @@ type snapRepo struct {
 func newSnapRepo(t *testing.T) *snapRepo { return newSnapRepoWithFormat(t, "sha1") }
 
 func newSnapRepoWithFormat(t *testing.T, format string) *snapRepo {
-	temp := t.TempDir()
+	// A short name, as Rust's tempfile gave these fixtures. Git for Windows
+	// limits a path to 260 characters, and a directory named after the test
+	// leaves too few for a linked worktree's Git directory, or for the
+	// revision range `git stash apply` first tries as a file name.
+	temp := core.ShortTempDir(t)
 	origin := filepath.Join(temp, "origin.git")
 	checkout := filepath.Join(temp, "source")
 	snapGit(temp, "init", "--bare", "--initial-branch=main", "--object-format="+format, origin)
@@ -1366,7 +1370,12 @@ func TestSeededPublishedSubmodulePositionsRoundTripAfterSourceDeletion(t *testin
 		module := newSnapRepo(t)
 		directory := addSubmodule(r, module)
 		modulePath := "sub"
-		if seed == 44 {
+		// Git for Windows runs `git submodule` through MSYS sh, which reads
+		// `sub[0]` as a pattern and hands Git the sibling `sub0` it matches,
+		// whatever --literal-pathspecs says, so a restore there initializes
+		// the wrong module (#1795).
+		literalPath := seed == 44 && runtime.GOOS != "windows"
+		if literalPath {
 			modulePath = "sub[0]"
 			snapGit(r.checkout, "mv", "sub", modulePath)
 			snapGit(r.checkout, "submodule", "add", module.origin, "sub0")
@@ -1403,7 +1412,7 @@ func TestSeededPublishedSubmodulePositionsRoundTripAfterSourceDeletion(t *testin
 		if strings.HasPrefix(snapGit(restored, "--literal-pathspecs", "submodule", "status", "--", modulePath), "-") {
 			t.Fatalf("seed %d: module not initialized", seed)
 		}
-		if seed == 44 && checkpointExists(filepath.Join(restored, "sub0/.git")) {
+		if literalPath && checkpointExists(filepath.Join(restored, "sub0/.git")) {
 			t.Fatal("literal path initialized an unrelated module")
 		}
 	})
@@ -1489,7 +1498,7 @@ func TestBoundaryPrerequisitesRecoverBySHAAndNameRewrittenHistory(t *testing.T) 
 				t.Fatal("restore succeeded")
 			}
 			message := err.Error()
-			if !strings.Contains(message, boundary) || !strings.Contains(message, *snapshot.Metadata.OriginURL) || !strings.Contains(message, "origin may have rewritten history") {
+			if !strings.Contains(message, boundary) || !strings.Contains(message, core.RustDebugString(*snapshot.Metadata.OriginURL)) || !strings.Contains(message, "origin may have rewritten history") {
 				t.Fatal(message)
 			}
 		} else {
@@ -1607,7 +1616,11 @@ func TestCustomOriginRefsDoNotExcludeSharedTrees(t *testing.T) {
 	r.commit("only in custom origin ref\n")
 	snapGit(r.checkout, "push", "origin", "HEAD:refs/pull/1/head")
 	snapGit(r.checkout, "commit", "--amend", "-m", "distinct commit sharing tree")
+	// A drive path follows a third slash in a file URL: file:///C:/...
 	fileOrigin := "file://" + r.origin
+	if runtime.GOOS == "windows" {
+		fileOrigin = "file:///" + filepath.ToSlash(r.origin)
+	}
 	snapGit(r.checkout, "remote", "set-url", "origin", fileOrigin)
 	snapshot := r.capture(CheckoutOwnershipManaged())
 	restored := r.restore(snapshot)

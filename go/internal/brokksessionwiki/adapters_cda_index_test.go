@@ -300,6 +300,7 @@ func TestAWorkflowJournalIsNotASessionAndAnEmptyOneIsNotArchived(t *testing.T) {
 	cdaWriteFile(t, empty, "{\"type\":\"file-history-snapshot\"}\n")
 
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	conn := agyOpenIndex(t, filepath.Join(home, "data"))
 	agySync(t, conn, Named("claude-code"), nil)
 

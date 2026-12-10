@@ -343,7 +343,15 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 	}
 	loadedOrdinal := connection.Materialized.AppliedEventOrdinal
 	if _, err := connection.SyncInPlace(ctx); err != nil {
-		return nil, err
+		// A verification failure must not throw away what this connect
+		// already obtained: the actor publishes the connection's
+		// snapshot (the durable projection it loaded, plus any pages
+		// committed before the failure; Snapshot already carries the
+		// hello build and the Status state) with its failure view, so
+		// dashboards keep the real transcript and the daemon can
+		// replace an idle worker it cannot verify.
+		snapshot := connection.Snapshot()
+		return nil, withVerificationObservation(err, &snapshot)
 	}
 	if connection.Materialized.AppliedEventOrdinal == loadedOrdinal {
 		// An already-current projection can predate title publication.
@@ -857,6 +865,25 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 		if !isAdvancement && !RelayDesynchronized(result) {
 			return syncReadsResult{}, result
 		}
+		// Unreadable history is not ordinary desynchronization: repairing
+		// from below the damage would hit it again. When the refusal names
+		// the very next event, tombstone just that event through the normal
+		// projection path and continue; never fall through to repair for
+		// this refusal, and never guess at a cursor further away.
+		if detail, unreadable := unreadableHistoryRefusal(result); unreadable {
+			if applied := s.Materialized.AppliedEventOrdinal; detail.EarliestAvailable != applied+1 {
+				return syncReadsResult{}, fmt.Errorf("worker reports unreadable history at event %d for %s, but the projection is at %d: refusing to guess past it", detail.EarliestAvailable, s.Materialized.SessionID, applied)
+			}
+			// A racing connection that tombstoned it first surfaces as an
+			// advancement, adopted below like any other.
+			result = s.skipUnreadableHistoryEvent(ctx, detail)
+			if result == nil {
+				continue
+			}
+			if isAdvancement = errors.As(result, &advancement); !isAdvancement {
+				return syncReadsResult{}, result
+			}
+		}
 		// Another connection can commit and ACK beyond our cursor. Try its
 		// durable projection first, then attach from that exact cursor.
 		durable, window, generation, err := LoadProjection(ctx, s.Materialized.SessionID)
@@ -889,16 +916,17 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 		behindRetention := afterOrdinal < s.Operational.Get().RetainedEventOrdinal()
 		if err := s.RepairProjection(ctx); err != nil {
 			if behindRetention {
+				// Replacing the worker cannot bring back pruned history.
 				return syncReadsResult{}, fmt.Errorf("controller store is behind the worker's retained journal for %s at ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err)
 			}
-			return syncReadsResult{}, fmt.Errorf("controller projection for %s cannot catch up from ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err)
+			return syncReadsResult{}, s.olderWorkerRefusal(result, afterOrdinal+1, fmt.Errorf("controller projection for %s cannot catch up from ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err))
 		}
 		repaired = true
 		// Repair rebuilds from the same durable checkpoint every time. If
 		// catch-up still desyncs there, another repair cannot help.
 		frontier := s.Materialized.AppliedEventOrdinal
 		if _, seen := repairedFrontiers[frontier]; seen {
-			return syncReadsResult{}, fmt.Errorf("controller projection for %s cannot catch up: relay history is unreadable and rebuilding from checkpoint frontier %d does not get past it", s.Materialized.SessionID, frontier)
+			return syncReadsResult{}, s.olderWorkerRefusal(result, afterOrdinal+1, fmt.Errorf("controller projection for %s cannot catch up: relay history is unreadable and rebuilding from checkpoint frontier %d does not get past it", s.Materialized.SessionID, frontier))
 		}
 		repairedFrontiers[frontier] = struct{}{}
 	}
@@ -924,6 +952,114 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 		!sharedSnapshotEqual(s.SubagentPeerAccepted, previousPeerAccepted)
 	changed = changed || !core.ValueEqual(s.subagentQueueError, previousError)
 	return syncReadsResult{Changed: changed, CPUReply: cpuReply}, nil
+}
+
+// unreadableHistoryRefusal reports whether err carries the worker's
+// unreadable-history refusal: a Desynchronized rejection whose detail the
+// worker itself flagged. The flag travels on the detail, so the daemon
+// never infers unreadability from cursor arithmetic.
+func unreadableHistoryRefusal(err error) (core.RelayErrorDetailDesynchronized, bool) {
+	detail, ok := desynchronizedRefusal(err)
+	return detail, ok && detail.UnreadableHistory
+}
+
+// desynchronizedRefusal is the detail of the worker's Desynchronized
+// rejection in err's chain.
+func desynchronizedRefusal(err error) (core.RelayErrorDetailDesynchronized, bool) {
+	var rejected *RelayRejected
+	if !errors.As(err, &rejected) || !rejected.IsDesynchronized() {
+		return core.RelayErrorDetailDesynchronized{}, false
+	}
+	detail, ok := rejected.Err.Detail.(core.RelayErrorDetailDesynchronized)
+	return detail, ok
+}
+
+// olderWorkerRefusal classifies err, a failure to catch up, as unverified
+// history when refusal, the worker's refusal of a cursor this daemon holds,
+// has the shape of unreadable history and the worker is on an older build.
+// Such a worker predates the unreadable_history flag and checks each
+// event's digest itself, so its refusal of an event this daemon cannot
+// verify arrives as ordinary desynchronization, and repair from below the
+// damage meets it again. Its shape still tells it apart: the refused cursor
+// is within the worker's retained history, yet the worker offers to resume
+// past it (EarliestAvailable > RequestedAfter), which it does only when it
+// cannot read what lies between. An ordinary cursor refusal reports the
+// retained boundary instead, at or below the cursor, and a pruned cursor is
+// below the boundary; neither is classified, because a new worker inherits
+// the same journal and refuses them the same way. Replacing the worker is
+// the way past damage: the current build names the event with the flag, or,
+// being current, gets the ordinary error, so the classification cannot
+// repeat. What a repair attempt said does not matter. ordinal is the first
+// event the daemon could not get. No message text is matched.
+func (s *StandaloneSession) olderWorkerRefusal(refusal error, ordinal uint64, err error) error {
+	detail, desynchronized := desynchronizedRefusal(refusal)
+	if !desynchronized || workerBuildIsCurrent(s.Client.WorkerBuild()) ||
+		detail.RequestedAfter < s.Operational.Get().RetainedEventOrdinal() ||
+		detail.EarliestAvailable <= detail.RequestedAfter {
+		return err
+	}
+	return &RelayEventVerificationError{Ordinal: ordinal, Err: err}
+}
+
+// skipUnreadableHistoryEvent tombstones the one event the worker refused
+// as unreadable, through the same durable page commit normal catch-up uses:
+// a notice-only mutation committed under this connection's generation, then
+// published in memory. The in-memory apply checks ordinal contiguity but
+// never the event itself, which the daemon never received. The caller has
+// checked the named ordinal is the next one. When another connection
+// tombstoned it first, the result is a ProjectionAdvancedError, as for any
+// event. Acknowledgement follows the normal catch-up path once the loop
+// reaches the frontier.
+func (s *StandaloneSession) skipUnreadableHistoryEvent(ctx context.Context, detail core.RelayErrorDetailDesynchronized) error {
+	ordinal := detail.EarliestAvailable
+	digest := detail.EarliestDigest
+	nowMs := core.EpochMillis()
+	mutation := core.MaterializedSessionMutation{
+		LastActivityAtMs: &nowMs,
+		Transcript: []core.TranscriptMutation{
+			core.TranscriptMutationUpsert{Item: core.TranscriptItem{
+				StableID:        fmt.Sprintf("system:unreadable-history-skipped:%d", ordinal),
+				Position:        ordinal,
+				CreatedAtMs:     nowMs,
+				LastChangedAtMs: nowMs,
+				Body:            core.TranscriptBodySystem{Text: fmt.Sprintf("1 event (%d) could not be verified and was skipped", ordinal)},
+			}},
+		},
+	}
+	projection := cloneMaterializedSession(&s.Materialized)
+	window := s.Window
+	if err := transcript.ApplyCommittedSkippedProjectionEvent(&projection, ordinal, digest, mutation); err != nil {
+		return err
+	}
+	sessionID := s.Materialized.SessionID
+	generation := s.projectionGeneration
+	previousDigest := s.Materialized.AppliedEventDigest
+	result, err := relayBlocking(ctx, "unreadable-history skip projection task failed", func() (projectedChunk, error) {
+		return store.ApplyProjectionPage(sessionID, generation, func(committed *store.ProjectionPage) (projectedChunk, error) {
+			outcome, err := committed.Apply(ordinal, previousDigest, digest, &mutation)
+			if err != nil {
+				return projectedChunk{}, err
+			}
+			if outcome == core.ProjectionApplyOutcomeAlreadyApplied {
+				return projectedChunk{}, &ProjectionAdvancedError{Required: core.RelayCursor{Ordinal: ordinal, Digest: digest}}
+			}
+			window.Trim(&projection, store.ProjectionTailItems)
+			var title *string
+			if resolved, ok := window.ResolvedTitle(&projection); ok {
+				title = &resolved
+			}
+			if err := committed.SetResolvedTitle(title); err != nil {
+				return projectedChunk{}, err
+			}
+			return projectedChunk{projection: projection, window: window}, nil
+		})
+	})
+	if err != nil {
+		return err
+	}
+	s.Materialized = result.projection
+	s.Window = result.window
+	return nil
 }
 
 // sharedSnapshotEqual is Rust's `==` on two Arc-shared values: the same

@@ -267,7 +267,7 @@ func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.
 		switch {
 		case err != nil:
 			protocolError := attachFailure(err, &attachEnvelope, func(afterOrdinal uint64, afterDigest string, corrupt *unreadableRelayOutbox) (core.RelayProtocolError, error) {
-				return guard.desynchronizedAfterUnreadableOutbox(afterOrdinal, afterDigest, corrupt.recoverAfter, corrupt.detail)
+				return guard.desynchronizedAfterUnreadableOutbox(afterOrdinal, afterDigest, corrupt)
 			})
 			return admitted{
 				response: core.RelayResponseEnvelope{
@@ -302,7 +302,7 @@ func handleRequestWithGate(ctx context.Context, relay *RelayCell, envelope core.
 		if finished.err != nil {
 			protocolError := attachFailure(finished.err, &attachEnvelope, func(afterOrdinal uint64, afterDigest string, corrupt *unreadableRelayOutbox) (core.RelayProtocolError, error) {
 				return RelayReadResult(relay, func(guard *DurableRelay) (core.RelayProtocolError, error) {
-					return guard.desynchronizedAfterUnreadableOutbox(afterOrdinal, afterDigest, corrupt.recoverAfter, corrupt.detail)
+					return guard.desynchronizedAfterUnreadableOutbox(afterOrdinal, afterDigest, corrupt)
 				})
 			})
 			response = core.RelayResponseEnvelope{
