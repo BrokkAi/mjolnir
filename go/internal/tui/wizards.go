@@ -383,7 +383,7 @@ func (w *NewWizard) effectiveFocusedProvider(dashboard *DashboardState) core.Quo
 // newWizardIsResolvingProvider is NewWizard::is_resolving_provider.
 func newWizardIsResolvingProvider(provider core.QuotaProvider) bool {
 	other, ok := provider.(core.QuotaProviderOther)
-	return ok && strings.HasSuffix(other.Value, " (resolving)")
+	return ok && other.Placeholder == core.QuotaProviderResolving
 }
 
 func (w *NewWizard) selectedProvider(dashboard *DashboardState) core.QuotaProvider {
@@ -442,7 +442,7 @@ func (w *NewWizard) effectiveExpandedProviders(dashboard *DashboardState) map[co
 		expanded = map[core.QuotaProvider]struct{}{}
 	}
 	for id, profile := range dashboard.offeredProfiles() {
-		resolving := core.QuotaProviderOther{Value: profile.Kind.DisplayName() + " (resolving)"}
+		resolving := core.QuotaProviderOther{Value: profile.Kind.DisplayName(), Placeholder: core.QuotaProviderResolving}
 		if _, found := w.expandedProviders[resolving]; found {
 			delete(expanded, resolving)
 			expanded[profileProvider(id, &profile, &dashboard.quotaProviders)] = struct{}{}
