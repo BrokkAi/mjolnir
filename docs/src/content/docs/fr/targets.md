@@ -57,7 +57,7 @@ fois le problème corrigé.
 Enregistrez, et les nouveaux environnements d'exécution apparaissent dans le
 volet Cibles et dans les assistants. Un assistant que vous avez quitté pour
 ajouter la machine se rouvre à son étape de cible ; dans l'interface web et
-l'application de bureau, **Retour à Nouvelle session** ou **Retour à Cibles**
+l'application de bureau, **Retour à Nouvelle session** ou **Retour aux Cibles**
 vous y ramène une fois la machine enregistrée. Chaque fois que la configuration
 gagne une machine, par l'un de ces moyens ou par une modification de
 `config.toml`, le démon lui demande en arrière-plan ce qu'elle exécute, et un
@@ -203,8 +203,8 @@ isolation ou `yolo`.
 Un environnement d'exécution bare choisit un répertoire de projet absolu
 existant plutôt qu'un bundle. Un environnement d'exécution bare local accepte un
 simple dossier ; un environnement d'exécution bare SSH exige un projet Git. Les
-environnements d'exécution bare n'acceptent ni pièces jointes de répertoires
-supplémentaires ni dimensionnement des ressources de conteneur.
+environnements d'exécution bare n'acceptent ni répertoires supplémentaires
+attachés ni dimensionnement des ressources de conteneur.
 
 Sur `local`, ce répertoire n'a pas besoin d'être une copie de travail Git, Git
 n'a pas besoin d'être installé, et un nouveau dépôt n'a pas besoin de son premier
@@ -456,7 +456,7 @@ dépôts, l'état modifié, le cache Git et la mémoire de projet.
 ## Répertoires supplémentaires
 
 Les parcours de nouvelle session et de reprise du terminal peuvent attacher des
-répertoires qui ne font pas partie du bundle. Chaque pièce jointe a une source
+répertoires qui ne font pas partie du bundle. Chaque répertoire attaché a une source
 absolue, une destination absolue unique et sûre, et un choix de lecture seule.
 La destination par défaut est `/mnt/<source-name>`.
 
@@ -470,13 +470,13 @@ La destination par défaut est `/mnt/<source-name>`.
 
 Pour Podman et Docker, les systèmes de fichiers NFS, SMB, FUSE, de la famille
 FAT et les surcouches existantes ne peuvent pas héberger sans risque la
-surcouche demandée. Mjolnir les détecte et force la pièce jointe en lecture seule,
+surcouche demandée. Mjolnir les détecte et force le répertoire attaché en lecture seule,
 en indiquant la raison. Les sources doivent être des chemins de répertoire
 absolus, et les destinations des chemins absolus uniques et sûrs, sans remontée
 vers le répertoire parent.
 
-Les pièces jointes sont un état par session dans `mj.sqlite3`, et non des champs
-de cible dans `config.toml`. Elles peuvent être modifiées pour le prochain
+Les répertoires attachés sont un état par session dans `mj.sqlite3`, et non des champs
+de cible dans `config.toml`. Ils peuvent être modifiés pour le prochain
 environnement créé explicitement via la
 palette de commandes (**prefix+:**) → **Paramètres du conteneur** là où c'est
 pris en charge. Consultez [Cycle de vie des sessions](/fr/sessions/).

@@ -282,12 +282,12 @@
       "other": "%d sous-agents"
     },
     "%d sub-agent has not handed back; suspending stops it.": {
-      "one": "%d sous-agent n'a pas rendu la main ; la suspension l'arrête.",
-      "other": "%d sous-agents n'ont pas rendu la main ; la suspension les arrête."
+      "one": "%d sous-agent n'a pas rendu son compte rendu ; la suspension l'arrête.",
+      "other": "%d sous-agents n'ont pas rendu leur compte rendu ; la suspension les arrête."
     },
     "%d sub-agent will not be handed back.": {
-      "one": "%d sous-agent ne rendra pas la main.",
-      "other": "%d sous-agents ne rendront pas la main."
+      "one": "%d sous-agent ne rendra pas son compte rendu.",
+      "other": "%d sous-agents ne rendront pas leur compte rendu."
     },
     "%d suspended session": {
       "one": "%d session suspendue",
@@ -318,8 +318,8 @@
       "other": "%d éléments non suivis ne seront pas conservés"
     },
     "%d untracked item will stay in the raw checkout": {
-      "one": "%d élément non suivi restera dans la copie de travail brute",
-      "other": "%d éléments non suivis resteront dans la copie de travail brute"
+      "one": "%d élément non suivi restera dans la copie de travail sans isolation",
+      "other": "%d éléments non suivis resteront dans la copie de travail sans isolation"
     },
     "%d waiting": {
       "one": "%d en attente",
@@ -572,7 +572,7 @@
     "Close": "Fermer",
     "Close Window": "Fermer la fenêtre",
     "Close dialog": "Fermer la boîte de dialogue",
-    "Close elicitation": "Fermer la question",
+    "Close elicitation": "Fermer l'élicitation",
     "Close panel": "Fermer le volet",
     "Close this pane": "Fermer ce volet",
     "Closing": "Fermeture",
@@ -623,11 +623,11 @@
     "Copied the code.": "Code copié.",
     "Copy": "Copier",
     "Copy code": "Copier le code",
-    "Copy on write": "Copie à l'écriture",
+    "Copy on write": "Copie sur écriture",
     "Copy session ID": "Copier l'ID de session",
     "Copy the address": "Copier l'adresse",
     "Copy the code": "Copier le code",
-    "Copy-on-write": "Copie à l'écriture",
+    "Copy-on-write": "Copie sur écriture",
     "Could not change notifications: %s": "Impossible de modifier les notifications : %s",
     "Could not copy session ID %s: %s": "Impossible de copier l'ID de session %s : %s",
     "Could not copy the address.": "Impossible de copier l'adresse.",
@@ -886,7 +886,7 @@
     "Load earlier messages": "Charger les messages précédents",
     "Load-balanced across configured primary models.": "Charge répartie entre les modèles principaux configurés.",
     "Loading": "Chargement",
-    "Loading Guardian stats…": "Chargement des statistiques de Guardian…",
+    "Loading Guardian stats…": "Chargement des statistiques du gardien…",
     "Loading Mjolnir…": "Chargement de Mjolnir…",
     "Loading conversation…": "Chargement de la conversation…",
     "Loading delegation choices…": "Chargement des choix de délégation…",
@@ -975,7 +975,7 @@
     "Next ›": "Suivante ›",
     "No": "Non",
     "No GitHub events": "Sans événements GitHub",
-    "No Guardian reviews recorded yet.": "Aucune relecture Guardian enregistrée pour l'instant.",
+    "No Guardian reviews recorded yet.": "Aucune relecture du gardien enregistrée pour l'instant.",
     "No Podman or Docker on this computer. Install one to run sessions in containers here.": "Ni Podman ni Docker sur cet ordinateur. Installez-en un pour exécuter des sessions dans des conteneurs ici.",
     "No additional directories are attached.": "Aucun répertoire supplémentaire n'est attaché.",
     "No archived sessions match this search.": "Aucune session archivée ne correspond à cette recherche.",
@@ -1140,7 +1140,7 @@
     "Quota windows": "Fenêtres de quota",
     "Rate limited": "Débit limité",
     "Rate limited until %s": "Débit limité jusqu'au %s",
-    "Raw checkout is kept in place; untracked files and unsupported Git state do not travel with the snapshot.": "La copie de travail brute reste en place ; les fichiers non suivis et l'état Git non pris en charge ne voyagent pas avec l'instantané.",
+    "Raw checkout is kept in place; untracked files and unsupported Git state do not travel with the snapshot.": "La copie de travail sans isolation reste en place ; les fichiers non suivis et l'état Git non pris en charge ne voyagent pas avec le snapshot.",
     "Read only": "Lecture seule",
     "Read-only": "Lecture seule",
     "Read-write": "Lecture/écriture",
@@ -1309,7 +1309,7 @@
     "Showing %s. Show all files": "Affichage de %s. Afficher tous les fichiers",
     "Sign out": "Se déconnecter",
     "Signing in…": "Connexion…",
-    "Skip": "Ignorer",
+    "Skip": "Passer",
     "Skip large .mj/keep paths that the destination should not copy. Changing this list prepares the move again.": "Ignorer les gros chemins de .mj/keep que la destination ne doit pas copier. Modifier cette liste prépare à nouveau le déplacement.",
     "Skip path": "Ignorer le chemin",
     "Some untracked files could not be read, so their contents cannot be verified before discarding. Suspending requires discarding all untracked files across this session (all repositories and linked worktrees), including files changed or added since this check.": "Certains fichiers non suivis n'ont pas pu être lus, leur contenu ne peut donc pas être vérifié avant leur abandon. La suspension exige d'abandonner tous les fichiers non suivis de cette session (tous les dépôts et arbres de travail liés), y compris les fichiers modifiés ou ajoutés depuis cette vérification.",
@@ -1361,7 +1361,7 @@
       "one": "Sous-agents et relecteurs, %d actif",
       "other": "Sous-agents et relecteurs, %d actifs"
     },
-    "Sub-agents not handed back": "Sous-agents qui n'ont pas rendu la main",
+    "Sub-agents not handed back": "Sous-agents sans compte rendu",
     "Submit": "Envoyer",
     "Subtle effort": "Effort pour les tâches délicates",
     "Subtle model": "Modèle pour les tâches délicates",
@@ -1387,7 +1387,7 @@
     "Sync index": "Synchroniser l'index",
     "Sync started.": "Synchronisation démarrée.",
     "System": "Système",
-    "Tank / Share": "Réservoir / part",
+    "Tank / Share": "Solde / part",
     "Target": "Cible",
     "Target image %s": "Image cible %s",
     "Target the session runs on": "Cible sur laquelle la session s'exécute",
@@ -1469,7 +1469,7 @@
     "This session has not started any sub-agents.": "Cette session n'a lancé aucun sous-agent.",
     "This session has stopped. Its stored history is shown read-only.": "Cette session est arrêtée. Son historique enregistré est affiché en lecture seule.",
     "This session is no longer available, so the action cannot be prepared.": "Cette session n'est plus disponible, l'action ne peut donc pas être préparée.",
-    "This session is no longer in the snapshot.": "Cette session ne figure plus dans l'instantané.",
+    "This session is no longer in the snapshot.": "Cette session ne figure plus dans le snapshot.",
     "This session is not accepting messages right now.": "Cette session n'accepte pas de messages pour le moment.",
     "This session is not live.": "Cette session n'est pas active.",
     "This session is not running, so there is nowhere to open a shell.": "Cette session n'est pas en cours d'exécution, il n'y a donc nulle part où ouvrir un shell.",
@@ -1567,7 +1567,7 @@
     "When the workspace can be retained, applying changed settings requires replacing the container. Otherwise the settings apply the next time a new environment is created.": "Lorsque l'espace de travail peut être conservé, appliquer les paramètres modifiés exige de remplacer le conteneur. Sinon, les paramètres s'appliquent à la prochaine création d'un environnement.",
     "When this session delegates work, its children appear here.": "Quand cette session délègue du travail, ses sessions enfants apparaissent ici.",
     "Where sessions run": "Où s'exécutent les sessions",
-    "While you are away, an agent that asks a question or needs permission is told that you are away and asked to do other useful work first. If it asks the same thing again, the request waits for you.": "Pendant votre absence, un agent qui pose une question ou demande une autorisation apprend que vous êtes absent et est invité à faire d'abord un autre travail utile. S'il redemande la même chose, la demande vous attend.",
+    "While you are away, an agent that asks a question or needs permission is told that you are away and asked to do other useful work first. If it asks the same thing again, the request waits for you.": "Pendant votre absence, un agent qui pose une question ou a besoin d'une autorisation est informé que vous êtes absent et invité à faire d'abord un autre travail utile. S'il redemande la même chose, la demande vous attend.",
     "Withhold GitHub credentials": "Ne pas fournir les identifiants GitHub",
     "Working": "Au travail",
     "Working tree": "Arbre de travail",
@@ -1614,7 +1614,7 @@
     "on pace · safe": "dans le rythme · sûr",
     "over pace": "au-dessus du rythme",
     "p50 %s · avg %s": "p50 %s · moy. %s",
-    "parent": "principale",
+    "parent": "parente",
     "payg": "usage",
     "plan mode": "mode plan",
     "reconnecting…": "reconnexion…",

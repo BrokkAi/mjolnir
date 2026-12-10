@@ -603,7 +603,7 @@ func TestImageBytesReachTheSessionActorAndOversizedPromptsAreRefusedIntact(t *te
 	// Old receipt bytes stay durable during preparation; retry identity and
 	// the different visible draft both survive closing the first composer.
 	composer.setInput("different visible draft")
-	composer.beginSubmission("old-receipt", SubmissionKindPrompt, PromptPayloadWithImage("old image", valid), "Sending…")
+	composer.beginSubmission("old-receipt", SubmissionKindPrompt, PromptPayloadWithImage("old image", valid), pendingSending)
 	composer.unconfirmSubmission("old-receipt", "lost acknowledgement")
 	saved = composer.encodedDraft()
 	composer.restoreDraft(saved)

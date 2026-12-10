@@ -252,14 +252,12 @@ func (w *mailboxReconcileWake) scheduleChildAt(at time.Time, parent, child strin
 }
 
 func (r *RuntimeState) wakeMailboxSessionLocked(owner *runtimeStateOwner, id string) {
-	var result []string
 	if _, ok := owner.indexes.reportParents.Get(id); ok {
-		result = append(result, id)
+		r.mailboxWake.wakeParents(id)
 	}
 	if relation := owner.controller().State.Subagents.GetShared(id); relation != nil {
-		result = append(result, relation.ParentSessionID)
+		r.mailboxWake.wakeChild(relation.ParentSessionID, id)
 	}
-	r.mailboxWake.wakeParents(result...)
 }
 
 func (r *RuntimeState) wakeMailboxChildParent(id string) {
@@ -471,10 +469,11 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 			return nil
 		}
 
+		var changedTargets []string
 		var deliveryTargets []string
 		fullDelivery := false
 		if outbox {
-			reconcileMailboxTargets(ctx, state, stop, store.DrainChangedMailboxTargets())
+			changedTargets = store.DrainChangedMailboxTargets()
 			deliveryTargets, fullDelivery = store.DrainMailboxDeliveryWake()
 			if store.DrainSubagentQuestionsChanged() {
 				state.mailboxWake.wakeQuestions()
@@ -504,6 +503,7 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 				}
 			}
 		}
+		parents = addChangedMailboxReportTargets(state, parents, changedTargets)
 		reconcileMailboxParents(ctx, state, stop, parents)
 		if delivery {
 			sweep.fired()
@@ -568,24 +568,26 @@ func reconcileMailboxParents(ctx context.Context, state *RuntimeState, stop cont
 	}
 }
 
-// Mailbox changes name their target, so unrelated sessions do not trigger
-// report reconciliation.
-func reconcileMailboxTargets(ctx context.Context, state *RuntimeState, stop context.Context, targets []string) {
+// Mailbox and report-source notifications name the session whose own rows
+// changed. Report reconciliation reads a child's rows (and, for an orchestrator
+// child, its children and pending sub-agent reports), so a parent's own inbox
+// or turn updates never require rechecking all of its children; close-hold and
+// worker delegation-queue changes wake the parent directly.
+func addChangedMailboxReportTargets(state *RuntimeState, parents reportTargets, targets []string) reportTargets {
 	if len(targets) == 0 || state == nil || state.ownerField == nil {
-		return
+		return parents
 	}
 	committed, _ := store.WriterCommittedState()
-	parents := withOwner(state, func(owner *runtimeStateOwner) reportTargets {
-		parents := make(reportTargets)
+	return withOwner(state, func(owner *runtimeStateOwner) reportTargets {
 		subagents := owner.controller().State.Subagents
 		if committed != nil {
 			subagents = committed.State.Subagents
 		}
 		for _, id := range targets {
-			if _, ok := owner.indexes.reportParents.Get(id); ok {
-				parents.addFull(id)
-			}
 			if relation := subagents.GetShared(id); relation != nil {
+				if parents == nil {
+					parents = make(reportTargets)
+				}
 				parents.addChild(relation.ParentSessionID, id)
 				if grandparent := subagents.GetShared(relation.ParentSessionID); grandparent != nil {
 					parents.addChild(grandparent.ParentSessionID, relation.ParentSessionID)
@@ -594,7 +596,6 @@ func reconcileMailboxTargets(ctx context.Context, state *RuntimeState, stop cont
 		}
 		return parents
 	})
-	reconcileMailboxParents(ctx, state, stop, parents)
 }
 
 // mailboxBlocking runs work on a blocking task. The first error is the work's

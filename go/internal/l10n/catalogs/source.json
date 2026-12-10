@@ -2971,6 +2971,11 @@
         "internal/chat/chat_remote.go"
       ]
     },
+    "Changing mode…": {
+      "in": [
+        "internal/chat/chat_submissions.go"
+      ]
+    },
     "Changing plan mode…": {
       "in": [
         "internal/chat/chat_remote.go"
@@ -3944,9 +3949,29 @@
         "internal/chat/chat_turn_control.go"
       ]
     },
+    "Delivery unconfirmed": {
+      "in": [
+        "internal/chat/chat_submissions.go"
+      ]
+    },
     "Delivery unconfirmed · Esc reviews queued input": {
       "in": [
         "internal/chat/chat_turn_control.go"
+      ]
+    },
+    "Delivery unconfirmed: %s": {
+      "in": [
+        "internal/chat/chat_submissions.go"
+      ]
+    },
+    "Delivery unconfirmed: checking queued prompt": {
+      "in": [
+        "internal/chat/chat_submissions.go"
+      ]
+    },
+    "Delivery unconfirmed: image preparation failed: %s": {
+      "in": [
+        "internal/chat/chat_submissions.go"
       ]
     },
     "Delivery unconfirmed: preparing images…": {
@@ -7154,6 +7179,11 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
+    "Queued": {
+      "in": [
+        "internal/chat/chat_submissions.go"
+      ]
+    },
     "Queued prompt has unsupported attachments and cannot be edited": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -8289,7 +8319,8 @@
     },
     "Sending answer…": {
       "in": [
-        "internal/chat/chat_remote.go"
+        "internal/chat/chat_remote.go",
+        "internal/chat/chat_submissions.go"
       ]
     },
     "Sending earlier reply…": {
@@ -8309,6 +8340,7 @@
     },
     "Sending…": {
       "in": [
+        "internal/chat/chat_submissions.go",
         "internal/tui/priority_cards.go"
       ]
     },
