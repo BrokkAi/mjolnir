@@ -16,14 +16,16 @@ This plan is the critical path for three other plans running in parallel: their 
 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/66414dddf1921dc29a7ef9093860ef1b/recon.md`, not checked in) and the parent's artifact checks; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/1285b37b007a2bf3321e0f89ee21c094/findings.md` of that session's clone).
-- [ ] Milestone 1: managed Node.js on Windows (zip archive, cache root from the passed environment, npm through `node.exe`), with Windows test fixtures and native runs.
-- [ ] Milestone 2: Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
+- [x] (2026-12-11) Milestone 1: Windows Node zip installation, cache roots from the passed environment and npm through `node.exe`; Windows Node fixtures and zip rejection test passed on minastirith.
+- [ ] Milestone 2 (including Windows session-creation preparation and space probe): Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
 - [ ] Milestone 3: Kimi Code, Grok and native Muse from pinned Windows artifacts.
-- [ ] Milestone 4: managed preparation for worker upgrade on Windows (un-stub `PrepareManagedHarness`, remove the two upgrade skips, Windows space probe). Starts only after the upgrade track's Milestone 2 is on `master`.
+- [ ] Milestone 4: managed preparation for worker upgrade on Windows (remove the upgrade-path skip and add its Windows space probe). Starts only after the upgrade track's Milestone 2 is on `master`.
 - [ ] Milestone 5: Claude stripped-credentials check ported to Windows and run.
 
 
 ## Surprises & Discoveries
+
+- The existing cache-root API accepted only XDG/HOME strings, so it could not honor the supplied Windows environment; all callers now pass their environment map, including the account quota lookup.
 
 - Observation: every harness Mjolnir manages publishes a Windows x64 build at its pinned version, so no harness needs the host-installed launch.
   Evidence (parent, 2026-12-10, plain HTTPS requests): `https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-1.0.89-windows-x86_64.exe.zst` returned 200 (`windows-x86_64` without `.exe` returned 404); `https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-x86-windows.exe` returned 206 (`x86-windows` without `.exe` returned 404); the Kimi Code 2.6.3, OpenCode 2.2.7 and Antigravity 1.5.16 GitHub releases list win32 x64 archives; `https://nodejs.org/dist/v24.22.1/SHASUMS256.txt` lists `d2046d28c2c3dcd211ac5145c0bf30e2047ef9dfb306693c8c6e2eccd8b95fa5  node-v24.22.1-win-x64.zip`.
@@ -35,6 +37,9 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Decision Log
+
+- Decision: extend ownership to all cache-root callers and their tests, including `accounts/quota_harness.go`; both cache-root functions take the passed environment map. The parent approved this on 2026-12-10.
+- Decision: move the session-creation managed-preparation implementation, its Windows skip removal, and its free-space probe from Milestone 4 to Milestone 2. Milestone 4 retains only the upgrade-path skip and probe, after the upgrade track's Milestone 2. Use the tools track's path helpers and the existing Windows worker command wrapper. The parent approved this advisor recommendation on 2026-12-10.
 
 - Decision: on a Windows SSH target the managed installation is the only way a harness starts. Delete the host-`PATH` launch (`core.WindowsAmbientLaunch`, the Windows branch of `worker.prepareWindowsLaunch`) and add no "use the host's bridge if compatible" check.
   Rationale: the repository owner decided that supporting both host-installed and Mjolnir-owned bridges is not acceptable ("one mechanism per job" in `AGENTS.md`). The bridges are the programs the worker speaks the Agent Client Protocol with, and their behavior is verified only at the pinned versions.
@@ -173,6 +178,8 @@ The installer is designed to be rerun: a failed or cancelled install leaves no p
 
 
 ## Artifacts and Notes
+
+- Milestone 1: `TestMissingNodeIsDownloadedVerifiedAndPrependedOnce`, `TestManagedNodeChecksumFailureNeverPublishesAnInstall`, `TestConcurrentFirstUsePublishesOneManagedNodeInstall`, `TestNodeZipRejectsUnsafeEntries`, and `TestManagedCacheRootWindowsEnvironment` passed natively on minastirith. The unsafe zip cases all failed before rejection checks were added.
 
 Record here the provider-variable values chosen in Milestone 2, the longest installed path, the Windows artifact SHA-256 values used in Milestone 3, the network-isolation method of Milestone 5, and short transcripts of the live acceptance runs.
 

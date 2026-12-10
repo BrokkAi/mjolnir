@@ -4,12 +4,14 @@ package harnessinstall
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -31,6 +33,18 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 )
+
+func TestMain(m *testing.M) {
+	if os.Getenv("MJ_TEST_FAKE_NODE") == "1" {
+		if len(os.Args) > 1 && os.Args[1] == "--version" {
+			fmt.Println("v" + core.NodeVersion)
+		} else {
+			fmt.Println("12.0.0")
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 // This package's tests choose the baked harness root themselves (Rust's
 // cfg(test) in baked_harness_store_root).
@@ -116,11 +130,8 @@ ln -s '%[2]s' "$cli"
 // no artifact yet.
 func harnessTestCurrentNodePlatform(t *testing.T) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("#1792: the pinned runtimes have no Windows artifact; managed harness installation is Unix only")
-	}
 	switch harnessPlatformKey() {
-	case "linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64":
+	case "linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64", "windows-x86_64":
 		return harnessPlatformKey()
 	}
 	t.Fatalf("managed Node.js test has no artifact for %s", harnessPlatformKey())
@@ -130,6 +141,8 @@ func harnessTestCurrentNodePlatform(t *testing.T) string {
 func harnessTestEnvironmentTarget(t *testing.T) string {
 	t.Helper()
 	switch harnessTestCurrentNodePlatform(t) {
+	case "windows-x86_64":
+		return "win-x64"
 	case "linux-x86_64":
 		return "linux-x64"
 	case "linux-aarch64":
@@ -214,6 +227,44 @@ func harnessTestFakeNodeArchive(t *testing.T, root string, filler int) (string, 
 	target := harnessTestEnvironmentTarget(t)
 	archive := filepath.Join(root, fmt.Sprintf("node-v%s-%s.tar.gz", core.NodeVersion, target))
 	folder := fmt.Sprintf("node-v%s-%s", core.NodeVersion, target)
+	if runtime.GOOS == "windows" {
+		archive = filepath.Join(root, folder+".zip")
+		f, err := os.Create(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		z := zip.NewWriter(f)
+		entry, err := z.Create(folder + "/node.exe")
+		if err != nil {
+			t.Fatal(err)
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		source, err := os.Open(exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.Copy(entry, source); err != nil {
+			t.Fatal(err)
+		}
+		source.Close()
+		for _, name := range []string{"npm-cli.js", "npx-cli.js"} {
+			if _, err := z.Create(folder + "/node_modules/npm/bin/" + name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		metadata := harnessTestMetadata(t, nodeRuntimeJSON)
+		harnessTestPlatform(t, metadata)["sha256"] = harnessTestSHA(t, archive)
+		return archive, metadata
+	}
 	// The installer runs `node`, `npm` and `npx` as soon as it has unpacked
 	// them, and no test may exec a file its own process has just written:
 	// see `install_fake_command` on ETXTBSY. So every program in the archive
@@ -266,7 +317,7 @@ func harnessTestFakeNodeServer(t *testing.T, archive, root string) (string, map[
 		t.Fatal(err)
 	}
 	mirror := harnessTestArtifactServer(t, body)
-	return tools, map[string]string{"PATH": tools, "NODEJS_ORG_MIRROR": mirror}
+	return tools, map[string]string{"PATH": tools, "NODEJS_ORG_MIRROR": mirror, "MJ_TEST_FAKE_NODE": "1", "SystemRoot": os.Getenv("SystemRoot")}
 }
 
 func harnessTestRunShell(t *testing.T, path string) core.ProcessOutput {
@@ -785,7 +836,7 @@ func TestManagedNativeMuseRunsThePinnedBinaryWithAcpArgs(t *testing.T) {
 	skipHarnessInstallOnWindows(t)
 	temp := t.TempDir()
 	cacheHome := filepath.Join(temp, "cache")
-	cache, err := core.ManagedHarnessCacheRoot(cacheHome, "")
+	cache, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": cacheHome, "LocalAppData": cacheHome})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -816,7 +867,7 @@ func TestAnOlderContainerClaudeBridgeSelectsTheManagedPinWithoutReplacingIt(t *t
 	skipHarnessInstallOnWindows(t)
 	temp := t.TempDir()
 	cacheHome := filepath.Join(temp, "cache")
-	cache, err := core.ManagedHarnessCacheRoot(cacheHome, "")
+	cache, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": cacheHome, "LocalAppData": cacheHome})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -872,7 +923,7 @@ func TestAnUnspawnableAmbientBridgeSelectsTheManagedPin(t *testing.T) {
 	skipHarnessInstallOnWindows(t)
 	temp := t.TempDir()
 	cacheHome := filepath.Join(temp, "cache")
-	cache, err := core.ManagedHarnessCacheRoot(cacheHome, "")
+	cache, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": cacheHome, "LocalAppData": cacheHome})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1122,7 +1173,6 @@ func TestDshDoesNotReuseNode22ForItsPinnedNpmPackage(t *testing.T) {
 }
 
 func TestMissingNodeIsDownloadedVerifiedAndPrependedOnce(t *testing.T) {
-	skipHarnessInstallOnWindows(t)
 	temp := t.TempDir()
 	archive, metadata := harnessTestFakeNodeArchive(t, temp, 0)
 	_, environment := harnessTestFakeNodeServer(t, archive, temp)
@@ -1140,12 +1190,16 @@ func TestMissingNodeIsDownloadedVerifiedAndPrependedOnce(t *testing.T) {
 	if filepath.Base(install) != fmt.Sprintf("node-v%s-%s", core.NodeVersion, harnessTestEnvironmentTarget(t)) {
 		t.Fatalf("install %q", install)
 	}
-	for _, name := range []string{"node", "npm", "npx"} {
-		if info, err := os.Stat(filepath.Join(install, "bin", name)); err != nil || !info.Mode().IsRegular() {
+	names := []string{"node", "npm", "npx"}
+	if nodeExecutableName() == "node.exe" {
+		names = []string{"node.exe", "node_modules/npm/bin/npm-cli.js", "node_modules/npm/bin/npx-cli.js"}
+	}
+	for _, name := range names {
+		if info, err := os.Stat(filepath.Join(nodeBinDir(install), name)); err != nil || !info.Mode().IsRegular() {
 			t.Fatalf("%s missing: %v", name, err)
 		}
 	}
-	if first := filepath.SplitList(environment["PATH"])[0]; first != filepath.Join(install, "bin") {
+	if first := filepath.SplitList(environment["PATH"])[0]; first != nodeBinDir(install) {
 		t.Fatalf("PATH starts with %q", first)
 	}
 	runtime.Release()
@@ -1353,7 +1407,6 @@ func TestCorruptCachedNodeIsRepairedFromTheVerifiedArchive(t *testing.T) {
 }
 
 func TestManagedNodeChecksumFailureNeverPublishesAnInstall(t *testing.T) {
-	skipHarnessInstallOnWindows(t)
 	temp := t.TempDir()
 	archive, metadata := harnessTestFakeNodeArchive(t, temp, 0)
 	_, environment := harnessTestFakeNodeServer(t, archive, temp)
@@ -1377,7 +1430,6 @@ func TestManagedNodeChecksumFailureNeverPublishesAnInstall(t *testing.T) {
 }
 
 func TestConcurrentFirstUsePublishesOneManagedNodeInstall(t *testing.T) {
-	skipHarnessInstallOnWindows(t)
 	temp := t.TempDir()
 	archive, metadata := harnessTestFakeNodeArchive(t, temp, 0)
 	_, environment := harnessTestFakeNodeServer(t, archive, temp)
@@ -2606,7 +2658,7 @@ func TestBakedNodeReceiptAndPathSkipSubprocessesAndWrites(t *testing.T) {
 		}
 	}
 	environment["XDG_CACHE_HOME"] = filepath.Join(root, "writable")
-	cachedRoot, err := core.ManagedNodeCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
+	cachedRoot, err := core.ManagedNodeCacheRoot(environment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2705,4 +2757,63 @@ func TestResolvedInstallRootFollowsSymlinksAndRefusesMissingPaths(t *testing.T) 
 	if got := resolvedInstallRoot(filepath.Join(root, "missing")); got != "" {
 		t.Fatalf("missing install resolved to %q, want none", got)
 	}
+}
+
+func TestNodeZipRejectsUnsafeEntries(t *testing.T) {
+	for _, name := range []string{"../escape", "/absolute", "C:/drive", `folder/../escape`, `folder\escape`} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			archive := filepath.Join(dir, "node.zip")
+			file, err := os.Create(archive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			z := zip.NewWriter(file)
+			if _, err := z.Create("node/"); err != nil {
+				t.Fatal(err)
+			}
+			entry, err := z.Create(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := entry.Write([]byte("bad")); err != nil {
+				t.Fatal(err)
+			}
+			if err := z.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := extractNodeZip(context.Background(), archive, filepath.Join(dir, "out"), "node"); err == nil {
+				t.Fatal("accepted unsafe entry")
+			}
+		})
+	}
+	t.Run("symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		archive := filepath.Join(dir, "node.zip")
+		file, err := os.Create(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		z := zip.NewWriter(file)
+		if _, err := z.Create("node/"); err != nil {
+			t.Fatal(err)
+		}
+		h := &zip.FileHeader{Name: "node/link"}
+		h.SetMode(os.ModeSymlink | 0777)
+		if _, err := z.CreateHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := extractNodeZip(context.Background(), archive, filepath.Join(dir, "out"), "node"); err == nil {
+			t.Fatal("accepted symlink")
+		}
+	})
 }

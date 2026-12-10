@@ -6,6 +6,7 @@ package harnessinstall
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bufio"
 	"compress/gzip"
 	"context"
@@ -731,7 +732,7 @@ func resolveAt(root string, harness core.HarnessKind, executionPolicy core.Execu
 // login shell; the caller already merged the login environment into
 // environment.
 func resolveWithEnvironment(ctx context.Context, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, environment map[string]string) (*ManagedHarness, error) {
-	root, cacheErr := core.ManagedHarnessCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
+	root, cacheErr := core.ManagedHarnessCacheRoot(environment)
 	if cacheErr == nil {
 		return resolveAtAsync(ctx, root, harness, executionPolicy, environment)
 	}
@@ -1250,7 +1251,7 @@ func installNpm(ctx context.Context, staging string, packageJSON, packageLock []
 	defer os.RemoveAll(npmCache)
 	npmEnvironment := maps2Clone(environment)
 	npmEnvironment["npm_config_cache"] = npmCache
-	command := harnessCommand("npm", []string{"ci", "--omit=dev", "--no-audit", "--no-fund", "--cache", npmCache}, npmEnvironment)
+	command := npmCommand([]string{"ci", "--omit=dev", "--no-audit", "--no-fund", "--cache", npmCache}, npmEnvironment)
 	command.Dir = staging
 	if err := runBoundedCommandChecked(ctx, command, "install exact managed npm harness", managedInstallTimeout); err != nil {
 		return err
@@ -1263,7 +1264,7 @@ func installNpm(ctx context.Context, staging string, packageJSON, packageLock []
 // script is only a warning, so report it before probing the CLI, which may
 // still be the package's "not installed" stub.
 func verifyInstallScriptsRan(ctx context.Context, staging string, harness core.HarnessKind, environment map[string]string) error {
-	command := harnessCommand("npm", []string{"install-scripts", "ls", "--json"}, environment)
+	command := npmCommand([]string{"install-scripts", "ls", "--json"}, environment)
 	command.Dir = staging
 	output, err := core.RunBounded(ctx, command, 1024*1024, harnessCommandTimeout)
 	if err != nil {
@@ -1816,7 +1817,7 @@ func EnsureMiseRuntime(ctx context.Context, environment map[string]string) (stri
 	if err != nil {
 		return "", err
 	}
-	cacheRoot, err := core.ManagedHarnessCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
+	cacheRoot, err := core.ManagedHarnessCacheRoot(environment)
 	if err != nil {
 		return "", err
 	}
@@ -1967,10 +1968,10 @@ func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]stri
 			}
 		}
 	}
-	if systemNodeIsCompatibleWithMaximum(ctx, environment, minimumVersion, maximumMajorExclusive, excludedMajor) {
+	if runtime.GOOS != "windows" && systemNodeIsCompatibleWithMaximum(ctx, environment, minimumVersion, maximumMajorExclusive, excludedMajor) {
 		return nil, nil
 	}
-	root, cacheErr := core.ManagedNodeCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
+	root, cacheErr := core.ManagedNodeCacheRoot(environment)
 	if cacheErr != nil {
 		if hasBaked {
 			usable, err := bakedNodeIsUsable(baked, minimumVersion, metadata)
@@ -2089,7 +2090,7 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 	}
 	installLock.Drop()
 
-	if err := prependPath(environment, filepath.Join(install, "bin")); err != nil {
+	if err := prependPath(environment, nodeBinDir(install)); err != nil {
 		lease.Drop()
 		return nil, err
 	}
@@ -2314,9 +2315,13 @@ func managedNodeHealth(ctx context.Context, install string, environment map[stri
 	if !info.IsDir() {
 		return ManagedNodeHealth{Kind: ManagedNodeHealthUnusable, Reason: fmt.Sprintf("%s is not a directory", install)}, nil
 	}
-	bin := filepath.Join(install, "bin")
-	for _, name := range []string{"node", "npm", "npx"} {
-		if path := filepath.Join(bin, name); !EntrypointIsExecutable(path) {
+	bin := nodeBinDir(install)
+	names := []string{"node", "npm", "npx"}
+	if runtime.GOOS == "windows" {
+		names = []string{"node.exe", "node_modules/npm/bin/npm-cli.js", "node_modules/npm/bin/npx-cli.js"}
+	}
+	for _, name := range names {
+		if path := filepath.Join(bin, name); !nodeRuntimeFileExists(path) {
 			return ManagedNodeHealth{Kind: ManagedNodeHealthUnusable, Reason: fmt.Sprintf("%s is missing or not executable", path)}, nil
 		}
 	}
@@ -2324,7 +2329,7 @@ func managedNodeHealth(ctx context.Context, install string, environment map[stri
 	if err := prependPath(probeEnvironment, bin); err != nil {
 		return ManagedNodeHealth{}, err
 	}
-	output, err := boundedEnvOutput(ctx, filepath.Join(bin, "node"), []string{"--version"}, probeEnvironment)
+	output, err := boundedEnvOutput(ctx, filepath.Join(bin, nodeExecutableName()), []string{"--version"}, probeEnvironment)
 	if err != nil {
 		// A probe cut short by cancellation says nothing about the install,
 		// which the caller would otherwise remove.
@@ -2341,7 +2346,13 @@ func managedNodeHealth(ctx context.Context, install string, environment map[stri
 		return ManagedNodeHealth{Kind: ManagedNodeHealthUnusable, Reason: fmt.Sprintf("node reports unsupported version %s", debugString(version))}, nil
 	}
 	for _, name := range []string{"npm", "npx"} {
-		output, err := boundedEnvOutput(ctx, filepath.Join(bin, name), []string{"--version"}, probeEnvironment)
+		program := filepath.Join(bin, name)
+		args := []string{"--version"}
+		if runtime.GOOS == "windows" {
+			program = filepath.Join(bin, "node.exe")
+			args = append([]string{filepath.Join(bin, "node_modules", "npm", "bin", name+"-cli.js")}, args...)
+		}
+		output, err := boundedEnvOutput(ctx, program, args, probeEnvironment)
 		if err != nil {
 			if core.IsPreparationCancelled(err) {
 				return ManagedNodeHealth{}, err
@@ -2414,12 +2425,62 @@ func boundedCommandOutput(ctx context.Context, command *exec.Cmd) (*core.Process
 	return &output, nil
 }
 
+func nodeBinDir(install string) string {
+	if runtime.GOOS == "windows" {
+		return install
+	}
+	return filepath.Join(install, "bin")
+}
+func nodeExecutableName() string {
+	if runtime.GOOS == "windows" {
+		return "node.exe"
+	}
+	return "node"
+}
+func nodeRuntimeFileExists(path string) bool {
+	if runtime.GOOS == "windows" {
+		info, err := os.Stat(path)
+		return err == nil && info.Mode().IsRegular()
+	}
+	return EntrypointIsExecutable(path)
+}
+func npmCommand(args []string, environment map[string]string) *exec.Cmd {
+	if runtime.GOOS == "windows" {
+		path, _ := environmentPath(environment)
+		node, _ := FindExecutableOnPath("node.exe", path, true)
+		return harnessCommand(node, append([]string{filepath.Join(filepath.Dir(node), "node_modules", "npm", "bin", "npm-cli.js")}, args...), environment)
+	}
+	return harnessCommand("npm", args, environment)
+}
+func environmentPath(environment map[string]string) (string, bool) {
+	if path, ok := environment["PATH"]; ok {
+		return path, true
+	}
+	if runtime.GOOS == "windows" {
+		for key, value := range environment {
+			if strings.EqualFold(key, "PATH") {
+				return value, true
+			}
+		}
+	}
+	return "", false
+}
+
 func prependPath(environment map[string]string, bin string) error {
 	var existing []string
-	if path, ok := environment["PATH"]; ok {
+	if path, ok := environmentPath(environment); ok {
 		existing = filepath.SplitList(path)
 	}
 	if len(existing) > 0 && filepath.Clean(existing[0]) == filepath.Clean(bin) {
+		if runtime.GOOS != "windows" {
+			return nil
+		}
+		for key := range environment {
+			if key != "PATH" && strings.EqualFold(key, "PATH") {
+				delete(environment, key)
+			}
+		}
+		environment["PATH"] = strings.Join(existing, string(os.PathListSeparator))
 		return nil
 	}
 	for _, entry := range append([]string{bin}, existing...) {
@@ -2430,6 +2491,13 @@ func prependPath(environment map[string]string, bin string) error {
 	path := strings.Join(append([]string{bin}, existing...), string(os.PathListSeparator))
 	if !utf8.ValidString(path) {
 		return errors.New("managed Node.js PATH is not UTF-8")
+	}
+	if runtime.GOOS == "windows" {
+		for key := range environment {
+			if key != "PATH" && strings.EqualFold(key, "PATH") {
+				delete(environment, key)
+			}
+		}
 	}
 	environment["PATH"] = path
 	return nil
@@ -2526,9 +2594,74 @@ func harnessUnpackIn(reader io.Reader, header *tar.Header, destination string) e
 	return harnessUnpackFile(reader, header, path)
 }
 
-// extractNodeArchive unpacks entry by entry (what tar's unpack does) so
-// cancellation can stop it between entries; see extractArchiveFile.
+type cancellationReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r cancellationReader) Read(p []byte) (int, error) {
+	if r.ctx.Err() != nil {
+		return 0, core.PreparationCancelled{}
+	}
+	return r.reader.Read(p)
+}
+
+// extractNodeZip rejects paths and links that could escape the staging directory.
+func extractNodeZip(cancellation context.Context, archive, destination, folder string) error {
+	z, err := zip.OpenReader(archive)
+	if err != nil {
+		return err
+	}
+	defer z.Close()
+	for index, entry := range z.File {
+		nodeExtractionEntryReached(destination, index)
+		if cancellation.Err() != nil {
+			return core.PreparationCancelled{}
+		}
+		name := entry.Name
+		if strings.HasPrefix(name, "/") || strings.ContainsAny(name, `\:`) || slices.Contains(strings.Split(name, "/"), "..") || (entry.Mode()&os.ModeSymlink != 0) || (!entry.FileInfo().IsDir() && !entry.Mode().IsRegular()) {
+			return fmt.Errorf("unsafe Node.js zip entry %q", name)
+		}
+		path := filepath.Join(destination, filepath.FromSlash(name))
+		if entry.FileInfo().IsDir() {
+			if err := os.MkdirAll(path, 0777); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0777); err != nil {
+			return err
+		}
+		src, err := entry.Open()
+		if err != nil {
+			return err
+		}
+		dst, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0666)
+		if err != nil {
+			src.Close()
+			return err
+		}
+		_, copyErr := io.Copy(dst, cancellationReader{cancellation, src})
+		closeErr := dst.Close()
+		src.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+	if info, err := os.Stat(filepath.Join(destination, folder)); err != nil || !info.IsDir() {
+		return fmt.Errorf("Node.js archive did not extract the expected directory %s", folder)
+	}
+	return nil
+}
+
+// extractNodeArchive checks cancellation while unpacking.
 func extractNodeArchive(cancellation context.Context, archive, destination, folder string) error {
+	if strings.HasSuffix(archive, ".zip") {
+		return extractNodeZip(cancellation, archive, destination, folder)
+	}
 	archiveFile, err := os.Open(archive)
 	if err != nil {
 		return fmt.Errorf("open Node.js archive %s: %w", archive, err)

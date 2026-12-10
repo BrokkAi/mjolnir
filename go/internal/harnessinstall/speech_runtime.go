@@ -133,7 +133,7 @@ func SpeechRuntimeDownloadBytes() (uint64, error) {
 }
 
 func speechRoot(environment map[string]string) (string, error) {
-	cacheRoot, err := core.ManagedHarnessCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
+	cacheRoot, err := core.ManagedHarnessCacheRoot(environment)
 	if err != nil {
 		return "", err
 	}

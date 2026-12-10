@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -142,12 +143,15 @@ func TestDshFallbackRecognizesShipped070Script(t *testing.T) {
 }
 
 func TestManagedCacheRootPrefersXdgAndFallsBackWhenItIsEmpty(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX cache layout")
+	}
 	// `TempDir` is absolute on every target; a hardcoded Unix-style
 	// `/custom-cache` is relative on Windows and trips the absolute-path
 	// guard the function promises on all platforms.
 	xdg := filepath.Join(os.TempDir(), "mj-xdg-cache")
 	home := filepath.Join(os.TempDir(), "mj-home")
-	xdgRoot, err := ManagedHarnessCacheRoot(xdg, home)
+	xdgRoot, err := ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": xdg, "HOME": home, "LocalAppData": xdg})
 	if err != nil {
 		t.Fatalf("absolute XDG cache root: %v", err)
 	}
@@ -155,14 +159,14 @@ func TestManagedCacheRootPrefersXdgAndFallsBackWhenItIsEmpty(t *testing.T) {
 		t.Fatalf("%q, want %q", xdgRoot, want)
 	}
 
-	homeRoot, err := ManagedHarnessCacheRoot("", home)
+	homeRoot, err := ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": "", "HOME": home, "LocalAppData": ""})
 	if err != nil {
 		t.Fatalf("HOME fallback: %v", err)
 	}
 	if want := filepath.Join(home, ".cache", managedRuntimesDir, managedHarnessesDir); homeRoot != want {
 		t.Fatalf("%q, want %q", homeRoot, want)
 	}
-	nodeRoot, err := ManagedNodeCacheRoot(xdg, home)
+	nodeRoot, err := ManagedNodeCacheRoot(map[string]string{"XDG_CACHE_HOME": xdg, "HOME": home, "LocalAppData": xdg})
 	if err != nil {
 		t.Fatalf("managed Node cache root: %v", err)
 	}
@@ -170,7 +174,7 @@ func TestManagedCacheRootPrefersXdgAndFallsBackWhenItIsEmpty(t *testing.T) {
 		t.Fatalf("%q, want %q", nodeRoot, want)
 	}
 
-	if _, err := ManagedHarnessCacheRoot("relative-cache", home); err == nil {
+	if _, err := ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": "relative-cache", "HOME": home, "LocalAppData": "relative-cache"}); err == nil {
 		t.Fatal("a relative XDG cache root stays rejected on every target")
 	}
 }
@@ -200,5 +204,27 @@ func TestManagedManifestRejectsADifferentInstallID(t *testing.T) {
 	matches, err = ManagedHarnessManifestMatches(install, HarnessKindCodex, "other-install")
 	if err != nil || matches {
 		t.Fatalf("different install id: %v %v", matches, err)
+	}
+}
+
+func TestManagedCacheRootWindowsEnvironment(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows cache layout")
+	}
+	root := t.TempDir()
+	environment := map[string]string{"localappdata": root, "XDG_CACHE_HOME": "ignored"}
+	harness, err := ManagedHarnessCacheRoot(environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(root, managedRuntimesDir, managedHarnessesDir); harness != want {
+		t.Fatalf("got %q, want %q", harness, want)
+	}
+	node, err := ManagedNodeCacheRoot(environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(root, managedRuntimesDir, managedNodeDir); node != want {
+		t.Fatalf("got %q, want %q", node, want)
 	}
 }

@@ -76,7 +76,7 @@ func TestPinnedCLIComesFromTheSameManagedInstallAsTheBridge(t *testing.T) {
 	}
 	acpWriteTools(tools)
 	xdgCache := filepath.Join(root, "cache")
-	cacheRoot, err := core.ManagedHarnessCacheRoot(xdgCache, root)
+	cacheRoot, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": xdgCache, "HOME": root, "LocalAppData": xdgCache})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestSignInUsesTheTerminalEnvironmentWithoutStartingTheAccountShell(t *testi
 		acpWriteScript(tools, name, body)
 	}
 	cache := filepath.Join(directory, "cache")
-	cacheRoot, err := core.ManagedHarnessCacheRoot(cache, ambientHome)
+	cacheRoot, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": cache, "HOME": ambientHome, "LocalAppData": cache})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestHeadlessDaemonLoginStreamsCodexDeviceAuth(t *testing.T) {
 	}
 	acpWriteTools(tools)
 	cache := filepath.Join(root, "cache")
-	cacheRoot, err := core.ManagedHarnessCacheRoot(cache, root)
+	cacheRoot, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": cache, "HOME": root, "LocalAppData": cache})
 	if err != nil {
 		t.Fatal(err)
 	}

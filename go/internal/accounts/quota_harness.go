@@ -215,7 +215,7 @@ func PrepareManaged(ctx context.Context, requests []QuotaRefreshRequest) []Manag
 			candidate = quotaHarnessCandidate{environment: environment}
 			search = searchEnvironment(environment)
 		}
-		root, err := core.ManagedHarnessCacheRoot(search["XDG_CACHE_HOME"], search["HOME"])
+		root, err := core.ManagedHarnessCacheRoot(search)
 		if err != nil {
 			failures = append(failures, ManagedPreparationFailure{Harness: request.Harness, Err: err})
 			continue
