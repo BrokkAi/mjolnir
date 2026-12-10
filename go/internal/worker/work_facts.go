@@ -18,7 +18,24 @@
 // runs on) are the descendants of this worker that already existed when the
 // harness session was configured, and Mjolnir's own commands are processes
 // of its own executable. A descendant that started after that moment was
-// started by the agent, even when it runs the very node the bridge runs on.
+// started by the agent, even when it runs the very node the bridge runs on
+// — with one exception the scan proves per process, parent first from the
+// worker: a process whose parent is harness-owned is the harness's own when
+// its executable is one of the harness's declared lazy helpers from this
+// launch's managed install root (a helper the harness spawns lazily, on
+// its first tool call — never any other installed binary, which an agent
+// shell can itself exec; the proof needs the kernel's own executable
+// path, so it is inactive where the reader has none — macOS, whose ps
+// word is a hint the shell can rewrite). Ownership is per process, never a
+// subtree: a child of a harness-owned process matching neither proof
+// — the agent's shell under the harness — is work, and so are its
+// descendants. Uncertainty (the install root unknown, no declared helper
+// set, a start within the resolution) always
+// reports the process. The worker itself owns nothing this way: processes
+// orphaned onto it stay reported. A process whose exit is confirmed when
+// its identity is re-read for the survivors has exited since the table was
+// read and is not running, so it is dropped rather than reported with an
+// empty command; any other unreadable identity keeps it reported.
 //
 // Names that collide with other mj-worker modules carry this module's
 // prefix: WorkFactsCapture (Rust capture) and WorkFactsMarker (Rust
@@ -59,10 +76,13 @@ type WorkObserver struct {
 	Directory string
 	// Git is the Git program. Only a test names another than "git".
 	Git string
-	// HarnessReadyMs is epoch milliseconds at which the harness session was
-	// last configured, or 0 while no configured harness exists. The relay
-	// writes it.
-	HarnessReadyMs *atomic.Int64
+	// HarnessLaunch is the current harness launch — when its session was
+	// configured and, for a managed launch, its install root and declared
+	// lazy helpers — or nil while no harness is configured. One immutable
+	// record behind one atomic: the relay stores a new one on every
+	// (re)configuration, and the scan loads it once, so readiness and
+	// provenance always judge the same launch.
+	HarnessLaunch *atomic.Pointer[harnessLaunchRecord]
 	// Children are the processes this worker has started to collect facts
 	// (its Git reads), whichever request started them, while they run.
 	// Shared by every connection's copy of the observer, so a scan for one
@@ -73,6 +93,20 @@ type WorkObserver struct {
 // ObserverChildren is the registry of the observer's own subprocesses; the
 // core owns it, because the sub-agent spawn reads the worktree through it too.
 type ObserverChildren = core.ObserverChildren
+
+// harnessLaunchRecord is one harness launch: ReadyMs is epoch
+// milliseconds at which its session was configured, Root its managed
+// install root ("" for a launch Mjolnir did not manage, which leaves the
+// provenance proof inactive) and Helpers the declared lazy-helper
+// executable base names inside Root (see core.HarnessPin.LazyHelpers).
+// Stored immutably behind one atomic in the relay; a scan loads the one
+// record current when it starts and derives readiness, root and helpers
+// from it, so a restart mid-scan cannot pair two launches' state.
+type harnessLaunchRecord struct {
+	ReadyMs int64
+	Root    string
+	Helpers []string
+}
 
 // ProcRow is one process as the platform reader sees it. Cheap fields only;
 // the text of the command line and the start identity are read for the
@@ -104,9 +138,21 @@ const (
 
 type Described struct {
 	// Command is the raw command line; arguments separated by one space.
-	Command  string
-	Exe      *string
-	Identity string
+	Command string
+	Exe     *string
+	// ExeAuthoritative is whether Exe is the OS-reported executable path
+	// (Linux /proc exe link), as opposed to a path guessed from listing
+	// text. Provenance requires it: the proof needs a kernel-owned path,
+	// which macOS has none of without libproc, so there it is always
+	// false and the provenance exception never applies.
+	ExeAuthoritative bool
+	Identity         string
+	// Gone is whether the reader confirmed the process exited after the
+	// table read (Linux: stat unreadable with ENOENT/ESRCH, or now a
+	// zombie; macOS: kill(pid, 0) reports ESRCH). An identity that fails
+	// to re-read for any other reason leaves Gone false: the process is
+	// kept reported rather than guessed gone.
+	Gone bool
 }
 
 type ScanContext struct {
@@ -114,6 +160,14 @@ type ScanContext struct {
 	// HarnessAgeMs is the age of the harness's configured session in ms;
 	// nil before it exists.
 	HarnessAgeMs *int64
+	// HarnessRoot is this launch's managed harness install root; "" while
+	// the launch names none, which leaves the provenance exception
+	// inactive.
+	HarnessRoot string
+	// HarnessHelpers are the declared lazy-helper executable base names
+	// for this launch's harness; a process joins the provenance proof
+	// only when its executable's base name is one of them.
+	HarnessHelpers []string
 	// ResolutionMs is the resolution of the ages in the table
 	// (ProcessTable.ResolutionMs).
 	ResolutionMs int64
@@ -155,6 +209,23 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 		pending = append(pending, pid)
 	}
 	descend(own, pending)
+	rowByPid := make(map[uint32]*ProcRow, len(rows))
+	for index := range rows {
+		rowByPid[rows[index].Pid] = &rows[index]
+	}
+	// One describe per survivor: the ownership closure below and the work
+	// loop both read a process, and a second read could disagree with the
+	// first about one that is exiting.
+	describedByPid := map[uint32]Described{}
+	describeCached := func(row *ProcRow) Described {
+		if described, seen := describedByPid[row.Pid]; seen {
+			return described
+		}
+		described := describe(row)
+		describedByPid[row.Pid] = described
+		return described
+	}
+	harnessOwned := workFactsHarnessOwned(rows, rowByPid, children, tree, own, scan, describeCached)
 	type workItem struct {
 		row       *ProcRow
 		described Described
@@ -179,17 +250,21 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 		if !inTree && row.Marker != WorkFactsMarkerPresent {
 			continue
 		}
-		// A descendant that existed when the harness session was configured
-		// is part of the harness. Before that moment nothing is the agent's.
-		// A process is taken to be a helper only when its age puts its start
-		// before readiness by more than the ages' resolution (whole seconds
-		// on macOS): one that may have started on either side of it is
-		// reported as work, so uncertainty shows a process and never hides
-		// one.
-		if inTree && (scan.HarnessAgeMs == nil || row.AgeMs >= core.SaturatingAddInt64(*scan.HarnessAgeMs, scan.ResolutionMs)) {
+		// Harness-owned processes are not the agent's work, by either
+		// proof in workFactsHarnessOwned. Detached processes are
+		// never harness-owned: their parent is gone or not the harness's.
+		if _, owned := harnessOwned[row.Pid]; owned {
 			continue
 		}
-		described := describe(row)
+		described := describeCached(row)
+		if described.Gone {
+			// The reader confirmed the process exited between the table
+			// read and this re-read: it is not running, so it is dropped,
+			// not reported with the empty command its unreadable identity
+			// would have carried. An identity that merely fails to
+			// re-read keeps the process reported.
+			continue
+		}
 		if scan.OwnExe != nil && described.Exe != nil &&
 			slices.Equal(workFactsPathComponents(*described.Exe), workFactsPathComponents(*scan.OwnExe)) {
 			continue
@@ -224,6 +299,110 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 		Shown:        shown,
 		Identities:   identities,
 	}
+}
+
+// workFactsHarnessOwned is the set of tree processes that are the
+// harness's own, computed parent first from the worker. Two proofs, each
+// per process and never a subtree:
+//
+//   - existed at readiness: the descendant already ran when the harness
+//     session was configured (before that moment every tree process is a
+//     helper, so a nil harness age owns the whole tree);
+//   - provenance: the parent is harness-owned and the executable is one
+//     of the harness's declared lazy helpers inside this launch's managed
+//     harness install root.
+//
+// The worker itself never seeds ownership: the only seeds are processes
+// that existed at readiness, so a process orphaned onto the worker (its
+// subreaper) stays the agent's work however it was born.
+func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, children map[uint32][]uint32, tree, own map[uint32]struct{}, scan *ScanContext, describe func(*ProcRow) Described) map[uint32]struct{} {
+	owned := map[uint32]struct{}{}
+	var queue []uint32
+	for index := range rows {
+		row := &rows[index]
+		if row.Pid == scan.WorkerPID {
+			continue
+		}
+		if _, mine := own[row.Pid]; mine {
+			continue
+		}
+		if _, inTree := tree[row.Pid]; !inTree {
+			continue
+		}
+		// A descendant that existed when the harness session was configured
+		// is part of the harness. Before that moment nothing is the agent's.
+		// A process is taken to be a helper only when its age puts its start
+		// before readiness by more than the ages' resolution (whole seconds
+		// on macOS): one that may have started on either side of it is
+		// reported as work, so uncertainty shows a process and never hides
+		// one.
+		if scan.HarnessAgeMs == nil || row.AgeMs >= core.SaturatingAddInt64(*scan.HarnessAgeMs, scan.ResolutionMs) {
+			owned[row.Pid] = struct{}{}
+			queue = append(queue, row.Pid)
+		}
+	}
+	if scan.HarnessAgeMs == nil {
+		return owned
+	}
+	// Parent first: a process is judged only once its parent's ownership
+	// is settled, and a process the harness owns extends the proof to its
+	// own children, each judged on its own birth and executable.
+	for head := 0; head < len(queue); head++ {
+		for _, childPid := range children[queue[head]] {
+			if childPid == scan.WorkerPID {
+				continue
+			}
+			if _, seen := owned[childPid]; seen {
+				continue
+			}
+			if _, mine := own[childPid]; mine {
+				continue
+			}
+			child, ok := rowByPid[childPid]
+			if !ok {
+				continue
+			}
+			if workFactsUnderHarnessRoot(child, scan, describe) {
+				owned[childPid] = struct{}{}
+				queue = append(queue, childPid)
+			}
+		}
+	}
+	return owned
+}
+
+// workFactsUnderHarnessRoot is the provenance proof: the process is still
+// there to describe, its authoritatively reported executable is one of
+// this harness's declared lazy helpers, and it lies inside this launch's
+// managed harness install root. An agent shell can exec any other
+// installed binary (a nested `codex exec` keeps its harness-owned parent
+// and an in-root exe), so install-root membership alone proves nothing,
+// and an exe path guessed from listing text proves nothing either. An
+// unknown root or an empty helper set proves nothing.
+func workFactsUnderHarnessRoot(row *ProcRow, scan *ScanContext, describe func(*ProcRow) Described) bool {
+	if scan.HarnessRoot == "" || len(scan.HarnessHelpers) == 0 {
+		return false
+	}
+	described := describe(row)
+	if described.Gone || described.Exe == nil || !described.ExeAuthoritative {
+		return false
+	}
+	components := workFactsPathComponents(*described.Exe)
+	if len(components) == 0 || !slices.Contains(scan.HarnessHelpers, components[len(components)-1]) {
+		return false
+	}
+	return workFactsPathInside(*described.Exe, scan.HarnessRoot)
+}
+
+// workFactsPathInside is whether path lies strictly inside root, compared
+// by path components exactly as the own-executable comparison compares.
+func workFactsPathInside(path, root string) bool {
+	inside := workFactsPathComponents(path)
+	outer := workFactsPathComponents(root)
+	if len(inside) <= len(outer) {
+		return false
+	}
+	return slices.Equal(inside[:len(outer)], outer)
 }
 
 // workFactsBlocking runs blocking work as Rust's spawn_blocking does: a
@@ -283,7 +462,13 @@ func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) 
 		exe = strings.TrimSuffix(exe, " (deleted)")
 		ownExe = &exe
 	}
-	readyMs := observer.HarnessReadyMs.Load()
+	// The launch is loaded once, before the table: a harness restart
+	// during the scan stores a new record, and mixing two launches'
+	// readiness and root would judge provenance against neither.
+	var launch *harnessLaunchRecord
+	if observer.HarnessLaunch != nil {
+		launch = observer.HarnessLaunch.Load()
+	}
 	table, err := readTable(observer.SessionID)
 	if err != nil {
 		return core.ObservedUnavailable[core.ProcessFacts](err.Error())
@@ -296,9 +481,13 @@ func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) 
 	}
 	// The configured moment is wall-clock; ages are monotonic, so convert
 	// through the instant the ages were sampled at, not the present.
-	if readyMs > 0 {
-		age := core.SaturatingSubInt64(table.SampledMs, readyMs)
+	if launch != nil && launch.ReadyMs > 0 {
+		age := core.SaturatingSubInt64(table.SampledMs, launch.ReadyMs)
 		scan.HarnessAgeMs = &age
+	}
+	if launch != nil {
+		scan.HarnessRoot = launch.Root
+		scan.HarnessHelpers = launch.Helpers
 	}
 	return core.ObservedKnown(selectProcesses(table.Rows, &scan, table.Reader.describe))
 }

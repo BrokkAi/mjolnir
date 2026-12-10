@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -1322,8 +1323,43 @@ func (a *ApiBackend) handbackReview(ctx context.Context, requester string, reque
 	return a.exports.ChildReview(ctx, requester), true, nil
 }
 
+// logSubagentToolCall writes the one line every executed session tool call
+// leaves in the daemon log: the tool, the calling session, how long the daemon
+// took and whether it succeeded. It is the single place for this, so a tool
+// added to the dispatch is logged without further work. Tool calls are made by
+// models, a few per turn at most, so Info is the level; the line carries no
+// arguments and no result, which can hold prompts, messages and file text.
+// A call that returns a stored result executes nothing and is not logged here.
+func logSubagentToolCall(sessionID string, request *core.SubagentToolRequest, started time.Time, outcome any, outcomeErr error) {
+	attributes := []any{
+		"tool", core.SubagentToolActionToolName(request.Action),
+		"session_id", sessionID,
+		"request_id", request.RequestID,
+		"duration_ms", time.Since(started).Milliseconds(),
+	}
+	if outcomeErr != nil {
+		attributes = append(attributes, "outcome", "error", "error", errorChainText(outcomeErr))
+	} else {
+		attributes = append(attributes, "outcome", "ok")
+		// A listing's size says how much work it did; the other tools return
+		// no collection worth counting.
+		if _, isListing := request.Action.(core.SubagentToolActionListAgents); isListing {
+			if listing, ok := outcome.(jsonvalue.Object); ok {
+				if agents, found := listing.Get("agents"); found {
+					if entries, ok := agents.([]any); ok {
+						attributes = append(attributes, "agents", len(entries))
+					}
+				}
+			}
+		}
+	}
+	slog.Info("session tool call", attributes...)
+}
+
 func (a *ApiBackend) executeSubagentToolPrepared(ctx context.Context, parentSessionID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation, handbackReview *childReview, peerAccepted core.PeerEvidence, peerEventKey *string) core.SubagentToolResult {
+	started := time.Now()
 	outcome, outcomeErr := a.executeSubagentToolInner(ctx, parentSessionID, &request, prepared, handbackReview, peerAccepted, peerEventKey)
+	logSubagentToolCall(parentSessionID, &request, started, outcome, outcomeErr)
 	var childSessionID, kind string
 	switch action := request.Action.(type) {
 	case core.SubagentToolActionSendInput:
@@ -1813,6 +1849,10 @@ func (a *ApiBackend) resolveChildStates(ctx context.Context, children []struct {
 		id, progress := children[index].V0, &children[index].V2
 		observation := observations[index]
 		record, view := observation.record, observation.view
+		if record == nil || observation.active ||
+			(observation.life != nil && (*observation.life == core.ChildLifeParking || *observation.life == core.ChildLifeClosing)) {
+			progress.memoryDependent = true
+		}
 		if record != nil && record.State == core.SessionStateParked && observation.life != nil && *observation.life == core.ChildLifeParking {
 			progress.state = childStateWaitingForWorker{}
 			continue
@@ -1852,10 +1892,11 @@ func (a *ApiBackend) resolveChildStates(ctx context.Context, children []struct {
 		if record != nil {
 			profile = &record.LastProfile
 		}
-		state, err := a.childState(ctx, id, progress, profile, connected != nil)
+		state, memoryDependent, err := a.childState(ctx, id, progress, profile, connected != nil)
 		if err != nil {
 			return err
 		}
+		progress.memoryDependent = progress.memoryDependent || memoryDependent
 		_, noFailure := state.(childStateNoFailure)
 		_, failed := state.(childStateFailed)
 		if observation.active && connected == nil && (noFailure || failed) {
@@ -1867,20 +1908,25 @@ func (a *ApiBackend) resolveChildStates(ctx context.Context, children []struct {
 	return nil
 }
 
-func (a *ApiBackend) childState(ctx context.Context, id string, progress *childProgress, profile *string, actorConnected bool) (childState, error) {
+// childState also says whether the verdict read the daemon's memory (a
+// rejected login, the login on disk, a profile's health), which a stored
+// counter cannot see change.
+func (a *ApiBackend) childState(ctx context.Context, id string, progress *childProgress, profile *string, actorConnected bool) (childState, bool, error) {
 	if progress.wakeError != nil {
 		detail, evidence := core.WakeFailureDecode(*progress.wakeError)
 		if evidence != nil && evidence.Kind == core.WakeFailureAuthentication {
 			current, err := a.currentChildProfileLogin(ctx, evidence.ProfileID)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			rejected := a.rejectedLogins.Lock()
 			verdict := rejected.WakeVerdict(evidence.StagedLogin, current)
 			a.rejectedLogins.Unlock()
-			return childStateFromLoginVerdict(evidence.ProfileID, verdict, detail), nil
+			return childStateFromLoginVerdict(evidence.ProfileID, verdict, detail), true, nil
 		}
-		return childStateRetryableFailure{reason: detail}, nil
+		// Any other failed wake is a plain failure: its verdict reads only the
+		// stored error.
+		return childStateRetryableFailure{reason: detail}, false, nil
 	}
 	var turn *core.MaterializedTurnOutcome
 	var failureMessage *string
@@ -1898,16 +1944,16 @@ func (a *ApiBackend) childState(ctx context.Context, id string, progress *childP
 		_, handback = progress.Report.(core.ReportStateDelivered)
 	}
 	if turn == nil {
-		return childStateNoFailure{}, nil
+		return childStateNoFailure{}, false, nil
 	}
 	if completed, ok := turn.Outcome.(core.TurnOutcomeKindCompleted); handback && ok &&
 		(completed.StopReason == core.PromptUnansweredStopReason ||
 			core.ClassifyPromptCompletion(completed.StopReason) == core.PromptCompletionQuotaLimit) {
-		return childStateNoFailure{}, nil
+		return childStateNoFailure{}, false, nil
 	}
 	state, reason, failed := core.FailedTurn(turn, failureMessage)
 	if !failed {
-		return childStateNoFailure{}, nil
+		return childStateNoFailure{}, false, nil
 	}
 	if cause := core.CredentialSyncCauseForFailedTurn(id, turn); profile != nil && cause != nil {
 		command := turn.CommandID
@@ -1916,7 +1962,7 @@ func (a *ApiBackend) childState(ctx context.Context, id string, progress *childP
 			return loadedTurnProfile{profile, model, found}, err
 		})
 		if err != nil {
-			return nil, err
+			return nil, true, err
 		}
 		loginProfile := *profile
 		if selection.found {
@@ -1924,19 +1970,19 @@ func (a *ApiBackend) childState(ctx context.Context, id string, progress *childP
 		}
 		current, err := a.currentChildProfileLogin(ctx, loginProfile)
 		if err != nil {
-			return nil, err
+			return nil, true, err
 		}
 		rejected := a.rejectedLogins.Lock()
 		verdict := rejected.FailureVerdict(loginProfile, cause, current, actorConnected)
 		a.rejectedLogins.Unlock()
-		return childStateFromLoginVerdict(loginProfile, verdict, reason), nil
+		return childStateFromLoginVerdict(loginProfile, verdict, reason), true, nil
 	}
 	providerFailure := false
 	if diagnostic := turn.Diagnostic; diagnostic != nil && state == "failed" {
 		if _, faulted := accounts.ProfileFaultOf(diagnostic); faulted {
 			description, described, err := a.describeChildProfileFailure(ctx, id, turn.CommandID, *diagnostic)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if described {
 				reason = description
@@ -1944,7 +1990,10 @@ func (a *ApiBackend) childState(ctx context.Context, id string, progress *childP
 			providerFailure = true
 		}
 	}
-	return childStateFailed{state: state, reason: reason, providerFailure: providerFailure}, nil
+	// A provider fault's reason reads the profile's health, which only the
+	// daemon holds, but only the report's text depends on it: the state, and
+	// so the finish identity, does not.
+	return childStateFailed{state: state, reason: reason, providerFailure: providerFailure}, false, nil
 }
 
 func (a *ApiBackend) currentChildProfileLogin(ctx context.Context, profileID string) (core.LoginFingerprint, error) {
@@ -2038,12 +2087,20 @@ func (a *ApiBackend) describeChildProfileFailure(ctx context.Context, id string,
 // notification. A cleanly stopped child is never news (see
 // [`subagent_status`]), so neither its record nor its mailbox deliveries
 // are read; a parent can hold thousands of them.
-func (a *ApiBackend) notificationChildren(ctx context.Context, parentID string) (inputProgress, []notificationChildSnapshot, error) {
-	listed, err := apiBlocking(ctx, "list the parent's children", func() ([]string, error) {
-		return store.ListSubagentIDs(parentID)
-	})
-	if err != nil {
-		return inputProgress{}, nil, err
+//
+// `among` names the children to resolve; nil resolves every child of the
+// parent. A parent can hold thousands, so the reconcile names only those it
+// must examine.
+func (a *ApiBackend) notificationChildren(ctx context.Context, parentID string, among []string) (inputProgress, []notificationChildSnapshot, error) {
+	listed := among
+	if listed == nil {
+		var err error
+		listed, err = apiBlocking(ctx, "list the parent's children", func() ([]string, error) {
+			return store.ListSubagentIDs(parentID)
+		})
+		if err != nil {
+			return inputProgress{}, nil, err
+		}
 	}
 	ids := make([]string, 0, len(listed))
 	for _, id := range listed {
@@ -2126,7 +2183,7 @@ func (a *ApiBackend) reconcileParentReports(ctx context.Context, parentID string
 // marker is the fact: it is read from the store after the reconcile, not
 // from the committed snapshot, which refreshes after the write returns.
 func (a *ApiBackend) reconcileChildReport(ctx context.Context, parentID string, childID string, ordinal uint64) (childReport, error) {
-	reconciledChildren, err := a.reconcileChildren(ctx, parentID)
+	reconciledChildren, err := a.reconcileChildren(ctx, parentID, childID)
 	if err != nil {
 		return nil, err
 	}
@@ -2196,13 +2253,93 @@ func (a *ApiBackend) orchestratorActiveChildren(ctx context.Context, orchestrato
 	})
 }
 
-func (a *ApiBackend) reconcileChildren(ctx context.Context, parentID string) (reconciled, error) {
-	reconciledChildren := reconciled{children: map[string]childDisposition{}}
-	if a.exports.CloseIsRequested(parentID) {
-		reconciledChildren.parentClosing = true
-		return reconciledChildren, nil
+// The children of the parent that the parent's worker queue names, whether as
+// a message still waiting or as the outcome of one. The queue lives in the
+// parent's worker, so a change to it moves no counter in the store.
+func (a *ApiBackend) queuedChildren(ctx context.Context, parentID string) ([]string, error) {
+	snapshot, found, err := a.subagentQueueSnapshot(ctx, parentID)
+	if err != nil || !found {
+		return nil, err
 	}
-	inputs, children, err := a.notificationChildren(ctx, parentID)
+	progress := inputProgressFromSnapshot(&snapshot)
+	named := map[string]struct{}{}
+	for id := range progress.pending {
+		named[id] = struct{}{}
+	}
+	for id := range progress.deliveries {
+		named[id] = struct{}{}
+	}
+	return slices.Sorted(maps.Keys(named)), nil
+}
+
+// Reconcile the parent's reports for the children that can have news: those
+// whose stored inputs changed since a reconcile last checked them, those the
+// parent's worker queue names, and `asked`. Every other child was checked at
+// its current stored inputs, and a check is recorded only for a conclusion
+// that rests on those inputs and the queue alone, so it still holds.
+//
+// Each examined child's counter is read before anything the decision reads,
+// and the committed in-memory records are settled to at least that read (the
+// writer publishes a commit after it becomes visible to readers). A check is
+// recorded at the counter value read, so a write that lands after the read
+// leaves the child unchecked and it is examined again.
+func (a *ApiBackend) reconcileChildren(ctx context.Context, parentID string, asked ...string) (reconciled, error) {
+	if a.exports.CloseIsRequested(parentID) {
+		return reconciled{children: map[string]childDisposition{}, parentClosing: true}, nil
+	}
+	queued, err := a.queuedChildren(ctx, parentID)
+	if err != nil {
+		return reconciled{}, err
+	}
+	also := append(slices.Clone(asked), queued...)
+	marks, err := apiBlocking(ctx, "read the parent's changed children", func() ([]store.SubagentReportMark, error) {
+		return store.ReadSubagentReportMarks(parentID, also)
+	})
+	if err != nil {
+		return reconciled{}, err
+	}
+	if len(marks) == 0 {
+		return reconciled{children: map[string]childDisposition{}}, nil
+	}
+	if _, err := apiBlocking(ctx, "settle committed records", func() (struct{}, error) {
+		return struct{}{}, store.SettleCommittedPublication()
+	}); err != nil {
+		return reconciled{}, err
+	}
+	ids := make([]string, 0, len(marks))
+	for _, mark := range marks {
+		ids = append(ids, mark.ChildSessionID)
+	}
+	result, err := a.reconcileExamined(ctx, parentID, ids)
+	if err != nil {
+		return reconciled{}, err
+	}
+	// A child the examination left out (cleanly stopped, or no longer the
+	// parent's) rests on its stored row alone.
+	var checks []store.SubagentReportMark
+	for _, mark := range marks {
+		if _, memory := result.memory[mark.ChildSessionID]; !memory {
+			checks = append(checks, mark)
+		}
+	}
+	if len(checks) != 0 {
+		if _, err := apiBlocking(ctx, "record checked children", func() (struct{}, error) {
+			return struct{}{}, store.RecordSubagentReportChecks(checks)
+		}); err != nil {
+			// The reports are enqueued; an unrecorded check only means the
+			// children are examined again.
+			slog.Warn("could not record the checked sub-agent reports; they will be examined again",
+				"parent_session_id", parentID, "children", len(checks), "error", errorChainText(err))
+		}
+	}
+	return result, nil
+}
+
+// The decision for the named children. `memory` of the result holds each
+// child whose disposition read what the store cannot say has changed.
+func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, among []string) (reconciled, error) {
+	reconciledChildren := reconciled{children: map[string]childDisposition{}, memory: map[string]struct{}{}}
+	inputs, children, err := a.notificationChildren(ctx, parentID, among)
 	if err != nil {
 		return reconciled{}, err
 	}
@@ -2221,16 +2358,27 @@ func (a *ApiBackend) reconcileChildren(ctx context.Context, parentID string) (re
 		child := &children[index]
 		id := child.relation.ChildSessionID
 		var disposition childDisposition
+		// A report still owed waits on the clock (the reminder's grace
+		// period) and on the worker's liveness, which no counter records.
+		switch child.progress.Report.(type) {
+		case core.ReportStatePending, core.ReportStateHeld:
+			reconciledChildren.memory[id] = struct{}{}
+		}
+		if child.progress.memoryDependent {
+			reconciledChildren.memory[id] = struct{}{}
+		}
 		switch {
 		case child.relation.Kind == core.SubagentKindReviewer:
 			disposition = childDispositionNotNews{value: "a reviewer is reported by its review"}
 		case a.exports.CloseIsRequested(id):
+			reconciledChildren.memory[id] = struct{}{}
 			disposition = childDispositionNotNews{value: "a close of the child was requested"}
 		case child.state == "stopping" || child.state == "stopped":
 			disposition = childDispositionNotNews{value: "the child is stopping or stopped"}
 		case a.exports.ChildReview(ctx, id).holds():
 			// A child whose review is open is still pending: it may end
 			// turns while it waits, and handback refuses until the verdict.
+			reconciledChildren.memory[id] = struct{}{}
 			disposition = childDispositionNotNews{value: "the child awaits its review's verdict"}
 		default:
 			if child.relation.Orchestrator {
@@ -2239,6 +2387,7 @@ func (a *ApiBackend) reconcileChildren(ctx context.Context, parentID string) (re
 					return reconciled{}, err
 				}
 				if len(active) != 0 {
+					reconciledChildren.memory[id] = struct{}{}
 					reconciledChildren.children[id] = childDispositionNotNews{value: "the orchestrator awaits its sub-agents"}
 					continue
 				}
@@ -2262,6 +2411,9 @@ func (a *ApiBackend) reconcileChildren(ctx context.Context, parentID string) (re
 				if err != nil {
 					return reconciled{}, err
 				}
+				if handbackPending {
+					reconciledChildren.memory[id] = struct{}{}
+				}
 			}
 			switch core.FinishDispositionOf(
 				child.identity != nil,
@@ -2273,6 +2425,8 @@ func (a *ApiBackend) reconcileChildren(ctx context.Context, parentID string) (re
 			case core.FinishDispositionReported:
 				disposition = childDispositionReported{}
 			case core.FinishDispositionReady:
+				// Its report is written below, which moves its counter.
+				reconciledChildren.memory[id] = struct{}{}
 				ready = append(ready, *child)
 				continue
 			}
@@ -2369,6 +2523,9 @@ func (a *ApiBackend) reconcileChildren(ctx context.Context, parentID string) (re
 		if err != nil {
 			return reconciled{}, err
 		}
+	}
+	for _, notice := range failures {
+		reconciledChildren.memory[notice.Report.ChildSessionID] = struct{}{}
 	}
 	if len(ready) == 0 && len(failures) == 0 {
 		return reconciledChildren, nil
@@ -3046,6 +3203,10 @@ func loadChildTurns(childID string) (*uint64, bool, error) {
 type reconciled struct {
 	parentClosing bool
 	children      map[string]childDisposition
+	// The children whose disposition read something the store cannot say has
+	// changed (see childProgress.memoryDependent), or that this reconcile
+	// wrote a report for. None of them can be recorded as checked.
+	memory map[string]struct{}
 }
 
 //sumtype:decl
@@ -3126,6 +3287,11 @@ type childProgress struct {
 	state          childState
 	failureMessage *string
 	wakeError      *string
+	// Whether the decision about this child read something the store cannot
+	// say has changed: a live worker, a close or park in flight, or the
+	// daemon's record of rejected logins and profile health. The conclusion
+	// then cannot be recorded as checked (see reconcileChildren).
+	memoryDependent bool
 	// The directory on the parent's target where the child writes the
 	// details its report points to.
 	ReportDir *string

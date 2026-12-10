@@ -1089,60 +1089,6 @@ func (m RuntimeMetadata) MarshalJSON() ([]byte, error) {
 	return feedOmitEmptyMembers(encoded, "container_sizes")
 }
 
-// Equal is Rust's derived PartialEq: the serialized fields and the mount
-// history serde skips.
-func (m *RuntimeMetadata) Equal(other *RuntimeMetadata) bool {
-	if !m.MountHistory.Equal(other.MountHistory, func(a, b *[]string) bool { return slices.Equal(*a, *b) }) {
-		return false
-	}
-	if !m.Availability.Equal(other.Availability, func(a, b *RuntimeAvailability) bool {
-		return feedJSONEqual(&a.Browser, &b.Browser)
-	}) {
-		return false
-	}
-	// Serializing the whole metadata on every capture is most of a busy
-	// daemon's work: the session-keyed maps hold thousands of entries. A
-	// field that is the same on both sides is cleared on both, which leaves
-	// the serialized comparison's answer as it was; only the fields that may
-	// differ are serialized.
-	left, right := *m, *other
-	sameSnapshotMap(&left.UnreadFrontiers, &right.UnreadFrontiers, feedComparableEqual[uint64])
-	sameSnapshotMap(&left.NotificationDismissals, &right.NotificationDismissals, feedComparableEqual[core.NotificationDismissal])
-	sameSnapshotMap(&left.FormHolders, &right.FormHolders, feedComparableEqual[string])
-	sameSnapshotMap(&left.SessionAttention, &right.SessionAttention, feedComparableEqual[core.SessionAttention])
-	sameSnapshotMap(&left.ContainerSizes, &right.ContainerSizes, feedComparableEqual[core.HostContainerSize])
-	if left.NotificationCards != nil && right.NotificationCards != nil {
-		// Cards compare by identity alone; SnapshotMap.Equal checks it first.
-		if left.NotificationCards.Equal(*right.NotificationCards, func(_, _ *NotificationCard) bool { return false }) {
-			left.NotificationCards, right.NotificationCards = nil, nil
-		}
-	}
-	sameSharedSnapshot(&left.ProfileCapabilities, &right.ProfileCapabilities)
-	sameSharedSnapshot(&left.Config, &right.Config)
-	sameSharedSnapshot(&left.Availability, &right.Availability)
-	sameSharedSnapshot(&left.Quotas, &right.Quotas)
-	sameSharedSnapshot(&left.Storage, &right.Storage)
-	sameSharedSnapshot(&left.HostCapacities, &right.HostCapacities)
-	sameSharedSnapshot(&left.ContainerCapacities, &right.ContainerCapacities)
-	sameSharedSnapshot(&left.LaunchRecency, &right.LaunchRecency)
-	return feedJSONEqual(&left, &right)
-}
-
-// sameSnapshotMap clears a and b when they hold the same entries by eq,
-// which must hold only for values that serialize the same.
-func sameSnapshotMap[V any](a, b *core.SnapshotMap[string, V], eq func(x, y *V) bool) {
-	if a.Equal(*b, eq) {
-		*a, *b = core.SnapshotMap[string, V]{}, core.SnapshotMap[string, V]{}
-	}
-}
-
-// sameSharedSnapshot clears a and b when they publish the same value.
-func sameSharedSnapshot[T any](a, b *core.SharedSnapshot[T]) {
-	if a.PtrEq(*b) {
-		*a, *b = core.SharedSnapshot[T]{}, core.SharedSnapshot[T]{}
-	}
-}
-
 // RuntimeHostCapacity is one host or fleet and whether the daemon owes it a
 // manual refresh.
 type RuntimeHostCapacity struct {

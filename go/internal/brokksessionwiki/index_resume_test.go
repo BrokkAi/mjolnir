@@ -18,9 +18,9 @@ type resumeStore struct {
 	fakeStore
 	transcripts map[string][]string
 	token       int64
-	// overclaims are keys whose next parse without a cursor claims rows the
-	// index does not hold, as a faulty adapter would.
-	overclaims map[string]bool
+	// overclaims counts, per key, the next parses without a cursor that claim
+	// rows the index does not hold, as a faulty adapter would.
+	overclaims map[string]int
 	// handed records the cursor each parse was given, as "key:cursor".
 	handed []string
 }
@@ -62,8 +62,8 @@ func (r *resumeStore) ParseKeyResuming(key string, committed []byte) (*Session, 
 		kept = int(committed[0])
 	}
 	session := r.session(key, kept)
-	if committed == nil && r.overclaims[key] {
-		delete(r.overclaims, key)
+	if committed == nil && r.overclaims[key] > 0 {
+		r.overclaims[key]--
 		session.KeptMessages = 3
 	}
 	return session, []byte{byte(len(r.transcripts[key]) - 1)}, nil
@@ -98,8 +98,9 @@ func TestAFailedBatchLeavesNoResumeCursorForTheNextPass(t *testing.T) {
 			"/data/one/a": {"a1", "a2", "a3"},
 			"/data/one/b": {"b1", "b2", "b3"},
 		},
-		token:      1,
-		overclaims: map[string]bool{"/data/one/b": true},
+		token: 1,
+		// Both b's parse and the full parse that answers it overclaim.
+		overclaims: map[string]int{"/data/one/b": 2},
 	}
 	c := memoryIndex(t)
 	// The adapter indexes a, then b fails: the batch rolls back.
@@ -120,7 +121,7 @@ func TestAFailedBatchLeavesNoResumeCursorForTheNextPass(t *testing.T) {
 
 	// The first two passes parsed a and b in full; only the third resumed.
 	wantHanded := []string{
-		"/data/one/a:[]", "/data/one/b:[]",
+		"/data/one/a:[]", "/data/one/b:[]", "/data/one/b:[]",
 		"/data/one/a:[]", "/data/one/b:[]",
 		"/data/one/a:[3]", "/data/one/b:[2]",
 	}
@@ -132,6 +133,30 @@ func TestAFailedBatchLeavesNoResumeCursorForTheNextPass(t *testing.T) {
 	mustSync(t, scratch, []Adapter{&resumeStore{transcripts: adapter.transcripts, token: 3}}, nil)
 	if got, want := resumeTestRows(t, c), resumeTestRows(t, scratch); !slices.Equal(got, want) {
 		t.Errorf("rows after a failed batch and two passes:\n%q\nfrom scratch:\n%q", got, want)
+	}
+}
+
+// A stored cursor that claims rows the index does not hold must not fail
+// every later pass: the pass parses that session in full and goes on.
+func TestACursorThatDisagreesWithTheIndexIsAnsweredWithAFullParse(t *testing.T) {
+	adapter := &resumeStore{
+		transcripts: map[string][]string{
+			"/data/one/a": {"a1", "a2", "a3"},
+			"/data/one/b": {"b1", "b2", "b3"},
+		},
+		token:      1,
+		overclaims: map[string]int{"/data/one/b": 1},
+	}
+	c := memoryIndex(t)
+	mustSync(t, c, []Adapter{adapter}, nil)
+	wantHanded := []string{"/data/one/a:[]", "/data/one/b:[]", "/data/one/b:[]"}
+	if !slices.Equal(adapter.handed, wantHanded) {
+		t.Errorf("cursors handed to the adapter = %q, want %q", adapter.handed, wantHanded)
+	}
+	scratch := memoryIndex(t)
+	mustSync(t, scratch, []Adapter{&resumeStore{transcripts: adapter.transcripts, token: 1}}, nil)
+	if got, want := resumeTestRows(t, c), resumeTestRows(t, scratch); !slices.Equal(got, want) {
+		t.Errorf("rows after recovering from a bad cursor:\n%q\nfrom scratch:\n%q", got, want)
 	}
 }
 

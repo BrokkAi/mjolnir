@@ -1552,6 +1552,10 @@ func (s *ChatState) tailViewport(height int) TranscriptViewport {
 			top:    top,
 		}
 	}
+	// Input handlers reach this between frames, after an update may have
+	// cleared the row cache; bring it in line before reading it. A cache
+	// that is already current returns at once.
+	s.prepareEntryRows()
 	var trailing []Line
 	trailingEntries := s.trailingEntries()
 	for index := range trailingEntries {
