@@ -4,6 +4,8 @@ import type { SessionRow, SnapshotMetadata } from '@/api/types';
 import { selectedWorkspaceId } from '@/stores/selectors';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
+import { t, tc, tf, tn } from '@/l10n';
+import { shortcutKeys } from './Chrome';
 import { buildTree, lastActivityMs, projectOf, rank, relativeAge, snippet, targetKind, type Tree } from './model';
 import { WhereSessionsRun } from './Runtimes';
 import { openSessionMenuAt, SessionMenuButton, useSessionMenuOpen } from './SessionMenu';
@@ -17,12 +19,13 @@ interface Group {
   rows: SessionRow[];
 }
 
-const ATTENTION_GROUPS: { key: string; label: string; match: (row: SessionRow, r: number) => boolean }[] = [
-  { key: 'you', label: 'Needs you', match: (_, r) => r <= 2 },
-  { key: 'unread', label: 'Unread', match: (_, r) => r === 3 },
-  { key: 'working', label: 'Working', match: (_, r) => r === 4 },
-  { key: 'quiet', label: 'Quiet', match: (row, r) => r >= 5 && row.lifecycle !== 'suspended' },
-  { key: 'suspended', label: 'Suspended', match: (row, r) => r >= 5 && row.lifecycle === 'suspended' },
+// The headings name groups of sessions, so they take the plural where a language has one.
+const ATTENTION_GROUPS: { key: string; label: () => string; match: (row: SessionRow, r: number) => boolean }[] = [
+  { key: 'you', label: () => tc('session group', 'Needs you'), match: (_, r) => r <= 2 },
+  { key: 'unread', label: () => tc('session group', 'Unread'), match: (_, r) => r === 3 },
+  { key: 'working', label: () => tc('session group', 'Working'), match: (_, r) => r === 4 },
+  { key: 'quiet', label: () => tc('session group', 'Quiet'), match: (row, r) => r >= 5 && row.lifecycle !== 'suspended' },
+  { key: 'suspended', label: () => tc('session group', 'Suspended'), match: (row, r) => r >= 5 && row.lifecycle === 'suspended' },
 ];
 
 function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: SnapshotMetadata | null): Group[] {
@@ -41,7 +44,7 @@ function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: Snapsho
   if (groupBy === 'attention') {
     return ATTENTION_GROUPS.map(group => ({
       key: group.key,
-      label: group.label,
+      label: group.label(),
       rows: roots.filter(row => group.match(row, rank(tree.treeAttention(row)))),
     }));
   }
@@ -137,7 +140,7 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
         {kids.length > 0 ? (
           <button
             type="button"
-            aria-label={folded ? 'Show sub-agents' : 'Hide sub-agents'}
+            aria-label={folded ? t('Show sub-agents') : t('Hide sub-agents')}
             aria-expanded={!folded}
             onClick={event => {
               event.stopPropagation();
@@ -165,7 +168,7 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
           <div className={`truncate text-[12px] ${urgent ? 'text-fg/80' : 'text-muted'}`}>{snippet(row)}</div>
           <div className="mt-0.5 flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11px] text-muted">
             {child ? (
-              <span>{isReviewer ? 'reviewer' : 'sub-agent'}</span>
+              <span>{isReviewer ? t('reviewer') : t('sub-agent')}</span>
             ) : (
               <>
                 {groupBy !== 'project' && <span className="truncate">{projectOf(row)}</span>}
@@ -178,9 +181,9 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
                 )}
               </>
             )}
-            {kids.length > 0 && <span>· {kids.length} {kids.length === 1 ? 'agent' : 'agents'}</span>}
-            {folded && waitingKids > 0 && <span className="text-warn">· {waitingKids} waiting</span>}
-            {row.verdict.review_working && <span>· in review</span>}
+            {kids.length > 0 && <span>· {tn(kids.length, '%d agent', '%d agents', kids.length)}</span>}
+            {folded && waitingKids > 0 && <span className="text-warn">· {tn(waitingKids, '%d waiting', '%d waiting', waitingKids)}</span>}
+            {row.verdict.review_working && <span>· {t('in review')}</span>}
           </div>
         </div>
         {/* The row's handles take the place of its age while the pointer is on it. They are not tab
@@ -190,8 +193,8 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
           <button
             type="button"
             tabIndex={-1}
-            title="Open beside the current session (Alt-click)"
-            aria-label="Open in split view"
+            title={t('Open beside the current session (Alt-click)')}
+            aria-label={t('Open in split view')}
             onClick={event => {
               event.stopPropagation();
               open(row.id, true);
@@ -237,37 +240,37 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
     const ui = useUiStore.getState();
     const workspaceId = selectedWorkspaceId(ui.route, meta?.workspaces ?? [], id => rows[id]);
     if (workspaceId) ui.navigate({ name: 'new', workspaceId });
-    else ui.pushToast('error', 'Create a workspace first: run `mj workspaces create <name>`.');
+    else ui.pushToast('error', t('Create a workspace first: run `mj workspaces create <name>`.'));
   };
 
   return (
-    <aside style={{ width }} className="flex shrink-0 flex-col bg-surface" aria-label="Sessions">
+    <aside style={{ width }} className="flex shrink-0 flex-col bg-surface" aria-label={t('Sessions')}>
       <div className="flex items-center gap-2 px-2 pt-2">
         <label className="flex h-7 flex-1 items-center gap-1.5 rounded border border-line bg-bg px-2 text-muted focus-within:border-accent">
           <Search size={13} aria-hidden />
           <input
             value={filter}
             onChange={event => set({ filter: event.target.value })}
-            placeholder="Filter sessions"
-            aria-label="Filter sessions"
+            placeholder={t('Filter sessions')}
+            aria-label={t('Filter sessions')}
             className="w-full bg-transparent text-[12px] text-fg outline-none placeholder:text-muted"
           />
         </label>
         <button
           type="button"
-          title="New session (N)"
+          title={tf('New session (%s)', shortcutKeys('new-session'))}
           onClick={newSession}
           className="inline-flex h-7 items-center gap-1 rounded bg-accent px-2 text-[12px] font-medium text-accent-fg hover:opacity-90"
         >
-          <Plus size={13} aria-hidden /> New
+          <Plus size={13} aria-hidden /> {t('New')}
         </button>
       </div>
-      <div className="flex gap-1 px-2 py-2 text-[11px]" role="tablist" aria-label="Group sessions">
+      <div className="flex gap-1 px-2 py-2 text-[11px]" role="tablist" aria-label={t('Group sessions')}>
         {(
           [
-            ['attention', 'Inbox'],
-            ['project', 'By project'],
-            ['target', 'By target'],
+            ['attention', t('Inbox')],
+            ['project', t('By project')],
+            ['target', t('By target')],
           ] as [GroupBy, string][]
         ).map(([mode, label]) => (
           <button
@@ -304,7 +307,7 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
         })}
         {groups.length === 0 && (
           <p className="px-3 py-6 text-center text-muted">
-            {total === 0 ? 'No sessions yet. Start one with New.' : `No session matches “${filter}”.`}
+            {total === 0 ? t('No sessions yet. Start one with New.') : tf('No session matches “%s”.', filter)}
           </p>
         )}
       </div>

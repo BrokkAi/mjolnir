@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { completePath } from '../../api/client';
 import type { CompletionKind, PathCompletion } from '../../api/types';
+import { t, tf } from '../../l10n';
 
 export interface PathInputProps {
   id: string;
@@ -81,7 +82,7 @@ export function PathInput({
       {candidates.length > 0 && (
         <ul
           role="listbox"
-          aria-label={`${label} suggestions`}
+          aria-label={tf('%s suggestions', label)}
           className="max-h-44 overflow-y-auto rounded-md border border-line bg-raised"
         >
           {candidates.map(candidate => (
@@ -97,7 +98,7 @@ export function PathInput({
           ))}
         </ul>
       )}
-      {completion?.truncated && <p className="text-xs text-muted">More entries exist; keep typing to narrow them.</p>}
+      {completion?.truncated && <p className="text-xs text-muted">{t('More entries exist; keep typing to narrow them.')}</p>}
     </div>
   );
 }

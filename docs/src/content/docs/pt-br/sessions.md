@@ -396,7 +396,7 @@ assim que o daemon assume a sessão; `mj wait` fica bloqueado enquanto a retomad
 é executada e informa o motivo se ela falhar. Depois disso,
 `mj set-config`, `mj prompt` e `mj message` funcionam como em qualquer sessão ativa. A mesma
 operação é `POST /api/v1/sessions/{id}/resume` na
-[API HTTP](/pt-br/api-reference/#resume-a-suspended-session).
+[API HTTP](/pt-br/api-reference/#retomar-uma-sessão-suspensa).
 
 Para testar a recuperação nativa de uma sessão selecionada, use **Reiniciar o
 agente** na paleta de comandos do terminal ou suspenda e retome essa sessão com

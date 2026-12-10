@@ -1,0 +1,290 @@
+---
+title: Mjolnir face à T3 Code
+description: Six raisons concrètes de passer de T3 Code à Mjolnir — synchronisation multi-hôte et EC2, véritable isolation par conteneur, répartition de charge entre plusieurs abonnements et sous-agents, relecture de code BYOK, Priorité et cartes de décision non bloquantes, et une API REST et ACP scriptable.
+sourceHash: "f98b72828876"
+---
+
+import { Image } from 'astro:assets';
+import priorityShot from '../../../assets/screenshots/web-priority-cards.png';
+import usageDashboardShot from '../../../assets/screenshots/web-usage-dashboard.png';
+
+T3 Code est une interface graphique de bureau et mobile pour piloter des agents de code sur votre
+machine. Mjolnir est un plan de contrôle de sessions conçu pour les ingénieurs qui font tourner une flotte
+d'agents sur plusieurs hôtes, conteneurs et abonnements, et qui veulent
+automatiser la gestion des tâches de routine sans perdre la maîtrise de celles
+qui comptent.
+
+## Ce que T3 Code fait mieux que Mjolnir
+
+**T3 Code dispose d'applications natives iOS et Android, et d'une application de bureau plus mûre.**
+L'[application de bureau](/fr/desktop/) de Mjolnir est récente et n'a pas encore de terminal intégré, et
+sur téléphone, Mjolnir est une application de navigateur, pas une application de boutique. Si une application
+de téléphone distribuée par une boutique est votre priorité absolue, T3 Code l'emporte.
+
+Pour presque tout le reste de ce qui casse lorsque vous dépassez
+quelques fils de discussion locaux, vous devriez utiliser Mjolnir. Voici pourquoi.
+
+---
+
+## Vous devriez passer à Mjolnir si…
+
+### 1. Vous exécutez des sessions sur plusieurs hôtes
+
+T3 Code traite chaque machine comme une île isolée. Chaque serveur T3 conserve ses propres
+`statev2.sqlite`, identifiants et transcriptions ; la recherche entre machines se contente d'interroger
+les hôtes qui se trouvent être en ligne, un fil de discussion reste attaché à l'hôte
+où il a démarré, et il n'y a pas de mémoire de projet partagée entre les hôtes ou les
+harness.
+
+Mjolnir confie l'état à **un seul démon contrôleur**, tandis que des
+workers légers (gérés par le démon, sans installation manuelle) s'exécutent sur chaque hôte
+que vous rattachez — votre ordinateur portable, des machines Linux via SSH ou des instances cloud à la demande :
+
+- **Historique central des sessions et mémoire de projet partagée :** le travail
+  passé reste
+  consultable (dans l'interface comme par les agents) même après la disparition d'un conteneur ou d'une machine distante. La
+  [mémoire de projet](/fr/workspaces-bundles/) canonique est préparée dans chaque session et
+  fusionnée en trois points entre les sessions, les harness et les hôtes.
+- **Déplacer des sessions entre hôtes (ou de profil sur place) :** démarrez une tâche sur votre
+  ordinateur portable, puis **Déplacez** la même session logique vers une puissante machine de compilation SSH ou un
+  hôte EC2. Un déplacement vers un autre hôte capture un point de contrôle de l'état Git et
+  reconstruit la session sur le nouvel hôte ; un déplacement sur place, sur le même hôte,
+  interrompt le tour actif pour changer de profil ou de harness tout en conservant intacts la
+  copie de travail et les caches de compilation ([Durabilité et récupération](/fr/durability/)).
+  (T3 Code peut changer de fournisseur au sein d'un fil sur le même hôte en s'appuyant sur le contexte
+  de conversation enregistré, mais ne peut pas déplacer un fil vers un autre hôte.)
+- **Une durabilité du démon qui survit aux redémarrages et aux mises à niveau :** sur chaque hôte,
+  `mj-worker` détient la file de prompts durable, le journal des événements, les tours actifs,
+  les questions en attente et les relectures de code en cours, indépendamment de `mj daemon`.
+  Redémarrez ou mettez à niveau le démon, ou fermez votre ordinateur portable pendant que les hôtes distants continuent de
+  travailler : vos agents ne perdent jamais un tour. Redémarrer un serveur T3 interrompt
+  les tours actifs.
+- **Provisionnement d'hôtes intégré avec `mj ec2` :** lorsque les machines locales manquent de CPU
+  ou de RAM, `mj ec2` peut créer (`create`), lister (`list`), ajuster (`tune`) et détruire (`destroy`)
+  des hôtes cloud directement depuis Mjolnir, sans transformer chaque VM en serveur bichonné à la main
+  ([AWS EC2](/fr/aws/)).
+
+Pour la motivation concrète derrière la répartition de lourdes charges Rust et d'agents sur
+plusieurs machines et le débordement vers EC2, consultez
+[Infrastructure for Agentic Rust](https://blog.slopcop.com/infrastructure-for-agentic-rust/).
+
+### 2. L'isolation des agents compte pour vous
+
+Donner à un agent un accès shell sans restriction dans un simple arbre de travail Git, c'est s'assurer
+qu'il finira tôt ou tard par faire quelque chose que vous regretterez en poursuivant
+son objectif. Un arbre de travail sépare les fichiers sources,
+pas les processus, les identifiants ni les ports, et il n'isole pas les appels d'outil incontrôlés
+de votre répertoire personnel ni de quoi que ce soit d'autre.
+
+**Pourquoi ne pas simplement utiliser des arbres de travail Git ?** Mjolnir utilisait lui aussi à l'origine des arbres de travail
+liés, et nous avons fait passer les sessions gérées à des **clones indépendants dans des conteneurs
+jetables** (Podman, Docker et Apple container — en local ou via SSH), car
+les arbres de travail traînent un réel bagage structurel à grande échelle :
+
+- **État administratif `.git` partagé :** les arbres de travail liés pointent vers un même
+  répertoire Git commun partagé (références, objets, configuration, hooks et sous-modules).
+  Empêcher les agents de s'échapper par un `config.worktree`, un `commondir`, un
+  `gitdir` voisin, les répertoires Git des sous-modules ou `core.hooksPath` — ou de modifier la copie de travail
+  de votre hôte par un push Git local — devient une interminable chasse aux exceptions
+  du bac à sable.
+- **Rayon d'impact et nettoyage laborieux :** sur un hôte sans isolation, un agent sans contrainte
+  peut toujours toucher à votre répertoire personnel, installer des paquets parasites, entrer en collision sur
+  des ports localhost et encombrer le dépôt de votre hôte de branches de session ou d'un
+  état temporaire disséminé dans des endroits difficiles à suivre. Dans un
+  conteneur Mjolnir, le harness s'exécute en mode d'accès complet à l'intérieur d'un périmètre
+  jetable, **sans aucun lien Git vers la copie de travail de votre hôte**. Lorsque vous
+  suspendez une session, Mjolnir vérifie et archive son état Git avant de
+  jeter le conteneur ; lorsque vous détruisez une session, le conteneur,
+  l'espace de travail et les archives de points de contrôle de la session sont supprimés proprement, sans rien
+  laisser sur l'hôte.
+
+**L'isolation sans pénalité de vitesse :** l'excuse habituelle pour rester sur de simples
+arbres de travail est que les clones neufs et les conteneurs sont lents. Mjolnir résout explicitement ces deux
+goulets d'étranglement sur l'hôte ([Conteneurs](/fr/containers/)) :
+
+- **Cache partagé des objets Git :** chaque hôte de conteneurs maintient un cache miroir LRU de 20 Gio
+  (`~/.cache/mjolnir/git`). Les nouvelles sessions épinglent un instantané privé en liens physiques,
+  monté en lecture seule comme alternates d'objets Git : les clones neufs empruntent donc
+  localement les objets existants au lieu de télécharger des gigaoctets par le réseau.
+- **Cache de compilation `mbx` partagé :** sur les hôtes Linux Podman et Docker où `mbx` est
+  installé sur un système de fichiers compatible avec les reflinks, Mjolnir monte dans chaque conteneur un cache de compilation `mbx` (Mr. Boxington)
+  adressé par contenu et commun à tout l'hôte,
+  qui partage les dépendances Cargo et les crates compilées par reflinks au lieu de
+  consommer plus de 50 Go et dix minutes par conteneur.
+
+Consultez [Infrastructure for Agentic Rust](https://blog.slopcop.com/infrastructure-for-agentic-rust/)
+pour l'histoire complète : pourquoi des agents simultanés cassent les configurations Cargo naïves, et comment
+`mbx` et Mjolnir y remédient.
+
+### 3. Vous avez plusieurs abonnements et voulez en tirer le meilleur parti
+
+Si vous payez plusieurs abonnements Claude, Codex, Antigravity, Kimi, Grok, Muse, OpenCode
+ou DeepSeek, T3 Code vous laisse le plus souvent jongler avec eux à la main — sa propre FAQ
+conseille aux utilisateurs multicomptes de greffer un proxy externe comme `CLIProxyAPI`
+(*« Toutes nos excuses par avance si cela vous fait bannir 💀 »*), et s'il peut afficher des limites
+mutualisées ou attendre la réinitialisation du *même* compte, il n'a pas de basculement de quota
+intégré entre comptes.
+
+Mjolnir traite vos abonnements comme un seul pool et en tire jusqu'au dernier centime
+([Utilisation et quota](/fr/usage-and-quota/)) :
+
+- **Répartition de charge tenant compte du quota et sondes déclenchées par les incidents :** Mjolnir suit les fenêtres de 5 h
+  et hebdomadaires ainsi que le rythme de consommation
+  de tous vos comptes. Le nouveau travail s'appuie sur la demande récente pour choisir automatiquement le meilleur pool en bonne santé selon
+  le rôle plutôt qu'en tourniquet aveugle, gère les réponses `429` et de surcharge, et encadre strictement les dépassements
+  sur crédits payants.
+- **Déplacement automatique sur place lors des arrêts pour quota :** lorsqu'une session atteint une limite d'abonnement
+  à fenêtre longue, Mjolnir déplace automatiquement la session sur place vers un autre compte
+  admissible du même harness, en conservant intactes la continuité du conteneur, du système de fichiers et de la
+  conversation native. Si aucun compte voisin n'est libre, il planifie
+  une reprise automatique après la réinitialisation du quota.
+- **Des rôles de sous-agents distincts au lieu de « laisser le parent lancer n'importe quoi » :** le
+  `delegate_task` de T3 permet à un parent de demander des combinaisons arbitraires de fournisseur et de modèle,
+  ce qui est soit du gaspillage (si l'opérateur ne donne aucune consigne), soit fastidieux
+  (s'il en donne). Mjolnir répartit plutôt
+  les sous-agents entre des rôles explicites **`straightforward`** (modèle rapide et bon marché pour l'exploration
+  délimitée, les compilations, les tests et les modifications mécaniques) et **`subtle`** (modèle
+  de pointe pour l'implémentation sur plusieurs fichiers et la conception ambiguë), plus un
+  conseiller **`oracle`** facultatif en lecture seule. Le parent fait un choix sémantique
+  clair ; Mjolnir dirige chaque enfant vers l'abonnement admissible qui a le
+  plus de quota, met en veille les enfants terminés pour libérer de la mémoire, les réveille au besoin par des boîtes aux lettres
+  en cours de tour, et joint à leur rapport des faits sur l'état des agents (comme des tests encore en cours).
+  Dans nos benchmarks, [laisser Opus piloter des sous-agents moins chers d'autres fournisseurs](https://blog.slopcop.com/a-cheapskates-guide-to-coding-with-expensive-models/) a réduit
+  les dépenses d'**environ 60 % sans aucune perte d'intelligence** (avec une latence réelle environ 2 fois
+  plus élevée pour les tâches déléguées).
+- **Parité entre harness :** utiliser plusieurs abonnements est pénible lorsque chaque
+  harness manque d'une fonctionnalité de base différente. Mjolnir aplanit les aspérités
+  des huit harness :
+  - **Mémoire de projet partagée universelle :** fonctionne de la même façon sur les huit
+    harness (mémoire automatique native sur Claude Code, répliques `MEMORY.md` identiques et synchronisées
+    sur les sept autres).
+  - **Le gardien de Mjolnir sur les hôtes sans isolation :** lorsque vous exécutez une session bare sur un hôte
+    avec des approbations configurées, le gardien de Mjolnir examine automatiquement les demandes
+    d'autorisation escaladées (avec un classifieur local, un modèle utilitaire configuré
+    ou un repli ACP), ce qui donne aux harness qui n'ont pas de relecteur propre
+    (Kimi, OpenCode, DSH) le même filet de sécurité peu contraignant et vous évite
+    de surveiller les demandes d'approbation, quel que soit le harness.
+  - **Outils de harness complétés via le MCP `mj-util` :** des outils sélectifs du worker
+    apportent les capacités qui manquent à certains harness — dont `monitor` (pour que
+    Codex/GPT cesse de gaspiller des jetons en attente active de commandes d'arrière-plan),
+    `web_fetch`, des tâches `cron_*` locales au worker, et `schedule_wakeup`.
+
+<figure class="shot">
+  <a class="shot__zoom" href={usageDashboardShot.src} aria-label="Ouvrir la capture d'écran du tableau de bord d'utilisation de Mjolnir en taille réelle">
+    <Image src={usageDashboardShot} alt="Tableau de bord d'utilisation de l'interface web de Mjolnir montrant les barres de rythme de plusieurs fournisseurs, les réservoirs de quota restant, les parts dépliées des rôles principal et sous-agent avec les coûts d'API estimés, et une chronologie interactive sur 24 heures." />
+  </a>
+  <figcaption>Le tableau de bord d'utilisation de Mjolnir suit le rythme des fournisseurs, les réservoirs restants, les dépenses des rôles principal et sous-agent, et une chronologie sur 24 heures avec sélection, pour tous vos abonnements.</figcaption>
+</figure>
+
+### 4. Vous voulez gagner du temps et de l'argent avec une relecture BYOK
+
+Les produits hébergés de relecture de code par IA facturent 1 $ ou plus par diff ou des abonnements par poste élevés, et
+[la relecture humaine ligne par ligne des PR générées par des agents ne passe pas à l'échelle](https://blog.slopcop.com/its-time-to-rip-off-the-band-aid-and-stop-performing-code-reviews/) dès que vous
+exécutez plusieurs sessions. T3 Code vous donne une jolie interface de diff et de PR et un guide de relecture
+à la demande, mais ce sont des outils pour les agents de 2025.
+
+Mjolnir intègre directement dans la boucle de l'agent une **relecture de code avant push, BYOK et multi-fournisseur**
+([Relecture de code](/fr/turn-review/)) :
+
+- **Utilisez les abonnements que vous payez déjà :** configurez jusqu'à trois
+  emplacements de relecteur indépendants (ou cliquez sur **Configurer automatiquement**), mélangez les fournisseurs pour qu'une
+  autre famille de modèles conteste le code de l'auteur, et ajoutez un rédacteur facultatif
+  de note de relations pour le contexte d'appels et d'état entre fichiers.
+- **Plus rapide, moins cher, et détecte plus de bogues :** dans [notre benchmark sur 70 diffs](https://blog.slopcop.com/sol-6-2-is-god-tier-at-code-review/), l'association
+  **Sol 6.2/medium + Terra 6.1/xhigh** dans Mjolnir a trouvé **222 constats
+  confirmés pour 0,28 $ en 111 s** (et le mode rapide `Sol 6.2/low + Terra 6.1/high`
+  **165 constats pour 0,20 $ en 55 s**), contre **117 constats
+  pour 1,00 $ en 147 s** pour Greptile. Les relecteurs s'exécutent simultanément et transmettent les constats partiels
+  à l'agent principal dès que le relecteur le plus rapide a terminé.
+- **Imposée avant le push, pas laissée à la bonne volonté :** les harness pris en charge reçoivent
+  `request_review`, `override_review` et `set_baseline` via le MCP `mj-review`,
+  et le hook Git pre-push de Mjolnir vérifie `refs/mj/reviewed/` (ou les passe-outre
+  enregistrés) avant que le code ne quitte la copie de travail — avec des exemptions automatiques pour les
+  simples modifications de documentation et les fusions amont sans conflit.
+
+### 5. Vous avez plus que quelques agents qui s'exécutent simultanément
+
+Deux agents se surveillent facilement dans des onglets. Quinze agents répartis sur quatre dépôts et
+trois hôtes vous submergeront, à moins que le plan de contrôle ne distingue les vrais blocages
+de l'agitation routinière.
+
+T3 Code vous alerte sur les états explicites des fournisseurs (terminé, en échec, approbation ou
+saisie demandée) et achemine les notifications push mobiles distantes par son relais hébergé T3 Connect.
+Mjolnir va plus loin pour le travail sans surveillance à forte concurrence
+([Notifications](/fr/notifications/)) :
+
+- **Priorité et cartes de décision non bloquantes :** les agents présentent une recommandation, des options assorties de leurs conséquences, des éléments en Markdown, des tableaux comparatifs et des questions-réponses de contexte avec leurs sources. Priorité affiche les cartes entièrement dépliées dans un flux chronologique **Activité** et regroupe les cartes ouvertes par session dans **Décisions**, avec une navigation Précédent / Suivant. Choisissez une option ou envoyez une réponse rapide dans la boîte aux lettres durable de confiance pendant que l'agent poursuit un travail indépendant. Web Push atteint directement votre téléphone par le push du navigateur.
+- **Classification sémantique de l'attention (Jev / GLiDE) + GitHub Watch automatique :**
+  au-delà des formulaires explicites et des échecs, Mjolnir exécute un classifieur d'attention
+  hébergé (GLiDE de Fastino, fourni gratuitement via un proxy hébergé) qui
+  distingue un tour qui attend réellement votre décision ou qui a produit
+  un constat important d'une sortie terminée ordinaire. Par ailleurs,
+  [GitHub Watch](/fr/github-watch/) abonne automatiquement les sessions aux issues et
+  PR GitHub qu'elles créent, commentent ou relisent, et transmet l'activité
+  ultérieure directement à la boîte aux lettres durable de la session concernée — sans aucun
+  classifieur de pertinence.
+- **Un mode absent pour que les agents ne se bloquent pas quand vous vous éloignez :** appuyez sur **S'absenter** (depuis
+  la palette de commandes de la TUI, Priorité dans l'interface web, ou `mj daemon afk on`) — ou configurez
+  `auto_afk_minutes` pour qu'il s'active automatiquement. La présence en mode absent est conservée dans le
+  démon même si vous fermez votre terminal ou l'onglet du navigateur : lorsqu'un agent rencontre une
+  question ou une demande d'autorisation pendant votre absence, Mjolnir lui indique que vous êtes absent
+  et l'invite à progresser d'abord utilement sur d'autres tâches, en ne mettant en
+  attente que les blocages répétés pour votre retour.
+
+<figure class="shot">
+  <a class="shot__zoom" href={priorityShot.src} aria-label="Ouvrir la capture d'écran de Priorité de Mjolnir en taille réelle">
+    <Image src={priorityShot} alt="Flux Priorité avec des cartes de décision et des notifications" />
+  </a>
+  <figcaption>Priorité réunit les décisions et les mises à jour des sessions dans un seul flux chronologique.</figcaption>
+</figure>
+
+Découvrez comment nous avons évalué et choisi le classifieur dans
+[Comparing Jev, Gemini, and OpenAI decision models](https://blog.slopcop.com/comparing-jev-gemini-and-openai-decision-models/).
+
+### 6. Vous voulez une API scriptable
+
+Mjolnir est conçu pour être piloté par des scripts, des jobs de CI, des éditeurs et d'autres agents,
+sans extraction fragile de l'affichage :
+
+- **API REST documentée à jeton porteur (`/api/v1`) :** créez des espaces de travail et
+  des sessions, mettez en file d'attente des prompts ou des événements de boîte aux lettres, attendez des résultats d'attente structurés,
+  paginez les transcriptions, examinez les diffs en direct, récupérez des fichiers, exportez le travail sous forme de patch,
+  de branche ou de bundle Git, lancez des relectures, interrogez les rapports d'utilisation et recherchez dans
+  l'historique des sessions — le tout derrière un contrat standard `Authorization: Bearer $(mj api-token)`
+  ([Référence de l'API HTTP](/fr/api-reference/)).
+- **Une CLI légère sur le même contrat :** `mj new`, `mj prompt`, `mj wait`,
+  `mj diff`, `mj fetch`, `mj export`, `mj move`, `mj review` et `mj suspend`
+  sont des clients directs de `/api/v1` avec une sortie `--json` ([Référence de la CLI](/fr/cli-reference/)).
+- **Serveur d'agent ACP sortant (`mj acp`) :** pointez n'importe quel éditeur compatible ACP (comme
+  Zed ou IntelliJ) ou un orchestrateur personnalisé vers `mj acp`, et chaque session qu'il
+  ouvre bénéficie gratuitement des hôtes, conteneurs, points de contrôle, de la mémoire et du verrou de relecture
+  de Mjolnir ([Agent ACP](/fr/acp-agent/)).
+
+---
+
+## Comparaison rapide
+
+| | T3 Code | Mjolnir |
+| --- | --- | --- |
+| **Applications de bureau et mobiles** | Bureau Electron + applications natives iOS et Android | [Application de bureau](/fr/desktop/) Electron, tableau de bord du terminal, et [interface web](/fr/web-viewer/) pour navigateur/PWA avec Web Push chiffré |
+| **État et synchronisation multi-hôte** | `statev2.sqlite` isolé par hôte ; la recherche n'interroge que les hôtes en ligne ; les fils restent sur un seul hôte | Stockage central du démon + [mémoire de projet](/fr/workspaces-bundles/) partagée ; **Déplacer** entre hôtes avec point de contrôle ; `mj ec2` intégré |
+| **Durabilité aux redémarrages** | Redémarrer le serveur T3 interrompt les tours actifs | Le `mj-worker` côté hôte garde actifs les tours, les files, les questions et les relectures à travers les redémarrages et mises à niveau du démon |
+| **Isolation et vitesse de compilation** | Arbres de travail Git + bacs à sable des fournisseurs sur l'hôte | Conteneurs Podman, Docker et Apple jetables avec clones indépendants, cache partagé des objets Git et cache de compilation `mbx` partagé |
+| **Abonnements multiples** | proxy externe (`CLIProxyAPI`) ; les attentes de réinitialisation restent sur le même compte | Répartition de charge intégrée tenant compte du quota, sondes sur incident 429, déplacement automatique sur place, tableau de bord d'utilisation, et parité des outils et de la mémoire entre harness |
+| **Sous-agents** | `delegate_task` avec choix explicite du fournisseur et du modèle | Rôles sémantiques avec une répartition de charge élaborée |
+| **Relecture de code** | Interface de PR/diff pensée pour les humains + guide de relecture | Relecteurs BYOK multi-fournisseurs en parallèle (jusqu'à 3), imposés par un hook Git pre-push (`mj-review`) |
+| **Tri à forte concurrence** | États des fournisseurs uniquement | Classifieur d'attention GLiDE, [GitHub Watch](/fr/github-watch/) automatique, Priorité et cartes de décision non bloquantes, poursuite automatique en mode absent persistant |
+| **API programmatique** | MCP OAuth + CLI locale `t3 thread` + webhooks de tâches ; pas d'API REST documentée ni de serveur ACP sortant | REST documentée à jeton porteur `/api/v1` + CLI `mj` légère (`--json`, diffs/exports/fichiers) + serveur `mj acp` sortant |
+
+## Prêt à changer ?
+
+1. [Installez Mjolnir](/fr/install/) et suivez le [démarrage rapide](/fr/quickstart/).
+2. Exécutez `mj` pour découvrir vos profils Claude Code, Codex, Antigravity, Kimi,
+   Grok, Muse, OpenCode ou DSH existants — et utilisez `mj import` si vous voulez
+   reprendre une conversation native Claude Code ou Codex en cours.
+3. Ajoutez un environnement d'exécution de conteneurs ([Podman](/fr/podman/), [Docker](/fr/docker/) ou
+   [Apple container](/fr/apple-container/)) ou un hôte [SSH](/fr/ssh/) / [EC2](/fr/aws/)
+   pour que les agents cessent de s'exécuter sans isolation sur votre poste de travail.
+4. Cliquez sur **Configurer automatiquement** dans **Paramètres → Relecture de code**, ouvrez
+   l'[interface web](/fr/web-viewer/) via Tailscale en HTTPS, et activez Web Push dans
+   [Priorité](/fr/notifications/).
