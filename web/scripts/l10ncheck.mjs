@@ -2,9 +2,11 @@
 // with the source: the counterpart of go/scripts/l10ncheck for TypeScript.
 //
 // A message the web viewer or the desktop app shows a person is the string
-// literal passed to t, tf, tn, tc or tfc from web/src/l10n. This script reads
-// web/src, desktop/src and desktop/electron (tests excluded), collects every
-// such call, and compares the result with web/src/l10n/catalogs:
+// literal passed to t, tf, tn, tc or tfc from web/src/l10n, or to t, tf or tn
+// from desktop/electron/l10n.ts, the desktop main process's loader of the
+// same catalogs. This script reads web/src, desktop/src and desktop/electron
+// (tests excluded), collects every such call, and compares the result with
+// web/src/l10n/catalogs:
 // source.json lists every message and the files that use it, and each other
 // file is one language's translations of exactly those messages, in the
 // format go/internal/l10n/catalogs uses.
@@ -31,9 +33,11 @@
 //
 // The check also fails on an empty translation, a translation whose
 // placeholders or surrounding spaces differ from the English, plural forms
-// the language never uses or lacks, and a file not in the canonical layout
-// (Python's json.dumps(..., ensure_ascii=False, indent=2, sort_keys=True)
-// and a newline, which go/scripts/l10ncheck and its merge driver write too).
+// the language never uses or lacks, a catalog the desktop main process does
+// not import (it cannot list the directory as Vite does), and a file not in
+// the canonical layout (Python's json.dumps(..., ensure_ascii=False,
+// indent=2, sort_keys=True) and a newline, which go/scripts/l10ncheck and
+// its merge driver write too).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,6 +47,8 @@ import { argumentCount, directives, unsupportedDirectives } from '../src/l10n/fo
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const l10nModule = path.join(root, 'web', 'src', 'l10n');
+/** The desktop main process's l10n module, which bundles each catalog by name. */
+const mainProcessModule = path.join(root, 'desktop', 'electron', 'l10n');
 const catalogDir = 'web/src/l10n/catalogs';
 const sourceFile = 'source.json';
 const contextSeparator = '\u0004';
@@ -71,7 +77,7 @@ function main() {
   const { differences, translations } = reconcile(collector.entries, update);
   // By file, then by line as a number.
   const byPosition = new Intl.Collator('en', { numeric: true }).compare;
-  const findings = [...[...collector.problems].sort(byPosition), ...differences, ...translations];
+  const findings = [...[...collector.problems].sort(byPosition), ...mainProcessCatalogs(), ...differences, ...translations];
   for (const finding of findings) console.log(finding);
   if (differences.length > 0) console.log('run `npm --prefix web run l10n -- --update` and translate the new messages');
   if (findings.length > 0) process.exit(1);
@@ -89,7 +95,7 @@ function sourceFiles() {
       if (!extensions.includes(path.extname(file)) || file.endsWith('.d.ts')) continue;
       if (relative.split('/').includes('__tests__') || /\.(test|spec)\.tsx?$/.test(file)) continue;
       if (relative === 'web/src/test-utils.ts' || relative === 'web/src/test-setup.ts') continue;
-      if (file.startsWith(l10nModule + path.sep)) continue;
+      if (file.startsWith(l10nModule + path.sep) || file === `${mainProcessModule}.ts`) continue;
       files.push(file);
     }
   }
@@ -100,14 +106,30 @@ function repositoryPath(file) {
   return path.relative(root, file).split(path.sep).join('/');
 }
 
-/** Whether an import specifier names web/src/l10n, through the `@` alias both apps define or a relative path. */
+/**
+ * Whether an import specifier names web/src/l10n, through the `@` alias both
+ * apps define or a relative path, or the main process's desktop/electron/l10n.ts.
+ */
 function namesL10n(specifier, fromFile) {
   let target;
   if (specifier.startsWith('@/')) target = path.join(root, 'web', 'src', specifier.slice(2));
   else if (specifier.startsWith('.')) target = path.resolve(path.dirname(fromFile), specifier);
   else return false;
   target = target.replace(/\.(tsx?|jsx?|mjs)$/, '').replace(/[\\/]index$/, '');
-  return target === l10nModule;
+  return target === l10nModule || target === mainProcessModule;
+}
+
+/** The catalogs desktop/electron/l10n.ts does not import, whose language its menus would draw in English. */
+function mainProcessCatalogs() {
+  const file = `${mainProcessModule}.ts`;
+  if (!fs.existsSync(file)) return [];
+  const text = fs.readFileSync(file, 'utf8');
+  return fs
+    .readdirSync(path.join(root, ...catalogDir.split('/')))
+    .filter(name => name.endsWith('.json') && name !== sourceFile)
+    .sort()
+    .filter(name => !text.includes(`/l10n/catalogs/${name}'`))
+    .map(name => `${repositoryPath(file)}: import ${catalogDir}/${name} into CATALOGS, or the main process shows that language in English`);
 }
 
 function collect(files) {
