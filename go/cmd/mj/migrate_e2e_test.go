@@ -1067,7 +1067,10 @@ func TestActivatedPublicationWithFreshSessionwikiResumesWithoutOverwrite(t *test
 	sourceWiki := filepath.Join(w.wikiDir(false), "index.db")
 	mustMkdirAll(t, filepath.Dir(sourceWiki))
 	db := openSQLite(t, sourceWiki)
-	executeBatch(t, db, "CREATE TABLE marker(value TEXT); INSERT INTO marker VALUES ('source');")
+	// The source daemon's first SessionWiki sync opens this file at the same
+	// time. When this connection creates it first and the sync loses to its
+	// lock, nothing else puts the index in the WAL mode a migration pins.
+	executeBatch(t, db, "PRAGMA journal_mode=WAL; CREATE TABLE marker(value TEXT); INSERT INTO marker VALUES ('source');")
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
