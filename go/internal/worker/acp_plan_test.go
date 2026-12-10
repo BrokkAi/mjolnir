@@ -149,9 +149,12 @@ func planProbeRefusingPolicyMode(t *testing.T, policy core.ExecutionPolicy, conf
 	return openPlanProbe(t, policy, config, harness, false, true, true)
 }
 
-func openPlanProbe(t *testing.T, policy core.ExecutionPolicy, config bool, harness core.HarnessKind, managedSubagent, refuseMode, legacyModes bool) *planProbe {
+func openPlanProbe(t *testing.T, policy core.ExecutionPolicy, config bool, harness core.HarnessKind, managedSubagent, refuseMode, legacyModes bool, timeout ...time.Duration) *planProbe {
 	t.Helper()
 	spec := acpDriveSpec("plan-probe", harness, policy, "/workspace")
+	if len(timeout) > 0 {
+		spec.cancelAckTimeout = timeout[0]
+	}
 	// These probes exercise the person's permission form.
 	spec.ApprovalChoices = core.DefaultApprovalChoices()
 	spec.ApprovalChoices.MjolnirGuardian = false
@@ -1016,11 +1019,8 @@ func TestCancellingWhileWaitingForThePlanningTurnPreventsModeRestoration(t *test
 func TestPlanTransitionTimeoutRequestsARestartWithoutReplayingImplementation(t *testing.T) {
 	// Rust pauses the clock and advances it past the bound; the bound here is
 	// short instead.
-	bound := cancelAckTimeout
-	cancelAckTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { cancelAckTimeout = bound })
 	for _, awaitingMode := range []bool{false, true} {
-		probe := newPlanProbe(t, core.ExecutionPolicyUnconstrained)
+		probe := openPlanProbe(t, core.ExecutionPolicyUnconstrained, false, core.HarnessKindClaude, false, false, true, 300*time.Millisecond)
 		prompt, _, _ := probe.approve("Plan", []string{"exit-plan-auto", "reject"})
 		if awaitingMode {
 			probe.result(prompt, map[string]any{"stopReason": "end_turn"})

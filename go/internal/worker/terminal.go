@@ -176,8 +176,9 @@ type terminalEntry struct {
 // Rust clones share the registry; in Go the ACP handlers and connection
 // teardown hold the same *TerminalRegistry.
 type TerminalRegistry struct {
-	mu        sync.Mutex
-	terminals map[string]*terminalEntry
+	reapTimeout time.Duration
+	mu          sync.Mutex
+	terminals   map[string]*terminalEntry
 	// connection is random per registry. The session transcript outlives
 	// this connection and attaches output by terminal id, so ids must not
 	// repeat after a harness restart or worker replacement opens a new
@@ -350,7 +351,11 @@ func (r *TerminalRegistry) Shutdown(ctx context.Context, events *RuntimeEventSen
 		}()
 	}
 
-	deadline := time.NewTimer(terminalReapTimeout)
+	timeout := r.reapTimeout
+	if timeout == 0 {
+		timeout = terminalReapTimeout
+	}
+	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	var failures []string
 	// Collect first and report after: a report waits on the event channel,
@@ -369,7 +374,7 @@ collect:
 	}
 	for _, terminalID := range slices.Sorted(maps.Keys(unreaped)) {
 		failures = append(failures, fmt.Sprintf(
-			"client terminal %s did not finish within %s of being killed", terminalID, terminalReapTimeout))
+			"client terminal %s did not finish within %s of being killed", terminalID, timeout))
 	}
 	for _, message := range failures {
 		terminalReportEventWithin(ctx, events, core.RuntimeEventWarning{Message: message})

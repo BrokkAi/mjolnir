@@ -120,6 +120,9 @@ func verdictHistory(messages ...core.EvidenceMessage) *core.ContextHistory {
 
 // Hard-won: dc4c34617: a client-side byte cap made long turns permanently unclassifiable
 func TestGlideHandbackLargeRequestsShrinkOnlyAfterSizeRefusal(t *testing.T) {
+	if (VerdictClient{}).glideRequestTimeout() != verdictGlideTimeout || verdictGlideTimeout <= verdictClientTimeout {
+		t.Fatal("production GLiDE timeout must exceed Jev timeout")
+	}
 	for _, handback := range []bool{false, true} {
 		for _, refusal := range []bool{false, true} {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -128,6 +131,8 @@ func TestGlideHandbackLargeRequestsShrinkOnlyAfterSizeRefusal(t *testing.T) {
 			}
 			endpoint := fmt.Sprintf("http://%s/", listener.Addr())
 			served := make(chan []int, 1)
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release); listener.Close() })
 			go func() {
 				var sizes []int
 				for {
@@ -160,7 +165,11 @@ func TestGlideHandbackLargeRequestsShrinkOnlyAfterSizeRefusal(t *testing.T) {
 					}
 					// Hard-won: 8ad2f6a1d: GLiDE inherited Jev's ten-second timeout.
 					if !handback && !refusal {
-						time.Sleep(15 * time.Second)
+						select {
+						case <-time.After(200 * time.Millisecond):
+						case <-release:
+							return
+						}
 					}
 					if _, err := fmt.Fprintf(socket, "HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", status, len(answer), answer); err != nil {
 						t.Errorf("write response: %v", err)
@@ -176,6 +185,8 @@ func TestGlideHandbackLargeRequestsShrinkOnlyAfterSizeRefusal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			client.jevTimeout = 80 * time.Millisecond
+			client.glideTimeout = 500 * time.Millisecond
 			completed := verdictEvidence()
 			completed.Phase = core.TurnPhaseReplied
 			completed.Authorization = verdictHistory(

@@ -313,6 +313,7 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 			"RUNNING":         strconv.FormatBool(running),
 			"GOAL_STATUS":     status,
 		}, root)
+		spec.goalAckTimeout = 200 * time.Millisecond
 		spec.OperatorAway = operatorAway
 		spec.GoalRecovery = context
 		spec.ResumeSession = &resume

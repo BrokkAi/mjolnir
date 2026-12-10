@@ -115,6 +115,7 @@ func TestShutdownReapsStuckTerminalsUnderOneSharedDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	registry.reapTimeout = 300 * time.Millisecond
 	reportsQueue := newRuntimeEventQueue(16)
 	reports := reportsQueue.rx
 	for index := range 4 {
@@ -125,7 +126,7 @@ func TestShutdownReapsStuckTerminalsUnderOneSharedDeadline(t *testing.T) {
 	registry.Shutdown(context.Background(), RuntimeEventSenderFrom(reportsQueue))
 	elapsed := time.Since(started)
 
-	if elapsed >= terminalReapTimeout*2 {
+	if elapsed >= registry.reapTimeout*2 {
 		t.Fatalf("teardown must be bounded by one reap timeout, took %s", elapsed)
 	}
 	var reported []string

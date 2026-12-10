@@ -2041,6 +2041,7 @@ func exerciseImageSteering(t *testing.T, withImages bool, steeringOutcome string
 	eventsQueue := newRuntimeEventQueue(64)
 	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindCodex, "scripted", acpTestsCurrentDir(t))
+	spec.steeringTimeout = 200 * time.Millisecond
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer func() {
 		bridgeStream.Close()
@@ -2100,9 +2101,8 @@ func exerciseImageSteering(t *testing.T, withImages bool, steeringOutcome string
 		t.Fatalf("steer idle behavior %v", acpTestsGet(steering, "params", "_meta"))
 	}
 	if steeringOutcome == "hold" {
-		// Rust advances a paused clock past the 30-second acknowledgement
-		// bound; Go waits for it in real time.
-		acpTestsWaitForEventWithin(t, events, 30*time.Second+ioTimeout, func(event core.RuntimeEvent) bool {
+		// Wait until the acknowledgement deadline has elapsed.
+		acpTestsWaitForEventWithin(t, events, spec.steeringTimeout+ioTimeout, func(event core.RuntimeEvent) bool {
 			_, ok := event.(core.RuntimeEventSteeringUnconfirmed)
 			return ok
 		})

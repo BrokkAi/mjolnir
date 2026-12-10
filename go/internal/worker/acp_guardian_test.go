@@ -898,6 +898,7 @@ func TestGuardianRelayTimeoutUsesTheAwayAnswerForAntigravity(t *testing.T) {
 	temp := t.TempDir()
 	endpoint := &GuardianEndpoint{}
 	session := startScriptedHarness(t, temp, []string{"touch marker"}, nil, nil, endpoint, func(spec *LaunchSpec) {
+		spec.guardianReviewTimeout = 200 * time.Millisecond
 		spec.Harness = core.HarnessKindAntigravity
 		spec.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
 		spec.ApprovalChoices = core.DefaultApprovalChoices()
@@ -908,8 +909,6 @@ func TestGuardianRelayTimeoutUsesTheAwayAnswerForAntigravity(t *testing.T) {
 	if count := endpoint.pendingCount(); count != 1 {
 		t.Fatalf("%d pending", count)
 	}
-	// Rust advances a paused clock by the review timeout; Go waits it out.
-	time.Sleep(core.GuardianReviewTimeout)
 
 	var request core.ElicitationRequest
 	for {

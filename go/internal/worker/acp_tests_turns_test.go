@@ -300,6 +300,7 @@ func TestAcknowledgedCancelKeepsTheBridgeForTheNextPrompt(t *testing.T) {
 	eventsQueue := newRuntimeEventQueue(64)
 	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
+	spec.cancelAckTimeout = 500 * time.Millisecond
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
 	var methods []string
@@ -313,7 +314,7 @@ func TestAcknowledgedCancelKeepsTheBridgeForTheNextPrompt(t *testing.T) {
 	// Rust advances its paused clock to one second before the bound. A real
 	// clock keeps a wider margin, so scheduling cannot carry the
 	// acknowledgement past it.
-	time.Sleep(cancelAckTimeout - 5*time.Second)
+	time.Sleep(100 * time.Millisecond)
 	complete <- struct{}{}
 	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 		finished, ok := event.(core.RuntimeEventPromptFinished)
@@ -400,6 +401,7 @@ func TestUnackedCancelRestartsTheHarnessAfterSixtySeconds(t *testing.T) {
 	eventsQueue := newRuntimeEventQueue(64)
 	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
+	spec.cancelAckTimeout = 200 * time.Millisecond
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer driver.abort()
 	sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "go"))
@@ -432,6 +434,7 @@ func TestARequestQueuedAcrossARestartNeverReachesTheFreshBridge(t *testing.T) {
 	t.Parallel()
 	scriptedSpec := func(resumeSession *string) LaunchSpec {
 		spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
+		spec.cancelAckTimeout = 200 * time.Millisecond
 		spec.ResumeSession = resumeSession
 		return spec
 	}

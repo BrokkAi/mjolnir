@@ -171,8 +171,11 @@ func (VerdictSourceDisabled) String() string { return "Disabled" }
 // VerdictClient is a hosted classifier client. It is a value: copies share
 // its HTTP client (Rust Clone).
 type VerdictClient struct {
-	endpoint string
-	client   *http.Client
+	jevTimeout      time.Duration
+	glideTimeout    time.Duration
+	handbackTimeout time.Duration
+	endpoint        string
+	client          *http.Client
 	// headers are sent with every request (reqwest's default headers): the
 	// Fastino key for the default source.
 	headers http.Header
@@ -183,6 +186,14 @@ type VerdictClient struct {
 // verdictClientTimeout is the client's default request timeout, for a
 // request that sets none of its own.
 const verdictClientTimeout = 10 * time.Second
+const verdictGlideTimeout = 180 * time.Second
+
+func (c VerdictClient) glideRequestTimeout() time.Duration {
+	if c.glideTimeout != 0 {
+		return c.glideTimeout
+	}
+	return verdictGlideTimeout
+}
 
 // VerdictAttempt is one classifier request's diagnostics, kept alive
 // through application so cancellation has a terminal log event too. Close
@@ -348,7 +359,10 @@ func (c *cancelOnClose) Close() error {
 // exchange, the response body included, until the body is closed.
 func (c VerdictClient) post(ctx context.Context, endpoint *url.URL, timeout time.Duration, body []byte) (*http.Response, error) {
 	if timeout <= 0 {
-		timeout = verdictClientTimeout
+		timeout = c.jevTimeout
+		if timeout == 0 {
+			timeout = verdictClientTimeout
+		}
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, timeout)
 	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
@@ -487,7 +501,7 @@ func (c VerdictClient) afkProbabilities(ctx context.Context, body json.RawMessag
 	// Fastino: "set your client read timeout above 170 seconds"
 	// https://docs.fastino.ai/troubleshooting/retries (supersedes older 300s
 	// notes).
-	response, err := c.post(ctx, endpoint, 180*time.Second, body)
+	response, err := c.post(ctx, endpoint, c.glideRequestTimeout(), body)
 	if err != nil {
 		return 0, 0, fmt.Errorf("classify AFK question: %w", err)
 	}
@@ -584,7 +598,7 @@ func (c VerdictClient) locateQuestion(ctx context.Context, session string, reque
 		// Fastino: "set your client read timeout above 170 seconds"
 		// https://docs.fastino.ai/troubleshooting/retries (supersedes older
 		// 300s notes).
-		response, err := c.post(ctx, endpoint, 180*time.Second, body)
+		response, err := c.post(ctx, endpoint, c.glideRequestTimeout(), body)
 		if err != nil {
 			return 0, false, fmt.Errorf("request question locator: %w", err)
 		}
@@ -752,7 +766,7 @@ func (c VerdictClient) askHandbackLogged(ctx context.Context, session string, ge
 	// User requires fail-open after a few seconds to save the parent's time.
 	// Fresh 268-case GLiDE latency: p50 1.1s / p95 2.8s; 5s admits nearly all
 	// normal calls.
-	timeout := 5 * time.Second
+	timeout := durationOr(c.handbackTimeout, 5*time.Second)
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	probabilities, err := func() (core.HandbackProbabilities, error) {
@@ -939,7 +953,7 @@ func (c VerdictClient) askGlideTurn(
 	// Fastino: "set your client read timeout above 170 seconds"
 	// https://docs.fastino.ai/troubleshooting/retries (supersedes older 300s
 	// notes).
-	response, err := c.postGlide(ctx, endpoint, authorization, false, 180*time.Second,
+	response, err := c.postGlide(ctx, endpoint, authorization, false, c.glideRequestTimeout(),
 		func(history *core.ContextHistory) (any, error) {
 			return project(evidence, *history, facts, nativeAgentCount)
 		})

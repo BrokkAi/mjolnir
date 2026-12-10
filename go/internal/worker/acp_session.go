@@ -1819,7 +1819,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				continue
 			}
 			approvedPlan = &plan
-			implementationDeadline = time.NewTimer(cancelAckTimeout)
+			implementationDeadline = time.NewTimer(durationOr(s.spec.cancelAckTimeout, cancelAckTimeout))
 			if err := s.emit(core.RuntimeEventWarning{
 				Message: "Plan approved; waiting for Claude to finish planning before restoring the policy mode.",
 			}); err != nil {
@@ -2106,7 +2106,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					return nil, true, err
 				}
 				cancelSendOutcome = cancelSendOutcomeOf(sendErr)
-				cancelDeadline = time.NewTimer(cancelAckTimeout)
+				cancelDeadline = time.NewTimer(durationOr(s.spec.cancelAckTimeout, cancelAckTimeout))
 			case CommandRequestCancelUnpromptedTurn:
 				if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID,
 					"The requested turn is no longer running"); err != nil {
@@ -2127,7 +2127,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				steer := startSteer(ctx, connection, s.sessionID, command.RequestID, command.SteeringPrompt, s.usePromptSteering)
 				pendingSteer = &steer
 				stopTimer(&steeringDeadline)
-				steeringDeadline = time.NewTimer(30 * time.Second)
+				steeringDeadline = time.NewTimer(durationOr(s.spec.steeringTimeout, 30*time.Second))
 			case CommandRequestCancel:
 				if command.SteeringPrompt != nil && (pendingSteer != nil || completedSteerResponse != nil || unsettledPromotedSteer != nil) {
 					if err := s.reject(core.OutcomeReasonAdmissionRejected, command.RequestID, "Steering is already pending"); err != nil {
@@ -2154,7 +2154,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 						steer := startSteer(ctx, connection, s.sessionID, command.RequestID, *command.SteeringPrompt, s.usePromptSteering)
 						pendingSteer = &steer
 						stopTimer(&steeringDeadline)
-						steeringDeadline = time.NewTimer(30 * time.Second)
+						steeringDeadline = time.NewTimer(durationOr(s.spec.steeringTimeout, 30*time.Second))
 					}
 				} else {
 					if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
@@ -2166,7 +2166,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					}
 					cancelSendOutcome = cancelSendOutcomeOf(sendErr)
 					if cancelDeadline == nil {
-						cancelDeadline = time.NewTimer(cancelAckTimeout)
+						cancelDeadline = time.NewTimer(durationOr(s.spec.cancelAckTimeout, cancelAckTimeout))
 					}
 				}
 			case CommandRequestClose:
@@ -2246,7 +2246,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					}
 					permission.cancel()
 					if outcome == nil && cancelDeadline == nil {
-						cancelDeadline = time.NewTimer(cancelAckTimeout)
+						cancelDeadline = time.NewTimer(durationOr(s.spec.cancelAckTimeout, cancelAckTimeout))
 					}
 					if !sendResolution(command.Resolved, outcome) {
 						slog.Debug("elicitation resolution receiver was already closed", "session_id", string(s.sessionID),

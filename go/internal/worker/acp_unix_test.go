@@ -109,11 +109,26 @@ for line in sys.stdin:
 		spec.ResumeSession = acpTestsStringPointer("native")
 		spec.NativeSessionHistory = NativeSessionHistoryMayHaveHistory
 		runner := acpTestsStartRun(spec, requests, eventsQueue)
-		time.Sleep(500 * time.Millisecond)
+		select {
+		case <-events.Ready():
+		case <-time.After(ioTimeout):
+			t.Fatal("first event did not arrive")
+		}
 		var trace []string
+		wantCount := 3
+		if nativeChildren {
+			wantCount++
+		}
 		for {
-			event, closed, timedOut := acpTestsNext(events, runner, 2*time.Second)
+			wait := ioTimeout
+			if len(trace) >= wantCount {
+				wait = 100 * time.Millisecond
+			}
+			event, closed, timedOut := acpTestsNext(events, runner, wait)
 			if closed || timedOut {
+				if len(trace) < wantCount {
+					t.Fatalf("incomplete trace: %q", trace)
+				}
 				break
 			}
 			switch event := event.(type) {
