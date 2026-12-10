@@ -646,14 +646,12 @@ func ViewerSnapshotFromConfigRecords(
 		Revision:                revision,
 		GeneratedAt:             strconv.FormatUint(nowUnix(), 10),
 		ServerTimeMs:            core.EpochMillis(),
-		// The web viewer and the desktop client show this as it is, so it
-		// names the daemon's build too: `3.1.0 (go)`.
-		ServerVersion:      core.RunningVersion(),
-		Sessions:           sessions,
-		Profiles:           profiles,
-		DisabledProfileIDs: disabledProfileIDs,
-		Targets:            viewerTargets,
-		Bundles:            bundles,
+		ServerVersion:           core.PackageVersion,
+		Sessions:                sessions,
+		Profiles:                profiles,
+		DisabledProfileIDs:      disabledProfileIDs,
+		Targets:                 viewerTargets,
+		Bundles:                 bundles,
 		ReviewConfig: ViewerReviewConfig{
 			Trigger:   config.Review.Trigger(),
 			Reviewers: slices.Clone(config.Review.Reviewers),

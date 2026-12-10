@@ -465,7 +465,7 @@ daemon stamp changes for a Go daemon: true
 === dashboard at 80 columns using a Go daemon (80x30) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────╮
 │ default                            ≡ ││                                      │
-╰──────────── daemon go 3.1.0+6a2a0713 ╯│                                      │
+╰─────────────── daemon 3.1.0+6a2a0713 ╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
 │○ Priority                            ││           ✦  M J O L N I R           │

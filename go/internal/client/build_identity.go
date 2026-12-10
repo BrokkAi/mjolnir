@@ -53,10 +53,6 @@ type BuildIdentity struct {
 	// executableModified is when the executable file was last written, in
 	// Unix nanoseconds (Rust holds a u128; a uint64 lasts until 2554).
 	executableModified *uint64
-	// implementation is whether this is the Rust or the Go build. Nil for a
-	// daemon that predates publishing it. It identifies the build to a
-	// person and never orders two builds.
-	implementation *core.Implementation
 }
 
 const (
@@ -94,9 +90,6 @@ func BuildIdentityParse(published string) (BuildIdentity, error) {
 				continue
 			}
 		}
-		if implementation, ok := core.ImplementationFromID(part); ok {
-			identity.implementation = &implementation
-		}
 	}
 	return identity, nil
 }
@@ -113,9 +106,6 @@ func (b BuildIdentity) Published() string {
 	if b.executableModified != nil {
 		metadata = append(metadata, executableModifiedPrefix+strconv.FormatUint(*b.executableModified, 10))
 	}
-	if b.implementation != nil {
-		metadata = append(metadata, b.implementation.ID())
-	}
 	if len(metadata) == 0 {
 		return b.version
 	}
@@ -123,15 +113,11 @@ func (b BuildIdentity) Published() string {
 }
 
 // Describe is the build for a message a person reads, such as
-// `2.24.0+19485f17, Go build, committed 2026-09-30 15:31:22 UTC, built 2026-09-30 16:02:09 UTC`.
-// A daemon that does not say which build it is gets no such part.
+// `2.24.0+19485f17, committed 2026-09-30 15:31:22 UTC, built 2026-09-30 16:02:09 UTC`.
 func (b BuildIdentity) Describe() string {
 	text := b.version
 	if b.revision != nil {
 		text += "+" + (*b.revision)[:8]
-	}
-	if b.implementation != nil {
-		text += ", " + b.implementation.Label() + " build"
 	}
 	const layout = "2006-01-02 15:04:05 UTC"
 	if b.commitTime != nil {
@@ -150,22 +136,13 @@ func (b BuildIdentity) Describe() string {
 
 // DaemonStamps is how a dashboard names this build as the daemon it is
 // using, longest first so a narrow pane can take the longest that fits:
-// `daemon go 3.1.0+19485f17`, `daemon go 3.1.0`, `daemon go`. A daemon that
-// does not say which build it is has no last form.
+// `daemon 3.1.0+19485f17`, `daemon 3.1.0`.
 func (b BuildIdentity) DaemonStamps() []string {
-	build := ""
-	if b.implementation != nil {
-		build = " " + b.implementation.ID()
-	}
 	var stamps []string
 	if b.revision != nil {
-		stamps = append(stamps, "daemon"+build+" "+b.version+"+"+(*b.revision)[:8])
+		stamps = append(stamps, "daemon "+b.version+"+"+(*b.revision)[:8])
 	}
-	stamps = append(stamps, "daemon"+build+" "+b.version)
-	if build != "" {
-		stamps = append(stamps, "daemon"+build)
-	}
-	return stamps
+	return append(stamps, "daemon "+b.version)
 }
 
 // buildIdentityTimestamp is chrono's DateTime::from_timestamp: false outside
@@ -190,15 +167,6 @@ func (b BuildIdentity) SameSource(other BuildIdentity) bool {
 // Version is the release version, without build metadata.
 func (b BuildIdentity) Version() string { return b.version }
 
-// Implementation is whether this is the Rust or the Go build, when the build
-// says.
-func (b BuildIdentity) Implementation() (core.Implementation, bool) {
-	if b.implementation == nil {
-		return "", false
-	}
-	return *b.implementation, true
-}
-
 // CompareRelease orders b's release version against other's (negative, zero,
 // positive), as semver's `cmp_precedence` does: build metadata takes no
 // part.
@@ -212,8 +180,7 @@ func (b BuildIdentity) Equal(other BuildIdentity) bool {
 	return b.version == other.version &&
 		buildIdentityOptionalEqual(b.revision, other.revision) &&
 		buildIdentityOptionalEqual(b.commitTime, other.commitTime) &&
-		buildIdentityOptionalEqual(b.executableModified, other.executableModified) &&
-		buildIdentityOptionalEqual(b.implementation, other.implementation)
+		buildIdentityOptionalEqual(b.executableModified, other.executableModified)
 }
 
 func buildIdentityOptionalEqual[T comparable](a, b *T) bool {
@@ -250,8 +217,6 @@ func thisBuildIdentity() *BuildIdentity {
 		identity.commitTime = &seconds
 	}
 	identity.executableModified = runningExecutableModified()
-	implementation := core.RunningImplementation
-	identity.implementation = &implementation
 	return identity
 }
 

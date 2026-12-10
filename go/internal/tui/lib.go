@@ -1807,9 +1807,9 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 	operatorPresence := state.OperatorPresence
 	launchRecency := wiretypes.LaunchRecencyOf(state.Sessions)
 	sidebarSize := config.SidebarSize
-	// The dashboard is a client: the stamp names its own build, `v3.1.0 go`.
+	// The dashboard is a client: the stamp names its own version.
 	// `mj daemon status` names the daemon's.
-	versionLabel := "v" + core.PackageVersion + " " + core.RunningImplementation.ID()
+	versionLabel := "v" + core.PackageVersion
 	if testing.Testing() {
 		versionLabel = testVersionLabel
 	}

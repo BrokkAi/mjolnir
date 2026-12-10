@@ -165,7 +165,7 @@ draft paths: theme="light"; interface.theme present=false; keys.prefix="ctrl+b"
   │   Display                                                                                    │
   │   Interface                       Monochrome (NO_COLOR; configured: Midnight) · sidebar left │
   │   Notifications                   Terminal                                                   │
-  │   Advanced                        All off · Rust build                                       │
+  │   Advanced                        All off                                                    │
   │                                                                                              │
   │   Save and Close                                                                             │
   ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯
@@ -253,7 +253,7 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
   │ Tool calls                        Grouped ▾                                                  │
   │ Tool output lines                 5                                                          │
   │ Auto-AFK after (minutes)          0                                                          │
-  │ Implementation                    rust ▾                                                     │
+  │                                                                                              │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │

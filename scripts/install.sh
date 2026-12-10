@@ -23,7 +23,7 @@
 # CARGO_HOME, else of ~/.cargo.
 #
 # The installed build is this checkout's commit and is not a release: it
-# prints the same `mj <version> (go)` as the release of that version, names
+# prints the same `mj <version>` as the release of that version, names
 # the `latest` daemon image and stages its own worker into containers. It is
 # not a development build either, which only a binary beside a
 # `.mj-development-build` marker is: it starts, replaces and migrates the
