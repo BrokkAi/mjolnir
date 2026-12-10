@@ -290,12 +290,12 @@ type parkingListingExports struct {
 	parking map[string]bool
 }
 
-func (e parkingListingExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool) {
-	record, life, found := e.listingExports.ChildParkSnapshot(id)
+func (e parkingListingExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
+	record, life, closeRequested, found := e.listingExports.ChildParkSnapshot(id)
 	if found && e.parking[id] {
-		return record, core.ChildLifeParking, true
+		return record, core.ChildLifeParking, closeRequested, true
 	}
-	return record, life, found
+	return record, life, closeRequested, found
 }
 
 func runListingWithExports(t *testing.T, action core.SubagentToolAction, exports ExportRuntime) core.SubagentToolResult {
@@ -637,21 +637,26 @@ type flippingListingExports struct {
 	parkCalls atomic.Int32
 }
 
-func (e *flippingListingExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool) {
-	record, life, found := e.listingExports.ChildParkSnapshot(id)
-	if found && e.parkCalls.Add(1) > 1 {
-		record.State = core.SessionStateStopped
-		return record, core.ChildLifeOther, true
+func (e *flippingListingExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
+	record, life, _, found := e.listingExports.ChildParkSnapshot(id)
+	if !found {
+		return record, life, false, found
 	}
-	return record, life, found
+	if e.parkCalls.Add(1) == 1 {
+		// The first observation: parked, with a close requested
+		// already registered in the same snapshot.
+		return record, life, true, true
+	}
+	record.State = core.SessionStateStopped
+	return record, core.ChildLifeOther, false, true
 }
 
-// CloseIsRequested holds only while the first park observation is
-// still the latest lifecycle read: a close read taken with that
-// observation sees the intent, one taken after a later park read
-// (the close already finished) does not.
+// CloseIsRequested disagrees with the first snapshot on purpose: it
+// always reports no close requested, so a listing that consulted it
+// separately would compute preparing where the snapshot's own close
+// intent computes stopping.
 func (e *flippingListingExports) CloseIsRequested(string) bool {
-	return e.parkCalls.Load() == 1
+	return false
 }
 
 func TestListAgentsUsesOneLifecycleObservationForVisibilityAndState(t *testing.T) {
@@ -689,4 +694,55 @@ func TestListAgentsUsesOneLifecycleObservationForVisibilityAndState(t *testing.T
 	_, agents, omitted = run(core.SubagentToolActionListAgents{})
 	listingWantIDs(t, agents)
 	listingOmitted(t, omitted, "parked", 1)
+}
+
+func TestListAgentsFindsHiddenChildrenByIdentity(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	base, err := store.LoadSubagent("child-1")
+	if err != nil || base == nil {
+		t.Fatalf("load child-1: %v, %v", base, err)
+	}
+	listingWorkerChild(t, *base, "stopped-1", core.SessionStateStopped, "podman", nil)
+	listingWorkerChild(t, *base, "parked-1", core.SessionStateParked, "podman", nil)
+	listingWorkerChild(t, *base, "deadbeef0001", core.SessionStateStopped, "podman", nil)
+	projection := listingProjection(t, 13)
+	run := func(action core.SubagentToolActionListAgents) ([]jsonvalue.Object, jsonvalue.Object) {
+		t.Helper()
+		_, agents, omitted := parseListing(t, runListing(t, projection, action))
+		return agents, omitted
+	}
+	text := func(value string) *string { return &value }
+
+	// An exact child id finds a stopped child the default listing hides.
+	agents, omitted := run(core.SubagentToolActionListAgents{ChildSessionID: text("stopped-1")})
+	listingWantIDs(t, agents, "stopped-1")
+	listingOmitted(t, omitted, "filtered", 3)
+	listingOmitted(t, omitted, "stopped", 0)
+	listingOmitted(t, omitted, "parked", 0)
+
+	// A hexadecimal prefix (any case) finds it the same way.
+	agents, _ = run(core.SubagentToolActionListAgents{ChildSessionID: text("DEADBEEF")})
+	listingWantIDs(t, agents, "deadbeef0001")
+
+	// A spawn request id finds a settled parked child.
+	agents, _ = run(core.SubagentToolActionListAgents{SpawnRequestID: text("request-parked-1")})
+	listingWantIDs(t, agents, "parked-1")
+
+	// Identity and state combine as AND: the stopped child's
+	// computed state is not running, so nothing matches.
+	agents, omitted = run(core.SubagentToolActionListAgents{ChildSessionID: text("stopped-1"), State: []string{"running"}})
+	listingWantIDs(t, agents)
+	listingOmitted(t, omitted, "filtered", 4)
+
+	// Identity and target combine as AND too.
+	agents, _ = run(core.SubagentToolActionListAgents{SpawnRequestID: text("request-stopped-1"), Target: text("other-target")})
+	listingWantIDs(t, agents)
+
+	// An identity that matches nothing lists nothing.
+	agents, omitted = run(core.SubagentToolActionListAgents{ChildSessionID: text("no-such-child")})
+	listingWantIDs(t, agents)
+	listingOmitted(t, omitted, "filtered", 4)
 }

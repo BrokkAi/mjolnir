@@ -94,7 +94,7 @@ func ensureSubagentChildCanReceiveWork(record *core.SessionRecord, work string) 
 		err = fmt.Errorf("%s: %w", core.FailedChildCloseGuidance, err)
 	}
 	if record.State == core.SessionStateStartupCleanup || record.State == core.SessionStateClosing {
-		err = fmt.Errorf("Wait for cleanup to finish (check list_agents with state [\"stopped\", \"stopping\"]) before replacing it.: %w", err)
+		err = fmt.Errorf("Wait for cleanup to finish (check list_agents with child_session_id) before replacing it.: %w", err)
 	}
 	return err
 }
@@ -251,7 +251,7 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 				case core.SessionStateError, core.SessionStateLost:
 					suffix = ". An error or lost session cannot be re-prompted; close a failed child and spawn a replacement if needed."
 				case core.SessionStateStartupCleanup, core.SessionStateClosing:
-					suffix = ". Wait for cleanup to finish (check list_agents with state [\"stopped\", \"stopping\"]) before replacing it."
+					suffix = ". Wait for cleanup to finish (check list_agents with child_session_id) before replacing it."
 				default:
 				}
 				return authorization{}, core.RefusalPrecondition(fmt.Sprintf("target session is %s and cannot receive messages%s", sessionStateVariantName(target.State), suffix))
@@ -828,7 +828,7 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 		if a.exports.CloseIsRequested(child) {
 			return nil, errors.New("child session is closing; queued message was not delivered")
 		}
-		record, life, found := a.exports.ChildParkSnapshot(child)
+		record, life, _, found := a.exports.ChildParkSnapshot(child)
 		if !found {
 			return nil, errors.New("child session no longer exists")
 		}
@@ -978,7 +978,7 @@ func (a *ApiBackend) submitChildInput(ctx context.Context, child string, message
 		// make a new prompt. Expose the uncertainty to the parent.
 		return nil, false, fmt.Errorf("input delivery is unconfirmed; do not resend without checking the child: %w", err)
 	}
-	if _, life, found := a.exports.ChildParkSnapshot(child); found && life.WantsWake() {
+	if _, life, _, found := a.exports.ChildParkSnapshot(child); found && life.WantsWake() {
 		// The existing park admission explicitly refused the
 		// command. Re-enter readiness with the same identity.
 		submission.Release()

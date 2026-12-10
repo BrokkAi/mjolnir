@@ -161,11 +161,14 @@ func TestListAgentsKeepsTheUnitWireFormWhenUnfiltered(t *testing.T) {
 		}
 	}
 	target, limit := "ec2-builder", 3
+	childID, spawnID := "child-1", "request-1"
 	filtered := SubagentToolActionListAgents{
-		State:         []string{"running", "stopped"},
-		Target:        &target,
-		IncludeParked: true,
-		Limit:         &limit,
+		State:          []string{"running", "stopped"},
+		Target:         &target,
+		IncludeParked:  true,
+		Limit:          &limit,
+		ChildSessionID: &childID,
+		SpawnRequestID: &spawnID,
 	}
 	encoded := string(subagentTestEncode(t, filtered))
 	if got := subagentTestDecodeAction(t, encoded); !reflect.DeepEqual(got, SubagentToolAction(filtered)) {

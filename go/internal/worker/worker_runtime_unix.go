@@ -4008,7 +4008,7 @@ func daemonReturnNoticeText(notice *DaemonReturnNotice) string {
 			strings.Join(notice.BlockedTools, ", "))
 	}
 	if len(notice.UnknownOutcomeTools) > 0 {
-		text += fmt.Sprintf(" These calls were claimed before collection stopped and stayed queued, so their outcome is unknown; check state (for example with list_agents) before retrying a mutation: %s.",
+		text += fmt.Sprintf(" These calls were claimed before collection stopped and stayed queued, so their outcome is unknown; check state (for example with list_agents child_session_id, spawn_request_id or include_parked true) before retrying a mutation: %s.",
 			strings.Join(notice.UnknownOutcomeTools, ", "))
 	}
 	return text

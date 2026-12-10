@@ -479,6 +479,12 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	// the settled parked candidates, because the recent-messages list
 	// above is windowed and must not decide it.
 	stateFilter := len(action.State) > 0
+	// An identity filter names the child sought, so hiding it by
+	// default would defeat the lookup: like a state filter, it turns
+	// the default hiding off. Both combine with the other filters as
+	// AND, and both are applied here, before any per-child read.
+	identityFilter := action.ChildSessionID != nil || action.SpawnRequestID != nil
+	hideDefault := !stateFilter && !identityFilter
 	var omittedStopped, omittedParked, omittedFiltered, omittedLimit int
 	type listCandidate struct {
 		detail      store.SubagentListingDetails
@@ -503,8 +509,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		var record *core.SessionRecord
 		var life core.ChildLife
 		var lifePtr *core.ChildLife
-		parkRecord, parkLife, known := a.exports.ChildParkSnapshot(childID)
-		closeRequested := a.exports.CloseIsRequested(childID)
+		parkRecord, parkLife, closeRequested, known := a.exports.ChildParkSnapshot(childID)
 		if known {
 			record, life, lifePtr = &parkRecord, parkLife, &parkLife
 		} else {
@@ -519,6 +524,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 				}
 			}
 			if record != nil {
+				closeRequested = a.exports.CloseIsRequested(childID)
 				_, derived := childParkView(*record, false, closeRequested)
 				life, lifePtr = derived, &derived
 			}
@@ -528,7 +534,15 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			omittedFiltered++
 			continue
 		}
-		if !stateFilter {
+		if action.ChildSessionID != nil && !sessionIDMatches(childID, *action.ChildSessionID) {
+			omittedFiltered++
+			continue
+		}
+		if action.SpawnRequestID != nil && detail.Relation.RequestKey != *action.SpawnRequestID {
+			omittedFiltered++
+			continue
+		}
+		if hideDefault {
 			if record == nil || record.State == core.SessionStateStopped || record.State == core.SessionStateDestroyedWithDataLoss {
 				omittedStopped++
 				continue

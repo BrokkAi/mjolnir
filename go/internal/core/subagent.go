@@ -570,7 +570,7 @@ func deserializeTerminalLastCompletedOrdinal(raw json.RawMessage) *uint64 {
 
 // ReportNotificationNextAction is guidance for parents whose older workers
 // still call a removed wait tool.
-const ReportNotificationNextAction = "Each finished child's report arrives as a message from Mjolnir. Do independent work; when none remains, end your turn with a brief waiting status. Your session stays live and children keep running. While you are working reports arrive between tool calls. When you are idle a report starts a new turn. Use list_agents for status, send_message for follow-ups, and close to cancel."
+const ReportNotificationNextAction = "Each finished child's report arrives as a message from Mjolnir. Do independent work; when none remains, end your turn with a brief waiting status. Your session stays live and children keep running. While you are working reports arrive between tool calls. When you are idle a report starts a new turn. Use list_agents for status (include_parked true to include finished children), send_message for follow-ups, and close to cancel."
 
 // LineRange is an inclusive, one-based line range within a file.
 type LineRange struct {
@@ -755,10 +755,12 @@ type SubagentToolActionSpawnOrchestrator struct {
 // decoder accepts the unit form, an explicit null params, and a params
 // object with any subset of these fields.
 type SubagentToolActionListAgents struct {
-	State         []string `json:"state,omitempty" serde:"default"`
-	Target        *string  `json:"target,omitempty" serde:"default"`
-	IncludeParked bool     `json:"include_parked,omitempty" serde:"default"`
-	Limit         *int     `json:"limit,omitempty" serde:"default"`
+	State          []string `json:"state,omitempty" serde:"default"`
+	Target         *string  `json:"target,omitempty" serde:"default"`
+	IncludeParked  bool     `json:"include_parked,omitempty" serde:"default"`
+	Limit          *int     `json:"limit,omitempty" serde:"default"`
+	ChildSessionID *string  `json:"child_session_id,omitempty" serde:"default"`
+	SpawnRequestID *string  `json:"spawn_request_id,omitempty" serde:"default"`
 }
 
 type SubagentToolActionListTargets struct{}
@@ -1032,11 +1034,17 @@ func (a SubagentToolActionListAgents) Validate() error {
 	if a.Limit != nil && *a.Limit < 1 {
 		return fmt.Errorf("list_agents limit must be at least 1, got %d", *a.Limit)
 	}
+	if a.ChildSessionID != nil && *a.ChildSessionID == "" {
+		return fmt.Errorf("list_agents child_session_id must not be empty")
+	}
+	if a.SpawnRequestID != nil && *a.SpawnRequestID == "" {
+		return fmt.Errorf("list_agents spawn_request_id must not be empty")
+	}
 	return nil
 }
 
 func (a SubagentToolActionListAgents) MarshalJSON() ([]byte, error) {
-	if len(a.State) == 0 && a.Target == nil && !a.IncludeParked && a.Limit == nil {
+	if len(a.State) == 0 && a.Target == nil && !a.IncludeParked && a.Limit == nil && a.ChildSessionID == nil && a.SpawnRequestID == nil {
 		return transcriptMarshalAdjacent("action", "list_agents", "params", nil)
 	}
 	type plain SubagentToolActionListAgents

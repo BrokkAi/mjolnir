@@ -326,13 +326,13 @@ func (e listingExports) SessionRecord(id string) (core.SessionRecord, bool) {
 
 // The trait defaults a listing reads: a child is neither parking nor in a
 // review nor closing, and no startup is pending.
-func (e listingExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool) {
+func (e listingExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
 	record, found := e.SessionRecord(id)
 	if !found {
-		return core.SessionRecord{}, 0, false
+		return core.SessionRecord{}, 0, false, false
 	}
 	record, life := childParkView(record, false, false)
-	return record, life, true
+	return record, life, false, true
 }
 
 func (listingExports) ChildReview(context.Context, string) childReview { return childReviewClosed }

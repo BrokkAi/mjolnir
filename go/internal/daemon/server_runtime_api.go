@@ -204,10 +204,11 @@ type ExportRuntime interface {
 	CloseSubagentRequest(ctx context.Context, sessionID string, parent string, request string) error
 	// (Rust provides a default body.)
 	CloseSubagent(ctx context.Context, sessionID string) error
-	// The child's record and whether it is parked or parking, read together.
+	// The child's record, whether it is parked or parking, and whether
+	// a close is requested, read together under the owner lock.
 	// A backend without a daemon parks nothing.
 	// (Rust provides a default body.)
-	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool)
+	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool, bool)
 	// Stop an idle child's worker and keep everything else, once its parent
 	// has been told its turn ended (#1161).
 	// (Rust provides a default body.)
@@ -1615,7 +1616,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 // running child with no park in progress needs nothing and returns
 // false. A failed wake reports the outcome of the lifecycle operation.
 func (a *ApiBackend) unparkChild(ctx context.Context, childID string) (bool, error) {
-	_, life, found := a.exports.ChildParkSnapshot(childID)
+	_, life, _, found := a.exports.ChildParkSnapshot(childID)
 	if !found || !life.WantsWake() {
 		return false, nil
 	}
@@ -1697,7 +1698,7 @@ func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []str
 		var life *core.ChildLife
 		if captured, ok := lifecycle[id]; ok {
 			record, life = captured.record, captured.life
-		} else if found, foundLife, ok := a.exports.ChildParkSnapshot(id); ok {
+		} else if found, foundLife, _, ok := a.exports.ChildParkSnapshot(id); ok {
 			record, life = &found, &foundLife
 		}
 		active := record != nil && recordMayBeRunning(record.State)

@@ -1809,7 +1809,7 @@ func daemonUnavailableOutcomeUnknownResult(requestID, tool string, seconds uint6
 			{Key: "tool", Value: tool},
 			{Key: "daemon_disconnected_seconds", Value: seconds},
 			{Key: "will_notify_on_return", Value: true},
-			{Key: "error", Value: fmt.Sprintf("The Mjolnir daemon claimed this %s request before stopping collection, so its outcome is unknown. Do not retry a mutating call; wait for the daemon-return mailbox notification and then inspect state with list_agents.", tool)},
+			{Key: "error", Value: fmt.Sprintf("The Mjolnir daemon claimed this %s request before stopping collection, so its outcome is unknown. Do not retry a mutating call; wait for the daemon-return mailbox notification and then inspect state with list_agents (child_session_id, spawn_request_id or include_parked true for a specific child).", tool)},
 		}),
 	}
 }

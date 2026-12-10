@@ -51,11 +51,11 @@ const reviewUnansweredAdvice = "The review may still be preparing. Call request_
 // model is told when Mjolnir has not answered a request. It may still run,
 // so repeating it blindly could spawn a second child or send the same input
 // twice. list_agents shows what actually happened.
-const unansweredAdviceText = "It may still run; call list_agents to see the children's state before repeating this call."
+const unansweredAdviceText = "It may still run; call list_agents to see the children's state before repeating this call. If you know the child's id or spawn request id, pass child_session_id or spawn_request_id to list that child directly; pass include_parked true to include settled parked children."
 
 // spawnLookupAdvice: an unanswered spawn may still run, and the two places
 // list_agents can show it name its request.
-const spawnLookupAdvice = "Use list_agents to look up this exact request_id in pending_spawns[].request_id or agents[].spawn_request_id before spawning a replacement."
+const spawnLookupAdvice = "Call list_agents with spawn_request_id set to this request_id (it matches pending_spawns[].request_id or agents[].spawn_request_id) before spawning a replacement."
 
 func isSpawn(action core.SubagentToolAction) bool {
 	switch action.(type) {
@@ -172,7 +172,7 @@ func stillClosingReply(requestID, childSessionID, reason string) jsonvalue.Objec
 		"closed", false,
 		"status", "still_closing",
 		"note", reason,
-		"next_action", "Use list_agents with state [\"stopped\", \"stopping\"] to observe this child. This child may remain in state stopping until teardown reaches stopped. Do not spawn a replacement child before then.",
+		"next_action", "Use list_agents with child_session_id to observe this child. This child may remain in state stopping until teardown reaches stopped. Do not spawn a replacement child before then.",
 	)
 }
 
@@ -510,10 +510,12 @@ func (a *listTargetsArgs) UnmarshalJSON(data []byte) error {
 }
 
 type listAgentsArgs struct {
-	State         []string `json:"state" serde:"default"`
-	Target        *string  `json:"target" serde:"default"`
-	IncludeParked bool     `json:"include_parked" serde:"default"`
-	Limit         *int     `json:"limit" serde:"default"`
+	State          []string `json:"state" serde:"default"`
+	Target         *string  `json:"target" serde:"default"`
+	IncludeParked  bool     `json:"include_parked" serde:"default"`
+	Limit          *int     `json:"limit" serde:"default"`
+	ChildSessionID *string  `json:"child_session_id" serde:"default"`
+	SpawnRequestID *string  `json:"spawn_request_id" serde:"default"`
 }
 
 func (a *listAgentsArgs) UnmarshalJSON(data []byte) error {
@@ -716,10 +718,12 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 			}
 		}
 		action = core.SubagentToolActionListAgents{
-			State:         args.State,
-			Target:        args.Target,
-			IncludeParked: args.IncludeParked,
-			Limit:         args.Limit,
+			State:          args.State,
+			Target:         args.Target,
+			IncludeParked:  args.IncludeParked,
+			Limit:          args.Limit,
+			ChildSessionID: args.ChildSessionID,
+			SpawnRequestID: args.SpawnRequestID,
 		}
 	case "list_targets":
 		if !bytes.Equal(bytes.TrimSpace(arguments), []byte("null")) {
@@ -1114,7 +1118,7 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 		case "list_agents":
 			definition = readOnly(tool(
 				"list_agents",
-				"List this parent's Mjolnir child sessions and status, including resolved effort, pending_messages, and recent message_deliveries (older delivered and acknowledged entries are omitted and counted; mailbox or turn routing; a failed delivery does not change the child's state). By default, closed (stopped) children and settled parked children with nothing undelivered to them are omitted and counted in `omitted`; pass include_parked true to list parked children, or a `state` filter (for example state [\"stopped\"]) to list closed ones. `target` filters by the entry's target id, and `limit` keeps only the most recently started matching children. A child whose last turn failed with promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped (stopping its harness and child processes; a detached process may keep running). facts.finish lists worker-observed running processes and working tree at turn end (Mjolnir's observation, not the child's claim).",
+				"List this parent's Mjolnir child sessions and status, including resolved effort, pending_messages, and recent message_deliveries (older delivered and acknowledged entries are omitted and counted; mailbox or turn routing; a failed delivery does not change the child's state). By default, closed (stopped) children and settled parked children with nothing undelivered to them are omitted and counted in `omitted`; pass include_parked true to list parked children, or a `state` filter (for example state [\"stopped\"]) to list closed ones. `target` filters by the entry's target id, and `limit` keeps only the most recently started matching children. `child_session_id` and `spawn_request_id` select the one matching child directly, including a stopped or settled parked one the default listing omits. A child whose last turn failed with promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped (stopping its harness and child processes; a detached process may keep running). facts.finish lists worker-observed running processes and working tree at turn end (Mjolnir's observation, not the child's claim).",
 				subagentObject(
 					"type", "object",
 					"properties", subagentObject(
@@ -1122,6 +1126,8 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 						"target", subagentObject("type", "string"),
 						"include_parked", subagentObject("type", "boolean"),
 						"limit", subagentObject("type", "integer", "minimum", 1),
+						"child_session_id", subagentObject("type", "string", "description", "Full child session ID or a case-insensitive hexadecimal prefix of it."),
+						"spawn_request_id", subagentObject("type", "string", "description", "Exact spawn request_id, as shown in pending_spawns[].request_id and agents[].spawn_request_id."),
 					),
 					"additionalProperties", false,
 				),
@@ -1135,7 +1141,7 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 		case "close":
 			definition = tool(
 				name,
-				"Stop a child by its full ID or unique hexadecimal prefix of at least 8 characters, retaining its conversation. Closing a standalone orchestrator checkpoints tracked commits, discards untracked files, and tears down the container and report directory. A borrowed worker's report directory is kept. Closed children cannot receive messages. If cleanup is pending, use list_agents with state [\"stopped\", \"stopping\"] to confirm the child is stopped before replacing it. Set dry_run to true to report what a close would do without changing anything: the close route and, when the close takes a new checkpoint, the suspend preflight (untracked files, checkpoint size estimate and blockers).",
+				"Stop a child by its full ID or unique hexadecimal prefix of at least 8 characters, retaining its conversation. Closing a standalone orchestrator checkpoints tracked commits, discards untracked files, and tears down the container and report directory. A borrowed worker's report directory is kept. Closed children cannot receive messages. If cleanup is pending, use list_agents with child_session_id to confirm the child is stopped before replacing it. Set dry_run to true to report what a close would do without changing anything: the close route and, when the close takes a new checkpoint, the suspend preflight (untracked files, checkpoint size estimate and blockers).",
 				subagentObject(
 					"type", "object",
 					"properties", subagentObject(
