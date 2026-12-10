@@ -699,20 +699,39 @@ func hashedAssetPath(t *testing.T, extension string) string {
 func TestOnDemandBrowserReads(t *testing.T) {
 	app := newPlainViewerApp(t)
 	var conversationCalled, snapshotCalled bool
+	var rowID string
 	app.server.options.browser.ProjectConversation = func(ctx context.Context, id string) (*client.WebBrowserTranscript, error) {
 		conversationCalled = id == "session-1"
-		return &client.WebBrowserTranscript{LatestSeq: 42}, nil
+		return &client.WebBrowserTranscript{
+			LatestSeq:       42,
+			PresentationKey: "k",
+			WindowStartSeq:  1,
+			Entries:         []*client.BrowserTranscriptEntry{{UpdatedSeq: 10}},
+		}, nil
 	}
 	original := app.server.options.browser.Views
-	app.server.options.browser.SnapshotViews = func(ctx context.Context) (BrowserViews, error) { snapshotCalled = true; return original(nil) }
+	app.server.options.browser.SnapshotViews = func(ctx context.Context, onlySessionID string) (BrowserViews, error) {
+		if onlySessionID == "" {
+			snapshotCalled = true
+		} else {
+			rowID = onlySessionID
+		}
+		return original(nil)
+	}
 	app.handler = serve(app.server.options)
 	cookie := loginCookie(t, app.handler)
-	response := request(app.handler, http.MethodGet, "/api/v1/conversations/session-1", cookieHeader(cookie), "")
-	if response.Code != http.StatusOK || !conversationCalled || jsonBody(t, response)["latest_seq"] != float64(42) {
-		t.Fatalf("conversation fallback: status %d called %v", response.Code, conversationCalled)
+	response := request(app.handler, http.MethodGet, "/api/v1/conversations/session-1?after_seq=42&presentation_key=k", cookieHeader(cookie), "")
+	body := jsonBody(t, response)
+	entries, _ := body["entries"].([]any)
+	if response.Code != http.StatusOK || !conversationCalled || body["latest_seq"] != float64(42) || body["reset"] != true || len(entries) != 1 {
+		t.Fatalf("conversation fallback: status %d called %v body %v", response.Code, conversationCalled, body)
 	}
 	response = request(app.handler, http.MethodGet, "/api/v1/snapshot", cookieHeader(cookie), "")
 	if response.Code != http.StatusOK || !snapshotCalled {
 		t.Fatalf("snapshot hook: status %d called %v", response.Code, snapshotCalled)
+	}
+	response = request(app.handler, http.MethodGet, "/api/v1/sessions/session-1/row", cookieHeader(cookie), "")
+	if response.Code != http.StatusOK || rowID != "session-1" {
+		t.Fatalf("row hook: status %d rowID %q", response.Code, rowID)
 	}
 }

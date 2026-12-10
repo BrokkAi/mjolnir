@@ -368,7 +368,7 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, id string
 	}
 	return &projected, nil
 }
-func (r *RuntimeState) browserSnapshotViews(ctx context.Context) (server.BrowserViews, error) {
+func (r *RuntimeState) browserSnapshotViews(ctx context.Context, onlySessionID string) (server.BrowserViews, error) {
 	views, err := r.browserViews(nil)
 	if err != nil {
 		return views, err
@@ -379,23 +379,27 @@ func (r *RuntimeState) browserSnapshotViews(ctx context.Context) (server.Browser
 	}
 	items := withOwner(r, func(owner *runtimeStateOwner) []item {
 		var result []item
-		r.browser.With(func(b *browserState) {
-			if b.viewers > 0 {
+		collect := func(id string, tail *wiretypes.SessionTail) {
+			row := views.Current.Sessions.Rows.GetShared(id)
+			if row == nil || row.ConversationAvailable || row.State == string(core.SessionStateStopped) {
 				return
 			}
-			for id, tail := range owner.transcripts.All() {
-				row := views.Current.Sessions.Rows.GetShared(id)
-				if row == nil || row.ConversationAvailable || row.State == string(core.SessionStateStopped) {
-					continue
-				}
-				record := owner.controller().State.Sessions.GetShared(id)
-				if record == nil || !record.State.IsActive() {
-					continue
-				}
-				m := tail.Materialized()
-				result = append(result, item{id, browserProjectionCapture{materialized: m, key: conversationProjectionKeyOf(&m)}})
+			record := owner.controller().State.Sessions.GetShared(id)
+			if record == nil || !record.State.IsActive() {
+				return
 			}
-		})
+			m := tail.Materialized()
+			result = append(result, item{id, browserProjectionCapture{materialized: m, key: conversationProjectionKeyOf(&m)}})
+		}
+		if onlySessionID != "" {
+			if tail := owner.transcripts.GetShared(onlySessionID); tail != nil {
+				collect(onlySessionID, tail)
+			}
+		} else {
+			for id, tail := range owner.transcripts.All() {
+				collect(id, tail)
+			}
+		}
 		return result
 	})
 	if len(items) == 0 {

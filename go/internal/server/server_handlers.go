@@ -125,7 +125,7 @@ func snapshot(ctx context.Context, state *serverState, r *http.Request) (*Respon
 		var views BrowserViews
 		var err error
 		if state.browser.SnapshotViews != nil {
-			views, err = state.browser.SnapshotViews(ctx)
+			views, err = state.browser.SnapshotViews(ctx, "")
 		} else {
 			views, err = state.browser.Views(nil)
 		}
@@ -166,7 +166,13 @@ func sessionRow(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	}
 	// The SSE stream may already have sent a newer view than the API
 	// waiter's watch has observed. Serve detail from the same history as SSE.
-	views, err := state.browser.Views(nil)
+	var views BrowserViews
+	var err error
+	if state.browser.SnapshotViews != nil {
+		views, err = state.browser.SnapshotViews(ctx, sessionID)
+	} else {
+		views, err = state.browser.Views(nil)
+	}
 	if err != nil {
 		slog.Error("could not read browser view", "error", err.Error())
 		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session")
@@ -812,12 +818,14 @@ func conversation(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	conversations := state.conversationRx.Borrow()
 	transcript := conversations.GetShared(sessionID)
+	projectedOnDemand := false
 	if transcript == nil && state.browser.ProjectConversation != nil {
 		transcript, err = state.browser.ProjectConversation(ctx, sessionID)
 		if err != nil {
 			slog.Error("could not project conversation", "error", err)
 			return nil, newApiError(http.StatusInternalServerError, "could not create conversation")
 		}
+		projectedOnDemand = transcript != nil
 	}
 	if transcript == nil {
 		return nil, apiErrorNotFound("conversation unavailable")
@@ -825,12 +833,14 @@ func conversation(ctx context.Context, state *serverState, r *http.Request) (*Re
 	// Presentation grouping can remove or reorder rows without moving the
 	// relay cursor. A client carrying a key from the previous Rich topology
 	// must replace its append-only DOM when that topology changed.
+	// A one-shot on-demand projection has no prior projector state to advance
+	// UpdatedSeq for in-place updates, so force a full reset.
 	presentationMismatch := query.PresentationKey != nil && *query.PresentationKey != transcript.PresentationKey
 	var reset bool
 	if query.AfterSeq != nil {
-		reset = presentationMismatch || *query.AfterSeq < transcript.WindowStartSeq
+		reset = projectedOnDemand || presentationMismatch || *query.AfterSeq < transcript.WindowStartSeq
 	} else {
-		reset = presentationMismatch || transcript.Reset
+		reset = projectedOnDemand || presentationMismatch || transcript.Reset
 	}
 	response := client.WebBrowserTranscript{
 		LatestSeq:       transcript.LatestSeq,

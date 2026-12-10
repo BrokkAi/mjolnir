@@ -44,7 +44,7 @@ type ReadBrowserViews func(cursor *wiretypes.RuntimeCursor) (BrowserViews, error
 type BrowserSource struct {
 	WatchConversations  func() func()
 	ProjectConversation func(context.Context, string) (*client.WebBrowserTranscript, error)
-	SnapshotViews       func(context.Context) (BrowserViews, error)
+	SnapshotViews       func(context.Context, string) (BrowserViews, error)
 	Revisions           *async.WatchReceiver[uint64]
 	Views               ReadBrowserViews
 }

@@ -1872,11 +1872,18 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 	if err != nil || projected == nil {
 		t.Fatalf("projection: %v %v", projected, err)
 	}
-	views, err := state.browserSnapshotViews(t.Context())
+	views, err := state.browserSnapshotViews(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if row := views.Current.Sessions.Rows.GetShared(id); row == nil || !row.ConversationAvailable {
+		t.Fatalf("snapshot overlay missing preview: %+v", row)
+	}
+	rowViews, err := state.browserSnapshotViews(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := rowViews.Current.Sessions.Rows.GetShared(id); row == nil || !row.ConversationAvailable {
 		t.Fatal("snapshot lacks preview")
 	}
 	if row := before.Current.Sessions.Rows.GetShared(id); row == nil || row.ConversationAvailable {
