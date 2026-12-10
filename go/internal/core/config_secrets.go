@@ -40,6 +40,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/BurntSushi/toml"
 )
@@ -527,7 +528,10 @@ type secretScope struct {
 
 // secretScopes holds the open scope of each goroutine reading inside one,
 // keyed by goroutine id. A goroutine with no entry has the zero scope.
-var secretScopes sync.Map
+var (
+	secretScopes       sync.Map
+	activeSecretScopes atomic.Int32
+)
 
 // currentGoroutineID is the runtime's id for the calling goroutine, read from
 // the first line of its stack trace ("goroutine 123 [running]:").
@@ -546,6 +550,9 @@ func currentGoroutineID() uint64 {
 }
 
 func currentSecretScope() secretScope {
+	if activeSecretScopes.Load() == 0 {
+		return secretScope{}
+	}
 	if scope, ok := secretScopes.Load(currentGoroutineID()); ok {
 		return scope.(secretScope)
 	}
@@ -562,12 +569,16 @@ func withSecretScope[T any](change func(*secretScope), read func() T) T {
 		scope = previous.(secretScope)
 	}
 	change(&scope)
+	if !had {
+		activeSecretScopes.Add(1)
+	}
 	secretScopes.Store(id, scope)
 	defer func() {
 		if had {
 			secretScopes.Store(id, previous)
 		} else {
 			secretScopes.Delete(id)
+			activeSecretScopes.Add(-1)
 		}
 	}()
 	return read()
