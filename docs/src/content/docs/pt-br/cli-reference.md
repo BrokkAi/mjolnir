@@ -1,7 +1,7 @@
 ---
 title: Referência da CLI
 description: Comandos públicos do mj para o dashboard, a configuração, o diagnóstico, o login, a importação, os pontos de controle, o controle do daemon e a recuperação.
-sourceHash: "5abad645894a"
+sourceHash: "43d1ee3e725d"
 ---
 
 Executar `mj` sem um subcomando inicia o daemon do usuário quando necessário e abre o dashboard no terminal. Se não existir nenhum espaço de trabalho, ele cria um com o nome do diretório atual e o deixa pronto para uma nova sessão explícita. Caso contrário, ele abre o espaço de trabalho pedido ou o espaço de trabalho aberto mais recentemente. A interface do terminal precisa de pelo menos 60 colunas, e de 80 para que a barra lateral Sessões fique ao lado da conversa.
@@ -903,4 +903,4 @@ A maior parte do comportamento pertence à [configuração](/pt-br/configuration
 
 Definir `MJ_WORKER_URL` exige `MJ_WORKER_SHA256`; um worker baixado sem verificação não é aceito. Um digest definido sem URL é ignorado.
 
-Execute `mj <command> --help` para ver a grafia do Clap na versão instalada e o resumo das opções. Continue em [solução de problemas](/pt-br/troubleshooting/) para os logs, o diagnóstico de destinos e as falhas comuns de comandos.
+Execute `mj <command> --help` para ver a grafia exata da versão instalada e o resumo das opções. Continue em [solução de problemas](/pt-br/troubleshooting/) para os logs, o diagnóstico de destinos e as falhas comuns de comandos.
