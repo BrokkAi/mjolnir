@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/BrokkAi/acp-go/jsonvalue"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -45,73 +47,170 @@ func mjolnirQualifiedToolName(server, tool string) string {
 	return tool
 }
 
-// mjolnirToolArg is the argument text for a call to one of Mjolnir's own MCP
-// tools. It is built from an allowlist of short identifier fields per tool
-// and nothing else: instructions, message bodies, override reasons, report
-// text and any parameter not listed here never reach the index, whatever
-// the call carried. A send_message that succeeded also names the delivery
-// status and route from its result.
-func mjolnirToolArg(tool core.MjolnirMCPTool, summary *ToolSummary) string {
-	object, _ := jsObject(summary.Args)
-	text := func(key string) (string, bool) {
-		value, ok := object.Get(key)
+// mjolnirArgKind is how one allowlisted field is accepted by the
+// extractor and rendered by mjolnirToolArg.
+type mjolnirArgKind int
+
+const (
+	argString mjolnirArgKind = iota
+	argStringList
+	argSessionID
+	argSessionIDs
+	argBool
+	argInt
+	argOverrideCount
+)
+
+// mjolnirArgSpec is one allowlisted field of one Mjolnir MCP tool.
+type mjolnirArgSpec struct {
+	key    string
+	kind   mjolnirArgKind
+	prefix string
+}
+
+// mjolnirArgAllowlist is the one table of identifier fields each
+// Mjolnir MCP tool may show, in render order. Instructions, message
+// bodies, override reasons, report text and every unlisted parameter
+// never reach the index. Tools absent here render empty.
+var mjolnirArgAllowlist = map[core.MjolnirMCPTool][]mjolnirArgSpec{
+	{Server: core.SubagentMCPServer, Tool: "spawn_orchestrator"}: {
+		{"task_name", argString, ""}, {"target", argString, ""}, {"repos", argStringList, ""},
+	},
+	{Server: core.SubagentMCPServer, Tool: "spawn_worker"}: {
+		{"task_name", argString, ""}, {"task_type", argString, ""}, {"working_directory", argString, ""},
+	},
+	{Server: core.SubagentMCPServer, Tool: "fetch"}: {
+		{"session_id", argSessionID, ""}, {"path", argString, ""}, {"ls", argBool, ""},
+	},
+	{Server: core.SubagentMCPServer, Tool: "read_remote"}: {
+		{"session_id", argSessionID, ""}, {"path", argString, ""},
+		{"start_line", argInt, ""}, {"end_line", argInt, ""},
+	},
+	{Server: core.SubagentMCPServer, Tool: "close"}: {
+		{"child_session_id", argSessionID, ""},
+	},
+	{Server: core.SubagentMCPServer, Tool: "send_message"}: {
+		{"session_id", argSessionID, ""}, {"session_ids", argSessionIDs, ""},
+	},
+	{Server: core.SubagentMCPServer, Tool: "append_decision_context"}: {
+		{"decision_id", argString, ""},
+	},
+	{Server: core.SubagentMCPServer, Tool: "withdraw_decision"}: {
+		{"decision_id", argString, ""},
+	},
+	{Server: core.ReviewMCPServer, Tool: "request_review"}: {
+		{"paths", argStringList, ""}, {"base", argString, "base="},
+	},
+	{Server: core.ReviewMCPServer, Tool: "set_baseline"}: {
+		{"path", argString, ""}, {"commit", argString, ""},
+	},
+	{Server: core.ReviewMCPServer, Tool: "override_review"}: {
+		{"path", argString, ""}, {"overrides", argOverrideCount, ""},
+	},
+}
+
+// MjolnirSummaryArgs projects one Mjolnir MCP call's input onto the
+// allowlist: only the tool's listed keys, each only when its value has
+// the accepted type (string, string array, bool, integer; override
+// entries reduce to their count). Anything else — instructions,
+// messages, prose, file contents — is dropped here, so neither the
+// renderer nor the index ever holds the full input. The Codex ACP
+// envelope ({"server":…,"tool":…,"arguments":{…}}) unwraps first.
+func MjolnirSummaryArgs(tool core.MjolnirMCPTool, input any) jsonvalue.Object {
+	specs := mjolnirArgAllowlist[tool]
+	projected := jsonvalue.Object{}
+	if len(specs) == 0 {
+		return projected
+	}
+	if object, ok := jsObject(input); ok {
+		_, hasServer := object.Get("server")
+		_, hasTool := object.Get("tool")
+		if arguments, hasArguments := object.Get("arguments"); hasServer && hasTool && hasArguments {
+			if _, isObject := arguments.(jsonvalue.Object); isObject {
+				input = arguments
+			}
+		}
+	}
+	for _, spec := range specs {
+		value, ok := jsGet(input, spec.key)
 		if !ok {
-			return "", false
+			continue
 		}
-		return valueText(value)
-	}
-	var parts []string
-	add := func(value string, ok bool) {
-		if ok {
-			parts = append(parts, oneLine(value, primaryArgMax))
-		}
-	}
-	cutSessionID := func(id string) string {
-		id = strings.Join(strings.Fields(id), "")
-		if runes := []rune(id); len(runes) > sessionIDPrefixLength {
-			id = string(runes[:sessionIDPrefixLength])
-		}
-		return id
-	}
-	sessionID := func(key string) {
-		if id, ok := text(key); ok {
-			parts = append(parts, cutSessionID(id))
-		}
-	}
-	addInt := func(key string) {
-		if value, ok := object.Get(key); ok {
+		switch spec.kind {
+		case argString, argSessionID:
+			if text, ok := value.(string); ok {
+				projected = append(projected, jsonvalue.Member{Key: spec.key, Value: text})
+			}
+		case argStringList, argSessionIDs:
+			if items, ok := jsArray(value); ok && allStrings(items) {
+				projected = append(projected, jsonvalue.Member{Key: spec.key, Value: items})
+			}
+		case argBool:
+			if flag, ok := value.(bool); ok {
+				projected = append(projected, jsonvalue.Member{Key: spec.key, Value: flag})
+			}
+		case argInt:
 			if number, ok := jsI64(value); ok {
-				parts = append(parts, strconv.FormatInt(number, 10))
+				projected = append(projected, jsonvalue.Member{Key: spec.key, Value: number})
+			}
+		case argOverrideCount:
+			// An already projected input holds the count itself, so
+			// projecting twice (indexer, then renderer) keeps it.
+			if items, ok := jsArray(value); ok {
+				projected = append(projected, jsonvalue.Member{Key: spec.key, Value: int64(len(items))})
+			} else if count, ok := jsI64(value); ok {
+				projected = append(projected, jsonvalue.Member{Key: spec.key, Value: count})
 			}
 		}
 	}
-	switch tool.Server {
-	case core.SubagentMCPServer:
-		switch tool.Tool {
-		case "spawn_orchestrator":
-			add(text("task_name"))
-			add(text("target"))
-			add(text("repos"))
-		case "spawn_worker":
-			add(text("task_name"))
-			add(text("task_type"))
-			add(text("working_directory"))
-		case "fetch":
-			sessionID("session_id")
-			add(text("path"))
-			if ls, ok := object.Get("ls"); ok && ls == true {
-				parts = append(parts, "ls")
+	return projected
+}
+
+func allStrings(items []any) bool {
+	for _, item := range items {
+		if _, ok := item.(string); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// cutSessionID keeps the shortest prefix the mj-agents tools accept.
+func cutSessionID(id string) string {
+	id = strings.Join(strings.Fields(id), "")
+	if runes := []rune(id); len(runes) > sessionIDPrefixLength {
+		id = string(runes[:sessionIDPrefixLength])
+	}
+	return id
+}
+
+// mjolnirToolArg is the argument text for a call to one of Mjolnir's own
+// MCP tools, rendered from the projected allowlist object. A
+// send_message that succeeded also names the delivery status and route
+// from its result.
+func mjolnirToolArg(tool core.MjolnirMCPTool, summary *ToolSummary) string {
+	projected := MjolnirSummaryArgs(tool, summary.Args)
+	var parts []string
+	for _, spec := range mjolnirArgAllowlist[tool] {
+		value, ok := jsGet(projected, spec.key)
+		if !ok {
+			continue
+		}
+		switch spec.kind {
+		case argString:
+			if text, ok := value.(string); ok {
+				parts = append(parts, spec.prefix+oneLine(text, primaryArgMax))
 			}
-		case "read_remote":
-			sessionID("session_id")
-			add(text("path"))
-			addInt("start_line")
-			addInt("end_line")
-		case "close":
-			sessionID("child_session_id")
-		case "send_message":
-			sessionID("session_id")
-			if items, ok := jsArray(jsIndex(summary.Args, "session_ids")); ok {
+		case argStringList:
+			if text, ok := valueText(value); ok {
+				parts = append(parts, oneLine(text, primaryArgMax))
+			}
+		case argSessionID:
+			if text, ok := value.(string); ok {
+				parts = append(parts, cutSessionID(text))
+			}
+		case argSessionIDs:
+			if items, ok := jsArray(value); ok {
 				var ids []string
 				for _, item := range items {
 					if id, ok := item.(string); ok {
@@ -124,38 +223,35 @@ func mjolnirToolArg(tool core.MjolnirMCPTool, summary *ToolSummary) string {
 					parts = append(parts, strings.Join(ids, ", "))
 				}
 			}
-			if outcome, ok := sendMessageOutcome(summary); ok {
-				parts = append(parts, outcome)
+		case argBool:
+			if flag, ok := value.(bool); ok && flag {
+				parts = append(parts, "ls")
 			}
-		case "append_decision_context", "withdraw_decision":
-			add(text("decision_id"))
-		}
-	case core.ReviewMCPServer:
-		switch tool.Tool {
-		case "request_review":
-			add(text("paths"))
-			if base, ok := text("base"); ok {
-				parts = append(parts, "base="+oneLine(base, primaryArgMax))
+		case argInt:
+			if number, ok := jsI64(value); ok {
+				parts = append(parts, strconv.FormatInt(number, 10))
 			}
-		case "set_baseline":
-			add(text("path"))
-			add(text("commit"))
-		case "override_review":
-			add(text("path"))
-			if overrides, ok := jsArray(jsIndex(summary.Args, "overrides")); ok {
+		case argOverrideCount:
+			if count, ok := jsI64(value); ok {
 				unit := "overrides"
-				if len(overrides) == 1 {
+				if count == 1 {
 					unit = "override"
 				}
-				parts = append(parts, strconv.Itoa(len(overrides))+" "+unit)
+				parts = append(parts, strconv.FormatInt(count, 10)+" "+unit)
 			}
+		}
+	}
+	if tool.Server == core.SubagentMCPServer && tool.Tool == "send_message" {
+		if outcome, ok := sendMessageOutcome(summary); ok {
+			parts = append(parts, outcome)
 		}
 	}
 	return oneLine(strings.Join(parts, ", "), primaryArgMax)
 }
 
 // sendMessageOutcome is "<status> via <via>" from a successful send_message
-// result, the JSON object the daemon answers with. The output is parsed
+// result: the Outcome already extracted by the indexer when set, else
+// parsed from Output (the native adapters' path). The output is parsed
 // as JSON once; the candidates, in order, are the value itself, its
 // `structuredContent`, and the first text item's text parsed as JSON
 // (the items are the value itself when it is an array, else its `content`
@@ -167,14 +263,13 @@ func sendMessageOutcome(summary *ToolSummary) (string, bool) {
 	if summary.IsError == nil || *summary.IsError {
 		return "", false
 	}
-	output := summary.Result
-	if output == "" {
-		if summary.Output == nil {
-			return "", false
-		}
-		output = *summary.Output
+	if summary.Outcome != "" {
+		return summary.Outcome, true
 	}
-	return SendMessageOutcomeText(output)
+	if summary.Output == nil {
+		return "", false
+	}
+	return SendMessageOutcomeText(*summary.Output)
 }
 
 // SendMessageOutcomeText is sendMessageOutcome over one result text: the

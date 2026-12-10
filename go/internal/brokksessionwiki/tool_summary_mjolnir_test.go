@@ -114,6 +114,15 @@ func TestMjolnirToolSummariesRenderAllowlistedIdentifiers(t *testing.T) {
 					t.Errorf("%s leaked %q: %q", name, sentinel, got)
 				}
 			}
+			// The indexer stores the projection; rendering it again must
+			// give the same line.
+			if tool, ok := mjolnirSummaryTool(name); ok {
+				projected := summary
+				projected.Args = MjolnirSummaryArgs(tool, summary.Args)
+				if again := RenderSummary(&projected); again != want {
+					t.Errorf("%s projected: got %q, want %q", name, again, want)
+				}
+			}
 		}
 	}
 }
@@ -184,16 +193,17 @@ func TestSendMessageOutcomeRendersOnlyOnSuccess(t *testing.T) {
 	if got, want := RenderSummary(&multiOK), "→ mj-agents.send_message(01234567, fedcba98, accepted via mailbox) ⇒ ok · 1 line"; got != want {
 		t.Fatalf("session_ids top-level status: got %q, want %q", got, want)
 	}
-	// The outcome also reads Result, which is never stored as output.
-	byResult := ToolSummary{
+	// The outcome also reads the extracted Outcome, which is never
+	// stored as output.
+	byOutcome := ToolSummary{
 		Name: "mcp__mj-agents__send_message", Args: summaryJSON(t, args),
-		Result: accepted, IsError: summaryBoolPtr(false),
+		Outcome: "accepted via mailbox", IsError: summaryBoolPtr(false),
 	}
-	if got, want := RenderSummary(&byResult), "→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 0 lines"; got != want {
-		t.Fatalf("Result outcome: got %q, want %q", got, want)
+	if got, want := RenderSummary(&byOutcome), "→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 0 lines"; got != want {
+		t.Fatalf("Outcome outcome: got %q, want %q", got, want)
 	}
-	if _, ok := RenderOutput(&byResult, 100, 80); ok {
-		t.Fatal("Result rendered as stored output")
+	if _, ok := RenderOutput(&byOutcome, 100, 80); ok {
+		t.Fatal("Outcome rendered as stored output")
 	}
 	// On error the outcome is absent, and the message body never appears.
 	summary := summaryOf("mcp__mj-agents__send_message", summaryJSON(t, args), summaryStrPtr(accepted), summaryBoolPtr(true))

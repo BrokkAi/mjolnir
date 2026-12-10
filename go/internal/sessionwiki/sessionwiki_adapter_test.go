@@ -770,15 +770,19 @@ func TestProjectedTranscriptRendersCompactedMjolnirToolsFromSpilledDetail(t *tes
 	resultBody := resultEnvelope.Body.(core.TranscriptBodyTool)
 	resultBody.Presentation = &core.ToolCallPresentation{OutputLineCount: &inlineLines, OutputIsError: &inlineOK}
 	resultEnvelope.Body = resultBody
+	stringRaw := toolItem("tool:send-string", 9, `{"toolCallId":"c9","title":"mcp__mj-agents__send_message","kind":"other","status":"completed","rawInput":{"session_id":"3333444455556666","message":"SENTINEL-STRING"},"rawOutput":"{\"status\":\"accepted\",\"via\":\"mailbox\"}"}`)
+	stringBody := stringRaw.Body.(core.TranscriptBodyTool)
+	stringBody.Presentation = &core.ToolCallPresentation{OutputLineCount: &inlineLines, OutputIsError: &inlineOK}
+	stringRaw.Body = stringBody
 
 	projection := core.MaterializedSessionEmpty(sessionID)
-	projection.AppliedEventOrdinal = 8
+	projection.AppliedEventOrdinal = 9
 	projection.AppliedEventDigest = strings.Repeat("a", 64)
-	projection.Transcript = []*core.TranscriptItem{spawn, send, legacy, inline, dsh, rawFirst, envelope, resultEnvelope}
+	projection.Transcript = []*core.TranscriptItem{spawn, send, legacy, inline, dsh, rawFirst, envelope, resultEnvelope, stringRaw}
 	if err := store.SaveMaterializedSessionTo(path, &projection); err != nil {
 		t.Fatalf("save the projection: %v", err)
 	}
-	spilled, err := store.SpillAndTrimSettledToolsThroughFrom(path, sessionID, 8)
+	spilled, err := store.SpillAndTrimSettledToolsThroughFrom(path, sessionID, 9)
 	if err != nil {
 		t.Fatalf("spill settled tools: %v", err)
 	}
@@ -805,13 +809,15 @@ func TestProjectedTranscriptRendersCompactedMjolnirToolsFromSpilledDetail(t *tes
 		"→ mj-agents.send_message(0badc0de, accepted via mailbox) ⇒ ok · 1 line",
 		"→ mj-agents.fetch(11112222, /repo/codex.go) ⇒ ok · 1 line",
 		"→ mj-agents.send_message(22223333, accepted via mailbox) ⇒ ok · 1 line",
+		"→ mj-agents.send_message(33334444, accepted via mailbox) ⇒ ok · 1 line",
 	}
 	if !reflect.DeepEqual(texts, want) {
 		t.Fatalf("got %q, want %q", texts, want)
 	}
-	// The send_message payloads behind those lines live only in Result:
-	// Output (what full-output storage persists) stays untouched.
-	for _, index := range []int{1, 3, 5, 7} {
+	// The send_message outcomes behind those lines live only in
+	// Outcome: Output (what full-output storage persists) stays
+	// untouched, and Args holds only the projected allowlist fields.
+	for _, index := range []int{1, 3, 5, 7, 8} {
 		event, ok := indexed.messages[index].Tool.(*brokksessionwiki.ToolEventSummary)
 		if !ok {
 			t.Fatalf("message %d tool = %T", index, indexed.messages[index].Tool)
@@ -819,11 +825,11 @@ func TestProjectedTranscriptRendersCompactedMjolnirToolsFromSpilledDetail(t *tes
 		if event.Summary.Output != nil {
 			t.Errorf("message %d Output = %q, want nil", index, *event.Summary.Output)
 		}
-		if event.Summary.Result == "" {
-			t.Errorf("message %d Result is empty", index)
+		if event.Summary.Outcome != "accepted via mailbox" {
+			t.Errorf("message %d Outcome = %q, want accepted via mailbox", index, event.Summary.Outcome)
 		}
 	}
-	for _, sentinel := range []string{"SENTINEL-INSTRUCTIONS", "SENTINEL-MESSAGE", "SENTINEL-FETCH", "SENTINEL-INLINE", "SENTINEL-RAW", "SENTINEL-ENVELOPE", "SENTINEL-RESULT", "padding"} {
+	for _, sentinel := range []string{"SENTINEL-INSTRUCTIONS", "SENTINEL-MESSAGE", "SENTINEL-FETCH", "SENTINEL-INLINE", "SENTINEL-RAW", "SENTINEL-ENVELOPE", "SENTINEL-RESULT", "SENTINEL-STRING", "padding"} {
 		for _, text := range texts {
 			if strings.Contains(text, sentinel) {
 				t.Errorf("line %q carries %q", text, sentinel)
@@ -834,7 +840,7 @@ func TestProjectedTranscriptRendersCompactedMjolnirToolsFromSpilledDetail(t *tes
 
 // A compacted mj row before a context reset is never read: its missing
 // spill cannot fail indexing, and only retained rows index. The same
-// unreadable spill on a retained row still fails.
+// unreadable spill on a retained row indexes title-only.
 func TestProjectedTranscriptSkipsDetailReadsBeforeContextBoundary(t *testing.T) {
 	defer SkipWhileBrokkSessionwikiUnported(t)
 	build := func(sessionID string, boundary bool) *MjolnirAdapter {
@@ -903,9 +909,16 @@ func TestProjectedTranscriptSkipsDetailReadsBeforeContextBoundary(t *testing.T) 
 	}
 
 	adapter = build("mj-after-boundary", false)
-	if _, err := adapter.projectedTranscript("mj-after-boundary"); err == nil ||
-		!strings.Contains(err.Error(), "tool:fetch") {
-		t.Fatalf("retained unreadable spill error = %v, want an error naming tool:fetch", err)
+	indexed, err = adapter.projectedTranscript("mj-after-boundary")
+	if err != nil {
+		t.Fatalf("projecting with an unreadable spill: %v", err)
+	}
+	texts = texts[:0]
+	for _, message := range indexed.messages {
+		texts = append(texts, message.Text)
+	}
+	if want := []string{"→ mj-agents.fetch() ⇒ ok · 0 lines", "after reset"}; !reflect.DeepEqual(texts, want) {
+		t.Fatalf("got %q, want %q", texts, want)
 	}
 }
 
