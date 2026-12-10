@@ -174,4 +174,4 @@ compatível; em vez disso, execute o Mjolnir no WSL2.
   sem restrições ou remoto.
 - Leia [Durabilidade e recuperação](/pt-br/durability/) antes de confiar em uma
   sessão para trabalho sem supervisão.
-- Explore [Notificações](/pt-br/notifications/), o [Dashboard de uso e a cota](/pt-br/usage-and-quota/), a [delegação](/pt-br/sessions/#how-mjolnir-sub-agents-work) e o [GitHub Watch](/pt-br/github-watch/).
+- Explore [Notificações](/pt-br/notifications/), o [Dashboard de uso e a cota](/pt-br/usage-and-quota/), a [delegação](/pt-br/sessions/#como-funcionam-os-subagentes-do-mjolnir) e o [GitHub Watch](/pt-br/github-watch/).
