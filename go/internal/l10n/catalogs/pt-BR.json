@@ -1052,7 +1052,7 @@
     "Dictation is unavailable. The daemon has no Codex profile signed in with ChatGPT or holding an OpenAI API key, and its machine cannot run the local speech engine. Sign a daemon Codex profile in with ChatGPT.": "O ditado está indisponível. O daemon não tem nenhum perfil do Codex conectado com o ChatGPT ou com uma chave de API da OpenAI, e a máquina dele não consegue executar o mecanismo de fala local. Conecte um perfil do Codex do daemon com o ChatGPT.",
     "Dictation is unavailable: %v": "O ditado está indisponível: %v",
     "Dictation worker stopped: %v": "O processo de ditado parou: %v",
-    "Directories the daemon container sees, beside your home, Mjolnir's data and settings, and /tmp. Add local projects kept elsewhere.": "Diretórios que o contêiner do daemon vê, além da sua pasta pessoal, dos dados e configurações do Mjolnir e de /tmp. Adicione projetos locais guardados em outro lugar.",
+    "Directories the daemon container sees, beside your home, Mjolnir's data and settings, and /tmp. Add local projects kept elsewhere.": "Diretórios que o contêiner do daemon vê, além do seu diretório home, dos dados e configurações do Mjolnir e de /tmp. Adicione projetos locais guardados em outro lugar.",
     "Dirty submodule": "Submódulo com alterações",
     "Disabled": "Desativado",
     "Disabled profile %s.": "Perfil %s desativado.",
