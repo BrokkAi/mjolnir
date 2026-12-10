@@ -15,11 +15,13 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/4f6d9df8b86e711e8d817cf586085b72/recon.md`, not checked in); cross-OS follow-up filed as #1957; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/27342692a3c8d865007f67dad37256ce/findings.md` of that session's clone) and reconnaissance of #1791 (`.mj/agents/a22b64e458b0ee714ce7ec4d80a97315/recon.md`). Move and recovery split out.
 - [x] (2026-12-11) Milestone 1: capture and real-worker live-sync tests ported and passed natively on Windows; SQLite and large-append tests passed.
-- [ ] Milestone 2: live check pending managed-harness Milestone 2; running checkpoints (mirror publication) enabled for Windows sessions, including the raw launch record; live proof (after the managed-harness track's Milestone 2 is on `master`).
+- [ ] Milestone 2: checkpoint export refusal removed and raw launch baseline enabled, with Windows cleanup. Live mirror and delta checks remain pending managed-harness Milestone 2 on `master`. Suspend preflight remains guarded until Milestone 3.
 - [ ] Milestone 3: live checks pending managed-harness Milestone 2; suspend and in-place resume on the same Windows target, keeping the user's checkout; native harness state checked against real Claude Code and Codex; daemon-restart and failed-launch-retry cases; cross-OS refusal reworded; crossed Claude-to-Codex resume and Windows Move refusal tests pending.
 
 
 ## Surprises & Discoveries
+
+- Observation: the launch record captures initial refs, stash and worktrees. Without it, raw capture includes all local refs and stashes; Windows needs the same baseline as POSIX. Removal happens after worker teardown, so the Windows cleanup uses PowerShell and Git because a worker executable is not guaranteed to remain.
 
 - Observation: the worker's live-capture code is already compiled for Windows. Its file name contains `unix`, but Go reads only a final `_<GOOS>` or `_<GOOS>_<GOARCH>` suffix as a build constraint, so `worker_runtime_unix_live_sync.go` has none.
   Evidence: `go/internal/worker/worker_runtime_unix_live_sync.go` has no `//go:build` line; its prepare, read and release handlers (around `go/internal/worker/worker_runtime_unix.go:4282`) contain no Windows refusal.
@@ -162,6 +164,8 @@ Live tests use only the isolated instance and scratch directories under `%TEMP%`
 
 
 ## Artifacts and Notes
+
+- Windows raw launch cleanup: PowerShell resolves the checkout and Git common directory, removes the session's `launch`, then removes the session directory only when empty.
 
 - Native minastirith: `TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles`, `TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging`, `TestLiveSyncSqlitePageDeltaReconstructsALiveWalSnapshot`, and `TestLiveSyncLargeAppendReadsOnlyTailAndNewBytes` passed.
 

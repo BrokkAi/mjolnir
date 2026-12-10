@@ -882,11 +882,11 @@ func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testi
 		if !slices.Equal(launch.BridgeArgs, args) {
 			t.Fatalf("%v: bridge args %q", kind, launch.BridgeArgs)
 		}
-		// No Mjolnir MCP server or launch record exists to mark.
-		for _, name := range []string{core.SessionMessageMCPEnv, core.SessionRawLaunchRecordEnv} {
-			if _, present := launch.Environment[name]; present {
-				t.Fatalf("%s is set", name)
-			}
+		if _, present := launch.Environment[core.SessionMessageMCPEnv]; present {
+			t.Fatalf("%s is set", core.SessionMessageMCPEnv)
+		}
+		if launch.Environment[core.SessionRawLaunchRecordEnv] != "1" {
+			t.Fatal("raw launch baseline is not enabled")
 		}
 		if launch.HarnessRuntime != core.HarnessRuntimePolicyAmbient {
 			t.Fatalf("%v: harness runtime %v", kind, launch.HarnessRuntime)

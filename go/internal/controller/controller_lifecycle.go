@@ -4243,10 +4243,6 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		git := executorGitLocal(executor)
 		return checkpoint.RemoveLaunchRecord(&git, projectDirectory, session.ID)
 	case core.TargetTemplateSshBare:
-		// A Windows session runs in the attached checkout and never wrote one.
-		if template.SSH.Os.IsWindows() {
-			return nil
-		}
 		valid := session.ID != "" && !strings.ContainsFunc(session.ID, func(r rune) bool {
 			return !(r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-'))
 		})
@@ -4260,6 +4256,32 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 			"rm -f \"$common/mj/sessions/$id/launch\"; " +
 			"rmdir \"$common/mj/sessions/$id\" 2>/dev/null || true"
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
+		if template.SSH.Os.IsWindows() {
+			dir, err := core.PowershellLiteral(projectDirectory)
+			if err != nil {
+				return err
+			}
+			id, err := core.PowershellLiteral(session.ID)
+			if err != nil {
+				return err
+			}
+			script := "$dir=" + dir + "; if (-not [IO.Path]::IsPathRooted($dir)) { $dir=Join-Path $env:USERPROFILE $dir }; " +
+				"if (-not (Test-Path -LiteralPath $dir -PathType Container)) { exit 0 }; " +
+				"$common = & git -C $dir rev-parse --git-common-dir 2>$null; if ($LASTEXITCODE -ne 0) { exit 0 }; " +
+				"if (-not [IO.Path]::IsPathRooted($common)) { $common=Join-Path $dir $common }; " +
+				"$record=Join-Path (Join-Path $common 'mj/sessions') " + id + "; " +
+				"$launch=Join-Path $record 'launch'; if (Test-Path -LiteralPath $launch) { Remove-Item -LiteralPath $launch -Force -ErrorAction Stop }; " +
+				"if ((Test-Path -LiteralPath $record) -and -not (Get-ChildItem -LiteralPath $record -Force)) { [IO.Directory]::Delete($record) }"
+			spec := core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, &ssh, script, nil)
+			output, err := executor.Execute(&spec)
+			if err != nil {
+				return fmt.Errorf("remove remote raw launch record: %w", err)
+			}
+			if output.Status != 0 {
+				return fmt.Errorf("remote raw launch record removal failed: %s", strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+			}
+			return nil
+		}
 		spec := core.SSHCommandOwned(core.SshTrafficClassControl, &ssh, []string{
 			"sh",
 			"-c",
