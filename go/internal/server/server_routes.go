@@ -204,6 +204,7 @@ func routesRoutes(state *serverState) *Router {
 		Layer(finalizeStaticETag).
 		Layer(securityHeaders).
 		Layer(upgradeAdmission(state.upgradeGate)).
+		Layer(requestLanguage).
 		Layer(requestTraceLayer)
 }
 

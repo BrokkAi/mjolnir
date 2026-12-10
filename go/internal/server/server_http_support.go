@@ -204,7 +204,7 @@ func ErrorResponse(ctx context.Context, err error) *Response {
 	if errors.As(err, &rejection) {
 		return rejection.IntoResponse()
 	}
-	return ApiFailureFromError(ctx, err).IntoResponse()
+	return ApiFailureFromError(ctx, err).wordedIn(requestLocalizer(ctx)).IntoResponse()
 }
 
 // Rejection is an extractor's refusal: the plain-text answer axum makes of a
