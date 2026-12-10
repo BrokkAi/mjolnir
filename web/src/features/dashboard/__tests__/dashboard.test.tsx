@@ -278,7 +278,8 @@ describe('Workspaces dashboard', () => {
   });
 
   it('mutes and unmutes sessions from the workspace session menu and shows the Muted badge', async () => {
-    hydrate([liveRow('s1', { title: 'Chatty', workspace_id: 'w1', notifications_ignored: true })]);
+    const row = liveRow('s1', { title: 'Chatty', workspace_id: 'w1', notifications_ignored: true });
+    hydrate([row]);
     const fetchMock = mockFetch({
       '/api/v1/actions': () => new Response(null, { status: 202 }),
     });
@@ -294,7 +295,10 @@ describe('Workspaces dashboard', () => {
       session_id: 's1',
       ignored: false,
     });
-    await waitFor(() => expect(screen.queryByText('Muted')).not.toBeInTheDocument());
+    act(() => {
+      hydrate([{ ...row, notifications_ignored: false }]);
+    });
+    expect(screen.queryByText('Muted')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Actions for Chatty/ }));
     expect(screen.getByRole('menuitem', { name: 'Mute' })).toBeInTheDocument();

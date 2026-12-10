@@ -160,7 +160,6 @@ export interface SessionCardProps {
 export function SessionCard({ session, workspaceName }: SessionCardProps) {
   const navigate = useUiStore(state => state.navigate);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
-  const setNotificationsIgnored = useSessionStore(state => state.setNotificationsIgnored);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const wrapper = useRef<HTMLDivElement>(null);
@@ -240,7 +239,11 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
         run: async () => {
           setPending('notifications_ignored');
           try {
-            await setNotificationsIgnored(session.id, !ignored);
+            await dispatchAction({
+              action: 'set-session-notifications-ignored',
+              session_id: session.id,
+              ignored: !ignored,
+            });
           } catch (error) {
             useUiStore
               .getState()
@@ -327,7 +330,7 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
         navigate({ name: 'conversation', sessionId: session.id });
       }
     }
-  }, [can.change_workspace, can.container_settings, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notifications_ignored, session.state, session.title, session.workspace_id, setNotificationsIgnored, workers]);
+  }, [can.change_workspace, can.container_settings, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notifications_ignored, session.state, session.title, session.workspace_id, workers]);
 
   const open = () => {
     if (openDestination === 'resume') {

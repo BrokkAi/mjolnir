@@ -241,14 +241,15 @@ export function ConversationHeader({
       id: 'notifications-ignored',
       label: session.notifications_ignored === true ? t('Unmute') : t('Mute'),
       icon: <BellOff className="size-4" />,
-      onSelect: () => {
-        void useSessionStore
-          .getState()
-          .setNotificationsIgnored(sessionId, session.notifications_ignored !== true)
-          .catch(error =>
-            useUiStore.getState().pushToast('error', tf('Could not update notifications: %s', describeError(error))),
-          );
-      },
+      onSelect: () =>
+        runAction(
+          {
+            action: 'set-session-notifications-ignored',
+            session_id: sessionId,
+            ignored: session.notifications_ignored !== true,
+          },
+          detail => tf('Could not update notifications: %s', detail),
+        ),
     },
     {
       id: 'rename',

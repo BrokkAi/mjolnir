@@ -189,14 +189,19 @@ describe('Notifications inbox', () => {
     expect(screen.getByTestId('elicitation-dock')).toBeInTheDocument();
   });
 
-  it('mutes the session and removes it from Activity and Decisions', async () => {
-    hydrate([liveRow('s1', { attention: 'needs_input', notification_card: card({ form: { source: 'elicitation', request_id: 'e1', message: 'Question', raised_at_ms: NOW } }) })]);
+  it('mutes the session via the server action and removes it from Activity and Decisions when the stream confirms', async () => {
+    const row = liveRow('s1', { attention: 'needs_input', notification_card: card({ form: { source: 'elicitation', request_id: 'e1', message: 'Question', raised_at_ms: NOW } }) });
+    hydrate([row]);
     const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     useUiStore.setState({ priorityTab: 'activity' });
     render(<NotificationsView />);
     fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
-    await waitFor(() => expect(screen.queryByTestId('notification-s1')).not.toBeInTheDocument());
+    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
     expect(actionCalls(fetchMock.calls)[0]).toEqual({ action: 'set-session-notifications-ignored', session_id: 's1', ignored: true });
+    act(() => {
+      hydrate([{ ...row, notifications_ignored: true }]);
+    });
+    expect(screen.queryByTestId('notification-s1')).not.toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Decisions (0)' })).toBeInTheDocument();
   });
 
@@ -253,23 +258,24 @@ describe('Notifications inbox', () => {
     expect(screen.getByRole('button', { name: 'Open Workspaces' })).toBeInTheDocument();
   });
 
-  it('retires optimistic mute state once the server reflects it so a later server unmute shows the card again', async () => {
+  it('hides and restores sessions across server stream mute and unmute updates', async () => {
     const baseRow = liveRow('s1', {
       title: 'Noisy',
       attention: 'important',
       notification_card: card(),
     });
     hydrate([baseRow]);
-    mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
     render(<NotificationsView />);
 
     fireEvent.click(within(screen.getByTestId('notification-s1')).getByRole('button', { name: 'Mute' }));
-    await waitFor(() => expect(screen.queryByTestId('notification-s1')).not.toBeInTheDocument());
+    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
 
     // Server confirms mute, then later unmutes from another surface.
     act(() => {
       hydrate([{ ...baseRow, notifications_ignored: true }]);
     });
+    expect(screen.queryByTestId('notification-s1')).not.toBeInTheDocument();
     act(() => {
       hydrate([{ ...baseRow, notifications_ignored: false }]);
     });
@@ -361,7 +367,6 @@ describe('Notifications inbox', () => {
     expect(screen.getByTestId('notification-s1')).toBeInTheDocument();
 
     fireEvent.click(within(screen.getByTestId('notification-s2')).getByRole('button', { name: 'Mute' }));
-    await waitFor(() => expect(screen.queryByTestId('notification-s2')).not.toBeInTheDocument());
     act(() => {
       useSessionStore.getState().applyFrame({
         kind: 'delta',
@@ -372,6 +377,9 @@ describe('Notifications inbox', () => {
         detail_changed: [],
         interned: {},
       });
+    });
+    expect(screen.queryByTestId('notification-s2')).not.toBeInTheDocument();
+    act(() => {
       useSessionStore.getState().applyFrame({
         kind: 'delta',
         from: { incarnation: 'inc', sequence: 4 },

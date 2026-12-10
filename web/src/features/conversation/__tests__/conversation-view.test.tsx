@@ -284,9 +284,8 @@ describe('ConversationView', () => {
   });
 
   it('offers Unmute and Mute in the conversation actions menu', async () => {
-    useSessionStore.getState().applySnapshot(
-      snapshot([liveRow('s1', { title: 'Muted session', notifications_ignored: true })]),
-    );
+    const row = liveRow('s1', { title: 'Muted session', notifications_ignored: true });
+    useSessionStore.getState().applySnapshot(snapshot([row]));
     const fetchMock = mockFetch({
       '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }),
       '/api/v1/actions': () => new Response(null, { status: 202 }),
@@ -305,7 +304,9 @@ describe('ConversationView', () => {
         ),
       ).toBe(true),
     );
-    await waitFor(() => expect(useSessionStore.getState().sessionsById.s1.notifications_ignored).toBe(false));
+    act(() => {
+      useSessionStore.getState().applySnapshot(snapshot([{ ...row, notifications_ignored: false }]));
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
     expect(screen.getByRole('menuitem', { name: 'Mute' })).toBeInTheDocument();

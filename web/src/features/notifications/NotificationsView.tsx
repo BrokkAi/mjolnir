@@ -108,7 +108,6 @@ export default function NotificationsView(_props: NotificationsViewProps) {
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
-  const setNotificationsIgnored = useSessionStore(state => state.setNotificationsIgnored);
   const navigate = useUiStore(state => state.navigate);
   const tab = useUiStore(state => state.priorityTab);
   const setTab = useUiStore(state => state.setPriorityTab);
@@ -270,9 +269,13 @@ export default function NotificationsView(_props: NotificationsViewProps) {
 
   const onMute = useCallback(
     async (row: SessionRow) => {
-      await setNotificationsIgnored(row.id, !notificationsIgnored(row));
+      await dispatchAction({
+        action: 'set-session-notifications-ignored',
+        session_id: row.id,
+        ignored: !notificationsIgnored(row),
+      });
     },
-    [setNotificationsIgnored],
+    [dispatchAction],
   );
 
   const awaitingCount = useMemo(() => {
