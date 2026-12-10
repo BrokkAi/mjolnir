@@ -251,6 +251,7 @@ func (m staleNoticeModel) Key(s snImage) string { return modelKey(s) }
 func (m staleNoticeModel) ValueKey(s snImage) any { return s }
 
 func TestNoticedAndSettlementWritersPreserveTheMarkerAcrossCrashes(t *testing.T) {
+	t.Parallel()
 	model := staleNoticeModel{staleWrite: false}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -260,6 +261,7 @@ func TestNoticedAndSettlementWritersPreserveTheMarkerAcrossCrashes(t *testing.T)
 }
 
 func TestNoticedWriterUsesAStaleSnapshotMutant(t *testing.T) {
+	t.Parallel()
 	checker := modelCheck(staleNoticeModel{staleWrite: true}, 0)
 	hbAssertFaultWitnesses(t, checker)
 	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())

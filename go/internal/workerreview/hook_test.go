@@ -85,6 +85,7 @@ func hookTestCommitFile(t *testing.T, root, path string, contents []byte) {
 }
 
 func TestHookExemptsDocumentationAfterPublishedOrReviewedWork(t *testing.T) {
+	t.Parallel()
 	temp := pushTestRepository(t)
 	root := filepath.Join(temp, "checkout")
 	hookTestInstall(t, root)
@@ -128,6 +129,7 @@ func TestHookExemptsDocumentationAfterPublishedOrReviewedWork(t *testing.T) {
 }
 
 func TestHookExemptsDocumentationRootsButNotReplacingCodeWithThem(t *testing.T) {
+	t.Parallel()
 	temp := pushTestRepository(t)
 	root := filepath.Join(temp, "checkout")
 	hookTestInstall(t, root)
@@ -157,6 +159,7 @@ func TestHookExemptsDocumentationRootsButNotReplacingCodeWithThem(t *testing.T) 
 }
 
 func TestHookDocumentationExemptionCannotRevertPublishedCodeToAReviewedAncestor(t *testing.T) {
+	t.Parallel()
 	temp := pushTestRepository(t)
 	root := filepath.Join(temp, "checkout")
 	hookTestInstall(t, root)
@@ -174,6 +177,7 @@ func TestHookDocumentationExemptionCannotRevertPublishedCodeToAReviewedAncestor(
 }
 
 func TestHookDocumentationExemptionIncludesIgnoredSubmoduleUpdates(t *testing.T) {
+	t.Parallel()
 	temp := pushTestRepository(t)
 	root := filepath.Join(temp, "checkout")
 	hookTestInstall(t, root)
@@ -201,11 +205,18 @@ func TestHookDocumentationExemptionIncludesIgnoredSubmoduleUpdates(t *testing.T)
 }
 
 func TestHookDocumentationExemptionKeepsCodeAndNonPlainFilesGated(t *testing.T) {
+	t.Parallel()
 	temp := pushTestRepository(t)
 	root := filepath.Join(temp, "checkout")
 	hookTestInstall(t, root)
 	base := testsGit(root, "rev-parse", "HEAD")
-	for _, path := range []string{
+	// Run the exact classification function from the installed shell hook.
+	start := strings.Index(script, "documentation_only() {")
+	end := strings.Index(script, "documentation_only_push() {")
+	if start < 0 || end <= start {
+		t.Fatal("hook classification function missing")
+	}
+	for index, path := range []string{
 		"main.rs",
 		"Cargo.toml",
 		"Cargo.lock",
@@ -225,13 +236,35 @@ func TestHookDocumentationExemptionKeepsCodeAndNonPlainFilesGated(t *testing.T) 
 		"LICENSE/main.rs",
 		"nested.md/main.rs",
 	} {
-		hookTestCommitFile(t, root, path, []byte("Needs review\n"))
-		hookTestCommitFile(t, root, "README.md", []byte("Documentation on top of code\n"))
-		if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
-			t.Fatalf("%q", path)
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o777); err != nil {
+			t.Fatal(err)
 		}
-		if hookTestPush(t, root, true, "HEAD:refs/heads/new").Status == 0 {
-			t.Fatalf("%q", path)
+		if err := os.WriteFile(filepath.Join(root, path), []byte("Needs review\n"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		testsGit(root, "add", "--", path)
+		command := exec.Command("sh", "-c", script[start:end]+`
+tmp=$1
+documentation_only "$2" "$3"`, "sh", filepath.Join(temp, "classification"), base, testsGit(root, "write-tree"))
+		command.Dir = root
+		result, err := core.RunWithInput(command, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Status.ExitCode() != 1 {
+			t.Fatalf("%q: classification exit status %d, stderr: %s", path, result.Status.ExitCode(), result.Stderr)
+		}
+		// Exercise the surrounding push protocol for source, agent instruction,
+		// and documentation-looking directory families.
+		if index == 0 || index == 7 || index == 15 {
+			testsGit(root, "commit", "-qm", "change a file")
+			hookTestCommitFile(t, root, "README.md", []byte("Documentation on top of code\n"))
+			if hookTestPush(t, root, true, "HEAD:refs/heads/main").Status == 0 {
+				t.Fatalf("%q", path)
+			}
+			if hookTestPush(t, root, true, "HEAD:refs/heads/new").Status == 0 {
+				t.Fatalf("%q", path)
+			}
 		}
 		testsGit(root, "reset", "--hard", base)
 	}

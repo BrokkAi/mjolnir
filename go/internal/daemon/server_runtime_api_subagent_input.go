@@ -293,6 +293,10 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 	}
 
 	if auth.managedChild && !peerBypass {
+		// The wake below must not be undone by a park before the message
+		// reaches the child's outbox or worker.
+		release := a.exports.HoldChildInput(targetSessionID)
+		defer release()
 		closeBlocksPeer := false
 		if closeKind, closing := a.exports.InProgressCloseKind(targetSessionID); closing {
 			switch closeKind {
@@ -769,6 +773,10 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 		}
 		return subagentInputDeliveryMailbox{}, nil
 	}
+	// Until the input is in the child's outbox or worker, a park would stop
+	// the child this delivery may wake for it.
+	release := a.exports.HoldChildInput(child)
+	defer release()
 	record, found := a.exports.SessionRecord(child)
 	if !found {
 		return nil, errors.New("child session no longer exists")

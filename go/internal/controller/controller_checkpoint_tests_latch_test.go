@@ -906,7 +906,7 @@ func TestACloseCheckpointCancelsARunningTurnWithoutRestartingTheWorker(t *testin
 		ctx := context.Background()
 		relayRoot := t.TempDir()
 		startLog := filepath.Join(t.TempDir(), "relay-starts")
-		_, _, relay, _, _ := latchALiveCheckpoint(ctx, t, relayRoot, &startLog, ReleaseSupportSupported, true)
+		channels, _, relay, _, _ := latchALiveCheckpoint(ctx, t, relayRoot, &startLog, ReleaseSupportSupported, true)
 		snapshot, err := controllerRelayLeaseSyncSnapshot(ctx, &relay)
 		requireNoError(t, err)
 		operational := snapshot.Operational.Get()
@@ -919,6 +919,14 @@ func TestACloseCheckpointCancelsARunningTurnWithoutRestartingTheWorker(t *testin
 		if starts := relayStarts(startLog); starts != 1 {
 			t.Fatalf("responsive cancellation restarted worker: %d starts", starts)
 		}
+		// The relay holds its journal in relayRoot open until the session
+		// manager that started it has shut down and its processes have
+		// ended; Windows removes no file a process holds open.
+		controllerRelayLeaseRelease(relay)
+		shutdownLatchSessionManager(ctx, t, channels)
+		ended, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		requireNoError(t, sessionruntime.RelayProxiesEndedForTest(ended))
 	})
 }
 

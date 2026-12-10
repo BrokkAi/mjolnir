@@ -826,8 +826,8 @@ func (r *RuntimeState) pushNoticeWithPublicText(text string, publicText string) 
 }
 
 func (r *RuntimeState) pushSurfaceNotice(sessionID string, text string, publicText *string) {
-	notice := wiretypes.RuntimeNotice{ID: r.nextNoticeID.Add(1) - 1, SessionID: sessionID, Text: text}
 	notices := r.notices.Lock()
+	notice := wiretypes.RuntimeNotice{ID: r.nextNoticeID.Add(1) - 1, SessionID: sessionID, Text: text}
 	*notices = append(*notices, surfaceNotice{notice: notice, publicText: publicText})
 	if excess := len(*notices) - pushSurfaceNoticeRetainedNotices; excess > 0 {
 		*notices = slices.Delete(*notices, 0, excess)

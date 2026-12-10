@@ -283,7 +283,7 @@ func retiredRemoveSessionWith(connection *Connection, path string, id string) (b
 	if ownsEnvironment {
 		return false, fmt.Errorf("retired-harness session %s still owns an unreclaimed environment", id)
 	}
-	if _, err := transaction.Exec("DELETE FROM sessions WHERE session_id=?1", id); err != nil {
+	if err := deleteSessionRowsInTx(transaction, id); err != nil {
 		return false, err
 	}
 	if err := transaction.Commit(); err != nil {

@@ -853,6 +853,7 @@ func TestStartupRetryExhaustionPreservesUncertainCommandIdentity(t *testing.T) {
 	}
 	manager := newTestRemoteManager(t, "session-1")
 	state := testRuntimeStateWithManager(t, manager)
+	state.startupRetryBackoff = 50 * time.Millisecond
 	insertStartingSession(t, state, "")
 	startupTestPublish(t, manager, "session-1", readyStartupView())
 	startupTestQueue(t, state, queuedPromptAction("uncertain original"))

@@ -361,6 +361,7 @@ func (markerModel) ValueKey(s markerState) any { return s }
 
 // #1810: a conditional same-ordinal marker replacement can skip a stale correction.
 func TestSameOrdinalMarkerReplacementCanSkipAStaleCorrection(t *testing.T) {
+	t.Parallel()
 	model := markerModel{}
 	modelAssertAcyclic(t, model)
 	var required []string

@@ -282,4 +282,33 @@ describe('ConversationView', () => {
     queued([]);
     expect(pending()).toEqual(['cmd-2']);
   });
+
+  it('offers Unmute and Mute in the conversation actions menu', async () => {
+    const row = liveRow('s1', { title: 'Muted session', notifications_ignored: true });
+    useSessionStore.getState().applySnapshot(snapshot([row]));
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/s1/client-state': () => jsonResponse({ draft: '', through_event_ordinal: 0 }),
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<ConversationView sessionId="s1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unmute' }));
+
+    await waitFor(() =>
+      expect(
+        fetchMock.calls.some(
+          call =>
+            call.url === '/api/v1/actions' &&
+            call.init?.body === JSON.stringify({ action: 'set-session-notifications-ignored', session_id: 's1', ignored: false }),
+        ),
+      ).toBe(true),
+    );
+    act(() => {
+      useSessionStore.getState().applySnapshot(snapshot([{ ...row, notifications_ignored: false }]));
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Mute' })).toBeInTheDocument();
+  });
 });

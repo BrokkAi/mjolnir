@@ -47,7 +47,7 @@ func TestContainerSettingsWriteOverridesMountsAndRememberedSources(t *testing.T)
 }
 
 func TestMountReadOnlyRoundTripsThroughBothWriters(t *testing.T) {
-	database := dtDatabase(t, "hel.sqlite3")
+	database := dtSeededDatabase(t, "hel.sqlite3")
 	record := session("session-1", "project-1")
 	record.AdditionalMounts = []core.AdditionalMount{
 		{Source: "/host/cache", Destination: "/mnt/cache", Access: core.MountAccessCow},
@@ -60,7 +60,7 @@ func TestMountReadOnlyRoundTripsThroughBothWriters(t *testing.T) {
 }
 
 func TestReadWriteMountsSurviveAnOlderWriterRewritingSessionMounts(t *testing.T) {
-	database := dtDatabase(t, "hel.sqlite3")
+	database := dtSeededDatabase(t, "hel.sqlite3")
 	record := session("session-1", "project-1")
 	record.AdditionalMounts = []core.AdditionalMount{
 		{Source: "/host/build-cache", Destination: "/mnt/build-cache", Access: core.MountAccessRw},

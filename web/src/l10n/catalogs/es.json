@@ -25,7 +25,7 @@
     },
     "launch availability": {
       "ready": "disponible",
-      "stale": "obsoleta",
+      "stale": "desactualizada",
       "unavailable": "no disponible",
       "unknown": "desconocida"
     },
@@ -59,7 +59,7 @@
       "none": "ninguna"
     },
     "reading": {
-      "Stale": "Obsoleta"
+      "Stale": "Desactualizada"
     },
     "recent bundle": {
       "Recent": "Reciente"
@@ -263,8 +263,8 @@
       "other": "%d revisiones se han ejecutado en esta sesión."
     },
     "%d review · Local %d%% · Stage 2 %d%% · %s": {
-      "one": "%d revisión · Local %d%% · Etapa 2 %d%% · %s",
-      "other": "%d revisiones · Local %d%% · Etapa 2 %d%% · %s"
+      "one": "%d revisión · Local %d %% · Etapa 2 %d %% · %s",
+      "other": "%d revisiones · Local %d %% · Etapa 2 %d %% · %s"
     },
     "%d reviewer": {
       "one": "%d revisor",
@@ -588,7 +588,7 @@
     "Committed CPUs": "CPU comprometidas",
     "Committed RAM": "RAM comprometida",
     "Configuration": "Configuración",
-    "Configure orchestrator models in mj's TUI Settings → Sub-agents.": "Configura los modelos de orquestador en la terminal de mj, Configuración → Subagentes.",
+    "Configure orchestrator models in mj's TUI Settings → Sub-agents.": "Configura los modelos de orquestador en el terminal de mj, Configuración → Subagentes.",
     "Confirm move": "Confirmar el traslado",
     "Confirm selection": "Confirmar la selección",
     "Confirming interrupts the active turn and checkpoints the session.": "Confirmar interrumpe el turno activo y crea un punto de control de la sesión.",
@@ -657,7 +657,7 @@
     "Could not reach the local daemon: %s": "No se pudo contactar con el daemon local: %s",
     "Could not read the Git identity: %s": "No se pudo leer la identidad de Git: %s",
     "Could not read the message: %s": "No se pudo leer el mensaje: %s",
-    "Could not refresh: %s": "No se pudo actualizar: %s",
+    "Could not refresh: %s": "No se pudo refrescar: %s",
     "Could not restart %s: %s": "No se pudo reiniciar %s: %s",
     "Could not restart: %s": "No se pudo reiniciar: %s",
     "Could not run %s: %s": "No se pudo ejecutar %s: %s",
@@ -668,6 +668,7 @@
     "Could not start a review: %s": "No se pudo iniciar una revisión: %s",
     "Could not start recording: %s": "No se pudo iniciar la grabación: %s",
     "Could not transcribe the recording: %s": "No se pudo transcribir la grabación: %s",
+    "Could not update notifications: %s": "No se pudieron actualizar las notificaciones: %s",
     "Coverage": "Cobertura",
     "Create a workspace first: run `mj workspaces create <name>`.": "Primero crea un espacio de trabajo: ejecuta `mj workspaces create <name>`.",
     "Create an isolated managed checkout": "Crear una copia de trabajo gestionada aislada",
@@ -723,6 +724,7 @@
     "Dismiss notice": "Descartar el aviso",
     "Dismiss notification": "Descartar la notificación",
     "Dismiss notification prompt": "Descartar la propuesta de notificaciones",
+    "Dismissing…": "Descartando…",
     "Draft not saved — will retry when online": "Borrador no guardado — se reintentará al recuperar la conexión",
     "EC2: %s (%d vCPU · %s GiB RAM)": {
       "one": "EC2: %s (%d vCPU · %s GiB de RAM)",
@@ -910,7 +912,7 @@
     "Loading the briefing…": "Cargando el resumen…",
     "Loading your sessions…": "Cargando tus sesiones…",
     "Loading…": "Cargando…",
-    "Local %d%% · Stage 2 %d%% · %s": "Local %d%% · Etapa 2 %d%% · %s",
+    "Local %d%% · Stage 2 %d%% · %s": "Local %d %% · Etapa 2 %d %% · %s",
     "Local (Wolf)": "Local (Wolf)",
     "Local classifier stats": "Estadísticas del clasificador local",
     "Location": "Ubicación",
@@ -957,6 +959,8 @@
     "Moving %s.": "Trasladando %s.",
     "Moving to another target keeps the session id and transcript. Installed packages and files outside the declared workspace are not migrated when the environment is rebuilt.": "Trasladar a otro destino conserva el id y la transcripción de la sesión. Los paquetes instalados y los archivos fuera del espacio de trabajo declarado no se migran cuando se reconstruye el entorno.",
     "Moving to another workspace keeps the session id and transcript. Installed packages and files outside the declared workspace are not migrated when the environment is rebuilt.": "Trasladar a otro espacio de trabajo conserva el id y la transcripción de la sesión. Los paquetes instalados y los archivos fuera del espacio de trabajo declarado no se migran cuando se reconstruye el entorno.",
+    "Mute": "Silenciar",
+    "Muted": "Silenciada",
     "Name": "Nombre",
     "Name, for example forge": "Nombre, por ejemplo forge",
     "Native sub-agents (%d)": "Subagentes nativos (%d)",
@@ -1154,14 +1158,14 @@
     "Reconnecting to the daemon…": "Reconectando con el daemon…",
     "Reconnecting…": "Reconectando…",
     "Redo": "Rehacer",
-    "Refresh": "Actualizar",
-    "Refresh capacity": "Actualizar la capacidad",
-    "Refresh capacity for %s": "Actualizar la capacidad de %s",
-    "Refresh changes": "Actualizar los cambios",
-    "Refresh quota for %s": "Actualizar la cuota de %s",
-    "Refreshed %s": "Actualizado el %s",
-    "Refreshed unknown": "Actualización: desconocida",
-    "Refreshing": "Actualizando",
+    "Refresh": "Refrescar",
+    "Refresh capacity": "Refrescar la capacidad",
+    "Refresh capacity for %s": "Refrescar la capacidad de %s",
+    "Refresh changes": "Refrescar los cambios",
+    "Refresh quota for %s": "Refrescar la cuota de %s",
+    "Refreshed %s": "Refrescado el %s",
+    "Refreshed unknown": "Refrescado: desconocido",
+    "Refreshing": "Refrescando",
     "Refuse this request once": "Rechazar esta solicitud una sola vez",
     "Relayed through the daemon stream": "Retransmitido por el flujo del daemon",
     "Reload": "Volver a cargar",
@@ -1244,6 +1248,7 @@
     "Save a recovery copy and release the environment. You can resume this session later.": "Guardar una copia de recuperación y liberar el entorno. Puedes reanudar esta sesión más tarde.",
     "Save as a project in the catalog": "Guardar como proyecto en el catálogo",
     "Save container settings": "Guardar la configuración del contenedor",
+    "Saving…": "Guardando…",
     "Search": "Buscar",
     "Search bundles": "Buscar bundles",
     "Search hits for “%s”": "Resultados de “%s”",
@@ -1453,6 +1458,7 @@
     "This host sets the Git author per repository directory. Sessions use each repository's configured identity, so a global value saved here is only a fallback.": "Este host define el autor de Git por directorio de repositorio. Las sesiones usan la identidad configurada de cada repositorio, así que un valor global guardado aquí solo sirve de alternativa.",
     "This index was written by an older daemon. Run Sync to rebuild it.": "Este índice lo escribió un daemon más antiguo. Sincroniza para reconstruirlo.",
     "This message is truncated.": "Este mensaje está truncado.",
+    "This notification cannot be dismissed.": "Esta notificación no se puede descartar.",
     "This parent session is no longer available.": "Esta sesión principal ya no está disponible.",
     "This question is no longer waiting.": "Esta pregunta ya no está pendiente.",
     "This request has no fields. Approve it to continue.": "Esta solicitud no tiene campos. Apruébala para continuar.",
@@ -1461,7 +1467,7 @@
     "This resume keeps the session's checkout where it is.": "Esta reanudación deja la copia de trabajo de la sesión donde está.",
     "This screen could not load.": "No se pudo cargar esta pantalla.",
     "This session cannot be answered here.": "No se puede responder a esta sesión aquí.",
-    "This session cannot be resumed from the web viewer. Use the terminal to finish recovery.": "Esta sesión no se puede reanudar desde el visor web. Usa la terminal para terminar la recuperación.",
+    "This session cannot be resumed from the web viewer. Use the terminal to finish recovery.": "Esta sesión no se puede reanudar desde el visor web. Usa el terminal para terminar la recuperación.",
     "This session cannot resume on that target.": "Esta sesión no puede reanudarse en ese destino.",
     "This session cannot take messages.": "Esta sesión no puede recibir mensajes.",
     "This session cannot take prompts right now.": "Esta sesión no puede recibir prompts en este momento.",
@@ -1534,6 +1540,7 @@
     "Unknown": "Desconocido",
     "Unknown model": "Modelo desconocido",
     "Unlock Mjolnir": "Desbloquear Mjolnir",
+    "Unmute": "Dejar de silenciar",
     "Unpublished commits and uncommitted local changes are excluded from the isolated workspace; only commits reachable from the published remote are used.": "Los commits sin publicar y los cambios locales sin commit se excluyen del espacio de trabajo aislado; solo se usan los commits accesibles desde el remoto publicado.",
     "Unpushed commits": "Commits sin push",
     "Unreachable": "Inaccesible",
@@ -1625,7 +1632,7 @@
     "review running": "revisión en curso",
     "reviewer": "revisor",
     "since %s": "desde %s",
-    "slack · ~%d%% unused": "holgura · ~%d%% sin usar",
+    "slack · ~%d%% unused": "holgura · ~%d %% sin usar",
     "started %s": "iniciada %s",
     "stash %s (%s)": "stash %s (%s)",
     "stopped by %s": "detenido por %s",

@@ -323,11 +323,12 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 					continue
 				}
 				choice.Effort = nil
-				for _, reason := range blockers {
-					// The blocker is core's English text (core.EffortBlockers),
-					// not text this editor drew.
-					if strings.Contains(reason, "discovery pending") {
-						reason = l10n.F("%s (timed out)", strings.ReplaceAll(reason, ": effort discovery pending", ""))
+				for _, blocker := range blockers {
+					// A failure's reason is core's English text; a pending
+					// discovery is worded here.
+					reason := blocker.String()
+					if blocker.Pending() {
+						reason = l10n.F("%s (timed out)", blocker.Profile)
 					}
 					if !slices.Contains(failures, reason) {
 						failures = append(failures, reason)

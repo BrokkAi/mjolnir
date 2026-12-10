@@ -44,7 +44,7 @@ func parkTestWait(t *testing.T, signal <-chan struct{}, what string) {
 // parkOutcomeOf is `state.park_subagent(child.into()).await.unwrap()`.
 func parkOutcomeOf(t *testing.T, ctx context.Context, state *RuntimeState) controller.ParkOutcome {
 	t.Helper()
-	outcome, err := state.ParkSubagent(ctx, parkTestChild)
+	outcome, err := state.ParkSubagent(ctx, parkTestChild, 0)
 	if err != nil {
 		t.Fatalf("park the child: %v", err)
 	}

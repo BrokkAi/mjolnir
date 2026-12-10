@@ -1642,60 +1642,10 @@ func usageRightAligned(text string, width int) string {
 	return strings.Repeat(" ", max(width-cellWidth(text), 0)) + text
 }
 
-// usageWeekday is a weekday's abbreviated name, as a date shows it.
-func usageWeekday(day time.Weekday) string {
-	switch day {
-	case time.Monday:
-		return l10n.Tc("weekday abbreviation", "Mon")
-	case time.Tuesday:
-		return l10n.Tc("weekday abbreviation", "Tue")
-	case time.Wednesday:
-		return l10n.Tc("weekday abbreviation", "Wed")
-	case time.Thursday:
-		return l10n.Tc("weekday abbreviation", "Thu")
-	case time.Friday:
-		return l10n.Tc("weekday abbreviation", "Fri")
-	case time.Saturday:
-		return l10n.Tc("weekday abbreviation", "Sat")
-	default:
-		return l10n.Tc("weekday abbreviation", "Sun")
-	}
-}
-
-// usageMonth is a month's abbreviated name, as a date shows it.
-func usageMonth(month time.Month) string {
-	switch month {
-	case time.January:
-		return l10n.Tc("month abbreviation", "Jan")
-	case time.February:
-		return l10n.Tc("month abbreviation", "Feb")
-	case time.March:
-		return l10n.Tc("month abbreviation", "Mar")
-	case time.April:
-		return l10n.Tc("month abbreviation", "Apr")
-	case time.May:
-		return l10n.Tc("month abbreviation", "May")
-	case time.June:
-		return l10n.Tc("month abbreviation", "Jun")
-	case time.July:
-		return l10n.Tc("month abbreviation", "Jul")
-	case time.August:
-		return l10n.Tc("month abbreviation", "Aug")
-	case time.September:
-		return l10n.Tc("month abbreviation", "Sep")
-	case time.October:
-		return l10n.Tc("month abbreviation", "Oct")
-	case time.November:
-		return l10n.Tc("month abbreviation", "Nov")
-	default:
-		return l10n.Tc("month abbreviation", "Dec")
-	}
-}
-
 // usageHourStart is when a selected hour starts, as `Mon Jan 2 15:04` in
 // English.
 func usageHourStart(at time.Time) string {
-	return l10n.F("%[1]s %[2]s %[3]d %[4]s", usageWeekday(at.Weekday()), usageMonth(at.Month()), at.Day(), at.Format("15:04"))
+	return core.FormatDisplayTime(at, "Mon Jan 2 15:04")
 }
 
 // usageBoolKey orders false before true, as Rust's bool does.

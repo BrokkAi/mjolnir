@@ -161,7 +161,7 @@ func TestRequestMoveCancellationCoversAFencedFailedMove(t *testing.T) {
 		pending := moveTestOperation(&record)
 		pending.OperationID = "move-persisted-phase"
 		dtOK(t, SaveMoveOperation(&pending))
-		connection := dtOpenReader(t, DatabasePath())
+		connection := dtRaw(t, DatabasePath())
 		dtMust(connection.Exec("UPDATE session_moves SET operation_json=json_set(operation_json, '$.phase', json(?2), '$.cancellation_requested', json('false')) WHERE session_id=?1",
 			record.ID, entry.phase))
 		dtOK(t, RequestMoveCancellationForOperation(record.ID, pending.OperationID))
@@ -238,7 +238,7 @@ func TestMoveCancellationAndCloseIntentAreScopedToOneOperation(t *testing.T) {
 	dtOK(t, SaveMoveOperation(&first))
 	dtTrue(t, !dtMust(MoveHasCloseRequest(record.ID, "move-first")))
 
-	connection := dtOpenReader(t, DatabasePath())
+	connection := dtRaw(t, DatabasePath())
 	dtMust(connection.Exec(`UPDATE session_moves SET close_requested_operation_id='move-first'
                  WHERE session_id=?1`, record.ID))
 	dtTrue(t, dtMust(MoveHasCloseRequest(record.ID, "move-first")))

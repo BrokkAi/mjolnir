@@ -332,6 +332,7 @@ func (m monotonicModel) Key(s monoState) string { return modelKey(s) }
 func (m monotonicModel) ValueKey(s monoState) any { return s }
 
 func TestStaleTurnWritesDoNotRegressProgress(t *testing.T) {
+	t.Parallel()
 	model := monotonicModel{mutant: monoMutantNone}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -349,13 +350,16 @@ func monoMutantCaught(t *testing.T, mutant monoMutant, property string) {
 }
 
 func TestOlderNoticeReplacesNewerMutant(t *testing.T) {
+	t.Parallel()
 	monoMutantCaught(t, monoMutantIgnoreNewerNotice, "noticed_turn_never_decreases")
 }
 
 func TestOlderReportReplacesNewerMutant(t *testing.T) {
+	t.Parallel()
 	monoMutantCaught(t, monoMutantIgnoreNewerReport, "reported_finish_never_decreases")
 }
 
 func TestRecoveryDropsLatestWriteMutant(t *testing.T) {
+	t.Parallel()
 	monoMutantCaught(t, monoMutantDropRecovery, "writes_settle")
 }

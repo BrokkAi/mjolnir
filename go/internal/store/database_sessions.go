@@ -3659,7 +3659,17 @@ func deleteSessionInTx(tx *Transaction, sessionID string) error {
 	if err := core.ValidateID("session", sessionID); err != nil {
 		return err
 	}
-	_, err := tx.Exec("DELETE FROM sessions WHERE session_id = ?1", sessionID)
+	return deleteSessionRowsInTx(tx, sessionID)
+}
+
+func deleteSessionRowsInTx(tx *Transaction, sessionID string) error {
+	if _, err := tx.Exec("DELETE FROM sessions WHERE session_id = ?1", sessionID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM startup_steps WHERE session_id = ?1", sessionID); err != nil {
+		return err
+	}
+	_, err := tx.Exec("DELETE FROM subagent_handbacks WHERE child_session_id = ?1", sessionID)
 	return err
 }
 
