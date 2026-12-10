@@ -86,6 +86,11 @@ export async function setOperatorAway(away: boolean): Promise<string | null> {
   }
 }
 
+/** Whether the person is shown as away now, for code outside React. */
+export function operatorAwayShown(): boolean {
+  return shownAway(useSessionStore.getState().meta, usePresenceRequest.getState().request);
+}
+
 export interface OperatorAway {
   away: boolean;
   /** The presence a request in flight asks for, or null. */

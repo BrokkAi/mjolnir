@@ -135,9 +135,19 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     assert.equal(await settings.isVisible(), true);
     await mj('daemon', 'afk', 'on');
     await afk.waitFor();
+    // A menu item or its accelerator reaches the window from the main
+    // process, past the screen's key handler, and waits too.
+    const menu = (command: string) => app.evaluate(({ BrowserWindow }, name) => BrowserWindow.getAllWindows()[0]?.webContents.send('mj:command', name), command);
+    await menu('shortcuts');
+    await page.waitForTimeout(500);
+    assert.equal(await help.count(), 0);
     await afk.getByRole('button', { name: "I'm back" }).click();
     await afk.waitFor({ state: 'detached' });
     await awayBecomes('off');
+    await menu('shortcuts');
+    await help.waitFor();
+    await page.keyboard.press('Escape');
+    await help.waitFor({ state: 'detached' });
 
     const first = await daemonPid();
     assert.ok(first);

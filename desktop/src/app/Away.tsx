@@ -48,9 +48,11 @@ export function AwayScreen() {
     // Take the keyboard from the message box or the terminal frame, whose
     // keys would otherwise never reach this window's handler.
     dialog.current?.focus();
-    // The screen owns every key while it shows, so nothing typed reaches the
-    // message box or a shortcut under it. Enter and Escape come back. Copy
-    // still works, so an error shown here can be copied.
+    // The screen owns every key that reaches the page while it shows, so
+    // nothing typed reaches the message box or a shortcut under it; menu
+    // accelerators skip this handler and `runCommand` refuses them instead.
+    // Enter and Escape come back. Copy still works, so an error shown here
+    // can be copied.
     const onKey = (event: KeyboardEvent) => {
       event.stopPropagation();
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c') return;
