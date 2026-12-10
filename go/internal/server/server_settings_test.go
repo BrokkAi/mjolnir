@@ -641,13 +641,14 @@ func (b *machineProbeBackend) MachineDiscoverSetup(_ context.Context, request cl
 	return detection, nil
 }
 
-// The web Settings page asks a machine what it runs through the settings
+// The web Settings page asks machines what they run through the settings
 // edit route, as the terminal's Settings asks through the machine route. The
 // two sides change independently: the browser holds a draft whose secrets are
-// hidden, sends it with the Test action, and must get back the same draft
-// with the machine's runtimes added, the answer to show, and no secret.
-func TestTheWebSettingsTestActionAddsWhatAMachineRunsAndSaysWhyOneDidNot(t *testing.T) {
-	if !inIsolatedStore(t, "TestTheWebSettingsTestActionAddsWhatAMachineRunsAndSaysWhyOneDidNot") {
+// hidden, sends it with a machine's Test or the Runtimes page's Detect
+// runtimes, and must get back the same draft with the runtimes found added,
+// the answer to show, and no secret.
+func TestTheWebSettingsMachineActionsAddWhatMachinesRunAndSayWhyOneDidNot(t *testing.T) {
+	if !inIsolatedStore(t, "TestTheWebSettingsMachineActionsAddWhatMachinesRunAndSayWhyOneDidNot") {
 		return
 	}
 	const secret = "sk-literal-secret-0d93e1"
@@ -741,5 +742,20 @@ func TestTheWebSettingsTestActionAddsWhatAMachineRunsAndSaysWhyOneDidNot(t *test
 	}
 	if runtime := valueMember(valueMember(draft, "targets"), "refuser"); runtime != nil {
 		t.Fatalf("a machine that did not answer gained a runtime: %v", runtime)
+	}
+
+	// Detect runtimes on the Runtimes page asks every machine in the draft
+	// at once and says, a line each, what it left out and why.
+	backend.asked = nil
+	detected := edit([]string{"targets"}, `{"kind": "action", "id": "targets.detect"}`)
+	if len(backend.asked) != 1 || backend.asked[0].Scope != client.DetectScopeRuntimes ||
+		len(backend.asked[0].Machines) != 2 || backend.asked[0].Machines[0].First != "builder" || backend.asked[0].Machines[1].First != "refuser" {
+		t.Fatalf("asked %+v, want builder and refuser for runtimes", backend.asked)
+	}
+	const detectedWant = "Every usable runtime found is already listed.\n\nLeft out:\n" +
+		"Podman on builder: Podman is not installed.\n" +
+		"refuser: `ssh refuser true` failed: Permission denied (publickey). Fix: Install your public key on the host with `ssh-copy-id refuser`."
+	if got := answer(detected, "notice"); got != detectedWant {
+		t.Fatalf("notice = %q\nwant      %q", got, detectedWant)
 	}
 }
