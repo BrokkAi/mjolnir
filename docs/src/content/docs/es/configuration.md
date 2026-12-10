@@ -576,7 +576,7 @@ nunca escribe en tu propio índice. Cada instancia de Mjolnir indexa solo sus
 propias sesiones, y todas las instancias comparten el mismo nombre de
 herramienta, así que una sola búsqueda las abarca todas.
 
-Consulta [Historial de sesiones](/es/sessions/#session-history)
+Consulta [Historial de sesiones](/es/sessions/#historial-de-sesiones)
 para saber qué elimina y qué conserva el archivado, y para la regla de que la
 herramienta de línea de comandos `sessionwiki` debe coincidir con la versión que
 enlaza Mjolnir.
@@ -684,7 +684,7 @@ sesión con el oráculo desactivado y un aviso.
 | `straightforward` | tabla o matriz de tablas | no | vacía | Opciones de modelo y esfuerzo opcional para el trabajo sencillo. |
 | `subtle` | tabla o matriz de tablas | no | vacía | Opciones de modelo y esfuerzo opcional para el trabajo sutil. |
 | `oracle` | tabla o matriz de tablas | no | vacía | Opciones de modelo y esfuerzo opcional para el oráculo de solo lectura. |
-| `max_concurrent` | entero | no | `8` | Entre `1` y `64` plazas. Los workers activos que comparten un entorno cuentan contra su propietario. Cada orquestador activo con su propio entorno usa una plaza de su sesión padre, y sus workers cuentan contra su propio límite. Los workers activos que están inactivos ocupan una plaza. Los [subagentes aparcados](/es/sessions/#parked-sub-agents), los revisores y los oráculos no cuentan. |
+| `max_concurrent` | entero | no | `8` | Entre `1` y `64` plazas. Los workers activos que comparten un entorno cuentan contra su propietario. Cada orquestador activo con su propio entorno usa una plaza de su sesión padre, y sus workers cuentan contra su propio límite. Los workers activos que están inactivos ocupan una plaza. Los [subagentes aparcados](/es/sessions/#subagentes-en-reposo), los revisores y los oráculos no cuentan. |
 
 Un archivo de configuración escrito antes de que existiera la elección por
 sesión puede seguir teniendo aquí una clave `enabled`. Se lee y se ignora, y al
@@ -713,7 +713,7 @@ detenido sigue pudiéndose buscar a través del Historial de sesiones
 (`mj sessions --session <id>`). Cuando la sesión padre se reanuda, se indica a
 su agente qué subagentes se detuvieron y si cada uno había devuelto su informe,
 para que pueda volver a iniciarlos si todavía necesita su trabajo. Consulta
-[Sesiones](/es/sessions/#sub-agents-and-suspend).
+[Sesiones](/es/sessions/#los-subagentes-y-la-suspensión).
 
 ## Perfiles `[profiles.<id>]`
 
