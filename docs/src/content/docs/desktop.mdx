@@ -140,15 +140,16 @@ macOS).
 
 The shell belongs to the session, not to this window. Hide the drawer, quit
 the app, or restart the daemon, and it is still running when you come back,
-with its recent output on the screen; keys typed while the daemon is away are
-delivered when it returns. A second window on the same session shows the same
-shell. Mjolnir does not upgrade a session's worker by itself while its shell
+with its recent output on the screen. A second window on the same session
+shows the same shell. Mjolnir does not upgrade a session's worker by itself while its shell
 is open, so an upgrade does not end it either.
 
 The shell ends when you end it, and when the session stops: a suspend, a move
-to another target or account, a destroy, or a worker restart you ask for. A
-job started with `nohup` outlives the shell, as it would a closed terminal
-window, until the session stops.
+to another target or account, a destroy, or a worker restart you ask for.
+While a command is running in the terminal, a suspend or a move says so and
+waits, as it does for a `!` command; a shell sitting at its prompt does not
+hold them up. A job started with `nohup` outlives the shell, as it would a
+closed terminal window, until the session stops.
 
 **Split view.** Alt-click a session, or use the split button on its row, to
 open it beside the current one. Both stay live.

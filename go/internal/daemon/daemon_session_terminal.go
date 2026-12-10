@@ -147,11 +147,29 @@ func (r *RuntimeState) ViewerAttachSessionTerminal(ctx context.Context, sessionI
 		return "", nil, err
 	}
 	var terminalID string
-	var after uint64
+	var after, liveFrom uint64
 	if attach.TerminalID != nil {
 		terminalID = *attach.TerminalID
 		if attach.After != nil {
 			after = *attach.After
+		}
+		// The viewer's window may have changed size while it was away, and
+		// the answer says how much the shell has printed by now. A shell
+		// that is gone refuses; the stream then says so in its own frame.
+		liveFrom = after
+		resized, err := relay.SessionTerminal(ctx, core.RelayRequestSessionTerminal{
+			Operation:  core.RelaySessionTerminalResize,
+			TerminalID: terminalID,
+			Cols:       attach.Cols,
+			Rows:       attach.Rows,
+		})
+		var rejected *sessionruntime.RelayRejected
+		switch {
+		case err == nil:
+			liveFrom = resized.End
+		case !errors.As(err, &rejected):
+			relay.Close()
+			return "", nil, sessionTerminalFailure(err)
 		}
 	} else {
 		ensured, err := relay.SessionTerminal(ctx, core.RelayRequestSessionTerminal{
@@ -164,6 +182,7 @@ func (r *RuntimeState) ViewerAttachSessionTerminal(ctx context.Context, sessionI
 			return "", nil, sessionTerminalFailure(err)
 		}
 		terminalID = ensured.TerminalID
+		liveFrom = ensured.End
 	}
 	// The stream ends with this daemon as well as with the viewer.
 	reading, stop := context.WithCancel(shutdown)
@@ -173,6 +192,7 @@ func (r *RuntimeState) ViewerAttachSessionTerminal(ctx context.Context, sessionI
 		link:       r.sessionTerminalLinkAcquire(sessionID, terminalID),
 		relay:      relay,
 		after:      after,
+		liveFrom:   &liveFrom,
 		reading:    reading,
 		stop:       stop,
 	}, nil
@@ -186,15 +206,28 @@ type sessionTerminalStream struct {
 	link       *sessionTerminalLink
 	relay      *sessionruntime.RelayClient
 	after      uint64
-	finished   bool
-	reading    context.Context
-	stop       context.CancelFunc
-	closing    sync.Once
+	// liveFrom is sent on the first frame and then cleared.
+	liveFrom *uint64
+	finished bool
+	reading  context.Context
+	stop     context.CancelFunc
+	closing  sync.Once
 }
 
 func (s *sessionTerminalStream) Next(ctx context.Context) (server.TerminalChunk, bool) {
 	if s.finished {
 		return server.TerminalChunk{}, false
+	}
+	if s.liveFrom != nil {
+		// The first frame carries no output: it says where history ends,
+		// before the viewer is sent any.
+		frame := server.SessionTerminalFrame{Offset: s.after, LiveFrom: s.liveFrom}
+		s.liveFrom = nil
+		line, err := json.Marshal(frame)
+		if err != nil {
+			return server.TerminalChunk{Err: err}, true
+		}
+		return server.TerminalChunk{Bytes: append(line, '\n')}, true
 	}
 	stopWithRequest := context.AfterFunc(ctx, s.stop)
 	defer stopWithRequest()

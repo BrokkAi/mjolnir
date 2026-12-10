@@ -731,10 +731,10 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 			// Without a harness there is no verdict.
 			refusedIdle = !alreadyAccepted || len(r.activeMonitors) > 0 || len(r.reviewerAdmissions) > 0
 		}
-		// A shell a person holds open is work an upgrade nobody asked for
+		// A shell a person holds open is work a replacement nobody asked for
 		// must not end; it cannot be started again. A replacement the person
 		// asked for ends it, as it ends everything else the worker runs.
-		if request.AutomaticUpgrade && r.sessionTerminals > 0 {
+		if request.Unrequested && r.sessionTerminals > 0 {
 			refusedIdle = true
 		}
 		if refusedIdle {
@@ -1150,6 +1150,16 @@ func (r *DurableRelay) suspendBusyReason(preparation core.HarnessPreparation) co
 	return r.suspendBusyReasonIgnoringBarrier(preparation, nil)
 }
 
+// sessionTerminalJobCount is the session terminals with a command in the
+// foreground. A shell waiting at its prompt is not work; what a person runs
+// in one is, as a `!` command is.
+func (r *DurableRelay) sessionTerminalJobCount() int {
+	if r.sessionTerminalJobs == nil {
+		return 0
+	}
+	return r.sessionTerminalJobs()
+}
+
 // suspendBusyReasonIgnoringBarrier is suspendBusyReason when the checkpoint
 // barrier named ignoreBarrier is the suspend's own and does not count.
 func (r *DurableRelay) suspendBusyReasonIgnoringBarrier(preparation core.HarnessPreparation, ignoreBarrier *string) core.SuspendBusyReason {
@@ -1225,6 +1235,7 @@ func (r *DurableRelay) suspendBusyReasonIgnoringBarrier(preparation core.Harness
 		{state.NativeAgentCount, "native agent(s)"},
 		{len(state.ActiveAgentTerminals), "agent terminal(s)"},
 		{len(state.ActiveUserShells), "open user shell(s)"},
+		{r.sessionTerminalJobCount(), "command(s) running in the session terminal"},
 	} {
 		if kind.count > 0 {
 			active = append(active, fmt.Sprintf("%d %s", kind.count, kind.name))

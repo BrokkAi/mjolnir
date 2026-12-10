@@ -603,8 +603,8 @@ func (s *StandaloneSession) ReserveSuspendIdle(ctx context.Context, commandID st
 	return s.Client.ReserveSuspendIdle(ctx, commandID)
 }
 
-func (s *StandaloneSession) ReserveIdle(ctx context.Context, commandID string, automaticUpgrade bool) (bool, error) {
-	return s.Client.ReserveIdle(ctx, commandID, automaticUpgrade)
+func (s *StandaloneSession) ReserveIdle(ctx context.Context, commandID string, unrequested bool) (bool, error) {
+	return s.Client.ReserveIdle(ctx, commandID, unrequested)
 }
 
 // Detach consumes the connection: it detaches the client and retires the

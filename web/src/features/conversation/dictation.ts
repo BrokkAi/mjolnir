@@ -101,6 +101,13 @@ async function startRecording(): Promise<Recording> {
   return {
     finish: () =>
       new Promise<Blob>((resolve, reject) => {
+        // A recorder whose microphone went away has already stopped, and
+        // stopping it again raises no event to wait for.
+        if (recorder.state === 'inactive') {
+          release();
+          resolve(new Blob(chunks, { type: recorder.mimeType }));
+          return;
+        }
         recorder.addEventListener('stop', () => {
           release();
           resolve(new Blob(chunks, { type: recorder.mimeType }));

@@ -54,11 +54,22 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
       else if (event.data.event === 'focus') bridge?.setTerminalFocus(true);
       else if (event.data.event === 'blur') bridge?.setTerminalFocus(false);
       // The frame ended its shell, which the trash button asked it to do.
-      else if (event.data.event === 'ended' && typeof event.data.sessionId === 'string') endTerminal(event.data.sessionId);
+      // The drawer closes with it; opening it again starts a new shell.
+      else if (event.data.event === 'ended' && typeof event.data.sessionId === 'string') {
+        endTerminal(event.data.sessionId);
+        set({ terminalOpen: false });
+      }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [set, endTerminal]);
+
+  // A frame that is removed while it has the keyboard never says it lost it,
+  // and the window's shortcuts would stay suspended for it.
+  const mounted = terminals.join('\n');
+  useEffect(() => {
+    if (!(document.activeElement instanceof HTMLIFrameElement)) bridge?.setTerminalFocus(false);
+  }, [mounted]);
 
   // Showing the drawer, or another session's shell in it, hands that shell the
   // keyboard; hiding it takes the keyboard back for the window.

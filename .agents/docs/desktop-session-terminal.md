@@ -40,9 +40,19 @@ The pieces, from the shell outwards:
 - One live shell per session, decided by the worker (`ensure`), so two viewers
   share a shell instead of racing to start two.
 - A live shell holds an admission on the relay writer
-  (`sessionTerminalAdmission`). `reserve_idle` with `automatic_upgrade` is
-  refused while one is held, and no shell is admitted under a barrier. A
-  replacement the person asked for, and a suspend, end the shell.
+  (`sessionTerminalAdmission`). `reserve_idle` marked `unrequested` (an
+  automatic upgrade, or the parking of an idle sub-agent:
+  `core.WorkerReplacement.Unrequested`) is refused while one is held, and no
+  shell is admitted under a barrier. A replacement the person asked for ends
+  the shell.
+- A suspend is refused while a shell has a command in the foreground
+  (`SessionTerminals.ForegroundJobs`, read from the terminal's foreground
+  process group), as it is for a `!` command. A shell at its prompt does not
+  refuse it. A ConPTY cannot say, so Windows never refuses.
+- The first frame of an attachment says how much the shell had printed
+  (`live_from`). The frame draws output before that with its own replies
+  switched off: xterm answers the terminal queries it is shown, and an answer
+  to a query from history would arrive at the prompt as typed text.
 - Ending a shell hangs it up, then kills what is left of the process tree
   that was read before the hangup. A job that outlives a shell that exited by
   itself (`nohup`) is left alone until the worker stops.
@@ -56,4 +66,5 @@ The pieces, from the shell outwards:
   environment, so a profile's `environment` entries are absent from it.
 - A shell's writes are not coordinated with checkpoints, like any editor
   outside the agent.
-- Suspend does not ask before ending a shell with a job in the foreground.
+- The API file-write and child-close paths take a checkpoint barrier without
+  `reserve_idle` and do not look at the terminal.

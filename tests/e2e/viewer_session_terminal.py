@@ -59,6 +59,9 @@ class Terminal:
         # The offset of the first output byte this attachment lacks.
         self.next = after or 0
         self.resets = 0
+        # How much the shell had printed when this attachment was made; the
+        # first frame says.
+        self.live_from = None
         self.frames = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -92,7 +95,11 @@ class Terminal:
                 frame = self.frames.get(timeout=0.2)
             except queue.Empty:
                 continue
+            if "live_from" in frame:
+                assert self.live_from is None and not frame.get("data"), frame
+                self.live_from = frame["live_from"]
             if "offset" in frame:
+                assert self.live_from is not None, f"output before the frame that says where history ends: {frame}"
                 data = base64.b64decode(frame.get("data", ""))
                 if frame.get("reset"):
                     self.resets += 1
@@ -170,6 +177,9 @@ def main():
         second = Terminal(opener, base, session, 80, 24)
         assert second.id == first.id, (second.id, first.id)
         second.until_text(rf"pid={shell}\b", "the replay to a second viewer")
+        # What the second viewer was sent first is history, and it is told so.
+        # (The first viewer may not have read the shell's newest prompt yet.)
+        assert second.live_from >= first.next > 0 and first.live_from == 0, (second.live_from, first.next, first.live_from)
 
         # The daemon restarts. Both attachments are cut; the shell is not.
         first.send("export KEPT=across-the-restart\n")
@@ -189,6 +199,7 @@ def main():
         resumed.send('echo "again pid=$$ kept=$KEPT"\n')
         resumed.until_text(rf"again pid={shell} kept=across-the-restart", "the same shell after the restart")
         assert resumed.resets == 0 and "at=" not in resumed.text, resumed.text
+        assert resumed.live_from >= first.next, (resumed.live_from, first.next)
 
         resumed.send("exit 3\n")
         exited = resumed.until(lambda frame: "exited" in frame or "gone" in frame or "cut" in frame, "the shell's exit")

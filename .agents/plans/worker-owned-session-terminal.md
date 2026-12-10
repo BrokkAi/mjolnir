@@ -39,8 +39,8 @@ To see it working: open a session's terminal, run `echo $$` and note the number,
 - Decision: a session has at most one live shell, and the worker decides that (`ensure` returns the live one or starts one).
   Rationale: a viewer that reconnects, or a second window, must find the shell that exists instead of starting another. Putting the rule in the worker means two viewers cannot race to create two.
   Date/Author: 2026-12-10, Claude.
-- Decision: a live shell refuses worker replacement (`ReserveIdle`) and does not refuse suspend.
-  Rationale: replacement is the automatic upgrade path, and nothing is lost by waiting. Suspend is asked for by the person or by a Move, and already ends every child process of the session; refusing it for a forgotten shell would leave a quota Move stuck. A later refinement could refuse suspend only while the shell has a foreground job.
+- Decision: a live shell refuses a worker replacement nobody asked for; a suspend is refused only while a shell has a command in the foreground.
+  Rationale: an automatic upgrade and the parking of an idle sub-agent lose nothing by waiting, and a shell cannot be started again. A suspend or a Move is asked for, so a forgotten shell at its prompt must not hold it up, but a command running in the terminal is work in the checkout, exactly as a `!` command is, and the checkpoint would catch it mid-write. The review of the first version found both gaps: parking reserved as an asked-for replacement, and suspend looked at nothing.
   Date/Author: 2026-12-10, Claude.
 - Decision: the shell gets the worker process's environment, not the harness's session environment.
   Rationale: the session environment is rebuilt with each harness start and carries the profile's credentials; the terminal must exist when the harness is down and is the person's own shell. This matches what the daemon-owned terminal did.
@@ -149,3 +149,5 @@ In `go/internal/server/server_api_terminal_operations_streams.go`, on `TerminalS
     ViewerEndSessionTerminal(ctx context.Context, sessionID, terminalID string) error
 
 Revision 2026-12-10: recorded what implementation found (the blocked reader, process groups of jobs, the purpose of `reserve_idle`), the decisions that followed, and the outcome. The registry's constructor takes an admission function instead of the relay cell, so its tests need no relay.
+
+Revision 2026-12-10 (review): `reserve_idle` carries `unrequested` instead of `automatic_upgrade` and parking uses the new `core.WorkerReplacementIdlePark`; a suspend is refused for a command in the terminal's foreground; a finished shell is never signalled after it is reaped; an attachment's first frame says where history ends so the viewer does not answer old terminal queries.

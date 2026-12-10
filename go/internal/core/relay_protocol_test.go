@@ -1148,7 +1148,7 @@ func TestBusyReasonDetailsAreCompatibleBothWays(t *testing.T) {
 
 // The session terminal is spoken from protocol 115 on, and what a daemon
 // sends an older worker is unchanged by it: an idle reservation that is not
-// marked as an automatic upgrade is the same bytes as before, which a worker
+// marked as unrequested is the same bytes as before, which a worker
 // that refuses unknown fields still accepts.
 func TestSessionTerminalRequiresProtocol115AndLeavesOlderReservationsUnchanged(t *testing.T) {
 	request := RelayRequestSessionTerminal{Operation: RelaySessionTerminalRead, TerminalID: "t", After: 7}
@@ -1190,7 +1190,7 @@ func TestSessionTerminalRequiresProtocol115AndLeavesOlderReservationsUnchanged(t
 	if string(plain) != `{"method":"reserve_idle","params":{"command_id":"c"}}` {
 		t.Fatalf("a reservation an older worker must still accept changed: %s", plain)
 	}
-	marked, err := json.Marshal(RelayRequestReserveIdle{CommandID: "c", AutomaticUpgrade: true})
+	marked, err := json.Marshal(RelayRequestReserveIdle{CommandID: "c", Unrequested: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1198,7 +1198,7 @@ func TestSessionTerminalRequiresProtocol115AndLeavesOlderReservationsUnchanged(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := reservation.(RelayRequestReserveIdle); !ok || !got.AutomaticUpgrade || got.CommandID != "c" {
+	if got, ok := reservation.(RelayRequestReserveIdle); !ok || !got.Unrequested || got.CommandID != "c" {
 		t.Fatalf("decoded %#v", reservation)
 	}
 }

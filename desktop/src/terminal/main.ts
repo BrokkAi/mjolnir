@@ -10,7 +10,10 @@
 // dropped, the page attaches again and names the shell and the offset it had
 // reached, so the screen simply continues. Keystrokes and resizes go to
 // `.../terminal/{terminal}/input`, one request at a time so they arrive in the
-// order they were typed, and wait there while the page is reattaching.
+// order they were typed, and wait there while the page is reattaching. (The
+// window reloads when it finds a daemon that was started anew; what was typed
+// and not yet sent is lost then, and the screen is drawn again from the
+// worker's copy.)
 
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal, type ITheme } from '@xterm/xterm';
@@ -29,6 +32,8 @@ interface Frame {
   exited?: number;
   /** The shell named in the request no longer exists; the last frame. */
   gone?: boolean;
+  /** On the first frame: how much the shell had printed when this page attached. Output before it is history. */
+  live_from?: number;
 }
 
 /** What the frame tells the window around it. */
@@ -101,6 +106,15 @@ let phase: 'attaching' | 'attached' | 'ended' = 'ended';
 let attempt: AbortController | null = null;
 /** Consecutive attempts that did not attach, for the wait before the next. */
 let failures = 0;
+
+/**
+ * History being drawn. A program that ran earlier asked the terminal
+ * questions (its size, its colours, where the cursor is), and xterm answers
+ * each one it is shown. Those programs stopped waiting long ago: an answer
+ * sent now would arrive at the shell's prompt as typed text. So while history
+ * is being drawn, nothing the terminal says is sent.
+ */
+let replaying = 0;
 
 const encoder = new TextEncoder();
 let typed: number[] = [];
@@ -217,6 +231,8 @@ async function attach(): Promise<void> {
   const decoder = new TextDecoder();
   let buffered = '';
   let outcome: string | null = null;
+  /** Where history ends for this attachment; everything is history until the first frame says. */
+  let liveFrom = Number.POSITIVE_INFINITY;
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -227,9 +243,19 @@ async function attach(): Promise<void> {
         buffered = buffered.slice(end + 1);
         if (!line) continue;
         const frame = JSON.parse(line) as Frame;
+        if (frame.live_from !== undefined) liveFrom = frame.live_from;
         if (frame.reset) terminal.reset();
         const bytes = decode(frame.data ?? '');
-        if (bytes.length > 0) terminal.write(bytes);
+        if (bytes.length > 0) {
+          if (frame.offset < liveFrom) {
+            replaying += 1;
+            terminal.write(bytes, () => {
+              replaying -= 1;
+            });
+          } else {
+            terminal.write(bytes);
+          }
+        }
         attached.next = frame.offset + bytes.length;
         if (frame.exited !== undefined) outcome = `The shell exited${frame.exited ? ` with status ${frame.exited}` : ''}.`;
         else if (frame.gone) outcome = 'That shell has ended.';
@@ -268,6 +294,7 @@ async function end(): Promise<void> {
 }
 
 terminal.onData(data => {
+  if (replaying > 0) return;
   if (phase === 'ended') {
     if (data === '\r') void attach();
     return;
@@ -276,7 +303,7 @@ terminal.onData(data => {
   void pump();
 });
 terminal.onBinary(data => {
-  if (phase === 'ended') return;
+  if (phase === 'ended' || replaying > 0) return;
   for (let index = 0; index < data.length; index += 1) typed.push(data.charCodeAt(index) & 0xff);
   void pump();
 });
@@ -295,12 +322,16 @@ terminal.attachCustomKeyEventHandler(event => {
   // Ctrl+C and Ctrl+V are the shell's; copy and paste take Shift, as in other
   // terminals. macOS uses Command, which the browser handles itself.
   if (!isMac && event.ctrlKey && event.shiftKey && !event.altKey) {
+    // The browser has actions of its own on these keys (Ctrl+Shift+V pastes
+    // as plain text, which xterm would then paste a second time).
     if (event.code === 'KeyC') {
+      event.preventDefault();
       const selection = terminal.getSelection();
       if (selection) void navigator.clipboard.writeText(selection);
       return false;
     }
     if (event.code === 'KeyV') {
+      event.preventDefault();
       void navigator.clipboard.readText().then(text => terminal.paste(text));
       return false;
     }

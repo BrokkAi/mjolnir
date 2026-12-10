@@ -2862,11 +2862,12 @@ func (v RelayRequestAckMailbox) MarshalJSON() ([]byte, error) {
 // Uses the existing barrier journal and connection-disconnect cleanup.
 type RelayRequestReserveIdle struct {
 	CommandID string `json:"command_id"`
-	// AutomaticUpgrade: the reservation is for replacing the worker with a
-	// newer build that nobody asked for. A worker refuses it while a session
-	// terminal's shell is live. Sent, and understood, from
-	// RelaySessionTerminalProtocol on; an older worker hosts no terminal.
-	AutomaticUpgrade bool `json:"automatic_upgrade,omitempty"`
+	// Unrequested: nobody asked for the replacement this reservation is for:
+	// an automatic upgrade, or the parking of an idle sub-agent. A worker
+	// refuses it while a session terminal's shell is live. Sent, and
+	// understood, from RelaySessionTerminalProtocol on; an older worker
+	// hosts no terminal.
+	Unrequested bool `json:"unrequested,omitempty"`
 }
 
 func (RelayRequestReserveIdle) isRelayRequest() {}
@@ -4674,6 +4675,10 @@ type RelayResponsePayloadSessionTerminal struct {
 	// shell has printed, and where the next read continues when Data is
 	// empty.
 	Offset uint64 `json:"offset"`
+	// End is how much the shell had printed when this was answered. A
+	// viewer that attaches treats output before it as history: it shows it,
+	// and does not answer the terminal queries in it.
+	End uint64 `json:"end"`
 	// Data is base64 of the output.
 	Data string `json:"data"`
 	// Reset: output between the reader's offset and Offset was dropped from

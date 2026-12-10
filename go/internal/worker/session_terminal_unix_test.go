@@ -82,6 +82,7 @@ func tail(text string) string {
 
 // The session terminal with a real shell on a real pseudo-terminal: it
 // starts in the session's directory even when the name needs quoting; a
+// command in its foreground counts as running work and its prompt does not; a
 // second viewer is given the same shell and replays what the first saw; a
 // viewer that fell behind more output than is kept is told so instead of
 // being handed a gap; and the shell's own exit status arrives with the last
@@ -115,6 +116,24 @@ func TestSessionTerminalIsOneShellWhoseOutputAViewerCanRejoin(t *testing.T) {
 	first.typeIn("echo \"at=$PWD term=$TERM size=$(stty size)\"\n")
 	want := "at=" + directory + " term=" + SessionTerminalType + " size=30 100"
 	first.until("the shell's first answer", func() bool { return strings.Contains(first.text, want) })
+
+	// A shell waiting at its prompt is not work a suspend would cut short;
+	// a command in its foreground is, until it is interrupted.
+	jobs := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for terminals.ForegroundJobs() != want {
+			if time.Now().After(deadline) {
+				t.Fatalf("foreground jobs = %d, want %d", terminals.ForegroundJobs(), want)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	jobs(0)
+	first.typeIn("sleep 600\n")
+	jobs(1)
+	first.typeIn("\x03")
+	jobs(0)
 
 	// A second viewer: the same shell, and what it printed before.
 	second := &terminalReader{t: t, terminals: terminals, id: ensure()}

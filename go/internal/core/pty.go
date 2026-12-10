@@ -13,3 +13,10 @@ type PTY interface {
 	io.ReadWriteCloser
 	Resize(cols, rows int) error
 }
+
+// PTYForeground is a PTY that can say which process group has the terminal:
+// the shell's own while it waits at its prompt, a job's while one runs. A
+// ConPTY cannot.
+type PTYForeground interface {
+	ForegroundProcessGroup() (int, error)
+}

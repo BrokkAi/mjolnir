@@ -2175,6 +2175,10 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// them, for the same caller that may remove the checkout next.
 	relay.terminals = NewSessionTerminals(config.Cwd, sessionTerminalAdmission(relay))
 	defer relay.terminals.Close()
+	RelayWriteValue(relay, func(owner *DurableRelay) struct{} {
+		owner.sessionTerminalJobs = relay.terminals.ForegroundJobs
+		return struct{}{}
+	})
 	preparationContext, preparationCancel := context.WithCancel(context.Background())
 	defer cancelPreparationOnDrop(preparationCancel).Close()
 	dispatchWake := newDispatchWakeChannel()

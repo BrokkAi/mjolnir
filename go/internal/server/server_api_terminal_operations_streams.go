@@ -91,6 +91,11 @@ type SessionTerminalFrame struct {
 	// Reset: output before Offset was not kept, so the viewer clears what it
 	// shows before it writes Data.
 	Reset bool `json:"reset,omitempty"`
+	// LiveFrom, on the first frame of an attachment, is how much the shell
+	// had printed when the viewer attached. Output before it is history: the
+	// viewer shows it and does not answer the terminal queries in it, which
+	// the shell's programs stopped waiting for long ago.
+	LiveFrom *uint64 `json:"live_from,omitempty"`
 	// Exited is the shell's exit status, on the last frame of a shell that
 	// ended.
 	Exited *uint32 `json:"exited,omitempty"`

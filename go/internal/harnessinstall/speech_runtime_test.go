@@ -12,8 +12,10 @@
 package harnessinstall
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -289,5 +292,59 @@ func TestLivePinnedSpeechEngineTranscribesTheModelsOwnSample(t *testing.T) {
 	words := strings.Join(regexp.MustCompile(`[a-z']+`).FindAllString(strings.ToLower(text), -1), " ")
 	if words != reference {
 		t.Fatalf("recognized %q, want %q", words, reference)
+	}
+}
+
+// A large artifact is bounded by progress, not by how long the whole of it
+// takes: a download that trickles in for longer than the stall bound
+// completes and verifies, and one whose connection stays open and goes
+// silent fails naming the silence, well before a whole-request limit would.
+func TestALargeDownloadIsBoundedByProgressNotByItsLength(t *testing.T) {
+	previous := artifactStallTimeout
+	artifactStallTimeout = 400 * time.Millisecond
+	defer func() { artifactStallTimeout = previous }()
+
+	// More than a pipe buffer, sent in pieces 50 ms apart: about a second in
+	// all, more than twice the stall bound.
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 5*1024) // 80 KiB
+	sum := sha256.Sum256(payload)
+	digest := hex.EncodeToString(sum[:])
+	silent := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher := w.(http.Flusher)
+		pieces := 20
+		if r.URL.Path == "/silent" {
+			// The first pieces, then nothing, with the connection held open.
+			pieces = 3
+		}
+		size := len(payload) / 20
+		for piece := 0; piece < pieces; piece++ {
+			if _, err := w.Write(payload[piece*size : (piece+1)*size]); err != nil {
+				return
+			}
+			flusher.Flush()
+			time.Sleep(50 * time.Millisecond)
+		}
+		if r.URL.Path == "/silent" {
+			select {
+			case <-r.Context().Done():
+			case <-silent:
+			}
+		}
+	}))
+	defer server.Close()
+	defer close(silent)
+
+	directory := t.TempDir()
+	if err := downloadLargeVerifiedAsync(context.Background(), server.URL+"/slow", filepath.Join(directory, "slow"), digest, nil); err != nil {
+		t.Fatalf("a download that kept making progress failed: %v", err)
+	}
+	started := time.Now()
+	err := downloadLargeVerifiedAsync(context.Background(), server.URL+"/silent", filepath.Join(directory, "silent"), digest, nil)
+	if err == nil || !strings.Contains(err.Error(), "no data for") {
+		t.Fatalf("a download that went silent: %v", err)
+	}
+	if waited := time.Since(started); waited > 10*time.Second {
+		t.Fatalf("the silence was reported after %s", waited)
 	}
 }

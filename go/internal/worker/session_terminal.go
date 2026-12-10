@@ -61,6 +61,12 @@ type SessionTerminals struct {
 	cwd   string
 	admit sessionTerminalAdmit
 
+	// starting admits one ensure at a time, for its whole decision. It is
+	// apart from mu because starting a shell asks the relay writer for an
+	// admission, and the relay writer asks this registry about its shells
+	// (ForegroundJobs): a lock held across the first would stop the second.
+	starting sync.Mutex
+
 	mu        sync.Mutex
 	terminals map[string]*sessionTerminal
 	closed    bool
@@ -118,6 +124,9 @@ type sessionTerminal struct {
 	start  uint64
 	exited bool
 	code   uint32
+	// reaping is set, under mu, before the shell is reaped. After that its
+	// process id may name another process, and nothing signals it.
+	reaping bool
 	// changed is closed, and replaced, whenever output or exited changes.
 	changed chan struct{}
 	// ending is closed once the shell has been told to end; killRest, set
@@ -148,6 +157,13 @@ func (t *sessionTerminal) append(chunk []byte) {
 	t.notify()
 }
 
+// printed is how much the shell has printed so far.
+func (t *sessionTerminal) printed() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.start + uint64(len(t.output))
+}
+
 func (t *sessionTerminal) hasExited() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -158,7 +174,13 @@ func (t *sessionTerminal) hasExited() bool {
 // then the kill run does of whatever does not leave.
 func (t *sessionTerminal) end() {
 	t.endOnce.Do(func() {
-		t.killRest = sessionTerminalHangUp(t.process)
+		t.mu.Lock()
+		if t.reaping {
+			t.killRest = func() {}
+		} else {
+			t.killRest = sessionTerminalHangUp(t.process)
+		}
+		t.mu.Unlock()
 		close(t.ending)
 	})
 }
@@ -210,6 +232,9 @@ func (t *sessionTerminal) run(release func(), done func()) {
 	// kill cannot reach a stranger.
 	sessionTerminalFinishOutput(t.pty, read)
 	sessionTerminalKill(t.process)
+	t.mu.Lock()
+	t.reaping = true
+	t.mu.Unlock()
 	code := observed.reap()
 
 	t.mu.Lock()
@@ -227,7 +252,7 @@ func (s *SessionTerminals) Serve(ctx context.Context, request core.RelayRequestS
 		if err != nil {
 			return core.RelayResponsePayloadSessionTerminal{}, err
 		}
-		return core.RelayResponsePayloadSessionTerminal{TerminalID: terminal.id}, nil
+		return core.RelayResponsePayloadSessionTerminal{TerminalID: terminal.id, End: terminal.printed()}, nil
 	case core.RelaySessionTerminalRead:
 		terminal, err := s.find(request.TerminalID)
 		if err != nil {
@@ -263,7 +288,7 @@ func (s *SessionTerminals) Serve(ctx context.Context, request core.RelayRequestS
 		if err := terminal.pty.Resize(int(request.Cols), int(request.Rows)); err != nil {
 			return core.RelayResponsePayloadSessionTerminal{}, fmt.Errorf("resize the terminal: %w", err)
 		}
-		return core.RelayResponsePayloadSessionTerminal{TerminalID: terminal.id}, nil
+		return core.RelayResponsePayloadSessionTerminal{TerminalID: terminal.id, End: terminal.printed()}, nil
 	case core.RelaySessionTerminalClose:
 		s.mu.Lock()
 		terminal := s.terminals[request.TerminalID]
@@ -293,19 +318,12 @@ func (s *SessionTerminals) find(id string) (*sessionTerminal, error) {
 }
 
 // ensure answers the session's live shell, starting one when there is none.
-// It holds the registry for the whole decision, so concurrent callers agree.
+// One ensure decides at a time, so concurrent callers agree.
 func (s *SessionTerminals) ensure(cols, rows uint16) (*sessionTerminal, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return nil, errors.New("the session's worker is stopping")
-	}
-	for id, terminal := range s.terminals {
-		if !terminal.hasExited() {
-			return terminal, nil
-		}
-		// A shell that ended is replaced; nothing reads it again.
-		delete(s.terminals, id)
+	s.starting.Lock()
+	defer s.starting.Unlock()
+	if live, err := s.live(); live != nil || err != nil {
+		return live, err
 	}
 	if cols == 0 || rows == 0 {
 		return nil, errors.New("a terminal needs a size")
@@ -336,10 +354,56 @@ func (s *SessionTerminals) ensure(cols, rows uint16) (*sessionTerminal, error) {
 		changed: make(chan struct{}),
 		ending:  make(chan struct{}),
 	}
+	s.mu.Lock()
+	if s.closed {
+		// Close ran while this shell was starting; it is ended at once.
+		s.mu.Unlock()
+		s.lifetimes.Add(1)
+		go terminal.run(release, s.lifetimes.Done)
+		terminal.end()
+		return nil, errors.New("the session's worker is stopping")
+	}
 	s.terminals[terminal.id] = terminal
 	s.lifetimes.Add(1)
+	s.mu.Unlock()
 	go terminal.run(release, s.lifetimes.Done)
 	return terminal, nil
+}
+
+// live is the shell that has not exited, when there is one. Shells that
+// ended are forgotten: nothing reads them again.
+func (s *SessionTerminals) live() (*sessionTerminal, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, errors.New("the session's worker is stopping")
+	}
+	for id, terminal := range s.terminals {
+		if !terminal.hasExited() {
+			return terminal, nil
+		}
+		delete(s.terminals, id)
+	}
+	return nil, nil
+}
+
+// ForegroundJobs is how many shells have a command in the foreground: the
+// terminal's input goes to a process group other than the shell's own. A
+// terminal that cannot say (a ConPTY) counts as none.
+func (s *SessionTerminals) ForegroundJobs() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	jobs := 0
+	for _, terminal := range s.terminals {
+		foreground, ok := terminal.pty.(core.PTYForeground)
+		if !ok || terminal.hasExited() {
+			continue
+		}
+		if group, err := foreground.ForegroundProcessGroup(); err == nil && group != terminal.process.Process.Pid {
+			jobs++
+		}
+	}
+	return jobs
 }
 
 // read answers output from after on, waiting up to core.RelayChangeWaitBound
@@ -365,6 +429,7 @@ func (t *sessionTerminal) read(ctx context.Context, after uint64) core.RelayResp
 			answer := core.RelayResponsePayloadSessionTerminal{
 				TerminalID: t.id,
 				Offset:     after,
+				End:        end,
 				Data:       base64.StdEncoding.EncodeToString(chunk),
 				Reset:      reset,
 			}

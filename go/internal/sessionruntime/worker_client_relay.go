@@ -1958,12 +1958,12 @@ func (c *RelayClient) ReserveSuspendIdle(ctx context.Context, commandID string) 
 	return 0, nil, errors.New("relay returned an unexpected suspend reservation response")
 }
 
-func (c *RelayClient) ReserveIdle(ctx context.Context, commandID string, automaticUpgrade bool) (bool, error) {
+func (c *RelayClient) ReserveIdle(ctx context.Context, commandID string, unrequested bool) (bool, error) {
 	payload, err := c.Call(ctx, core.RelayRequestReserveIdle{
 		CommandID: commandID,
 		// An older worker refuses a field it does not know, and hosts no
 		// session terminal for the field to protect.
-		AutomaticUpgrade: automaticUpgrade && c.protocolVersion >= core.RelaySessionTerminalProtocol,
+		Unrequested: unrequested && c.protocolVersion >= core.RelaySessionTerminalProtocol,
 	})
 	if err != nil {
 		return false, err

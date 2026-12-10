@@ -259,7 +259,7 @@ func (m *speechManifest) ensure(ctx context.Context, environment map[string]stri
 	}
 
 	engineArchive := filepath.Join(staging, "engine.tar.bz2")
-	if err := downloadVerifiedAsync(ctx, engine.URL, engineArchive, engine.Sha256, environment); err != nil {
+	if err := downloadLargeVerifiedAsync(ctx, engine.URL, engineArchive, engine.Sha256, environment); err != nil {
 		return SpeechRuntime{}, fmt.Errorf("download the speech engine: %w", err)
 	}
 	top := strings.TrimSuffix(path.Base(engine.URL), ".tar.bz2")
@@ -282,7 +282,7 @@ func (m *speechManifest) ensure(ctx context.Context, environment map[string]stri
 	}
 
 	modelArchive := filepath.Join(staging, "model.tar.bz2")
-	if err := downloadVerifiedAsync(ctx, m.Model.URL, modelArchive, m.Model.Sha256, environment); err != nil {
+	if err := downloadLargeVerifiedAsync(ctx, m.Model.URL, modelArchive, m.Model.Sha256, environment); err != nil {
 		return SpeechRuntime{}, fmt.Errorf("download the speech model: %w", err)
 	}
 	if err := extractBzip2Members(ctx, modelArchive, map[string]string{

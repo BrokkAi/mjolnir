@@ -8,6 +8,7 @@ import (
 	"syscall"
 
 	"github.com/charmbracelet/x/xpty"
+	"golang.org/x/sys/unix"
 )
 
 // StartOnPTY opens a pseudo-terminal of the given size and starts command on
@@ -47,6 +48,22 @@ func (m *unixPTY) Read(buffer []byte) (int, error)  { return m.pty.Master().Read
 func (m *unixPTY) Write(buffer []byte) (int, error) { return m.pty.Master().Write(buffer) }
 func (m *unixPTY) Close() error                     { return m.pty.Master().Close() }
 func (m *unixPTY) Resize(cols, rows int) error      { return m.pty.Resize(cols, rows) }
+
+// ForegroundProcessGroup is the process group the terminal's input goes to.
+func (m *unixPTY) ForegroundProcessGroup() (int, error) {
+	connection, err := m.pty.Master().SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var group int
+	var failure error
+	if err := connection.Control(func(fd uintptr) {
+		group, failure = unix.IoctlGetInt(int(fd), unix.TIOCGPGRP)
+	}); err != nil {
+		return 0, err
+	}
+	return group, failure
+}
 
 // PTYReadEnded reports whether a read error is the end of the terminal's
 // output: Linux reports EIO when the last PTY slave closes.

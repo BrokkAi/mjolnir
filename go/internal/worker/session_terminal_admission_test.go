@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -12,12 +13,13 @@ import (
 // shell holds its admission and granted once the shell is gone, and under a
 // granted reservation no shell is admitted, so an upgrade never proceeds
 // over a shell that started after the worker was found idle. A replacement
-// the person asked for is not held up.
+// the person asked for is not held up, and a suspend waits only for a command
+// that is running in the terminal.
 func TestALiveSessionTerminalRefusesAnAutomaticUpgradeAndNoShellStartsUnderAReservation(t *testing.T) {
 	reserve := func(cell *RelayCell, commandID string, automatic bool) *uint64 {
 		t.Helper()
 		response := RelayWriteValue(cell, func(owner *DurableRelay) core.RelayResponseEnvelope {
-			return owner.Handle(relayRequest(commandID, core.RelayRequestReserveIdle{CommandID: commandID, AutomaticUpgrade: automatic}))
+			return owner.Handle(relayRequest(commandID, core.RelayRequestReserveIdle{CommandID: commandID, Unrequested: automatic}))
 		})
 		reservation, ok := rtOkPayload(t, response).(core.RelayResponsePayloadIdleReservation)
 		if !ok {
@@ -47,6 +49,19 @@ func TestALiveSessionTerminalRefusesAnAutomaticUpgradeAndNoShellStartsUnderARese
 	}
 	if _, err := admit(); err == nil {
 		t.Fatal("a shell was admitted under the upgrade's reservation")
+	}
+
+	// A suspend is refused for a command running in the terminal, as it is
+	// for a `!` command, and not for a shell waiting at its prompt.
+	suspending := readySuspendRelay(t, t.TempDir())
+	defer suspending.Shutdown()
+	suspending.sessionTerminalJobs = func() int { return 0 }
+	if reason := suspending.suspendBusyReason(nil); reason != nil {
+		t.Fatalf("a shell at its prompt refused a suspend: %#v", reason)
+	}
+	suspending.sessionTerminalJobs = func() int { return 1 }
+	if reason, ok := suspending.suspendBusyReason(nil).(core.SuspendBusyReasonBackgroundTask); !ok || !strings.Contains(reason.Detail, "session terminal") {
+		t.Fatalf("a command running in the terminal did not refuse a suspend: %#v", suspending.suspendBusyReason(nil))
 	}
 
 	// A replacement the person asked for ends the shell with everything
