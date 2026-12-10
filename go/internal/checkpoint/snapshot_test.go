@@ -852,7 +852,7 @@ func TestExpiredRootStashRefSurvivesWithoutReflogEntries(t *testing.T) {
 	}
 	restored := root.restore(snapshot)
 	snapGit(restored, "stash", "apply")
-	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != "stash retained by ref\n" {
+	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != checkedOut(t, restored, "file", []byte("stash retained by ref\n")) {
 		t.Fatalf("file %q", got)
 	}
 }
@@ -964,7 +964,7 @@ func TestStashUntrackedParentRequiresConsentAndNeverRestores(t *testing.T) {
 		t.Fatal("original untracked stash must not travel")
 	}
 	snapGit(restored, "stash", "apply")
-	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != "tracked stash\n" {
+	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != checkedOut(t, restored, "file", []byte("tracked stash\n")) {
 		t.Fatalf("file %q", got)
 	}
 	if checkpointExists(filepath.Join(restored, "secret")) {
@@ -1325,7 +1325,7 @@ func TestReviewEleventhOfflineOriginMixedSourcesKeepPullOnlyHistoryInPack(t *tes
 	if snapGit(restored, "rev-parse", "HEAD") != tip {
 		t.Fatal("restored HEAD differs")
 	}
-	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != "pull-only unpublished branch history\n" {
+	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != checkedOut(t, restored, "file", []byte("pull-only unpublished branch history\n")) {
 		t.Fatalf("file %q", got)
 	}
 }
@@ -1624,7 +1624,7 @@ func TestCustomOriginRefsDoNotExcludeSharedTrees(t *testing.T) {
 	snapGit(r.checkout, "remote", "set-url", "origin", fileOrigin)
 	snapshot := r.capture(CheckoutOwnershipManaged())
 	restored := r.restore(snapshot)
-	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != "only in custom origin ref\n" {
+	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != checkedOut(t, restored, "file", []byte("only in custom origin ref\n")) {
 		t.Fatalf("file %q", got)
 	}
 	snapGit(restored, "fsck", "--no-reflogs")
@@ -1808,7 +1808,7 @@ func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testi
 	if snapGit(restored, "rev-parse", "HEAD") != saved {
 		t.Fatal("restored HEAD differs")
 	}
-	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != "only source owns this commit\n" {
+	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != checkedOut(t, restored, "file", []byte("only source owns this commit\n")) {
 		t.Fatalf("file %q", got)
 	}
 }
