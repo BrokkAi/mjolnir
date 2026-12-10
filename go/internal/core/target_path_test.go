@@ -234,3 +234,16 @@ func TestHostPathKeyEquivalence(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectAbsoluteSupportsRemoteWindowsPaths(t *testing.T) {
+	for _, path := range []string{`C:\repo`, `\\server\share\repo`, `\\?\C:\repo`, `\\?\UNC\server\share\repo`, "/srv/repo"} {
+		if !IsProjectAbsolute(path) {
+			t.Errorf("absolute project path rejected: %q", path)
+		}
+	}
+	for _, path := range []string{`C:relative`, `\\server`, `\\?\C:relative`, `\\?\UNC\server`, "relative"} {
+		if IsProjectAbsolute(path) {
+			t.Errorf("relative project path accepted: %q", path)
+		}
+	}
+}

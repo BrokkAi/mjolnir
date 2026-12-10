@@ -102,10 +102,26 @@ func ProjectParent(path string) (string, bool) {
 	return prefix, true
 }
 
-// IsProjectAbsolute is IsAbsoluteOnHostOrTarget, or a Windows drive path: for
+// IsProjectAbsolute is IsAbsoluteOnHostOrTarget, or a Windows absolute path: for
 // the paths of a project, which may live on a Windows SSH target whatever
 // this controller is.
 func IsProjectAbsolute(path string) bool {
+	// A Windows UNC or verbatim path must contain a complete root, even when
+	// this controller's filepath implementation accepts a shorter prefix.
+	if strings.HasPrefix(path, `\\`) {
+		if strings.HasPrefix(path, `\\?\`) {
+			path = path[4:]
+			if IsWindowsAbsolute(path) {
+				return true
+			}
+			if len(path) < 4 || !strings.EqualFold(path[:4], `UNC\`) {
+				return false
+			}
+			path = `\\` + path[4:]
+		}
+		parts := strings.SplitN(path[2:], `\`, 3)
+		return len(parts) >= 2 && parts[0] != "" && parts[1] != ""
+	}
 	return IsAbsoluteOnHostOrTarget(path) || IsWindowsAbsolute(path)
 }
 

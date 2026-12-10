@@ -4675,7 +4675,9 @@ func (s *StateState) Validate() error {
 			return errors.New("mount history contains an empty host key")
 		}
 		for _, source := range *sources {
-			if !IsAbsoluteOnHostOrTarget(source) {
+			// The history records paths from many hosts; this snapshot has no
+			// target OS with which to narrow their absolute-path syntax.
+			if !IsProjectAbsolute(source) {
 				return fmt.Errorf("mount history for %s contains a non-absolute source path", debugString(host))
 			}
 		}
