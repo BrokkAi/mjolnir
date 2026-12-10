@@ -9,6 +9,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -575,5 +576,90 @@ func TestHandleInputBatchPureMotionAndNonMotionCoalescing(t *testing.T) {
 	}
 	if !needsFrame {
 		t.Fatal("non-motion event coalesced behind pure motion must request an urgent frame")
+	}
+}
+
+type stubBatchConsole struct {
+	uv.Console
+	cols, rows int
+}
+
+func (c stubBatchConsole) GetSize() (int, int, error) { return c.cols, c.rows, nil }
+func (c stubBatchConsole) Writer() io.Writer          { return io.Discard }
+
+func TestHandleInputBatchPreservesMotionCancellingArmedControl(t *testing.T) {
+	dashboard := populatedDashboard()
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(tui.PriorityTabActivity)
+	guard := &terminalGuard{console: stubBatchConsole{cols: 120, rows: 30}}
+	guard.renderer = uv.NewTerminalRenderer(&guard.pending, nil)
+	guard.resize(120, 30)
+	if err := guard.draw(func(frame *chat.Frame) {
+		tui.RenderCombined(frame, dashboard, map[string]*chat.ActiveChat{}, map[tui.PaneId]string{}, false)
+	}); err != nil {
+		t.Fatalf("initial draw: %v", err)
+	}
+	buffer := guard.frame
+
+	// Locate the "Decisions" tab chip cell column on the rendered Priority border.
+	var tabX, tabY int
+	found := false
+	const target = "Decisions"
+	for y := range buffer.Height() {
+		for x := 0; x+len(target) <= buffer.Width(); x++ {
+			match := true
+			for offset := range len(target) {
+				cell := buffer.CellAt(x+offset, y)
+				if cell == nil || cell.Content != string(target[offset]) {
+					match = false
+					break
+				}
+			}
+			if match {
+				tabX, tabY = x+1, y
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
+	if !found {
+		t.Fatal("could not locate Decisions tab chip in rendered buffer")
+	}
+
+	events := make(chan terminalEvent, 8)
+	ctx := &dashboardContext{
+		dashboard: dashboard,
+		chats:     map[string]*chat.ActiveChat{},
+		events:    events,
+		selection: chat.NewSelectionState(),
+		autoAfk:   &autoAfkReporter{},
+		notices:   chat.NewNotices(),
+		terminal:  guard,
+	}
+
+	// Press the Decisions tab chip to arm it, then queue off-target MouseNone
+	// motion followed by a release back on the chip inside one batch: the
+	// off-target motion enters the batching pull loop while the pointer is
+	// captured and must NOT be coalesced away.
+	var action tui.DashboardAction = tui.DashboardActionNone{}
+	var chatOutcome chat.ChatEventOutcome = chat.ChatEventOutcomeNone{}
+	if _, err := ctx.handleInputBatch(tea.MouseClickMsg{X: tabX, Y: tabY, Button: tea.MouseLeft}, &action, &chatOutcome); err != nil {
+		t.Fatalf("arm click: %v", err)
+	}
+	if !dashboard.ComponentPointerCaptured() || !ctx.pointerCaptured() {
+		t.Fatal("expected press on Decisions chip to capture dashboard pointer")
+	}
+	events <- terminalEvent{msg: tea.MouseMotionMsg{X: 0, Y: 0, Button: tea.MouseNone}}
+	events <- terminalEvent{msg: tea.MouseReleaseMsg{X: tabX, Y: tabY, Button: tea.MouseLeft}}
+	action = tui.DashboardActionNone{}
+	chatOutcome = chat.ChatEventOutcomeNone{}
+	if _, err := ctx.handleInputBatch(tea.MouseMotionMsg{X: tabX, Y: tabY, Button: tea.MouseNone}, &action, &chatOutcome); err != nil {
+		t.Fatalf("on-target motion + off-target motion + release: %v", err)
+	}
+	if dashboard.PriorityTab() != tui.PriorityTabActivity {
+		t.Fatalf("Priority tab switched to %v despite off-target MouseNone motion cancelling the press", dashboard.PriorityTab())
 	}
 }

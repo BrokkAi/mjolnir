@@ -789,11 +789,32 @@ func goStartupRecord(ctx context.Context, dashboard *tui.DashboardState, workspa
 }
 
 // isPureMouseMotion is pointer motion holding no button: not a drag, so
-// only its latest coordinate matters and an unconsumed one changes no
-// hover, drag, selection or armed-control state worth a frame.
+// only its latest coordinate matters when no form or selection owns the
+// pointer, and an unconsumed one changes no hover, drag, selection or
+// armed-control state worth a frame.
 func isPureMouseMotion(event tea.Msg) bool {
 	motion, ok := event.(tea.MouseMotionMsg)
 	return ok && motion.Button == tea.MouseNone
+}
+
+// pointerCaptured reports whether any selection, dashboard control, modal,
+// conversation control, or inline notification form currently owns a pressed
+// pointer. While captured, even no-button motion events can cancel an armed
+// control when the pointer leaves its hitbox, so batching must not coalesce
+// them away.
+func (c *dashboardContext) pointerCaptured() bool {
+	if c.selection.OwnsPointer() || c.dashboard.ModalOpen() || c.dashboard.ComponentPointerCaptured() {
+		return true
+	}
+	for _, active := range c.chats {
+		if active.ConversationPointerCaptured() {
+			return true
+		}
+		if _, captured := active.ElicitationPointerSurface(); captured {
+			return true
+		}
+	}
+	return false
 }
 
 // handleInputBatch dispatches one input event and the ones already queued
@@ -903,10 +924,10 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 			return needsFrame, nil
 		}
 		// A zero timeout: only events already queued join the batch.
-		// Consecutive pure motions coalesce to the latest coordinate:
-		// only where the pointer ended can change hover or a press, so
-		// an intermediate motion with another event queued behind it is
-		// dropped in favour of that event.
+		// Consecutive pure motions coalesce to the latest coordinate when
+		// nothing owns a pressed pointer: only where the pointer ended can
+		// change hover, while an armed control may rely on an intermediate
+		// off-target no-button motion to cancel the press before release.
 		pull := func() (terminalEvent, bool) {
 			select {
 			case got, open := <-c.events:
@@ -929,7 +950,7 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 		if isOperatorInput(event) {
 			c.autoAfk.input()
 		}
-		for isPureMouseMotion(event) {
+		for isPureMouseMotion(event) && !c.pointerCaptured() {
 			following, queued := pull()
 			if !queued {
 				break
