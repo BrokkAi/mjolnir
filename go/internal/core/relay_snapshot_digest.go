@@ -328,7 +328,19 @@ func ValidateRelayEventSelf(event *RelayEvent) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("relay event %d digest is invalid", event.Ordinal)
+	return &RelayEventDigestMismatch{Ordinal: event.Ordinal}
+}
+
+// RelayEventDigestMismatch is ValidateRelayEventSelf's error for a
+// structurally valid event of a supported format whose digest matches none
+// of its encodings: the record's bytes are damaged. Every other failure (a
+// malformed digest, an unsupported format, a v2 event carrying
+// previous_digest) is a different error, so a reader can tell damage it may
+// step past from a record it cannot interpret.
+type RelayEventDigestMismatch struct{ Ordinal uint64 }
+
+func (e *RelayEventDigestMismatch) Error() string {
+	return fmt.Sprintf("relay event %d digest is invalid", e.Ordinal)
 }
 
 func ValidateRelayDigest(digest, name string) error {

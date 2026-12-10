@@ -1681,7 +1681,7 @@ func TestDualEngineDifferentialSessionLifecycleMatchesExactDigestsAndState(t *te
 }
 
 func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
-	for _, corruption := range []string{"json", "metadata", "gap", "link", "link_and_self", "latest", "missing_frontier"} {
+	for _, corruption := range []string{"json", "metadata", "gap", "link", "link_and_self", "v2_previous_digest", "latest", "missing_frontier"} {
 		root := t.TempDir()
 		relay := dbMust(openRelay(t, root, "corrupt-test", "test"))
 		for index := 1; index <= 4; index++ {
@@ -1702,6 +1702,12 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 			// fails: the self-digest failure must not make it skippable.
 			event := events[1]
 			event.Format = core.RelayEventFormatV1
+			event.PreviousDigest = core.RelayEventGenesisDigest
+			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = ?1 WHERE ordinal = 2", dbMust(core.SerdeJSON(event)))
+		case "v2_previous_digest":
+			// A structural error, not damaged bytes: a v2 event must not
+			// carry previous_digest, so its digest cannot even be computed.
+			event := events[1]
 			event.PreviousDigest = core.RelayEventGenesisDigest
 			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = ?1 WHERE ordinal = 2", dbMust(core.SerdeJSON(event)))
 		case "metadata":

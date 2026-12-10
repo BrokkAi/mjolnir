@@ -279,15 +279,18 @@ func (p relayRawOutboxPage) decode(afterOrdinal uint64, afterDigest string) (rel
 	for _, row := range p.payloads {
 		var event core.RelayEvent
 		err := json.Unmarshal(row.payload, &event)
-		// Every check but the event's own digest runs first, so selfInvalid
-		// means that digest is the only thing wrong with the row.
+		// Every check but the event's own digest runs first, and only a
+		// digest mismatch (not an unsupported format or other structural
+		// error) sets selfInvalid, so it means the row's bytes are damaged
+		// and nothing else is wrong with it.
 		selfInvalid := false
 		if err == nil {
 			if event.Ordinal != row.ordinal || event.Digest != row.digest {
 				err = errors.New("outbox row metadata mismatch")
 			} else if err = core.ValidateRelayEventLink(ordinal, digest, &event); err == nil {
 				if err = core.ValidateRelayEventSelf(&event); err != nil {
-					selfInvalid = true
+					var mismatch *core.RelayEventDigestMismatch
+					selfInvalid = errors.As(err, &mismatch)
 				}
 			}
 		}
@@ -300,7 +303,7 @@ func (p relayRawOutboxPage) decode(afterOrdinal uint64, afterDigest string) (rel
 			// but its own digest check (the Rust-written float case) can
 			// be tombstoned by ordinal and stored digest; other damage
 			// keeps the recovery-cursor refusal.
-			if selfInvalid && core.ValidateRelayDigest(row.digest, "event digest") == nil {
+			if selfInvalid {
 				corrupt.unreadableOrdinal = row.ordinal
 				corrupt.unreadableDigest = row.digest
 			}
