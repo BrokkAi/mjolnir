@@ -62,7 +62,7 @@ reports the missing glibc loader before downloading an unusable archive.
 An image-baked `opencode` must be OpenCode 2, because each session imports its
 logins with `opencode auth import` before it starts.
 
-The default Mjolnir session image bakes `@brokkai/dsh-acp@0.8.2`. On a custom
+The default Mjolnir session image bakes `@brokkai/dsh-acp@0.8.4`. On a custom
 image, Mjolnir reuses a compatible `dsh-acp` on `PATH` when available;
 otherwise it installs the pinned npm package into its managed harness cache.
 The package bundles the release binaries and pinned DSH runtime and needs
