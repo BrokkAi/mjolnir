@@ -196,7 +196,6 @@ func inspectFixture(locator *core.TargetsTargetLocator, securityOpt []string) (R
 }
 
 func TestRetainedGpuOverridesRequireALabelAndOnlyAllowGpuDevices(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	for _, docker := range []bool{false, true} {
 		locator := localPodmanLocator("container-name", core.TargetsPodmanWorkspaceLocator{})
 		if docker {
@@ -330,7 +329,6 @@ func TestRetainedGpuOverridesRequireALabelAndOnlyAllowGpuDevices(t *testing.T) {
 }
 
 func TestRetainedPodmanContainerMayCarryTheManagedSecurityOption(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	locator := localPodmanLocator("container-name", core.TargetsPodmanWorkspaceLocator{})
 	retained, err := inspectFixture(locator, []string{"label=disable"})
 	if err != nil {
@@ -342,7 +340,6 @@ func TestRetainedPodmanContainerMayCarryTheManagedSecurityOption(t *testing.T) {
 }
 
 func TestUpgradeShedsEnvironmentTheSessionNowDeliversFromASecretReference(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	locator := localPodmanLocator("container-name", core.TargetsPodmanWorkspaceLocator{})
 	var inspection []map[string]any
 	if err := json.Unmarshal([]byte(retainedInspection([]string{})), &inspection); err != nil {
@@ -372,7 +369,6 @@ func TestUpgradeShedsEnvironmentTheSessionNowDeliversFromASecretReference(t *tes
 }
 
 func TestRetainedContainerRejectsASecurityOptionTheReplacementWouldDrop(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	podman := localPodmanLocator("container-name", core.TargetsPodmanWorkspaceLocator{})
 	_, err := inspectFixture(podman, []string{"seccomp=unconfined"})
 	if err == nil || !strings.Contains(err.Error(), "storage-preserving upgrades do not support") {
@@ -387,7 +383,6 @@ func TestRetainedContainerRejectsASecurityOptionTheReplacementWouldDrop(t *testi
 }
 
 func TestReplacementDropsOnlyTheLimitsTheDestinationCannotEnforce(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	sessionID := "55555555555555555555555555555555"
 	for _, testCase := range []struct {
 		engine  string
@@ -485,7 +480,6 @@ func mustChecked(t *testing.T, host *core.ImageHost, args ...string) core.Comman
 
 // Hard-won: #1326: automatic recreation deleted uncheckpointed workspace and cache storage.
 func TestReplacementRecoveryReattachesTheSameStorageWithoutACheckpoint(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	skipUnlessIgnoredTestsRequested(t, "requires rootless Podman, cached 2.51.0/2.52.0 images, and MJ_INSTANCE=container-upgrade-regression")
 	if instance, ok := core.InstanceName(); !ok || instance != "container-upgrade-regression" {
 		t.Fatal(instance)
@@ -845,7 +839,6 @@ func (e *fakeNitroEngine) run(t *testing.T, command *core.CommandSpec) (core.Com
 // No VM may run beside its replacement (two kernels on one ext4 volume), and
 // a failure between any two engine calls must resume.
 func TestNitroReplacementSwapsTheRootOfTheStoppedVMAndResumesAfterEachFailure(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	session := "session-fixture"
 	locator := &core.TargetsTargetLocator{
 		Kind:        core.TargetsTargetLocatorSshNitro,

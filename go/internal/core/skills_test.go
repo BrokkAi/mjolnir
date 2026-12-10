@@ -597,9 +597,6 @@ func TestASkippedSkillFileIsReportedOnce(t *testing.T) {
 //
 // Hard-won: 17a0618f: Canonical sync omitted linked skills that launch staging copied into each session.
 func TestProfileCollectionFollowsLinksAsStagingDoes(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix only")
-	}
 	outside := t.TempDir()
 	writeSkill(t, outside, "viz/SKILL.md", []byte("linked viz"))
 	home := t.TempDir()
@@ -934,9 +931,6 @@ func TestCollectionEnforcesTheFileCountCap(t *testing.T) {
 }
 
 func TestInstallRefusesASymlinkedDestination(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix only")
-	}
 	home := t.TempDir()
 	elsewhere := t.TempDir()
 	if err := os.Symlink(elsewhere, filepath.Join(home, "skills")); err != nil {
