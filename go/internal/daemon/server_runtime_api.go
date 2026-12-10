@@ -794,6 +794,19 @@ type childObservation struct {
 	view   *client.ManagedSessionView
 }
 
+// childLifecycleObservation is one lifecycle read for a child: the
+// record and park life read together, and whether a close was
+// requested at that moment. life is nil when the park snapshot did
+// not know the child. A caller that decides visibility from this
+// observation threads it into childSnapshotsWithDeliveries and its
+// own rendering, so no second lifecycle read can pair states that
+// never coexisted.
+type childLifecycleObservation struct {
+	record         *core.SessionRecord
+	life           *core.ChildLife
+	closeRequested bool
+}
+
 type notificationChildSnapshot struct {
 	relation core.SubagentRecord
 	progress childProgress
@@ -1660,15 +1673,18 @@ func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct
 	V1 *core.MaterializedSessionSummary
 	V2 childProgress
 }, map[string]sessionruntime.StartStatus, error) {
-	summaries, starts, _, err := a.childSnapshotsWithDeliveries(ctx, ids)
+	summaries, starts, _, err := a.childSnapshotsWithDeliveries(ctx, ids, nil)
 	return summaries, starts, err
 }
 
 // childSnapshotsWithDeliveries is childSnapshots plus each child's
 // projected mailbox deliveries, from the same store snapshot that
 // supplied the turns and handbacks, so a caller that needs both reads
-// each child's turns at most once.
-func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []string) ([]struct {
+// each child's turns at most once. lifecycle, when it holds an id's
+// observation captured by the caller, replaces the ChildParkSnapshot
+// read for that id; a nil map (childSnapshots) reads it here as
+// before.
+func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []string, lifecycle map[string]childLifecycleObservation) ([]struct {
 	V0 string
 	V1 *core.MaterializedSessionSummary
 	V2 childProgress
@@ -1679,7 +1695,9 @@ func (a *ApiBackend) childSnapshotsWithDeliveries(ctx context.Context, ids []str
 	for _, id := range ids {
 		var record *core.SessionRecord
 		var life *core.ChildLife
-		if found, foundLife, ok := a.exports.ChildParkSnapshot(id); ok {
+		if captured, ok := lifecycle[id]; ok {
+			record, life = captured.record, captured.life
+		} else if found, foundLife, ok := a.exports.ChildParkSnapshot(id); ok {
 			record, life = &found, &foundLife
 		}
 		active := record != nil && recordMayBeRunning(record.State)

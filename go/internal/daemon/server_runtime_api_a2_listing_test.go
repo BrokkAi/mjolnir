@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -622,4 +623,70 @@ func TestListAgentsRejectsAnUnknownStateAndALimitBelowOne(t *testing.T) {
 	if !response.IsError || !strings.Contains(response.Message, "limit") {
 		t.Fatalf("zero limit answered: %+v", response)
 	}
+}
+
+// flippingListingExports answers the first lifecycle read for a child
+// as a parked child with a close requested, and every later read as
+// the same child stopped with the close cleared: a close that
+// finished between the listing's visibility read and its progress
+// load. A listing that re-reads lifecycle state pairs facts that
+// never coexisted (the parked record with the cleared close intent,
+// reported as preparing or completed).
+type flippingListingExports struct {
+	listingExports
+	parkCalls atomic.Int32
+}
+
+func (e *flippingListingExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool) {
+	record, life, found := e.listingExports.ChildParkSnapshot(id)
+	if found && e.parkCalls.Add(1) > 1 {
+		record.State = core.SessionStateStopped
+		return record, core.ChildLifeOther, true
+	}
+	return record, life, found
+}
+
+// CloseIsRequested holds only while the first park observation is
+// still the latest lifecycle read: a close read taken with that
+// observation sees the intent, one taken after a later park read
+// (the close already finished) does not.
+func (e *flippingListingExports) CloseIsRequested(string) bool {
+	return e.parkCalls.Load() == 1
+}
+
+func TestListAgentsUsesOneLifecycleObservationForVisibilityAndState(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	child := apiParentRecord("child-1", "helper")
+	child.State = core.SessionStateParked
+	if err := store.SaveSession(&child); err != nil {
+		t.Fatal(err)
+	}
+	projection := listingProjection(t, 11)
+	run := func(action core.SubagentToolActionListAgents) (jsonvalue.Object, []jsonvalue.Object, jsonvalue.Object) {
+		t.Helper()
+		exports := &flippingListingExports{listingExports: listingExports{projection: projection}}
+		return parseListing(t, runListingWithExports(t, action, exports))
+	}
+
+	// The one observation (parked record, close requested) computes
+	// stopping, so the stopping filter finds the child...
+	_, agents, _ := run(core.SubagentToolActionListAgents{State: []string{"stopping"}})
+	listingWantIDs(t, agents, "child-1")
+	if got, _ := agents[0].Get("state"); got != "stopping" {
+		t.Fatalf("child-1 state = %#v, want stopping from the single observation", got)
+	}
+	// ...and the stopped filter misses it: the stopped record and
+	// cleared close intent a later read would see are not this
+	// listing's facts.
+	_, agents, omitted := run(core.SubagentToolActionListAgents{State: []string{"stopped"}})
+	listingWantIDs(t, agents)
+	listingOmitted(t, omitted, "filtered", 1)
+	// The default listing hides the settled parked child, as the
+	// same observation decides.
+	_, agents, omitted = run(core.SubagentToolActionListAgents{})
+	listingWantIDs(t, agents)
+	listingOmitted(t, omitted, "parked", 1)
 }

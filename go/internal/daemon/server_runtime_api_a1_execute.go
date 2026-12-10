@@ -481,8 +481,8 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	stateFilter := len(action.State) > 0
 	var omittedStopped, omittedParked, omittedFiltered, omittedLimit int
 	type listCandidate struct {
-		detail store.SubagentListingDetails
-		record *core.SessionRecord
+		detail      store.SubagentListingDetails
+		observation childLifecycleObservation
 		// parked marks a settled parked child whose hiding depends on
 		// the batched undelivered-outbox check after this loop.
 		parked bool
@@ -491,17 +491,22 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	for index := range details {
 		detail := &details[index]
 		childID := detail.Relation.ChildSessionID
-		// One snapshot decides visibility and renders the entry: the
-		// record ChildParkSnapshot returns with the life was read under
-		// the owner lock, so the stopped check, the parked decision,
-		// and the rendered record cannot disagree. Only a child the
-		// park snapshot does not know falls back to the projection or
-		// controller record.
+		// One observation decides visibility, progress, state, and
+		// the rendered entry: the record ChildParkSnapshot returns
+		// with the life was read under the owner lock, and the close
+		// intent is read with it, so the stopped check, the parked
+		// decision, the computed state, and the rendered record
+		// cannot disagree even if a close finishes during this
+		// listing. Only a child the park snapshot does not know falls
+		// back to the projection or controller record, with its life
+		// derived from that record and the same close answer.
 		var record *core.SessionRecord
 		var life core.ChildLife
+		var lifePtr *core.ChildLife
 		parkRecord, parkLife, known := a.exports.ChildParkSnapshot(childID)
+		closeRequested := a.exports.CloseIsRequested(childID)
 		if known {
-			record, life = &parkRecord, parkLife
+			record, life, lifePtr = &parkRecord, parkLife, &parkLife
 		} else {
 			if hasProjection {
 				if held, found := projection.Records.Get(childID); found {
@@ -513,7 +518,12 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 					record = &held
 				}
 			}
+			if record != nil {
+				_, derived := childParkView(*record, false, closeRequested)
+				life, lifePtr = derived, &derived
+			}
 		}
+		observation := childLifecycleObservation{record: record, life: lifePtr, closeRequested: closeRequested}
 		if action.Target != nil && (record == nil || record.TargetTemplateID != *action.Target) {
 			omittedFiltered++
 			continue
@@ -524,17 +534,14 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 				continue
 			}
 			if !action.IncludeParked {
-				if !known {
-					_, life = childParkView(*record, false, a.exports.CloseIsRequested(childID))
-				}
 				_, queuePending := inputs.pending[childID]
 				if life == core.ChildLifeParked && !queuePending {
-					candidates = append(candidates, listCandidate{detail: *detail, record: record, parked: true})
+					candidates = append(candidates, listCandidate{detail: *detail, observation: observation, parked: true})
 					continue
 				}
 			}
 		}
-		candidates = append(candidates, listCandidate{detail: *detail, record: record})
+		candidates = append(candidates, listCandidate{detail: *detail, observation: observation})
 	}
 	parkedIDs := make([]string, 0)
 	for _, cand := range candidates {
@@ -565,8 +572,10 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		candidates = candidates[len(candidates)-*action.Limit:]
 	}
 	childIDs := make([]string, 0, len(candidates))
+	lifecycle := make(map[string]childLifecycleObservation, len(candidates))
 	for _, cand := range candidates {
 		childIDs = append(childIDs, cand.detail.Relation.ChildSessionID)
+		lifecycle[cand.detail.Relation.ChildSessionID] = cand.observation
 	}
 	var starts map[string]sessionruntime.StartStatus
 	deliveries := map[string][]store.ProjectedMailboxDelivery{}
@@ -576,7 +585,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	}
 	summaries := map[string]observedChild{}
 	if len(candidates) > 0 {
-		observed, observedStarts, observedDeliveries, err := a.childSnapshotsWithDeliveries(ctx, childIDs)
+		observed, observedStarts, observedDeliveries, err := a.childSnapshotsWithDeliveries(ctx, childIDs, lifecycle)
 		if err != nil {
 			return nil, err
 		}
@@ -607,8 +616,8 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		if observedChild, found := summaries[childID]; found {
 			summary, progress = observedChild.summary, &observedChild.progress
 		}
-		state, output, finished := subagentStatus(cand.record, summary, starts[childID], nil, a.exports.CloseIsRequested(childID), progress)
-		state, output, _ = inputs.Status(childID, cand.record, struct {
+		state, output, finished := subagentStatus(cand.observation.record, summary, starts[childID], nil, cand.observation.closeRequested, progress)
+		state, output, _ = inputs.Status(childID, cand.observation.record, struct {
 			V0 string
 			V1 *string
 			V2 bool
@@ -617,7 +626,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			omittedFiltered++
 			continue
 		}
-		prepared = append(prepared, preparedChild{detail: cand.detail, record: cand.record, progress: *progress, state: state, output: output})
+		prepared = append(prepared, preparedChild{detail: cand.detail, record: cand.observation.record, progress: *progress, state: state, output: output})
 	}
 	if stateFilter && action.Limit != nil && len(prepared) > *action.Limit {
 		omittedLimit += len(prepared) - *action.Limit
