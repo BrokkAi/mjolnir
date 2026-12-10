@@ -1555,6 +1555,40 @@ type GithubToolScanSkip struct {
 	Seen         map[string]int64
 }
 
+// LoadGithubScanCandidateSessions returns the session IDs with at least one
+// materialized transcript row past their durable GitHub tool scan cursor whose
+// projection is not rebuilding behind a mailbox reset frontier.
+func LoadGithubScanCandidateSessions() (map[string]struct{}, error) {
+	c, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	rows, err := c.Query(`SELECT m.session_id
+		FROM materialized_sessions m
+		LEFT JOIN github_watch_tool_cursors c ON c.session_id = m.session_id
+		LEFT JOIN mailbox_reset_frontiers r ON r.session_id = m.session_id
+		WHERE m.applied_event_ordinal >= COALESCE(r.through_ordinal, 0)
+		  AND EXISTS (
+			SELECT 1 FROM materialized_transcript_items i
+			WHERE i.session_id = m.session_id
+			  AND i.update_ordinal > COALESCE(c.scanned_update_ordinal, -1)
+		  )`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	candidates := map[string]struct{}{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		candidates[id] = struct{}{}
+	}
+	return candidates, rows.Err()
+}
+
 // LoadGithubSessionToolBatch is the session's newly settled tools past its
 // scan cursor, and where the cursor may move; false when there is nothing
 // new or the projection is rebuilding.
