@@ -87,16 +87,29 @@ to use another one; `mj app` sets it for you. Start the app with
 If the daemon restarts, for example for an upgrade, the status bar shows
 **reconnecting** and the app finds it again by itself.
 
-### A daemon on another machine
+### Mjolnir on another computer
 
-The status bar's connection name opens **Daemon connections**. Add the
-address of another daemon's web viewer, such as its Tailscale address from
-[Daemon over SSH](/daemon-ssh/), and connect. The app then asks for that
-daemon's viewer code, which `mj daemon status` prints on that machine.
+**Switch…** in the sidebar's **Where sessions run**, the connection name in the
+status bar, and **Switch to Mjolnir on another computer…** on the empty
+window and in the command palette all open **Mjolnir on other computers**. Add
+the address of that Mjolnir's web viewer, such as its Tailscale address from
+[Daemon over SSH](/daemon-ssh/), and connect. The app then asks for its viewer
+code, which `mj daemon status` prints on that computer.
 
-A window shows one daemon at a time. One daemon already manages sessions on
+A window shows one Mjolnir at a time. One Mjolnir already manages sessions on
 every [target](/targets/) it knows, so local, container, SSH and EC2 sessions
-appear together.
+appear together. To run this Mjolnir's sessions on another computer, add that
+computer instead; see below.
+
+### Where sessions run
+
+The bottom of the sidebar, **Where sessions run**, lists every runtime by the
+machine it runs on, starting with this computer, each with a dot for whether
+it can take a session now; a runtime that cannot says why when you point at
+it. **Add machine** asks for the SSH destination of another computer and
+then what it can run; **Detect runtimes** asks this computer and every machine
+what they run now and adds what is new. The empty window offers **Add
+machine…** too, and the command palette has both.
 
 ## The window
 

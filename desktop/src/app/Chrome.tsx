@@ -6,8 +6,9 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
 import { AwayButton, goAfk } from './Away';
-import { bridge, isMac, MOD, type ConnectionState } from './bridge';
+import { bridge, isMac, MOD } from './bridge';
 import { lastActivityMs, projectOf, rank } from './model';
+import { useConnections } from './Runtimes';
 import { useDesktop } from './store';
 import { AttentionGlyph, IconButton } from './ui';
 
@@ -114,14 +115,6 @@ export function TitleBar() {
   );
 }
 
-function useConnections(): ConnectionState | null {
-  const [state, setState] = useState<ConnectionState | null>(null);
-  useEffect(() => {
-    void bridge?.state().then(setState);
-  }, []);
-  return state;
-}
-
 export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const rows = useSessionStore(state => state.sessionsById);
   const meta = useSessionStore(state => state.meta);
@@ -136,7 +129,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const quotas = (meta?.profiles ?? []).filter(profile => profile.quota?.windows?.some(window => window.percent_used !== undefined));
   return (
     <div className="flex h-7 shrink-0 items-center gap-4 border-t border-line bg-surface px-3 text-[11px] text-muted">
-      <button type="button" onClick={onConnections} disabled={!bridge} title={t('Daemon connection')} className="flex items-center gap-1.5 enabled:hover:text-fg">
+      <button type="button" onClick={onConnections} disabled={!bridge} title={t('Mjolnir this window shows: choose to switch to Mjolnir on another computer')} className="flex items-center gap-1.5 enabled:hover:text-fg">
         <span className={`size-1.5 rounded-full ${live ? 'bg-ok' : 'animate-pulse bg-warn'}`} aria-hidden />
         {active?.name ?? t('Daemon')}
         <span className="opacity-70">
@@ -208,11 +201,14 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
       { id: 'target', label: t('Group sessions by target'), run: () => set({ groupBy: 'target' }) },
       { id: 'priority', label: t('Open priority'), run: () => navigate({ name: 'priority' }) },
       { id: 'targets', label: t('Open targets'), run: () => navigate({ name: 'targets' }) },
+      // Settings offers the way back to the screen these were chosen from.
+      { id: 'add-machine', label: t('Add machine…'), run: () => useUiStore.getState().addMachine(useUiStore.getState().route) },
+      { id: 'detect-runtimes', label: t('Detect runtimes…'), run: () => useUiStore.getState().detectRuntimes(useUiStore.getState().route) },
       { id: 'quota', label: t('Open quota'), run: () => navigate({ name: 'quota' }) },
       { id: 'usage', label: t('Open usage'), run: () => navigate({ name: 'usage' }) },
       { id: 'settings', label: t('Open settings'), hint: shortcutKeys('settings'), run: () => navigate({ name: 'settings', path: [] }) },
       { id: 'shortcuts', label: t('Keyboard shortcuts'), hint: shortcutKeys('shortcuts'), run: () => set({ shortcutsOpen: true }) },
-      ...(bridge ? [{ id: 'connections', label: t('Daemon connections…'), run: onConnections }] : []),
+      ...(bridge ? [{ id: 'connections', label: t('Switch to Mjolnir on another computer…'), run: onConnections }] : []),
     ];
     const jump: Command[] = Object.values(rows)
       .sort((a, b) => rank(a.attention) - rank(b.attention) || lastActivityMs(b) - lastActivityMs(a))

@@ -17,6 +17,7 @@ import (
 
 // Hard-won: #1762: a locked external worktree can have an inaccessible parent.
 func TestWorktreeLockedExternalInaccessibleParentIsSkipped(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	root := filepath.Join(temp, "repo")
 	parent := filepath.Join(temp, "parent")
@@ -79,6 +80,7 @@ func (legacyGit) Run(repository string, command *GitCommand) (GitOutput, error) 
 
 // Hard-won: #1762: locked external worktrees do not require legacy Git to represent their paths.
 func TestLegacyGitLockedExternalNewlineWorktreeIsIgnored(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	root := filepath.Join(temp, "repo")
 	if err := os.Mkdir(root, 0o777); err != nil {

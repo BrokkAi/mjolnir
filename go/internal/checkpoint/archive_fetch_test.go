@@ -30,6 +30,7 @@ func fetchTestFile(t testing.TB) *os.File {
 }
 
 func TestAFetchedPathLandsUnderItsSessionAndCannotLeaveIt(t *testing.T) {
+	t.Parallel()
 	temp := "/scratch"
 	fetched := func(kind FetchedKind, path string) *FetchedPath {
 		fetched, err := FetchedPathFromReader(kind, path, bytes.NewReader(nil), fetchTestFile(t))
@@ -106,6 +107,7 @@ func readFetchedZipEntry(t testing.TB, archive *zip.Reader, name string) []byte 
 }
 
 func TestAFetchStaysInsideTheSharedRootsAndArchivesLinksWithoutFollowingThem(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("needs Unix symlinks")
 	}
@@ -198,6 +200,7 @@ func TestAFetchStaysInsideTheSharedRootsAndArchivesLinksWithoutFollowingThem(t *
 
 // Hard-won: #1543: fetch rejected real artifacts and directories at arbitrary size limits.
 func TestFetchTransfersFilesAndArchivesBeyondTheFormerSizeLimits(t *testing.T) {
+	t.Parallel()
 	workspace := t.TempDir()
 	directory := filepath.Join(workspace, "probes")
 	if err := os.Mkdir(directory, 0o777); err != nil {

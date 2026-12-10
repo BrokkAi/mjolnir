@@ -462,8 +462,6 @@ func (d *DashboardState) SetupDiscovered(generation uint64, detection SetupDetec
 		return
 	}
 	scope := detection.Scope
-	config := detection.Config
-	rejectedRuntimes := slices.Clone(detection.RejectedRuntimes)
 	// Reconcile against the current draft, including edits made while
 	// discovery was running, rather than dropping collisions.
 	current, currentErr := client.ConfigFromDraft(dialog.draft)
@@ -473,86 +471,24 @@ func (d *DashboardState) SetupDiscovered(generation uint64, detection SetupDetec
 		dialog.prepare()
 		return
 	}
-	additions := current.SetupAdditions(config)
-	localTargets := maps.Clone(additions.Targets)
-	discovered, encodeErr := setupValueTo(additions)
-	if encodeErr != nil {
-		panic(fmt.Sprintf("config serializes: %v", encodeErr))
+	merge, err := client.MergeDetection(&dialog.draft, current, detection, dialog.noteMachineAnswer)
+	if err != nil {
+		panic(fmt.Sprintf("a parsed draft takes what was detected: %v", err))
 	}
-	// A detection only writes its own section, so a profile run cannot add
-	// machines and a runtime run cannot add projects.
-	section := "profiles"
-	if scope == DetectScopeRuntimes {
-		section = "targets"
-	}
-	var added []string
-	if entries, ok := setupValueObject(setupValueGet(discovered, section)); ok {
-		for _, member := range entries {
-			if setupValueHas(setupValueGet(dialog.draft, section), member.Key) {
-				continue
-			}
-			setupValueInsert(&dialog.draft, []string{section}, member.Key, setupValueClone(member.Value))
-			added = append(added, member.Key)
-			if section == "profiles" {
-				profileID := member.Key
-				dialog.invalidateReviewValidationFor(&profileID)
-			}
+	if scope == DetectScopeProfiles {
+		for _, profileID := range merge.Added {
+			dialog.invalidateReviewValidationFor(&profileID)
 		}
 	}
-	// Each machine's runtimes are decided against the draft as it is now,
-	// the same way a probe at startup decides against the file: a kind the
-	// machine already runs is not added twice, and a machine edited while it
-	// was probed gets nothing.
-	foundOnMachines := false
-	if section == "targets" {
-		if current.Targets == nil {
-			current.Targets = map[string]core.TargetTemplate{}
-		}
-		maps.Copy(current.Targets, localTargets)
-		for _, probe := range detection.Machines {
-			answered, isAnswered := probe.Finding.(wiretypes.MachineFindingAnswered)
-			if !isAnswered {
-				dialog.noteMachineAnswer(&probe, nil)
-				// The machine's own reason and fix stay separate fields
-				// here: `finding_reason` writes a sentence that follows a
-				// machine name and folds the fix back in, and the report
-				// shows each alone.
-				if unreachable, ok := probe.Finding.(wiretypes.MachineFindingUnreachable); ok {
-					remediation := unreachable.Remediation
-					rejectedRuntimes = append(rejectedRuntimes, wiretypes.RejectedRuntime{
-						Kind:        "",
-						Label:       probe.MachineID.String(),
-						Detail:      unreachable.Detail,
-						Remediation: &remediation,
-					})
-				}
-				continue
-			}
-			foundOnMachines = foundOnMachines || len(answered.Runtimes) > 0
-			for _, runtime := range answered.Rejected {
-				runtime.Label = fmt.Sprintf("%s on %s", runtime.Label, probe.MachineID)
-				rejectedRuntimes = append(rejectedRuntimes, runtime)
-			}
-			machineAdded, err := client.AddProbedRuntimes(&dialog.draft, &current, &probe)
-			if err != nil {
-				panic(fmt.Sprintf("a parsed draft takes its runtimes: %v", err))
-			}
-			dialog.noteMachineAnswer(&probe, machineAdded)
-			added = append(added, machineAdded...)
-		}
+	rejectedRuntimes := merge.Rejected
+	// Each refusal is a block in the Detection results view, never a
+	// sentence here: a status band truncates, and the fix is the part that
+	// must survive.
+	leftOut := ""
+	if len(rejectedRuntimes) > 0 {
+		leftOut = fmt.Sprintf("%s left out; Detection results says why.", counted(len(rejectedRuntimes), "was", "were"))
 	}
-	root := []string{}
-	client.Expand(&dialog.draft, &root)
-	foundAny := len(config.Profiles) > 0
-	if scope == DetectScopeRuntimes {
-		foundAny = len(config.Targets) > 0 || foundOnMachines
-	}
-	notice := detectionNotice(scope, foundAny, added, rejectedRuntimes)
-	for _, id := range slices.Sorted(maps.Keys(detection.ProfileReadiness)) {
-		if missing := detection.ProfileReadiness[id]; missing != nil {
-			notice += fmt.Sprintf(" %s: %s", id, *missing)
-		}
-	}
+	notice := client.DetectionNotice(scope, merge, detection.ProfileReadiness, leftOut)
 	dialog.notice = &notice
 	// A runtimes run replaces the Detection results view's blocks; a
 	// profiles run says nothing about runtimes, so it leaves the last report
@@ -608,49 +544,6 @@ func setupMachineEqual(a, b core.Machine) bool {
 	left, errLeft := json.Marshal(a)
 	right, errRight := json.Marshal(b)
 	return errLeft == nil && errRight == nil && bytes.Equal(left, right)
-}
-
-// detectionNotice is what the Settings screen says after a detection run:
-// the entries it added by name, and for runtimes how many it turned down,
-// pointing at the Detection results view for each reason and fix. When it
-// added nothing, it says whether it found nothing at all or found only what
-// Settings already lists (launch finding R13-4).
-func detectionNotice(scope DetectScope, foundAny bool, added []string, rejected []wiretypes.RejectedRuntime) string {
-	var sentences []string
-	if len(added) == 0 {
-		switch {
-		case scope == DetectScopeProfiles && !foundAny:
-			sentences = append(sentences, fmt.Sprintf(
-				"No coding agent installation was found on this machine. Add a profile, choose "+
-					"Sign in, or install %s, sign in to it once, and choose Detect profiles again.",
-				core.HarnessKindEveryDisplayNameOr(),
-			))
-		case scope == DetectScopeProfiles:
-			sentences = append(sentences, "Every coding agent found on this machine already has a profile.")
-		case !foundAny:
-			sentences = append(sentences, "No usable runtime was found.")
-		default:
-			sentences = append(sentences, "Every usable runtime found is already listed.")
-		}
-	} else {
-		names := strings.Join(added, ", ")
-		if scope == DetectScopeProfiles {
-			sentences = append(sentences, fmt.Sprintf("Added agent profiles: %s.", names))
-		} else {
-			sentences = append(sentences, fmt.Sprintf("Added runtimes: %s.", names))
-		}
-	}
-	// Each refusal is a block in the Detection results view, never a
-	// sentence here: a status band truncates, and the fix is the part that
-	// must survive.
-	if len(rejected) > 0 {
-		sentences = append(sentences, fmt.Sprintf("%s left out; Detection results says why.",
-			counted(len(rejected), "was", "were")))
-	}
-	if len(added) > 0 {
-		sentences = append(sentences, "Review them, then Save.")
-	}
-	return strings.Join(sentences, " ")
 }
 
 // setupDialogMut is the open Settings dialog, or nil when mode is another

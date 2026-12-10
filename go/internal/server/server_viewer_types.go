@@ -595,6 +595,9 @@ func ViewerSnapshotFromConfigRecords(
 			ResourceAllocationKind: core.ResourceAllocationKindFrom(target),
 			DefaultCandidate:       config.IsDefaultTarget(id),
 		}
+		if machine, ok := config.TemplateMachineID(id); ok {
+			viewerTarget.Machine = string(machine)
+		}
 		if mode, ok := target.PermissionModeWith(config.Guardian.ContainerPermissions); ok {
 			viewerTarget.PermissionMode = &mode
 		}
@@ -1263,6 +1266,10 @@ func ViewerTargetStorageList(views []*core.TargetStorageView, fleet bool) []View
 type ViewerTarget struct {
 	ID   string `json:"id"`
 	Kind string `json:"kind"`
+	// Machine is the id of the machine the target runs on (`local` for this
+	// computer), so a surface can list runtimes by machine. Empty when the
+	// target names a machine the configuration no longer has.
+	Machine string `json:"machine,omitempty" serde:"default"`
 	// PermissionMode is the approval mode of a bare target; nil for an
 	// isolated runtime.
 	PermissionMode *core.PermissionMode `json:"permission_mode,omitempty" serde:"default"`

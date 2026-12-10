@@ -13,6 +13,7 @@ import (
 )
 
 func TestLiveSyncAppendAndReplacement(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	source := filepath.Join(dir, "log")
 	checkpointNoError(t, os.WriteFile(source, []byte("first\n"), 0o644))

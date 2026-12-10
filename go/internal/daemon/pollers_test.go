@@ -229,9 +229,6 @@ func TestStaleWorkerDiagnosisIsNotPublishedAfterATerminalPollError(t *testing.T)
 
 // Hard-won: #1432: removing a PAT override left its old copy in local workers.
 func TestCredentialSyncCoversEveryHarnessOnThisMachineAsInAContainer(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1300: fails on a Windows controller")
-	}
 	directory := t.TempDir()
 	for _, kind := range core.HarnessKindAll {
 		ctrl := podmanController(core.SessionStateRunning)
@@ -263,6 +260,11 @@ func TestCredentialSyncCoversEveryHarnessOnThisMachineAsInAContainer(t *testing.
 			t.Fatalf("%v: skills scope %v", kind, inContainer[0].SkillsScope)
 		}
 
+		if !core.HostRunsWorkers {
+			// A Windows controller runs no session on this machine
+			// (core.HostRunsWorkers), so there is no local worker to sync.
+			continue
+		}
 		workerRoot := filepath.Join(directory, "workers", kind.ID(), sessionID)
 		requireNoError(t, os.MkdirAll(filepath.Join(workerRoot, "profile"), 0o777))
 		session = ctrl.State.Sessions.GetMut(sessionID)

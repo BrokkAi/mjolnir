@@ -21,6 +21,7 @@ import (
 // driver upgrade that moves its connection fields must fail here, not at
 // run time.
 func TestOpencodeImportSnapshotKeepsOneSessionWithTriggersOffOnlyOnTheCopy(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	home := t.TempDir()
 	database := filepath.Join(home, filepath.FromSlash(OpencodeDatabase))

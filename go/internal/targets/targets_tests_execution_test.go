@@ -273,7 +273,6 @@ func TestFailureBeforeABatchPreventsTheBatchFromStarting(t *testing.T) {
 }
 
 func TestCancellableExecutorTerminatesARunningProcess(t *testing.T) {
-	skipOnWindows(t, "#1296: process cancellation and relay recovery assume Unix")
 	cancelled := new(atomic.Bool)
 	executor := core.NewCancellableProcessExecutor(cancelled)
 	done := make(chan struct{})
@@ -283,7 +282,7 @@ func TestCancellableExecutorTerminatesARunningProcess(t *testing.T) {
 		cancelled.Store(true)
 	}()
 	started := time.Now()
-	command := core.NewCommandSpec("sh", []string{"-c", "sleep 30"}).WithPurpose("test cancellable process")
+	command := helperCommand(t, "sleep").WithPurpose("test cancellable process")
 	_, err := executor.Execute(&command)
 	<-done
 	if err == nil || !strings.Contains(err.Error(), "operation cancelled") {
@@ -295,11 +294,10 @@ func TestCancellableExecutorTerminatesARunningProcess(t *testing.T) {
 }
 
 func TestCancellableExecutorEnforcesItsInlineDeadline(t *testing.T) {
-	skipOnWindows(t, "#1296: process cancellation and relay recovery assume Unix")
 	executor := core.CancellableProcessExecutorWithTimeout(50 * time.Millisecond)
 	started := time.Now()
 
-	command := core.NewCommandSpec("sh", []string{"-c", "sleep 30"}).WithPurpose("test bounded process execution")
+	command := helperCommand(t, "sleep").WithPurpose("test bounded process execution")
 	_, err := executor.Execute(&command)
 
 	if err == nil || err.Error() != "timed out after 0.05 s while test bounded process execution" {
@@ -311,11 +309,10 @@ func TestCancellableExecutorEnforcesItsInlineDeadline(t *testing.T) {
 }
 
 func TestBoundedExecutorTimesOutNamingTheProbeAndStillRunsTheNextOne(t *testing.T) {
-	skipOnWindows(t, "#1297: runs sh, du or touch on the controller")
 	executor := core.NewBoundedProcessExecutor(time.Second)
 	started := time.Now()
 
-	command := core.NewCommandSpec("sh", []string{"-c", "sleep 30"}).WithPurpose("check a wedged prerequisite")
+	command := helperCommand(t, "sleep").WithPurpose("check a wedged prerequisite")
 	_, err := executor.Execute(&command)
 	if err == nil {
 		t.Fatal("a wedged probe answered")
@@ -325,7 +322,7 @@ func TestBoundedExecutorTimesOutNamingTheProbeAndStillRunsTheNextOne(t *testing.
 		t.Fatalf("took %s", time.Since(started))
 	}
 	message := err.Error()
-	if !strings.Contains(message, "`sh`") {
+	if !strings.Contains(message, "`"+command.Program+"`") {
 		t.Fatal(message)
 	}
 	if !strings.Contains(message, "check a wedged prerequisite") {
@@ -341,7 +338,7 @@ func TestBoundedExecutorTimesOutNamingTheProbeAndStillRunsTheNextOne(t *testing.
 
 	// Each command gets its own deadline, so one hung probe does not cancel
 	// every probe that follows it.
-	next := core.NewCommandSpec("sh", []string{"-c", "printf ready"}).WithPurpose("check the next one")
+	next := helperCommand(t, "ready").WithPurpose("check the next one")
 	output, err := executor.Execute(&next)
 	if err != nil {
 		t.Fatal(err)
@@ -352,7 +349,6 @@ func TestBoundedExecutorTimesOutNamingTheProbeAndStillRunsTheNextOne(t *testing.
 }
 
 func TestCancellableExecutorInterruptsABlockedStdinPipe(t *testing.T) {
-	skipOnWindows(t, "#1296: process cancellation and relay recovery assume Unix")
 	cancelled := new(atomic.Bool)
 	executor := core.NewCancellableProcessExecutor(cancelled)
 	done := make(chan struct{})
@@ -364,7 +360,7 @@ func TestCancellableExecutorInterruptsABlockedStdinPipe(t *testing.T) {
 	input := strings.NewReader(string(make([]byte, 16*1024*1024)))
 	started := time.Now()
 
-	command := core.NewCommandSpec("sh", []string{"-c", "sleep 30"}).WithPurpose("test cancellation while streaming")
+	command := helperCommand(t, "sleep").WithPurpose("test cancellation while streaming")
 	_, err := executor.ExecuteWithStdin(&command, input)
 
 	<-done
