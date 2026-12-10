@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode, type RefObject } from 'react';
 import { X } from 'lucide-react';
 import { useUiStore } from '../../stores/useUiStore';
+import { t } from '../../l10n';
 
 /**
  * A modal sheet that owns the back-layer contract with the shell: opening
@@ -68,7 +69,7 @@ export function OverlaySheet({
           </div>
           <button
             type="button"
-            aria-label="Close"
+            aria-label={t('Close')}
             onClick={onClose}
             className="grid size-9 shrink-0 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg"
           >

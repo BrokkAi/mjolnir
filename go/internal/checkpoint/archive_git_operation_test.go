@@ -450,6 +450,7 @@ func operationRoundTripDroppedOperation(t testing.TB, lab *operationLab, expecte
 // Hard-won: #1319: a clone mid-merge could not be checkpointed, so suspend failed forever
 // Hard-won: 5a3457a30: Git 2.25 echoed --path-format=absolute, so every clone checkpoint failed to locate its operation state.
 func TestACloneStoppedInAConflictedMergeDropsOperationAndPreservesConflictedFiles(t *testing.T) {
+	t.Parallel()
 	lab := newOperationLab(t)
 	diverged := operationDiverge(t, lab)
 	operationStepOK(t, lab.source, "switch", "-q", "main")
@@ -467,6 +468,7 @@ func TestACloneStoppedInAConflictedMergeDropsOperationAndPreservesConflictedFile
 }
 
 func TestACloneStoppedInACherryPickSequenceDropsOperationAndPreservesConflictedFiles(t *testing.T) {
+	t.Parallel()
 	lab := newOperationLab(t)
 	diverged := operationDiverge(t, lab)
 	operationStepOK(t, lab.source, "switch", "-q", "main")
@@ -481,6 +483,7 @@ func TestACloneStoppedInACherryPickSequenceDropsOperationAndPreservesConflictedF
 }
 
 func TestACloneStoppedInAConflictedRevertDropsOperationAndPreservesConflictedFiles(t *testing.T) {
+	t.Parallel()
 	lab := newOperationLab(t)
 	reverted := operationCommitChanges(t, lab.source, "main work", operationMainChanges())
 	later := operationCommitChanges(t, lab.source, "later work", operationSideChanges())
@@ -494,6 +497,7 @@ func TestACloneStoppedInAConflictedRevertDropsOperationAndPreservesConflictedFil
 }
 
 func TestACloneStoppedInARebaseDropsOperationAndPreservesConflictedFiles(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []string{"--merge", "--apply"} {
 		lab := newOperationLab(t)
 		operationDiverge(t, lab)
@@ -506,6 +510,7 @@ func TestACloneStoppedInARebaseDropsOperationAndPreservesConflictedFiles(t *test
 }
 
 func TestACloneInTheMiddleOfABisectDropsOperationWithNotice(t *testing.T) {
+	t.Parallel()
 	lab := newOperationLab(t)
 	for number := 1; number <= 6; number++ {
 		operationCommitChanges(t, lab.source, fmt.Sprintf("history %d", number),
@@ -524,6 +529,7 @@ func TestACloneInTheMiddleOfABisectDropsOperationWithNotice(t *testing.T) {
 }
 
 func TestACaptureThatFailsMidOperationLeavesNoTemporaryRefs(t *testing.T) {
+	t.Parallel()
 	lab := newOperationLab(t)
 	operationDiverge(t, lab)
 	operationStepOK(t, lab.source, "switch", "-q", "main")
