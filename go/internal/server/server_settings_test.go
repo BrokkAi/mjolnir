@@ -808,13 +808,14 @@ func TestSettingsPagesAreDrawnInTheLanguageOfEachRequest(t *testing.T) {
 	draft := valueMember(mustParse(t, body), "draft")
 
 	type call struct{ uri, body string }
-	page := func(language any) call {
-		request := jsonvalue.Object{{Key: "draft", Value: draft}, {Key: "path", Value: []any{}}}
+	pageAt := func(language any, path ...any) call {
+		request := jsonvalue.Object{{Key: "draft", Value: draft}, {Key: "path", Value: append([]any{}, path...)}}
 		if language != nil {
 			request.Set("language", language)
 		}
 		return call{"/api/v1/settings/page", mustMarshal(t, request)}
 	}
+	page := func(language any) call { return pageAt(language) }
 	// A refused edit answers with a reason, which is the model's own text.
 	edit := func(language any) call {
 		request := jsonvalue.Object{
@@ -835,7 +836,9 @@ func TestSettingsPagesAreDrawnInTheLanguageOfEachRequest(t *testing.T) {
 		return body
 	}
 	// What each request answers when it is the only one.
-	calls := []call{page("fr"), page(nil), page("xx"), page(nil), edit("fr"), edit(nil)}
+	// The Interface page words the theme from core's labels, which take the
+	// request's language like the rest of the page.
+	calls := []call{page("fr"), page(nil), page("xx"), page(nil), edit("fr"), edit(nil), pageAt("fr", "interface"), pageAt(nil, "interface")}
 	alone := make([]string, len(calls))
 	for i, c := range calls {
 		alone[i] = answer(c)
@@ -845,6 +848,9 @@ func TestSettingsPagesAreDrawnInTheLanguageOfEachRequest(t *testing.T) {
 	}
 	if !strings.Contains(alone[1], `"breadcrumb":["Settings"]`) || !strings.Contains(alone[5], `"error":"Enter a whole number from 1 to 64."`) {
 		t.Fatalf("the requests without a language were not answered in English:\n%s\n%s", alone[1], alone[5])
+	}
+	if !strings.Contains(alone[6], "Minuit") || !strings.Contains(alone[7], "Midnight") || strings.Contains(alone[7], "Minuit") {
+		t.Fatalf("the Interface page did not word the theme in each request's language:\n%s\n%s", alone[6], alone[7])
 	}
 	if alone[2] != alone[1] {
 		t.Fatalf("a language without a catalog was not answered in English:\n%s", alone[2])

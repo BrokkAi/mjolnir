@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 )
@@ -278,29 +279,36 @@ func discoverImportProfile(profileID string, harnessKind core.HarnessKind, home 
 		Scan:        tui.ImportScanPending{},
 	}
 	var lastPublish *time.Time
-	gitAvailability := map[string]*string{}
+	// What the Git check found for each directory: why it cannot be imported,
+	// and whether that is because it is in no repository.
+	type gitCheck struct {
+		reason  *string
+		missing bool
+	}
+	gitAvailability := map[string]gitCheck{}
 	err := mjimport.ScanNativeSessions(harnessKind, home, cache, func(progress mjimport.SessionScanProgress[mjimport.NativeSessionListing]) {
 		profile.Scan = tui.ImportScanRunning{Scanned: progress.Scanned, Total: progress.Total}
 		if session := progress.Session; session != nil {
 			cwd := session.Cwd
 			option := importSessionOption(*session)
 			if option.UnavailableReason == nil {
-				reason, known := gitAvailability[cwd]
+				check, known := gitAvailability[cwd]
 				if !known {
 					_, found, err := mjimport.GitRootForPath(cwd)
 					switch {
 					case err != nil:
-						message := fmt.Sprintf("could not inspect Git repo: %v", err)
-						reason = &message
+						message := l10n.F("could not inspect Git repo: %v", err)
+						check.reason = &message
 					case !found:
-						message := "missing Git repo"
-						reason = &message
+						message := l10n.T("missing Git repo")
+						check.reason, check.missing = &message, true
 					}
-					gitAvailability[cwd] = reason
+					gitAvailability[cwd] = check
 				}
-				if reason != nil {
-					message := *reason
+				if check.reason != nil {
+					message := *check.reason
 					option.UnavailableReason = &message
+					option.MissingGitRepo = check.missing
 				}
 			}
 			pushUniqueSession(&profile.Sessions, option)
