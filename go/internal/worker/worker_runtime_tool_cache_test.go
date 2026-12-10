@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -505,19 +506,40 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 		}
 	})
 
-	t.Run("subdir_gradle_respects_project_opt_out", func(t *testing.T) {
+	t.Run("root_gradle_ignores_child_opt_out", func(t *testing.T) {
 		root := t.TempDir()
 		checkout := filepath.Join(root, "checkout")
 		sub := filepath.Join(checkout, "android")
 		toolCacheMust(t, os.MkdirAll(sub, 0o777))
+		toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "settings.gradle"), nil, 0o666))
 		toolCacheMust(t, os.WriteFile(filepath.Join(sub, "settings.gradle.kts"), nil, 0o666))
 		toolCacheMust(t, os.WriteFile(filepath.Join(sub, "gradle.properties"), []byte("org.gradle.caching=false\n"), 0o666))
 		env := newEnv(root, checkout)
 		toolCacheMust(t, toolCachePrepare(checkout, env))
 		props, err := os.ReadFile(filepath.Join(env["GRADLE_USER_HOME"], "gradle.properties"))
 		toolCacheMust(t, err)
-		if hasGradleCacheProperty(string(props)) {
-			t.Fatalf("unexpected org.gradle.caching override in %q", string(props))
+		if !strings.Contains(string(props), "org.gradle.caching=true") {
+			t.Fatalf("expected root Gradle caching enabled, got %q", string(props))
+		}
+	})
+
+	t.Run("search_only_root_still_checks_root_manifest", func(t *testing.T) {
+		root := t.TempDir()
+		checkout := filepath.Join(root, "checkout")
+		toolCacheMust(t, os.MkdirAll(checkout, 0o755))
+		toolCacheMust(t, os.WriteFile(filepath.Join(checkout, "go.mod"), nil, 0o644))
+		toolCacheMust(t, os.Chmod(checkout, 0o111))
+		t.Cleanup(func() {
+			_ = os.Chmod(checkout, 0o755)
+		})
+		if _, err := os.ReadDir(checkout); !errors.Is(err, fs.ErrPermission) {
+			t.Skipf("environment permits reading mode-0111 directory: %v", err)
+		}
+		env := newEnv(root, checkout)
+		toolCacheMust(t, toolCachePrepare(checkout, env))
+		wantCache := filepath.Join(env["MJ_TOOL_CACHE_DIR"], "go")
+		if env["GOCACHE"] != wantCache || env["GOFLAGS"] != "-trimpath" {
+			t.Fatalf("got GOCACHE=%q GOFLAGS=%q", env["GOCACHE"], env["GOFLAGS"])
 		}
 	})
 }

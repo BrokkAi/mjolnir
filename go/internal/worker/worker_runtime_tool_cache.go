@@ -97,8 +97,10 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 	if toolCacheHasAny(roots, []string{"turbo.json", "turbo.jsonc"}) {
 		toolCacheSetDefault(environment, "TURBO_CACHE_DIR", core.Join(projectCache, "turbo"))
 	}
-	if gradleRoots := toolCacheMatchingRoots(roots, []string{"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"}); len(gradleRoots) > 0 {
-		if err := prepareGradle(cwd, gradleRoots, home, private, projectCache, environment); err != nil {
+	// Keep Gradle root-only: a single generated GRADLE_USER_HOME/gradle.properties
+	// cannot carry independent org.gradle.caching defaults for multiple builds.
+	if toolCacheHasAny([]string{cwd}, []string{"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"}) {
+		if err := prepareGradle(cwd, home, private, projectCache, environment); err != nil {
 			return err
 		}
 	}
@@ -197,7 +199,7 @@ func extendWritableDirectories(harness core.HarnessKind, environment map[string]
 func toolCacheSearchRoots(root string) ([]string, error) {
 	roots := []string{root}
 	entries, err := os.ReadDir(root)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 		return roots, nil
 	}
 	if err != nil {
@@ -214,19 +216,11 @@ func toolCacheSearchRoots(root string) ([]string, error) {
 }
 
 func toolCacheHasAny(roots []string, names []string) bool {
-	return len(toolCacheMatchingRoots(roots, names)) > 0
-}
-
-func toolCacheMatchingRoots(roots []string, names []string) []string {
-	var matched []string
-	for _, root := range roots {
-		if slices.ContainsFunc(names, func(name string) bool {
+	return slices.ContainsFunc(roots, func(root string) bool {
+		return slices.ContainsFunc(names, func(name string) bool {
 			return toolCacheIsFile(core.Join(root, name))
-		}) {
-			matched = append(matched, root)
-		}
-	}
-	return matched
+		})
+	})
 }
 
 // toolCacheIsFile is Rust's Path::is_file: it follows symbolic links.
@@ -346,7 +340,7 @@ func writeLauncher(path string, body string) error {
 	return writeExecutable(path, "#!/bin/sh\nset -eu\n"+body)
 }
 
-func prepareGradle(cwd string, projectDirs []string, home string, private string, shared string, environment map[string]string) error {
+func prepareGradle(cwd string, home string, private string, shared string, environment map[string]string) error {
 	// Only task outputs are shared. Dependency locks and daemons in one user
 	// home cannot coordinate across separate container network namespaces.
 	destination := core.Join(private, "gradle")
@@ -371,19 +365,12 @@ func prepareGradle(cwd string, projectDirs []string, home string, private string
 	if err != nil {
 		return err
 	}
-	hasProjectCacheProperty := false
-	for _, projectDir := range projectDirs {
-		projectProperties, err := toolCacheReadOptional(core.Join(projectDir, "gradle.properties"))
-		if err != nil {
-			return err
-		}
-		if hasGradleCacheProperty(projectProperties) {
-			hasProjectCacheProperty = true
-			break
-		}
+	projectProperties, err := toolCacheReadOptional(core.Join(cwd, "gradle.properties"))
+	if err != nil {
+		return err
 	}
 	properties := userProperties
-	if !hasGradleCacheProperty(userProperties) && !hasProjectCacheProperty {
+	if !hasGradleCacheProperty(userProperties) && !hasGradleCacheProperty(projectProperties) {
 		properties += "\norg.gradle.caching=true\n"
 	}
 	if err := core.AtomicWriteExisting(core.Join(destination, "gradle.properties"), []byte(properties)); err != nil {
