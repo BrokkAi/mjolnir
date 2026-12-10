@@ -231,7 +231,9 @@ function Popup({ menu, session }: { menu: SessionMenuAnchor; session: SessionRow
   const close = () => useDesktop.getState().set({ sessionMenu: null });
   const dismiss = () => {
     close();
-    if (opener.current instanceof HTMLElement && opener.current.isConnected) opener.current.focus();
+    // A row's handle is only drawn while the pointer is on its row, so the row takes the focus for it.
+    const back = opener.current?.closest<HTMLElement>('[data-session]') ?? opener.current;
+    if (back instanceof HTMLElement && back.isConnected) back.focus();
   };
 
   // The menu is measured where it will be drawn, then kept inside the window:
@@ -252,7 +254,8 @@ function Popup({ menu, session }: { menu: SessionMenuAnchor; session: SessionRow
 
   useEffect(() => {
     const items = () => [...(box.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
-    opener.current = document.activeElement;
+    // Only what had the focus before the menu did: this effect can run again while the menu is open.
+    if (!box.current?.contains(document.activeElement)) opener.current = document.activeElement;
     items()[0]?.focus({ preventScroll: true });
     // While the menu is open the keyboard is its own: the window's
     // single-letter shortcuts would otherwise walk the sidebar underneath it,
