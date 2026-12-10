@@ -29,6 +29,68 @@ func (d *DashboardState) selectWizardTarget(wizard WizardDraft, index int) Dashb
 	return d.keep(wizard)
 }
 
+// wizardReturn names the session wizard that Add machine… left for Settings,
+// so the same wizard can open again once Settings closes.
+//
+// It holds the wizard's identity, not the wizard. A draft indexes into the
+// configuration and is owed answers by background work; one set aside while
+// Settings rewrites that configuration would come back pointing at other
+// rows and waiting for answers that were dropped. Opening the wizard again
+// from the configuration as it then is cannot go stale that way, and its
+// target step lists what the new machine runs.
+type wizardReturn struct {
+	// resume is false for New session, whose other fields are unset.
+	resume      bool
+	sessionID   string
+	workspaceID string
+	source      ResumeSource
+	title       string
+	moving      bool
+	// profileID and targetID are the draft's choices, which an archive has
+	// no record to read again from.
+	profileID *string
+	targetID  *string
+}
+
+// addMachineFromWizard leaves wizard for Settings' new-machine prompt, and
+// notes which wizard to open again when Settings closes (TakeWizardReturn).
+func (d *DashboardState) addMachineFromWizard(wizard WizardDraft) DashboardAction {
+	back := wizard.Return(d)
+	// As Cancel leaves it, so nothing the draft asked for can land later.
+	d.CancelModal()
+	d.beginAddMachine()
+	d.wizardReturn = &back
+	return DashboardActionNone{}
+}
+
+// TakeWizardReturn opens again the wizard Add machine… left, once Settings
+// and anything it opened have closed, however they closed: saved, discarded
+// or cancelled. The dashboard loop polls this after every event, as it does
+// TakeUIFollowup, so there is one place the return is decided. A sign-in
+// queued by that Settings goes first; the wizard follows it.
+func (d *DashboardState) TakeWizardReturn() (DashboardAction, bool) {
+	if d.wizardReturn == nil || d.ModalOpen() || d.pendingSetupLogin != nil {
+		return nil, false
+	}
+	back := *d.wizardReturn
+	d.wizardReturn = nil
+	switch {
+	case !back.resume:
+		// Go mode's wizard is the same one with the recipe's choices.
+		return d.changeGoSetup(), true
+	case back.source == ResumeSourceArchive:
+		return d.beginArchiveRestore(back.sessionID, back.title, back.profileID, back.targetID), true
+	case back.moving:
+		record := d.SessionRecord(back.sessionID)
+		if record == nil {
+			return DashboardActionNone{}, true
+		}
+		return d.beginMoveOf(*record), true
+	default:
+		return d.beginResumeInWorkspace(back.sessionID, back.workspaceID), true
+	}
+}
+
 // beginProjectDirectoryChecks starts checks for the local directories of
 // configured projects that have no current answer. A check in flight is
 // never repeated.

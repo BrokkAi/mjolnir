@@ -4,12 +4,15 @@ Mjolnir keeps per-user configuration in `config.toml`. Workspaces, sessions,
 prompt history, per-session resource choices, drafts, and read markers live in
 Mjolnir's state database instead; they are not fields in this file.
 
-Open **Settings** with **prefix+s** to add or edit agent profiles, SSH and EC2
-connections, projects, runtime overrides, and interface options. The command
-palette (**prefix+:**) also provides **Manage agent profiles**, **Manage
-machines**, and **Manage runtimes**. No setup command or file editing is
-required. **Detect profiles** on the **Agent Profiles** page can import existing
-agent accounts for review.
+Open **Settings** with **prefix+s** to add or edit agent profiles, SSH
+machines, projects, runtime overrides, and interface options. The command
+palette (**prefix+:**) also provides **Manage agent profiles**, **Add
+machine**, **Manage machines**, and **Manage runtimes**. **Add machine** asks
+for the SSH destination of another computer (`user@host`, or a `Host` from the
+SSH configuration), names the machine after the host, and on save adds the
+runtimes found there. No setup command or file editing is required. **Detect
+profiles** on the **Agent Profiles** page can import existing agent accounts
+for review.
 
 Standard local targets are supplied automatically: localhost, Podman, Docker,
 and Apple container on macOS. Saved entries override their defaults. The new,
