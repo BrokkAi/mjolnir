@@ -940,9 +940,9 @@ func TestCheckpointCollectsMemoryFromALegacyWorkerLaunchConfig(t *testing.T) {
 
 func TestProjectMemoryReplicaAcceptsAnSSHHomeRelativePath(t *testing.T) {
 	relative := ".local/share/hel/profiles/session/projects/replica/memory"
-	home, ok := os.LookupEnv("HOME")
+	home, ok := core.UserHome()
 	if !ok {
-		t.Fatal("test HOME is missing")
+		t.Fatal("the test has no home directory")
 	}
 
 	if resolved := checkpointMust(resolveHomeRelativeTargetPath(relative))(t); !checkpointPathEqual(resolved, core.Join(home, relative)) {
