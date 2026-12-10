@@ -326,3 +326,34 @@ func TestWolfOnnxMatchesPythonReferenceScores(t *testing.T) {
 		t.Fatalf("expected overflow, got %#v", result)
 	}
 }
+
+func TestParseHFBPECompactTablesKeepLastDuplicateMergeRank(t *testing.T) {
+	raw := []byte(`{
+		"type": "BPE",
+		"vocab": {"": 0, "a": 1, "b": 2, "c": 3, "ab": 4, "bc": 5, "abc": 6},
+		"merges": [["a", "b"], ["b", "c"], ["a", "b"], ["a", "bc"]]
+	}`)
+	model, err := parseHFBPE(raw)
+	if err != nil {
+		t.Fatalf("parseHFBPE: %v", err)
+	}
+	if id, ok := model.lookupVocab(""); !ok || id != 0 {
+		t.Fatalf("empty vocab lookup = (%d, %v)", id, ok)
+	}
+	if _, ok := model.lookupVocab("missing"); ok {
+		t.Fatal("unexpected lookup hit for missing token")
+	}
+	if merge, ok := model.lookupMerge(1, 2); !ok || merge.rank != 2 || merge.newID != 4 {
+		t.Fatalf("duplicate merge = (%+v, %v), want rank 2 newID 4", merge, ok)
+	}
+	if cap(model.merges) != len(model.merges) {
+		t.Fatalf("merges cap=%d exceeds len=%d after deduplication", cap(model.merges), len(model.merges))
+	}
+	got, err := model.tokenize("abc")
+	if err != nil {
+		t.Fatalf("tokenize: %v", err)
+	}
+	if !slices.Equal(got, []uint32{6}) {
+		t.Fatalf("tokenize(abc) = %v, want [6]", got)
+	}
+}

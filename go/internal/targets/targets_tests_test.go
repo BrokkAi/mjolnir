@@ -137,13 +137,6 @@ func helperCommand(t *testing.T, action string) core.CommandSpec {
 	return command
 }
 
-func skipOnWindows(t *testing.T, reason string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip(reason)
-	}
-}
-
 // skipUnlessLinux is Rust's `#[cfg(target_os = "linux")]` on a test.
 func skipUnlessLinux(t *testing.T) {
 	t.Helper()
@@ -208,17 +201,14 @@ func assertStreamsToEOF(t *testing.T, executor core.CommandExecutor) {
 }
 
 func TestProcessExecutorCompletesAStreamAgainstAChildThatReadsToEOF(t *testing.T) {
-	skipOnWindows(t, "#1297: runs sh, du or touch on the controller")
 	assertStreamsToEOF(t, core.ProcessExecutor{})
 }
 
 func TestCancellableExecutorCompletesAStreamAgainstAChildThatReadsToEOF(t *testing.T) {
-	skipOnWindows(t, "#1297: runs sh, du or touch on the controller")
 	assertStreamsToEOF(t, core.NewCancellableProcessExecutor(new(atomic.Bool)))
 }
 
 func TestCancellableExecutorDrainsLargeStdoutAndStderrConcurrently(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	command := core.NewCommandSpec("sh", []string{
 		"-c",
 		"head -c 131072 /dev/zero | tr '\\000' x; head -c 131072 /dev/zero | tr '\\000' y >&2",
@@ -1070,9 +1060,6 @@ func TestBatchedPreflightParserKeepsMultilineAndNoisyProbeOutput(t *testing.T) {
 }
 
 func TestTheSharedPreflightProbeHelperFramesLargeNoisyOutputFromARealShell(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	// Both streams exceed a pipe buffer, so a helper that wrote all of one
 	// before reading the other would deadlock here.
 	script := ProbeHelperSh + "probe big sh -c 'i=0; while [ $i -lt 4000 ]; do echo \"line $i of stdout padding padding\"; echo \"line $i of stderr padding padding\" >&2; i=$((i+1)); done; exit 7'\nprobe after true\nexit 0\n"
