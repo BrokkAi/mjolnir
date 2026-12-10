@@ -2651,16 +2651,28 @@ func LoadOperatorPresence() (core.OperatorPresence, error) {
 // SetOperatorAway: the shared database writer owns transition and no-op
 // decisions.
 func SetOperatorAway(away bool, autoAfkWindow time.Duration) (bool, error) {
-	changed, err := submitDatabaseWrite("operator away setting", func(connection *Connection) (bool, error) {
-		return setWith(connection, away, autoAfkWindow)
-	})
-	if err != nil {
-		return false, err
+	type outcome struct {
+		changed bool
+		wake    bool
 	}
-	if changed {
+	result, err := submitDatabaseWrite("operator away setting", func(connection *Connection) (outcome, error) {
+		changed, err := setWith(connection, away, autoAfkWindow)
+		if err != nil || !changed {
+			return outcome{changed: changed}, err
+		}
+		active, err := pushHasActiveStateWith(connection)
+		if err != nil {
+			return outcome{changed: true, wake: true}, err
+		}
+		return outcome{changed: true, wake: active}, nil
+	})
+	if result.changed {
 		NotifyMailboxOutboxChanged()
 	}
-	return changed, nil
+	if result.wake {
+		Wake()
+	}
+	return result.changed, err
 }
 
 // RecordOperatorAwayWorkerProtocol persists the last negotiated worker
