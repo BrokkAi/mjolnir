@@ -111,15 +111,6 @@ func fencedFailingRuntime(t *testing.T) (*RuntimeState, *WorkerUpgradeCoordinato
 	return state, upgrades, channels
 }
 
-// fencedInPlaceFixture is the controller's `in_place_fixture`, which Rust
-// compiles for Unix only: its session is a local bare one whose worker is a
-// shell script under a root on this machine.
-func fencedInPlaceFixture(t *testing.T) controller.InPlaceFixture {
-	t.Helper()
-	skipWithoutLocalBareFixture(t)
-	return controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
-}
-
 // fencedRecordedSource records the session an in-place Move moves, as
 // `in_place_fixture` does, for a test that reaches only the store and the
 // daemon's recovery bookkeeping: running on the Move's source profile, with
@@ -594,7 +585,10 @@ func TestSourceStopRecoveryRestoresRunningWithoutDaemonRestart(t *testing.T) {
 	capture := captureUnportedPanics(t)
 	skipWhenUnported(t, func() {
 		// The close-cut stand-in is a local bare session too.
-		skipWithoutLocalBareFixture(t)
+		skipWithoutLocalBareFixture(t, "the source-stop recovery reads and clears the worker root's "+
+			"accepted suspend with the daemon's own process executor, so covering it through a container "+
+			"or SSH session needs a stand-in engine or SSH host that runs the worker's control scripts "+
+			"against a worker root")
 		loaded, channels, _ := controller.CloseCutControllerWith(t.Context(), core.SessionStateClosing, false)
 		t.Cleanup(channels.Shutdown.Close)
 		id := core.LatchRelaySession
@@ -1281,7 +1275,12 @@ func TestDormantFencedFailedMoveCancelSettlesCancelled(t *testing.T) {
 	installFencedWriter(t)
 	capture := captureUnportedPanics(t)
 	skipWhenUnported(t, func() {
-		fixture := fencedInPlaceFixture(t)
+		// The controller's `in_place_fixture`, which Rust compiles for Unix
+		// only: a local bare session whose worker is a shell script.
+		skipWithoutLocalBareFixture(t, "the recovery this cancel starts probes and releases the worker "+
+			"with the daemon's own process executor, so covering it through a container or SSH session "+
+			"needs a stand-in engine or SSH host that runs the worker's control scripts against a worker root")
+		fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
 		relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
 		relay, err := worker.DurableRelayOpen(relayRoot, core.LatchRelaySession, "1.0.0")
 		fencedMustNoError(t, "open the source relay", err)

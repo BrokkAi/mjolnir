@@ -8,6 +8,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // cancelDictation stops any dictation thread. The thread reports Finished,
@@ -83,6 +86,84 @@ func (c *ActiveChat) ElicitationPointerSurface() (ElicitationSurface, bool) {
 		return none, false
 	}
 	return c.elicitation.pointerSurface()
+}
+
+// SelectElicitationRequest ensures the chat's active elicitation matches
+// requestID (when non-empty), switching from another pending request if
+// needed while preserving any unsent draft on the displaced request. It
+// resolves daemon-prefixed reviewer IDs (`review.<role>.<inner>`) against
+// both the reviewer child's own pending list (raw `<inner>`) and the reviewed
+// parent's review metadata (`role` + `<inner>`), and never reopens a request
+// whose answer is already in flight.
+func (c *ActiveChat) SelectElicitationRequest(requestID string) bool {
+	c.reconcileSubmittedElicitation()
+	if requestID == "" {
+		return c.elicitation != nil
+	}
+	reviewerRole, reviewerInner, isReviewer := wiretypes.ParseReviewerQuestionID(requestID)
+	if c.elicitation != nil {
+		openID := c.elicitation.request().ID
+		if !c.elicitationIsReviewers {
+			if openID == requestID || (isReviewer && openID == reviewerInner) {
+				return !c.elicitationAnswerSubmitted(openID)
+			}
+		} else if openID == requestID ||
+			(isReviewer && c.elicitationRole != nil && *c.elicitationRole == reviewerRole && openID == reviewerInner) {
+			return !c.reviewerAnswerSubmitted(c.elicitationRole, c.elicitation.request())
+		}
+	}
+	var matched *core.ElicitationRequest
+	matchedReviewer := false
+	var matchedRole *string
+	for index := range c.pendingElicitations {
+		req := c.pendingElicitations[index]
+		if req.ID == requestID || (isReviewer && req.ID == reviewerInner) {
+			if c.elicitationAnswerSubmitted(req.ID) {
+				return false
+			}
+			matched = &req
+			break
+		}
+	}
+	if matched == nil {
+		for index := range c.turnReviews {
+			for _, question := range c.turnReviews[index].pendingElicitations() {
+				role := question.Role
+				matchesID := question.Request.ID == requestID ||
+					(isReviewer && role == reviewerRole && question.Request.ID == reviewerInner)
+				if !matchesID || core.IsPlanReviewID(question.Request.ID) {
+					continue
+				}
+				if c.reviewerAnswerSubmitted(&role, &question.Request) {
+					return false
+				}
+				req := question.Request
+				matched = &req
+				matchedReviewer = true
+				matchedRole = &role
+				break
+			}
+			if matched != nil {
+				break
+			}
+		}
+	}
+	if matched == nil {
+		return false
+	}
+	if prev := c.elicitationDraft(); prev != nil {
+		identity := prev.identity()
+		c.deferredElicitationDrafts = slices.DeleteFunc(c.deferredElicitationDrafts, func(saved ChatElicitationDraft) bool {
+			return saved.identity().equal(identity)
+		})
+		c.deferredElicitationDrafts = append(c.deferredElicitationDrafts, *prev)
+	}
+	c.elicitation = newElicitationDialog(*matched)
+	c.elicitationIsReviewers = matchedReviewer
+	c.elicitationRole = matchedRole
+	c.applyDeferredElicitationDraft()
+	c.applyDeferredFormResults()
+	return true
 }
 
 // ElicitationHeight: the chat, including reviewer routing, owns which form

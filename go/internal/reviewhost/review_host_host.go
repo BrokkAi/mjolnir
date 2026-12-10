@@ -133,6 +133,7 @@ func SpawnInNotifying(control sessionruntime.SessionManagerControl, config Revie
 	spawnTask("review host", func() {
 		// Whatever the host started stops with it, as the tasks of a stopped
 		// Rust host find their channels closed.
+		defer state.notifyChanged()
 		defer stop()
 		HostLoop(ctx, state, events)
 	})

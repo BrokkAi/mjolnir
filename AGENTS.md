@@ -493,6 +493,10 @@ and measure a label's width instead of assuming the English one. Text for the
 agent (prompts, tool descriptions), logs, and anything a person types or a
 file stores stay English.
 
+A docs page is translated into `docs/src/content/docs/<locale>/` following
+`.agents/docs/docs-translation.md`. An English docs edit does not need its
+translations in the same commit; they show as stale until refreshed.
+
 Catalogs merge entry by entry once a clone defines the driver that
 `.gitattributes` names; define it before merging:
 

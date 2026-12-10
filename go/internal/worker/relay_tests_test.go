@@ -9706,6 +9706,36 @@ func TestReserveSuspendRefusesEachBusyStateWithoutMutation(t *testing.T) {
 	}
 }
 
+// Hard-won: #1930: an applied steer kept refusing suspend after its turn ended.
+func TestReserveSuspendAcceptsAnIdleSessionAfterAnAppliedSteer(t *testing.T) {
+	temp := t.TempDir()
+	relay := runningClaudeTurn(t, temp, true)
+	defer relay.Shutdown()
+	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
+	relay.SetAutomaticSteering(true)
+	queuePrompt(t, relay, "prompt-second", "Please change direction.")
+	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
+		t.Fatalf("%#v", claimed)
+	}
+	_, _, leaseID := drainPostToolBatch(t, relay)
+	if leaseID == nil {
+		t.Fatal("a boundary steer creates a hook lease")
+	}
+	acknowledgeMailboxForTest(t, relay, "boundary-ack", *leaseID)
+	finishPrompt(relay, "prompt-first")
+	rtEqual(t, relay.OperationalState().Steering.Status, core.SteeringStatusApplied)
+
+	response := relay.Handle(relayRequest("reserve", core.RelayRequestReserveSuspendIdle{CommandID: "suspend-command"}))
+	body, ok := response.Body.(core.RelayResponseBodyOk)
+	if !ok {
+		t.Fatalf("%#v", response)
+	}
+	reservation, ok := body.Payload.(core.RelayResponsePayloadSuspendReservation)
+	if !ok || reservation.Ordinal == nil || reservation.Refused != nil {
+		t.Fatalf("%#v, state: %+v", reservation, relay.OperationalState())
+	}
+}
+
 func TestTerminalRegistrationRollsBackInventoryOnCommitFailure(t *testing.T) {
 	temp := t.TempDir()
 	relay := relayTestsClaudeRelay(t, temp)

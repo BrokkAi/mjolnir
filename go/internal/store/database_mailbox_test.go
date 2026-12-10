@@ -2268,3 +2268,395 @@ func mailboxTestColumn(t *testing.T, conn Queryer, query string, args ...any) []
 	mailboxTestMust(t, err)
 	return values
 }
+
+func TestDeliverableMailboxEventsSkipsHeldRecipients(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	for _, id := range []string{"live", "suspended", "closed", "parked"} {
+		record := session(id, "project")
+		if err := SaveSessionTo(path, &record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	mailboxTestExec(t, conn, "UPDATE sessions SET state='running' WHERE session_id='live'")
+	mailboxTestExec(t, conn, "UPDATE sessions SET state='stopped', close_kind='suspend' WHERE session_id='suspended'")
+	mailboxTestExec(t, conn, "UPDATE sessions SET state='stopped', close_kind='close' WHERE session_id='closed'")
+	mailboxTestExec(t, conn, "UPDATE sessions SET state='parked' WHERE session_id='parked'")
+	for _, row := range []struct {
+		id, kind string
+		unpark   int
+	}{
+		{"live", "github_comment", 0}, {"suspended", "parent_message", 1},
+		{"closed", "parent_message", 0}, {"parked", "github_comment", 0},
+	} {
+		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,?1,?2,0,?3,'now')`, row.id, `{"body":{"type":"`+row.kind+`"}}`, row.unpark)
+	}
+	entries, err := deliverableMailboxEventsWith(conn, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, entry := range entries {
+		ids = append(ids, entry.TargetSessionID)
+	}
+	if !reflect.DeepEqual(ids, []string{"closed", "live"}) {
+		t.Fatalf("deliverable = %v", ids)
+	}
+}
+
+func TestArchivePrimaryPrunesOnlyPendingGithubNotices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	record := session("primary", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, row := range []struct {
+		key, kind string
+		accepted  any
+	}{
+		{"pending", "github_comment", nil}, {"uncertain", "github_comment", "now"}, {"history", "github_review", "now"}, {"message", "session_message", nil},
+	} {
+		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at,accepted_at) VALUES (?1,'primary',?2,0,0,'now',?3)`, row.key, `{"body":{"type":"`+row.kind+`"}}`, row.accepted)
+	}
+	mailboxTestExec(t, conn, `INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id,uncertain_reason) VALUES ('uncertain','att-1','cmd-1','closed before ack')`)
+	if err := setSessionArchivedTo(path, "primary", true); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key IN ('pending','uncertain') AND failure=?1", MailboxClearedReason).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("cleared count=%d err=%v, want 2", count, err)
+	}
+	if err := conn.QueryRow("SELECT count(*) FROM mailbox_delivery_attempts WHERE event_key='uncertain'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("remaining uncertain attempts=%d err=%v", count, err)
+	}
+	if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE (event_key='history' AND accepted_at='now' AND failure IS NULL) OR (event_key='message' AND accepted_at IS NULL)").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("retained count=%d err=%v", count, err)
+	}
+}
+
+func TestMailboxLifecycleTransitionPrunesChildWork(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	child := session("child", "project")
+	child.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSessionTo(path, &parent))
+	mailboxTestMust(t, SaveSessionTo(path, &child))
+	conn, err := open(path)
+	mailboxTestMust(t, err)
+	defer conn.Close()
+	relation := testSubagent(parent.ID, child.ID)
+	encoded, err := json.Marshal(relation)
+	mailboxTestMust(t, err)
+	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','key',?1)", string(encoded))
+	event := core.MailboxEvent{Key: "subagent-message-pending", Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "hello"}}
+	_, err = EnqueueMailboxEventWith(conn, event.Key, child.ID, mailboxTestEventJSON(t, event), true, true)
+	mailboxTestMust(t, err)
+	mailboxTestEnqueueQuestion(t, conn, parent.ID, child.ID, "subagent-question-child")
+	child.State = core.SessionStateStopped
+	mailboxTestMust(t, saveLifecycleSessionTo(path, &child))
+	var count int
+	mailboxTestMust(t, conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key IN ('subagent-message-pending','subagent-question-child')").Scan(&count))
+	if count != 0 {
+		t.Fatalf("remaining child work = %d", count)
+	}
+}
+
+func TestMailboxLifecycleTransitionNotifiesTarget(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestMailboxLifecycleTransitionNotifiesTarget", "MJ_TEST_MAILBOX_TRANSITION_NOTIFY") {
+		return
+	}
+	record := session("target", "project")
+	record.State = core.SessionStateStopped
+	mailboxTestMust(t, SaveSession(&record))
+	DrainChangedMailboxTargets()
+	DrainSubagentQuestionsChanged()
+	select {
+	case <-OutboxNotify():
+	default:
+	}
+	record.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveLifecycleSession(&record))
+	select {
+	case <-OutboxNotify():
+	default:
+		t.Fatal("state transition did not wake outbox")
+	}
+	if got := DrainChangedMailboxTargets(); !reflect.DeepEqual(got, []string{"target"}) {
+		t.Fatalf("changed targets = %v", got)
+	}
+	if !DrainSubagentQuestionsChanged() {
+		t.Fatal("live parent did not wake question reconciliation")
+	}
+}
+
+func TestDeliverableMailboxExcludesResumeWithParentAndArchivedPrimaryGithubEnqueue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	parent := session("parent", "project")
+	parent.State = core.SessionStateStopped
+	parent.Archived = true
+	child := session("child", "project")
+	child.State = core.SessionStateStopped
+	mailboxTestMust(t, SaveSessionTo(path, &parent))
+	mailboxTestMust(t, SaveSessionTo(path, &child))
+	conn, err := open(path)
+	mailboxTestMust(t, err)
+	defer conn.Close()
+
+	relation := testSubagent(parent.ID, child.ID)
+	relation.ResumeWithParent = true
+	encoded, err := json.Marshal(relation)
+	mailboxTestMust(t, err)
+	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','key',?1)", string(encoded))
+	msg := core.MailboxEvent{Key: "subagent-message-rwp", Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "wait"}}
+	mailboxTestExec(t, conn, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,?2,?3,1,0,'now')",
+		msg.Key, child.ID, mailboxTestEventJSON(t, msg))
+	entries, err := deliverableMailboxEventsWith(conn, nil, 10)
+	mailboxTestMust(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("stopped resume_with_parent child included: %+v", entries)
+	}
+
+	ghJSON := `{"key":"gh-archived","source":"github","wake":false,"created_at_ms":2,"body":{"type":"github_comment","owner":"o","repo":"r","number":1,"title":"t","url":"u","author":"a","body":"b"}}`
+	stored, err := enqueueGithubEvent(conn, "gh-archived", parent.ID, ghJSON, false)
+	mailboxTestMust(t, err)
+	if stored {
+		t.Fatal("enqueued GitHub notice for archived primary session")
+	}
+}
+
+func TestDeliverableMailboxHandlesMalformedJSONTargetFilterAndPerTargetLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	liveA := session("live-a", "project")
+	liveA.State = core.SessionStateRunning
+	liveB := session("live-b", "project")
+	liveB.State = core.SessionStateRunning
+	archived := session("archived-primary", "project")
+	archived.State = core.SessionStateStopped
+	archived.Archived = true
+	closedChild := session("closed-child", "project")
+	closedChild.State = core.SessionStateStopped
+	for _, record := range []*core.SessionRecord{&liveA, &liveB, &archived, &closedChild} {
+		mailboxTestMust(t, SaveSessionTo(path, record))
+	}
+	conn, err := open(path)
+	mailboxTestMust(t, err)
+	defer conn.Close()
+
+	relation, err := json.Marshal(testSubagent(liveA.ID, closedChild.ID))
+	mailboxTestMust(t, err)
+	// Malformed event_json rows must not abort reads or prunes.
+	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('closed-child','live-a','req',?1)", string(relation))
+	mailboxTestExec(t, conn, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('bad-closed','closed-child','{broken',0,0,'2026-01-01T00:00:00Z')")
+	mailboxTestExec(t, conn, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('subagent-question-bad','live-a','{broken',0,0,'2026-01-01T00:00:00Z')")
+	mailboxTestExec(t, conn, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('bad-archived','archived-primary','{broken',0,0,'2026-01-01T00:00:00Z')")
+	mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('gh-archived','archived-primary','{"body":{"type":"github_comment"}}',0,0,'2026-01-01T00:00:01Z')`)
+	// Three non-refusable rows ahead of one parent_message on closed-child must not crowd it out of limit=2.
+	for i := 1; i <= 3; i++ {
+		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,'closed-child','{"body":{"type":"github_comment"}}',0,0,?2)`,
+			fmt.Sprintf("closed-note-%d", i), fmt.Sprintf("2026-01-01T00:00:0%dZ", i))
+	}
+	mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('closed-parent-msg','closed-child','{"body":{"type":"parent_message","text":"hi"}}',1,0,'2026-01-01T00:00:09Z')`)
+	for i := 1; i <= 3; i++ {
+		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,'live-a','{"body":{"type":"plain_text","text":"a"}}',0,0,?2)`,
+			fmt.Sprintf("a-%d", i), fmt.Sprintf("2026-01-01T00:00:0%dZ", i))
+	}
+	mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('b-1','live-b','{"body":{"type":"plain_text","text":"b"}}',0,0,'2026-01-01T00:00:01Z')`)
+
+	entries, err := deliverableMailboxEventsWith(conn, nil, 2)
+	mailboxTestMust(t, err)
+	var keys []string
+	for _, entry := range entries {
+		keys = append(keys, entry.EventKey)
+	}
+	wantAll := []string{"closed-parent-msg", "subagent-question-bad", "a-1", "b-1"}
+	if fmt.Sprint(keys) != fmt.Sprint(wantAll) {
+		t.Fatalf("full deliverable keys = %v, want %v", keys, wantAll)
+	}
+
+	scoped, err := deliverableMailboxEventsWith(conn, []string{"live-b"}, 2)
+	mailboxTestMust(t, err)
+	if len(scoped) != 1 || scoped[0].EventKey != "b-1" {
+		t.Fatalf("scoped deliverable entries = %+v, want [b-1]", scoped)
+	}
+
+	pruned, err := prunePendingGithubNoticesForArchivedPrimariesWith(conn, nil)
+	mailboxTestMust(t, err)
+	if pruned != 1 {
+		t.Fatalf("pruned archived github notices = %d, want 1", pruned)
+	}
+	if _, err := pruneStaleSubagentQuestionsForChildWith(conn, &closedChild.ID, &liveA.ID); err != nil {
+		t.Fatalf("prune stale subagent questions failed on malformed JSON: %v", err)
+	}
+}
+
+func TestForwardedChildQuestionBaselineWakesParentAndRollbackDiscardsTargets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	parent := session("parent-live", "project")
+	parent.State = core.SessionStateRunning
+	child := session("child-live", "project")
+	child.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSessionTo(path, &parent))
+	mailboxTestMust(t, SaveSessionTo(path, &child))
+	conn, err := open(path)
+	mailboxTestMust(t, err)
+	defer conn.Close()
+	relation, err := json.Marshal(testSubagent(parent.ID, child.ID))
+	mailboxTestMust(t, err)
+	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?1,?2,'req',?3)",
+		child.ID, parent.ID, string(relation))
+
+	_ = DrainChangedMailboxTargets()
+	_, _ = DrainMailboxDeliveryWake()
+
+	// Rolled-back tracked transaction must not leak or emit notifications.
+	tx, err := conn.Begin()
+	mailboxTestMust(t, err)
+	committed := false
+	flush := trackTxMailboxTargets(tx)
+	recordTxMailboxTarget(tx, "rolled-back")
+	_ = tx.Rollback()
+	flush(&committed)
+	if targets, full := DrainMailboxDeliveryWake(); full || len(targets) != 0 {
+		t.Fatalf("rollback emitted delivery wake: targets=%v full=%v", targets, full)
+	}
+
+	digest := "1111111111111111111111111111111111111111111111111111111111111111"
+	req := core.ElicitationRequest{
+		ID:      "q-1",
+		Message: "Which branch?",
+		Fields:  []core.ElicitationField{},
+	}
+	mat := &core.MaterializedSession{
+		SessionID:           child.ID,
+		AppliedEventOrdinal: 1,
+		AppliedEventDigest:  digest,
+		Execution:           core.MaterializedExecutionStateRunning{},
+		Transcript:          []*core.TranscriptItem{},
+		QueuedPrompts:       []core.MaterializedQueuedPrompt{},
+		PendingElicitations: []core.ElicitationRequest{req},
+	}
+	baseline := &core.LiveSessionBaseline{
+		State: core.RelayOperationalState{SessionID: child.ID, LatestOrdinal: 1, LatestDigest: digest},
+	}
+	installed, err := installLiveSessionBaselineTo(path, mat, baseline, 0)
+	mailboxTestMust(t, err)
+	if !installed {
+		t.Fatal("expected live baseline install to succeed")
+	}
+	deliveryTargets, full := DrainMailboxDeliveryWake()
+	if full || fmt.Sprint(deliveryTargets) != "[parent-live]" {
+		t.Fatalf("delivery wake = (%v, %v), want ([parent-live], false)", deliveryTargets, full)
+	}
+	if reportTargets := DrainChangedMailboxTargets(); fmt.Sprint(reportTargets) != "[parent-live]" {
+		t.Fatalf("report wake = %v, want [parent-live]", reportTargets)
+	}
+}
+
+func TestArchivedPrimaryQueryFollowsWithoutNoticeAndTimelineWakesTarget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	archived := session("archived-primary", "project")
+	archived.State = core.SessionStateStopped
+	archived.Archived = true
+	live := session("live-primary", "project")
+	live.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSessionTo(path, &archived))
+	mailboxTestMust(t, SaveSessionTo(path, &live))
+	conn, err := open(path)
+	mailboxTestMust(t, err)
+	defer conn.Close()
+
+	tx, err := conn.Begin()
+	mailboxTestMust(t, err)
+	committed := false
+	flush := trackTxMailboxTargets(tx)
+	sub := &GithubQuerySubscription{ID: 7, SessionID: archived.ID, Owner: "acme", Repo: "repo", Follow: true, Query: "is:issue"}
+	item := &GithubSeenItem{
+		Number: 99, Kind: "issue", Title: "bug", Body: "details", Author: "alice",
+		URL: "https://github.com/acme/repo/issues/99", UpdatedAt: "2026-01-01T00:00:00Z", CreatedAt: "2026-01-01T00:00:00Z",
+	}
+	enqueued, err := deliverQueryMatch(tx, sub, item)
+	mailboxTestMust(t, err)
+	if enqueued {
+		t.Fatal("archived primary should not receive query-match notice")
+	}
+	// Advance timeline_at and re-deliver the same match; cursor must not rewind.
+	mailboxTestExec(t, tx, "UPDATE github_watch_items SET timeline_at='2026-01-02T00:00:00Z' WHERE owner='acme' AND repo='repo' AND number=99")
+	_, err = deliverQueryMatch(tx, sub, item)
+	mailboxTestMust(t, err)
+	mailboxTestMust(t, tx.Commit())
+	committed = true
+	flush(&committed)
+
+	var watchCount int
+	var timelineAt string
+	mailboxTestMust(t, conn.QueryRow("SELECT COUNT(*) FROM github_watch_subscriptions WHERE owner='acme' AND repo='repo' AND number=99 AND session_id=?1", archived.ID).Scan(&watchCount))
+	mailboxTestMust(t, conn.QueryRow("SELECT timeline_at FROM github_watch_items WHERE owner='acme' AND repo='repo' AND number=99").Scan(&timelineAt))
+	if watchCount != 1 || timelineAt != "2026-01-02T00:00:00Z" {
+		t.Fatalf("watchCount=%d timelineAt=%s, want 1 and 2026-01-02T00:00:00Z", watchCount, timelineAt)
+	}
+	// Unarchiving and replaying item 99 (matched while archived) or item 98
+	// (cleared on archive) must not re-enqueue either query-match notice.
+	mailboxTestExec(t, conn, "UPDATE sessions SET archived=0 WHERE session_id=?1", archived.ID)
+	replayed, err := deliverQueryMatch(conn, sub, item)
+	mailboxTestMust(t, err)
+	if replayed {
+		t.Fatal("replayed query match after unarchive should remain deduplicated")
+	}
+	item98 := *item
+	item98.Number = 98
+	enqueued98, err := deliverQueryMatch(conn, sub, &item98)
+	mailboxTestMust(t, err)
+	if !enqueued98 {
+		t.Fatal("expected initial query match while unarchived")
+	}
+	mailboxTestMust(t, setSessionArchivedTo(path, archived.ID, true))
+	mailboxTestMust(t, setSessionArchivedTo(path, archived.ID, false))
+	replayed98, err := deliverQueryMatch(conn, sub, &item98)
+	mailboxTestMust(t, err)
+	if replayed98 {
+		t.Fatal("archived query match should remain deduplicated after unarchive")
+	}
+
+	// Timeline commit must emit a targeted wake for the live subscriber only.
+	mailboxTestMust(t, registerGithubWatch(conn, &GithubWatchRegistration{
+		Owner: "acme", Repo: "repo", Number: 100, SessionID: live.ID,
+		Role: GithubSubscriptionRoleParticipant, SubscribedAt: "2026-01-01T00:00:00Z",
+		Kind: "issue", Title: "live", URL: "https://github.com/acme/repo/issues/100", CreatedAt: "2026-01-01T00:00:00Z",
+	}))
+	_ = DrainChangedMailboxTargets()
+	_, _ = DrainMailboxDeliveryWake()
+	watch := GithubItemWatch{Owner: "acme", Repo: "repo", Number: 100, TimelineAt: "2026-01-01T00:00:00Z", ReviewCommentsAt: "2026-01-01T00:00:00Z", ProcessedAt: "2026-01-01T00:00:00Z"}
+	progress := GithubItemProgress{TimelineAt: "2026-01-01T00:01:00Z", ReviewCommentsAt: "2026-01-01T00:00:00Z", ProcessedAt: "2026-01-01T00:01:00Z"}
+	repo := "acme/repo"
+	events := []MappedGithubEvent{{
+		Key: "comment-1", Timestamp: "2026-01-01T00:01:00Z",
+		Body: core.MailboxEventBodyGithubComment{Repo: &repo, Number: 100, Title: "live", Author: "bob", Body: "hi"},
+	}}
+	out, err := commitGithubTimelineWith(conn, watch, progress, events, nil, nil)
+	mailboxTestMust(t, err)
+	if !out.committed || !out.enqueued {
+		t.Fatalf("unexpected timeline outcome: %+v", out)
+	}
+	if targets, full := DrainMailboxDeliveryWake(); full || fmt.Sprint(targets) != "[live-primary]" {
+		t.Fatalf("timeline delivery wake = (%v, %v), want ([live-primary], false)", targets, full)
+	}
+
+	_ = DrainChangedMailboxTargets()
+	NotifyReportTargetChanged("child-report-only")
+	if targets, full := DrainMailboxDeliveryWake(); full || len(targets) != 0 {
+		t.Fatalf("report-only wake queued delivery: targets=%v full=%v", targets, full)
+	}
+	if reportTargets := DrainChangedMailboxTargets(); fmt.Sprint(reportTargets) != "[child-report-only]" {
+		t.Fatalf("report-only targets = %v, want [child-report-only]", reportTargets)
+	}
+}

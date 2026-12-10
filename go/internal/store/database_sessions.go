@@ -962,9 +962,15 @@ func recordSubagentPromptTo(path string, childSessionID string, ordinal uint64) 
 // the write are one transaction so two racing calls cannot both be accepted.
 func RecordSubagentHandback(childSessionID string, handback *core.SubagentHandback) (bool, error) {
 	handbackCopy := *handback
-	return submitDatabaseWrite("record_subagent_handback", func(*Connection) (bool, error) {
+	recorded, err := submitDatabaseWrite("record_subagent_handback", func(*Connection) (bool, error) {
 		return recordSubagentHandbackTo(DatabasePath(), childSessionID, &handbackCopy)
 	})
+	// Non-latest per-turn handbacks write only subagent_turn_handbacks, which
+	// CommittedState.SubagentReports does not mirror.
+	if err == nil && recorded {
+		NotifyReportTargetChanged(childSessionID)
+	}
+	return recorded, err
 }
 
 func recordSubagentHandbackTo(path string, childSessionID string, handback *core.SubagentHandback) (bool, error) {
@@ -1521,6 +1527,8 @@ func installAdoptedSessionWith(connection *Connection, expected core.SessionReco
 		return core.SessionRecord{}, err
 	}
 	defer tx.Rollback()
+	committed := false
+	defer trackTxMailboxTargets(tx)(&committed)
 	if cut != nil {
 		durable, present, err := generationIfPresentWith(tx, expected.ID)
 		if err != nil {
@@ -1604,9 +1612,7 @@ func installAdoptedSessionWith(connection *Connection, expected core.SessionReco
 	if err := tx.Commit(); err != nil {
 		return core.SessionRecord{}, err
 	}
-	if cut != nil && len(cut.Projection.PendingElicitations) != 0 {
-		NotifyMailboxOutboxChanged()
-	}
+	committed = true
 	return *current, nil
 }
 
@@ -2885,6 +2891,9 @@ func setSessionArchivedTo(path string, sessionID string, archived bool) error {
 		return err
 	}
 	if archived {
+		if _, err := prunePendingGithubNoticesForArchivedPrimariesWith(tx, &sessionID); err != nil {
+			return err
+		}
 		if err := settleRecipientKeep(tx, sessionID); err != nil {
 			return err
 		}
@@ -3394,6 +3403,14 @@ func saveSessionWithContainerSizeTo(path string, session *core.SessionRecord, co
 	if err := insertSession(tx, &merged, sessionsRootFor(path)); err != nil {
 		return err
 	}
+	if err := pruneChildMailboxAfterStateWith(tx, &merged); err != nil {
+		return err
+	}
+	if merged.Archived {
+		if _, err := prunePendingGithubNoticesForArchivedPrimariesWith(tx, &session.ID); err != nil {
+			return err
+		}
+	}
 	if existing {
 		if err := settleRecipientKeep(tx, session.ID); err != nil {
 			return err
@@ -3510,6 +3527,9 @@ func SaveStartupCleanupOutcome(session *core.SessionRecord, archive bool) error 
 		}
 		if archive {
 			if _, err := tx.Exec("UPDATE sessions SET archived=1 WHERE session_id=?1", sessionCopy.ID); err != nil {
+				return unitResult{}, err
+			}
+			if _, err := prunePendingGithubNoticesForArchivedPrimariesWith(tx, &sessionCopy.ID); err != nil {
 				return unitResult{}, err
 			}
 			// Only the non-retry cleanup outcome owns final startup failure.

@@ -14,6 +14,17 @@ PUBLIC_DOCS_BASE=/mjolnir npm run build
 non-root build proves those links also work when the site is deployed below a
 path prefix.
 
+## Translations
+
+The site is published in English at the root and in French (`/fr/`), Spanish
+(`/es/`) and Brazilian Portuguese (`/pt-br/`). A translated page lives at
+`src/content/docs/<locale>/<page>.md` and records the hash of the English page
+it was translated from; when that English page changes, the translation shows a
+banner saying it may be out of date. `node scripts/translations.mjs` lists the
+missing and stale pages of each language. How to translate a page is described
+in `.agents/docs/translation-glossary.md` and `.agents/docs/docs-translation.md`
+at the repository root.
+
 ## Target guides
 
 `go/internal/targets/data/docs/PODMAN.md` and
