@@ -855,11 +855,14 @@ func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
 			commandID = &id
 		}
 	}
+	decisionReceipt := entry.Role == core.ChatRoleUser &&
+		entry.IncomingMessage != nil && entry.IncomingMessage.IsDecisionResponse() &&
+		entry.MessageID != nil
 	var stableID *string
 	switch {
 	case entry.Role == core.ChatRoleMessage:
 		stableID = cloneString(entry.MessageID)
-	case entry.Role == core.ChatRoleUser && entry.MessageID != nil:
+	case decisionReceipt:
 		// A decision response keeps the message identity it carried as a
 		// received message, so its published row identity does not change
 		// shape with its new role.
@@ -873,7 +876,7 @@ func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
 	}
 	lines := make([]string, len(source))
 	for i, line := range source {
-		if entry.Role == core.ChatRoleMessage || entry.MessageID != nil {
+		if entry.Role == core.ChatRoleMessage || decisionReceipt {
 			lines[i] = line
 		} else {
 			lines[i] = TruncateBrowserLine(line)

@@ -743,6 +743,24 @@ func TestDecisionResponseReceiptAcrossSurfaces(t *testing.T) {
 	if last := longRow.Lines[len(longRow.Lines)-1]; len(last) != 5_000 {
 		t.Fatalf("long decision note truncated to %d bytes", len(last))
 	}
+	// Agent and thought entries also carry MessageID, so they must still
+	// respect the browser line truncation limit.
+	longText := strings.Repeat("a", 5_000)
+	for _, tc := range []struct {
+		name string
+		role core.ChatRole
+	}{
+		{name: "agent", role: core.ChatRoleAgent},
+		{name: "thought", role: core.ChatRoleThought},
+	} {
+		id := tc.name + "-10"
+		mat := core.ChatEntryPlain(10, tc.role, longText)
+		mat.MessageID = &id
+		got := BrowserEntry(&mat)
+		if len(got.Lines) != 1 || len(got.Lines[0]) >= len(longText) {
+			t.Fatalf("%s long line bypassed TruncateBrowserLine: len=%d", tc.name, len(got.Lines[0]))
+		}
+	}
 
 	// Web history: the same receipt, as a user row with the decision label.
 	page := core.TranscriptHistoryPage{Items: []*core.TranscriptItem{decisionItem, peerItem}, Frontier: 4}

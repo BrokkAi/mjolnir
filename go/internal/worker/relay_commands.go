@@ -1972,12 +1972,19 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 	if mailboxPromptIndex >= 0 {
 		commandID := claimable[mailboxPromptIndex].CommandID
 		if _, claimed := r.snapshot.MailboxPromptContexts[commandID]; !claimed {
-			var partition *bool
-			if r.isCodex() {
-				steerable := false
-				partition = &steerable
+			// Parent messages keep their own dedicated turn/steering semantics
+			// on Codex and never ride hidden prompt context. A pending decision
+			// response that did not steer (for example in turn_boundary mode or
+			// while a prompt was queued) rides the next prompt so it is not
+			// delayed behind that prompt.
+			var events []core.MailboxEvent
+			for _, event := range r.unleasedPendingMailboxEvents() {
+				if r.isCodex() && event.IsParentMessage() {
+					continue
+				}
+				events = append(events, core.DeepClone(event))
 			}
-			if events := r.pendingMailboxPartition(partition); len(events) > 0 {
+			if len(events) > 0 {
 				eventKeys := make([]string, 0, len(events))
 				for _, event := range events {
 					eventKeys = append(eventKeys, event.Key)

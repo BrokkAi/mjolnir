@@ -6471,6 +6471,44 @@ func TestCodexDecisionResponseDrainsViaHookWhenSteeringUnavailable(t *testing.T)
 	}
 }
 
+// In turn_boundary mode (where Codex cannot steer or use PostToolUse hooks),
+// a pending decision response rides the next queued prompt's mailbox context
+// instead of letting that prompt run without the user's answer, while a
+// parent message stays reserved for its own wake turn.
+func TestCodexTurnBoundaryPromptCarriesPendingDecisionResponse(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, nil))
+	setVerdictHarness(t, relay, core.HarnessKindCodex)
+	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeTurnBoundary)
+	supported := true
+	relay.SetSteeringSupported(&supported)
+	relay.SetAutomaticSteering(true)
+	relay.setAcpReady(true)
+	queuePrompt(t, relay, "initial-prompt", "work")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+
+	card := core.DecisionCard{DecisionID: "dec_tb", Headline: "Use cache?", Options: []core.DecisionOption{{ID: "yes", Label: "Yes", Consequence: "Faster"}}}
+	decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "yes", "ship it", 1)
+	parent := mailboxFixtureEvent("verified-parent", true)
+	submitRelay(relay, "deliver-tb-decision", core.RelayCommandDeliverMailboxEvent{Event: decision})
+	submitRelay(relay, "deliver-tb-parent", core.RelayCommandDeliverMailboxEvent{Event: parent})
+	queuePrompt(t, relay, "followup-prompt", "continue")
+
+	rtMust(relay.RecordCommandCompleted("initial-prompt", core.RelayCommandOutcomePrompt{StopReason: "EndTurn"}))
+	claims := rtMust(relay.ClaimPendingCommands(true))
+	if len(claims) != 1 || claims[0].CommandID != "followup-prompt" {
+		t.Fatalf("expected followup-prompt claim, got %#v", claims)
+	}
+	if claims[0].HiddenPromptContext == nil || !strings.Contains(*claims[0].HiddenPromptContext, "dec_tb") {
+		t.Fatalf("followup prompt missing pending decision context: %v", claims[0].HiddenPromptContext)
+	}
+	if strings.Contains(*claims[0].HiddenPromptContext, "verified-parent") {
+		t.Fatalf("parent message leaked into prompt context: %q", *claims[0].HiddenPromptContext)
+	}
+	// The decision was delivered with the prompt; the parent message stays pending.
+	rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{parent})
+}
+
 // A PostToolUse lease journaled before decision responses became
 // Codex-steerable claimed the decision with the non-parent partition.
 // Replaying it under the steerable partition rule still applies cleanly.

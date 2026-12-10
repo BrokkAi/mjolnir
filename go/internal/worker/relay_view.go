@@ -34,16 +34,18 @@ func (r *DurableRelay) drainGateSnapshot() drainGateSnapshot {
 	if drainGateAudit && r.ClosePending() && !r.SealedByClose() {
 		panic("an accepted Close must have sealed the relay")
 	}
-	hasPendingAny, hasPendingNonSteerable, hasWakingUnleased := false, false, false
+	hasPendingAny, hasPendingNonSteerable, hasWakingUnleased, hasSteerableUnleased := false, false, false, false
 	for _, event := range r.unleasedPendingMailboxEvents() {
 		hasPendingAny = true
-		if !event.IsCodexSteerable() {
+		if event.IsCodexSteerable() {
+			hasSteerableUnleased = true
+		} else {
 			hasPendingNonSteerable = true
 		}
 		if event.Wake {
 			hasWakingUnleased = true
 		}
-		if hasPendingNonSteerable && hasWakingUnleased {
+		if hasPendingNonSteerable && hasWakingUnleased && hasSteerableUnleased {
 			break
 		}
 	}
@@ -53,7 +55,7 @@ func (r *DurableRelay) drainGateSnapshot() drainGateSnapshot {
 		quiesced:               r.isQuiesced(),
 		hasActiveLease:         r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil,
 		acpStealsWakePending:   hasWakingUnleased && r.acpCanSteerMailboxWake(),
-		reserveCodexSteerable:  r.codexCanSteerMailboxWake(),
+		reserveCodexSteerable:  hasSteerableUnleased && r.codexCanSteerMailboxWake(),
 		hasPendingAny:          hasPendingAny,
 		hasPendingNonSteerable: hasPendingNonSteerable,
 	}
