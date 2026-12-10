@@ -617,6 +617,17 @@ exec "$CACHE_TEST_MKDIR" "$@"
 set -eu
 if [ "${CACHE_TEST_WAITER:-0}" = 1 ] && [ "$1" = "0.2" ]; then
     : > "$CACHE_TEST_ROOT/waiter-started"
+    count=0
+    if [ -f "$CACHE_TEST_ROOT/waiter-polls" ]; then
+        IFS= read -r count < "$CACHE_TEST_ROOT/waiter-polls"
+    fi
+    count=$((count + 1))
+    printf '%s\n' "$count" > "$CACHE_TEST_ROOT/waiter-polls"
+    # Thirty 0.2s polls represent six seconds, past the old five-second cap.
+    if [ "$count" -ge 30 ]; then
+        : > "$CACHE_TEST_ROOT/waiter-past-old-cap"
+    fi
+    exit 0
 fi
 exec "$CACHE_TEST_SLEEP" "$@"
 `
@@ -675,7 +686,8 @@ exec "$CACHE_TEST_SLEEP" "$@"
 	preparations.Add(1)
 	go func() { defer preparations.Done(); bDone <- prepare(snapshotB, second) }()
 	waitFor("waiter-started")
-	// The waiter has reached the locked refresh while the first remains gated.
+	waitFor("waiter-past-old-cap")
+	// The refresh remains gated after more than five seconds of waiter polls.
 	select {
 	case err := <-bDone:
 		t.Fatalf("the waiter finished before the refresh was released: %v", err)
