@@ -14,6 +14,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -42,7 +43,7 @@ func setupReportLines(rejected []wiretypes.RejectedRuntime) []chat.Line {
 		lines = append(lines, chat.RawLine(strings.TrimSpace(runtime.Detail)))
 		if runtime.Remediation != nil {
 			lines = append(lines, chat.LineFrom(
-				chat.StyledSpan("  Fix: ", chat.Muted()),
+				chat.StyledSpan("  "+l10n.T("Fix:")+" ", chat.Muted()),
 				chat.RawSpan(strings.TrimSpace(*runtime.Remediation)),
 			))
 		}
@@ -105,16 +106,16 @@ func renderReport(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangle, dia
 	}
 	form := &dialog.form
 	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, "Settings", chat.Title(true), !dialog.saving)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Settings"), chat.Title(true), !dialog.saving)
 	frame.RenderWidget(
 		chat.Modal().
 			WithTitle(title).
-			WithTitle(chat.StyledLine(" Detection results ", chat.Muted()).RightAligned()).
-			WithTitleBottom(chat.RawLine(" ↑/↓ scroll · PgUp/PgDn · Home/End · Esc back ")),
+			WithTitle(chat.StyledLine(" "+l10n.T("Detection results")+" ", chat.Muted()).RightAligned()).
+			WithTitleBottom(chat.RawLine(l10n.T(" ↑/↓ scroll · PgUp/PgDn · Home/End · Esc back "))),
 		popup,
 	)
 	frame.RenderWidget(
-		chat.NewParagraph(chat.RawText("Why the last Detect runtimes left each one out. Esc returns to Runtimes.")).
+		chat.NewParagraph(chat.RawText(l10n.T("Why the last Detect runtimes left each one out. Esc returns to Runtimes."))).
 			WithWrap(chat.Wrap{Trim: false}).
 			WithStyle(chat.Muted()),
 		uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), 2),

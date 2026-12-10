@@ -18,6 +18,7 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { ApiError, rawFetch } from '@/api/client';
+import { startLanguage, t, tf } from '@/l10n';
 import './terminal.css';
 
 /** One line of the stream (`server.SessionTerminalFrame`). */
@@ -159,7 +160,7 @@ function ended(message: string): void {
   shell = null;
   attempt = null;
   typed = [];
-  terminal.write(`\r\n${DIM}${message} Press Enter to start a new shell.${RESET}\r\n`);
+  terminal.write(`\r\n${DIM}${tf('%s Press Enter to start a new shell.', message)}${RESET}\r\n`);
 }
 
 async function describe(response: Response): Promise<string> {
@@ -170,13 +171,13 @@ async function describe(response: Response): Promise<string> {
   } catch {
     // Not a JSON error body; fall through to the status.
   }
-  if (response.status === 404) return 'This daemon does not serve terminals. Update Mjolnir on its machine.';
+  if (response.status === 404) return t('This daemon does not serve terminals. Update Mjolnir on its machine.');
   return text.slice(0, 300) || `HTTP ${response.status}`;
 }
 
 /** Try again after a cut or a daemon that did not answer. Each wait is longer than the last, up to five seconds. */
 function reattachLater(controller: AbortController): void {
-  if (failures === 1) terminal.write(`\r\n${DIM}Reconnecting to the daemon…${RESET}\r\n`);
+  if (failures === 1) terminal.write(`\r\n${DIM}${t('Reconnecting to the daemon…')}${RESET}\r\n`);
   const delay = REATTACH_DELAYS[Math.min(failures, REATTACH_DELAYS.length) - 1] ?? 5000;
   window.setTimeout(() => {
     if (attempt === controller) void attach();
@@ -199,7 +200,7 @@ async function attach(): Promise<void> {
   } catch (error) {
     if (controller.signal.aborted) return;
     if (error instanceof ApiError && error.status === 401) {
-      ended('You are signed out of this daemon.');
+      ended(t('You are signed out of this daemon.'));
       return;
     }
     failures += 1;
@@ -215,12 +216,12 @@ async function attach(): Promise<void> {
       reattachLater(controller);
       return;
     }
-    ended(`Could not open a terminal: ${await describe(response)}`);
+    ended(tf('Could not open a terminal: %s', await describe(response)));
     return;
   }
   if (shell?.id !== id) shell = { id, next: 0 };
   const attached = shell;
-  if (failures > 0) terminal.write(`${DIM}Reconnected.${RESET}\r\n`);
+  if (failures > 0) terminal.write(`${DIM}${t('Reconnected.')}${RESET}\r\n`);
   failures = 0;
   phase = 'attached';
   // The size may have changed while this was attaching.
@@ -257,8 +258,8 @@ async function attach(): Promise<void> {
           }
         }
         attached.next = frame.offset + bytes.length;
-        if (frame.exited !== undefined) outcome = `The shell exited${frame.exited ? ` with status ${frame.exited}` : ''}.`;
-        else if (frame.gone) outcome = 'That shell has ended.';
+        if (frame.exited !== undefined) outcome = frame.exited ? tf('The shell exited with status %d.', frame.exited) : t('The shell exited.');
+        else if (frame.gone) outcome = t('That shell has ended.');
       }
     }
   } catch {
@@ -369,5 +370,9 @@ window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', re
 
 // Leaving the page only detaches: the shell stays with its session.
 window.addEventListener('pagehide', () => attempt?.abort());
-void attach();
+// The frame speaks the window's language, which the window keeps in this
+// origin's storage; what it writes into the terminal waits for the catalog.
+void startLanguage()
+  .catch(error => console.error('The interface language could not load', error))
+  .finally(() => void attach());
 terminal.focus();
