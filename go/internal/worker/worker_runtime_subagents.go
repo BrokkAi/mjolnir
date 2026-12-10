@@ -3095,13 +3095,15 @@ func (e *SubagentEndpoint) requestKnown(requestID string) bool {
 // cannot change durable state, so even a claimed request can be withdrawn
 // and retried when the daemon stops collecting. MutatesChildState is not
 // this predicate: decision cards and handback record durable state
-// without mutating a child session. Fetch stores its copy over the same
-// destination, so retrying it only re-reads the source. The remaining
-// safe actions are reads or always-error legacy actions.
+// without mutating a child session, and a content fetch writes to the
+// caller's target, replacing any earlier copy. Only listing-mode fetch
+// is side-effect-free. The remaining safe actions are reads or
+// always-error legacy actions.
 func subagentActionHasNoSideEffect(action core.SubagentToolAction) bool {
-	switch action.(type) {
-	case core.SubagentToolActionFetch,
-		core.SubagentToolActionListProfiles,
+	switch a := action.(type) {
+	case core.SubagentToolActionFetch:
+		return a.Ls
+	case core.SubagentToolActionListProfiles,
 		core.SubagentToolActionListGithubSubscriptions,
 		core.SubagentToolActionListAgents,
 		core.SubagentToolActionListTargets,
@@ -3223,12 +3225,7 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 		*state = next
 	}
 	e.completed.SendReplace(struct{}{})
-	// A claimed side-effect-free withdrawal arms no return notice: its
-	// caller already holds a retryable answer, and nothing later surfaces
-	// for the request.
-	if !claimedSideEffectFree {
-		presence.armBlockedTool(tool, true, false)
-	}
+	presence.armBlockedTool(tool, true, false)
 	return unavailableReplyWithdrawn{seconds: seconds}, nil
 }
 

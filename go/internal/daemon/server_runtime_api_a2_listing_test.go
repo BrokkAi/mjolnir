@@ -404,7 +404,11 @@ func TestListAgentsFiltersByTargetAndLimitKeepsNewest(t *testing.T) {
 
 // A hidden child's unreadable turn rows must not fail a listing that
 // omits it, and must fail a listing that asks for it by state: the
-// prefilter, not luck, is what keeps the read away.
+// prefilter, not luck, is what keeps the turn, handback, and report
+// reads away. (The one store read a settled parked candidate can
+// still cause is the batched undelivered-outbox existence check;
+// this hidden child is stopped, so it is not even a candidate for
+// that.)
 func TestListAgentsDoesNotReadOmittedChildrenFromTheStore(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
@@ -440,6 +444,55 @@ func TestListAgentsDoesNotReadOmittedChildrenFromTheStore(t *testing.T) {
 	}
 }
 
+// The recent-messages list behind mailbox annotation is windowed to the
+// 64 newest parent messages across all children. A settled parked
+// child's undelivered message must keep it listed even when newer
+// messages to other children have pushed it out of that window.
+func TestListAgentsKeepsAParkedChildWhoseUndeliveredMessageFellOutOfTheRecentWindow(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	base, err := store.LoadSubagent("child-1")
+	if err != nil || base == nil {
+		t.Fatalf("load child-1: %v, %v", base, err)
+	}
+	listingWorkerChild(t, *base, "parked-old", core.SessionStateParked, "podman", nil)
+	enqueue := func(key, target string) {
+		t.Helper()
+		event := core.MailboxEvent{Key: key, Source: "parent", Wake: true, CreatedAtMs: 123, Body: core.MailboxEventBodyParentMessage{Text: "wake up"}}
+		data, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.EnqueueMailboxEvent(event.Key, target, string(data), true, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueue("subagent-message-req-parked-old", "parked-old")
+	for index := 0; index < 70; index++ {
+		enqueue(fmt.Sprintf("subagent-message-req-newer-%02d", index), "child-1")
+	}
+	connection, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := connection.Close(); err != nil {
+			t.Errorf("close store connection: %v", err)
+		}
+	}()
+	if _, err := connection.Exec(`UPDATE mailbox_outbox SET created_at = '2020-01-01T00:00:00Z'
+         WHERE event_key = 'subagent-message-req-parked-old'`); err != nil {
+		t.Fatal(err)
+	}
+	projection := listingProjection(t, 5)
+
+	_, agents, omitted := parseListing(t, runListing(t, projection, core.SubagentToolActionListAgents{}))
+	listingWantIDs(t, agents, "child-1", "parked-old")
+	listingOmitted(t, omitted, "parked", 0)
+}
+
 func TestListAgentsReportsTitleWorktreeHeadActivityAndQueuedMessages(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
@@ -461,6 +514,7 @@ func TestListAgentsReportsTitleWorktreeHeadActivityAndQueuedMessages(t *testing.
 		}
 	})
 	listingWorkerChild(t, *base, "plain-1", core.SessionStateRunning, "podman", nil)
+	listingWorkerChild(t, *base, "borrowed-1", core.SessionStateRunning, "podman", nil)
 	conversation := core.MaterializedSessionEmpty("rich-1")
 	conversation.AppliedEventOrdinal = 9
 	conversation.AppliedEventDigest = fmt.Sprintf("%064x", 9)
@@ -472,6 +526,20 @@ func TestListAgentsReportsTitleWorktreeHeadActivityAndQueuedMessages(t *testing.
 		t.Fatal(err)
 	}
 	projection := listingProjection(t, 97)
+	parentRecord, found := projection.Records.Get("parent-1")
+	if !found {
+		t.Fatal("parent-1 record missing from projection")
+	}
+	parentRecord.ManagedWorktree = &core.ManagedWorktree{
+		Kind:                   core.ManagedCheckoutKindWorktree,
+		SourceProjectDirectory: "/src/repo/sub",
+		SourceRepository:       "/src/repo",
+		WorktreeRoot:           "/src/repo/.mj/worktrees/parent-1",
+		Branch:                 "mj/parent-1",
+		Target:                 core.ManagedWorktreeTargetLocal{},
+	}
+	projection.Records.Insert("parent-1", parentRecord)
+	projection.EnvironmentOwners.Insert("borrowed-1", "parent-1")
 	view := operationalView("rich-1", readyViewOperational(t, "model-x"))
 	view.Connected = true
 	activity := int64(424242)
@@ -483,7 +551,7 @@ func TestListAgentsReportsTitleWorktreeHeadActivityAndQueuedMessages(t *testing.
 	projection.Sessions.Insert("rich-1", view)
 
 	top, agents, _ := parseListing(t, runListing(t, projection, core.SubagentToolActionListAgents{}))
-	listingWantIDs(t, agents, "child-1", "rich-1", "plain-1")
+	listingWantIDs(t, agents, "child-1", "rich-1", "plain-1", "borrowed-1")
 	rich := agents[1]
 	if got, _ := rich.Get("title"); got != "Audit the lockfile" {
 		t.Fatalf("rich-1 title = %#v", got)
@@ -528,6 +596,19 @@ func TestListAgentsReportsTitleWorktreeHeadActivityAndQueuedMessages(t *testing.
 	}
 	if got, found := plain.Get("last_activity_at_ms"); !found || got != nil {
 		t.Fatalf("plain-1 last_activity_at_ms = %#v (found %t), want explicit null", got, found)
+	}
+	// A borrowed worker owns no checkout: it works in its environment
+	// owner's worktree, so that is what its entry must report.
+	borrowedWorktree, _ := agents[3].Get("worktree")
+	borrowedObject, ok := borrowedWorktree.(jsonvalue.Object)
+	if !ok {
+		t.Fatalf("borrowed-1 worktree = %#v", borrowedWorktree)
+	}
+	if got, _ := borrowedObject.Get("root"); got != "/src/repo/.mj/worktrees/parent-1/sub" {
+		t.Fatalf("borrowed-1 worktree.root = %#v, want the parent's checkout directory", got)
+	}
+	if got, _ := borrowedObject.Get("branch"); got != "mj/parent-1" {
+		t.Fatalf("borrowed-1 worktree.branch = %#v, want the parent's branch", got)
 	}
 	if got, _ := top.Get("projection_revision"); got != int64(97) {
 		t.Fatalf("projection_revision = %#v, want 97", got)

@@ -370,8 +370,9 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 //
 // By default the listing omits children already stopped and children
 // settled into their park with nothing undelivered to them, counted in
-// the top-level `omitted`, without reading those children's turns: a
-// parent with a long history lists its living children quickly. Target
+// the top-level `omitted`, without reading those children's turns,
+// handbacks, or reports: a parent with a long history lists its living
+// children quickly. Target
 // and limit narrow further before any per-child read. An explicit state
 // filter disables the default hiding and filters the computed entries
 // instead; include_parked shows settled parked children. Children
@@ -396,9 +397,11 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	}
 	var projectionPtr *wiretypes.RuntimeProjection
 	activeChildren := map[string]int{}
+	var checkoutState *core.StateState
 	if hasProjection {
 		projectionPtr = &projection
 		activeChildren = liveDirectChildren(projectionPtr)
+		checkoutState = &core.StateState{Sessions: projection.Records, EnvironmentOwners: projection.EnvironmentOwners}
 	}
 	nowMs := uint64(max(core.EpochMillis(), 0))
 	pendingSpawns, err := pendingSpawnEntries(ctx, parentSessionID, snapshot)
@@ -430,22 +433,22 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	if snapshot != nil {
 		inputs = inputProgressFromSnapshot(snapshot)
 	}
-	undelivered := map[string]bool{}
-	for _, message := range messages {
-		if !message.Accepted && message.Failure == nil {
-			undelivered[message.TargetSessionID] = true
-		}
-	}
-	// Visibility is decided here, from in-memory state alone, before
-	// any per-child store read: the record and park life the daemon
-	// already holds, plus the mailbox and queue facts above. A settled
-	// parked child with an undelivered message or a queued input stays
-	// listed: work is coming to it.
+	// Visibility is decided here from the record and park life the daemon
+	// already holds, plus the parent's queue snapshot above, before any
+	// child's turns, handbacks, or reports are read. A settled parked
+	// child with a queued input stays listed, and one with an
+	// undelivered mailbox event stays listed as well: work is coming
+	// to it. The mailbox check runs after this loop, batched over only
+	// the settled parked candidates, because the recent-messages list
+	// above is windowed and must not decide it.
 	stateFilter := len(action.State) > 0
 	var omittedStopped, omittedParked, omittedFiltered, omittedLimit int
 	type listCandidate struct {
 		detail store.SubagentListingDetails
 		record *core.SessionRecord
+		// parked marks a settled parked child whose hiding depends on
+		// the batched undelivered-outbox check after this loop.
+		parked bool
 	}
 	candidates := make([]listCandidate, 0, len(details))
 	for index := range details {
@@ -477,13 +480,37 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 					_, life = childParkView(*record, false, a.exports.CloseIsRequested(childID))
 				}
 				_, queuePending := inputs.pending[childID]
-				if life == core.ChildLifeParked && !undelivered[childID] && !queuePending {
-					omittedParked++
+				if life == core.ChildLifeParked && !queuePending {
+					candidates = append(candidates, listCandidate{detail: *detail, record: record, parked: true})
 					continue
 				}
 			}
 		}
 		candidates = append(candidates, listCandidate{detail: *detail, record: record})
+	}
+	parkedIDs := make([]string, 0)
+	for _, cand := range candidates {
+		if cand.parked {
+			parkedIDs = append(parkedIDs, cand.detail.Relation.ChildSessionID)
+		}
+	}
+	if len(parkedIDs) > 0 {
+		undelivered, err := apiBlocking(ctx, "check undelivered mailbox events for parked children", func() (map[string]bool, error) {
+			return store.SessionsWithUndeliveredMailboxEvents(parkedIDs)
+		})
+		if err != nil {
+			return nil, err
+		}
+		keptCandidates := make([]listCandidate, 0, len(candidates))
+		for _, cand := range candidates {
+			if cand.parked && !undelivered[cand.detail.Relation.ChildSessionID] {
+				omittedParked++
+				continue
+			}
+			cand.parked = false
+			keptCandidates = append(keptCandidates, cand)
+		}
+		candidates = keptCandidates
 	}
 	if !stateFilter && action.Limit != nil && len(candidates) > *action.Limit {
 		omittedLimit += len(candidates) - *action.Limit
@@ -577,7 +604,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		}
 		if record != nil {
 			entry.Set("title", record.ListedTitle())
-			entry.Set("worktree", listedWorktree(record))
+			entry.Set("worktree", listedWorktree(record, checkoutState))
 		}
 		if relation.Orchestrator && hasProjection && progress.ReportDir != nil {
 			if owner, found := projection.EnvironmentOwners.Get(relation.ChildSessionID); found && owner == relation.ChildSessionID {
@@ -682,27 +709,52 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 }
 
 // The `worktree` object of a list_agents entry: where the child's work
-// lives and, for a managed worktree, the branch it owns. Read from the
-// session record alone, so listing never resolves a layout per child.
-func listedWorktree(record *core.SessionRecord) any {
-	root := ""
-	var branch *string
+// lives and, for a managed worktree, the branch it owns. A borrowed
+// worker works in its environment owner's checkout, so the owner's
+// record supplies both; only a session with no owner binding in the
+// projection falls back to its own record. Reading the projection
+// keeps listing from resolving a layout per child.
+func listedWorktree(record *core.SessionRecord, state *core.StateState) any {
+	entry := func(root string, branch *string) any {
+		return jsonvalue.Object{
+			{Key: "root", Value: root},
+			{Key: "branch", Value: optionalValue(branch)},
+		}
+	}
+	if state != nil {
+		if checkout, err := state.CheckoutForRecord(record.ID, record); err == nil {
+			effective := checkout.Effective()
+			if managed, ok := effective.(core.CheckoutManagedWorktree); ok && managed.Worktree != nil {
+				root := ""
+				if dir, found := effective.ProjectDirectory(); found {
+					root = dir
+				} else if dir, ok := managed.Worktree.CheckoutDirectory(); ok {
+					root = dir
+				} else {
+					root = managed.Worktree.WorktreeRoot
+				}
+				branch := managed.Worktree.Branch
+				return entry(root, &branch)
+			}
+			if dir, found := effective.ProjectDirectory(); found {
+				return entry(dir, nil)
+			}
+		}
+	}
 	if managed := record.ManagedWorktree; managed != nil {
+		root := ""
 		if dir, ok := managed.CheckoutDirectory(); ok {
 			root = dir
 		} else {
 			root = managed.WorktreeRoot
 		}
-		branch = &managed.Branch
-	} else if record.ProjectDirectory != nil {
-		root = *record.ProjectDirectory
-	} else {
-		root = core.ContainerWorkspaceRoot(record.ContainerWorkspace)
+		branch := managed.Branch
+		return entry(root, &branch)
 	}
-	return jsonvalue.Object{
-		{Key: "root", Value: root},
-		{Key: "branch", Value: optionalValue(branch)},
+	if record.ProjectDirectory != nil {
+		return entry(*record.ProjectDirectory, nil)
 	}
+	return entry(core.ContainerWorkspaceRoot(record.ContainerWorkspace), nil)
 }
 
 // The `head` object of a list_agents entry: the commit and branch the
