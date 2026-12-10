@@ -124,11 +124,11 @@ func databaseWriterRun[T any](w *DatabaseWriter, label string, conn *Connection,
 				return (a == nil) == (b == nil) && (a == nil || (a.State == b.State && a.Archived == b.Archived && a.LastProfile == b.LastProfile && reflect.DeepEqual(a.LastError, b.LastError)))
 			}) {
 				NotifyMailboxTargetChanged(id)
-				if record != nil && (record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected || record.State == core.SessionStateProvisioning || record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked) {
-					old := previous.State.Sessions.GetShared(id)
-					if old == nil || old.State != record.State {
-						NotifySubagentQuestionsChanged()
-					}
+				old := previous.State.Sessions.GetShared(id)
+				stateChanged := (old == nil) != (record == nil) || (old != nil && old.State != record.State)
+				if stateChanged && ((record != nil && (record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected || record.State == core.SessionStateProvisioning || record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked)) ||
+					next.State.Subagents.GetShared(id) != nil || previous.State.Subagents.GetShared(id) != nil) {
+					NotifySubagentQuestionsChanged()
 				}
 			}
 			for id := range previous.State.CloseKinds.Changes(next.State.CloseKinds, func(a, b *core.CloseKind) bool {

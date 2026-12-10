@@ -380,8 +380,7 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 			startup()
 		}
 		if questions {
-			_, workErr, taskErr := mailboxBlocking(ctx, store.ReconcilePendingSubagentQuestions)
-			if err := errors.Join(workErr, taskErr); err != nil && ctx.Err() == nil && stop.Err() == nil {
+			if err := reconcileSubagentQuestions(ctx); err != nil && ctx.Err() == nil && stop.Err() == nil {
 				slog.Warn("child question reconciliation failed", "error", err)
 				state.mailboxWake.scheduleRetry(workerSweep, true, false)
 			}
@@ -489,36 +488,40 @@ func mailboxBlocking[T any](ctx context.Context, work func() (T, error)) (T, err
 	return result.value, result.err, joinErr
 }
 
+func reconcileSubagentQuestions(ctx context.Context) error {
+	var errs []error
+	prunedStoppedChildren, workErr, taskErr := mailboxBlocking(ctx, store.PrunePendingMessagesForStoppedChildren)
+	if taskErr != nil {
+		errs = append(errs, fmt.Errorf("stopped child message cleanup task failed: %w", taskErr))
+	} else if workErr != nil {
+		errs = append(errs, workErr)
+	} else if prunedStoppedChildren > 0 {
+		slog.Info("removed pending mailbox messages for stopped children", "count", prunedStoppedChildren)
+	}
+	prunedStaleQuestions, workErr, taskErr := mailboxBlocking(ctx, store.PruneStaleSubagentQuestions)
+	if taskErr != nil {
+		errs = append(errs, fmt.Errorf("stale child question cleanup task failed: %w", taskErr))
+	} else if workErr != nil {
+		errs = append(errs, workErr)
+	} else if prunedStaleQuestions > 0 {
+		slog.Info("removed pending questions whose child can no longer receive an answer", "count", prunedStaleQuestions)
+	}
+	if _, workErr, taskErr := mailboxBlocking(ctx, store.ReconcilePendingSubagentQuestions); taskErr != nil {
+		errs = append(errs, fmt.Errorf("child question reconciliation task failed: %w", taskErr))
+	} else if workErr != nil {
+		errs = append(errs, workErr)
+	}
+	return errors.Join(errs...)
+}
+
 func reconcileDurableState(ctx context.Context, state *RuntimeState, stop context.Context) error {
 	if _, workErr, taskErr := mailboxBlocking(ctx, store.PrunePendingGithubNoticesForArchivedPrimaries); taskErr != nil {
 		return fmt.Errorf("archived primary notice cleanup task failed: %w", taskErr)
 	} else if workErr != nil {
 		return workErr
 	}
-	if _, workErr, taskErr := mailboxBlocking(ctx, store.ReconcilePendingSubagentQuestions); taskErr != nil {
-		return fmt.Errorf("child question reconciliation task failed: %w", taskErr)
-	} else if workErr != nil {
-		return workErr
-	}
-	prunedStoppedChildren, workErr, taskErr := mailboxBlocking(ctx, store.PrunePendingMessagesForStoppedChildren)
-	if taskErr != nil {
-		return fmt.Errorf("stopped child message cleanup task failed: %w", taskErr)
-	}
-	if workErr != nil {
-		return workErr
-	}
-	if prunedStoppedChildren > 0 {
-		slog.Info("removed pending mailbox messages for stopped children", "count", prunedStoppedChildren)
-	}
-	prunedStaleQuestions, workErr, taskErr := mailboxBlocking(ctx, store.PruneStaleSubagentQuestions)
-	if taskErr != nil {
-		return fmt.Errorf("stale child question cleanup task failed: %w", taskErr)
-	}
-	if workErr != nil {
-		return workErr
-	}
-	if prunedStaleQuestions > 0 {
-		slog.Info("removed pending questions whose child can no longer receive an answer", "count", prunedStaleQuestions)
+	if err := reconcileSubagentQuestions(ctx); err != nil {
+		return err
 	}
 	// Rebuild reports left by the previous daemon before processing wakes.
 	// A parent needs a look when a child's stored inputs changed since the

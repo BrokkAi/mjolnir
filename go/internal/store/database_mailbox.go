@@ -769,13 +769,23 @@ const archivedPrimaryGithubNoticePredicate = `accepted_at IS NULL
         WHERE s.archived=1 AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id=s.session_id))`
 
 func prunePendingGithubNoticesForArchivedPrimariesWith(tx Queryer, sessionID *string) (int, error) {
-	query := `DELETE FROM mailbox_outbox WHERE ` + archivedPrimaryGithubNoticePredicate
-	var args []any
+	deleteWhere := archivedPrimaryGithubNoticePredicate
+	var deleteArgs []any
+	updateWhere := archivedPrimaryGithubNoticePredicate
+	updateArgs := []any{core.FormatChronoRFC3339(time.Now()), MailboxClearedReason}
 	if sessionID != nil {
-		query += ` AND target_session_id=?1`
-		args = append(args, *sessionID)
+		deleteWhere += ` AND target_session_id=?1`
+		deleteArgs = append(deleteArgs, *sessionID)
+		updateWhere += ` AND target_session_id=?3`
+		updateArgs = append(updateArgs, *sessionID)
 	}
-	count, err := changedRows(tx.Exec(query, args...))
+	if _, err := tx.Exec(`DELETE FROM mailbox_delivery_attempts WHERE event_key IN (SELECT event_key FROM mailbox_outbox WHERE `+deleteWhere+`)`, deleteArgs...); err != nil {
+		return 0, err
+	}
+	// Mark notices cleared rather than deleting them so they leave the pending
+	// partial index while preserving event_key deduplication across overlapping
+	// GitHub feed reads if the primary is later unarchived.
+	count, err := changedRows(tx.Exec(`UPDATE mailbox_outbox SET accepted_at=?1, failure=?2 WHERE `+updateWhere, updateArgs...))
 	return int(count), err
 }
 

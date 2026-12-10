@@ -440,6 +440,9 @@ func TestMailboxDeliveryStartupMaintenanceDoesNotRepeatWhenIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	if _, err := conn.Exec("PRAGMA busy_timeout = 5000"); err != nil {
+		t.Fatal(err)
+	}
 	insert := func(key string) {
 		t.Helper()
 		if _, err := conn.Exec(`INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,'archived-primary','{"body":{"type":"github_comment"}}',0,0,'now')`, key); err != nil {
@@ -449,7 +452,7 @@ func TestMailboxDeliveryStartupMaintenanceDoesNotRepeatWhenIdle(t *testing.T) {
 	count := func(key string) int {
 		t.Helper()
 		var n int
-		if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key=?1", key).Scan(&n); err != nil {
+		if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key=?1 AND accepted_at IS NULL", key).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n

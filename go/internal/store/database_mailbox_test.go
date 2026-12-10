@@ -2331,10 +2331,14 @@ func TestArchivePrimaryPrunesOnlyPendingGithubNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key='pending'").Scan(&count); err != nil || count != 0 {
+	if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key='pending' AND accepted_at IS NULL").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("pending count=%d err=%v", count, err)
 	}
-	if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key IN ('history','message')").Scan(&count); err != nil || count != 2 {
+	var failure string
+	if err := conn.QueryRow("SELECT failure FROM mailbox_outbox WHERE event_key='pending'").Scan(&failure); err != nil || failure != MailboxClearedReason {
+		t.Fatalf("pending failure=%q err=%v, want %q", failure, err, MailboxClearedReason)
+	}
+	if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE (event_key='history' AND accepted_at='now' AND failure IS NULL) OR (event_key='message' AND accepted_at IS NULL)").Scan(&count); err != nil || count != 2 {
 		t.Fatalf("retained count=%d err=%v", count, err)
 	}
 }
@@ -2599,6 +2603,28 @@ func TestArchivedPrimaryQueryFollowsWithoutNoticeAndTimelineWakesTarget(t *testi
 	mailboxTestMust(t, conn.QueryRow("SELECT timeline_at FROM github_watch_items WHERE owner='acme' AND repo='repo' AND number=99").Scan(&timelineAt))
 	if watchCount != 1 || timelineAt != "2026-01-02T00:00:00Z" {
 		t.Fatalf("watchCount=%d timelineAt=%s, want 1 and 2026-01-02T00:00:00Z", watchCount, timelineAt)
+	}
+	// Unarchiving and replaying item 99 (matched while archived) or item 98
+	// (cleared on archive) must not re-enqueue either query-match notice.
+	mailboxTestExec(t, conn, "UPDATE sessions SET archived=0 WHERE session_id=?1", archived.ID)
+	replayed, err := deliverQueryMatch(conn, sub, item)
+	mailboxTestMust(t, err)
+	if replayed {
+		t.Fatal("replayed query match after unarchive should remain deduplicated")
+	}
+	item98 := *item
+	item98.Number = 98
+	enqueued98, err := deliverQueryMatch(conn, sub, &item98)
+	mailboxTestMust(t, err)
+	if !enqueued98 {
+		t.Fatal("expected initial query match while unarchived")
+	}
+	mailboxTestMust(t, setSessionArchivedTo(path, archived.ID, true))
+	mailboxTestMust(t, setSessionArchivedTo(path, archived.ID, false))
+	replayed98, err := deliverQueryMatch(conn, sub, &item98)
+	mailboxTestMust(t, err)
+	if replayed98 {
+		t.Fatal("archived query match should remain deduplicated after unarchive")
 	}
 
 	// Timeline commit must emit a targeted wake for the live subscriber only.

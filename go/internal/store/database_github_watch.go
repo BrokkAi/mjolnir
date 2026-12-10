@@ -350,44 +350,30 @@ func deliverQueryMatch(tx Queryer, subscription *GithubQuerySubscription, item *
 	if err != nil {
 		return false, err
 	}
-	enqueued, err := enqueueGithubEvent(tx, key, subscription.SessionID, event, true)
+	enqueued, inserted, err := enqueueGithubEventWithDedup(tx, key, subscription.SessionID, event, true)
 	if err != nil {
 		return false, err
 	}
-	// Only register on the first report (or when notice insertion was suppressed
-	// solely because the target is an archived primary) and when no existing
-	// watch already covers item.UpdatedAt, so re-reads never rewind cursors.
-	if subscription.Follow {
-		var shouldFollow bool
-		if err := tx.QueryRow(`SELECT (?1 OR EXISTS (
-                SELECT 1 FROM sessions s
-                WHERE s.session_id = ?2 AND s.archived = 1
-                  AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id = s.session_id)
-            )) AND NOT EXISTS (
-                SELECT 1 FROM github_watch_subscriptions
-                WHERE owner = ?3 AND repo = ?4 AND number = ?5 AND session_id = ?2
-                  AND julianday(subscribed_at) <= julianday(?6)
-            )`, enqueued, subscription.SessionID, subscription.Owner, subscription.Repo, item.Number, item.UpdatedAt).Scan(&shouldFollow); err != nil {
+	// Only the first report registers (including when cleared immediately for
+	// an archived primary): registering again on a re-read would rewind the
+	// item's timeline cursors to the item's `updated_at`.
+	if inserted && subscription.Follow {
+		// From the state that matched, so a comment after it is not missed.
+		if err := registerGithubWatch(tx, &GithubWatchRegistration{
+			Owner:        subscription.Owner,
+			Repo:         subscription.Repo,
+			Number:       item.Number,
+			SessionID:    subscription.SessionID,
+			ClearOrdinal: 0,
+			Role:         GithubSubscriptionRoleParticipant,
+			SubscribedAt: item.UpdatedAt,
+			Kind:         item.Kind,
+			Title:        item.Title,
+			URL:          item.URL,
+			CreatedAt:    item.CreatedAt,
+			SelfAction:   nil,
+		}); err != nil {
 			return false, err
-		}
-		if shouldFollow {
-			// From the state that matched, so a comment after it is not missed.
-			if err := registerGithubWatch(tx, &GithubWatchRegistration{
-				Owner:        subscription.Owner,
-				Repo:         subscription.Repo,
-				Number:       item.Number,
-				SessionID:    subscription.SessionID,
-				ClearOrdinal: 0,
-				Role:         GithubSubscriptionRoleParticipant,
-				SubscribedAt: item.UpdatedAt,
-				Kind:         item.Kind,
-				Title:        item.Title,
-				URL:          item.URL,
-				CreatedAt:    item.CreatedAt,
-				SelfAction:   nil,
-			}); err != nil {
-				return false, err
-			}
 		}
 	}
 	return enqueued, nil
@@ -625,26 +611,48 @@ func LoadGithubSeenItems(owner string, repo string) ([]GithubSeenItem, error) {
 	return items, rows.Err()
 }
 
-// enqueueGithubEvent is whether a row was stored. A key already present, an
-// archived primary session, and a target that is gone store nothing.
-func enqueueGithubEvent(tx Queryer, key string, target string, json string, wake bool) (bool, error) {
-	result, err := tx.Exec(`INSERT INTO mailbox_outbox(event_key, target_session_id, event_json, wake, unpark, created_at)
-         SELECT ?1, ?2, ?3, ?4, 0, ?5
-         WHERE NOT EXISTS (
-             SELECT 1 FROM sessions s
-             WHERE s.session_id = ?2 AND s.archived = 1
-               AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id = s.session_id)
-         )
+// enqueueGithubEvent reports whether a pending row was stored for delivery.
+func enqueueGithubEvent(tx Queryer, key string, target string, eventJSON string, wake bool) (bool, error) {
+	enqueued, _, err := enqueueGithubEventWithDedup(tx, key, target, eventJSON, wake)
+	return enqueued, err
+}
+
+// enqueueGithubEventWithDedup records a newly seen GitHub event key; archived
+// primary targets receive an immediately cleared tombstone (enqueued=false,
+// inserted=true on first sighting) so pending queues stay empty while event_key
+// deduplication and query auto-follow stay intact across unarchive.
+func enqueueGithubEventWithDedup(tx Queryer, key string, target string, eventJSON string, wake bool) (bool, bool, error) {
+	var archivedPrimary bool
+	if err := tx.QueryRow(`SELECT EXISTS (
+         SELECT 1 FROM sessions s
+         WHERE s.session_id = ?1 AND s.archived = 1
+           AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id = s.session_id)
+     )`, target).Scan(&archivedPrimary); err != nil {
+		return false, false, err
+	}
+	now := core.FormatChronoRFC3339(time.Now())
+	var acceptedAt, failure *string
+	if archivedPrimary {
+		cleared := MailboxClearedReason
+		acceptedAt = &now
+		failure = &cleared
+	}
+	result, err := tx.Exec(`INSERT INTO mailbox_outbox(event_key, target_session_id, event_json, wake, unpark, created_at, accepted_at, failure)
+         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7)
          ON CONFLICT(event_key) DO NOTHING`,
-		key, target, json, wake, core.FormatChronoRFC3339(time.Now()))
+		key, target, eventJSON, wake, now, acceptedAt, failure)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	changed, err := result.RowsAffected()
-	if err == nil && changed > 0 {
-		recordTxMailboxTarget(tx, target)
+	if err != nil || changed == 0 {
+		return false, false, err
 	}
-	return changed > 0, err
+	if archivedPrimary {
+		return false, true, nil
+	}
+	recordTxMailboxTarget(tx, target)
+	return true, true, nil
 }
 
 func githubMailboxEventJSON(key string, body core.MailboxEventBody, wake bool, timestamp string) (string, error) {
