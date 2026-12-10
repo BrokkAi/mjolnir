@@ -139,3 +139,28 @@ func (l *FileLock) Drop() {
 		slog.Warn("could not release file lock", "error", err)
 	}
 }
+
+// Close releases the lock if still held and closes its file, so the
+// descriptor does not wait for a finalizer. Closing twice is harmless.
+func (l *FileLock) Close() error {
+	if l.file == nil {
+		return nil
+	}
+	file := l.file
+	l.file = nil
+	return errors.Join(fileUnlock(file), file.Close())
+}
+
+// AcquireFileLockPathCancellable acquires a path's exclusive lock, creating
+// the file if needed, checking cancellation between attempts.
+func AcquireFileLockPathCancellable(path string, cancelled func() bool) (*FileLock, error) {
+	file, err := openLockFile(path)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := AcquireFileLockCancellable(file, cancelled)
+	if err != nil {
+		_ = file.Close()
+	}
+	return lock, err
+}

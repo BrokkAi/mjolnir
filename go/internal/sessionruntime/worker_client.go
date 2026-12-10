@@ -148,6 +148,9 @@ func drainProxyStderr(ctx context.Context, errors targets.ProxyReader, purpose s
 // actor, the lease holder it was handed to, or the task that opened it. Its
 // calls are strictly sequential, so it holds no lock.
 type RelayClient struct {
+	// ended closes when the proxy child exits, which is how a worker-side
+	// disconnect reaches the daemon. Close does not clear it.
+	ended    <-chan struct{}
 	bulkSpec *core.CommandSpec
 	child    *targets.ProxyChild
 	input    targets.ProxyWriter

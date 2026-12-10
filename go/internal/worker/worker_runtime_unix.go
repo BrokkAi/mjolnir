@@ -5233,6 +5233,9 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 			}
 		}
 	}()
+	// Tell the relay proxy to stop before disconnect cleanup waits on a
+	// daemon-held workspace edit lock. Nothing below writes to stream.
+	_ = stream.Close()
 	// An aborted Rust task is dropped at an await inside the serving loop,
 	// so the cleanup below never runs for it.
 	if err := ctx.Err(); err != nil {
@@ -5249,7 +5252,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 			return fmt.Errorf("live sync cleanup task stopped: %w", err)
 		}
 	}
-	cleanupResult := releaseCheckpointBarriers(relay, dispatchWake, checkpointBarriers)
+	cleanupResult := releaseCheckpointBarriers(ctx, relay, dispatchWake, checkpointBarriers)
 	var outcome error
 	switch {
 	case servingResult == nil:

@@ -1,0 +1,227 @@
+//go:build unix
+
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/workerbin"
+)
+
+func waitWorkspaceProcess(t *testing.T, marker string) int {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		if data, err := os.ReadFile(marker); err == nil {
+			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return pid
+		}
+		select {
+		case <-deadline:
+			t.Fatal("subprocess never started")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func assertWorkspaceProcessReaped(t *testing.T, pid int) {
+	t.Helper()
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("subprocess %d still exists: %v", pid, err)
+	}
+}
+
+func TestWorkspaceUploadLossAbortsAndReapsTransfer(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ready")
+	destination := filepath.Join(dir, "destination")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(context.Canceled)
+	var cancelled atomic.Bool
+	reader, writer := io.Pipe()
+	abort := func() { _ = reader.Close(); _ = writer.Close() }
+	defer abort()
+	command := core.NewCommandSpec("sh", []string{"-c", `echo $$ > "$1"; sleep 300; echo published > "$2"`, "sh", marker, destination})
+	transfer := core.SpawnBlockingIn(context.Background(), func() async.Result[workspaceTransfer] {
+		output, err := core.NewCancellableProcessExecutor(&cancelled).WithCancellation(ctx).ExecuteWithAbortableStdin(&command, reader, abort)
+		return async.Result[workspaceTransfer]{Value: workspaceTransfer{output: output}, Err: err}
+	})
+	pid := waitWorkspaceProcess(t, marker)
+	done := make(chan error, 1)
+	go func() {
+		_, err := awaitWorkspaceTransfer(transfer, ctx, func() bool { return errors.Is(context.Cause(ctx), controller.ErrWorkspaceLeaseLost) }, &cancelled, abort)
+		done <- err
+	}()
+	cancel(controller.ErrWorkspaceLeaseLost)
+	select {
+	case err := <-done:
+		if !errors.Is(err, controller.ErrWorkspaceLeaseLost) {
+			t.Fatalf("wrong error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("upload did not stop")
+	}
+	assertWorkspaceProcessReaped(t, pid)
+	if _, err := os.Stat(destination); !os.IsNotExist(err) {
+		t.Fatalf("destination was published: %v", err)
+	}
+}
+
+func TestWorkspaceRepairLossStopsCurrentAndLaterCommands(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ready")
+	later := filepath.Join(dir, "later")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(context.Canceled)
+	executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
+	command := core.NewCommandSpec("sh", []string{"-c", `echo $$ > "$1"; exec sleep 300`, "sh", marker})
+	next := core.NewCommandSpec("sh", []string{"-c", `echo started > "$1"`, "sh", later})
+	done := make(chan error, 1)
+	go func() {
+		_, err := executor.Execute(&command)
+		if err == nil {
+			done <- fmt.Errorf("blocked command succeeded")
+			return
+		}
+		_, err = executor.Execute(&next)
+		if err == nil {
+			done <- fmt.Errorf("later command succeeded")
+			return
+		}
+		done <- nil
+	}()
+	pid := waitWorkspaceProcess(t, marker)
+	cancel(controller.ErrWorkspaceLeaseLost)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("repair did not stop")
+	}
+	assertWorkspaceProcessReaped(t, pid)
+	if _, err := os.Stat(later); !os.IsNotExist(err) {
+		t.Fatalf("later command ran: %v", err)
+	}
+}
+
+func TestWorkspaceFramedUploadDisconnectCleansBeforeExit(t *testing.T) {
+	const childRoot = "MJ_TEST_FRAMED_WRITER_ROOT"
+	if root := os.Getenv(childRoot); root != "" {
+		os.Args = []string{"hel", "worker", "write-file", "--root", root, "--path", "destination", "--framed"}
+		status := workerbin.Main()
+		if status == 0 {
+			t.Fatal("truncated frame succeeded")
+		}
+		if err := os.WriteFile(filepath.Join(root, "exited"), []byte(fmt.Sprintf("exit=%d", status)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	root := t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := core.NewCommandSpec(executable, []string{"-test.run=^TestWorkspaceFramedUploadDisconnectCleansBeforeExit$"}).WithKeepStdinOpen()
+	command.Env = map[string]string{childRoot: root}
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(context.Canceled)
+	reader, writer := io.Pipe()
+	abort := func() { _ = reader.Close(); _ = writer.Close() }
+	defer abort()
+	var cancelled atomic.Bool
+	transfer := core.SpawnBlockingIn(context.Background(), func() async.Result[workspaceTransfer] {
+		output, err := core.NewCancellableProcessExecutor(&cancelled).WithCancellation(ctx).ExecuteWithAbortableStdin(&command, core.NewFramedUploadEncoder(reader), abort)
+		return async.Result[workspaceTransfer]{Value: workspaceTransfer{output: output}, Err: err}
+	})
+	written := make(chan error, 1)
+	go func() { _, err := writer.Write(bytes.Repeat([]byte("x"), 128*1024)); written <- err }()
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("body did not reach helper")
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := awaitWorkspaceTransfer(transfer, ctx, func() bool { return errors.Is(context.Cause(ctx), controller.ErrWorkspaceLeaseLost) }, &cancelled, abort)
+		done <- err
+	}()
+	cancel(controller.ErrWorkspaceLeaseLost)
+	select {
+	case err := <-done:
+		if !errors.Is(err, controller.ErrWorkspaceLeaseLost) {
+			t.Fatalf("wrong error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("helper did not exit after stdin closed")
+	}
+	marker, err := os.ReadFile(filepath.Join(root, "exited"))
+	if err != nil || !strings.Contains(string(marker), "exit=1") {
+		t.Fatalf("helper did not cleanly observe EOF: %s %v", marker, err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "exited" {
+		t.Fatalf("destination or temp remains: %v %v", entries, err)
+	}
+}
+
+func TestWorkspaceFramedUploadReadErrorCleansBeforeExit(t *testing.T) {
+	root := t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := core.NewCommandSpec(executable, []string{"-test.run=^TestWorkspaceFramedUploadDisconnectCleansBeforeExit$"}).WithKeepStdinOpen()
+	command.Env = map[string]string{"MJ_TEST_FRAMED_WRITER_ROOT": root}
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := core.NewCancellableProcessExecutor(new(atomic.Bool)).ExecuteWithAbortableStdin(&command, core.NewFramedUploadEncoder(reader), func() { _ = reader.Close(); _ = writer.Close() })
+		done <- err
+	}()
+	if _, err := writer.Write(bytes.Repeat([]byte("x"), 128*1024)); err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.CloseWithError(errors.New("broken upload body"))
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "broken upload body") {
+			t.Fatalf("wrong body error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("helper did not exit after input failed")
+	}
+	marker, err := os.ReadFile(filepath.Join(root, "exited"))
+	if err != nil || !strings.Contains(string(marker), "exit=1") {
+		t.Fatalf("helper did not observe EOF: %s %v", marker, err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "exited" {
+		t.Fatalf("destination or temp remains: %v %v", entries, err)
+	}
+}

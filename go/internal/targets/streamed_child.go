@@ -79,6 +79,9 @@ type ProxyChild struct {
 	waitErr error
 }
 
+// Done closes once the child has been reaped.
+func (c *ProxyChild) Done() <-chan struct{} { return c.done }
+
 func (c *ProxyChild) killGroup() {
 	if c.group != nil {
 		c.group.Kill()

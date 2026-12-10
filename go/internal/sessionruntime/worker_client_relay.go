@@ -271,6 +271,10 @@ func (c *RelayClient) CompleteGuardianRequest(ctx context.Context, result core.G
 
 func (c *RelayClient) SessionID() string { return c.sessionID }
 
+// Ended closes the moment this connection's proxy exits. It is nil, and never
+// fires, for a client built without a proxy child.
+func (c *RelayClient) Ended() <-chan struct{} { return c.ended }
+
 func (c *RelayClient) SupportsProjectMemorySync() bool {
 	return core.RelayRequestSupportedAt(core.RelayRequestProjectMemorySnapshot{}, c.protocolVersion)
 }

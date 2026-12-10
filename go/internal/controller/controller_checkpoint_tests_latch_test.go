@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1018,6 +1019,24 @@ func TestWorkspaceLeaseBlocksPromptsAndReleasesWithoutAdvancingRecovery(t *testi
 		workspace, err := IdleWorkspaceLeaseAcquire(ctx, &admission, handle, core.HarnessKindCodex)
 		requireNoError(t, err)
 		requireNoError(t, workspace.Verify(ctx))
+		workerRoot := filepath.Join(root, handle.SessionID)
+		requireNoError(t, os.MkdirAll(workerRoot, 0700))
+		locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}
+		edit, err := workspace.BeginEdit(ctx, &locator, handle.SessionID)
+		requireNoError(t, err)
+		lock, ok, err := core.TryAcquireFileLock(core.WorkspaceEditLockPath(workerRoot))
+		requireNoError(t, err)
+		if ok {
+			lock.Drop()
+			t.Fatal("edit did not hold workspace lock")
+		}
+		edit.End()
+		lock, ok, err = core.TryAcquireFileLock(core.WorkspaceEditLockPath(workerRoot))
+		requireNoError(t, err)
+		if !ok {
+			t.Fatal("edit did not release workspace lock")
+		}
+		lock.Drop()
 		dropIdleWorkspaceLease(&workspace)
 		WaitUntilTheActorServesAgain(ctx, handle)
 		if handle.CurrentView().Snapshot.Operational.Get().CheckpointBarrier != nil {
@@ -1058,4 +1077,77 @@ func TestWorkspaceLeaseBlocksPromptsAndReleasesWithoutAdvancingRecovery(t *testi
 			t.Fatal("a queued or running prompt must prevent file injection")
 		}
 	})
+}
+
+func TestWorkspaceEditDisconnectAndNewConnectionGeneration(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix worker relay")
+	}
+	if !checkpointTestsInChild(t, latchTestChild, func(test *targets.IsolatedTest, root string) { test.Env("MJ_DATA_DIR", root) }) {
+		return
+	}
+	ctx := context.Background()
+	installIsolatedWriter(t)
+	root := t.TempDir()
+	channels, handle, relay, barrier, _ := latchALiveCheckpoint(ctx, t, root, nil, ReleaseSupportSupported, false)
+	defer shutdownLatchSessionManager(ctx, t, channels)
+	releaseID, err := core.NewCommandID("release-initial")
+	requireNoError(t, err)
+	_, err = controllerRelayLeaseConnectionMut(&relay).Submit(ctx, releaseID, core.RelayCommandReleaseCheckpoint{BarrierCommandID: barrier})
+	requireNoError(t, err)
+	controllerRelayLeaseRelease(relay)
+	WaitUntilTheActorServesAgain(ctx, handle)
+	admission := store.SessionAdmission(handle.SessionID)
+	lease, err := IdleWorkspaceLeaseAcquire(ctx, &admission, handle, core.HarnessKindCodex)
+	requireNoError(t, err)
+	workerRoot := filepath.Join(root, handle.SessionID)
+	requireNoError(t, os.MkdirAll(workerRoot, 0700))
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}
+	edit, err := lease.BeginEdit(ctx, &locator, handle.SessionID)
+	requireNoError(t, err)
+	oldEnded := lease.lost
+	if oldEnded == nil {
+		t.Fatal("lease has no proxy end signal")
+	}
+	lease.lease.ConnectionMut().Client.Close()
+	select {
+	case <-edit.Context().Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("proxy exit did not cancel edit")
+	}
+	if !errors.Is(context.Cause(edit.Context()), ErrWorkspaceLeaseLost) {
+		t.Fatalf("wrong cause: %v", context.Cause(edit.Context()))
+	}
+	lock, ok, err := core.TryAcquireFileLock(core.WorkspaceEditLockPath(workerRoot))
+	requireNoError(t, err)
+	if ok {
+		lock.Drop()
+		t.Fatal("lost edit released lock before End")
+	}
+	edit.End()
+	lock, ok, err = core.TryAcquireFileLock(core.WorkspaceEditLockPath(workerRoot))
+	requireNoError(t, err)
+	if !ok {
+		t.Fatal("End failed to release lock")
+	}
+	lock.Drop()
+	lease.Drop()
+	WaitUntilTheActorServesAgain(ctx, handle)
+	next, err := IdleWorkspaceLeaseAcquire(ctx, &admission, handle, core.HarnessKindCodex)
+	requireNoError(t, err)
+	defer next.Drop()
+	nextEdit, err := next.BeginEdit(ctx, &locator, handle.SessionID)
+	requireNoError(t, err)
+	select {
+	case <-oldEnded:
+	default:
+		t.Fatal("old proxy has not ended")
+	}
+	select {
+	case <-nextEdit.Context().Done():
+		t.Fatal("old proxy cancelled new lease")
+	default:
+	}
+	nextEdit.End()
+	requireNoError(t, next.Release(ctx))
 }

@@ -351,7 +351,9 @@ const (
 	RelaySessionTerminalProtocol uint32 = 115
 	// RelayReviewCheckinCardProtocol adds the card check-in target; older workers receive daemon-rendered verdict text.
 	RelayReviewCheckinCardProtocol uint32 = 116
-	RelayProtocolVersion           uint32 = RelayReviewCheckinCardProtocol
+	// RelayFramedWriteFileProtocol: write-file accepts --framed (#1813).
+	RelayFramedWriteFileProtocol uint32 = 117
+	RelayProtocolVersion         uint32 = RelayFramedWriteFileProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

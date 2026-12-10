@@ -26,6 +26,7 @@ const idleWorkerReservationTimeout time.Duration = 30 * time.Second
 // holder that did not hand the lease on drops it with
 // `dropIdleWorkspaceLease`.
 type IdleWorkspaceLease struct {
+	lost        <-chan struct{}
 	lease       *sessionruntime.ManagedSessionLease
 	commandID   string
 	harness     core.HarnessKind
@@ -108,6 +109,7 @@ func idleWorkspaceLeaseAcquireForReplacement(ctx context.Context, admission *cor
 			}
 			return &IdleWorkspaceLease{
 				lease:       lease,
+				lost:        workspaceConnectionEnded(lease),
 				commandID:   commandID,
 				harness:     harness,
 				replacement: replacement,
@@ -294,6 +296,9 @@ func idleWorkspaceLeaseReserveConnectionForUpgrade(ctx context.Context, connecti
 	return result.commandID, result.readyCursor, result.reserved, nil
 }
 
+// ProtocolVersion is the negotiated protocol on the connection holding the barrier.
+func (i *IdleWorkspaceLease) ProtocolVersion() uint32 { return i.protocolVersion() }
+
 func (i *IdleWorkspaceLease) protocolVersion() uint32 {
 	return i.lease.ConnectionMut().ProtocolVersion()
 }
@@ -423,6 +428,7 @@ func IdleWorkspaceLeaseAcquire(ctx context.Context, admission *core.SessionAdmis
 					}
 					operation := IdleWorkspaceLease{
 						lease:       lease,
+						lost:        workspaceConnectionEnded(lease),
 						commandID:   commandID,
 						harness:     harness,
 						replacement: core.WorkerReplacementOther,

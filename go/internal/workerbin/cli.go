@@ -857,6 +857,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				path(flags, &writeFile.root, "root", "")
 				path(flags, &writeFile.path, "path", "")
 				flag(flags, &writeFile.overwrite, "overwrite", "", false)
+				flag(flags, &writeFile.framed, "framed", "", false)
 				addClapArg(flags, clapOptionValue[uint64]{&writeFile.length, parseClapU64}, clapArgSpec{
 					id: "length", long: "length", action: clapSet,
 					help: "Expected input length; when present, premature EOF or trailing bytes must not publish a partial file",

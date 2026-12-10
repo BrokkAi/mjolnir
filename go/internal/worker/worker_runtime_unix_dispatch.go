@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -2929,9 +2930,23 @@ func reportFatal(fatal chan<- error, err error, sessionID, reason string) {
 
 // releaseCheckpointBarriers cancels the checkpoint barriers a disconnected
 // connection still owned.
-func releaseCheckpointBarriers(relay *RelayCell, dispatchWake *dispatchWakeChannel, checkpointBarriers map[string]struct{}) error {
+func releaseCheckpointBarriers(ctx context.Context, relay *RelayCell, dispatchWake *dispatchWakeChannel, checkpointBarriers map[string]struct{}) error {
 	if len(checkpointBarriers) == 0 {
 		return nil
+	}
+	root, sessionID := relay.connectionIdentity()
+	// Fence the disconnect against a daemon workspace edit (#1813): queued
+	// work may start only once no edit holds the lock. Remote daemons never
+	// hold this same-host lock, so it is free for their workers.
+	editLock, err := waitForWorkspaceEditLock(ctx, root, sessionID)
+	if err != nil {
+		// The barriers stay held: an unfenced release could start queued
+		// work beside a daemon edit that is still unwinding.
+		return fmt.Errorf("fence checkpoint barrier release: %w", err)
+	}
+	if err := editLock.Close(); err != nil {
+		slog.Warn("could not release workspace edit lock before releasing checkpoint barriers",
+			"session_id", sessionID, "root", root, "error", err)
 	}
 	barriers := make([]string, 0, len(checkpointBarriers))
 	for commandID := range checkpointBarriers {
@@ -2960,6 +2975,37 @@ func releaseCheckpointBarriers(relay *RelayCell, dispatchWake *dispatchWakeChann
 		}
 	}
 	return nil
+}
+
+// waitForWorkspaceEditLock takes the workspace edit lock, waiting for a
+// daemon edit that holds it. A failure to open or lock the file (descriptor
+// exhaustion, for example) is retried with backoff rather than treated as a
+// fence; only a removed worker root or a stopping worker ends the wait, and
+// either leaves the barriers held.
+func waitForWorkspaceEditLock(ctx context.Context, root, sessionID string) (*core.FileLock, error) {
+	backoff := 25 * time.Millisecond
+	for {
+		lock, err := core.AcquireFileLockPathCancellable(core.WorkspaceEditLockPath(root), func() bool { return ctx.Err() != nil })
+		if err == nil {
+			return lock, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if _, statErr := os.Stat(root); errors.Is(statErr, fs.ErrNotExist) {
+			return nil, fmt.Errorf("worker root %s was removed: %w", root, err)
+		}
+		slog.Warn("could not take the workspace edit lock; keeping checkpoint barriers held and retrying",
+			"session_id", sessionID, "root", root, "retry_after", backoff, "error", err)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		backoff = min(2*backoff, time.Second)
+	}
 }
 
 // wakeDispatch tells the coordinator durable work may be available, or

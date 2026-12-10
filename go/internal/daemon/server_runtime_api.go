@@ -4441,20 +4441,29 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 		lease.Drop()
 		return 0, server.ExportErrorRefused{Message: "file upload cancelled"}
 	}
+	// Older workers retain their legacy EOF-delimited write behavior.
+	framed := lease.ProtocolVersion() >= core.RelayFramedWriteFileProtocol
+	// The transfer runs under the edit fence: its context ends the instant the
+	// worker connection that holds the barrier drops (#1813).
+	edit, err := lease.BeginEdit(ctx, &layout.Backend, sessionID)
+	if err != nil {
+		lease.Drop()
+		return 0, server.ExportErrorFailed{Err: err}
+	}
+	defer edit.End()
 	reader, uploadAbort := body.IntoParts()
 	if uploadAbort == nil {
 		uploadAbort = func() {}
 	}
-	type transferred struct {
-		output core.CommandOutput
-		bytes  uint64
-	}
-	transfer := core.SpawnBlockingIn(ctx, func() async.Result[transferred] {
+	transfer := core.SpawnBlockingIn(ctx, func() async.Result[workspaceTransfer] {
 		workerRoot, err := core.WorkerRoot(&layout.Backend, sessionID)
 		if err != nil {
-			return async.Result[transferred]{Err: err}
+			return async.Result[workspaceTransfer]{Err: err}
 		}
 		argv := []string{workerRoot + "/hel", "worker", "write-file", "--root", root, "--path", relative}
+		if framed {
+			argv = append(argv, "--framed")
+		}
 		if expectedLen != nil {
 			argv = append(argv, "--length", strconv.FormatUint(*expectedLen, 10))
 		}
@@ -4463,55 +4472,40 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 		}
 		command, err := core.CommandOnLocator(core.SshTrafficClassBulk, &layout.Backend, sessionID, argv, "session file write")
 		if err != nil {
-			return async.Result[transferred]{Err: err}
+			return async.Result[workspaceTransfer]{Err: err}
 		}
 		counting := &countingReader{inner: reader}
-		output, err := core.NewCancellableProcessExecutor(cancelled).ExecuteWithAbortableStdin(&command, counting, uploadAbort)
+		var input io.Reader = counting
+		if framed {
+			input = core.NewFramedUploadEncoder(input)
+			// Only a helper this host runs directly gets an unbounded exit
+			// wait; a container engine or SSH between them keeps the
+			// bounded cancel grace.
+			if layout.Backend.Kind == core.TargetsTargetLocatorLocalBare {
+				command = command.WithExitOnStdinEOF()
+			} else {
+				command = command.WithKeepStdinOpen()
+			}
+		}
+		executor := core.NewCancellableProcessExecutor(cancelled).WithCancellation(edit.Context())
+		if file := edit.LockFile(); file != nil {
+			executor = executor.WithInheritedFiles(file)
+		}
+		output, err := executor.ExecuteWithAbortableStdin(&command, input, uploadAbort)
 		if err != nil {
-			return async.Result[transferred]{Err: err}
+			return async.Result[workspaceTransfer]{Err: err}
 		}
-		return async.Result[transferred]{Value: transferred{output: output, bytes: counting.bytes}}
+		return async.Result[workspaceTransfer]{Value: workspaceTransfer{output: output, bytes: counting.bytes}}
 	})
-	var finished transferred
-	for waiting := true; waiting; {
-		timer := time.NewTimer(250 * time.Millisecond)
-		select {
-		case <-transfer.Done():
-			timer.Stop()
-			joined, joinErr := transfer.Join(context.Background())
-			if joinErr != nil {
-				lease.Drop()
-				return 0, server.ExportErrorFailed{Err: joinErr}
-			}
-			if joined.Err != nil {
-				lease.Drop()
-				return 0, server.ExportErrorFailed{Err: joined.Err}
-			}
-			finished = joined.Value
-			waiting = false
-		case <-timer.C:
-			verifyCtx, cancelVerify := context.WithTimeout(ctx, 10*time.Second)
-			err := lease.Verify(verifyCtx)
-			if err != nil && ctx.Err() == nil && verifyCtx.Err() != nil {
-				err = fmt.Errorf("checking file write barrier timed out: %w", errors.New("deadline has elapsed"))
-			}
-			cancelVerify()
-			if err != nil {
-				cancelled.Store(true)
-				uploadAbort()
-				// Do not release ownership while a subprocess can still write.
-				joined, joinErr := transfer.Join(context.Background())
-				switch {
-				case joinErr != nil:
-					slog.Warn("file transfer task failed", "error", joinErr)
-				case joined.Err != nil:
-					slog.Warn("cancelled file transfer", "error", errorChainText(joined.Err))
-				}
-				lease.Drop()
-				return 0, server.ExportErrorFailed{Err: err}
-			}
-		}
+	finished, err := awaitWorkspaceTransfer(transfer, edit.Context(), edit.Lost, cancelled, uploadAbort)
+	if err != nil {
+		edit.End()
+		lease.Drop()
+		return 0, server.ExportErrorFailed{Err: err}
 	}
+	// The writer exited on its own, so it removed its staging itself. If the
+	// lease was lost meanwhile, the release below fails and says so.
+	edit.End()
 	bytesWritten := finished.bytes
 	_, outputErr := workerOutput(finished.output, "session file write")
 	if err := lease.Release(ctx); err != nil {
@@ -4521,6 +4515,49 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 		return 0, outputErr
 	}
 	return bytesWritten, nil
+}
+
+type workspaceTransfer struct {
+	output core.CommandOutput
+	bytes  uint64
+}
+
+// awaitWorkspaceTransfer retains ownership until the subprocess has stopped.
+func awaitWorkspaceTransfer(transfer *core.JoinHandle[async.Result[workspaceTransfer]], ctx context.Context, lost func() bool, cancelled *atomic.Bool, abort func()) (workspaceTransfer, error) {
+	var result async.Result[workspaceTransfer]
+	var joinErr error
+	select {
+	case <-transfer.Done():
+		result, joinErr = transfer.Join(context.Background())
+	case <-ctx.Done():
+		cancelled.Store(true)
+		abort()
+		result, joinErr = transfer.Join(context.Background())
+		if joinErr == nil && result.Err == nil {
+			// The writer published before the kill landed; report what it
+			// did. A lost lease then shows as the barrier release failure.
+			return result.Value, nil
+		}
+		if joinErr != nil {
+			slog.Warn("file transfer task failed", "error", joinErr)
+		} else {
+			slog.Warn("cancelled file transfer", "error", errorChainText(result.Err))
+		}
+		if errors.Is(context.Cause(ctx), controller.ErrWorkspaceLeaseLost) {
+			return workspaceTransfer{}, fmt.Errorf("worker connection was lost during the file write; the upload was stopped: %w", controller.ErrWorkspaceLeaseLost)
+		}
+		return workspaceTransfer{}, context.Cause(ctx)
+	}
+	if joinErr != nil {
+		return workspaceTransfer{}, joinErr
+	}
+	if result.Err != nil {
+		if lost() {
+			return workspaceTransfer{}, fmt.Errorf("worker connection was lost during the file write; the upload was stopped: %w", controller.ErrWorkspaceLeaseLost)
+		}
+		return workspaceTransfer{}, result.Err
+	}
+	return result.Value, nil
 }
 
 // Run one `hel worker ...` command on the session's target and return its

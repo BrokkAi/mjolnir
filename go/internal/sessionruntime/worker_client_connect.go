@@ -206,6 +206,7 @@ func spawnAndHandshake(ctx context.Context, spec *core.CommandSpec, expectedSess
 	client := &RelayClient{
 		bulkSpec:             nil,
 		child:                stdio.Child,
+		ended:                stdio.Child.Done(),
 		input:                stdio.Stdin,
 		output:               bufio.NewReaderSize(stdio.Stdout, 8192),
 		outputCloser:         stdio.Stdout,

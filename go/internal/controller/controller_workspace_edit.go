@@ -1,0 +1,128 @@
+// The fence a daemon-side edit of a session checkout holds under an idle
+// workspace lease (#1813).
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"sync"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+)
+
+// ErrWorkspaceLeaseLost is the cause of an edit context that ended because
+// the worker connection holding the lease's barrier dropped.
+var ErrWorkspaceLeaseLost = errors.New("the worker connection holding the workspace barrier was lost")
+
+// workspaceConnectionEnded is the end of the connection a lease holds. The
+// channel belongs to that one connection, so the end of an earlier connection
+// can never cancel a lease taken on a later one.
+func workspaceConnectionEnded(lease *sessionruntime.ManagedSessionLease) <-chan struct{} {
+	if client := lease.ConnectionMut().Client; client != nil {
+		return client.Ended()
+	}
+	return nil
+}
+
+// WorkspaceEdit is a checkout edit in progress under an idle workspace lease.
+// Its context ends the moment the lease's worker connection drops; the edit's
+// subprocesses run under it, so they are killed then. On a target that shares
+// this host, it also holds the worker's workspace edit lock, which the worker
+// takes before it releases queued work after a disconnect.
+type WorkspaceEdit struct {
+	ctx         context.Context
+	cancel      context.CancelCauseFunc
+	lost        <-chan struct{}
+	lock        *core.FileLock
+	watcherDone chan struct{}
+	once        sync.Once
+}
+
+// Context ends when the edit ends, its parent ends, or the lease is lost.
+func (e *WorkspaceEdit) Context() context.Context { return e.ctx }
+
+// LockFile supplies the shared lock description to a local mutating child.
+// A descendant that detaches after a daemon crash retains it until it exits.
+func (e *WorkspaceEdit) LockFile() *os.File {
+	if e.lock == nil {
+		return nil
+	}
+	return e.lock.File()
+}
+
+// Lost reports whether the lease's worker connection has dropped.
+func (e *WorkspaceEdit) Lost() bool {
+	select {
+	case <-e.lost:
+		e.cancel(ErrWorkspaceLeaseLost)
+	default:
+	}
+	return errors.Is(context.Cause(e.ctx), ErrWorkspaceLeaseLost)
+}
+
+// End stops the watcher and releases the edit lock. Call it once the edit's
+// subprocesses have been reaped and before the lease is released or dropped;
+// ending twice is harmless.
+func (e *WorkspaceEdit) End() {
+	e.once.Do(func() {
+		e.cancel(context.Canceled)
+		<-e.watcherDone
+		if e.lock != nil {
+			if err := e.lock.Close(); err != nil {
+				slog.Warn("could not release the workspace edit lock", "error", err)
+			}
+		}
+	})
+}
+
+// BeginEdit fences an edit of the checkout behind this lease. locator is the
+// session's backend locator.
+//
+// A local bare worker shares this host, so the edit takes the worker's
+// workspace edit lock and then verifies the barrier: a round trip answered
+// after the lock was taken proves the worker's disconnect cleanup for this
+// connection has not run yet, so it will wait for End. Other targets take no
+// lock. A transport drop there cannot wait for a peer that may be partitioned
+// away, so the edit fails closed: its context ends at once and its subprocess
+// is killed, but the worker may start queued work before the kill lands, or
+// later still if the remote process outlives its SSH session.
+func (i *IdleWorkspaceLease) BeginEdit(ctx context.Context, locator *core.TargetsTargetLocator, sessionID string) (*WorkspaceEdit, error) {
+	editCtx, cancel := context.WithCancelCause(ctx)
+	e := &WorkspaceEdit{ctx: editCtx, cancel: cancel, lost: i.lost, watcherDone: make(chan struct{})}
+	go func() {
+		defer close(e.watcherDone)
+		select {
+		case <-i.lost:
+			cancel(ErrWorkspaceLeaseLost)
+		case <-editCtx.Done():
+		}
+	}()
+	fail := func(err error) (*WorkspaceEdit, error) {
+		if e.Lost() {
+			err = errors.Join(ErrWorkspaceLeaseLost, err)
+		}
+		e.End()
+		return nil, err
+	}
+	if locator.Kind == core.TargetsTargetLocatorLocalBare {
+		root, err := core.WorkerRoot(locator, sessionID)
+		if err != nil {
+			return fail(err)
+		}
+		e.lock, err = core.AcquireFileLockPathCancellable(core.WorkspaceEditLockPath(root), func() bool { return editCtx.Err() != nil })
+		if err != nil {
+			return fail(err)
+		}
+	}
+	if err := i.Verify(editCtx); err != nil {
+		return fail(err)
+	}
+	if e.Lost() {
+		return fail(errors.New("the barrier was verified as the connection ended"))
+	}
+	return e, nil
+}

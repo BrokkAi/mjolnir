@@ -417,6 +417,7 @@ type workerCommandStoreFetch struct {
 // workerCommandWriteFile atomically publishes stdin as a file in the
 // session workspace.
 type workerCommandWriteFile struct {
+	framed    bool
 	root      string
 	path      string
 	overwrite bool
@@ -1091,7 +1092,11 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		}
 		return writeStdout(data)
 	case workerCommandWriteFile:
-		if _, err := checkpoint.WriteSessionFileFromReader(command.root, command.path, os.Stdin, command.length, command.overwrite); err != nil {
+		var input io.Reader = os.Stdin
+		if command.framed {
+			input = core.NewFramedUploadReader(input)
+		}
+		if _, err := checkpoint.WriteSessionFileFromReader(command.root, command.path, input, command.length, command.overwrite); err != nil {
 			return exportError(err)
 		}
 		return nil

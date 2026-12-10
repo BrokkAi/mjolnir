@@ -433,8 +433,12 @@ type CommandSpec struct {
 	// input. On cancellation it is closed first so a cooperating command can
 	// clean up before being killed.
 	KeepStdinOpen bool
-	streamReply   *StreamReply
-	observer      *CommandObserver
+	// exitsOnStdinEOF: the command cleans up and exits once it reads EOF, so
+	// a cancelled local run waits for that exit instead of killing it after
+	// targetsRemoteCancelGrace. Supervision only; not serialized.
+	exitsOnStdinEOF bool
+	streamReply     *StreamReply
+	observer        *CommandObserver
 }
 
 // commandSpecWire is CommandSpec's serialized shape, in serde field order.
@@ -758,6 +762,17 @@ func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, m
 // initial input (Rust: CommandSpec::keep_stdin_open).
 func (c CommandSpec) WithKeepStdinOpen() CommandSpec {
 	c.KeepStdinOpen = true
+	return c
+}
+
+// WithExitOnStdinEOF marks a KeepStdinOpen command that cleans up and exits
+// once it reads EOF. When it runs on this host, cancellation closes its stdin
+// and waits for that exit: the command may still be writing, and killing it
+// would skip its cleanup. Over SSH the grace still applies, because an
+// unresponsive transport cannot be waited for.
+func (c CommandSpec) WithExitOnStdinEOF() CommandSpec {
+	c.KeepStdinOpen = true
+	c.exitsOnStdinEOF = true
 	return c
 }
 
@@ -1918,7 +1933,7 @@ func (e ProcessExecutor) ExecuteWithStdin(command *CommandSpec, input io.Reader)
 	// session is retried with the same stream. Plain process execution is not
 	// cancellable, so a transfer only ends when the child does.
 	return withSSHRefusalRetry(command, e, nil, func(command *CommandSpec, gate *StartGate) (CommandOutput, error) {
-		return streamCommandWithStdin(cancellableCommand(command), command, input, func() bool { return false }, nil, gate, nil)
+		return streamCommandWithStdin(cancellableCommand(command), command, input, func() bool { return false }, nil, nil, gate, nil)
 	})
 }
 
@@ -1994,6 +2009,7 @@ func streamCommandWithStdin(
 	command *CommandSpec,
 	input io.Reader,
 	isCancelled func() bool,
+	cancelWake <-chan struct{},
 	abortStdin func(),
 	gate *StartGate,
 	observer CommandOutputObserver,
@@ -2174,7 +2190,8 @@ func streamCommandWithStdin(
 				}
 				status = state
 			}
-			if isCancelled() {
+			if isCancelled() || (status == nil && inputFailed.Load()) {
+				cancelled := isCancelled()
 				closeStdinFirst := command.KeepStdinOpen && !command.SSHGzipStdin &&
 					(gate == nil || gate.Phase() == StartPhaseStarted)
 				if !closeStdinFirst {
@@ -2185,8 +2202,15 @@ func streamCommandWithStdin(
 					abortStdin()
 				}
 				if closeStdinFirst {
-					// The writer closes stdin once the child is marked done;
-					// give the command the grace to exit on that EOF.
+					// Close stdin here too: the writer may be blocked in a
+					// write to a full pipe, and closing the file ends that
+					// write so the child sees EOF once it drains the pipe.
+					// Give the command the grace to exit on that EOF, or,
+					// for a local command that exits on EOF, all the time
+					// it takes.
+					_ = stdin.Close()
+					awaitExit := command.exitsOnStdinEOF && command.SSHSession == nil &&
+						command.SSHDestination == nil && !isSSHProgram(command.Program)
 					deadline := time.Now().Add(targetsRemoteCancelGrace)
 					for {
 						state, err := child.tryWait()
@@ -2198,26 +2222,27 @@ func streamCommandWithStdin(
 						if state != nil {
 							break
 						}
+						if awaitExit {
+							child.waitExit(25*time.Millisecond, nil)
+							continue
+						}
 						remaining := time.Until(deadline)
 						if remaining <= 0 {
 							terminateCancellableChild(child, false)
 							break
 						}
-						child.waitExit(min(remaining, 25*time.Millisecond))
+						child.waitExit(min(remaining, 25*time.Millisecond), nil)
 					}
 				}
 				endReply()
-				joinWriter()
-				return nil, fmt.Errorf("operation cancelled while %s", command.Purpose)
-			}
-			if status == nil && inputFailed.Load() {
-				terminateCancellableChild(child, false)
-				markChildDone()
-				endReply()
-				if result := joinWriter(); result.err != nil {
+				result := joinWriter()
+				if !cancelled && result.err != nil {
 					return nil, result.err
 				}
-				return nil, fmt.Errorf("streamed command input failed while %s", command.Purpose)
+				if !cancelled {
+					return nil, fmt.Errorf("streamed command input failed while %s", command.Purpose)
+				}
+				return nil, fmt.Errorf("operation cancelled while %s", command.Purpose)
 			}
 			if stdoutReader.isFinished() {
 				endReply()
@@ -2270,7 +2295,7 @@ func streamCommandWithStdin(
 				time.Sleep(25 * time.Millisecond)
 				maybeExited = true
 			} else {
-				maybeExited = child.waitExit(25 * time.Millisecond)
+				maybeExited = child.waitExit(25*time.Millisecond, cancelWake)
 			}
 		}
 	}
@@ -2318,6 +2343,7 @@ type CancellableProcessExecutor struct {
 	shutdownOnly bool
 	// foregroundTerminal is Unix only.
 	foregroundTerminal bool
+	inheritedFiles     []*os.File
 	deadline           *ProcessDeadline
 }
 
@@ -2425,7 +2451,7 @@ func (e CancellableProcessExecutor) executeWithStdinInner(command *CommandSpec, 
 	// releases a writer blocked on a full pipe.
 	output, err := withSSHRefusalRetry(command, e, e.IsCancelled, func(command *CommandSpec, gate *StartGate) (CommandOutput, error) {
 		return e.withProcess(command, func(process *exec.Cmd) (CommandOutput, error) {
-			return streamCommandWithStdin(process, command, input, e.IsCancelled, abortStdin, gate, observer)
+			return streamCommandWithStdin(process, command, input, e.IsCancelled, e.cancelWake(), abortStdin, gate, observer)
 		})
 	})
 	return output, e.describeCancellation(command, err)
@@ -2458,6 +2484,18 @@ func (e CancellableProcessExecutor) WithForegroundTerminal() CancellableProcessE
 // WithCancellation also cancels when ctx is done (Rust: a CancellationToken).
 func (e CancellableProcessExecutor) WithCancellation(ctx context.Context) CancellableProcessExecutor {
 	e.token = ctx
+	return e
+}
+
+// WithInheritedFiles keeps these open file descriptions alive in child processes.
+// Windows does not support exec.Cmd.ExtraFiles and skips inheritance.
+func (e CancellableProcessExecutor) WithInheritedFiles(files ...*os.File) CancellableProcessExecutor {
+	e.inheritedFiles = slices.Clone(e.inheritedFiles)
+	for _, file := range files {
+		if file != nil {
+			e.inheritedFiles = append(e.inheritedFiles, file)
+		}
+	}
 	return e
 }
 
@@ -2495,6 +2533,16 @@ func (e CancellableProcessExecutor) cleanupExecutor(command *CommandSpec) Cancel
 		return twin
 	}
 	return e
+}
+
+// cancelWake closes when the executor's cancellation context ends, so a
+// supervisor waiting on its child acts on that cancellation at once instead
+// of at its next poll (#1813). The flag, shutdown and deadline stay polled.
+func (e CancellableProcessExecutor) cancelWake() <-chan struct{} {
+	if e.token == nil {
+		return nil
+	}
+	return e.token.Done()
 }
 
 // IsCancelled reports cancellation by shutdown, token, flag or deadline.
@@ -2782,13 +2830,17 @@ func (c *targetChild) tryWait() (*os.ProcessState, error) {
 
 // waitExit sleeps up to timeout, returning early once the child exits.
 // Returns whether the child may have exited.
-func (c *targetChild) waitExit(timeout time.Duration) bool {
+// waitExit waits up to timeout for the child to exit, or until wake closes so
+// the caller re-checks cancellation at once. A nil wake never fires.
+func (c *targetChild) waitExit(timeout time.Duration, wake <-chan struct{}) bool {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case <-c.exited:
 		return true
 	case <-timer.C:
+		return false
+	case <-wake:
 		return false
 	}
 }
@@ -3045,6 +3097,9 @@ func (e CancellableProcessExecutor) ExecuteToFile(command *CommandSpec, output *
 // execution path.
 func (e CancellableProcessExecutor) withProcess(command *CommandSpec, run func(*exec.Cmd) (CommandOutput, error)) (CommandOutput, error) {
 	process := cancellableCommand(command)
+	if runtime.GOOS != "windows" {
+		process.ExtraFiles = slices.Clone(e.inheritedFiles)
+	}
 	if e.foregroundTerminal && runtime.GOOS != "windows" {
 		foreground, err := foregroundGroupPrepare(process)
 		if err != nil {
@@ -3072,7 +3127,7 @@ func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *C
 		} else {
 			input = bytes.NewReader(nil)
 		}
-		return streamCommandWithStdin(process, command, input, e.IsCancelled, nil, gate, nil)
+		return streamCommandWithStdin(process, command, input, e.IsCancelled, e.cancelWake(), nil, gate, nil)
 	}
 	started := time.Now()
 	if err := e.checkCancelled(command.Purpose); err != nil {
@@ -3141,7 +3196,7 @@ func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *C
 			time.Sleep(25 * time.Millisecond)
 			maybeExited = true
 		} else {
-			maybeExited = child.waitExit(25 * time.Millisecond)
+			maybeExited = child.waitExit(25*time.Millisecond, e.cancelWake())
 		}
 	}
 	deadline := time.Now()
