@@ -270,6 +270,11 @@ Terminal catalogs: check, or rewrite after changing any message (each run type-c
     go -C go/scripts/l10ncheck run . ../..
     go -C go/scripts/l10ncheck run . -update ../..
 
+While converting some packages, check just those on Linux (about 40 seconds instead of 6 to 8 minutes); the run reads and writes only the files of those packages, so several workers on disjoint packages can run it at once. The full run stays what CI does and is the last word:
+
+    go -C go/scripts/l10ncheck run . -only internal/cli,internal/setup ../..
+    go -C go/scripts/l10ncheck run . -only internal/cli,internal/setup -update ../..
+
 After `-update`, fill every empty entry in `go/internal/l10n/catalogs/{fr,es,pt-BR}.json` following the glossary. A new counted message gets only an `"other"` slot from `-update`; add `"one"` by hand. Then:
 
     go/scripts/go-dev test ./internal/l10n ./internal/logfmt -count=1
