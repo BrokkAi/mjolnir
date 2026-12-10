@@ -813,6 +813,51 @@ func TestStartupConnectNamesTheLastStepWhenLaterProbesFail(t *testing.T) {
 	})
 }
 
+// brieflyAliveWorker is seen alive with no startup record by its first
+// probe and is gone, still with no record or exit, after that.
+type brieflyAliveWorker struct {
+	inspections atomic.Int64
+}
+
+func (w *brieflyAliveWorker) connectAttempt(context.Context) (string, error) {
+	return "", errors.New("connect attempt refused")
+}
+
+func (w *brieflyAliveWorker) inspect(context.Context, *atomic.Bool) (workerstaging.WorkerProbe, error) {
+	if w.inspections.Add(1) == 1 {
+		return workerstaging.WorkerProbe{Pids: []uint32{41}}, nil
+	}
+	return workerstaging.WorkerProbe{}, nil
+}
+
+// A worker seen alive before its first startup record, then gone with
+// still no record and no exit, is a failed launch: the successful probes
+// that find neither process nor record restore the initial window
+// instead of holding the wait to the ceiling on the first sighting.
+func TestStartupConnectFailsAtTheInitialWindowWhenABrieflyAliveWorkerVanishes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		defer settleBubble()
+		worker := &brieflyAliveWorker{}
+		started := time.Now()
+
+		_, err := connectToStartingWorker[string](context.Background(), worker, idleExecutor(), workerStartupConnectTimeout)
+		if err == nil {
+			t.Fatal("a vanished worker was connected")
+		}
+
+		if elapsed := time.Since(started); elapsed != workerStartupConnectTimeout {
+			t.Fatalf("took %v, want the initial window, well before the %v ceiling", elapsed, workerStartupConnectCeiling)
+		}
+		reported := err.Error()
+		if !strings.Contains(reported, "recorded no startup step") {
+			t.Fatal(reported)
+		}
+		if strings.Contains(reported, "still alive") {
+			t.Fatal(reported)
+		}
+	})
+}
+
 // A live worker slow on the durable-relay step under CPU saturation stays
 // on that one step for 80 s while the connect attempt hangs, then binds
 // and serves. The wait must succeed, not fail the worker at 60 s.

@@ -990,21 +990,23 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 				}
 				reported := judged.Step
 				workerAlive = found.Alive()
-				// A live worker is slow, not stuck: while probes keep
-				// finding its process, only the ceiling ends the wait, on
-				// whatever step it is, serving or not. verdict() is
-				// hopeless when a record exists with no process, so a
-				// non-hopeless step change without a live process is only
-				// a record vanishing between probes; extend that to the
-				// ceiling too rather than fail a worker a probe merely
-				// failed to see. With neither process nor record the
-				// worker has not started yet, and the initial window
-				// stands.
-				if accepting || found.Alive() || !sameStep(reported, step) {
-					deadline = ceiling
-				}
 				if reported != nil {
 					step = reported
+				}
+				// Each successful probe recomputes the deadline. A live
+				// worker is slow, not stuck, and a worker that has
+				// recorded a step has started: only the ceiling ends
+				// those waits, on whatever step they are on. A probe
+				// that finds neither process nor record — the worker
+				// has not started, or was seen before its first record
+				// and is now gone — restores the initial window, so a
+				// failed launch is not held to the ceiling on one
+				// sighting. A failed probe leaves the deadline
+				// unchanged.
+				if accepting || found.Alive() || step != nil {
+					deadline = ceiling
+				} else {
+					deadline = started.Add(timeout)
 				}
 			} else {
 				slog.Debug("could not probe a starting worker", "error", inspected.err.Error())
@@ -1101,12 +1103,4 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 		return none, fmt.Errorf("%w: %s: %w", marker, gaveUp, lastError)
 	}
 	return none, fmt.Errorf("%s: %w", gaveUp, marker)
-}
-
-// sameStep is Rust's equality of two `Option<String>` steps.
-func sameStep(a, b *string) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return *a == *b
 }
