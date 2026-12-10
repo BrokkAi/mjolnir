@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ViewerSession } from '../../api/types';
 import { useMediaQuery } from '../../components/shell/useMediaQuery';
-import { useUiStore } from '../../stores/useUiStore';
+import { elicitationSubmissionKey, useUiStore } from '../../stores/useUiStore';
 import { ElicitationDock } from './ElicitationDock';
 import { ElicitationSheet } from './ElicitationSheet';
 import { pruneElicitationDrafts } from './elicitationDrafts';
@@ -53,30 +53,21 @@ export function ElicitationHost({
   const [activeId, setActiveId] = useState<string | undefined>(
     requestId ?? session.pending_elicitations?.[0]?.id,
   );
-  const [answeredIds, setAnsweredIds] = useState<ReadonlySet<string>>(() => new Set());
+  const elicitationSubmissions = useUiStore(state => state.elicitationSubmissions);
   const seenIds = useRef(new Set<string>());
 
   const pending = useMemo(() => session.pending_elicitations ?? [], [session.pending_elicitations]);
   const pendingIds = pending.map(request => request.id);
   const pendingSignature = pendingIds.join('\u001f');
 
-  // Retire optimistic answers once the stream publishes them.
-  useEffect(() => {
-    setAnsweredIds(current => {
-      if (current.size === 0) return current;
-      const next = new Set([...current].filter(id => pendingIds.includes(id)));
-      return next.size === current.size ? current : next;
-    });
-  }, [pendingSignature]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const visible = useMemo(
     () =>
       pending.filter(
         request =>
           (!requestId || request.id === requestId) &&
-          !answeredIds.has(request.id),
+          elicitationSubmissions[elicitationSubmissionKey(session.id, request.id)]?.status !== 'answered',
       ),
-    [pending, requestId, answeredIds],
+    [pending, requestId, elicitationSubmissions, session.id],
   );
 
   // Keep the active request pointing at something still pending.
@@ -109,11 +100,13 @@ export function ElicitationHost({
     if (isPhone && autoOpenPhone) setExpandedKey(requestKey);
   }, [active, autoOpenPhone, isPhone, requestKey]);
 
-  // A request that left the stream also loses its draft. A summary row omits
-  // `pending_elicitations`; it must not delete drafts the detail row still owns.
+  // A request that left the stream also loses its draft and answered marker.
+  // A summary row omits `pending_elicitations`; it must not delete state the
+  // detail row still owns.
   useEffect(() => {
     if ((session as { detail?: boolean }).detail === false) return;
     pruneElicitationDrafts(session.id, pendingIds);
+    useUiStore.getState().pruneElicitationSubmissions(session.id, pendingIds);
   }, [pendingSignature, session.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Back / Escape collapse the sheet before leaving the conversation.
@@ -125,9 +118,7 @@ export function ElicitationHost({
   if (!active || !requestKey || visible.length === 0) return null;
 
   const pendingIndex = visible.indexOf(active);
-  const onSubmitted = () => {
-    setAnsweredIds(current => new Set([...current, active.id]));
-  };
+  const onSubmitted = () => {};
 
   return (
     <div className="min-w-0">

@@ -90,6 +90,63 @@ func (s *ChatState) elicitationAnswerPending(requestID string) bool {
 	return ok
 }
 
+func (s *ChatState) markElicitationAnswered(key string) {
+	if s.answeredElicitations == nil {
+		s.answeredElicitations = map[string]struct{}{}
+	}
+	s.answeredElicitations[key] = struct{}{}
+}
+
+func (s *ChatState) elicitationAnswerSubmitted(requestID string) bool {
+	if s.elicitationAnswerPending(requestID) {
+		return true
+	}
+	_, ok := s.answeredElicitations["answer:"+requestID]
+	return ok
+}
+
+func (s *ChatState) reviewerAnswerSubmitted(role *string, request *core.ElicitationRequest) bool {
+	if s.reviewerAnswerPending(role, request) {
+		return true
+	}
+	_, ok := s.answeredElicitations[reviewerAnswerKey(role, request)]
+	return ok
+}
+
+func (s *ChatState) pruneAnsweredPrimaryElicitations(pending []core.ElicitationRequest) {
+	if len(s.answeredElicitations) == 0 {
+		return
+	}
+	live := make(map[string]struct{}, len(pending))
+	for index := range pending {
+		live["answer:"+pending[index].ID] = struct{}{}
+	}
+	for key := range s.answeredElicitations {
+		if strings.HasPrefix(key, "answer:") {
+			if _, ok := live[key]; !ok {
+				delete(s.answeredElicitations, key)
+			}
+		}
+	}
+}
+
+func (s *ChatState) pruneAnsweredReviewerElicitations(pending []ReviewerPendingElicitation) {
+	if len(s.answeredElicitations) == 0 {
+		return
+	}
+	live := make(map[string]struct{}, len(pending))
+	for index := range pending {
+		live[reviewerAnswerKey(pending[index].Role, &pending[index].Request)] = struct{}{}
+	}
+	for key := range s.answeredElicitations {
+		if strings.HasPrefix(key, "reviewer-answer:") {
+			if _, ok := live[key]; !ok {
+				delete(s.answeredElicitations, key)
+			}
+		}
+	}
+}
+
 func (s *ChatState) reportReviewRefusal(message string) {
 	s.reportTurnReviewFailure(message)
 }
@@ -1165,10 +1222,14 @@ func applyChatRemoteResult(chat *ChatState, result chatRemoteResult) {
 			chat.conversationNotice(result.Intent.failureNotice(result.Err.Error()))
 		}
 	case chatRemoteResultReviewerAnswer:
+		if result.Draft != nil && (result.Err == nil || strings.Contains(result.Err.Error(), "is no longer pending")) {
+			chat.markElicitationAnswered(reviewerAnswerKey(result.Draft.reviewerRole, result.Draft.request()))
+		}
 		finishReviewerAnswer(chat, result.Draft, result.Err)
 	case chatRemoteResultRespondElicitation:
 		feedback := "plan-review-" + result.Request.ID + "-feedback"
 		if result.Err == nil {
+			chat.markElicitationAnswered("answer:" + result.Request.ID)
 			if result.DesiredPlanActive != nil {
 				chat.finishPlanModeChange(*result.DesiredPlanActive)
 			}
@@ -1176,6 +1237,9 @@ func applyChatRemoteResult(chat *ChatState, result chatRemoteResult) {
 			return
 		}
 		chat.finishSubmission(feedback, false)
+		if result.Answered {
+			chat.markElicitationAnswered("answer:" + result.Request.ID)
+		}
 		if !result.Answered {
 			chat.restoreFailedElicitation(result.Request, "Answer was not sent: "+result.Err.Error())
 		}

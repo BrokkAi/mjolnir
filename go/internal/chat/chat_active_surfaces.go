@@ -104,11 +104,11 @@ func (c *ActiveChat) SelectElicitationRequest(requestID string) bool {
 		openID := c.elicitation.request().ID
 		if !c.elicitationIsReviewers {
 			if openID == requestID || (isReviewer && openID == reviewerInner) {
-				return !c.elicitationAnswerPending(openID)
+				return !c.elicitationAnswerSubmitted(openID)
 			}
 		} else if openID == requestID ||
 			(isReviewer && c.elicitationRole != nil && *c.elicitationRole == reviewerRole && openID == reviewerInner) {
-			return !c.reviewerAnswerPending(c.elicitationRole, c.elicitation.request())
+			return !c.reviewerAnswerSubmitted(c.elicitationRole, c.elicitation.request())
 		}
 	}
 	var matched *core.ElicitationRequest
@@ -117,7 +117,7 @@ func (c *ActiveChat) SelectElicitationRequest(requestID string) bool {
 	for index := range c.pendingElicitations {
 		req := c.pendingElicitations[index]
 		if req.ID == requestID || (isReviewer && req.ID == reviewerInner) {
-			if c.elicitationAnswerPending(req.ID) {
+			if c.elicitationAnswerSubmitted(req.ID) {
 				return false
 			}
 			matched = &req
@@ -133,7 +133,7 @@ func (c *ActiveChat) SelectElicitationRequest(requestID string) bool {
 				if !matchesID || core.IsPlanReviewID(question.Request.ID) {
 					continue
 				}
-				if c.reviewerAnswerPending(&role, &question.Request) {
+				if c.reviewerAnswerSubmitted(&role, &question.Request) {
 					return false
 				}
 				req := question.Request

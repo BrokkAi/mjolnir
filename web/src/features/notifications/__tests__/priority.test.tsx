@@ -101,7 +101,7 @@ function fakeLayout(options: { stack?: boolean; bar?: number } = {}): () => void
 const originalDispatch = useSessionStore.getState().dispatchAction;
 
 beforeEach(() => {
-  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {} });
+  useUiStore.setState({ route: { name: 'priority' }, layers: [], priorityTab: 'activity', activeDecisionId: null, priorityScrollTop: { activity: 0, decisions: 0 }, priorityAnchor: { activity: null, decisions: null }, decisionDrafts: {}, elicitationSubmissions: {} });
 });
 afterEach(() => {
   cleanup();
@@ -1354,5 +1354,70 @@ describe('Decisions tab', () => {
       sessionId: 'child-1',
       from: 'priority',
     });
+  });
+
+  it('shares permission submission and answered state across Activity and Decisions tabs', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const permRow = elicitationRow('s1', {
+      title: 'Worker',
+      pending_elicitations: [
+        {
+          id: 'perm-1',
+          message: 'Run git push?',
+          fields: [
+            {
+              id: 'decision',
+              title: 'Decision',
+              kind: 'single_select',
+              required: true,
+              options: [
+                { value: 'allow', title: 'Allow' },
+                { value: 'deny', title: 'Deny' },
+              ],
+            },
+          ],
+        },
+      ],
+      notification_card: notification({
+        form: { source: 'elicitation', request_id: 'perm-1', message: 'Run git push?', raised_at_ms: NOW - 1_000 },
+      }),
+    });
+    hydrate([permRow], []);
+    let resolveSubmit: ((response: Response) => void) | undefined;
+    const fetchMock = mockFetch({
+      '/api/v1/actions': () =>
+        new Promise<Response>(resolve => {
+          resolveSubmit = resolve;
+        }),
+    });
+    render(<NotificationsView />);
+
+    // Submit on Decisions while the HTTP action remains in flight.
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
+    expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
+
+    // Switch to Activity while the response is still in flight: the newly mounted
+    // permission editor must stay disabled and show "Sending answer…", refusing a
+    // second response.
+    fireEvent.click(screen.getByRole('tab', { name: 'Activity (1)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
+    const submitOnActivity = screen.getByRole('button', { name: /Submit/ });
+    expect(submitOnActivity).toBeDisabled();
+    fireEvent.click(submitOnActivity);
+    expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
+
+    // Once the action succeeds (before the stream removes perm-1), switching back
+    // to Decisions keeps the answered permission hidden rather than re-offering it.
+    await act(async () => {
+      resolveSubmit?.(new Response(null, { status: 202 }));
+    });
+    await waitFor(() => expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
+    expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Answer' })).not.toBeInTheDocument();
   });
 });

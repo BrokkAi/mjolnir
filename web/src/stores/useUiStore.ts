@@ -54,6 +54,22 @@ export interface DecisionDraft {
 
 const EMPTY_DRAFT: DecisionDraft = { selected: null, draft: '', pending: false, error: null };
 
+/**
+ * Shared submission state for one pending elicitation/permission request,
+ * keyed by `${sessionId}:${requestId}`. Owned by the store so switching
+ * between Activity, Decisions, and Conversation neither loses in-flight
+ * submission state nor offers an already-answered permission a second time
+ * before the session stream removes it.
+ */
+export interface ElicitationSubmission {
+  status: 'submitting' | 'answered' | 'error';
+  error?: string;
+}
+
+export function elicitationSubmissionKey(sessionId: string, requestId: string): string {
+  return `${sessionId}:${requestId}`;
+}
+
 export interface PriorityAnchor {
   key: string;
   offset: number;
@@ -231,6 +247,14 @@ interface UiState {
   decisionDrafts: Record<string, DecisionDraft>;
   setDecisionDraft: (decisionId: string, patch: Partial<DecisionDraft>) => void;
   clearDecisionDraft: (decisionId: string) => void;
+  /** Elicitation/permission submission state by `${sessionId}:${requestId}`. */
+  elicitationSubmissions: Record<string, ElicitationSubmission>;
+  setElicitationSubmission: (
+    sessionId: string,
+    requestId: string,
+    submission: ElicitationSubmission | null,
+  ) => void;
+  pruneElicitationSubmissions: (sessionId: string, pendingIds: readonly string[]) => void;
   /** Per tab: the Priority entry in view, and its distance below the top of the scrollport. */
   priorityAnchor: Record<PriorityTab, PriorityAnchor | null>;
   setPriorityAnchor: (tab: PriorityTab, anchor: PriorityAnchor | null) => void;
@@ -298,6 +322,37 @@ export const useUiStore = create<UiState>((set, get) => ({
       if (!(decisionId in state.decisionDrafts)) return state;
       const { [decisionId]: _removed, ...rest } = state.decisionDrafts;
       return { decisionDrafts: rest };
+    }),
+  elicitationSubmissions: {},
+  setElicitationSubmission: (sessionId, requestId, submission) =>
+    set(state => {
+      const key = elicitationSubmissionKey(sessionId, requestId);
+      if (submission === null) {
+        if (!(key in state.elicitationSubmissions)) return state;
+        const { [key]: _removed, ...rest } = state.elicitationSubmissions;
+        return { elicitationSubmissions: rest };
+      }
+      return {
+        elicitationSubmissions: {
+          ...state.elicitationSubmissions,
+          [key]: submission,
+        },
+      };
+    }),
+  pruneElicitationSubmissions: (sessionId, pendingIds) =>
+    set(state => {
+      const prefix = `${sessionId}:`;
+      const live = new Set(pendingIds);
+      let changed = false;
+      const next: Record<string, ElicitationSubmission> = {};
+      for (const [key, entry] of Object.entries(state.elicitationSubmissions)) {
+        if (key.startsWith(prefix) && entry.status !== 'submitting' && !live.has(key.slice(prefix.length))) {
+          changed = true;
+          continue;
+        }
+        next[key] = entry;
+      }
+      return changed ? { elicitationSubmissions: next } : state;
     }),
   priorityAnchor: { activity: null, decisions: null },
   setPriorityAnchor: (tab, anchor) =>

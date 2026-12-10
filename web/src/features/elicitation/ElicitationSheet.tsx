@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom';
 import type { ElicitationRequest, ElicitationResponse, ViewerSession } from '../../api/types';
 import { MarkdownContent } from '../../components/MarkdownContent';
 import { useSessionStore } from '../../stores/useSessionStore';
+import { elicitationSubmissionKey, useUiStore } from '../../stores/useUiStore';
 import { CompanionField, ElicitationFieldControl } from './ElicitationField';
 import {
   buildQuestions,
@@ -71,13 +72,17 @@ export function ElicitationSheet({
   onSubmitted,
 }: ElicitationSheetProps) {
   const dispatchAction = useSessionStore(state => state.dispatchAction);
+  const submissionKey = elicitationSubmissionKey(session.id, request.id);
+  const submission = useUiStore(state => state.elicitationSubmissions[submissionKey]);
   const titleId = useId();
   const [draft, setDraft] = useState(() => initialDraft(session.id, request));
   const [errors, setErrors] = useState<FieldErrors>({});
   const [actionError, setActionError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState(false);
+  const busy = submission?.status === 'submitting';
+  const sent = submission?.status === 'answered';
+  const displayedError = actionError ?? (submission?.status === 'error' ? (submission.error ?? null) : null);
+  const displayedStatus = statusMessage ?? (busy ? 'Sending answer…' : sent ? 'Answer sent.' : null);
 
   const questions = useMemo(() => buildQuestions(request), [request]);
   const current = questions[draft.step];
@@ -127,8 +132,11 @@ export function ElicitationSheet({
   };
 
   const send = async (response: ElicitationResponse) => {
-    if (busy || sent) return;
-    setBusy(true);
+    // Check live store state so a remounted sheet on another tab cannot submit
+    // a second response while the first is in flight or already answered.
+    const live = useUiStore.getState().elicitationSubmissions[submissionKey];
+    if (live?.status === 'submitting' || live?.status === 'answered') return;
+    useUiStore.getState().setElicitationSubmission(session.id, request.id, { status: 'submitting' });
     setActionError(null);
     setStatusMessage('Sending answer…');
     try {
@@ -139,14 +147,14 @@ export function ElicitationSheet({
         response,
       });
       clearElicitationDraft(session.id, request.id);
-      setSent(true);
+      useUiStore.getState().setElicitationSubmission(session.id, request.id, { status: 'answered' });
       setStatusMessage('Answer sent.');
       onSubmitted();
     } catch (error) {
-      setActionError(actionErrorText(error));
+      const text = actionErrorText(error);
+      useUiStore.getState().setElicitationSubmission(session.id, request.id, { status: 'error', error: text });
+      setActionError(text);
       setStatusMessage(null);
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -321,13 +329,13 @@ export function ElicitationSheet({
     </div>
   );
 
-  const message = actionError ? (
+  const message = displayedError ? (
     <p role="alert" className="mb-2 break-words rounded-lg border border-danger/50 bg-danger/10 px-3 py-2 text-sm text-danger">
-      {actionError}
+      {displayedError}
     </p>
-  ) : statusMessage ? (
+  ) : displayedStatus ? (
     <p role="status" className="mb-2 text-sm text-muted">
-      {statusMessage}
+      {displayedStatus}
     </p>
   ) : null;
 

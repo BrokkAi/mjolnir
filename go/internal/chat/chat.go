@@ -807,6 +807,11 @@ type ChatState struct {
 	// a reviewer form owns the display so the primary can surface immediately
 	// when that review request is answered or withdrawn.
 	pendingElicitations []core.ElicitationRequest
+	// answeredElicitations retains the feedback keys of elicitation answers
+	// already acknowledged by the worker/daemon until the pending projection
+	// confirms removal, so a redraw or stale projection cannot reopen an
+	// already-answered form.
+	answeredElicitations map[string]struct{}
 	// turnReviews is the daemon-owned review projected into prompt status and
 	// actions.
 	turnReviews []TurnReview
@@ -1386,6 +1391,7 @@ func (s *ChatState) syncElicitation(pending []core.ElicitationRequest) {
 	if !elicitationRequestsEqual(s.pendingElicitations, pending) {
 		s.pendingElicitations = slices.Clone(pending)
 	}
+	s.pruneAnsweredPrimaryElicitations(pending)
 	// A reviewer's form is not in the primary's pending list, so the
 	// primary's projection must not take it down.
 	if s.elicitationIsReviewers {
@@ -1400,8 +1406,11 @@ func (s *ChatState) syncElicitation(pending []core.ElicitationRequest) {
 		s.elicitation = nil
 	}
 	var next *elicitationDialog
-	if len(pending) > 0 {
-		next = newElicitationDialog(pending[0])
+	for index := range pending {
+		if !s.elicitationAnswerSubmitted(pending[index].ID) {
+			next = newElicitationDialog(pending[index])
+			break
+		}
 	}
 	if (next != nil) != (s.elicitation != nil) {
 		s.elicitation = next
@@ -1412,6 +1421,7 @@ func (s *ChatState) syncElicitation(pending []core.ElicitationRequest) {
 // sidecar's latest pending requests. The primary projection intentionally
 // cannot do this because reviewer requests are kept in a different stream.
 func (s *ChatState) reconcileReviewerElicitation(pending []ReviewerPendingElicitation) {
+	s.pruneAnsweredReviewerElicitations(pending)
 	if !s.reviewerElicitationOpen() {
 		return
 	}

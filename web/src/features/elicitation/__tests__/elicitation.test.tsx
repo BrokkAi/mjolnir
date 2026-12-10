@@ -52,7 +52,7 @@ beforeEach(() => {
   sessionStorage.clear();
   setViewport(true);
   useSessionStore.getState().handleSignedOut();
-  useUiStore.setState({ layers: [] });
+  useUiStore.setState({ layers: [], elicitationSubmissions: {} });
 });
 
 afterEach(() => {
@@ -495,7 +495,7 @@ describe('elicitation validation and payloads', () => {
       '/api/v1/actions': () => new Response(null, { status: 202 }),
     });
     render(
-      <ElicitationHost session={sessionFor(request([{ id: 'name', title: 'Name', kind: 'text', required: false }]))} />,
+      <ElicitationHost session={sessionFor(request([{ id: 'name', title: 'Name', kind: 'text', required: false }], { id: 'e2' }))} />,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
