@@ -52,7 +52,7 @@ Un script n'a pas besoin du tableau de bord. `mj workspaces list` affiche les
 espaces de travail, et `mj workspaces create <name>` en crée un — ou sélectionne celui
 qui porte déjà ce nom : il peut donc être exécuté sans risque avant chaque session. Les deux
 sont des clients minces de `GET` et `POST /api/v1/workspaces` ; consultez la
-[référence de l'API HTTP](/fr/api-reference/#list-workspaces).
+[référence de l'API HTTP](/fr/api-reference/#lister-les-espaces-de-travail).
 
 `mj new` utilise l'espace de travail du répertoire de projet, ou l'unique espace de travail,
 lorsqu'aucun espace de travail n'est nommé. Une instance neuve n'en a aucun ; créez-en d'abord un :
