@@ -498,7 +498,7 @@ mj new --workspace eval --bundle product --target builder \
   ver apenas a cópia de trabalho e o prompt dela, como acontece em uma execução
   de avaliação. Sem a flag, a sessão carrega a memória de projeto do espaço de
   trabalho como antes. Consulte
-  [memória de projeto](/pt-br/workspaces-bundles/#what-the-agent-sees).
+  [memória de projeto](/pt-br/workspaces-bundles/#o-que-o-agente-vê).
 - `mj new --no-github-events` impede que o observador do GitHub registre a
   sessão como destino de entrega. Os subagentes dela herdam a flag. Esse é o
   único efeito da flag. `[github.watch] enabled` controla a produção de eventos
