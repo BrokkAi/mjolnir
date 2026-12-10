@@ -1,7 +1,7 @@
 ---
 title: Solución de problemas
 description: Diagnosticar la configuración de Mjolnir, la autenticación, el PATH, las teclas del terminal, los destinos, el acceso web, los puntos de control y la recuperación.
-sourceHash: "d4ff073e131f"
+sourceHash: "9e0cfff498e0"
 ---
 
 Empieza por el propio diagnóstico de Mjolnir. Sus comprobaciones comparten el
@@ -30,7 +30,7 @@ Luego:
    ```
 
 `--smoke` va más allá de las comprobaciones estáticas de requisitos previos para
-Podman, Docker y Apple Container, en esta máquina o por SSH: lanza un contenedor
+Podman, Docker y Apple container, en esta máquina o por SSH: lanza un contenedor
 desechable, ejecuta algo en él y lo elimina. No hace una prueba de humo de un
 entorno de ejecución bare en ninguna máquina. La prueba de Docker también
 demuestra la ruta de adjuntos de OverlayFS con escritura y la limpieza.
@@ -76,9 +76,8 @@ reciente; no reduzcas a mano el valor de `version`.
 Cuando **Crear una copia de trabajo aislada** está marcada para una nueva sesión
 bare, Mjolnir crea un clon independiente. Los cambios del origen no entran en ese
 clon. Si esperabas ver archivos sin commit del directorio seleccionado,
-examínalos allí:
-
-Examina la copia de trabajo seleccionada en el destino local o remoto:
+examínalos allí, en la copia de trabajo seleccionada en el destino local o
+remoto:
 
 ```console
 git -C <project-directory> status --short --untracked-files=all
@@ -189,7 +188,7 @@ la sesión; un worker que ya está en ejecución no vuelve a leer continuamente 
 archivos de inicio del shell. Las sesiones bare en esta máquina y por SSH no
 lanzan un harness del entorno desde esta ruta: usan la versión exacta gestionada
 por Mjolnir, y los harness basados en Node reutilizan un Node.js compatible del
-host. DSH gestiona `@brokkai/dsh-acp@0.8.2` en su caché de harness y necesita
+host. DSH gestiona `@brokkai/dsh-acp@0.8.4` en su caché de harness y necesita
 Node.js 24.9 o posterior; Mjolnir proporciona un Node.js 24.22.1 gestionado
 cuando hace falta. Se puede reutilizar un `dsh-acp` compatible que ya esté en el
 `PATH`. Kimi, Grok, Muse y OpenCode también descargan y verifican sus artefactos
