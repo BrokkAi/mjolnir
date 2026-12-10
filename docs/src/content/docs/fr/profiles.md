@@ -88,8 +88,8 @@ n'ont aucune utilisation sur la période. Les versions antérieures n'enregistra
 leurs tours sont donc comptés sous le profil qu'avait la session au moment de la
 mise à niveau, et l'utilisation des sous-agents détruits avant la mise à niveau n'apparaît que
 sous **Tous**. Le graphique affiche les 24 dernières heures d'horloge. Cliquez sur une barre pour sélectionner
-une heure, Ctrl-clic pour basculer une heure, Maj-clic pour sélectionner une plage depuis la
-dernière heure cliquée ou Ctrl-cliquée, ou Ctrl+Maj-clic pour ajouter une plage.
+une heure, faites un Ctrl-clic pour basculer une heure, un Shift-clic pour sélectionner une plage depuis la
+dernière heure cliquée ou Ctrl-cliquée, ou un Ctrl+Shift-clic pour ajouter une plage.
 Un Ctrl-clic depuis le graphique complet retire cette heure de la sélection. Les
 touches fléchées sélectionnent une heure ; Enter rétablit les 24. Cochez **Inclure les sessions
 suspendues** pour inclure les parents inactifs. Le rapport s'actualise toutes les trente
