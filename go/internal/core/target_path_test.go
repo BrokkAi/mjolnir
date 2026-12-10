@@ -120,9 +120,11 @@ func TestADrivePathIsAbsoluteOnlyForAProject(t *testing.T) {
 	if err := ValidateAdditionalMounts(mount("/work")); err != nil {
 		t.Fatal(err)
 	}
+	// A drive path is a mount source only on the controller it belongs to: a
+	// Windows controller's local engine mounts it, a POSIX one has none.
 	for _, source := range []string{"C:/work", `C:\work`} {
-		if ValidateAdditionalMounts(mount(source)) == nil {
-			t.Errorf("%s: want an error", source)
+		if accepted, want := ValidateAdditionalMounts(mount(source)) == nil, runtime.GOOS == "windows"; accepted != want {
+			t.Errorf("%s: mount source accepted = %v, want %v", source, accepted, want)
 		}
 	}
 }
