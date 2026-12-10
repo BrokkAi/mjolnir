@@ -638,7 +638,7 @@ func metadataCandidates(harness core.HarnessKind, home string, cache *NativeScan
 // does not exist.
 func optionalEntries(path string) ([]os.DirEntry, error) {
 	entries, err := os.ReadDir(path)
-	if importIsNotFound(err) {
+	if importDirectoryAbsent(path, err) {
 		return nil, nil
 	}
 	if err != nil {

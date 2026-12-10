@@ -1479,6 +1479,13 @@ type DashboardState struct {
 	// gitIdentityFollowup is the new-session action a settled Git identity
 	// check let through; nil when there is none.
 	gitIdentityFollowup DashboardAction
+	// awaitedMachines are machines Settings just added whose first check
+	// has not answered yet, each with whether the configuration has been
+	// seen to hold it (awaitAddedMachines, reportAwaitedMachines).
+	awaitedMachines map[string]bool
+	// wizardReturn is the session wizard to open again when Settings
+	// closes, set by the wizard's own Add machine… (TakeWizardReturn).
+	wizardReturn *wizardReturn
 	// heldUIRequests are dashboard requests (`mj ui`) waiting for the open
 	// dialog to close, oldest first.
 	heldUIRequests         []wiretypes.UiRequest

@@ -46,6 +46,19 @@ func assertRestGolden(t *testing.T, name, actual string) {
 
 func usagePtr[T any](value T) *T { return &value }
 
+// usageRelay opens a relay in a directory of its own and shuts it down when
+// the test ends: an open relay holds relay.db, and Windows cannot remove an
+// open file with the test's directory.
+func usageRelay(t *testing.T, session, version string) *worker.DurableRelay {
+	t.Helper()
+	relay, err := worker.DurableRelayOpen(t.TempDir(), session, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(relay.Shutdown)
+	return relay
+}
+
 func TestQuotaRecoveryStatusShowsWaitAndUnknownDeadline(t *testing.T) {
 	activity := SessionActivity{QuotaRecovery: &core.QuotaRecovery{
 		UserCommandID:      "user-request",
@@ -65,10 +78,7 @@ func TestQuotaRecoveryStatusShowsWaitAndUnknownDeadline(t *testing.T) {
 }
 
 func TestALiveSdkStepProvesWorkButAnIdleStepClockDoesNot(t *testing.T) {
-	relay, err := worker.DurableRelayOpen(t.TempDir(), "step-session", "test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	relay := usageRelay(t, "step-session", "test")
 	state := relay.OperationalState()
 	// This test edits the snapshot's fields by hand, so the answer the
 	// worker published with it no longer describes them. Clear it and let
@@ -341,10 +351,7 @@ func TestGoldenCliDashboardSessionActivity(t *testing.T) {
 		expecting.Details(nil, nil).Kind)
 	fmt.Fprintf(&out, "chat title: %s\n", expecting.DisplayClock(10, nil, nil, true))
 
-	relay, err := worker.DurableRelayOpen(t.TempDir(), "018f9dd2-a3b4-7c8d-9000-123456789abc", "1.0.0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	relay := usageRelay(t, "018f9dd2-a3b4-7c8d-9000-123456789abc", "1.0.0")
 	relay.SetBackgroundWorkPolicy(worker.BackgroundWorkPolicyAirTasks)
 	if err := relay.AirTaskChanged("root", core.AirTaskUpdateSpawned{
 		TaskID:      "design-review",

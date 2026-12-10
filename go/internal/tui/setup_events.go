@@ -49,6 +49,17 @@ func (d *DashboardState) beginSettingsSection(section string, entry *string) {
 	d.takeSetupSubagentChoices()
 }
 
+// beginAddMachine opens Settings on Machines with the prompt for a new
+// machine's SSH destination already up: the one step every Add machine
+// control leads to, wherever it sits.
+func (d *DashboardState) beginAddMachine() {
+	d.beginSettingsSection("machines", nil)
+	if dialog := setupDialogMut(d.mode); dialog != nil {
+		dialog.add()
+		dialog.prepare()
+	}
+}
+
 // beginStagedSettings opens Settings on the page of the first edit with
 // every edit staged in the draft, unsaved. An open Settings keeps its other
 // unsaved edits and takes these as well. Nothing changes when any edit does

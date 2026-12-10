@@ -195,7 +195,7 @@ IFS= read -r hello
 id=$(printf '%%s' "$hello" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
 printf '{"request_id":"%%s","protocol_version":1,"result":"ok","payload":{"type":"hello","data":{"negotiated":1,"relay_version":"retry-fixture","session_id":"%[2]s"}}}\n' "$id"
 while IFS= read -r request; do :; done
-`, counter, SessionID)
+`, core.PosixQuote(counter), SessionID)
 	spec := core.NewCommandSpec("sh", []string{"-c", script}).
 		WithSSHDestination("build@10.0.0.1").
 		WithPurpose("refused relay fixture")
@@ -233,7 +233,7 @@ IFS= read -r hello
 id=$(printf '%%s' "$hello" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
 printf '{"request_id":"%%s","protocol_version":1,"result":"ok","payload":{"type":"hello","data":{"negotiated":1,"relay_version":"retry-fixture","session_id":"%[2]s"}}}\n' "$id"
 while IFS= read -r request; do :; done
-`, counter, SessionID, refusal)
+`, core.PosixQuote(counter), SessionID, refusal)
 	return core.NewCommandSpec("sh", []string{"-c", script}).
 		WithSSHDestination("build@10.0.0.1").
 		WithPurpose("refused relay fixture")
@@ -355,7 +355,7 @@ echo $((count + 1)) > %[1]s
 IFS= read -r hello
 echo 'worker socket path is too long' >&2
 exit 1
-`, counter)
+`, core.PosixQuote(counter))
 	spec := core.NewCommandSpec("sh", []string{"-c", script}).
 		WithSSHDestination("build@10.0.0.1").
 		WithPurpose("broken relay fixture")
@@ -422,7 +422,7 @@ IFS= read -r hello
 id=$(printf '%%s' "$hello" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
 printf '{"request_id":"%%s","protocol_version":1,"result":"ok","payload":{"type":"hello","data":{"negotiated":1,"relay_version":"retry-fixture","session_id":"%[4]s"}}}\n' "$id"
 while IFS= read -r request; do :; done
-`, counter, limit, workerSocketMissingText, SessionID)
+`, core.PosixQuote(counter), limit, workerSocketMissingText, SessionID)
 }
 
 // relayProxyBeforeTheWorkerBinds is a local relay proxy for a worker that
@@ -544,6 +544,9 @@ func TestAWorkerSocketStillMissingReturnsTheFailureToItsOwner(t *testing.T) {
 //
 // Hard-won: ca6580092: a retry after a missing worker socket reused a walk that had marked its shard visited, so each retry moved to another shard.
 func TestAMissingWorkerSocketRetriesOnTheSameShard(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows controller shares no SSH connections (core.SshSessionsLeaseProbe), so a retry has no shard to stay on")
+	}
 	const child = "MJ_WORKER_SOCKET_SHARD_TEST_CHILD"
 	if os.Getenv(child) == "" {
 		targets.NewIsolatedTest(targets.TestName("worker_client::tests", "TestAMissingWorkerSocketRetriesOnTheSameShard")).
@@ -1682,17 +1685,6 @@ func codexSyncTarget(t *testing.T, home string, sessionID string, sessionRefresh
 	return target
 }
 
-// executableScript writes an executable stand-in program.
-func executableScript(t *testing.T, path string, contents string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(contents), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, 0o700); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func awsBedrockSource(bin string, extra map[string]string, role *core.AwsRoleConfig) *core.AwsCredentialSource {
 	environment := map[string]string{"PATH": bin, "AWS_PROFILE": "bedrock"}
 	for name, value := range extra {
@@ -1727,7 +1719,7 @@ func TestUnscopedAwsAuthWakeReexportsOnlyForTheIsolatedSession(t *testing.T) {
 	}
 	// Recorded AWS process-format exports; the normal executor drains this
 	// helper's output while the coordinator and relay run as in production.
-	executableScript(t, filepath.Join(bin, "aws"), "#!/bin/sh\nexec /bin/cat \"$MJ_AWS_EXPORT_FIXTURE\"\n")
+	StandInProgram(bin, "aws", "emit(os.environ[\"MJ_AWS_EXPORT_FIXTURE\"])\n")
 	sourceFile := filepath.Join(scratch, "export.json")
 	localReceived := filepath.Join(scratch, "local")
 	remoteReceived := filepath.Join(scratch, "remote")
@@ -1839,10 +1831,16 @@ func TestRoleScopedSessionsReceiveAssumedCredentialsAndNeverTheUnscopedExport(t 
 	// A stand-in for the AWS CLI: `configure export-credentials` is the
 	// unscoped export and must never run; `sts assume-role` prints the
 	// recorded output or the recorded AccessDenied line.
-	executableScript(t, filepath.Join(bin, "aws"), fmt.Sprintf("#!/bin/sh\ncase \"$1\" in configure) echo unscoped export ran >&2; exit 99;; esac\n"+
-		"echo x >> %s\n"+
-		"if [ -f \"$MJ_AWS_ASSUME_FIXTURE\" ]; then exec /bin/cat \"$MJ_AWS_ASSUME_FIXTURE\"; fi\n"+
-		"/bin/cat %s >&2; exit 254\n", calls, accessDeniedReply(t, bin)))
+	StandInProgram(bin, "aws", fmt.Sprintf("if sys.argv[1:2] == [\"configure\"]:\n"+
+		"    sys.stderr.write(\"unscoped export ran\\n\")\n"+
+		"    sys.exit(99)\n"+
+		"note(%+q, \"x\")\n"+
+		"fixture = os.environ.get(\"MJ_AWS_ASSUME_FIXTURE\", \"\")\n"+
+		"if os.path.isfile(fixture):\n"+
+		"    emit(fixture)\n"+
+		"else:\n"+
+		"    emit(%+q, sys.stderr)\n"+
+		"    sys.exit(254)\n", calls, accessDeniedReply(t, bin)))
 	// The recorded output, expiring far in the future so only the cache's
 	// half-lifetime rule could ask for another call (it does not here).
 	fixture := filepath.Join(scratch, "assumed.json")
@@ -1945,12 +1943,14 @@ func TestRoleScopedMintsForOneProfileRunTogether(t *testing.T) {
 	// Each stand-in call announces itself and answers only once every
 	// session's call has started. Run one after another, the first call waits
 	// out its own bound and fails; run together, all four succeed.
-	executableScript(t, filepath.Join(bin, "aws"), fmt.Sprintf("#!/bin/sh\necho x >> %[1]s\n"+
-		"tries=0\n"+
-		"while [ \"$(/usr/bin/wc -l < %[1]s)\" -lt %[2]d ]; do\n"+
-		"  tries=$((tries + 1)); [ $tries -gt 200 ] && exit 3; /bin/sleep 0.05\n"+
-		"done\n"+
-		"exec /bin/cat \"$MJ_AWS_ASSUME_FIXTURE\"\n", started, sessions))
+	StandInProgram(bin, "aws", fmt.Sprintf("note(%+[1]q, \"x\")\n"+
+		"tries = 0\n"+
+		"while len(open(%+[1]q).read().splitlines()) < %[2]d:\n"+
+		"    tries += 1\n"+
+		"    if tries > 200:\n"+
+		"        sys.exit(3)\n"+
+		"    time.sleep(0.05)\n"+
+		"emit(os.environ[\"MJ_AWS_ASSUME_FIXTURE\"])\n", started, sessions))
 	fixture := filepath.Join(scratch, "assumed.json")
 	if err := os.WriteFile(fixture, recordedAssumeRole(t), 0o644); err != nil {
 		t.Fatal(err)
@@ -1987,11 +1987,10 @@ func TestAFastSessionIsInstalledWhileASlowOneIsStillMinting(t *testing.T) {
 	// The stand-in AWS CLI answers at once, except for a session that names a
 	// file to wait for: its call finishes only after that file exists. The
 	// test's own deadline bounds a regression that runs sessions serially.
-	executableScript(t, filepath.Join(bin, "aws"), "#!/bin/sh\n"+
-		"while [ -n \"$MJ_AWS_WAIT_FOR\" ] && [ ! -e \"$MJ_AWS_WAIT_FOR\" ]; do\n"+
-		"  /bin/sleep 0.05\n"+
-		"done\n"+
-		"exec /bin/cat \"$MJ_AWS_ASSUME_FIXTURE\"\n")
+	StandInProgram(bin, "aws", "wait_for = os.environ.get(\"MJ_AWS_WAIT_FOR\", \"\")\n"+
+		"while wait_for and not os.path.exists(wait_for):\n"+
+		"    time.sleep(0.05)\n"+
+		"emit(os.environ[\"MJ_AWS_ASSUME_FIXTURE\"])\n")
 	fixture := filepath.Join(scratch, "assumed.json")
 	if err := os.WriteFile(fixture, recordedAssumeRole(t), 0o644); err != nil {
 		t.Fatal(err)
@@ -2040,7 +2039,7 @@ func refusingAwsCli(t *testing.T, dir string) string {
 	if err := os.Mkdir(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	executableScript(t, filepath.Join(bin, "aws"), fmt.Sprintf("#!/bin/sh\n/bin/cat %s >&2\nexit 254\n", accessDeniedReply(t, bin)))
+	StandInProgram(bin, "aws", fmt.Sprintf("emit(%+q, sys.stderr)\nsys.exit(254)\n", accessDeniedReply(t, bin)))
 	return bin
 }
 
@@ -3060,7 +3059,7 @@ func TestAwsErrorsAreLabelledByTheBranchThatFailed(t *testing.T) {
 func slowCountingAwsCli(t *testing.T, dir string, millis uint32) string {
 	t.Helper()
 	bin := GrantingAwsCli(dir)
-	executableScript(t, filepath.Join(bin, "aws"), fmt.Sprintf("#!/bin/sh\necho x >> %s\n/bin/sleep %v\nexec /bin/cat %s\n",
+	StandInProgram(bin, "aws", fmt.Sprintf("note(%+q, \"x\")\ntime.sleep(%v)\nemit(%+q)\n",
 		filepath.Join(dir, "mints"), float64(millis)/1000.0, filepath.Join(dir, "granted.json")))
 	return bin
 }
@@ -3187,8 +3186,8 @@ func releaseOnCleanup(t *testing.T, path string) {
 // (or its directory to go), after touching started.
 func stallingAwsCli(t *testing.T, cli string, scratch string, started string, release string) {
 	t.Helper()
-	executableScript(t, filepath.Join(cli, "aws"), fmt.Sprintf(
-		"#!/bin/sh\n/usr/bin/touch %s\nwhile [ ! -e %s ] && [ -d %s ]; do /bin/sleep 0.05; done\nexec /bin/cat %s\n",
+	StandInProgram(cli, "aws", fmt.Sprintf(
+		"open(%+q, \"a\").close()\nwhile not os.path.exists(%+q) and os.path.isdir(%+q):\n    time.sleep(0.05)\nemit(%+q)\n",
 		started, release, scratch, filepath.Join(scratch, "granted.json")))
 }
 
@@ -3581,8 +3580,8 @@ func TestUnscopedAwsHelperCancelsWithoutHoldingUpProfileSync(t *testing.T) {
 	exported := filepath.Join(scratch, "exported.json")
 	mustWrite(t, exported, `{"Version":1,"AccessKeyId":"key","SecretAccessKey":"secret"}`)
 	pids, release := filepath.Join(scratch, "helper-pids"), filepath.Join(scratch, "helper-release")
-	executableScript(t, filepath.Join(cli, "aws"), fmt.Sprintf(
-		"#!/bin/sh\n/bin/echo $$ >> %s\nwhile [ ! -e %s ] && [ -d %s ]; do /bin/sleep 0.05; done\nexec /bin/cat %s\n",
+	StandInProgram(cli, "aws", fmt.Sprintf(
+		"note(%+q, str(os.getpid()))\nwhile not os.path.exists(%+q) and os.path.isdir(%+q):\n    time.sleep(0.05)\nemit(%+q)\n",
 		pids, release, scratch, exported))
 	releaseOnCleanup(t, release)
 	root := filepath.Join(scratch, "session")
@@ -3676,7 +3675,7 @@ func TestASessionThatEditsItsAwsConfigurationStillGetsOnlyRoleScopedCredentials(
 	mustWrite(t, token, "pat")
 	cli := GrantingAwsCli(scratch)
 	args := filepath.Join(scratch, "assume-role-args")
-	executableScript(t, filepath.Join(cli, "aws"), fmt.Sprintf("#!/bin/sh\n/bin/echo \"$@\" >> %s\nexec /bin/cat %s\n",
+	StandInProgram(cli, "aws", fmt.Sprintf("note(%+q, \" \".join(sys.argv[1:]))\nemit(%+q)\n",
 		args, filepath.Join(scratch, "granted.json")))
 	root := filepath.Join(scratch, "session")
 	if err := os.Mkdir(root, 0o755); err != nil {
@@ -3741,7 +3740,7 @@ func TestASessionThatBreaksItsAwsConfigurationStillHasHostCredentialsWithdrawn(t
 	mustWrite(t, token, "pat")
 	cli := GrantingAwsCli(scratch)
 	started := filepath.Join(scratch, "sts-started")
-	executableScript(t, filepath.Join(cli, "aws"), fmt.Sprintf("#!/bin/sh\n/usr/bin/touch %s\nexit 1\n", started))
+	StandInProgram(cli, "aws", fmt.Sprintf("open(%+q, \"a\").close()\nsys.exit(1)\n", started))
 	root := filepath.Join(scratch, "session")
 	if err := os.Mkdir(root, 0o755); err != nil {
 		t.Fatal(err)
@@ -6140,8 +6139,8 @@ func TestAwsRenewalUsesThePinnedProfileForScopedAndUnscopedSessions(t *testing.T
 	export := filepath.Join(scratch, "export.json")
 	mustWrite(t, export, `{"Version":1,"AccessKeyId":"exported","SecretAccessKey":"secret"}`)
 	calls := filepath.Join(scratch, "calls")
-	executableScript(t, filepath.Join(cli, "aws"), fmt.Sprintf(
-		"#!/bin/sh\n/bin/echo \"$1 $AWS_PROFILE\" >> %s\ncase \"$1\" in\nconfigure) exec /bin/cat %s;;\nsts) exec /bin/cat %s;;\nesac\n",
+	StandInProgram(cli, "aws", fmt.Sprintf(
+		"note(%+q, sys.argv[1] + \" \" + os.environ.get(\"AWS_PROFILE\", \"\"))\nif sys.argv[1] == \"configure\":\n    emit(%+q)\nelif sys.argv[1] == \"sts\":\n    emit(%+q)\n",
 		calls, export, filepath.Join(scratch, "granted.json")))
 
 	config := core.DefaultConfig().WithLocalTargets()
@@ -6607,7 +6606,9 @@ func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
 	var stream net.Conn
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		connection, err := net.Dial("unix", filepath.Join(root, "control.sock"))
+		// A Windows worker serves a loopback port named by a descriptor at the
+		// socket's path, which only this dials.
+		connection, err := core.ConnectLocalStream(filepath.Join(root, "control.sock"))
 		if err == nil {
 			stream = connection
 			break
@@ -6865,7 +6866,7 @@ for line in sys.stdin:
     req = json.loads(line)
     method = req["request"]["method"]
     params = req["request"].get("params", {})
-    with open(log, "a") as f: f.write(str(os.getpid()) + " " + method + "\n")
+    with open(log, "a", newline="\n") as f: f.write(str(os.getpid()) + " " + method + "\n")
     if method == "hello":
         payload = {"type":"hello", "data":{"negotiated":protocol,"relay_version":"bulk-test","session_id":session}}
     elif method in ("skills_state", "install_skills"):

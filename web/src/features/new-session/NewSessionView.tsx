@@ -975,6 +975,14 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
               </select>
             </Field>
             <AvailabilityBadge status={targetBadge.status} reason={targetBadge.reason} />
+            {/* The select lists only where a session can run today. */}
+            <button
+              type="button"
+              onClick={() => navigate({ name: 'settings', path: ['machines'] })}
+              className="self-start text-xs font-medium text-accent hover:underline"
+            >
+              Add machine…
+            </button>
           </div>
       </Section>
 

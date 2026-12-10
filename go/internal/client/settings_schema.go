@@ -1211,7 +1211,7 @@ func SpecificHelp(path []string) (string, bool) {
 	case last == "home":
 		return "The agent's account directory, such as ~/.codex. Save, then choose Sign in.", true
 	case last == "machines":
-		return "Add an SSH host or EC2 launch template; saving one adds its runtimes. Its runtimes share its build cache settings.", true
+		return "Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share its build cache settings.", true
 	case last == "targets":
 		return "Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH hosts under Machines.", true
 	case last == "machine":

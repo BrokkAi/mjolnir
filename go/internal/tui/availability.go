@@ -77,6 +77,7 @@ func (d *DashboardState) SetRuntimeConfig(config core.Config, availability core.
 	d.reselectResumeWizard(selected)
 	// Availability alone can change what a draft may choose.
 	d.reconcileNewWizard()
+	d.reportAwaitedMachines()
 }
 
 func (d *DashboardState) profileMissing(id string) (string, bool) {

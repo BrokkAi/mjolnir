@@ -30,7 +30,7 @@
 │                 │  Cancel     Save                                                                 │                 │
 │                 ╰──────────────────────────────────────────────────────────────────────────────────╯  ───────────────╯
 │                                                                                                       ──────── ▁   ▄ ╮
-│                                                                                                                      │
+│                                                                                                          Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -72,7 +72,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                 │Enter attaches/accepts · Space edits · d removes · Tab moves                      │                 │
 │                 │  Cancel     Save                                                                 │  ───────────────╯
 │                 ╰──────────────────────────────────────────────────────────────────────────────────╯  ──────── ▁   ▄ ╮
-│                                                                                                                      │
+│                                                                                                          Add machine │
 │                                                                                                       ───────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -114,7 +114,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                 │  Cancel     Save                                                                 │                 │
 │                 ╰──────────────────────────────────────────────────────────────────────────────────╯  ───────────────╯
 │                                                                                                       ──────── ▁   ▄ ╮
-│                                                                                                                      │
+│                                                                                                          Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -156,7 +156,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │              │                                                                    │  to open.    │
 ╰────────────  │Enter attaches/accepts · Space edits · d removes · Tab moves        │  ────────────╯
 ╭ Targets ▾ ─  │  Cancel     Save                                                   │  ───── ▁   ▄ ╮
-│  Host / fle  ╰────────────────────────────────────────────────────────────────────╯              │
+│  Host / fle  ╰────────────────────────────────────────────────────────────────────╯  Add machine │
 ╰────────────                                                                          ────────────╯
 ╭ Profiles ▾                                                                           ───── ▁   ▄ ╮
 │ANTHROPIC                                                                                         │
@@ -190,7 +190,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │                                                                                    │                │
 │                │                                                                                    │  ──────────────╯
 │                │                                                                                    │  ─────── ▁   ▄ ╮
-│                │  Cancel     Restart agent     Upgrade container and restart…                       │                │
+│                │  Cancel     Restart agent     Upgrade container and restart…                       │    Add machine │
 │                ╰────────────────────────────────────────────────────────────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                                                                                                      │
@@ -224,7 +224,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │                                                                                    │                │
 │                │                                                                                    │  ──────────────╯
 │                │                                                                                    │  ─────── ▁   ▄ ╮
-│                │  Cancel     Upgrade container and restart…                                         │                │
+│                │  Cancel     Upgrade container and restart…                                         │    Add machine │
 │                ╰────────────────────────────────────────────────────────────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                                                                                                      │
