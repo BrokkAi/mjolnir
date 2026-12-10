@@ -71,6 +71,9 @@ func ProjectFileName(path string) (string, bool) {
 	if !IsWindowsAbsolute(path) {
 		return pathFileName(path)
 	}
+	if _, ok := ProjectParent(path); !ok {
+		return "", false
+	}
 	trimmed := strings.TrimRight(path, `/\`)
 	cut := strings.LastIndexAny(trimmed, `/\`)
 	if cut < 0 || len(trimmed) <= 2 {
@@ -95,9 +98,11 @@ func ProjectParent(path string) (string, bool) {
 		return "", false
 	}
 	prefix := trimmed[:cut]
-	if len(prefix) == 2 {
-		// `D:` alone is not a root: keep the separator.
+	if len(prefix) == 2 || (strings.HasPrefix(prefix, `\\?\`) && len(prefix) == 6 && prefix[5] == ':') {
 		return trimmed[:cut+1], true
+	}
+	if !IsWindowsAbsolute(prefix) {
+		return "", false
 	}
 	return prefix, true
 }
@@ -106,27 +111,23 @@ func ProjectParent(path string) (string, bool) {
 // the paths of a project, which may live on a Windows SSH target whatever
 // this controller is.
 func IsProjectAbsolute(path string) bool {
-	if IsAbsoluteOnHostOrTarget(path) || IsWindowsAbsolute(path) {
+	return IsAbsoluteOnHostOrTarget(path) || IsWindowsAbsolute(path)
+}
+
+// IsWindowsAbsolute reports Windows drive, UNC, device and verbatim paths
+// independently of the controller's operating system.
+func IsWindowsAbsolute(path string) bool {
+	if len(path) >= 3 && (path[0] >= 'a' && path[0] <= 'z' || path[0] >= 'A' && path[0] <= 'Z') && path[1] == ':' && (path[2] == '\\' || path[2] == '/') {
 		return true
 	}
-	// A remote Windows target may use a UNC, verbatim or device path even
-	// when this controller's filepath package uses Unix semantics.
 	if strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\\.\`) {
 		return len(path) > 4
 	}
-	if !strings.HasPrefix(path, `\\`) {
+	if !strings.HasPrefix(path, `\\`) && !strings.HasPrefix(path, "//") {
 		return false
 	}
 	parts := strings.FieldsFunc(path[2:], func(r rune) bool { return r == '/' || r == '\\' })
 	return len(parts) >= 2
-}
-
-// IsWindowsAbsolute is whether `path` starts at a drive root of a Windows
-// target (`C:\` or `C:/`), whatever this controller's operating system is.
-func IsWindowsAbsolute(path string) bool {
-	return len(path) >= 3 &&
-		(path[0] >= 'a' && path[0] <= 'z' || path[0] >= 'A' && path[0] <= 'Z') &&
-		path[1] == ':' && (path[2] == '\\' || path[2] == '/')
 }
 
 // HasParentDirForSSH is whether `path` has a `..` component when read as

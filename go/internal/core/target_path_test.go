@@ -60,7 +60,7 @@ func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 		"d:/work":        true,
 		"/work":          false,
 		`C:work`:         false,
-		`\\server\share`: false,
+		`\\server\share`: true,
 	} {
 		if got := IsWindowsAbsolute(path); got != want {
 			t.Errorf("IsWindowsAbsolute(%q) = %v, want %v", path, got, want)

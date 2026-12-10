@@ -559,3 +559,23 @@ func TestAWindowsGitPathIsKeptAsGitPrintedIt(t *testing.T) {
 		t.Fatal("accepted a relative directory")
 	}
 }
+
+func TestWindowsLinkedWorktreeUNCCommonDirectory(t *testing.T) {
+	checkout := `\\server\share\worktrees\feature`
+	for _, common := range []string{`\\server\share\project\.git`, `\\server/share/project/.git`, `\\?\C:\project\.git`, `\\?\Volume{GUID}\project\.git`, `\\.\device\project\.git`} {
+		resolved, err := ResolveGitPath(checkout, common+"\n")
+		if err != nil || resolved != common {
+			t.Fatalf("common dir = %q, %v; want %q", resolved, err, common)
+		}
+	}
+	parent, ok := ProjectParent(`\\server\share\project\.git`)
+	if !ok || parent != `\\server\share\project` {
+		t.Fatalf("repository parent = %q, %v", parent, ok)
+	}
+	if _, ok := ProjectParent(`\\server\share`); ok {
+		t.Fatal("UNC share root has a parent")
+	}
+	if _, ok := ProjectFileName(`\\server\share`); ok {
+		t.Fatal("UNC share root has a file name")
+	}
+}
