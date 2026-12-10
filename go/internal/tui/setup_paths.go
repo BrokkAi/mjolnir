@@ -11,6 +11,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // pathInputContext identifies the focused path field and its text, so a
@@ -53,9 +54,9 @@ func (d *SetupDialog) resolvePathAction(path []string) (DashboardAction, error) 
 	}
 	machine, ok := d.machineForPath(path)
 	if !ok {
-		return nil, errors.New("This setting has no machine to resolve the path on")
+		return nil, errors.New(l10n.T("This setting has no machine to resolve the path on"))
 	}
-	notice := "Resolving path…"
+	notice := l10n.T("Resolving path…")
 	d.notice = &notice
 	return DashboardActionResolveSetupPath{
 		Generation: d.generation,

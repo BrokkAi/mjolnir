@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // setupButton is one action of the Settings dialog (Rust's
@@ -31,7 +32,7 @@ func (d *SetupDialog) actions() []chat.ButtonSpec[SetupControl] {
 	// Back means "leave the search" rather than "leave this page".
 	if d.search != nil {
 		return []chat.ButtonSpec[SetupControl]{
-			setupButton(SetupControlBack, "Back", true),
+			setupButton(SetupControlBack, l10n.T("Back"), true),
 			setupButton(SetupControlSave, d.saveLabel(), !d.saving),
 		}
 	}
@@ -39,20 +40,20 @@ func (d *SetupDialog) actions() []chat.ButtonSpec[SetupControl] {
 	// means "leave the report".
 	if d.report != nil {
 		return []chat.ButtonSpec[SetupControl]{
-			setupButton(SetupControlBack, "Back", true),
+			setupButton(SetupControlBack, l10n.T("Back"), true),
 			setupButton(SetupControlSave, d.saveLabel(), !d.saving),
 		}
 	}
 	if d.managedSetup != nil {
 		return []chat.ButtonSpec[SetupControl]{
-			setupButton(SetupControlBack, "Back", true),
-			setupButton(SetupControlManagedContinue, "Set up and sign in", !d.saving),
+			setupButton(SetupControlBack, l10n.T("Back"), true),
+			setupButton(SetupControlManagedContinue, l10n.T("Set up and sign in"), !d.saving),
 		}
 	}
 	if d.editor != nil {
 		return []chat.ButtonSpec[SetupControl]{
-			setupButton(SetupControlBack, "Back", true),
-			setupButton(SetupControlApply, "Apply", true),
+			setupButton(SetupControlBack, l10n.T("Back"), true),
+			setupButton(SetupControlApply, l10n.T("Apply"), true),
 		}
 	}
 	// The list page stays visible behind a choice popup, but its item and
@@ -61,18 +62,18 @@ func (d *SetupDialog) actions() []chat.ButtonSpec[SetupControl] {
 	collection := d.collection()
 	var actions []chat.ButtonSpec[SetupControl]
 	if len(d.path) > 0 {
-		actions = append(actions, setupButton(SetupControlBack, "Back", true))
+		actions = append(actions, setupButton(SetupControlBack, l10n.T("Back"), true))
 	}
 	if collection {
 		// The projects page creates a bundle rather than adding a bare
 		// entry, so its button says what it makes. So does the machines
 		// page, whose button the dashboard's own Add machine opens.
-		addLabel := "Add"
+		addLabel := l10n.T("Add")
 		switch {
 		case slices.Equal(d.path, []string{"bundles"}):
-			addLabel = "Create"
+			addLabel = l10n.T("Create")
 		case slices.Equal(d.path, []string{"machines"}):
-			addLabel = "Add machine"
+			addLabel = l10n.T("Add machine")
 		}
 		actions = append(actions, setupButton(SetupControlAdd, addLabel, interactive))
 	}
@@ -80,7 +81,7 @@ func (d *SetupDialog) actions() []chat.ButtonSpec[SetupControl] {
 		key, parent := d.path[len(d.path)-1], d.path[:len(d.path)-1]
 		if value, ok := setupLookup(d.draft, parent); ok && client.IsCollection(parent, value) {
 			local := slices.Equal(parent, []string{"machines"}) && key == core.LocalMachineID
-			actions = append(actions, setupButton(SetupControlRemove, "Remove", interactive && !local))
+			actions = append(actions, setupButton(SetupControlRemove, l10n.T("Remove"), interactive && !local))
 		}
 	}
 	// Each detection writes only the section it belongs to, so each button
@@ -88,26 +89,26 @@ func (d *SetupDialog) actions() []chat.ButtonSpec[SetupControl] {
 	if len(d.path) == 1 {
 		switch d.path[0] {
 		case "profiles":
-			actions = append(actions, setupButton(SetupControlDetectProfiles, "Detect profiles",
+			actions = append(actions, setupButton(SetupControlDetectProfiles, l10n.T("Detect profiles"),
 				interactive && !d.discovering && !d.saving))
 		case "targets":
-			actions = append(actions, setupButton(SetupControlDetectRuntimes, "Detect runtimes",
+			actions = append(actions, setupButton(SetupControlDetectRuntimes, l10n.T("Detect runtimes"),
 				interactive && !d.discovering && !d.saving))
 		}
 	}
 	// A runtime's machine is an SSH host or template added on the Machines
 	// page; offer the jump from where the need shows up.
 	if slices.Equal(d.path, []string{"targets"}) {
-		actions = append(actions, setupButton(SetupControlOpenMachines, "Machines", interactive))
+		actions = append(actions, setupButton(SetupControlOpenMachines, l10n.T("Machines"), interactive))
 	}
 	// The report of what a runtimes detection turned down stays readable
 	// from its page until Settings closes.
 	if slices.Equal(d.path, []string{"targets"}) && len(d.detectionRejected) > 0 {
-		actions = append(actions, setupButton(SetupControlDetectionResults, "Detection results",
+		actions = append(actions, setupButton(SetupControlDetectionResults, l10n.T("Detection results"),
 			interactive && !d.saving))
 	}
 	if slices.Equal(d.path, []string{"profiles"}) {
-		actions = append(actions, setupButton(SetupControlManagedSetup, "Set up managed",
+		actions = append(actions, setupButton(SetupControlManagedSetup, l10n.T("Set up managed"),
 			interactive && !d.discovering && !d.saving))
 	}
 	// Login operates on a saved profile identified by this detail page.
@@ -129,14 +130,14 @@ func (d *SetupDialog) actions() []chat.ButtonSpec[SetupControl] {
 		}
 		_, notRequired := d.loginStatuses[profileID].(core.LoginStatusNotRequired)
 		needsLogin := !notRequired
-		actions = append(actions, setupButton(SetupControlSignIn, "Sign in",
+		actions = append(actions, setupButton(SetupControlSignIn, l10n.T("Sign in"),
 			interactive && saved && unchanged && enabled && needsLogin && !d.discovering && !d.saving))
 	}
 	// A machine's page asks the machine itself: whether it answers, and
 	// what it can run.
 	if machineID, ok := d.machinePage(); ok && machineID != core.LocalMachineID {
 		_, connectable := d.sshMachine(machineID)
-		actions = append(actions, setupButton(SetupControlCheckMachine, "Test",
+		actions = append(actions, setupButton(SetupControlCheckMachine, l10n.T("Test"),
 			interactive && connectable && !d.discovering && !d.saving))
 	}
 	if label, enabled, ok := d.installMbxPageAction(); ok {
@@ -148,9 +149,9 @@ func (d *SetupDialog) actions() []chat.ButtonSpec[SetupControl] {
 
 func (d *SetupDialog) saveLabel() string {
 	if d.saving {
-		return "Saving…"
+		return l10n.T("Saving…")
 	}
-	return "Save and Close"
+	return l10n.T("Save and Close")
 }
 
 // footerActions are the actions drawn in the dialog's footer row: the way
@@ -570,7 +571,7 @@ func (d *SetupDialog) emptyFieldHint(path []string) (string, bool) {
 		return core.DefaultPrefix, true
 	}
 	if slices.Equal(path, []string{"sessionwiki", "archive_after_days"}) {
-		return "Never", true
+		return l10n.T("Never"), true
 	}
 	if hint, ok := d.buildCacheAutomaticLabel(key); ok {
 		return hint, true
@@ -581,10 +582,10 @@ func (d *SetupDialog) emptyFieldHint(path []string) (string, bool) {
 				return client.FieldText(path, value), true
 			}
 		}
-		return "Default", true
+		return l10n.T("Default"), true
 	}
 	if setupValueHas(defaults, key) && jsonvalue.IsNull(setupValueGet(defaults, key)) {
-		return "Default", true
+		return l10n.T("Default"), true
 	}
 	return "", false
 }
