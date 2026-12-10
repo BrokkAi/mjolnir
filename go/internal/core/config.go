@@ -2841,11 +2841,17 @@ func ConfigLoadFrom(path string) (Config, error) {
 		config Config
 		err    error
 	}
-	result := WithSecretResolver(SecretResolverBeside(path), func() read {
+	load := func() read {
 		var config Config
 		err := json.Unmarshal(data, &config)
 		return read{config, err}
-	})
+	}
+	var result read
+	if currentSecretScope().resolver == nil && SecretsPathBeside(path) == SecretsPath() {
+		result = load()
+	} else {
+		result = WithSecretResolver(SecretResolverBeside(path), load)
+	}
 	if result.err != nil {
 		return Config{}, configSchemaError(path, sourceForLocation, result.err)
 	}

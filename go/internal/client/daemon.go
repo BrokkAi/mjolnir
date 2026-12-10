@@ -27,6 +27,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -435,16 +436,16 @@ func (v *FirstRunSetupReport) UnmarshalJSON(data []byte) error {
 func (r FirstRunSetupReport) Summary() []string {
 	var lines []string
 	if len(r.Agents) == 0 {
-		lines = append(lines, "No coding agent found yet. Mjolnir can install one and sign you in.")
+		lines = append(lines, l10n.T("No coding agent found yet. Mjolnir can install one and sign you in."))
 	} else {
 		names := make([]string, 0, len(r.Agents))
 		for _, kind := range r.Agents {
 			names = append(names, kind.DisplayName())
 		}
-		lines = append(lines, fmt.Sprintf("Agents: %s.", strings.Join(names, ", ")))
+		lines = append(lines, l10n.F("Agents: %s.", strings.Join(names, ", ")))
 	}
 	if r.Repository != nil {
-		lines = append(lines, fmt.Sprintf("Project: %s.", *r.Repository))
+		lines = append(lines, l10n.F("Project: %s.", *r.Repository))
 	}
 	return lines
 }
