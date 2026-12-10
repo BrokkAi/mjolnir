@@ -175,7 +175,6 @@ func runAlerts(ctx context.Context, state *RuntimeState, cancellation context.Co
 		}
 		if incomplete, ok := changed.(notificationObservationIncomplete); ok && incomplete.value {
 			state.publishRevision()
-			store.Wake()
 		}
 		switch changed.(type) {
 		case notificationObservationFailed, notificationObservationIncomplete:
@@ -196,7 +195,6 @@ func runAlerts(ctx context.Context, state *RuntimeState, cancellation context.Co
 			if observed.value {
 				state.publishRevision()
 			}
-			store.Wake()
 		}
 		proceed, err := waitForNotificationChange(ctx, changed, revisions, cancellation, alertRetryFirst)
 		if err != nil {
@@ -208,7 +206,20 @@ func runAlerts(ctx context.Context, state *RuntimeState, cancellation context.Co
 	}
 }
 
+// Payload text and revision are read at claim time; they do not change
+// whether a delivery is eligible. Deadlines, receipts and store wakes retry it.
+func pushEligibilityEqual(a, b wiretypes.RuntimeProjection) bool {
+	ac, bc := a.Metadata.NotificationCards, b.Metadata.NotificationCards
+	return a.Metadata.OperatorPresence.Away == b.Metadata.OperatorPresence.Away &&
+		((ac == nil && bc == nil) || (ac != nil && bc != nil && *ac == *bc)) &&
+		a.DecisionCards == b.DecisionCards && a.Metadata.SessionAttention == b.Metadata.SessionAttention && a.Records == b.Records
+}
+
 func pushDeliveryRun(ctx context.Context, state *RuntimeState) error {
+	return pushDeliveryRunWith(ctx, state, store.PushReady)
+}
+
+func pushDeliveryRunWith(ctx context.Context, state *RuntimeState, pushReady func(*wiretypes.RuntimeProjection) ([]store.PushDelivery, *int64, bool, error)) error {
 	// Let the startup owner settle before the first map can consume cutover.
 	if core.UpgradeWaitForStartupRecovery(ctx) != nil {
 		return nil
@@ -239,25 +250,48 @@ func pushDeliveryRun(ctx context.Context, state *RuntimeState) error {
 	if _, err := store.Blocking(ctx, func() (struct{}, error) { return struct{}{}, store.PushRecover() }); err != nil {
 		return err
 	}
+	type ready struct {
+		due    []store.PushDelivery
+		next   *int64
+		active bool
+	}
+	var batch ready
+	var previous wiretypes.RuntimeProjection
+	revisionOnly := false
 	for {
+		revisions.BorrowAndUpdate()
 		runtimeArg, err := state.runtimePublication()
 		if err != nil {
 			return err
 		}
-		type ready struct {
-			due  []store.PushDelivery
-			next *int64
-		}
-		batch, err := store.Blocking(ctx, func() (ready, error) {
-			due, next, err := store.PushReady(&runtimeArg)
-			return ready{due: due, next: next}, err
-		})
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
+		if !revisionOnly || !pushEligibilityEqual(previous, runtimeArg) {
+			batch, err = store.Blocking(ctx, func() (ready, error) {
+				due, next, active, err := pushReady(&runtimeArg)
+				return ready{due: due, next: next, active: active}, err
+			})
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return err
 			}
-			return err
+			var cards *core.SnapshotMap[string, wiretypes.NotificationCard]
+			if runtimeArg.Metadata.NotificationCards != nil {
+				snapshot := *runtimeArg.Metadata.NotificationCards
+				cards = &snapshot
+			}
+			previous = wiretypes.RuntimeProjection{
+				Records: runtimeArg.Records, DecisionCards: runtimeArg.DecisionCards,
+				Metadata: wiretypes.RuntimeMetadata{
+					OperatorPresence:  runtimeArg.Metadata.OperatorPresence,
+					NotificationCards: cards,
+					SessionAttention:  runtimeArg.Metadata.SessionAttention,
+				},
+			}
+		} else {
+			batch.due = nil
 		}
+
 		for _, delivery := range batch.due {
 			inFlight++
 			go func() {
@@ -288,19 +322,17 @@ func pushDeliveryRun(ctx context.Context, state *RuntimeState) error {
 		if inFlight == 0 {
 			completions = nil
 		}
-		wait, stopWaiting := context.WithCancel(ctx)
-		revisionChanged := make(chan error, 1)
-		// The waiter is joined below on every path, so it never outlives this
-		// iteration. A change it consumes is not lost: every wake re-reads the
-		// runtime projection.
-		go func() { revisionChanged <- revisions.Changed(wait) }()
-		revisionsDrained := false
+		var revisionChanged <-chan struct{}
+		if batch.active || batch.next != nil || inFlight > 0 {
+			revisionChanged = revisions.ChangedReady()
+		}
 		var outcome error
+		revisionOnly = false
 		select {
 		case <-ctx.Done():
-		case err := <-revisionChanged:
-			revisionsDrained = true
-			if err != nil && ctx.Err() == nil {
+		case <-revisionChanged:
+			revisionOnly = true
+			if _, err := revisions.HasChanged(); err != nil {
 				outcome = fmt.Errorf("push runtime feed closed: %w", err)
 			}
 		case <-store.WakeSignal():
@@ -309,12 +341,8 @@ func pushDeliveryRun(ctx context.Context, state *RuntimeState) error {
 			outcome = err
 		case <-deadline:
 		}
-		stopWaiting()
 		if deadlineTimer != nil {
 			deadlineTimer.Stop()
-		}
-		if !revisionsDrained {
-			<-revisionChanged //nolint:errcheck // joins the stopped waiter; the next pass sees a closed feed again
 		}
 		if outcome != nil {
 			return outcome

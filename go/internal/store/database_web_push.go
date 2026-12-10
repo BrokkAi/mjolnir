@@ -22,6 +22,9 @@ func PushSubscribe(subscription Subscription) error {
 	_, err := submitDatabaseWrite("subscribe Web Push device", func(db *Connection) (struct{}, error) {
 		return struct{}{}, pushSubscribeWith(db, subscription)
 	})
+	if err == nil {
+		Wake()
+	}
 	return err
 }
 
@@ -84,6 +87,9 @@ func PushRenew(oldEndpoint string, subscription Subscription) error {
 	_, err := submitDatabaseWrite("renew Web Push subscription", func(db *Connection) (struct{}, error) {
 		return struct{}{}, pushRenewWith(db, oldEndpoint, subscription)
 	})
+	if err == nil {
+		Wake()
+	}
 	return err
 }
 
@@ -205,7 +211,7 @@ func ReconcileNotifications(runtime *wiretypes.RuntimeProjection) (*Notification
 		return nil, nil
 	}
 	defer work.Release()
-	return submitDatabaseWrite("observe notification entries", func(db *Connection) (*NotificationReconcile, error) {
+	result, err := submitDatabaseWrite("observe notification entries", func(db *Connection) (*NotificationReconcile, error) {
 		before, _, err := alertEventsSinceWith(db, nil)
 		if err != nil {
 			return nil, err
@@ -230,19 +236,25 @@ func ReconcileNotifications(runtime *wiretypes.RuntimeProjection) (*Notification
 		}
 		return &NotificationReconcile{AlertsChanged: after != before, Complete: complete}, nil
 	})
+	if err == nil && result != nil {
+		Wake()
+	}
+	return result, err
 }
 
 // PushReady claims the due deliveries, and the next deadline if any.
-func PushReady(runtime *wiretypes.RuntimeProjection) ([]PushDelivery, *int64, error) {
+func PushReady(runtime *wiretypes.RuntimeProjection) ([]PushDelivery, *int64, bool, error) {
 	type ready struct {
-		due  []PushDelivery
-		next *int64
+		due    []PushDelivery
+		next   *int64
+		active bool
 	}
 	result, err := submitDatabaseWrite("claim Web Push deliveries", func(db *Connection) (ready, error) {
-		due, next, err := pushReconcileWith(db, runtime, time.Now().Unix(), false)
-		return ready{due, next}, err
+		var active bool
+		due, next, err := pushReconcileActiveWith(db, runtime, time.Now().Unix(), false, &active)
+		return ready{due, next, active}, err
 	})
-	return result.due, result.next, err
+	return result.due, result.next, result.active, err
 }
 
 // PushReconcile reconciles the authoritative card snapshot and admits its
@@ -269,10 +281,17 @@ func PushReconcile(runtime *wiretypes.RuntimeProjection) ([]PushDelivery, *int64
 		}
 		return reconciled{due, next, after != before}, nil
 	})
+	if err == nil {
+		Wake()
+	}
 	return result.due, result.next, result.changed, err
 }
 
 func pushReconcileWith(db *Connection, runtime *wiretypes.RuntimeProjection, now int64, observe bool) ([]PushDelivery, *int64, error) {
+	return pushReconcileActiveWith(db, runtime, now, observe, nil)
+}
+
+func pushReconcileActiveWith(db *Connection, runtime *wiretypes.RuntimeProjection, now int64, observe bool, active *bool) ([]PushDelivery, *int64, error) {
 	entries, present := CardEntries(runtime)
 	automatic := runtime.Metadata.OperatorPresence.Away && present
 	tx, err := db.Begin()
@@ -297,6 +316,11 @@ func pushReconcileWith(db *Connection, runtime *wiretypes.RuntimeProjection, now
 	var next *int64
 	if err := tx.QueryRow(readyPush+" SELECT min(due) FROM ranked WHERE rank=1 AND due>?2", automatic, now).Scan(&next); err != nil {
 		return nil, nil, err
+	}
+	if active != nil {
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices) OR EXISTS(SELECT 1 FROM push_entry_deliveries WHERE accepted IN (0,3))").Scan(active); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
@@ -382,6 +406,9 @@ func PushTest(endpoint string) error {
 	_, err := submitDatabaseWrite("reserve Web Push test", func(db *Connection) (struct{}, error) {
 		return struct{}{}, pushTestWith(db, endpoint)
 	})
+	if err == nil {
+		Wake()
+	}
 	return err
 }
 
@@ -595,6 +622,9 @@ func PushRecover() error {
 	_, err := submitDatabaseWrite("recover uncertain Web Push sends", func(db *Connection) (struct{}, error) {
 		return struct{}{}, pushRecoverWith(db)
 	})
+	if err == nil {
+		Wake()
+	}
 	return err
 }
 

@@ -771,3 +771,67 @@ func TestPushRestartReceiptsEnrollmentAndExpiryAreDurable(t *testing.T) {
 		t.Fatalf("after rotation = %d", len(last))
 	}
 }
+
+func TestPushReadyReportsActiveDevices(t *testing.T) {
+	db := pushTestOpen(t, filepath.Join(t.TempDir(), "push.sqlite3"))
+	runtime := pushTestRuntime(false)
+	var active bool
+	if _, _, err := pushReconcileActiveWith(db, &runtime, 0, false, &active); err != nil {
+		t.Fatal(err)
+	}
+	if active {
+		t.Fatal("empty store reported active")
+	}
+	if err := pushSubscribeWith(db, pushTestSubscription()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pushReconcileActiveWith(db, &runtime, 0, false, &active); err != nil {
+		t.Fatal(err)
+	}
+	if !active {
+		t.Fatal("subscription was not reported active")
+	}
+	if err := pushUnsubscribeWith(db, pushTestSubscription().Endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pushReconcileActiveWith(db, &runtime, 0, false, &active); err != nil {
+		t.Fatal(err)
+	}
+	if active {
+		t.Fatal("unsubscribed store reported active")
+	}
+}
+
+func TestPushSubscribeWakesAfterCommit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "push.sqlite3")
+	db := pushTestOpen(t, path)
+	owner, err := startDatabaseWriterAt(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := owner.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	})
+	select {
+	case <-WakeSignal():
+	default:
+	}
+	subscription := pushTestSubscription()
+	if err := PushSubscribe(subscription); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-WakeSignal():
+	default:
+		t.Fatal("subscription did not wake delivery")
+	}
+	var exists bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices WHERE endpoint=?1)", subscription.Endpoint).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if !exists {
+		t.Fatal("subscription was not committed when wake arrived")
+	}
+}
