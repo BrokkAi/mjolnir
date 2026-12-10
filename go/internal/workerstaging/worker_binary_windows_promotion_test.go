@@ -1,0 +1,350 @@
+//go:build windows
+
+package workerstaging
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestMain(m *testing.M) {
+	if os.Getenv("MJ_STORE_HELPER") == "1" {
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func TestWindowsPromotionAndCollection(t *testing.T) {
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	root := filepath.Join(base, "root", "hel.exe")
+	old := filepath.Join(store, strings.Repeat("a", 64), "hel.exe")
+	next := filepath.Join(store, strings.Repeat("b", 64), "hel.exe")
+	for _, p := range []string{old, next, root} {
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(old, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(next, []byte("new image"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(old, root); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(root)
+	cmd.Env = append(os.Environ(), "MJ_STORE_HELPER=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	time.Sleep(time.Second)
+	prepared := filepath.Join(base, "root", "hel.prepared")
+	if err := os.Link(next, prepared); err != nil {
+		t.Fatal(err)
+	}
+	// A prepared link pins the new image even if staging preceded admission.
+	if err := collectWindowsWorkers(store, time.Now().Add(25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(next); err != nil {
+		t.Fatalf("prepared image collected: %v", err)
+	}
+	if err := promoteWindowsWorker(prepared, root); err != nil {
+		t.Fatal(err)
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextInfo, err := os.Stat(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(rootInfo, nextInfo) {
+		t.Fatal("promoted root is not linked to store")
+	}
+	if err := os.Link(next, prepared); err != nil {
+		t.Fatal(err)
+	}
+	if err := promoteWindowsWorker(prepared, root); err != nil {
+		t.Fatalf("repeat promotion: %v", err)
+	}
+	got, err := os.ReadFile(root)
+	if err != nil || string(got) != "new image" {
+		t.Fatalf("root: %q %v", got, err)
+	}
+	got, err = os.ReadFile(old)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("old image changed: %v", err)
+	}
+	future := time.Now().Add(25 * time.Hour)
+	if err := collectWindowsWorkers(store, future); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("running image collected: %v", err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("helper unexpectedly succeeded")
+	}
+	if err := collectWindowsWorkers(store, future); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("old image remains: %v", err)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root, []byte("copy"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(next, prepared); err != nil {
+		t.Fatal(err)
+	}
+	if err := promoteWindowsWorker(prepared, root); err == nil || !strings.Contains(err.Error(), "destroy and recreate") {
+		t.Fatalf("copied root: %v", err)
+	}
+}
+
+func TestWindowsStoreLock(t *testing.T) {
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("worker")))
+	entry := filepath.Join(store, digest, "hel.exe")
+	root := filepath.Join(base, "hel.exe")
+	if err := os.MkdirAll(filepath.Dir(entry), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entry, []byte("worker"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Publish and link under one lock while collection removes old, unlinked images.
+	errs := make(chan error, 2)
+	go func() {
+		for range 100 {
+			upload := filepath.Join(base, "upload")
+			if err := os.WriteFile(upload, []byte("worker"), 0700); err != nil {
+				errs <- err
+				return
+			}
+			err := PublishAndLinkWindowsWorker(store, upload, digest, root)
+			if err != nil {
+				errs <- err
+				return
+			}
+			count, err := windowsLinkCount(root)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if count < 2 {
+				errs <- fmt.Errorf("root is the only link")
+				return
+			}
+			if err := os.Remove(root); err != nil {
+				errs <- err
+				return
+			}
+		}
+		errs <- nil
+	}()
+	go func() {
+		for range 100 {
+			if err := collectWindowsWorkers(store, time.Now().Add(25*time.Hour)); err != nil {
+				errs <- err
+				return
+			}
+		}
+		errs <- nil
+	}()
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWindowsPromotionLongPath(t *testing.T) {
+	base := t.TempDir()
+	for range 5 {
+		base = filepath.Join(base, strings.Repeat("longpath", 8))
+	}
+	store := filepath.Join(base, "store")
+	old := filepath.Join(store, strings.Repeat("a", 64), "hel.exe")
+	next := filepath.Join(store, strings.Repeat("b", 64), "hel.exe")
+	root := filepath.Join(base, "root", "hel.exe")
+	prepared := filepath.Join(base, "root", "hel.prepared")
+	for _, p := range []string{old, next, root} {
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{old, next} {
+		if err := os.WriteFile(p, []byte(p), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(old, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(next, prepared); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := windowsLinkCount(root); err != nil || count != 2 {
+		t.Fatalf("link count %d: %v", count, err)
+	}
+	if err := promoteWindowsWorker(prepared, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := collectWindowsWorkers(store, time.Now().Add(25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("old image remains: %v", err)
+	}
+	if _, err := os.Stat(next); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWindowsStoreRepairAndUploadCollection(t *testing.T) {
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	data := []byte("verified worker")
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	entry := filepath.Join(store, digest, "hel.exe")
+	uploadDir := filepath.Join(store, ".upload-fresh")
+	upload := filepath.Join(uploadDir, "hel.exe")
+	root := filepath.Join(base, "root", "hel.exe")
+	for _, dir := range []string{filepath.Dir(entry), uploadDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(entry, []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(upload, []byte("wrong"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishAndLinkWindowsWorker(store, upload, digest, root); err == nil {
+		t.Fatal("accepted mismatched upload")
+	}
+	if err := os.WriteFile(upload, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishAndLinkWindowsWorker(store, upload, digest, root); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(entry)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("repair: %q %v", got, err)
+	}
+	fresh := filepath.Join(store, ".upload-other")
+	stale := filepath.Join(store, ".upload-stale")
+	for _, dir := range []string{fresh, stale} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "hel.exe"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(filepath.Join(fresh, "hel.exe"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := collectWindowsWorkers(store, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(fresh, "hel.exe")); err != nil {
+		t.Fatalf("fresh upload removed: %v", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale upload remains: %v", err)
+	}
+}
+
+func TestWindowsStoreRetiresDamagedLinkedImageAndRetries(t *testing.T) {
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	data := []byte("verified")
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	entry := filepath.Join(store, digest, "hel.exe")
+	oldRoot := filepath.Join(base, "old", "hel.exe")
+	newRoot := filepath.Join(base, "new", "hel.exe")
+	upload := filepath.Join(base, "upload.exe")
+	for _, p := range []string{entry, oldRoot, newRoot} {
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(entry, []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(entry, oldRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(upload, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishAndLinkWindowsWorker(store, upload, digest, newRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishAndLinkWindowsWorker(store, upload, digest, newRoot); err != nil {
+		t.Fatalf("retry after upload moved: %v", err)
+	}
+	retired, err := filepath.Glob(filepath.Join(store, ".retired-*"))
+	if err != nil || len(retired) != 1 {
+		t.Fatalf("retired %v: %v", retired, err)
+	}
+	if err := collectWindowsWorkers(store, time.Now().Add(25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(retired[0]); err != nil {
+		t.Fatalf("retired linked image collected: %v", err)
+	}
+	if err := PublishAndLinkWindowsWorker(store, upload, digest, oldRoot); err != nil {
+		t.Fatalf("replace old root: %v", err)
+	}
+	now := time.Now().Add(25 * time.Hour)
+	if err := collectWindowsWorkers(store, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(retired[0]); !os.IsNotExist(err) {
+		t.Fatalf("retired entry remains after unlink: %v", err)
+	}
+	for _, root := range []string{oldRoot, newRoot} {
+		got, err := os.ReadFile(root)
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("root %q: %q %v", root, got, err)
+		}
+	}
+}
