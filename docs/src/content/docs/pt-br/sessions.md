@@ -81,7 +81,7 @@ oferecem essa escolha. Abrir um espaço de trabalho vazio não cria uma sessão.
 
 O provisionamento é executado em segundo plano. A nova linha aparece imediatamente em Sessões, o status dela muda à medida que cada etapa da inicialização termina, e uma falha continua visível com diagnósticos úteis. `prefix+shift+c` cancela uma inicialização em andamento sem bloquear o restante do dashboard.
 
-As escolhas de CPU, memória e anexos de cada sessão ficam no banco de dados de estado do Mjolnir, e não em `config.toml`. As configurações do contêiner usam a mesma alocação que Nova sessão, Retomar e Mover: CPUs inteiras e memória em GiB. Salvar valida o tamanho; a admissão no host é feita quando o próximo contêiner é criado. Até lá, um contêiner em execução continua contando com o tamanho aplicado. As edições do contêiner feitas depois pela paleta de comandos (`prefix+:`) → **Configurações do contêiner** entram em vigor na próxima vez que esse contêiner for criado.
+As escolhas de CPU, memória e diretórios anexados de cada sessão ficam no banco de dados de estado do Mjolnir, e não em `config.toml`. As configurações do contêiner usam a mesma alocação que Nova sessão, Retomar e Mover: CPUs inteiras e memória em GiB. Salvar valida o tamanho; a admissão no host é feita quando o próximo contêiner é criado. Até lá, um contêiner em execução continua contando com o tamanho aplicado. As edições do contêiner feitas depois pela paleta de comandos (`prefix+:`) → **Configurações do contêiner** entram em vigor na próxima vez que esse contêiner for criado.
 
 ## Trabalhar, enfileirar e cancelar
 
@@ -405,8 +405,8 @@ a sessão nativa registrada. Nas sessões em contêiner, **Reiniciar o agente**
 sempre mantém o contêiner atual e
 o sistema de arquivos dele, incluindo os arquivos do espaço de trabalho, os
 caches e as ferramentas instaladas manualmente. Alterações nos padrões de imagem,
-nos anexos ou no dimensionamento nunca transformam Reiniciar em uma substituição
-do contêiner. Os anexos e o dimensionamento salvos se aplicam quando um novo
+nos diretórios anexados ou no dimensionamento nunca transformam Reiniciar em uma
+substituição do contêiner. Os diretórios anexados e o dimensionamento salvos se aplicam quando um novo
 ambiente é criado explicitamente.
 
 Escolha **Fazer upgrade do contêiner e reiniciar…** no menu da sessão ou a

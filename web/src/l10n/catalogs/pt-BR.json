@@ -103,6 +103,9 @@
       "failed": "falhou",
       "running": "em execução"
     },
+    "target": {
+      "%s (current)": "%s (atual)"
+    },
     "target availability": {
       "Available": "Disponível",
       "Missing": "Ausente",
@@ -356,7 +359,6 @@
       "one": "há %d s",
       "other": "há %d s"
     },
-    "%s (current)": "%s (atual)",
     "%s (nested repository)": "%s (repositório aninhado)",
     "%s (nested repository, unreadable)": "%s (repositório aninhado, ilegível)",
     "%s (unreadable)": "%s (ilegível)",
@@ -1346,9 +1348,9 @@
     "Stopping": "Parada",
     "Stopping…": "Parando…",
     "Storage": "Armazenamento",
-    "Straightforward": "Simples",
     "Straightforward effort": "Esforço para tarefas simples",
     "Straightforward model": "Modelo para tarefas simples",
+    "Straightforward subagents": "Subagentes simples",
     "Streaming": "Respondendo",
     "Sub-agent of %s": "Subagente de %s",
     "Sub-agent policy": "Política de subagentes",

@@ -45,6 +45,7 @@ A counted message has one form per plural category of the language. French uses 
 | mount | montage | montaje | montagem |
 | build cache | cache de compilation | caché de compilación | cache de compilação |
 | checkout (the session's copy of the code) | copie de travail | copia de trabajo | cópia de trabalho |
+| raw checkout (a session's copy on the host, without isolation) | copie de travail sans isolation | copia de trabajo sin aislamiento | cópia de trabalho sem isolamento |
 | worktree (Git) | arbre de travail | árbol de trabajo | árvore de trabalho |
 | clone | clone | clon | clone |
 | branch | branche | rama | branch |
@@ -81,7 +82,7 @@ A counted message has one form per plural category of the language. French uses 
 | to zoom (a pane) | agrandir | ampliar | ampliar |
 | to swap | échanger | intercambiar | trocar |
 | to pin | épingler | fijar | fixar |
-| to refresh | actualiser | actualizar | atualizar |
+| to refresh (read the current data again) | actualiser | refrescar | atualizar |
 | unread | non lu | no leído | não lido |
 | straightforward / subtle (sub-agent task kinds) | simple / délicat | sencillo / sutil | simples / sutil |
 | control plane | plan de contrôle | plano de control | plano de controle |
@@ -126,10 +127,11 @@ Settled on 2026-12-10 from the choices the first translators made, so every page
 | move (the Move operation, noun) / to move | déplacement / déplacer | traslado / mover | movimentação / mover |
 | handback (a sub-agent's final report) / to hand back | compte rendu / rendre son compte rendu | informe de devolución / devolver su informe | relatório de devolução / entregar o relatório |
 | parked (sub-agent) | en veille | en reposo | em repouso |
-| quiet (no activity) | au repos | sin actividad | inativo |
+| quiet (no activity; also the web sidebar's session group) | au repos | sin actividad | inativo (the group: *Inativas*) |
 | parent (session, agent) | parent(e) | principal | principal |
 | queued | en file d'attente | en cola | na fila |
 | to steer (a running turn) / steering | réorienter / réorientation | redirigir / redirección | redirecionar / redirecionamento |
+| Skip (a button, including a notification card's: leave this one for now) | Passer | Omitir | Pular (never *Ignorar*, which is Ignore) |
 | Quick reply | réponse rapide | respuesta rápida | resposta rápida |
 | mailbox (event) | boîte aux lettres | buzón | caixa de correio |
 | attachment (a file or image attached to a message) | pièce jointe | archivo adjunto | anexo |
@@ -219,7 +221,7 @@ Buttons, footer words and states recur in every file. Use these, so two workers 
 | Rename | Renommer | Renombrar | Renomear |
 | Search | Rechercher | Buscar | Pesquisar |
 | Filter | Filtrer | Filtrar | Filtrar |
-| Refresh | Actualiser | Actualizar | Atualizar |
+| Refresh | Actualiser | Refrescar | Atualizar |
 | Copy | Copier | Copiar | Copiar |
 | Copied | Copié | Copiado | Copiado |
 | Open | Ouvrir | Abrir | Abrir |
@@ -258,7 +260,7 @@ Buttons, footer words and states recur in every file. Use these, so two workers 
 | goal | objectif | objetivo | objetivo |
 | login / sign in | connexion / se connecter | inicio de sesión / iniciar sesión | login / entrar |
 | Sign out | Se déconnecter | Cerrar sesión | Sair |
-| upgrade (a new version of Mjolnir or a container) | mise à niveau / mettre à niveau | actualización / actualizar | upgrade / fazer upgrade |
+| upgrade (a new version of Mjolnir or a container) / update (a change, a notice) | mise à niveau / mettre à niveau; mise à jour | actualización / actualizar (*actualizar* never means refresh in Spanish) | upgrade / fazer upgrade; atualização |
 | Offline | Hors ligne | Sin conexión | Sem conexão |
 
 Session states (Idle, Working, Stopped…) describe a session, which is feminine in French, Spanish and Portuguese; the forms above agree with it. When the same English names something of another gender or number, translate it under a context (`l10n.Tc("<what it describes>", "Idle")`, see below) instead of bending the shared entry.

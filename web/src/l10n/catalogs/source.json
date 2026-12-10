@@ -334,6 +334,13 @@
         ]
       }
     },
+    "target": {
+      "%s (current)": {
+        "in": [
+          "web/src/features/move/MoveView.tsx"
+        ]
+      }
+    },
     "target availability": {
       "Available": {
         "in": [
@@ -810,11 +817,6 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ],
       "other": "%ds ago"
-    },
-    "%s (current)": {
-      "in": [
-        "web/src/features/move/MoveView.tsx"
-      ]
     },
     "%s (nested repository)": {
       "in": [
@@ -5813,11 +5815,6 @@
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
-    "Straightforward": {
-      "in": [
-        "web/src/features/usage/usageMath.ts"
-      ]
-    },
     "Straightforward effort": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -5826,6 +5823,11 @@
     "Straightforward model": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Straightforward subagents": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
       ]
     },
     "Streaming": {

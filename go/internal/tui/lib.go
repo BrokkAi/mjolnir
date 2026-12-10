@@ -1062,7 +1062,7 @@ const (
 func (k SessionOperationKind) Label() string {
 	switch k {
 	case SessionOperationKindLaunching:
-		return l10n.T("Launch")
+		return l10n.Tc("session operation", "Launch")
 	case SessionOperationKindResuming:
 		return l10n.T("Resuming")
 	case SessionOperationKindMoving:
