@@ -179,8 +179,22 @@
     border-bottom: 1px solid var(--ink);
     white-space: nowrap;
   }
-  th.sortable { cursor: pointer; user-select: none; }
-  th.sortable:hover { color: var(--ink); }
+  th.sortable { padding: 0; }
+  .sort-btn {
+    all: unset;
+    box-sizing: border-box;
+    display: inline-block;
+    width: 100%;
+    padding: 6px 8px;
+    cursor: pointer;
+    color: inherit;
+    font: inherit;
+    text-align: inherit;
+  }
+  .sort-btn:hover, .sort-btn:focus-visible { color: var(--ink); }
+  .sort-btn:focus-visible { outline: 2px solid var(--go); outline-offset: -2px; }
+  th[aria-sort="ascending"] .sort-btn::after { content: " ▲"; font-size: 9px; }
+  th[aria-sort="descending"] .sort-btn::after { content: " ▼"; font-size: 9px; }
   tr.row-hi td { font-weight: 600; background: var(--surface); }
   td.num, th.num { text-align: right; white-space: nowrap; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.4px; white-space: nowrap; }
@@ -971,26 +985,26 @@
   <p class="muted" style="font-size:12.2px;">None of the 10 missed P1/P2 defects reflects a type-system failure; every one is a wiring, specification, protocol, or platform defect. On <code>#1511</code> and <code>#1860</code>, dual review caught opposite P2s on opposite arms. Remaining real reviewer-raised <strong>open P2s at the round-8 cap (0 P1s)</strong>: <strong>Go (1)</strong> — <code>#1511</code> (<code>ChildRoleProfiles</code> hides Copilot-only models from Primary settings); <strong>Rust (6)</strong> — <code>#1813</code> (upload writer probe/staging inside 5-min handoff admission), <code>#1870</code> (final bulk reply write unraced against peer EOF), <code>#1809</code> (<code>settled_finish_pins</code> checks missing child before surviving outbox row), <code>#1775</code> (duration-less top-level Claude <code>five_hour</code> poll skipped), <code>#1807</code> (park admission omits judged turn ordinal), and <code>#1847</code> (exact-case lookup fails with <code>EACCES</code> on case-insensitive APFS).</p>
 
   <h2>4. What Shifted from v1 to v2</h2>
-  <p>Both benchmarks ran Rust through <code>mbx</code> on the exact same 17 tickets and plans. Removing <code>dsh</code> spillover and fixing <code>#1926</code> dropped Go’s median wall to round 3 by <strong>37.9%</strong> (<code>53m 33s → 33m 16s</code>) while Rust barely moved (<strong>−5.2%</strong>, <code>53m 29s → 50m 41s</code>). Go’s full round-8/clean build-test median (<code>12m 39s</code>) matched its v1 round-3 median (<code>12m 45s</code>), whereas Rust’s grew from <code>22m 03s</code> to <code>48m 28s</code>. Pair-by-pair quality transitions (v1 raw → v2 <code>opus:high</code>): <strong>5 stayed Go</strong> (<code>#1813</code>, <code>#1847</code>, <code>#1860</code>, <code>#1870</code>, <code>#1880</code>), <strong>5 stayed Rust</strong> (<code>#1511</code>, <code>#1808</code>, <code>#1816</code>, <code>#1864</code>, <code>#1869</code>), <strong>4 flipped Rust → Go</strong> (<code>#1773</code>, <code>#1774</code>, <code>#1807</code>, <code>#1809</code>), <strong>2 v1 ties broke to Go</strong> (<code>#1775</code>, <code>#1868</code>), and <strong>1 flipped Go → Rust</strong> (<code>#1867</code>, after Rust’s Python E2E exposed the shared <code>GitCaptureBorrowed</code> baseline defect).</p>
+  <p>Both benchmarks ran Rust through <code>mbx</code> on the exact same 17 tickets and plans. Removing <code>dsh</code> spillover, fixing <code>#1926</code>, and updating the review/runtime setup dropped Go’s <strong>gross</strong> median wall to round 3 by <strong>37.2%</strong> (<code>53m 33s → 33m 38s</code>; reboot-net <code>33m 16s</code>, <code>−37.9%</code>) while Rust stayed nearly flat (<strong>−2.3%</strong> gross, <code>53m 29s → 52m 16s</code>; reboot-net <code>50m 41s</code>, <code>−5.2%</code>). Go’s full round-8/clean build-test median (<code>12m 39s</code>) matched its v1 round-3 median (<code>12m 45s</code>), whereas Rust’s grew from <code>22m 03s</code> to <code>48m 28s</code>. Pair-by-pair quality transitions (v1 raw → v2 <code>opus:high</code>): <strong>5 stayed Go</strong> (<code>#1813</code>, <code>#1847</code>, <code>#1860</code>, <code>#1870</code>, <code>#1880</code>), <strong>5 stayed Rust</strong> (<code>#1511</code>, <code>#1808</code>, <code>#1816</code>, <code>#1864</code>, <code>#1869</code>), <strong>4 flipped Rust → Go</strong> (<code>#1773</code>, <code>#1774</code>, <code>#1807</code>, <code>#1809</code>), <strong>2 v1 ties broke to Go</strong> (<code>#1775</code>, <code>#1868</code>), and <strong>1 flipped Go → Rust</strong> (<code>#1867</code>, after Rust’s Python E2E exposed the shared <code>GitCaptureBorrowed</code> baseline defect).</p>
 
   <figure>
     <svg viewBox="0 0 900 215" width="100%" role="img" aria-label="Slopegraphs comparing benchmark v1 to benchmark v2 on wall time, output tokens, and quality wins">
 <text x="0" y="18" class="ctitle">How removing dsh spillover, fixing #1926, and running to round 8 shifted the result</text>
-<text x="147.0" y="39" text-anchor="middle" class="csub">A. Median wall to R3 end</text>
+<text x="147.0" y="39" text-anchor="middle" class="csub">A. Gross median wall to R3 end</text>
 <line x1="72" y1="50" x2="72" y2="185" stroke="#e8e5dd" stroke-width="1"/>
 <line x1="222" y1="50" x2="222" y2="185" stroke="#e8e5dd" stroke-width="1"/>
 <text x="72" y="201" text-anchor="middle" class="caxis">v1 (R3)</text>
 <text x="222" y="201" text-anchor="middle" class="caxis">v2 (R8)</text>
-<line x1="72" y1="68.5" x2="222" y2="74.6" stroke="#b54526" stroke-width="2.2"/>
+<line x1="72" y1="68.5" x2="222" y2="71.1" stroke="#b54526" stroke-width="2.2"/>
 <circle cx="72" cy="68.5" r="3.6" fill="#b54526"/>
-<circle cx="222" cy="74.6" r="3.6" fill="#b54526"/>
+<circle cx="222" cy="71.1" r="3.6" fill="#b54526"/>
 <text x="64" y="61.5" text-anchor="end" class="cval" fill="#b54526">53.5m</text>
-<text x="230" y="78.1" text-anchor="start" class="cval-bold" fill="#b54526">50.7m</text>
-<line x1="72" y1="68.3" x2="222" y2="112.5" stroke="#1d6f77" stroke-width="2.2"/>
+<text x="230" y="74.6" text-anchor="start" class="cval-bold" fill="#b54526">52.3m</text>
+<line x1="72" y1="68.3" x2="222" y2="111.8" stroke="#1d6f77" stroke-width="2.2"/>
 <circle cx="72" cy="68.3" r="3.6" fill="#1d6f77"/>
-<circle cx="222" cy="112.5" r="3.6" fill="#1d6f77"/>
+<circle cx="222" cy="111.8" r="3.6" fill="#1d6f77"/>
 <text x="64" y="78.3" text-anchor="end" class="cval" fill="#1d6f77">53.6m</text>
-<text x="230" y="116.0" text-anchor="start" class="cval-bold" fill="#1d6f77">33.3m</text>
+<text x="230" y="115.3" text-anchor="start" class="cval-bold" fill="#1d6f77">33.6m</text>
 <text x="447.0" y="39" text-anchor="middle" class="csub">B. Subtree output tokens (17 sum)</text>
 <line x1="372" y1="50" x2="372" y2="185" stroke="#e8e5dd" stroke-width="1"/>
 <line x1="522" y1="50" x2="522" y2="185" stroke="#e8e5dd" stroke-width="1"/>
@@ -1027,23 +1041,23 @@
 <text x="664" y="167.7" text-anchor="end" class="cval" fill="#5c5c57">Tie 2</text>
 <text x="830" y="188.5" text-anchor="start" class="cval-bold" fill="#5c5c57">0</text>
 </svg>
-    <figcaption><strong>Figure 6.</strong> Direct v1 (round-3 cap, <code>dsh</code> fallback present, pre-<code>#1926</code>) to v2 (round-8 cap, uniform <code>terra</code>/<code>luna</code> workers, post-<code>#1926</code>, <code>opus:high</code> judges) comparisons across all 17 overlapping pairs. Panel A uses gross v1 median vs. reboot-net v2 median at the end of round 3. Panel B plots cumulative subtree output tokens including reviewers (note v2 reflects 2.4× more review rounds yet Go still fell 31% below v1 because verbose <code>dsh</code> output disappeared). Panel C plots raw pairwise judge winners.</figcaption>
+    <figcaption><strong>Figure 6.</strong> Direct v1 (round-3 cap, <code>dsh</code> fallback present, pre-<code>#1926</code>) to v2 (round-8 cap, uniform <code>terra</code>/<code>luna</code> workers, post-<code>#1926</code>, <code>opus:high</code> judges) comparisons across all 17 overlapping pairs. Panel A compares <strong>gross</strong> median wall clock at the end of round 3 on both sides (including v2’s <code>3m 20s</code> host reboot; v1 had no host reboot; excluding v2’s reboot yields <code>50.7m</code> Rust vs. <code>33.3m</code> Go). Panel B plots cumulative subtree output tokens including reviewers (note v2 reflects 2.4× more review rounds yet Go still fell 31% below v1 because verbose <code>dsh</code> output disappeared). Panel C plots raw pairwise judge winners.</figcaption>
   </figure>
 
   <h2>5. All 17 Pairs Side-by-Side</h2>
-  <p class="muted" style="font-size:12px;">Click any column header to sort. <code>Open</code> = disjoint real reviewer-raised <code>P1/P2/P3</code> (R · G); <code>Missed</code> = judge-found defects never raised by dual review (R · G). Scores are <code>total (Plan/Design/Correctness/Tests)</code>.</p>
+  <p class="muted" style="font-size:12px;">Click or activate any column header button to sort. <code>Open</code> = disjoint real reviewer-raised <code>P1/P2/P3</code> (R · G); <code>Missed</code> = judge-found defects never raised by dual review (R · G). Scores are <code>total (Plan/Design/Correctness/Tests)</code>.</p>
   <div class="tbl-wrap">
     <table id="pairs-table">
       <thead>
         <tr>
-          <th class="sortable" data-k="0">Ticket</th>
-          <th class="sortable" data-k="1">Tier</th>
-          <th class="sortable" data-k="2">Summary</th>
-          <th class="sortable" data-k="3">Winner</th>
-          <th class="sortable" data-k="4">v1→v2</th>
-          <th class="num sortable" data-k="5">Rust net</th>
-          <th class="num sortable" data-k="6">Go net</th>
-          <th class="num sortable" data-k="7">R/G</th>
+          <th class="sortable" aria-sort="none"><button type="button" class="sort-btn" data-k="0">Ticket</button></th>
+          <th class="sortable" aria-sort="none"><button type="button" class="sort-btn" data-k="1">Tier</button></th>
+          <th class="sortable" aria-sort="none"><button type="button" class="sort-btn" data-k="2">Summary</button></th>
+          <th class="sortable" aria-sort="none"><button type="button" class="sort-btn" data-k="3">Winner</button></th>
+          <th class="sortable" aria-sort="none"><button type="button" class="sort-btn" data-k="4">v1→v2</button></th>
+          <th class="num sortable" aria-sort="none"><button type="button" class="sort-btn" data-k="5">Rust net</button></th>
+          <th class="num sortable" aria-sort="none"><button type="button" class="sort-btn" data-k="6">Go net</button></th>
+          <th class="num sortable" aria-sort="none"><button type="button" class="sort-btn" data-k="7">R/G</button></th>
           <th class="num">Build (R / G)</th>
           <th class="num">Prod +LOC</th>
           <th class="num">Out tok</th>
@@ -1112,11 +1126,14 @@
     const n = s.replace(/[^0-9.-]+/g, '');
     return n !== '' && !isNaN(+n) && /^[#+-]?\d/.test(s.trim()) ? +n : s.trim().toLowerCase();
   };
-  tbl.querySelectorAll('th.sortable').forEach((th) => {
-    th.addEventListener('click', () => {
-      const k = +th.dataset.k;
+  const headers = tbl.querySelectorAll('th.sortable');
+  tbl.querySelectorAll('.sort-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const k = +btn.dataset.k;
       asc = last === k ? !asc : true;
       last = k;
+      headers.forEach((h) => h.setAttribute('aria-sort', 'none'));
+      btn.closest('th').setAttribute('aria-sort', asc ? 'ascending' : 'descending');
       const rows = Array.from(tbody.rows);
       rows.sort((a, b) => {
         const va = parse(a.cells[k].textContent), vb = parse(b.cells[k].textContent);
