@@ -468,7 +468,7 @@ mj destroy --session <old-id>
 
 La destruction indexe la conversation dans l'index de l'historique avant de
 supprimer les ressources de la session en échec. Consultez
-[Ce qui survit à un échec](/fr/durability/#what-survives-a-failure) pour les
+[Ce qui survit à un échec](/fr/durability/#ce-qui-survit-à-une-défaillance) pour les
 garanties qui l'entourent.
 
 ## Notifications et Web Push
@@ -520,7 +520,7 @@ bogue doit donc nommer les deux.
 
 Les versions jusqu'à 3.1.0 étaient compilées à partir du code source Rust
 d'origine de Mjolnir ; consultez
-[Passer d'une version Rust](/fr/install/#moving-from-a-rust-release).
+[Passer d'une version Rust](/fr/install/#passer-dune-version-rust).
 
 ## Recueillir des diagnostics utiles
 
