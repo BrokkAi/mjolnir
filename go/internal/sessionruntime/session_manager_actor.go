@@ -2121,6 +2121,18 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 		client.Close()
 		return notIdle()
 	}
+	// Seed the barrier wait before reserving: the digest must name the
+	// state the worker served before this reservation existed, so the
+	// barrier's publication is itself the change that wakes the wait.
+	seedDigest, seedOrdinal := "", status.LatestOrdinal
+	if core.RelayRequestSupportedAt(core.RelayRequestWaitForChange{AfterOrdinal: 0}, client.ProtocolVersion()) {
+		digest, ordinal, seedErr := seedUnverifiedWait(a.ctx, client)
+		if seedErr != nil {
+			client.Close()
+			return fail(seedErr)
+		}
+		seedDigest, seedOrdinal = digest, ordinal
+	}
 	commandID, err := core.NewCommandID("worker-upgrade-unverified")
 	if err != nil {
 		client.Close()
@@ -2138,7 +2150,7 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 	// idleness behind the holding barrier — the same gate the synced
 	// reservation path applies. The caller's reservation timeout bounds
 	// the wait by dropping its reply, which the loop observes.
-	if err := a.waitUnverifiedBarrierReady(client, &status, commandID, idleContext, reply); err != nil {
+	if err := a.waitUnverifiedBarrierReady(client, &status, commandID, idleContext, reply, seedDigest, seedOrdinal); err != nil {
 		// Dropping the connection releases the barrier.
 		client.Close()
 		if errors.Is(err, errLeaseRequesterGone) {
@@ -2186,17 +2198,45 @@ var errUnverifiedNotHolding = errors.New("worker is not idle behind its barrier"
 // observes state with Status calls only — WaitForChange wakes it where
 // the protocol supports it, and a short poll covers older workers — and
 // never attaches events. On success *status holds the ready state.
-func (a *sessionActor) waitUnverifiedBarrierReady(client *RelayClient, status *core.RelayOperationalState, commandID string, idleContext core.IdleContext, reply *async.OneshotSender[async.Result[*ManagedSessionLease]]) error {
-	waitForChange := core.RelayRequestSupportedAt(core.RelayRequestWaitForChange{AfterOrdinal: 0}, client.ProtocolVersion())
-	observedOrdinal := status.LatestOrdinal
-	var digest string
-	if waitForChange {
-		computed, err := core.RelayStateDigest(status)
-		if err != nil {
-			return err
-		}
-		digest = computed
+// seedUnverifiedWait returns the position the first barrier wait carries,
+// seeded the same way native-session readiness seeds its waits
+// (ReadinessObservation): the digest over the state exactly as the worker
+// served it. A digest recomputed over a Status() result would include the
+// negotiated protocol version the daemon stamps onto it, which the
+// worker's own hash excludes, so every wait would wake at once.
+func seedUnverifiedWait(ctx context.Context, client *RelayClient) (string, uint64, error) {
+	_, position, err := client.ReadinessObservation(ctx)
+	if err != nil {
+		return "", 0, err
 	}
+	if position == nil {
+		return "", 0, errors.New("worker supports wait_for_change but served no readiness position")
+	}
+	return position.Digest, position.Ordinal, nil
+}
+
+func (a *sessionActor) waitUnverifiedBarrierReady(client *RelayClient, status *core.RelayOperationalState, commandID string, idleContext core.IdleContext, reply *async.OneshotSender[async.Result[*ManagedSessionLease]], seedDigest string, seedOrdinal uint64) error {
+	// The requester leaving interrupts the blocking waits below: its
+	// context ending drops the reply receiver (leaseConnectionFor), and
+	// that cancellation ends this wait promptly instead of leaving the
+	// reservation held until the worker next publishes something.
+	waitCtx, cancel := context.WithCancel(a.ctx)
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		select {
+		case <-reply.Closed():
+			cancel()
+		case <-waitCtx.Done():
+		}
+	}()
+	defer func() {
+		cancel()
+		<-watcherDone
+	}()
+	waitForChange := core.RelayRequestSupportedAt(core.RelayRequestWaitForChange{AfterOrdinal: 0}, client.ProtocolVersion())
+	observedOrdinal := seedOrdinal
+	digest := seedDigest
 	for {
 		if CheckpointBarrierReadyOn(status, commandID) {
 			holding := idleContext.HoldingBarrier()
@@ -2205,39 +2245,47 @@ func (a *sessionActor) waitUnverifiedBarrierReady(client *RelayClient, status *c
 			}
 			return errUnverifiedNotHolding
 		}
-		if reply.IsClosed() || a.ctx.Err() != nil {
+		if reply.IsClosed() || waitCtx.Err() != nil {
 			return errLeaseRequesterGone
 		}
 		if waitForChange {
-			if _, err := client.WaitForChange(a.ctx, observedOrdinal, &digest); err != nil {
-				if a.ctx.Err() != nil || reply.IsClosed() {
+			change, err := client.WaitForChange(waitCtx, observedOrdinal, &digest)
+			if err != nil {
+				if waitCtx.Err() != nil || reply.IsClosed() {
 					return errLeaseRequesterGone
 				}
 				return err
 			}
+			// The worker's own digest carries the wait from here; never
+			// recompute it over a stamped Status result. A wake that
+			// changes nothing (a queue-only wake) would repeat at once,
+			// so pace it like the poll fallback.
+			queueOnlyWake := change.StateDigest == digest && change.LatestOrdinal == observedOrdinal &&
+				(change.SubagentQueueChanged || change.GuardianQueueChanged)
+			digest = change.StateDigest
+			if queueOnlyWake {
+				select {
+				case <-waitCtx.Done():
+					return errLeaseRequesterGone
+				case <-time.After(25 * time.Millisecond):
+				}
+			}
 		} else {
 			select {
-			case <-a.ctx.Done():
+			case <-waitCtx.Done():
 				return errLeaseRequesterGone
 			case <-time.After(25 * time.Millisecond):
 			}
 		}
-		next, err := client.Status(a.ctx)
+		next, err := client.Status(waitCtx)
 		if err != nil {
-			if a.ctx.Err() != nil || reply.IsClosed() {
+			if waitCtx.Err() != nil || reply.IsClosed() {
 				return errLeaseRequesterGone
 			}
 			return err
 		}
 		*status = next
 		observedOrdinal = next.LatestOrdinal
-		if waitForChange {
-			computed, err := core.RelayStateDigest(status)
-			if err != nil {
-				return err
-			}
-			digest = computed
-		}
 	}
 }
 

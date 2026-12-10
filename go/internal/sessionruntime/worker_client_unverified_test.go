@@ -352,9 +352,15 @@ func TestConnectCarriesHelloAndStatusOnVerificationFailure(t *testing.T) {
 // reserve_idle answered from MJ_TEST_RESERVE_OK. Every method it sees is
 // appended to the log file in its third argument.
 const unverifiedFakeRelay = `
-import json, os, sys
+import json, os, sys, time
 protocol, session, logpath = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+controlpath = sys.argv[4] if len(sys.argv) > 4 else ""
 reserved_id = None
+def barrier_mode():
+    if controlpath and os.path.exists(controlpath):
+        with open(controlpath) as out:
+            return out.read().strip()
+    return os.environ.get("MJ_TEST_BARRIER", "")
 for line in sys.stdin:
     req = json.loads(line)
     method = req["request"]["method"]
@@ -365,10 +371,11 @@ for line in sys.stdin:
     elif method == "status":
         state = json.loads(os.environ["MJ_TEST_UNVERIFIED_STATE"])
         state["session_id"] = session
-        if reserved_id is not None and os.environ.get("MJ_TEST_BARRIER"):
+        mode = barrier_mode()
+        if reserved_id is not None and mode in ("ready", "never-idle"):
             state["checkpoint_barrier"] = reserved_id
             state["checkpoint_ready"] = {"ordinal": state["latest_ordinal"], "digest": state["latest_digest"]}
-            if os.environ.get("MJ_TEST_BARRIER") == "never-idle":
+            if mode == "never-idle":
                 state["execution"] = "running"
         payload = {"type": "status", "data": state}
     elif method == "reserve_idle":
@@ -377,21 +384,33 @@ for line in sys.stdin:
             reserved_id = req["request"]["params"].get("command_id")
         payload = {"type": "idle_reservation", "data": {"ordinal": ordinal}}
     elif method == "wait_for_change":
+        time.sleep(0.02)
+        with open(logpath, "a") as out:
+            out.write("wait_digest:" + str(req["request"]["params"].get("state_digest")) + "\n")
         state = json.loads(os.environ["MJ_TEST_UNVERIFIED_STATE"])
-        payload = {"type": "change_observed", "data": {"latest_ordinal": state["latest_ordinal"], "state_digest": "changed", "subagent_queue_changed": False, "guardian_queue_changed": False}}
+        payload = {"type": "change_observed", "data": {"latest_ordinal": state["latest_ordinal"], "state_digest": "worker-digest-v1", "subagent_queue_changed": False, "guardian_queue_changed": False}}
     else:
         raise AssertionError(method)
-    print(json.dumps({"request_id": req["request_id"], "protocol_version": protocol, "result": "ok", "payload": payload}), flush=True)
+    try:
+        print(json.dumps({"request_id": req["request_id"], "protocol_version": protocol, "result": "ok", "payload": payload}), flush=True)
+    except BrokenPipeError:
+        pass
+with open(logpath, "a") as out:
+    out.write("closed\n")
 `
 
-func unverifiedLeaseTarget(t *testing.T, state core.RelayOperationalState, reserveOK bool, barrier string, logPath string) sessiontypes.RelaySessionTarget {
+func unverifiedLeaseTarget(t *testing.T, state core.RelayOperationalState, reserveOK bool, barrier string, logPath string, controlPath ...string) sessiontypes.RelaySessionTarget {
 	t.Helper()
 	encoded, err := core.SerdeJSON(state)
 	if err != nil {
 		t.Fatal(err)
 	}
+	control := ""
+	if len(controlPath) > 0 {
+		control = controlPath[0]
+	}
 	spec := core.NewCommandSpec("python3", []string{
-		"-c", unverifiedFakeRelay, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10), "session-1", logPath,
+		"-c", unverifiedFakeRelay, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10), "session-1", logPath, control,
 	}).WithPurpose("unverified lease fixture")
 	spec.Env["MJ_TEST_UNVERIFIED_STATE"] = string(encoded)
 	if reserveOK {
@@ -464,11 +483,33 @@ func TestLeaseUnverifiedReservesIdleWithoutSyncing(t *testing.T) {
 		}
 		var modes []string
 		for _, line := range strings.Split(strings.TrimSpace(string(encoded)), "\n") {
-			if line != "" {
+			if line != "" && !strings.HasPrefix(line, "wait_digest:") {
 				modes = append(modes, line)
 			}
 		}
 		return modes
+	}
+	waitDigests := func(path string) []string {
+		encoded, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var digests []string
+		for _, line := range strings.Split(string(encoded), "\n") {
+			if strings.HasPrefix(line, "wait_digest:") {
+				digests = append(digests, strings.TrimPrefix(line, "wait_digest:"))
+			}
+		}
+		return digests
+	}
+	// The digest the first wait must carry: the hash of the state as the
+	// worker served it (session patched by the fake, no daemon stamp).
+	seedState := idleState
+	seedState.SessionID = "session-1"
+	seedState.RelayProtocolVersion = nil
+	expectedSeed, err := core.RelayStateDigest(&seedState)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	// Busy: deferred before ReserveIdle is even asked, so nothing may stop.
@@ -532,7 +573,7 @@ func TestLeaseUnverifiedReservesIdleWithoutSyncing(t *testing.T) {
 	if build := lease.Connection.Client.WorkerBuild(); build == nil || *build != "old-build" {
 		t.Fatalf("lease connection build = %+v, want the hello build", build)
 	}
-	want := []string{"hello", "status", "reserve_idle", "wait_for_change", "status"}
+	want := []string{"hello", "status", "status", "reserve_idle", "wait_for_change", "status"}
 	if modes := readLog(okLog); len(modes) != len(want) {
 		t.Fatalf("methods = %v, want %v (no attach)", modes, want)
 	} else {
@@ -542,6 +583,11 @@ func TestLeaseUnverifiedReservesIdleWithoutSyncing(t *testing.T) {
 			}
 		}
 	}
+	// One blocking wait, seeded with the worker-state digest — not a burst
+	// of immediate wakes from a recomputed-over-stamped-state digest.
+	if digests := waitDigests(okLog); len(digests) != 1 || digests[0] != expectedSeed {
+		t.Fatalf("wait digests = %v, want exactly the worker-state seed %q", digests, expectedSeed)
+	}
 	if !actor.lifecycle.IsLeased() {
 		t.Fatal("the actor must stand down while the unverified lease is out")
 	}
@@ -549,6 +595,136 @@ func TestLeaseUnverifiedReservesIdleWithoutSyncing(t *testing.T) {
 	second := leaseUnverifiedOnce(t, actor, releases)
 	if second.Value != nil || second.Err == nil || !strings.Contains(second.Err.Error(), "lifecycle operation") {
 		t.Fatalf("second lease while leased = %+v, want the conflicting-lease refusal", second)
+	}
+	lease.Close()
+}
+
+// When the requester abandons a lease whose barrier never becomes ready,
+// the actor must notice promptly: the bare connection closes (releasing
+// the worker's barrier), no lease is granted to the departed requester,
+// and the actor serves the next lease normally.
+func TestLeaseUnverifiedAbandonedRequesterReleasesBarrier(t *testing.T) {
+	root := t.TempDir()
+	durable, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	idleState := durable.OperationalState()
+	acpReady := true
+	idleState.ACPReady = &acpReady
+	idleState.Execution = core.RelayExecutionStateIdle
+
+	scratch := t.TempDir()
+	logPath := filepath.Join(scratch, "methods.log")
+	controlPath := filepath.Join(scratch, "barrier-mode")
+	if err := os.WriteFile(controlPath, []byte("never-ready"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := unverifiedLeaseTarget(t, idleState, true, "", logPath, controlPath)
+
+	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
+	releases := async.NewUnbounded[ReturnedConnection]()
+	_, retirementRx := async.NewWatch(false)
+	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
+	actor := newSessionActor(context.Background(), target, NewActorCommandQueue(commandsRx, target.SessionID), releases, retirementRx, viewTx, updates, recoveryRx)
+	defer actor.stopStorage()
+	drainCtx, drainCancel := context.WithCancel(context.Background())
+	defer drainCancel()
+	go func() {
+		for {
+			command, ok := commandsRx.Recv(drainCtx)
+			if !ok {
+				return
+			}
+			if leaseCommand, isLease := command.(ActorCommandLease); isLease {
+				actor.handleLease(leaseCommand)
+			}
+		}
+	}()
+	handle := &ManagedSessionHandle{SessionID: target.SessionID, Commands: commandsTx, Releases: releases, View: viewRx}
+
+	waitForLog := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			encoded, err := os.ReadFile(logPath)
+			if err == nil && strings.Contains(string(encoded), want) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %q in fake relay log %q", want, encoded)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	admission := store.SessionAdmission(target.SessionID)
+	defer admission.Release()
+	type leaseOutcome struct {
+		lease *ManagedSessionLease
+		err   error
+	}
+	outcome := make(chan leaseOutcome, 1)
+	go func() {
+		lease, err := handle.LeaseIdleConnectionUnverified(ctx, core.HarnessKindGrok, core.WorkerReplacementAutomaticUpgrade, admission.Admission())
+		outcome <- leaseOutcome{lease, err}
+	}()
+	waitForLog("reserve_idle")
+	// Let the wait loop turn over once: the second wait must carry the
+	// digest the worker returned from the first, not a recomputed one.
+	waitDigests := func() []string {
+		encoded, err := os.ReadFile(logPath)
+		if err != nil {
+			return nil
+		}
+		var digests []string
+		for _, line := range strings.Split(string(encoded), "\n") {
+			if strings.HasPrefix(line, "wait_digest:") {
+				digests = append(digests, strings.TrimPrefix(line, "wait_digest:"))
+			}
+		}
+		return digests
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for len(waitDigests()) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for the second barrier wait; digests so far %v", waitDigests())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case result := <-outcome:
+		if result.lease != nil || result.err == nil {
+			t.Fatalf("abandoned lease = %+v, want only the cancellation error", result)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the abandoned lease requester did not return after cancellation")
+	}
+	// The bare connection closed, which releases the worker's barrier.
+	waitForLog("closed")
+	seedState := idleState
+	seedState.SessionID = "session-1"
+	seedState.RelayProtocolVersion = nil
+	expectedSeed, err := core.RelayStateDigest(&seedState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digests := waitDigests(); len(digests) < 2 || digests[0] != expectedSeed || digests[1] != "worker-digest-v1" {
+		t.Fatalf("wait digests = %v, want [%q worker-digest-v1 ...]", digests, expectedSeed)
+	}
+
+	// The actor is unleased and responsive: with the barrier now ready, a
+	// fresh lease is granted on a new bare connection.
+	if err := os.WriteFile(controlPath, []byte("ready"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := handle.LeaseIdleConnectionUnverified(context.Background(), core.HarnessKindGrok, core.WorkerReplacementAutomaticUpgrade, admission.Admission())
+	if err != nil || lease == nil || !lease.Unverified {
+		t.Fatalf("lease after abandonment = %+v, %v; want a granted unverified lease", lease, err)
 	}
 	lease.Close()
 }

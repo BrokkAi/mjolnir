@@ -495,6 +495,16 @@ func (h *ManagedSessionHandle) leaseConnectionFor(ctx context.Context, mode Leas
 	}
 	leased, err := response.Recv(ctx)
 	if err != nil {
+		// The requester is gone (its context ended). Drop the receiver so
+		// the actor's reply fails from here on, then take any value it
+		// already sent — the send can race our cancellation — and hand
+		// its lease straight back, so no actor stays leased to a departed
+		// requester. A value the actor sends after the Drop fails its
+		// Send instead, and its failure path restores the connection.
+		response.Drop()
+		if late, pending, lateErr := response.TryRecv(); lateErr == nil && !pending && late.Value != nil {
+			late.Value.Release()
+		}
 		return nil, fmt.Errorf("session manager stopped: %w", err)
 	}
 	return leased.Value, leased.Err
