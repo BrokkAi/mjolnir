@@ -1612,10 +1612,7 @@ func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSession
 		if err != nil {
 			return nil, err
 		}
-		note := "Card is open in Notifications. Continue independent work while waiting for the mailbox reply."
-		if out.OperatorAway {
-			note = "The operator is currently away. The card remains open for their return. You may proceed with a safe reversible recommendation then call withdraw_decision, or continue independent work while waiting."
-		}
+		note := decisionProposalNote(out)
 		return jsonvalue.Object{{Key: "decision_id", Value: out.Card.DecisionID}, {Key: "status", Value: out.Card.Status}, {Key: "operator_away", Value: out.OperatorAway}, {Key: "note", Value: note}}, nil
 	case core.SubagentToolActionAppendDecisionContext:
 		card, err := a.exports.AppendDecisionContext(ctx, store.AppendDecisionContextInput{SessionID: parentSessionID, RequestID: request.RequestID, DecisionID: action.DecisionID, Append: action.Append})
@@ -3586,6 +3583,8 @@ func assembleChildProgress(facts childProgressFacts, liveness *core.Liveness) ch
 			recheckAtMs = state.GiveUpAtMs
 		}
 	case core.ReportStateDelivered, core.ReportStateFallback:
+		// A delivered or fallen-back report is settled: no clock decides it
+		// again, so there is nothing to recheck.
 	}
 	return childProgress{
 		recheckAtMs:          recheckAtMs,
@@ -6393,4 +6392,28 @@ func subagentMessageResult(ctx context.Context, delivery server.SessionMessageRe
 		}
 	}
 	return result, nil
+}
+
+func decisionProposalNote(out store.ProposeDecisionOutcome) string {
+	switch out.Card.Status {
+	case core.DecisionCardStatusAnswered:
+		return "This card has already been answered; check your mailbox for the user's response."
+	case core.DecisionCardStatusWithdrawn:
+		if out.Card.IsReviewCheckin() {
+			return "This review check-in card was already withdrawn; the review gate remains paused until a replacement card is proposed and answered."
+		}
+		return "This card was already withdrawn; propose a new card if a decision is still needed."
+	case core.DecisionCardStatusOpen:
+		// The card still waits: the note below says where.
+	}
+	if out.Card.IsReviewCheckin() {
+		if out.OperatorAway {
+			return "The operator is currently away. The review check-in card remains open for their return; reviews for the paused root stay blocked until they answer. Continue independent work while waiting."
+		}
+		return "Review check-in card is open in Priority (Decisions). Freeze edits to the paused root and continue independent work while waiting for the mailbox reply."
+	}
+	if out.OperatorAway {
+		return "The operator is currently away. The card remains open for their return. You may proceed with a safe reversible recommendation then call withdraw_decision, or continue independent work while waiting."
+	}
+	return "Card is open in Priority (Decisions). Continue independent work while waiting for the mailbox reply."
 }

@@ -6,7 +6,7 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
 import { AwayButton, goAfk } from './Away';
-import { bridge, isMac, MOD } from './bridge';
+import { bridge, connectionName, isMac, MOD } from './bridge';
 import { lastActivityMs, projectOf, rank } from './model';
 import { useConnections } from './Runtimes';
 import { useDesktop } from './store';
@@ -131,7 +131,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
     <div className="flex h-7 shrink-0 items-center gap-4 border-t border-line bg-surface px-3 text-[11px] text-muted">
       <button type="button" onClick={onConnections} disabled={!bridge} title={t('Mjolnir this window shows: choose to switch to Mjolnir on another computer')} className="flex items-center gap-1.5 enabled:hover:text-fg">
         <span className={`size-1.5 rounded-full ${live ? 'bg-ok' : 'animate-pulse bg-warn'}`} aria-hidden />
-        {active?.name ?? t('Daemon')}
+        {active ? connectionName(active) : t('Daemon')}
         <span className="opacity-70">
           {live ? (meta?.server_version ? 'mj ' + meta.server_version.split('+')[0] : t('connected')) : status === 'upgrading' ? t('upgrading…') : t('reconnecting…')}
         </span>

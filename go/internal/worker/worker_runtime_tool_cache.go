@@ -261,7 +261,7 @@ func sameFileIn(list []os.FileInfo, target os.FileInfo) bool {
 
 func unixRawPathParts(path string) (string, []string) {
 	root := "/"
-	rest := path
+	var rest string
 	if strings.HasPrefix(path, "//") && !strings.HasPrefix(path, "///") {
 		root = "//"
 		rest = path[2:]

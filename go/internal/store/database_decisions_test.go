@@ -1,7 +1,6 @@
 package store
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -31,6 +30,10 @@ func TestDecisionReplayAndAdmission(t *testing.T) {
 	}
 	if _, err = proposeDecisionWith(conn, input); err != nil {
 		t.Fatal(err)
+	}
+	var ordinaryRootNull, ordinaryRoundNull bool
+	if err = conn.QueryRow("SELECT review_root IS NULL, review_round IS NULL FROM decision_cards WHERE decision_id=?1", out.Card.DecisionID).Scan(&ordinaryRootNull, &ordinaryRoundNull); err != nil || !ordinaryRootNull || !ordinaryRoundNull {
+		t.Fatalf("ordinary review metadata must be NULL: %t %t %v", ordinaryRootNull, ordinaryRoundNull, err)
 	}
 	input.SessionID = "other"
 	if _, err = proposeDecisionWith(conn, input); err == nil {
@@ -136,7 +139,7 @@ func TestDecisionAwayAndVisibility(t *testing.T) {
 	if _, err = proposeDecisionWith(conn, proposal); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = upsertReviewCheckinCardWith(conn, "lead", "review", "/repo", 3, "findings"); err != nil {
+	if _, err = makeReviewCheckinCard(conn, "lead", "review", "/repo", 3, "findings"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = setWith(conn, true, 0); err != nil {
@@ -981,14 +984,14 @@ func TestReviewCheckinCardLifecycle(t *testing.T) {
 	if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
 		t.Fatal(err)
 	}
-	first, err := upsertReviewCheckinCardWith(conn, "lead", "review3", "/repo", 3, "findings")
+	first, err := makeReviewCheckinCard(conn, "lead", "review3", "/repo", 3, "findings")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,headline,options_json,kind,review_root,review_round) VALUES ('duplicate','lead','open',0,0,'duplicate','[]','review_checkin','/repo',3)`); err == nil {
 		t.Fatal("unique open review gate index allowed a duplicate")
 	}
-	retry, err := upsertReviewCheckinCardWith(conn, "lead", "review3", "/repo", 3, "findings")
+	retry, err := makeReviewCheckinCard(conn, "lead", "review3", "/repo", 3, "findings")
 	if err != nil || retry.DecisionID != first.DecisionID {
 		t.Fatalf("retry: %#v %v", retry, err)
 	}
@@ -1001,11 +1004,11 @@ func TestReviewCheckinCardLifecycle(t *testing.T) {
 	if _, err = respondDecisionWith(conn, RespondDecisionInput{SessionID: "lead", DecisionID: first.DecisionID, Kind: core.DecisionResponseKindDismiss}); err == nil {
 		t.Fatal("dismissed gate")
 	}
-	later, err := upsertReviewCheckinCardWith(conn, "lead", "review6", "/repo", 6, "findings")
+	later, err := makeReviewCheckinCard(conn, "lead", "review6", "/repo", 6, "findings")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = upsertReviewCheckinCardWith(conn, "lead", "review3", "/repo", 3, "findings"); err != nil {
+	if _, err = makeReviewCheckinCard(conn, "lead", "review3", "/repo", 3, "findings"); err != nil {
 		t.Fatal(err)
 	}
 	latest, err := readDecision(conn, "lead", later.DecisionID)
@@ -1036,11 +1039,11 @@ func TestReviewCheckinNewChainSupersedesSameRound(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	old, err := upsertReviewCheckinCardWith(conn, "lead", "old-review", "/repo", 3, "old synthesis")
+	old, err := makeReviewCheckinCard(conn, "lead", "old-review", "/repo", 3, "old synthesis")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fresh, err := upsertReviewCheckinCardWith(conn, "lead", "new-review", "/repo", 3, "new synthesis")
+	fresh, err := makeReviewCheckinCard(conn, "lead", "new-review", "/repo", 3, "new synthesis")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1054,7 +1057,7 @@ func TestReviewCheckinNewChainSupersedesSameRound(t *testing.T) {
 	if err != nil || old.Status != core.DecisionCardStatusWithdrawn {
 		t.Fatalf("old card: %#v %v", old, err)
 	}
-	retry, err := upsertReviewCheckinCardWith(conn, "lead", "old-review", "/repo", 3, "old synthesis")
+	retry, err := makeReviewCheckinCard(conn, "lead", "old-review", "/repo", 3, "old synthesis")
 	if err != nil || retry.Status != core.DecisionCardStatusWithdrawn {
 		t.Fatalf("old retry: %#v %v", retry, err)
 	}
@@ -1078,7 +1081,7 @@ func TestReviewCheckinExcludedFromAwayNotices(t *testing.T) {
 	if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = upsertReviewCheckinCardWith(conn, "lead", "review", "/repo", 3, "findings"); err != nil {
+	if _, err = makeReviewCheckinCard(conn, "lead", "review", "/repo", 3, "findings"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = setWith(conn, true, 0); err != nil {
@@ -1107,7 +1110,7 @@ func TestReviewCheckinAtomicRollbackOnReviewSaveFailure(t *testing.T) {
 	if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
 		t.Fatal(err)
 	}
-	card, err := upsertReviewCheckinCardWith(conn, "lead", "review", "/repo", 3, "findings")
+	card, err := makeReviewCheckinCard(conn, "lead", "review", "/repo", 3, "findings")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1147,7 +1150,7 @@ func TestReviewCheckinAnswerAfterChainCleared(t *testing.T) {
 	if _, err = conn.Exec("UPDATE sessions SET state='running' WHERE session_id='lead'"); err != nil {
 		t.Fatal(err)
 	}
-	card, err := upsertReviewCheckinCardWith(conn, "lead", "review", "/repo", 3, "finding")
+	card, err := makeReviewCheckinCard(conn, "lead", "review", "/repo", 3, "finding")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1168,7 +1171,7 @@ func TestReviewCheckinAnswerAfterChainCleared(t *testing.T) {
 	}
 }
 
-func TestReviewCheckinInitialEvidenceRespectsSerializedCardBudget(t *testing.T) {
+func TestProposeReviewCheckinDecisionReplayAndReplacement(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db.sqlite")
 	r := session("lead", "project")
 	if err := SaveSessionTo(path, &r); err != nil {
@@ -1179,37 +1182,95 @@ func TestReviewCheckinInitialEvidenceRespectsSerializedCardBudget(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	// 12 KiB of JSON-escaped characters (<, >, &) expands to > 72 KiB when
-	// marshaled by json.Marshal, which previously exceeded MaxElicitationBytes.
-	synthesis := strings.Repeat("<>&", 4096)
-	card, err := upsertReviewCheckinCardWith(conn, "lead", "review-escaped", "/repo", 3, synthesis)
+	in := ProposeDecisionInput{SessionID: "lead", RequestID: "first", Proposal: core.DecisionProposalInput{Headline: "Choose", Options: []core.DecisionOption{{ID: "ship", Label: "Ship"}}}}
+	first, err := proposeDecisionWithGate(conn, in, "/repo", 3, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := core.ValidateDecisionCardSize(card); err != nil {
-		t.Fatalf("initial card exceeded serialized budget: %v", err)
+	if !first.Card.IsReviewCheckin() || first.Card.ReviewRoot != "/repo" || first.Card.ReviewRound != 3 {
+		t.Fatalf("unexpected card: %#v", first.Card)
 	}
-	encoded, err := json.Marshal(card)
+	second := in
+	second.RequestID = "second"
+	if _, err = proposeDecisionWithGate(conn, second, "/repo", 3, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := proposeDecisionWithGate(conn, in, "/other", 6, nil, true)
+	if err != nil || replay.Card.Status != core.DecisionCardStatusWithdrawn || replay.Card.ReviewRoot != "/repo" {
+		t.Fatalf("replay: %#v, %v", replay, err)
+	}
+	card, err := readDecision(conn, "lead", "dec_second")
+	if err != nil || card.Status != core.DecisionCardStatusOpen {
+		t.Fatalf("replacement: %#v, %v", card, err)
+	}
+}
+
+func makeReviewCheckinCard(conn *Connection, sessionID, requestID, root string, round uint32, synthesis string) (core.DecisionCard, error) {
+	out, err := proposeDecisionWithGate(conn, ProposeDecisionInput{SessionID: sessionID, RequestID: requestID, Proposal: core.DecisionProposalInput{Headline: "Review the design", Options: []core.DecisionOption{{ID: "continue", Label: "Continue", Consequence: "Keep the current design"}}, Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: synthesis}}}}, root, round, nil, true)
+	return out.Card, err
+}
+
+func TestReviewCheckinProposalWithdrawalAtomicity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	record := session("lead", "project")
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(encoded) > reviewCheckinInitialCardBytes {
-		t.Fatalf("initial serialized card = %d bytes, want <= %d", len(encoded), reviewCheckinInitialCardBytes)
+	defer conn.Close()
+	in := ProposeDecisionInput{SessionID: "lead", RequestID: "one", Proposal: core.DecisionProposalInput{Headline: "Cache?", Options: []core.DecisionOption{{ID: "drop", Label: "Drop cache", Consequence: "Simpler updates"}}}}
+	var state core.TurnReviewState
+	for _, id := range []string{"1", "2", "3"} {
+		state.RecordFindingsRound([]string{"/repo"}, id)
 	}
-	appended, err := appendDecisionContextWith(conn, AppendDecisionContextInput{
-		SessionID:  "lead",
-		DecisionID: card.DecisionID,
-		RequestID:  "clarify-1",
-		Append: core.DecisionAppendInput{
-			Evidence: []core.DecisionEvidenceBlock{
-				core.DecisionEvidenceMarkdown{Title: "Analysis", Text: "Recurring findings cluster around one shared seam."},
-			},
-		},
-	})
+	cardID := "dec_one"
+	chain := state.ReviewChains["/repo"]
+	chain.CheckinDecisionID = &cardID
+	state.ReviewChains["/repo"] = chain
+	if _, err = conn.Exec(`CREATE TRIGGER fail_review_save BEFORE INSERT ON turn_review_state BEGIN SELECT RAISE(ABORT, 'injected save failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = proposeDecisionWithGate(conn, in, "/repo", 3, &state, true); err == nil {
+		t.Fatal("proposal did not roll back")
+	}
+	var n int
+	if err = conn.QueryRow("SELECT count(*) FROM decision_cards").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("proposal leaked: %d %v", n, err)
+	}
+	if _, err = conn.Exec("DROP TRIGGER fail_review_save"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = proposeDecisionWithGate(conn, in, "/repo", 3, &state, true); err != nil {
+		t.Fatal(err)
+	}
+	chain.CheckinDecisionID = nil
+	state.ReviewChains["/repo"] = chain
+	if _, err = conn.Exec(`CREATE TRIGGER fail_review_update BEFORE UPDATE ON turn_review_state BEGIN SELECT RAISE(ABORT, 'injected save failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = withdrawReviewCheckinDecisionWith(conn, "lead", cardID, &state); err == nil {
+		t.Fatal("withdrawal did not roll back")
+	}
+	card, err := readDecision(conn, "lead", cardID)
+	if err != nil || card.Status != core.DecisionCardStatusOpen {
+		t.Fatalf("withdrawal leaked: %#v %v", card, err)
+	}
+	if _, err = conn.Exec("DROP TRIGGER fail_review_update"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := withdrawReviewCheckinDecisionWith(conn, "lead", cardID, &state)
+	if err != nil || out.Status != "withdrawn" {
+		t.Fatalf("withdrawal: %#v %v", out, err)
+	}
+	saved, err := turnReviewStateIn(path, "lead")
 	if err != nil {
-		t.Fatalf("follow-up append rejected after escaped synthesis: %v", err)
+		t.Fatal(err)
 	}
-	if len(appended.Evidence) != 2 {
-		t.Fatalf("evidence blocks = %d, want 2", len(appended.Evidence))
+	got := saved.ReviewChains["/repo"]
+	if !got.IsArmed() || got.CheckinDecisionID != nil {
+		t.Fatalf("gate: %#v", got)
 	}
 }

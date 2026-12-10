@@ -26,6 +26,9 @@ import (
 // DefaultSaveReviewerOutcome and DefaultCloseReview for the two that go
 // through SaveState.
 type ReviewEnvironment interface {
+	LoadDecisionCard(sessionID, decisionID string) (core.DecisionCard, bool, error)
+	ProposeReviewCheckinDecision(in store.ProposeDecisionInput, root string, round uint32, state *core.TurnReviewState) (store.ProposeDecisionOutcome, error)
+	WithdrawReviewCheckinDecision(sessionID, decisionID string, state *core.TurnReviewState) (store.WithdrawDecisionOutcome, error)
 	RespondReviewCheckinDecision(in store.RespondDecisionInput, state *core.TurnReviewState) (store.RespondDecisionOutcome, error)
 	CommitSupervisorCheckin(sessionID string, state *core.TurnReviewState) ([]string, error)
 
@@ -132,6 +135,15 @@ func (ReviewEnvironmentDefaults) ReviewRefusal(string) error { return nil }
 // ActiveGroups is the default: no groups.
 func (ReviewEnvironmentDefaults) ActiveGroups() ([]SessionReviewRow, error) { return nil, nil }
 
+func (ReviewEnvironmentDefaults) LoadDecisionCard(string, string) (core.DecisionCard, bool, error) {
+	return core.DecisionCard{}, false, nil
+}
+func (ReviewEnvironmentDefaults) ProposeReviewCheckinDecision(store.ProposeDecisionInput, string, uint32, *core.TurnReviewState) (store.ProposeDecisionOutcome, error) {
+	return store.ProposeDecisionOutcome{}, errors.New("review check-in proposal unavailable")
+}
+func (ReviewEnvironmentDefaults) WithdrawReviewCheckinDecision(string, string, *core.TurnReviewState) (store.WithdrawDecisionOutcome, error) {
+	return store.WithdrawDecisionOutcome{}, errors.New("review check-in withdrawal unavailable")
+}
 func (ReviewEnvironmentDefaults) RespondReviewCheckinDecision(in store.RespondDecisionInput, state *core.TurnReviewState) (store.RespondDecisionOutcome, error) {
 	return store.RespondDecisionOutcome{}, errors.New("review check-in response unavailable")
 }
