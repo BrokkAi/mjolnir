@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -255,6 +256,32 @@ type ProjectBundle struct {
 func (p ProjectBundle) DefaultHostContainerSize() *HostContainerSize {
 	size, _ := parseConfiguredContainerSize(p.CPUs, p.Memory)
 	return size
+}
+
+// SameRepositoryDefinition reports whether both bundles define the same
+// repositories (primary repo and repository list), ignoring the cpus/
+// memory sizing pair. It is the one comparison for "same bundle
+// definition": catalog and snapshot copies carry repositories only, so
+// whole-struct equality would report a difference on sizing alone.
+func (p ProjectBundle) SameRepositoryDefinition(other ProjectBundle) bool {
+	if p.PrimaryRepo != other.PrimaryRepo || len(p.Repositories) != len(other.Repositories) {
+		return false
+	}
+	return slices.EqualFunc(p.Repositories, other.Repositories, func(left, right ProjectRepository) bool {
+		return left.ID == right.ID &&
+			optionalStringValuesEqual(left.Github, right.Github) &&
+			optionalStringValuesEqual(left.MbxNamespace, right.MbxNamespace) &&
+			optionalStringValuesEqual(left.Local, right.Local) &&
+			HostPathEqual(left.Destination, right.Destination) &&
+			optionalStringValuesEqual(left.GitRef, right.GitRef)
+	})
+}
+
+func optionalStringValuesEqual(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // parseConfiguredContainerSize reads a `cpus`/`memory` pair. Nil without

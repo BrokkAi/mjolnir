@@ -624,7 +624,7 @@ func ViewerSnapshotFromConfigRecords(
 	var bundles []ViewerBundle
 	for _, id := range slices.Sorted(maps.Keys(config.Bundles)) {
 		bundle := config.Bundles[id]
-		viewerBundle := ViewerBundle{ID: id, PrimaryRepository: bundle.PrimaryRepo, DefaultContainerSize: bundle.DefaultHostContainerSize()}
+		viewerBundle := ViewerBundle{ID: id, PrimaryRepository: bundle.PrimaryRepo}
 		for _, repository := range bundle.Repositories {
 			viewerBundle.Repositories = append(viewerBundle.Repositories, ViewerRepository{
 				ID:          repository.ID,
@@ -1290,11 +1290,6 @@ type ViewerBundle struct {
 	ID                string             `json:"id"`
 	PrimaryRepository string             `json:"primary_repository"`
 	Repositories      []ViewerRepository `json:"repositories"`
-	// DefaultContainerSize is the bundle's configured default container
-	// size (`[bundles.<id>]` cpus/memory), when it sets one. The HTTP
-	// create path sizes a new session from it ahead of the target's
-	// default; see ResolveDefaultContainerSize for the full precedence.
-	DefaultContainerSize *core.HostContainerSize `json:"default_container_size,omitempty" serde:"default"`
 }
 
 // ViewerRepository is one repository of a bundle. Rust: deny_unknown_fields.

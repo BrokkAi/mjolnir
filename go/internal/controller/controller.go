@@ -340,7 +340,7 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 			return "", QuickBundleFailureInvalidSource{Value: err}
 		}
 		if old, ok := previous[id]; ok {
-			if current, found := config.Bundles[id]; !found || !reflect.DeepEqual(current, old) {
+			if current, found := config.Bundles[id]; !found || !current.SameRepositoryDefinition(old) {
 				accepted, err := mjimport.Snapshot(&old, projectCatalogExecutor(), true)
 				if err != nil {
 					return "", err

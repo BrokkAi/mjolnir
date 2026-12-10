@@ -711,7 +711,12 @@ func TestStartSizesAContainerSessionFromTheHostDefaultAndOverrides(t *testing.T)
 	// A bundle default outranks the target's snapshot default: with no
 	// override the bundle size is used whole, and a one-field override
 	// keeps the bundle's other field.
-	bundleApp, bundleServer := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+	// The bundle size now comes from the backend's live-config read, not
+	// the snapshot: the snapshot deliberately carries no bundle size.
+	bundleBackend := &FakeBackend{bundleSizes: map[string]*core.HostContainerSize{
+		"hel": {Cpus: 8, MemoryBytes: 24 << 30},
+	}}
+	bundleApp, bundleServer := apiApp(t, bundleBackend, func(snapshot *ViewerSnapshot) {
 		for i := range snapshot.Targets {
 			if snapshot.Targets[i].ID != "podman" {
 				continue
@@ -720,12 +725,6 @@ func TestStartSizesAContainerSessionFromTheHostDefaultAndOverrides(t *testing.T)
 			allocation := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 12, MemoryBytes: 48 << 30})
 			snapshot.Targets[i].ContainerHostLimits = &limits
 			snapshot.Targets[i].DefaultResourceAllocation = &allocation
-		}
-		for i := range snapshot.Bundles {
-			if snapshot.Bundles[i].ID == "hel" {
-				size := core.HostContainerSize{Cpus: 8, MemoryBytes: 24 << 30}
-				snapshot.Bundles[i].DefaultContainerSize = &size
-			}
 		}
 	})
 	response, request = startSessionAwaitingAction(t, bundleApp, bundleServer, startBody(""))

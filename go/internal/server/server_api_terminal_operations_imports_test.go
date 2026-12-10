@@ -155,13 +155,58 @@ func TestImportRegistersAVerifiedArchiveAndRefusesWhatDoesNotVerify(t *testing.T
 		t.Fatalf("the answered import still holds admissions: %v", labels)
 	}
 
+	// An older client that omits cpus/memory imports against an otherwise
+	// identical configured bundle that has a size: accepted, and the
+	// configured sizing is kept.
+	bundleCPUs, bundleMemory := "20", "64g"
+	repositoryGithub := "example/project"
+	configuredBundle := core.ProjectBundle{
+		PrimaryRepo: "project",
+		Repositories: []core.ProjectRepository{{
+			ID:          "project",
+			Github:      &repositoryGithub,
+			Destination: "project",
+		}},
+		CPUs:   &bundleCPUs,
+		Memory: &bundleMemory,
+	}
+	if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.ReplaceBundle("project", configuredBundle)
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	older := record("imported-2", verified.ArchiveSha256)
+	older.Bundle = &client.ImportedBundle{
+		BundleID: "project",
+		Bundle: core.ProjectBundle{
+			PrimaryRepo: "project",
+			Repositories: []core.ProjectRepository{{
+				ID:          "project",
+				Github:      &repositoryGithub,
+				Destination: "project",
+			}},
+		},
+	}
+	status, body = post(importBody(t, older, archive))
+	if status != http.StatusOK || body != "{}" {
+		t.Fatalf("sizeless import against a sized bundle: status = %d, body = %s", status, body)
+	}
+	reloaded, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry := reloaded.Bundles["project"]; entry.CPUs == nil || *entry.CPUs != "20" || entry.Memory == nil || *entry.Memory != "64g" {
+		t.Fatalf("configured bundle sizing = %v/%v, want the configured 20/64g kept", entry.CPUs, entry.Memory)
+	}
+
 	// The same session again does not replace what is installed, and its
 	// staged copy does not stay.
 	status, body = post(importBody(t, record("imported-1", verified.ArchiveSha256), archive))
 	if status != http.StatusInternalServerError {
 		t.Fatalf("a second import: status = %d, body = %s", status, body)
 	}
-	if got, want := leftovers(), []string{"sessions/imported-1.hel.zip"}; !reflect.DeepEqual(got, want) {
+	if got, want := leftovers(), []string{"sessions/imported-1.hel.zip", "sessions/imported-2.hel.zip"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("files after the second import = %v, want %v", got, want)
 	}
 }

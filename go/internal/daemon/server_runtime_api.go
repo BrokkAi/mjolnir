@@ -5031,6 +5031,17 @@ func (a *ApiBackend) WaitRevision(sessionID string) (*uint64, error) {
 	return &revision, nil
 }
 
+// BundleContainerSize reads the bundle's configured size from live
+// config, loaded fresh so a consolidation that just installed it (alias
+// sizing transferred to the canonical bundle) is already reflected.
+func (a *ApiBackend) BundleContainerSize(ctx context.Context, bundleID string) (*core.HostContainerSize, error) {
+	loaded, err := blockingTask(ctx, "configuration load task failed", core.ConfigLoad)
+	if err != nil {
+		return nil, err
+	}
+	return loaded.BundleContainerSize(bundleID), nil
+}
+
 // Rust: `SubagentBackend::validate_github_bundle`.
 func (a *ApiBackend) ValidateGithubBundle(ctx context.Context, bundleID string) error {
 	// Rust names only a failed task "configuration load task failed"; the

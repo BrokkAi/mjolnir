@@ -287,21 +287,6 @@ func newSessionAllocation(state *serverState, targetID string, bundle *core.Host
 		"target \"%s\" is not a container target; `cpus` and `memory_bytes` size container sessions only", targetID))
 }
 
-// bundleDefaultSize is the configured default container size of the
-// snapshot's bundle, or nil when the bundle sets none (or is a raw or
-// ad-hoc project with no snapshot entry).
-func bundleDefaultSize(snapshot *ViewerSnapshot, bundleID string) *core.HostContainerSize {
-	if bundleID == "" {
-		return nil
-	}
-	for i := range snapshot.Bundles {
-		if snapshot.Bundles[i].ID == bundleID {
-			return snapshot.Bundles[i].DefaultContainerSize
-		}
-	}
-	return nil
-}
-
 // discoverProject finds the project source of a directory on the controller
 // host, and whether credentials were stripped from its remote URL.
 func discoverProject(ctx context.Context, directory, targetID string) (source string, stripped bool, err error) {
@@ -476,8 +461,15 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	// The size default depends on the bundle this request resolved to, so
 	// it is computed here rather than beside the profile selection above.
-	allocationSnapshot := state.snapshotRx.Borrow()
-	resourceAllocation, err := newSessionAllocation(state, targetID, bundleDefaultSize(&allocationSnapshot, bundleID), request.Cpus, request.MemoryBytes)
+	// The size comes from the backend's live config read, not the async
+	// viewer snapshot: requestBundle above may just have consolidated a
+	// sized alias into the canonical bundle, and the snapshot need not
+	// have caught up with that transfer yet.
+	bundleSize, err := backend.BundleContainerSize(ctx, bundleID)
+	if err != nil {
+		return nil, ApiFailureFromError(ctx, err)
+	}
+	resourceAllocation, err := newSessionAllocation(state, targetID, bundleSize, request.Cpus, request.MemoryBytes)
 	if err != nil {
 		return nil, err
 	}

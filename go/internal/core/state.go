@@ -4863,7 +4863,7 @@ func (s *StateState) ValidateSetupUpdate(before, after *Config) error {
 			if _, hasDirectory := checkout.ProjectDirectory(); !hasDirectory {
 				if bundle, ok := before.Bundles[session.BundleID]; ok {
 					updated, hasUpdated := after.Bundles[session.BundleID]
-					bundleChanged = !hasUpdated || !reflect.DeepEqual(updated, bundle)
+					bundleChanged = !hasUpdated || !updated.SameRepositoryDefinition(bundle)
 				}
 			}
 		}
