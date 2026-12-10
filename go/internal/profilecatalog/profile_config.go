@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -71,6 +72,20 @@ func DiscoverFor(ctx context.Context, config core.Config, id string, model *stri
 // admission. Unpinned global `[subagents.*]` choices are resolved at child
 // spawn time; subtle remains optional.
 func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog, config *core.Config, profileID string, policy *core.SubagentPolicy, targetID string) error {
+	return validateSessionSubagentPolicy(ctx, catalog, config, profileID, policy, targetID, ownerClaim)
+}
+
+// ValidateSessionSubagentPolicyFor reads only currently adopted owners.
+func ValidateSessionSubagentPolicyFor(ctx context.Context, catalog *ProfileCatalog, config *core.Config, profileID string, policy *core.SubagentPolicy, targetID string) error {
+	err := validateSessionSubagentPolicy(ctx, catalog, config, profileID, policy, targetID, ownerAdopted)
+	var retired retiredProfileError
+	if errors.As(err, &retired) {
+		return core.RefusalPrecondition(l10n.F("Profile %s changed while this session was being placed. Start the copy again to choose another profile.", retired.id))
+	}
+	return err
+}
+
+func validateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog, config *core.Config, profileID string, policy *core.SubagentPolicy, targetID string, mode ownerReadMode) error {
 	refuse := func(message string) error {
 		return core.RefusalUnusable(message).WithCode(core.ChoiceUnavailableCode)
 	}
@@ -115,7 +130,7 @@ func ValidateSessionSubagentPolicy(ctx context.Context, catalog *ProfileCatalog,
 	for _, entry := range pinned {
 		models[entry.choice.Model] = true
 	}
-	options, err := catalog.AdmissionOptions(ctx, config, profileID, models)
+	options, err := catalog.admissionOptions(ctx, config, profileID, models, mode)
 	if err != nil {
 		return err
 	}

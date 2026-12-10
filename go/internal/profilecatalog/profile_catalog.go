@@ -1861,6 +1861,22 @@ func (c *ProfileCatalog) fetchUnrestricted(ctx context.Context, config *core.Con
 
 // fetchSettled: admission checks configured choices against the warm owner.
 func (c *ProfileCatalog) fetchSettled(ctx context.Context, config *core.Config, id string, model *string) (core.ProfileConfig, error) {
+	return c.fetchSettledMode(ctx, config, id, model, ownerClaim)
+}
+
+type ownerReadMode int
+
+const (
+	ownerClaim    ownerReadMode = iota // Claim an owner for ordinary admission or drafts.
+	ownerCaptured                      // Read an existing owner against a captured offer.
+	ownerAdopted                       // Require the owner and profile to match the live config.
+)
+
+type retiredProfileError struct{ id string }
+
+func (e retiredProfileError) Error() string { return "profile definition retired" }
+
+func (c *ProfileCatalog) fetchSettledMode(ctx context.Context, config *core.Config, id string, model *string, mode ownerReadMode) (core.ProfileConfig, error) {
 	profile, err := config.NamedProfile(id)
 	if err != nil {
 		return core.ProfileConfig{}, err
@@ -1868,8 +1884,10 @@ func (c *ProfileCatalog) fetchSettled(ctx context.Context, config *core.Config, 
 	identity := profile.CapabilitiesKey(id)
 	// Claim and reuse under the same lock, so concurrent first readers
 	// cannot replace each other's owner. Only warm passes refresh it.
-	c.ensureProfiles(config, &id)
-	if !profile.Enabled {
+	if mode == ownerClaim {
+		c.ensureProfiles(config, &id)
+	}
+	if mode == ownerClaim && !profile.Enabled {
 		// Background work never probes a disabled profile, so the request
 		// that names one retries its failures and re-probes its expired
 		// entries. Readers keep the old answer until a probe succeeds.
@@ -1893,14 +1911,32 @@ func (c *ProfileCatalog) fetchSettled(ctx context.Context, config *core.Config, 
 			return core.ProfileConfig{}, errors.New("profile discovery cancelled by daemon shutdown")
 		}
 		def, ok := in.definitions[key.identity]
+		if mode == ownerAdopted {
+			var live core.HarnessProfile
+			var liveOK bool
+			if in.live != nil {
+				live, liveOK = in.live.EnabledProfile(id)
+			}
+			owner, ownerOK := core.HarnessProfile{}, false
+			if ok {
+				owner, ownerOK = def.config.EnabledProfile(id)
+			}
+			if !liveOK || !live.Equal(profile) || !ownerOK || !owner.Equal(live) {
+				unlock()
+				return core.ProfileConfig{}, retiredProfileError{id}
+			}
+		}
 		if !ok || def.cancellation.Err() != nil {
 			unlock()
-			return core.ProfileConfig{}, errors.New("profile definition retired")
+			return core.ProfileConfig{}, retiredProfileError{id}
 		}
 		cancellation := def.cancellation
 		defaultEntry, ok := in.entries[newCacheKey(key.identity, nil)]
 		if !ok {
 			unlock()
+			if mode != ownerClaim {
+				return core.ProfileConfig{}, retiredProfileError{id}
+			}
 			return core.ProfileConfig{}, errors.New("default claimed by ensure")
 		}
 		var current entry
@@ -2247,42 +2283,22 @@ func (c *ProfileCatalog) CapabilitiesFor(ctx context.Context, config *core.Confi
 	if err != nil {
 		return core.ProfileConfig{}, err
 	}
-	key := newCacheKey(profile.CapabilitiesKey(id), nil)
-	revisions := c.subscribe()
-	defer revisions.close()
-	for {
-		in, unlock := c.lock()
-		def, exists := in.definitions[key.identity]
-		current, found := in.entries[key]
-		if !exists || def.cancellation.Err() != nil || !found {
-			unlock()
-			return core.ProfileConfig{}, errors.New("profile definition retired")
-		}
-		unlock()
-		switch current.kind {
-		case entryReady:
-			offer := profile.ModelOffer()
-			return cloneChoices(current.choices).RestrictedTo(&offer), nil
-		case entryFailed:
-			return core.ProfileConfig{}, failedEntryError(current.err, current.refusal, current.retryAt, true)
-		case entryPending:
-			select {
-			case <-c.cancellation.Done():
-				return core.ProfileConfig{}, errors.New("profile discovery cancelled by daemon shutdown")
-			case <-def.cancellation.Done():
-			case <-revisions.changed:
-				revisions.caughtUp()
-			case <-ctx.Done():
-				return core.ProfileConfig{}, ctx.Err()
-			}
-		}
+	choices, err := c.fetchSettledMode(ctx, config, id, nil, ownerCaptured)
+	if err != nil {
+		return core.ProfileConfig{}, err
 	}
+	offer := profile.ModelOffer()
+	return choices.RestrictedTo(&offer), nil
 }
 
 // AdmissionOptions is the sub-agent options for each of models (a set),
 // read from the warm owners. On failure the error is that of the first
 // failing model in sorted order.
 func (c *ProfileCatalog) AdmissionOptions(ctx context.Context, config *core.Config, parent string, models map[string]bool) (map[string]core.SubagentOptions, error) {
+	return c.admissionOptions(ctx, config, parent, models, ownerClaim)
+}
+
+func (c *ProfileCatalog) admissionOptions(ctx context.Context, config *core.Config, parent string, models map[string]bool, mode ownerReadMode) (map[string]core.SubagentOptions, error) {
 	if _, err := config.NamedProfile(parent); err != nil {
 		return nil, err
 	}
@@ -2298,15 +2314,21 @@ func (c *ProfileCatalog) AdmissionOptions(ctx context.Context, config *core.Conf
 	var waiting sync.WaitGroup
 	for index, id := range ids {
 		waiting.Go(func() {
-			choices, err := c.fetchSettled(ctx, config, id, nil)
+			choices, err := c.fetchSettledMode(ctx, config, id, nil, mode)
 			reads[index] = read{choices: choices, err: err}
 		})
 	}
 	waiting.Wait()
 	defaults := make(map[string]read, len(ids))
 	for index, id := range ids {
+		var retired retiredProfileError
+		if mode == ownerAdopted && errors.As(reads[index].err, &retired) {
+			return nil, retired
+		}
 		defaults[id] = reads[index]
 	}
+	var retiredMu sync.Mutex
+	var retiredRead *retiredProfileError
 	sorted := slices.Sorted(maps.Keys(models))
 	type admitted struct {
 		options core.SubagentOptions
@@ -2324,12 +2346,54 @@ func (c *ProfileCatalog) AdmissionOptions(ctx context.Context, config *core.Conf
 						}
 						return cloneChoices(result.choices), nil
 					}
-					return c.fetchSettled(ctx, config, id, selected)
+					choices, err := c.fetchSettledMode(ctx, config, id, selected, mode)
+					var retired retiredProfileError
+					if mode == ownerAdopted && errors.As(err, &retired) {
+						retiredMu.Lock()
+						if retiredRead == nil {
+							retiredRead = &retired
+						}
+						retiredMu.Unlock()
+					}
+					return choices, err
 				})
 			results[index] = admitted{options: options, err: err}
 		})
 	}
 	waiting.Wait()
+	if retiredRead != nil {
+		return nil, *retiredRead
+	}
+	if mode == ownerAdopted {
+		in, unlock := c.lock()
+		if in.live != nil {
+			for id := range in.live.EnabledProfiles() {
+				if _, enabled := config.EnabledProfile(id); !enabled {
+					unlock()
+					return nil, retiredProfileError{id}
+				}
+			}
+		}
+		for _, id := range ids {
+			profile := config.Profiles[id]
+			var live core.HarnessProfile
+			var liveOK bool
+			if in.live != nil {
+				live, liveOK = in.live.EnabledProfile(id)
+			}
+			def, ownerOK := in.definitions[profile.CapabilitiesKey(id)]
+			var owner core.HarnessProfile
+			var profileOK bool
+			if ownerOK {
+				owner, profileOK = def.config.EnabledProfile(id)
+			}
+			if !liveOK || !profile.Equal(live) || !ownerOK || def.cancellation.Err() != nil || !profileOK || !owner.Equal(live) {
+				unlock()
+				return nil, retiredProfileError{id}
+			}
+		}
+		unlock()
+	}
 	options := make(map[string]core.SubagentOptions, len(sorted))
 	for index, model := range sorted {
 		if results[index].err != nil {

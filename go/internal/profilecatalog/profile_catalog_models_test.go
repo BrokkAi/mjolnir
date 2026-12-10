@@ -246,3 +246,110 @@ func TestAPendingDiscoveryUsesTheCurrentModelsSetting(t *testing.T) {
 		}
 	})
 }
+
+func TestCopiedPolicyValidationDoesNotReviveRetiredOwners(t *testing.T) {
+	for _, duringEffort := range []bool{false, true} {
+		name := "retired before default read"
+		if duringEffort {
+			name = "retired during effort read"
+		}
+		t.Run(name, func(t *testing.T) {
+			catalogTest(t, func(t *testing.T, shutdown context.Context) {
+				started := async.NewUnbounded[string]()
+				release := newGate(false)
+				catalog := build(shutdown, func(id string) ProbeRun {
+					return func(context.Context) (core.ProfileConfig, error) {
+						choices := TestChoices(id)
+						choices.Models = append(choices.Models, choice("pinned"))
+						return choices, nil
+					}
+				}, func(id, model string) ProbeRun {
+					return func(ctx context.Context) (core.ProfileConfig, error) {
+						if err := started.Send(id); err != nil {
+							return core.ProfileConfig{}, err
+						}
+						if err := release.waitOpen(ctx); err != nil {
+							return core.ProfileConfig{}, err
+						}
+						choices := TestChoices(id)
+						choices.Model = &model
+						return choices, nil
+					}
+				})
+				config := TestConfig([]ProfileCandidate{{ID: "parent", Kind: core.HarnessKindCodex}})
+				catalog.Sync(&config)
+				if _, err := catalog.CapabilitiesFor(shutdown, &config, "parent"); err != nil {
+					t.Fatal(err)
+				}
+				old := cloneConfig(&config)
+				effort := "high"
+				policy := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Straightforward: &core.SubagentChoice{Model: "pinned", Effort: &effort}}
+				result := make(chan error, 1)
+				if duringEffort {
+					go func() { result <- ValidateSessionSubagentPolicyFor(shutdown, catalog, &old, "parent", &policy, "") }()
+					if _, ok := started.Recv(shutdown); !ok {
+						t.Fatal("model probe did not start")
+					}
+				}
+				newer := cloneConfig(&config)
+				profile := newer.Profiles["parent"]
+				profile.Home += "-new"
+				newer.Profiles["parent"] = profile
+				catalog.Sync(&newer)
+				if !duringEffort {
+					go func() { result <- ValidateSessionSubagentPolicyFor(shutdown, catalog, &old, "parent", &policy, "") }()
+				}
+				err := <-result
+				refusal, ok := core.RefusalOf(err)
+				if !ok || refusal.Kind() != core.RefusalKindPrecondition {
+					t.Fatalf("expected placement precondition, got %v", err)
+				}
+				if code, ok := refusal.Code(); ok && code == core.ChoiceUnavailableCode {
+					t.Fatalf("unexpected choice-unavailable code: %s", code)
+				}
+				in, unlock := catalog.lock()
+				oldDef, oldExists := in.definitions[old.Profiles["parent"].CapabilitiesKey("parent")]
+				newDef, newExists := in.definitions[profile.CapabilitiesKey("parent")]
+				if oldExists && oldDef.cancellation.Err() == nil {
+					unlock()
+					t.Fatal("retired owner was revived")
+				}
+				if !newExists || !newDef.config.Profiles["parent"].Equal(profile) {
+					unlock()
+					t.Fatal("current owner was overwritten")
+				}
+				unlock()
+			})
+		})
+	}
+}
+
+func TestCopiedPolicyValidationDoesNotOverwriteChangedOwner(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		catalog := withProbe(shutdown, CountingProbe(newCalls()))
+		config := TestConfig([]ProfileCandidate{{ID: "parent", Kind: core.HarnessKindCodex}})
+		catalog.Sync(&config)
+		if _, err := catalog.CapabilitiesFor(shutdown, &config, "parent"); err != nil {
+			t.Fatal(err)
+		}
+		old := cloneConfig(&config)
+		newer := cloneConfig(&config)
+		profile := newer.Profiles["parent"]
+		profile.Models = []string{"new-model"}
+		newer.Profiles["parent"] = profile
+		catalog.Sync(&newer)
+		policy := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Straightforward: &core.SubagentChoice{Model: "parent-model"}}
+		err := ValidateSessionSubagentPolicyFor(shutdown, catalog, &old, "parent", &policy, "")
+		refusal, ok := core.RefusalOf(err)
+		if !ok || refusal.Kind() != core.RefusalKindPrecondition {
+			t.Fatalf("expected placement precondition, got %v", err)
+		}
+		in, unlock := catalog.lock()
+		def, found := in.definitions[profile.CapabilitiesKey("parent")]
+		if !found || !def.config.Profiles["parent"].Equal(profile) {
+			unlock()
+			t.Fatal("current model offer was overwritten")
+		}
+		unlock()
+	})
+}

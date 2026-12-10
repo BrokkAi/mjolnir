@@ -7036,7 +7036,8 @@
     },
     "Profile %s changed while this session was being placed. Start the copy again to choose another profile.": {
       "in": [
-        "internal/daemon/daemon_create.go"
+        "internal/daemon/daemon_create.go",
+        "internal/profilecatalog/profile_config.go"
       ]
     },
     "Profile %s is no longer configured, so this session uses profile %s.": {

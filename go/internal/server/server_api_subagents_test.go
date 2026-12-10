@@ -1567,3 +1567,19 @@ func TestCopiedPlacementUnavailablePinnedModelChecksOnce(t *testing.T) {
 	}
 	selected.Reservation.Release()
 }
+
+func TestCopiedPlacementPropagatesRetiredOwnerWithoutDowngrading(t *testing.T) {
+	config := core.DefaultConfig()
+	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	candidate := profileCandidate("source", percentLeft(90), "model")
+	candidate.Harness = core.HarnessKindCodex
+	backend := &countingCopiedBackend{fakeSelectionBackend: &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{candidate}}}}
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Straightforward: &core.SubagentChoice{Model: "pinned"}}
+	_, _, err := ResolveCopiedSessionPlacementValidated(t.Context(), backend, &config, "source", &policy, "", func(string) error {
+		return core.RefusalPrecondition("profile changed; retry")
+	})
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.Kind() != core.RefusalKindPrecondition || backend.calls != 1 {
+		t.Fatalf("expected precondition without Native redraw: err=%v candidate scans=%d", err, backend.calls)
+	}
+}

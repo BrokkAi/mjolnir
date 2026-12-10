@@ -123,7 +123,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			candidates, candidateErr := apiBackend.sessionProfileCandidatesFor(ctx, &config)
 			placementBackend := copiedPlacementBackend{SubagentBackend: backend, candidates: candidates, err: candidateErr}
 			selected, notice, err := server.ResolveCopiedSessionPlacementValidated(ctx, placementBackend, &config, *request.ProviderOfProfile, request.Subagents, request.TargetTemplateID, func(profileID string) error {
-				return profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, profileID, request.Subagents, request.TargetTemplateID)
+				return profilecatalog.ValidateSessionSubagentPolicyFor(ctx, catalog, &config, profileID, request.Subagents, request.TargetTemplateID)
 			})
 			if err != nil {
 				return client.RegisteredSession{}, err
