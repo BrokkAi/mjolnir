@@ -723,9 +723,11 @@ func ResolveTargetPath(path string) (string, error) {
 		return path, nil
 	}
 	if len(components) > 0 && components[0].text == "~" {
-		home, ok := os.LookupEnv("HOME")
+		// The platform's home: a Windows shell such as PowerShell sets
+		// USERPROFILE and no HOME.
+		home, ok := core.UserHome()
 		if !ok {
-			return "", errors.New("HOME is required to expand target path")
+			return "", errors.New("the home directory is required to expand target path")
 		}
 		return core.ExpandHome(path, &home)
 	}
