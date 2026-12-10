@@ -81,5 +81,6 @@ func TestCloseChildKeepsPermanentFenceAfterAcceptance(t *testing.T) {
 }
 
 func TestLegacyManagedSuspendConfirmsIdleAfterPreflight(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	atomicSuspendStandInCase(t, "legacy-confirm")
 }

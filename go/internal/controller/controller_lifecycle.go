@@ -389,7 +389,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				return reserveSuspendCutYielding(ctx, executor, heldRelay, *barrier)
 			}
 			if hasBeforeClose {
-				if nonInterrupt && *heldRelay == nil && manager != nil {
+				if nonInterrupt && !attempt.alreadyQuiescent() && *heldRelay == nil && manager != nil {
 					handle, err := manager.WaitForSession(ctx, sessionID, 5*time.Second)
 					if err != nil {
 						return false, false, err
@@ -400,7 +400,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					}
 					*heldRelay = controllerRelayLeaseManaged{handle: *handle, lease: lease}
 				}
-				if nonInterrupt && *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() >= core.RelayCutCheckedQuiesceProtocol {
+				if nonInterrupt && !attempt.alreadyQuiescent() && *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() >= core.RelayCutCheckedQuiesceProtocol {
 					// Work starting after this check is refused at quiescence, but the children may already be stopped.
 					// No stop was requested yet, so any failure leaves the
 					// session live: restore it rather than strand it Closing.

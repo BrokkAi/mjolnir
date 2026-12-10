@@ -929,9 +929,18 @@ func TestAWorkerWithoutIdentityAliveFailsTheWaitWithItsOwnRefusal(t *testing.T) 
 
 // The reserved cut must be checked after Closing; legacy and interrupt stops keep their old route.
 func TestReservedSuspendStopRoutesAndRollback(t *testing.T) {
+	testReservedSuspendStop(t, []string{"invalid", "legacy", "interrupt", "recovery_busy", "recovery_no_lease_busy", "prechild_busy", "accepted"})
+}
+
+func TestAlreadyQuiescentSuspendWithoutLiveActor(t *testing.T) {
+	testReservedSuspendStop(t, []string{"parked"})
+}
+
+func testReservedSuspendStop(t *testing.T, modes []string) {
+	t.Helper()
 	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_RESERVED_CUT_CHILD"
-	if !originDeltaChild(t, child, []string{"invalid", "legacy", "interrupt", "recovery_busy", "recovery_no_lease_busy", "prechild_busy", "accepted"}, func(test *targets.IsolatedTest, root string) {
+	if !originDeltaChild(t, child, modes, func(test *targets.IsolatedTest, root string) {
 		test.Env("MJ_TEST_CUT_QUIESCE_HOOK", filepath.Join(root, "data", "hook")).
 			Env("MJ_TEST_CUT_QUIESCE_MODE_FROM", child).
 			Env("MJ_TEST_CUT_QUIESCE_WORKER_ROOT", filepath.Join(root, "data", "remote-worker")).
@@ -967,6 +976,9 @@ func TestReservedSuspendStopRoutesAndRollback(t *testing.T) {
 		id := core.LatchRelaySession
 		attempt.backend.WorkerID = &id
 		attempt.requestRecordedField = false
+		if os.Getenv(child) == "parked" {
+			attempt.operation = "parked-origin-delta-suspend-test"
+		}
 		previous := *controller.State.Sessions.GetShared(id)
 		if os.Getenv(child) == "recovery_busy" || os.Getenv(child) == "recovery_no_lease_busy" {
 			previous.State = core.SessionStateClosing
@@ -979,7 +991,7 @@ func TestReservedSuspendStopRoutesAndRollback(t *testing.T) {
 			lease, err := handle.LeaseConnection(ctx, &admission)
 			requireNoError(t, err)
 			held = controllerRelayLeaseManaged{handle: *handle, lease: lease}
-		} else if os.Getenv(child) != "recovery_no_lease_busy" {
+		} else if os.Getenv(child) != "recovery_no_lease_busy" && os.Getenv(child) != "parked" {
 			reservation, err := ReserveSuspendIdle(ctx, &admission, &channels.Control, id, false)
 			requireNoError(t, err)
 			if os.Getenv(child) == "legacy" {
@@ -1004,10 +1016,22 @@ func TestReservedSuspendStopRoutesAndRollback(t *testing.T) {
 		requireNoError(t, os.WriteFile(filepath.Join(data, "hook.release"), []byte("release"), 0644))
 		executor := &childStopProbe{}
 		sealed := false
+		manager := &channels.Control
+		if os.Getenv(child) == "parked" {
+			// This manager has no actor for the parked session.
+			empty := spawnLatchSessionManager(ctx, t)
+			manager = &empty.Control
+		}
 		_, stopErr := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
-			_, _, err := controller.prepareCheckpointStop(ctx, &admission, id, executor, &channels.Control, attempt, &previous, &held, (os.Getenv(child) == "prechild_busy" || os.Getenv(child) == "recovery_busy" || os.Getenv(child) == "recovery_no_lease_busy"), nil, true, SuspendSettlementSuspend, false, latchExclusivityInterrupt, &sealed, barrier, os.Getenv(child) != "interrupt")
+			_, _, err := controller.prepareCheckpointStop(ctx, &admission, id, executor, manager, attempt, &previous, &held, (os.Getenv(child) == "prechild_busy" || os.Getenv(child) == "recovery_busy" || os.Getenv(child) == "recovery_no_lease_busy" || os.Getenv(child) == "parked"), nil, true, SuspendSettlementSuspend, false, latchExclusivityInterrupt, &sealed, barrier, os.Getenv(child) != "interrupt")
 			return struct{}{}, err
 		})
+		if os.Getenv(child) == "parked" {
+			if executor.children.Load() != 1 {
+				t.Fatalf("parked suspend did not reach child stop: %v", stopErr)
+			}
+			return
+		}
 		if mode := os.Getenv(child); mode == "recovery_busy" || mode == "recovery_no_lease_busy" || mode == "prechild_busy" {
 			if stopErr == nil || !CheckpointWasDeferred(stopErr) || !core.IsInterruptSuspendRefusal(stopErr.Error()) {
 				t.Fatalf("expected deferred refusal: %v", stopErr)
