@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Ban, ListOrdered, SquareTerminal, X } from 'lucide-react';
+import { Ban, ChevronRight, ListOrdered, SquareTerminal, X } from 'lucide-react';
 import { apiFetch } from '../../api/client';
 import type { ViewerSession } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
@@ -10,7 +10,8 @@ import { describeError, formatSince } from './format';
  * Non-intrusive strips between the transcript and the composer for work that is
  * already in flight: queued prompts, user shells, background tasks, and the
  * review the daemon is running. Each control acts on its own row and reports
- * its own failure there.
+ * its own failure there. Background tasks are the agent's own, often long-lived
+ * (dev servers, watchers), so they stay folded to their heading until opened.
  */
 
 export interface LiveActivityBarsProps {
@@ -29,6 +30,7 @@ function SectionHeading({ icon, children }: { icon: ReactNode; children: ReactNo
 export function LiveActivityBars({ session }: LiveActivityBarsProps) {
   const [pending, setPending] = useState<Record<string, true>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [tasksOpen, setTasksOpen] = useState(false);
 
   const run = async (key: string, work: () => Promise<unknown>) => {
     setPending(current => ({ ...current, [key]: true }));
@@ -202,51 +204,63 @@ export function LiveActivityBars({ session }: LiveActivityBarsProps) {
 
         {tasks.length > 0 && (
           <section className="py-1.5">
-            <SectionHeading icon={<Ban className="size-3.5" aria-hidden />}>
+            <button
+              type="button"
+              aria-expanded={tasksOpen}
+              onClick={() => setTasksOpen(open => !open)}
+              className="flex w-full items-center gap-1.5 text-left text-[10.5px] font-medium uppercase tracking-wide text-muted hover:text-fg"
+            >
+              <ChevronRight
+                aria-hidden
+                className={`size-3.5 shrink-0 transition-transform ${tasksOpen ? 'rotate-90' : ''}`}
+              />
+              <Ban className="size-3.5" aria-hidden />
               Background tasks ({tasks.length})
-            </SectionHeading>
-            <ul className="mt-1 space-y-1">
-              {tasks.map(task => {
-                const key = `task:${task.id}`;
-                const elapsed = formatSince(task.started_at_ms);
-                return (
-                  <li key={task.id} className="rounded-md border border-line bg-bg/50 px-2 py-1">
-                    <div className="flex items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-fg">
-                        <span className="mr-1 text-muted">$</span>
-                        {task.command}
-                      </span>
-                      {elapsed && <span className="shrink-0 text-[10.5px] tabular-nums text-muted">{elapsed}</span>}
-                      {task.can_stop ? (
-                        <button
-                          type="button"
-                          aria-label={`Stop background task: ${task.command}`}
-                          disabled={Boolean(pending[key])}
-                          onClick={() =>
-                            void run(key, () =>
-                              apiFetch(
-                                `/api/v1/sessions/${encodeURIComponent(session.id)}/background-tasks/stop`,
-                                { method: 'POST', json: { background_task_id: task.id } },
-                              ),
-                            )
-                          }
-                          className="shrink-0 rounded border border-line px-2 py-0.5 text-[11px] text-danger hover:bg-raised disabled:opacity-50"
-                        >
-                          {pending[key] ? 'Stopping…' : 'Stop'}
-                        </button>
-                      ) : (
-                        <span className="shrink-0 text-[10.5px] text-muted">Stop unavailable</span>
+            </button>
+            {tasksOpen && (
+              <ul className="mt-1 space-y-1">
+                {tasks.map(task => {
+                  const key = `task:${task.id}`;
+                  const elapsed = formatSince(task.started_at_ms);
+                  return (
+                    <li key={task.id} className="rounded-md border border-line bg-bg/50 px-2 py-1">
+                      <div className="flex items-center gap-2">
+                        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-fg">
+                          <span className="mr-1 text-muted">$</span>
+                          {task.command}
+                        </span>
+                        {elapsed && <span className="shrink-0 text-[10.5px] tabular-nums text-muted">{elapsed}</span>}
+                        {task.can_stop ? (
+                          <button
+                            type="button"
+                            aria-label={`Stop background task: ${task.command}`}
+                            disabled={Boolean(pending[key])}
+                            onClick={() =>
+                              void run(key, () =>
+                                apiFetch(
+                                  `/api/v1/sessions/${encodeURIComponent(session.id)}/background-tasks/stop`,
+                                  { method: 'POST', json: { background_task_id: task.id } },
+                                ),
+                              )
+                            }
+                            className="shrink-0 rounded border border-line px-2 py-0.5 text-[11px] text-danger hover:bg-raised disabled:opacity-50"
+                          >
+                            {pending[key] ? 'Stopping…' : 'Stop'}
+                          </button>
+                        ) : (
+                          <span className="shrink-0 text-[10.5px] text-muted">Stop unavailable</span>
+                        )}
+                      </div>
+                      {errors[key] && (
+                        <p role="alert" className="mt-1 text-[11px] text-danger">
+                          {errors[key]}
+                        </p>
                       )}
-                    </div>
-                    {errors[key] && (
-                      <p role="alert" className="mt-1 text-[11px] text-danger">
-                        {errors[key]}
-                      </p>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </section>
         )}
       </div>

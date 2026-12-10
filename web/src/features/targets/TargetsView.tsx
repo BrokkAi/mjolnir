@@ -22,6 +22,7 @@ import type {
 } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
+import { activeLocale } from '../../l10n';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type TargetsViewProps = Record<string, never>;
@@ -65,7 +66,7 @@ export function formatBytes(bytes: number | undefined): string {
 
 function formatTime(epochSeconds: number | undefined): string | undefined {
   if (epochSeconds === undefined) return undefined;
-  return new Date(epochSeconds * 1000).toLocaleString();
+  return new Date(epochSeconds * 1000).toLocaleString(activeLocale());
 }
 
 export function Meter({

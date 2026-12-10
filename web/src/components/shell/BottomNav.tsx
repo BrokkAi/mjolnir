@@ -1,3 +1,4 @@
+import { tc } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { effectiveRoute } from '../../stores/selectors';
 import { isTopLevelRoute, useUiStore } from '../../stores/useUiStore';
@@ -22,7 +23,7 @@ export function BottomNav() {
 
   return (
     <nav
-      aria-label="Primary"
+      aria-label={tc('navigation', 'Primary')}
       className="shrink-0 border-t border-line bg-surface pb-safe pl-safe pr-safe md:hidden"
     >
       <ul className="grid grid-cols-5">
@@ -43,7 +44,7 @@ export function BottomNav() {
                 <span className={`rounded-full px-3 ${current ? 'bg-accent/15' : ''}`}>
                   <Icon className="size-5" strokeWidth={current ? 2.4 : 1.75} aria-hidden />
                 </span>
-                {item.label}
+                {item.label()}
                 {item.name === 'priority' && attention > 0 && (
                   <span className="absolute right-[calc(50%-22px)] top-1.5">
                     <AttentionBadge count={attention} />
