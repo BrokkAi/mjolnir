@@ -1147,6 +1147,9 @@ func TestClassifyRefreshAnswerContract(t *testing.T) {
 		{400, `{"error_description":"The refresh token has expired"}`, refreshVerdictRefused, ""},
 		{401, `{"error":"refresh_token_reused"}`, refreshVerdictRefused, "refresh_token_reused"},
 		{400, `{"error":"invalid_request","error_description":"refresh_token parameter is required"}`, refreshVerdictRetry, ""},
+		{400, `{"error":"invalid_request","error_description":"The refresh token request has an invalid redirect URI"}`, refreshVerdictRetry, ""},
+		{400, `The refresh token request has an invalid redirect URI`, refreshVerdictRetry, ""},
+		{400, `The refresh token request is invalid`, refreshVerdictRetry, ""},
 		{404, `invalid_grant`, refreshVerdictRetry, ""},
 		{401, `The provided client ID was not recognized`, refreshVerdictClientRejected, ""},
 		{403, `No client ID was provided`, refreshVerdictClientRejected, ""},
@@ -1170,6 +1173,72 @@ func TestClassifyRefreshAnswerContract(t *testing.T) {
 		if got.verdict != c.verdict || got.code != c.code {
 			t.Errorf("%d %q: got %+v", c.status, c.body, got)
 		}
+	}
+}
+
+type kimiCancelTransport struct {
+	cancel context.CancelFunc
+	onRead func()
+	hits   atomic.Int32
+}
+
+func (t *kimiCancelTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	t.hits.Add(1)
+	return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Body: &kimiCancelBody{Reader: strings.NewReader(""), transport: t}}, nil
+}
+
+type kimiCancelBody struct {
+	*strings.Reader
+	transport *kimiCancelTransport
+}
+
+func (b *kimiCancelBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF {
+		if b.transport.onRead != nil {
+			b.transport.onRead()
+		}
+		time.AfterFunc(10*time.Millisecond, b.transport.cancel)
+	}
+	return n, err
+}
+
+func (*kimiCancelBody) Close() error { return nil }
+
+func TestKimiRefusalSurvivesCancellationDuringRecoveryWait(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("token_moved_%t", moved), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "credentials.json")
+			write := func(token string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(fmt.Sprintf(`{"access_token":"access","refresh_token":%q,"expires_at":1,"expires_in":900}`, token)), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("old")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			transport := &kimiCancelTransport{cancel: cancel}
+			if moved {
+				transport.onRead = func() { write("new") }
+			}
+			client := &http.Client{Transport: transport}
+			auth := &KimiRuntimeAuth{CredentialsPath: path, OAuthHost: "https://example.invalid"}
+			_, err := EnsureFreshKimiToken(ctx, client, auth, true, nil)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("got %v", err)
+			}
+			record := refusalRecordFor(core.HarnessKindKimi, path).refused()
+			if (record != nil) == moved {
+				t.Fatalf("record = %#v, moved = %t", record, moved)
+			}
+			if !moved {
+				_, _ = EnsureFreshKimiToken(t.Context(), client, auth, true, nil)
+				if got := transport.hits.Load(); got != 1 {
+					t.Fatalf("requests = %d", got)
+				}
+			}
+		})
 	}
 }
 

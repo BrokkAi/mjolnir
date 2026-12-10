@@ -1581,10 +1581,11 @@ func EnsureFreshKimiToken(ctx context.Context, httpClient *http.Client, auth *Ki
 		if err != nil {
 			return "", err
 		}
+		var cancelled error
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
 			select {
 			case <-ctx.Done():
-				return "", ctx.Err()
+				cancelled = ctx.Err()
 			case <-time.After(100 * time.Millisecond):
 			}
 			// A reread that fails says nothing about another renewal: the
@@ -1592,16 +1593,26 @@ func EnsureFreshKimiToken(ctx context.Context, httpClient *http.Client, auth *Ki
 			seen = rec.version()
 			if recovery, err := readKimiCredentials(ctx, auth.CredentialsPath); err == nil {
 				rec.observe(seen, recovery.fingerprint())
-				if recovery.RefreshToken != active.RefreshToken && recovery.AccessToken != "" {
-					return recovery.AccessToken, nil
+				if recovery.RefreshToken != active.RefreshToken {
+					if cancelled != nil {
+						return "", cancelled
+					}
+					if recovery.AccessToken != "" {
+						return recovery.AccessToken, nil
+					}
 				}
 			}
 		}
 		answer := classifyRefreshAnswer(status, string(body))
+		if answer.verdict == refreshVerdictRefused {
+			rec.recordExchange(active.fingerprint(), true, RefusalKindHTTP{refusalStatus(status)})
+		}
+		if cancelled != nil {
+			return "", cancelled
+		}
 		switch answer.verdict {
 		case refreshVerdictRefused:
 			kind := RefusalKindHTTP{refusalStatus(status)}
-			rec.recordExchange(active.fingerprint(), true, kind)
 			return "", kimiRefusalError(kind)
 		case refreshVerdictClientRejected:
 			code := answer.code

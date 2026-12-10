@@ -6,6 +6,7 @@ package accounts
 // recorded (#1832, #1860).
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -251,7 +252,8 @@ var (
 //
 //  1. 408, 429 and 5xx are retried whatever the body says.
 //  2. An OAuth client error code (invalid_client, unauthorized_client,
-//     unsupported_grant_type, invalid_scope) is the client's.
+//     unsupported_grant_type, invalid_scope) is the client's; a structured
+//     invalid_request is retried.
 //  3. A transient code (temporarily_unavailable, server_error, slow_down,
 //     a rate-limit code) or wording (rate limit, try again later,
 //     temporarily) is retried.
@@ -267,6 +269,17 @@ var (
 func classifyRefreshAnswer(status int, body string) refreshAnswer {
 	if status == 408 || status == 429 || status >= 500 {
 		return refreshAnswer{verdict: refreshVerdictRetry}
+	}
+	var oauth struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal([]byte(body), &oauth) == nil {
+		if oauth.Error == "invalid_request" {
+			return refreshAnswer{verdict: refreshVerdictRetry}
+		}
+		if slices.Contains(oauthClientErrorCodes, oauth.Error) {
+			return refreshAnswer{verdict: refreshVerdictClientRejected, code: oauth.Error}
+		}
 	}
 	words := refreshAnswerWords(body)
 	for _, code := range oauthClientErrorCodes {
@@ -390,8 +403,8 @@ var grantAnchors = []string{"refresh", "grant", "token"}
 // grantFault: a sentence says the refresh token or grant itself cannot be
 // spent. A fault word (invalid, expired, revoked, reused, consumed, or
 // "already used"/"been used") either stands right before the token or grant
-// ("invalid refresh token", "expired grant") or follows it in the same
-// sentence as what is said of it ("the refresh token you provided has
+// ("invalid refresh token", "expired grant") or follows it as a predicate
+// ("the refresh token you provided has
 // expired", "the refresh token was already used"). A fault word that
 // describes something else ("invalid request for refresh grant") or is
 // negated ("refresh token is not expired", "has not been revoked") does not
@@ -427,9 +440,20 @@ func grantFault(sentences [][]string) bool {
 			if index > 0 && fault(words, index-1) {
 				return true
 			}
-			for after := index + 1; after < len(words); after++ {
+			after := index + 1
+			if word == "refresh" && after < len(words) && (words[after] == "token" || words[after] == "grant") {
+				after++
+				index++
+			}
+			if after+1 < len(words) && words[after] == "you" && words[after+1] == "provided" {
+				after += 2
+			}
+			for ; after < len(words); after++ {
 				if fault(words, after) {
 					return true
+				}
+				if !slices.Contains(auxiliaryVerbs, words[after]) && !slices.Contains(negationWords, words[after]) && words[after] != "already" && words[after] != "yet" && words[after] != "t" {
+					break
 				}
 			}
 		}
