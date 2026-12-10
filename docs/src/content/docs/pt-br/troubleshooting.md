@@ -453,7 +453,7 @@ mj destroy --session <old-id>
 
 A destruição indexa a conversa no índice de histórico antes de remover os
 recursos da sessão com falha. Consulte [O que sobrevive a uma
-falha](/pt-br/durability/#what-survives-a-failure) para as garantias
+falha](/pt-br/durability/#o-que-sobrevive-a-uma-falha) para as garantias
 relacionadas.
 
 ## Notificações e Web Push
@@ -502,7 +502,7 @@ bug deve indicar os dois.
 
 As versões até a 3.1.0 eram compiladas a partir do código-fonte original em
 Rust do Mjolnir; consulte [Migrar de uma versão em
-Rust](/pt-br/install/#moving-from-a-rust-release).
+Rust](/pt-br/install/#migrar-de-uma-versão-em-rust).
 
 ## Coletar diagnósticos úteis
 
