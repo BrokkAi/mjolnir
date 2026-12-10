@@ -1162,6 +1162,8 @@ func configureHostDaemonEnvironment(command *exec.Cmd, loginEnvironment map[stri
 	}
 	if address, ok := os.LookupEnv("MJ_DAEMON_PPROF_ADDR"); ok && address != "" {
 		command.Env = setCommandEnv(command.Env, "MJ_DAEMON_PPROF_ADDR", address)
+	} else {
+		command.Env = removeCommandEnv(command.Env, "MJ_DAEMON_PPROF_ADDR")
 	}
 	command.Dir = data
 	return nil
@@ -1523,6 +1525,7 @@ func serviceEnvironment(loginEnvironment map[string]string, found bool, runtimeD
 			}
 		}
 	}
+	delete(environment, "MJ_DAEMON_PPROF_ADDR")
 	environment["XDG_RUNTIME_DIR"] = runtimeDir
 	environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + runtimeDir + "/bus"
 	return environment
@@ -1771,6 +1774,9 @@ func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[stri
 	environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + runtimeDir + "/bus"
 	if _, ok := environment["MJ_INSTANCE"]; !ok {
 		removed = append(removed, "MJ_INSTANCE")
+	}
+	if _, ok := environment["MJ_DAEMON_PPROF_ADDR"]; !ok {
+		removed = append(removed, "MJ_DAEMON_PPROF_ADDR")
 	}
 	token, err := randomToken()
 	if err != nil {
