@@ -2199,7 +2199,13 @@ func (d *DashboardState) moveSessionsSelection(delta int) {
 	}
 	next := min(max(index+delta, -1), length-1)
 	if next < 0 {
-		d.ShowPriority()
+		// The stop above the first row is Priority, where it is shown;
+		// in a child workspace the first row is the top.
+		if d.prioritySidebarVisible() {
+			d.ShowPriority()
+		} else if length > 0 {
+			d.setSelectionFor(FocusSessions, 0)
+		}
 		return
 	}
 	d.setSelectionFor(FocusSessions, next)

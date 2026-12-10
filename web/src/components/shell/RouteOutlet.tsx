@@ -1,6 +1,7 @@
 import { Component, lazy, Suspense, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, LoaderCircle } from 'lucide-react';
 import { isChunkLoadError, reloadOnceForStaleChunk } from '../../chunkReload';
+import { t } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { effectiveRoute } from '../../stores/selectors';
 import { routeHash, useUiStore } from '../../stores/useUiStore';
@@ -21,7 +22,7 @@ const SettingsView = lazy(() => import('../../features/settings/SettingsView'));
 
 function Loading() {
   return (
-    <div className="grid h-full place-items-center text-muted" role="status" aria-label="Loading">
+    <div className="grid h-full place-items-center text-muted" role="status" aria-label={t('Loading')}>
       <LoaderCircle className="size-6 animate-spin" aria-hidden />
     </div>
   );
@@ -64,16 +65,16 @@ export class RouteErrorBoundary extends Component<{ children: ReactNode; resetKe
       <div className="grid h-full place-items-center p-6">
         <div role="alert" className="w-full max-w-sm rounded-xl border border-danger/40 bg-danger/10 p-4 text-center">
           <AlertTriangle className="mx-auto size-5 text-danger" aria-hidden />
-          <p className="mt-2 text-sm text-fg">This screen could not load.</p>
+          <p className="mt-2 text-sm text-fg">{t('This screen could not load.')}</p>
           <p className="mt-1 text-xs text-muted">
-            Mjolnir may have been upgraded since this page opened. Reloading loads the new version.
+            {t('Mjolnir may have been upgraded since this page opened. Reloading loads the new version.')}
           </p>
           <button
             type="button"
             onClick={() => location.reload()}
             className="mt-3 inline-flex min-h-9 items-center rounded-lg border border-line bg-surface px-3 py-1.5 text-sm text-fg"
           >
-            Reload Mjolnir
+            {t('Reload Mjolnir')}
           </button>
         </div>
       </div>

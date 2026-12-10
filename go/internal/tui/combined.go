@@ -448,6 +448,7 @@ type combinedPaneBand struct {
 }
 
 func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats map[string]*chat.ActiveChat, access ConversationAccess, transcriptSelected bool) []string {
+	dashboard.syncSharedElicitationSubmissions(chats)
 	dashboard.rebuildPaletteEntries()
 	dashboard.resetComponentGeometry()
 	dashboard.beginSurfaceFrame()
@@ -595,7 +596,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	dimensions := [3]supportPaneDimensions{
 		{pane: SupportPaneSessions, dimensions: PaneDimensions{
 			minimized: minimizedSessionRows(area.Dy(), sessionsLayout.minimizedContentHeight()) +
-				sessionActionsHeight + priorityRowHeight + combinedFlag(syncing) + 2,
+				sessionActionsHeight + dashboard.prioritySidebarRows(true) + combinedFlag(syncing) + 2,
 			full:        sessionsLayout.contentHeight(dashboard.prioritySidebarRows(false)) + 2 + combinedFlag(syncing),
 			standardCap: area.Dy() / 3,
 		}},
