@@ -60,7 +60,7 @@ mj acp --workspace town --profile codex-work --target builder --bundle product \
 les autres dépôts utilisent leurs valeurs par défaut. Omettre `--branch` laisse
 HEAD détaché. `--base <revision>` définit une autre base de comparaison ; sa
 valeur par défaut est `--at`. Sans `--at`, `--branch` nomme une branche
-existante à extraire. Consultez le [contrat de création d'une session](/fr/api-reference/#create-a-session)
+existante à extraire. Consultez le [contrat de création d'une session](/fr/api-reference/#créer-une-session)
 pour la sémantique des échecs, des nouvelles tentatives et des accusés de
 réception. `session/new` attend la fin de la préparation et signale un échec
 avant qu'un prompt puisse s'exécuter. L'ID de session renvoyé en cas de succès

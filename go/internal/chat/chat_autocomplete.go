@@ -16,6 +16,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // localCommand is a slash command the chat handles itself. Variants are
@@ -64,9 +65,28 @@ const (
 
 type commandChoice struct {
 	name        string
-	description string
-	inputHint   *string
+	description commandText
+	inputHint   *commandText
 	source      commandSource
+}
+
+// commandText is what a command list shows about a command: an agent's own
+// words, or Mjolnir's, which are translated where they are drawn because the
+// list outlives a change of language.
+type commandText struct {
+	agent   string
+	mjolnir l10n.Text
+}
+
+func agentCommandText(text string) commandText { return commandText{agent: text} }
+
+func mjolnirCommandText(text l10n.Text) commandText { return commandText{mjolnir: text} }
+
+func (t commandText) String() string {
+	if len(t.mjolnir) > 0 {
+		return t.mjolnir.T()
+	}
+	return t.agent
 }
 
 // equal is Rust's derived PartialEq.
@@ -257,7 +277,8 @@ func (c *ChatState) updateAutocomplete() {
 		}
 	}
 	matches := matchingIndices(c.commandChoices, query, func(command *commandChoice) (string, *string) {
-		return command.name, &command.description
+		description := command.description.String()
+		return command.name, &description
 	})
 	if len(matches) == 0 {
 		c.setAutocomplete(nil)
@@ -296,11 +317,14 @@ func (c *ChatState) configOptionKeys() [][2]string {
 
 func (c *ChatState) rebuildCommandChoices() {
 	commands := builtinCommandChoices()
-	hint := func(text string) *string { return &text }
+	hint := func(text l10n.Text) *commandText {
+		hint := mjolnirCommandText(text)
+		return &hint
+	}
 	if len(c.configOptionKeys()) > 0 {
 		commands = append(commands, commandChoice{
 			name:        "config",
-			description: "change any setting advertised by the active agent",
+			description: mjolnirCommandText("change any setting advertised by the active agent"),
 			inputHint:   hint("key [value]"),
 			source:      commandSourceHel,
 		})
@@ -308,14 +332,14 @@ func (c *ChatState) rebuildCommandChoices() {
 	if c.clearContextSupported {
 		commands = append(commands, commandChoice{
 			name:        "clear",
-			description: "start a new conversation and clear pending mail, keeping workspace and history",
+			description: mjolnirCommandText("start a new conversation and clear pending mail, keeping workspace and history"),
 			source:      commandSourceHel,
 		})
 	}
 	if c.supportsFastMode() {
 		commands = append(commands, commandChoice{
 			name:        "fast",
-			description: "toggle Codex Fast mode",
+			description: mjolnirCommandText("toggle Codex Fast mode"),
 			source:      commandSourceHel,
 		})
 	}
@@ -323,13 +347,13 @@ func (c *ChatState) rebuildCommandChoices() {
 		commands = append(commands,
 			commandChoice{
 				name:        "plan",
-				description: "toggle plan mode",
+				description: mjolnirCommandText("toggle plan mode"),
 				inputHint:   hint("message"),
 				source:      commandSourceHel,
 			},
 			commandChoice{
 				name:        "implement",
-				description: "leave plan mode and implement",
+				description: mjolnirCommandText("leave plan mode and implement"),
 				inputHint:   hint("instruction"),
 				source:      commandSourceHel,
 			})
@@ -338,7 +362,7 @@ func (c *ChatState) rebuildCommandChoices() {
 		if !c.goalState.Supports(action) {
 			continue
 		}
-		var description string
+		var description l10n.Text
 		switch action {
 		case core.GoalControlActionPause:
 			description = "pause goal continuation, preserving the goal"
@@ -349,7 +373,7 @@ func (c *ChatState) rebuildCommandChoices() {
 		}
 		commands = append(commands, commandChoice{
 			name:        "goal " + action.AsStr(),
-			description: description,
+			description: mjolnirCommandText(description),
 			source:      commandSourceHel,
 		})
 	}
@@ -364,13 +388,14 @@ func (c *ChatState) rebuildCommandChoices() {
 		if name == "" || reserved || duplicate {
 			continue
 		}
-		var inputHint *string
+		var inputHint *commandText
 		if command.Input != nil {
-			inputHint = hint(command.Input.Hint)
+			text := agentCommandText(command.Input.Hint)
+			inputHint = &text
 		}
 		commands = append(commands, commandChoice{
 			name:        name,
-			description: strings.TrimSpace(command.Description),
+			description: agentCommandText(strings.TrimSpace(command.Description)),
 			inputHint:   inputHint,
 			source:      commandSourceAgent,
 		})
@@ -415,22 +440,22 @@ func (c *ChatState) showHelp() {
 		lines = append(lines, fmt.Sprintf("/%s%s — %s [%s]",
 			command.name, commandHint(command.inputHint), command.description, commandSourceLabel(command.source)))
 	}
-	c.entries = append(c.entries, core.ChatEntryPlain(c.latestSeq, core.ChatRoleSystem, fmt.Sprintf(
+	c.entries = append(c.entries, core.ChatEntryPlain(c.latestSeq, core.ChatRoleSystem, l10n.F(
 		"Clipboard: %s paste text/image (Ctrl-Alt-V if intercepted by your terminal) · Backspace/Delete remove image markers\n\nAvailable commands:\n!<command> — run a Bash command in this session [mj]\n%s",
 		PasteShortcut, strings.Join(lines, "\n"))))
 }
 
 // commandHint is a command's input hint as ` <hint>`, or nothing.
-func commandHint(inputHint *string) string {
+func commandHint(inputHint *commandText) string {
 	if inputHint == nil {
 		return ""
 	}
-	return " <" + *inputHint + ">"
+	return " <" + inputHint.String() + ">"
 }
 
 func commandSourceLabel(source commandSource) string {
 	if source == commandSourceAgent {
-		return "agent"
+		return l10n.Tc("command source", "agent")
 	}
 	return "mj"
 }
@@ -481,28 +506,32 @@ func matchingIndices[T any](values []T, query string, fields func(value *T) (pri
 }
 
 func builtinCommandChoices() []commandChoice {
+	value := mjolnirCommandText("value")
+	// `/review status` is typed as it is, so its hint is not translated.
+	status := agentCommandText("status")
+	path := mjolnirCommandText("path")
 	builtins := []struct {
 		name        string
-		description string
-		inputHint   string
+		description l10n.Text
+		inputHint   *commandText
 	}{
-		{"help", "show available Mjolnir and agent commands", ""},
-		{"detach", "leave Mjolnir without stopping the worker", ""},
-		{"model", "change the active model, queued while the agent is busy", "value"},
-		{"effort", "change the active reasoning effort, queued while the agent is busy", "value"},
-		{"review", "review committed work now, or report how review is configured", "status"},
-		{"attach", "add a file or image to the prompt", "path"},
+		{"help", "show available Mjolnir and agent commands", nil},
+		{"detach", "leave Mjolnir without stopping the worker", nil},
+		{"model", "change the active model, queued while the agent is busy", &value},
+		{"effort", "change the active reasoning effort, queued while the agent is busy", &value},
+		{"review", "review committed work now, or report how review is configured", &status},
+		{"attach", "add a file or image to the prompt", &path},
 	}
 	choices := make([]commandChoice, 0, len(builtins))
 	for _, builtin := range builtins {
-		var inputHint *string
-		if builtin.inputHint != "" {
-			text := builtin.inputHint
+		var inputHint *commandText
+		if builtin.inputHint != nil {
+			text := *builtin.inputHint
 			inputHint = &text
 		}
 		choices = append(choices, commandChoice{
 			name:        builtin.name,
-			description: builtin.description,
+			description: mjolnirCommandText(builtin.description),
 			inputHint:   inputHint,
 			source:      commandSourceHel,
 		})
@@ -583,15 +612,16 @@ func renderAutocomplete(frame *Frame, promptArea uv.Rectangle, chat *ChatState) 
 	if visible == 0 {
 		return uv.Rectangle{}, false
 	}
-	var title string
+	var listed string
 	switch autocomplete.kind.(type) {
 	case autocompleteKindCommands:
-		title = " commands · ↑/↓ select · Tab/Enter accept "
+		listed = l10n.T("commands")
 	case autocompleteKindConfigKeys:
-		title = " settings · ↑/↓ select · Tab/Enter accept "
+		listed = l10n.T("settings")
 	default:
-		title = " values · ↑/↓ select · Tab/Enter accept "
+		listed = l10n.T("values")
 	}
+	title := " " + listed + " · ↑/↓ " + l10n.T("select") + " · Tab/Enter " + l10n.T("accept") + " "
 	_, inner, ok := AutocompletePopupRender(frame, frame.Area(), promptArea, promptArea.Dx(),
 		len(autocomplete.matches), ComboBoxDefaultMaxVisibleRows, title, PopupSideAbove)
 	if !ok {
