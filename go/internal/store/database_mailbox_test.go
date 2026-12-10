@@ -2323,20 +2323,20 @@ func TestArchivePrimaryPrunesOnlyPendingGithubNotices(t *testing.T) {
 		key, kind string
 		accepted  any
 	}{
-		{"pending", "github_comment", nil}, {"history", "github_review", "now"}, {"message", "session_message", nil},
+		{"pending", "github_comment", nil}, {"uncertain", "github_comment", "now"}, {"history", "github_review", "now"}, {"message", "session_message", nil},
 	} {
 		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at,accepted_at) VALUES (?1,'primary',?2,0,0,'now',?3)`, row.key, `{"body":{"type":"`+row.kind+`"}}`, row.accepted)
 	}
+	mailboxTestExec(t, conn, `INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id,uncertain_reason) VALUES ('uncertain','att-1','cmd-1','closed before ack')`)
 	if err := setSessionArchivedTo(path, "primary", true); err != nil {
 		t.Fatal(err)
 	}
 	var count int
-	if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key='pending' AND accepted_at IS NULL").Scan(&count); err != nil || count != 0 {
-		t.Fatalf("pending count=%d err=%v", count, err)
+	if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key IN ('pending','uncertain') AND failure=?1", MailboxClearedReason).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("cleared count=%d err=%v, want 2", count, err)
 	}
-	var failure string
-	if err := conn.QueryRow("SELECT failure FROM mailbox_outbox WHERE event_key='pending'").Scan(&failure); err != nil || failure != MailboxClearedReason {
-		t.Fatalf("pending failure=%q err=%v, want %q", failure, err, MailboxClearedReason)
+	if err := conn.QueryRow("SELECT count(*) FROM mailbox_delivery_attempts WHERE event_key='uncertain'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("remaining uncertain attempts=%d err=%v", count, err)
 	}
 	if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE (event_key='history' AND accepted_at='now' AND failure IS NULL) OR (event_key='message' AND accepted_at IS NULL)").Scan(&count); err != nil || count != 2 {
 		t.Fatalf("retained count=%d err=%v", count, err)

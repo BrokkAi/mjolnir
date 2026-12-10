@@ -763,30 +763,45 @@ func deliverableMailboxEventsWith(connection Queryer, targets []string, limit in
 	return entries, rows.Err()
 }
 
-const archivedPrimaryGithubNoticePredicate = `accepted_at IS NULL
-    AND CASE WHEN typeof(event_json)='text' AND json_valid(event_json) THEN json_extract(event_json, '$.body.type') END IN ('new_github_item','github_comment','github_review','github_review_comment','github_pull_request_lifecycle','github_query_match')
-    AND target_session_id IN (SELECT s.session_id FROM sessions s
+const archivedPrimaryGithubNoticeTargetFilter = `
+    AND CASE WHEN typeof(o.event_json)='text' AND json_valid(o.event_json) THEN json_extract(o.event_json, '$.body.type') END IN ('new_github_item','github_comment','github_review','github_review_comment','github_pull_request_lifecycle','github_query_match')
+    AND o.target_session_id IN (SELECT s.session_id FROM sessions s
         WHERE s.archived=1 AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id=s.session_id))`
 
 func prunePendingGithubNoticesForArchivedPrimariesWith(tx Queryer, sessionID *string) (int, error) {
-	deleteWhere := archivedPrimaryGithubNoticePredicate
-	var deleteArgs []any
-	updateWhere := archivedPrimaryGithubNoticePredicate
-	updateArgs := []any{core.FormatChronoRFC3339(time.Now()), MailboxClearedReason}
+	sessionFilter := ""
+	var args []any
 	if sessionID != nil {
-		deleteWhere += ` AND target_session_id=?1`
-		deleteArgs = append(deleteArgs, *sessionID)
-		updateWhere += ` AND target_session_id=?3`
-		updateArgs = append(updateArgs, *sessionID)
+		sessionFilter = ` AND o.target_session_id=?1`
+		args = append(args, *sessionID)
 	}
-	if _, err := tx.Exec(`DELETE FROM mailbox_delivery_attempts WHERE event_key IN (SELECT event_key FROM mailbox_outbox WHERE `+deleteWhere+`)`, deleteArgs...); err != nil {
+	// Union the partial pending index with uncertain delivery attempts so
+	// startup cleanup avoids scanning accepted history while matching
+	// sessionHasUndeliveredMailboxEventsWith.
+	keys, err := valuesQueryMap(tx,
+		`SELECT o.event_key FROM mailbox_outbox o
+         WHERE o.accepted_at IS NULL`+sessionFilter+archivedPrimaryGithubNoticeTargetFilter+`
+         UNION ALL
+         SELECT o.event_key FROM mailbox_delivery_attempts a
+         JOIN mailbox_outbox o ON o.event_key = a.event_key
+         WHERE a.uncertain_reason IS NOT NULL AND o.accepted_at IS NOT NULL AND o.failure IS NULL`+sessionFilter+archivedPrimaryGithubNoticeTargetFilter,
+		args,
+		func(rows *sql.Rows) (string, error) {
+			var key string
+			return key, rows.Scan(&key)
+		})
+	if err != nil {
 		return 0, err
 	}
-	// Mark notices cleared rather than deleting them so they leave the pending
-	// partial index while preserving event_key deduplication across overlapping
-	// GitHub feed reads if the primary is later unarchived.
-	count, err := changedRows(tx.Exec(`UPDATE mailbox_outbox SET accepted_at=?1, failure=?2 WHERE `+updateWhere, updateArgs...))
-	return int(count), err
+	// Mark notices cleared through writeRowDecision rather than deleting them
+	// so they leave the pending index and uncertain attempts while preserving
+	// event_key deduplication across overlapping GitHub feed reads after unarchive.
+	for _, key := range keys {
+		if err := writeRowDecision(tx, key, core.RowDecisionDiscarded{}); err != nil {
+			return 0, err
+		}
+	}
+	return len(keys), nil
 }
 
 // PrunePendingGithubNoticesForArchivedPrimaries removes legacy queued notices.
