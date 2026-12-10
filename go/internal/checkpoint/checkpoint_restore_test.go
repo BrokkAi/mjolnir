@@ -31,6 +31,7 @@ import (
 // .mj/lanes/x`); a recovery copy must carry each one's HEAD, index, files
 // and lock, and bring them back at the same place.
 func TestLinkedWorktreesInsideACloneSurviveARecoveryCopy(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, archivePath := checkpointFixture(t, temp)
 	repository := filepath.Join(spec.WorkspaceRoot, "app")
@@ -166,6 +167,7 @@ func TestLinkedWorktreesInsideACloneSurviveARecoveryCopy(t *testing.T) {
 // the base, yet a lane's commits, branch-held or detached, must still
 // travel.
 func TestLinkedWorktreeCommitsTravelWhenTheCheckoutHasNoneOfItsOwn(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, archivePath := checkpointFixture(t, temp)
 	repository := filepath.Join(spec.WorkspaceRoot, "app")
@@ -209,6 +211,7 @@ func TestLinkedWorktreeCommitsTravelWhenTheCheckoutHasNoneOfItsOwn(t *testing.T)
 // A retry skips a worktree that already sits at its recorded commit, so a
 // restore that failed after `worktree add` must not leave one behind.
 func TestALinkedWorktreeThatFailsToRestoreLeavesNothingForARetryToSkip(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	repository := filepath.Join(spec.WorkspaceRoot, "app")
@@ -389,6 +392,7 @@ func assertCanonicalRestoreRejectedBeforeMutation(t testing.TB, spec *Checkpoint
 // inside the primary worker root. A v1 checkpoint is single session, so none
 // of it may end up in the archive.
 func TestACheckpointExcludesEverythingTheReviewerOwns(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	reviewer := filepath.Join(spec.RelayRoot, "reviewer")
@@ -436,6 +440,7 @@ func TestACheckpointExcludesEverythingTheReviewerOwns(t *testing.T) {
 // it points to.
 // Hard-won: 4d80f0eb: an unregistered gitlink made checkpoint fail with Git’s missing .gitmodules URL error.
 func TestAGitlinkWithoutAGitmodulesEntryDoesNotBlockTheCheckpoint(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	repository := filepath.Join(spec.WorkspaceRoot, "app")
@@ -453,6 +458,7 @@ func TestAGitlinkWithoutAGitmodulesEntryDoesNotBlockTheCheckpoint(t *testing.T) 
 }
 
 func TestRawProjectExportKeepsGitMetadataWithoutGitContents(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureMetadataOnly}
@@ -486,6 +492,7 @@ func checkpointSha256Hex(text string) string {
 
 // Hard-won: 32a2ba2bf: raw checkpoints bundled full history and blocked shared-checkout resumes.
 func TestRawCheckpointRestoresReviewRefsAndDeclaresTheNewSchema(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureMetadataOnly}
@@ -575,6 +582,7 @@ func TestRawCheckpointRestoresReviewRefsAndDeclaresTheNewSchema(t *testing.T) {
 }
 
 func TestSessionDeltaWithoutOriginRefsRepairsOnceThenFails(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureSessionDelta}
@@ -596,6 +604,7 @@ func TestSessionDeltaWithoutOriginRefsRepairsOnceThenFails(t *testing.T) {
 }
 
 func TestRemoteWorkspaceCaptureUsesImmutableMarkerBaseAfterOriginMoves(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	repository := filepath.Join(spec.WorkspaceRoot, "app")
@@ -626,6 +635,7 @@ func TestRemoteWorkspaceCaptureUsesImmutableMarkerBaseAfterOriginMoves(t *testin
 }
 
 func TestInvalidCanonicalSessionIsRejectedBeforeRepositoryRepair(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureSessionDelta}
@@ -646,6 +656,7 @@ func TestInvalidCanonicalSessionIsRejectedBeforeRepositoryRepair(t *testing.T) {
 }
 
 func TestSessionDeltaExportSucceedsWhenTheRepairFetchRestoresOriginRefs(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureSessionDelta}
@@ -673,6 +684,7 @@ func TestSessionDeltaExportSucceedsWhenTheRepairFetchRestoresOriginRefs(t *testi
 }
 
 func TestRawProjectWithoutGitMetadataFailsCheckpointExport(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureMetadataOnly}
@@ -687,6 +699,7 @@ func TestRawProjectWithoutGitMetadataFailsCheckpointExport(t *testing.T) {
 
 // Hard-won: bd5c08f6: a slow export gave no phase timing in daemon logs.
 func TestExportReportsPhaseTimingsToTheController(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	gitRunner := recordingGitForwarding()
@@ -703,6 +716,7 @@ func TestExportReportsPhaseTimingsToTheController(t *testing.T) {
 }
 
 func TestTargetCheckpointFromAWorkerWithoutTimingsStillDecodes(t *testing.T) {
+	t.Parallel()
 	var target TargetCheckpoint
 	checkpointNoError(t, json.Unmarshal([]byte(`{
 		"path": "/worker/checkpoint.hel.zip",
@@ -724,6 +738,7 @@ func TestTargetCheckpointFromAWorkerWithoutTimingsStillDecodes(t *testing.T) {
 }
 
 func TestCheckpointWireRequiresTheNewCaptureModeAndRejectsLegacyFields(t *testing.T) {
+	t.Parallel()
 	var legacy CheckpointRepositorySpec
 	if err := json.Unmarshal([]byte(`{"id":"app","relative_destination":"app","base_commit":"HEAD"}`), &legacy); err == nil {
 		t.Fatal("a legacy repository spec decoded")
@@ -815,6 +830,7 @@ func cloneJSONObject(value map[string]any) map[string]any {
 }
 
 func TestCheckpointExportWireUsesRelayRootAndRejectsRetiredWorkerRoot(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	var value map[string]json.RawMessage
@@ -846,6 +862,7 @@ func TestCheckpointExportWireUsesRelayRootAndRejectsRetiredWorkerRoot(t *testing
 }
 
 func TestCheckpointExportRejectsAnUnsupportedProtocolBeforeInterpretingPaths(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.ProtocolVersion = CheckpointExportProtocolVersion + 1
@@ -867,6 +884,7 @@ func checkpointSameJSON(t testing.TB, left, right any) bool {
 
 // Hard-won: suspending before the first prompt lost the pending harness handoff.
 func TestCheckpointRoundTripsTheLatchedMaterializedSession(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.CanonicalSession.EventFrontier = 9
@@ -950,6 +968,7 @@ func restoredSeed(t testing.TB, relayRoot string) core.RestoredRelaySeed {
 // session had selected, because the relay seed carried no configuration.
 // Hard-won: a78a57a9: native resume silently replaced the accepted Claude model and effort with harness defaults.
 func TestANativeRestoreSeedsTheAcceptedModelAndEffortAndATextHandoffDoesNot(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.CanonicalSession.Session.Configuration.Values = map[string]any{
@@ -987,6 +1006,7 @@ func TestANativeRestoreSeedsTheAcceptedModelAndEffortAndATextHandoffDoesNot(t *t
 // (id `model`) survived.
 // Hard-won: 0b5375dc: Codex resume read only the generic effort key and lost its reasoning_effort selection.
 func TestANativeRestoreSeedsEffortStoredUnderTheHarnessOptionID(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.CanonicalSession.Session.Configuration.Values = map[string]any{
@@ -1017,6 +1037,7 @@ func TestANativeRestoreSeedsEffortStoredUnderTheHarnessOptionID(t *testing.T) {
 // conversation after the newest context boundary counts.
 // Hard-won: 0bb9439b: a never-prompted Codex thread was marked used and refused on resume.
 func TestANativeRestoreSaysWhetherTheContinuedSessionEverReceivedAPrompt(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	base, _ := checkpointFixture(t, temp)
 	boundary := core.CanonicalTranscriptItem{
@@ -1081,6 +1102,7 @@ func TestANativeRestoreSaysWhetherTheContinuedSessionEverReceivedAPrompt(t *test
 }
 
 func TestRestoreSeedsTheRelayFrontierAndCanDiscardQueuedPrompts(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	message := "connection lost"
@@ -1165,6 +1187,7 @@ func TestRestoreSeedsTheRelayFrontierAndCanDiscardQueuedPrompts(t *testing.T) {
 }
 
 func TestRestoreTreatsDatabaseArtifactsAsExistingRelayState(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if missing, err := parentRelayMissing(root); err != nil || !missing {
 		t.Fatalf("an empty root has no relay: %v, %v", missing, err)
@@ -1187,6 +1210,7 @@ func TestRestoreTreatsDatabaseArtifactsAsExistingRelayState(t *testing.T) {
 
 // Hard-won: 337bc5e review: an interrupted missing-only write became permanent truncated history.
 func TestFailedRecoveryWriteNeverPublishesAPartialFileAndRetryKeepsConcurrentWork(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	destination := filepath.Join(directory, "native-history")
 	data := bytes.Repeat([]byte("n"), 128*1024)
@@ -1227,6 +1251,7 @@ func TestFailedRecoveryWriteNeverPublishesAPartialFileAndRetryKeepsConcurrentWor
 }
 
 func TestNativeUseEvidenceOverridesEmptyTranscriptAndContentMatchesDetectsChange(t *testing.T) {
+	t.Parallel()
 	lastActivity := int64(10)
 	baseEmpty := core.CanonicalSessionSnapshot{
 		EventFrontier:       2,
@@ -1294,6 +1319,7 @@ func TestNativeUseEvidenceOverridesEmptyTranscriptAndContentMatchesDetectsChange
 }
 
 func TestLiveSyncSqliteStagingKeepsWalAndRemovesCredentials(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	home := filepath.Join(temp, "home")
 	data := filepath.Join(home, ".data/opencode")
@@ -1339,6 +1365,7 @@ func TestLiveSyncSqliteStagingKeepsWalAndRemovesCredentials(t *testing.T) {
 }
 
 func TestMirrorArchiveRestoresGitAndNativeToFreshWorkspace(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkout := filepath.Join(spec.WorkspaceRoot, "app")
@@ -1450,6 +1477,7 @@ func TestMirrorArchiveRestoresGitAndNativeToFreshWorkspace(t *testing.T) {
 }
 
 func TestMultiRepoLiveMirrorArchiveRestoresGitAndNativeToFreshWorkspace(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	checkout := filepath.Join(spec.WorkspaceRoot, "app")

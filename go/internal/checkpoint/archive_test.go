@@ -369,6 +369,7 @@ func archiveMarshal(t testing.TB, value any) []byte {
 }
 
 func TestCheckpointBundleHeaderReportsDeclaredPrerequisitesWithoutImportingPack(t *testing.T) {
+	t.Parallel()
 	first := strings.Repeat("a", 40)
 	second := strings.Repeat("B", 40)
 	head := strings.Repeat("c", 40)
@@ -384,6 +385,7 @@ func TestCheckpointBundleHeaderReportsDeclaredPrerequisitesWithoutImportingPack(
 }
 
 func TestCheckpointBundleHeaderAcceptsV3Sha256AndSelfContainedBundles(t *testing.T) {
+	t.Parallel()
 	prerequisite := strings.Repeat("a", 64)
 	head := strings.Repeat("b", 64)
 	contents := fmt.Sprintf("# v3 git bundle\n@object-format=sha256\n-%s base\n%s HEAD\n\nPACKnot-read", prerequisite, head)
@@ -406,6 +408,7 @@ func TestCheckpointBundleHeaderAcceptsV3Sha256AndSelfContainedBundles(t *testing
 }
 
 func TestCheckpointBundleHeaderRejectsMetadataMismatchAndMalformedPayloads(t *testing.T) {
+	t.Parallel()
 	head := strings.Repeat("b", 40)
 	other := strings.Repeat("c", 40)
 	mismatch := fmt.Sprintf("# v2 git bundle\n%s HEAD\n\nPACKnot-read", other)
@@ -418,6 +421,7 @@ func TestCheckpointBundleHeaderRejectsMetadataMismatchAndMalformedPayloads(t *te
 }
 
 func TestCheckpointWithoutABundleUsesItsHeadAsTheSourceBoundary(t *testing.T) {
+	t.Parallel()
 	head := strings.Repeat("b", 40)
 	prerequisites, err := CheckpointBundlePrerequisites(checkpointBundle(head, nil))
 	if err != nil {
@@ -503,6 +507,7 @@ func input() ArchiveInput {
 }
 
 func TestArchiveRoundTripVerifiesMultiRepoPayloadsAndMode(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "session.hel.zip")
 	archiveInput := input()
 	verified := archiveMust[VerifiedArchiveMetadata](t)(WriteArchiveAtomic(path, &archiveInput))
@@ -536,6 +541,7 @@ func TestArchiveRoundTripVerifiesMultiRepoPayloadsAndMode(t *testing.T) {
 }
 
 func TestStreamingVerificationDoesNotRetainLargeNoncanonicalPayloads(t *testing.T) {
+	t.Parallel()
 	const largePayloadBytes = 16 * 1024 * 1024
 	path := filepath.Join(t.TempDir(), "large.hel.zip")
 	archiveInput := input()
@@ -678,6 +684,7 @@ func archiveWriteZip(t testing.TB, path, spoolParent string, manifest *core.Arch
 
 // Hard-won: 4cc32efd0: last-part EOF checking preceded completion of earlier compression.
 func TestOversizedPayloadsShardIntoPartsAndReadBackWhole(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	path := filepath.Join(directory, "sharded.hel.zip")
 	archiveInput, native, untracked := shardedInput()
@@ -785,6 +792,7 @@ func TestOversizedPayloadsShardIntoPartsAndReadBackWhole(t *testing.T) {
 }
 
 func TestPayloadPartsFollowTheThresholdAndNeverSplitStoredPayloads(t *testing.T) {
+	t.Parallel()
 	bundle := core.PayloadRole{Kind: core.PayloadRoleGitBundle, RepositoryID: "hel"}
 	artifact := core.PayloadRole{Kind: core.PayloadRoleNativeArtifact, RelativePath: "rollout.jsonl"}
 	if payloadCompression(&bundle) != zip.Store {
@@ -824,6 +832,7 @@ func TestPayloadPartsFollowTheThresholdAndNeverSplitStoredPayloads(t *testing.T)
 }
 
 func TestGitBundlesAreStoredAndOtherPayloadsUseZstandard(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "stored-bundle.hel.zip")
 	archiveInput := input()
 	archiveMust[VerifiedArchiveMetadata](t)(WriteArchiveAtomic(path, &archiveInput))
@@ -857,6 +866,7 @@ func archiveNativeDescriptor(t testing.TB, manifest *core.ArchiveManifest) core.
 }
 
 func TestVerifiedPayloadReaderRefusesDescriptorOverLimit(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "bounded.hel.zip")
 	archiveInput := input()
 	verified := archiveMust[VerifiedArchiveMetadata](t)(WriteArchiveAtomic(path, &archiveInput))
@@ -867,6 +877,7 @@ func TestVerifiedPayloadReaderRefusesDescriptorOverLimit(t *testing.T) {
 }
 
 func TestVerifiedPayloadReaderRejectsTamperedNonShardedDigest(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "digest.hel.zip")
 	archiveInput := input()
 	verified := archiveMust[VerifiedArchiveMetadata](t)(WriteArchiveAtomic(path, &archiveInput))
@@ -881,6 +892,7 @@ func TestVerifiedPayloadReaderRejectsTamperedNonShardedDigest(t *testing.T) {
 }
 
 func TestVerifiedPayloadReaderReassemblesShardedPayload(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "sharded-reader.hel.zip")
 	archiveInput, native, _ := shardedInput()
 	if err := writeArchiveInstalledWithPartSize(path, &archiveInput, testPartBytes); err != nil {
@@ -899,6 +911,7 @@ func TestVerifiedPayloadReaderReassemblesShardedPayload(t *testing.T) {
 }
 
 func TestVerifiedPayloadReaderRefusesIncompleteShardCoverage(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "sharded-coverage.hel.zip")
 	archiveInput, _, _ := shardedInput()
 	if err := writeArchiveInstalledWithPartSize(path, &archiveInput, testPartBytes); err != nil {
@@ -937,6 +950,7 @@ func replaceTarPayload(t testing.TB, manifest *core.ArchiveManifest, payloads []
 }
 
 func TestStreamingVerificationParsesAShardedUntrackedTarForSafety(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	path := filepath.Join(directory, "unsafe-sharded-untracked.hel.zip")
 	archiveInput, _, _ := shardedInput()
@@ -960,6 +974,7 @@ func TestStreamingVerificationParsesAShardedUntrackedTarForSafety(t *testing.T) 
 // verifier must refuse anything in it that is not Git operation state: a
 // hook written there would run on the restored clone's next Git command.
 func TestStreamingVerificationRefusesOperationStateThatIsNotGitOperationState(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	path := filepath.Join(directory, "unsafe-operation-state.hel.zip")
 	archiveInput := input()
@@ -990,6 +1005,7 @@ func TestStreamingVerificationRefusesOperationStateThatIsNotGitOperationState(t 
 //
 // Hard-won: 5a3457a30: restored working-tree paths could write into or remove from `.git`
 func TestStreamingVerificationRefusesWorkingTreePathsInsideTheGitDirectory(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	for _, tampered := range []string{"untracked", "conflicted", "missing"} {
 		archiveInput := input()
@@ -1036,6 +1052,7 @@ func TestStreamingVerificationRefusesWorkingTreePathsInsideTheGitDirectory(t *te
 }
 
 func TestShardedManifestsRejectReorderedOrMissingParts(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	archiveInput, _, _ := shardedInput()
 
@@ -1098,6 +1115,7 @@ func decodeLegacyManifest(data []byte) (uint32, []legacyPayloadDescriptor, error
 }
 
 func TestReadersWithoutPartSupportRejectShardedArchives(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	path := filepath.Join(directory, "sharded.hel.zip")
 	archiveInput, _, _ := shardedInput()
@@ -1147,6 +1165,7 @@ func TestReadersWithoutPartSupportRejectShardedArchives(t *testing.T) {
 }
 
 func TestACorruptPartFailsTheParallelReadWithThePartName(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "corrupt-part.hel.zip")
 	archiveInput, _, _ := shardedInput()
 	if err := writeArchiveInstalledWithPartSize(path, &archiveInput, testPartBytes); err != nil {
@@ -1164,6 +1183,7 @@ func TestACorruptPartFailsTheParallelReadWithThePartName(t *testing.T) {
 }
 
 func TestWritingTheSameInputTwiceProducesIdenticalArchives(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	archiveInput, _, _ := shardedInput()
 	first := filepath.Join(directory, "first.hel.zip")
@@ -1187,6 +1207,7 @@ func TestWritingTheSameInputTwiceProducesIdenticalArchives(t *testing.T) {
 // must stay readable by every build that reads clone refs, so this layout may
 // not change when operation capture does.
 func TestCloneManifestWithoutAGitOperationMatchesGolden(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "clone.hel.zip")
 	archiveInput := input()
 	metadata := &archiveInput.Repositories[0].Metadata
@@ -1203,6 +1224,7 @@ func TestCloneManifestWithoutAGitOperationMatchesGolden(t *testing.T) {
 }
 
 func TestStreamingVerificationRejectsNoncanonicalCorruption(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "corrupt-native.hel.zip")
 	archiveInput := input()
 	archiveInput.Repositories = nil
@@ -1217,6 +1239,7 @@ func TestStreamingVerificationRejectsNoncanonicalCorruption(t *testing.T) {
 }
 
 func TestStreamingVerificationRejectsUnsafeExtraZipEntry(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "unsafe-extra.hel.zip")
 	archiveInput := input()
 	manifest, payloads, err := prepareArchive(&archiveInput)
@@ -1256,6 +1279,7 @@ func TestStreamingVerificationRejectsUnsafeExtraZipEntry(t *testing.T) {
 }
 
 func TestStreamingVerificationParsesUntrackedTarForSafety(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	path := filepath.Join(directory, "unsafe-untracked.hel.zip")
 	archiveInput := input()
@@ -1282,6 +1306,7 @@ func TestStreamingVerificationParsesUntrackedTarForSafety(t *testing.T) {
 
 // Hard-won: 0d7aa0f1e: streaming restore skipped the whole native digest before mutating targets.
 func TestCorruptionIsDetectedByPayloadDigest(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	path := filepath.Join(directory, "session.hel.zip")
 	archiveInput := input()
@@ -1353,6 +1378,7 @@ func TestCorruptionIsDetectedByPayloadDigest(t *testing.T) {
 }
 
 func TestOldAndFutureSchemasAreRejectedExplicitly(t *testing.T) {
+	t.Parallel()
 	for _, schemaVersion := range []uint32{1, core.ArchiveSchemaVersion + 1} {
 		directory := t.TempDir()
 		path := filepath.Join(directory, "session.hel.zip")
@@ -1371,6 +1397,7 @@ func TestOldAndFutureSchemasAreRejectedExplicitly(t *testing.T) {
 }
 
 func TestSchemaTwoWireRejectsUnknownAndOmittedRequiredFields(t *testing.T) {
+	t.Parallel()
 	canonical := archiveJSONObject(t, input().CanonicalSession)
 	canonical["revision"] = 4
 	var snapshot core.CanonicalSessionSnapshot
@@ -1400,6 +1427,7 @@ func TestSchemaTwoWireRejectsUnknownAndOmittedRequiredFields(t *testing.T) {
 }
 
 func TestRepositoryMetadataDefaultsNetworkFieldsForOlderArchives(t *testing.T) {
+	t.Parallel()
 	metadata := fmt.Sprintf(`{
 		"id": "repo",
 		"relative_destination": "repo",
@@ -1421,6 +1449,7 @@ func TestRepositoryMetadataDefaultsNetworkFieldsForOlderArchives(t *testing.T) {
 }
 
 func TestContentMatchingIgnoresTheFrontierAndTheActivityWatermark(t *testing.T) {
+	t.Parallel()
 	archived := input().CanonicalSession
 	latched := archived
 	// Checkpoint bookkeeping alone moves the frontier and the watermark.
@@ -1437,6 +1466,7 @@ func TestContentMatchingIgnoresTheFrontierAndTheActivityWatermark(t *testing.T) 
 }
 
 func TestContentMatchingRejectsNewTranscriptQueueOrTitleContent(t *testing.T) {
+	t.Parallel()
 	archived := input().CanonicalSession
 
 	extraTranscript := archived
@@ -1493,6 +1523,7 @@ func archiveAssertNotExists(t testing.TB, path string) {
 }
 
 func TestCanonicalSessionRejectsDuplicateOrOutOfFrontierItems(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "session.hel.zip")
 	invalid := input()
 	invalid.CanonicalSession.Transcript[1].StableID = "user-1"
@@ -1507,6 +1538,7 @@ func TestCanonicalSessionRejectsDuplicateOrOutOfFrontierItems(t *testing.T) {
 }
 
 func TestCanonicalSessionRequiresAValidLatestAgentContentOrdinal(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "session.hel.zip")
 	invalid := input()
 	invalid.CanonicalSession.Transcript[1].LatestContentEventOrdinal = nil
@@ -1525,6 +1557,7 @@ func TestCanonicalSessionRequiresAValidLatestAgentContentOrdinal(t *testing.T) {
 }
 
 func TestCanonicalSessionRejectsAStreamStillOpenAtTheBarrier(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "session.hel.zip")
 	invalid := input()
 	invalid.CanonicalSession.Transcript[1].Body = core.CanonicalTranscriptBodyAgent{
@@ -1539,6 +1572,7 @@ func TestCanonicalSessionRejectsAStreamStillOpenAtTheBarrier(t *testing.T) {
 }
 
 func TestCanonicalSessionRejectsNonIdleExecutionAtTheBarrier(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "session.hel.zip")
 	invalid := input()
 	invalid.CanonicalSession.Session.Execution = core.CanonicalExecutionState{
@@ -1552,6 +1586,7 @@ func TestCanonicalSessionRejectsNonIdleExecutionAtTheBarrier(t *testing.T) {
 }
 
 func TestCanonicalSessionRejectsAnInvalidEventFrontierDigest(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "session.hel.zip")
 	invalid := input()
 	invalid.CanonicalSession.EventFrontierDigest = strings.Repeat("A", 64)
@@ -1569,6 +1604,7 @@ func TestCanonicalSessionRejectsAnInvalidEventFrontierDigest(t *testing.T) {
 }
 
 func TestCanonicalSessionRejectsUnrestorableQueuedPrompts(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "session.hel.zip")
 	invalid := input()
 	invalid.CanonicalSession.QueuedPrompts[0].Content = []json.RawMessage{}
@@ -1592,6 +1628,7 @@ func TestCanonicalSessionRejectsUnrestorableQueuedPrompts(t *testing.T) {
 }
 
 func TestQueuedEntriesWrittenBeforeConfigChangesLoadAsPrompts(t *testing.T) {
+	t.Parallel()
 	stored := []byte(`{
 		"command_id": "queued-1",
 		"content": [{"type": "text", "text": "hello"}],
@@ -1628,6 +1665,7 @@ func TestQueuedEntriesWrittenBeforeConfigChangesLoadAsPrompts(t *testing.T) {
 }
 
 func TestTraversalIsRejectedBeforeDestinationChanges(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "session.hel.zip")
 	archiveWriteFile(t, path, []byte("existing archive"))
 	unsafeInput := input()
@@ -1641,6 +1679,7 @@ func TestTraversalIsRejectedBeforeDestinationChanges(t *testing.T) {
 }
 
 func TestCloseVerificationBlocksTeardownOnArchiveFailure(t *testing.T) {
+	t.Parallel()
 	unsafeInput := input()
 	unsafeInput.Repositories[0].Metadata.Origin = "https://secret@github.com/example/hel.git"
 	result := CheckpointForClose(filepath.Join(t.TempDir(), "x.hel.zip"), &unsafeInput)
@@ -1653,6 +1692,7 @@ func TestCloseVerificationBlocksTeardownOnArchiveFailure(t *testing.T) {
 }
 
 func TestUntrackedTarPreservesExecutableModeAndSafeSymlink(t *testing.T) {
+	t.Parallel()
 	source := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(source, "scripts"), 0o777); err != nil {
 		t.Fatal(err)
@@ -1704,6 +1744,7 @@ func TestUntrackedTarPreservesExecutableModeAndSafeSymlink(t *testing.T) {
 }
 
 func TestUntrackedTarProgressCanCancelBeforeOpeningTheNextFile(t *testing.T) {
+	t.Parallel()
 	source := t.TempDir()
 	archiveWriteFile(t, filepath.Join(source, "first.txt"), []byte("first"))
 	paths := []byte("first.txt\x00missing.txt\x00")
@@ -1745,6 +1786,7 @@ func archiveTarEntryPaths(t testing.TB, data []byte) []string {
 }
 
 func TestGitCollectionIsAbstractedAndRedactsOrigin(t *testing.T) {
+	t.Parallel()
 	repository := t.TempDir()
 	archiveWriteFile(t, filepath.Join(repository, "note.txt"), []byte("keep"))
 	archiveWriteFile(t, filepath.Join(repository, ".env"), []byte("SECRET=nope"))
@@ -1766,6 +1808,7 @@ func TestGitCollectionIsAbstractedAndRedactsOrigin(t *testing.T) {
 }
 
 func TestGitCollectionBuildsIndependentPayloadsConcurrently(t *testing.T) {
+	t.Parallel()
 	repository := t.TempDir()
 	archiveWriteFile(t, filepath.Join(repository, "note.txt"), []byte("keep"))
 	archiveWriteFile(t, filepath.Join(repository, ".env"), []byte("SECRET=nope"))
@@ -1797,6 +1840,7 @@ func TestGitCollectionBuildsIndependentPayloadsConcurrently(t *testing.T) {
 //
 // Hard-won: 4e68009d: unattended checkpoint Git could wedge on a credential or host-key prompt.
 func TestSystemGitChildrenCannotStopOnAPrompt(t *testing.T) {
+	t.Parallel()
 	repository := t.TempDir()
 	initializeRepository(t, repository)
 
@@ -1838,6 +1882,7 @@ func TestSystemGitChildrenCannotStopOnAPrompt(t *testing.T) {
 }
 
 func TestMetadataSnapshotRequiresGitHeadButOmitsRepositoryContents(t *testing.T) {
+	t.Parallel()
 	repository := t.TempDir()
 	git(repository, "init", "-q", "-b", "main")
 	git(repository, "config", "user.name", "Hel Test")
@@ -1869,6 +1914,7 @@ func TestMetadataSnapshotRequiresGitHeadButOmitsRepositoryContents(t *testing.T)
 }
 
 func TestSessionDeltaBundlesCommitsMissingFromEveryOriginRef(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
@@ -1926,6 +1972,7 @@ func archiveXorshiftBytes(state uint64, count int) []byte {
 }
 
 func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
@@ -2016,6 +2063,7 @@ const (
 
 // Hard-won: 0fefbee48: review refs disappeared when a checkpoint moved its checkout.
 func TestReviewRefsRoundTripWithNonCommitTipsAndRestoreConflicts(t *testing.T) {
+	t.Parallel()
 	for _, metadataOnly := range []bool{false, true} {
 		for _, tagged := range []bool{false, true} {
 			directory := t.TempDir()
@@ -2126,6 +2174,7 @@ func TestReviewRefsRoundTripWithNonCommitTipsAndRestoreConflicts(t *testing.T) {
 }
 
 func TestSessionStartsAndExplicitReviewBasesFollowWorktreeNames(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
@@ -2197,6 +2246,7 @@ func TestSessionStartsAndExplicitReviewBasesFollowWorktreeNames(t *testing.T) {
 
 // Hard-won: 38f041c03: a metadata-only capture whose only refs/mj ref was a dropped pin restored as a full snapshot.
 func TestAMetadataOnlyCaptureWithoutReviewRefsNeverRestoresContents(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
@@ -2237,6 +2287,7 @@ func TestAMetadataOnlyCaptureWithoutReviewRefsNeverRestoresContents(t *testing.T
 
 // Hard-won: 0c78ec89f: capture and restore migrated, copied or wrote review baseline pins in the user's repository.
 func TestCaptureAndRestoreLeaveARepositorysOldReviewPinsAlone(t *testing.T) {
+	t.Parallel()
 	for _, metadataOnly := range []bool{false, true} {
 		directory := t.TempDir()
 		origin := filepath.Join(directory, "origin")
@@ -2327,6 +2378,7 @@ func TestCaptureAndRestoreLeaveARepositorysOldReviewPinsAlone(t *testing.T) {
 
 // Hard-won: 0c78ec89f: an old checkpoint that carried a review baseline pin must still restore without writing it.
 func TestAnOldCheckpointCarryingAReviewBaselinePinRestoresWithoutIt(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
@@ -2366,6 +2418,7 @@ func TestAnOldCheckpointCarryingAReviewBaselinePinRestoresWithoutIt(t *testing.T
 
 // Hard-won: 7414cc74: updating the checked-out branch first staged added files as deletions.
 func TestManagedCloneRestoreMatchesHeadIndexAndWorktree(t *testing.T) {
+	t.Parallel()
 	for _, detached := range []bool{false, true} {
 		for _, dirty := range []bool{false, true} {
 			directory := t.TempDir()
@@ -2429,6 +2482,7 @@ func TestManagedCloneRestoreMatchesHeadIndexAndWorktree(t *testing.T) {
 // Provisioning must fetch a local repository's history before restoring into
 // it: the delta bundle carries only the commits origin lacks.
 func TestSessionDeltaRestoreRequiresTheFetchedOriginHistory(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
@@ -2463,6 +2517,7 @@ func TestSessionDeltaRestoreRequiresTheFetchedOriginHistory(t *testing.T) {
 }
 
 func TestSessionDeltaErrorsWithoutOriginRefs(t *testing.T) {
+	t.Parallel()
 	source := t.TempDir()
 	initializeRepository(t, source)
 	commitFile(t, source, "base.txt", []byte("base\n"), "base")
@@ -2475,6 +2530,7 @@ func TestSessionDeltaErrorsWithoutOriginRefs(t *testing.T) {
 }
 
 func TestDeltaFromErrorsWhenTheBaseIsUnresolvable(t *testing.T) {
+	t.Parallel()
 	source := t.TempDir()
 	initializeRepository(t, source)
 	commitFile(t, source, "old.txt", []byte("old\n"), "old root")
@@ -2495,6 +2551,7 @@ func TestDeltaFromErrorsWhenTheBaseIsUnresolvable(t *testing.T) {
 }
 
 func TestNoBundleSnapshotCarriesDirtyStateWithoutCommittedHistory(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
@@ -2557,6 +2614,7 @@ func TestNoBundleSnapshotCarriesDirtyStateWithoutCommittedHistory(t *testing.T) 
 }
 
 func TestRestoreWithoutABundleReportsAnUnreachableCommitActionably(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
@@ -2578,6 +2636,7 @@ func TestRestoreWithoutABundleReportsAnUnreachableCommitActionably(t *testing.T)
 
 // Hard-won: #1384: a registered nested worktree failed with an unidentified untracked file type.
 func TestNestedWorktreeCheckpointNamesTheDirectoryAndExplicitScratchExclusion(t *testing.T) {
+	t.Parallel()
 	source := t.TempDir()
 	initializeRepository(t, source)
 	commitFile(t, source, "tracked.txt", []byte("base\n"), "base")
@@ -2618,6 +2677,7 @@ func TestNestedWorktreeCheckpointNamesTheDirectoryAndExplicitScratchExclusion(t 
 
 // Hard-won: b63fedbf31: checkpoint filename filtering silently discarded untracked files.
 func TestSystemGitRoundTripRestoresCommitsIndexWorktreeAndUntracked(t *testing.T) {
+	t.Parallel()
 	source := t.TempDir()
 	git(source, "init", "-q", "-b", "main")
 	git(source, "config", "user.name", "Hel Test")
@@ -2689,6 +2749,7 @@ func TestSystemGitRoundTripRestoresCommitsIndexWorktreeAndUntracked(t *testing.T
 
 // Hard-won: #1542: adding base retention must preserve pinless legacy archive restores.
 func TestRemoteWorkspaceRestoreKeepsPublishedHistoryPushURLsAndDirtyState(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
@@ -2867,6 +2928,7 @@ func objectFiles(t *testing.T, root string) []string {
 }
 
 func TestEmptyTreeIDDiffsWithoutWritingAnObjectInEitherGitObjectFormat(t *testing.T) {
+	t.Parallel()
 	for _, format := range []string{"sha1", "sha256"} {
 		root := t.TempDir()
 		git(root, "init", "-q", "--object-format="+format)
@@ -2905,6 +2967,7 @@ func TestEmptyTreeIDDiffsWithoutWritingAnObjectInEitherGitObjectFormat(t *testin
 }
 
 func TestASessionDiffShowsTrackedAndUntrackedWorkAgainstTheRecordedBase(t *testing.T) {
+	t.Parallel()
 	repository := t.TempDir()
 	initializeRepository(t, repository)
 	commitFile(t, repository, "tracked.txt", []byte("base\n"), "base")
@@ -2946,6 +3009,7 @@ func TestASessionDiffShowsTrackedAndUntrackedWorkAgainstTheRecordedBase(t *testi
 
 // Hard-won: #1083: mj diff hashed untracked files into the user's .git/objects
 func TestASessionDiffFromASubdirectoryCoversTheCheckoutWithoutWritingObjects(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	initializeRepository(t, root)
 	text := "-tracked.txt"
@@ -3070,6 +3134,7 @@ func TestASessionDiffFromASubdirectoryCoversTheCheckoutWithoutWritingObjects(t *
 }
 
 func TestASessionPatchKeepsEveryByteAndAppliesToTheBase(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	root := filepath.Join(temp, "work")
 	initializeRepository(t, root)
@@ -3124,6 +3189,7 @@ func (w payloadWriteCounter) Write(data []byte) (int, error) {
 }
 
 func TestCopyingALargePayloadStopsWhenCancelled(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "session.hel.zip")
 	archiveInput := input()
 	// More than one 64KB buffer, so cancellation lands mid-copy.
@@ -3159,6 +3225,7 @@ func TestCopyingALargePayloadStopsWhenCancelled(t *testing.T) {
 }
 
 func TestASessionBundleHoldsCommittedHistoryBeyondItsBaseAndNothingElse(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	origin := filepath.Join(temp, "origin.git")
 	git(temp, "init", "-q", "--bare", "-b", "main", origin)
@@ -3281,6 +3348,7 @@ func TestASessionBundleHoldsCommittedHistoryBeyondItsBaseAndNothingElse(t *testi
 }
 
 func TestALinkedWorktreesBundleHoldsOnlyItsOwnHeadNotItsSiblingsRefs(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	main := filepath.Join(temp, "main")
 	initializeRepository(t, main)
@@ -3342,6 +3410,7 @@ func TestALinkedWorktreesBundleHoldsOnlyItsOwnHeadNotItsSiblingsRefs(t *testing.
 }
 
 func TestASessionDiffIncludesSubmodulePointerChangesDespiteGitIgnoreSettings(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	origin := filepath.Join(temp, "upstream")
 	initializeRepository(t, origin)
@@ -3435,6 +3504,7 @@ func TestASessionDiffIncludesSubmodulePointerChangesDespiteGitIgnoreSettings(t *
 }
 
 func TestASessionDiffCanSelectAnOlderDetachedBaseWithoutChangingTheLaunchBase(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	initializeRepository(t, root)
 	commitFile(t, root, "task.txt", []byte("original\n"), "A")
@@ -3501,6 +3571,7 @@ func TestASessionDiffCanSelectAnOlderDetachedBaseWithoutChangingTheLaunchBase(t 
 }
 
 func TestASessionDiffFallsBackToTheCommitItsBranchWasCreatedAt(t *testing.T) {
+	t.Parallel()
 	repository := t.TempDir()
 	initializeRepository(t, repository)
 	commitFile(t, repository, "tracked.txt", []byte("base\n"), "base")
@@ -3528,6 +3599,7 @@ func TestASessionDiffFallsBackToTheCommitItsBranchWasCreatedAt(t *testing.T) {
 }
 
 func TestPushingASessionBranchReachesOriginAndReportsAMissingRemote(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	repository := filepath.Join(parent, "work")
 	initializeRepository(t, repository)
@@ -3555,6 +3627,7 @@ func TestPushingASessionBranchReachesOriginAndReportsAMissingRemote(t *testing.T
 }
 
 func TestASessionFileReadStaysInsideTheWorkspace(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	outside := t.TempDir()
 	archiveWriteFile(t, filepath.Join(root, "inside.txt"), []byte("visible\n"))
@@ -3585,6 +3658,7 @@ func TestASessionFileReadStaysInsideTheWorkspace(t *testing.T) {
 //
 // Hard-won: f870729d: a reported file-export lookup bug lacked the searched directory in its refusal.
 func TestAMissingSessionFileRefusalNamesTheDirectoryItSearched(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	_, err := ReadSessionFile(root, "secret.txt")
 	archiveAssertErrorContains(t, err, "secret.txt is not in the session workspace")
@@ -3593,6 +3667,7 @@ func TestAMissingSessionFileRefusalNamesTheDirectoryItSearched(t *testing.T) {
 
 // Hard-won: c61f0d6fe: Git 2.25 echoed --path-format=absolute, so the capture started from HEAD instead of the real index.
 func TestArchiveRoundTripPreservesClearBoundaryAndRequiresContextSchema(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	path := filepath.Join(directory, "cleared.hel.zip")
 	archiveInput := input()
@@ -3644,6 +3719,7 @@ func TestArchiveRoundTripPreservesClearBoundaryAndRequiresContextSchema(t *testi
 
 // Hard-won: suspending before the first prompt lost the pending harness handoff.
 func TestNativeUseEvidenceUsesSchema15WithAndWithoutOriginDeltaAndRejectsDowngrade(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	evidence := core.NativeSessionUseEvidence{
 		Version:         1,
@@ -3893,6 +3969,7 @@ func archiveAssertEmptyUntracked(t testing.TB, archive *VerifiedArchive, role co
 }
 
 func TestPurgeReplacesPrimaryAndLinkedUntrackedFilesAndRestoresWithoutThem(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
@@ -4037,6 +4114,7 @@ func TestPurgeReplacesPrimaryAndLinkedUntrackedFilesAndRestoresWithoutThem(t *te
 }
 
 func TestPurgeDryRunAndAlreadyCleanArchivesDoNotWrite(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	source := filepath.Join(directory, "source.hel.zip")
 	sourceInput := input()
@@ -4071,6 +4149,7 @@ func TestPurgeDryRunAndAlreadyCleanArchivesDoNotWrite(t *testing.T) {
 }
 
 func TestPurgeReportsOnDiskBytesForACompressibleUntrackedPayload(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	archiveInput := input()
 	repetitive := bytes.Repeat([]byte{'a'}, 64*1024)
@@ -4109,6 +4188,7 @@ func TestPurgeReportsOnDiskBytesForACompressibleUntrackedPayload(t *testing.T) {
 }
 
 func TestPurgeReportsOriginDeltaAndStillRewritesAMixedArchive(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	full := input()
 	for index := range full.Repositories {
@@ -4148,6 +4228,7 @@ func TestPurgeReportsOriginDeltaAndStillRewritesAMixedArchive(t *testing.T) {
 }
 
 func TestPurgeKeepsSchema3WhenOnlyTheUntrackedTarWasSharded(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	archiveInput := input()
 	large := tarWithFile("big.bin", bytes.Repeat([]byte{'x'}, testPartBytes), 0o644)
@@ -4208,6 +4289,7 @@ func TestPurgeKeepsSchema3WhenOnlyTheUntrackedTarWasSharded(t *testing.T) {
 }
 
 func TestPurgePreservesOperationStateAndOtherPayloads(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	archiveInput := input()
 	object := strings.Repeat("a", 40)
@@ -4250,6 +4332,7 @@ func TestPurgePreservesOperationStateAndOtherPayloads(t *testing.T) {
 }
 
 func TestPurgeLeavesAnExistingDestinationArchiveUntouched(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	source := filepath.Join(directory, "source.hel.zip")
 	sourceInput := input()
@@ -4268,6 +4351,7 @@ func TestPurgeLeavesAnExistingDestinationArchiveUntouched(t *testing.T) {
 }
 
 func TestPurgeDetectsUntrackedStashEntriesInAShardedBundleWithoutBufferingBlobs(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	// Identical bytes zlib-compress to a single shard. A counter does not, so
 	// the bundle crosses several part boundaries while its blob stays large.
@@ -4419,6 +4503,7 @@ func pushStoredObject(t testing.TB, pack []byte, kind byte, body []byte) []byte 
 }
 
 func TestOlderArchivesWithoutTerminalDetailMetadataStillRestoreFullOutput(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	path := filepath.Join(directory, "legacy.hel.zip")
 	legacy := input()
@@ -4477,6 +4562,7 @@ func TestOlderArchivesWithoutTerminalDetailMetadataStillRestoreFullOutput(t *tes
 }
 
 func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	log := bytes.Repeat([]byte{'a'}, 100*1024)
 	log = append(log, "\npartial"...)
@@ -4604,6 +4690,7 @@ func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
 }
 
 func TestArchiveOriginRejectsAndRedactsSshPasswords(t *testing.T) {
+	t.Parallel()
 	origin := "ssh://git:secret@example.com/project"
 	if !OriginContainsCredentials(origin) {
 		t.Fatal("an SSH password was not recognized")
