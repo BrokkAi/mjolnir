@@ -285,6 +285,10 @@ type runtimeStateOwner struct {
 	// changes, so refresh-time role protection follows an edited config
 	// within seconds instead of the 10-minute poll.
 	quotaReserveRefresh *async.Notify
+	// machineGained is signalled when an installed configuration has a
+	// machine the one it replaced did not (installConfig); the availability
+	// runner then asks what it runs.
+	machineGained *async.Notify
 }
 
 type roleSyncRequest struct {
@@ -601,6 +605,15 @@ func (r *runtimeStateOwner) installConfig(config core.Config) *async.OneshotRece
 		}
 	}
 	if !reflect.DeepEqual(r.controllerField.Config, config) {
+		// Every configuration the daemon takes passes here: a save from a
+		// terminal or a browser, `mj`, an edit of the file. A machine is only
+		// useful through its runtimes, which the availability check adds, so
+		// one it has just gained is asked what it runs now rather than when
+		// a picker next opens. The check's own additions are runtimes, not
+		// machines, so they do not ask again.
+		if gainsMachine(&r.controllerField.Config, &config) {
+			r.machineGained.NotifyOne()
+		}
 		r.configSnapshot = core.NewSharedSnapshot(config)
 		r.controllerField.Config = config
 		// Role protection is classified from global config at refresh
@@ -682,6 +695,7 @@ func newRuntimeStateOwner(controllerArg controller.Controller, reviewerEnded rev
 		store:               storeStateBootstrap{},
 		reviewerEnded:       reviewerEnded,
 		quotaReserveRefresh: async.NewNotify(),
+		machineGained:       async.NewNotify(),
 	}
 }
 
