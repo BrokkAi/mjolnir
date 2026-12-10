@@ -1583,6 +1583,10 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if moveOperation != nil {
 		CleanupLocalMoveKeyFiles(moveOperation.GrantedKeys)
 	}
+	var sourceReport *core.MoveSourceReport
+	if moveOperation != nil {
+		sourceReport = moveOperation.SourceReport
+	}
 	failure, err := c.RollbackFailedResume(
 		ctx,
 		sessionID,
@@ -1591,6 +1595,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		recreatedManagedWorktree,
 		resultErr,
 		executor,
+		sourceReport,
 	)
 	if err != nil {
 		return none, err
@@ -1682,7 +1687,7 @@ func (c *Controller) keepStartedResumeAfterFailure(sessionID string, errorArg er
 // Go: ctx carries the worker permit that Rust reads from its task-local
 // owner; the target teardown below requires it. The first result is Rust's
 // `Ok(error)`, the second its `Err`.
-func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string, previous *core.SessionRecord, sourceEnvironment *store.EnvironmentRecord, recreatedManagedWorktree bool, errorArg error, executor core.CommandExecutor) (error, error) {
+func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string, previous *core.SessionRecord, sourceEnvironment *store.EnvironmentRecord, recreatedManagedWorktree bool, errorArg error, executor core.CommandExecutor, sourceReport *core.MoveSourceReport) (error, error) {
 	hasBootOwner, err := c.resumeRuntimeHasBootOwner(sessionID)
 	if err != nil {
 		return nil, err
@@ -1801,7 +1806,7 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 	// Rollback restores only resources owned by this attempt, preserving
 	// client edits committed while provisioning was in flight.
 	if rollbackClean && sourceEnvironment != nil {
-		if err := store.RestoreResumedSession(c.State.Sessions.GetShared(sessionID), sourceEnvironment.ID); err != nil {
+		if err := store.RestoreResumedSession(c.State.Sessions.GetShared(sessionID), sourceEnvironment.ID, sourceReport); err != nil {
 			return nil, err
 		}
 	} else {

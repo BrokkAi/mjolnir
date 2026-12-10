@@ -4,8 +4,10 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -342,5 +344,25 @@ func TestInterruptedParkedCrossTargetCaptureResumesWithoutCheckpoint(t *testing.
 	operation.InPlace = true
 	if got := core.RecoveryContinuationOf(&operation, session.State); got != core.RecoveryContinuationRecoverCapture {
 		t.Fatalf("in-place parked capture continuation = %v", got)
+	}
+}
+
+func TestParkedRecoveryReusesRetainedCheckpoint(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	op := sampleCurrentOp(core.MovePhaseCapturing)
+	op.DestinationTarget = nil
+	op.Checkpoint = &core.CheckpointMetadata{ArchivePath: "retained"}
+	session := core.SessionRecord{ID: op.Selection.SessionID, State: core.SessionStateParked}
+	op.RecoverySession = &session
+	state := core.NewStateState()
+	state.Sessions.Insert(session.ID, session)
+	controller := Controller{State: state}
+	relay := MoveSourceRelay{}
+	err := controller.executeCrossTargetMove(context.Background(), nil, &op, nil, suspendCancellingFailingExecutor{}, nil, &relay)
+	if err == nil || !strings.Contains(err.Error(), "move cancelled after source capture") {
+		t.Fatalf("expected retained checkpoint to reach post-capture cancellation, got %v", err)
 	}
 }

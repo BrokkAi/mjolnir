@@ -404,9 +404,16 @@ func TestMoveRollbackRestoresReportPointerWithoutChangingDestinationLedger(t *te
 	if source == nil {
 		t.Fatal("source environment missing")
 	}
-	const sourceDir = "/source/report"
-	const destinationDir = "/destination/report"
+	sourceDir := "/source/report"
+	destinationDir := "/destination/report"
 	must(RecordSubagentReportDir(owned.ID, sourceDir))
+	moving := moveTestOperation(&owned)
+	must(AcceptMoveOperation(&moving, true))
+	loadedMove, err := LoadMoveOperation(owned.ID)
+	must(err)
+	if loadedMove == nil || loadedMove.SourceReport == nil || loadedMove.SourceReport.Directory == nil || *loadedMove.SourceReport.Directory != sourceDir {
+		t.Fatalf("saved source report = %+v", loadedMove)
+	}
 	sourceSession := owned
 	owned.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/workers/destination", owned.ID)}
 	must(SaveSession(&owned))
@@ -433,29 +440,55 @@ func TestMoveRollbackRestoresReportPointerWithoutChangingDestinationLedger(t *te
 	must(SaveResumedSession(&owned, nil))
 	check(destination.ID, destinationDir)
 	// Confirmed rollback publishes the binding and report pointer together.
-	must(RestoreResumedSession(&sourceSession, source.ID))
+	must(RestoreResumedSession(&sourceSession, source.ID, loadedMove.SourceReport))
 	check(source.ID, sourceDir)
 	ledger, err := EnvironmentReports(destination.ID)
 	must(err)
 	if !reflect.DeepEqual(ledger, [][2]string{{owned.ID, destinationDir}}) {
 		t.Fatalf("destination ledger = %v", ledger)
 	}
-	// With several source reports, keep a pointer already in the ledger.
+	// With several source reports, restore the exact active source pointer.
 	_, err = submitDatabaseWrite("test_ambiguous_source_report", func(connection *Connection) (unitResult, error) {
 		_, err := connection.Exec("INSERT INTO environment_reports(environment_id, child_session_id, report_dir) VALUES (?1, ?2, ?3)", source.ID, owned.ID, "/source/other")
 		return unitResult{}, err
 	})
 	must(err)
-	must(RestoreResumedSession(&sourceSession, source.ID))
+	must(RestoreResumedSession(&sourceSession, source.ID, loadedMove.SourceReport))
 	check(source.ID, sourceDir)
-	// When the pointer is not in an ambiguous source ledger, keep it unchanged.
-	must(RestoreResumedSession(&owned, destination.ID))
+	// Restore the exact source pointer even when the current pointer is on the destination.
+	must(RestoreResumedSession(&owned, destination.ID, &core.MoveSourceReport{Directory: &destinationDir}))
 	check(destination.ID, destinationDir)
-	must(RestoreResumedSession(&sourceSession, source.ID))
+	must(RestoreResumedSession(&sourceSession, source.ID, loadedMove.SourceReport))
+	check(source.ID, sourceDir)
+	// A saved nil clears the pointer; a legacy missing field leaves it alone.
+	must(RestoreResumedSession(&owned, destination.ID, &core.MoveSourceReport{Directory: &destinationDir}))
+	must(RestoreResumedSession(&sourceSession, source.ID, &core.MoveSourceReport{}))
+	report, err := LoadSubagentReport(owned.ID)
+	must(err)
+	if report.ReportDir != nil {
+		t.Fatalf("report directory = %v, want nil", report.ReportDir)
+	}
+	must(RestoreResumedSession(&owned, destination.ID, &core.MoveSourceReport{Directory: &destinationDir}))
+	must(RestoreResumedSession(&sourceSession, source.ID, nil))
 	check(source.ID, destinationDir)
 	ledger, err = EnvironmentReports(destination.ID)
 	must(err)
 	if !reflect.DeepEqual(ledger, [][2]string{{owned.ID, destinationDir}}) {
 		t.Fatalf("destination ledger after ambiguous rollback = %v", ledger)
+	}
+	must(RestoreResumedSession(&sourceSession, source.ID, &core.MoveSourceReport{}))
+	moving.SourceReport = nil
+	must(AcceptMoveOperation(&moving, true))
+	loadedMove, err = LoadMoveOperation(owned.ID)
+	must(err)
+	if loadedMove.SourceReport == nil || loadedMove.SourceReport.Directory != nil {
+		t.Fatalf("saved nil source report = %+v", loadedMove.SourceReport)
+	}
+	moving.SourceReport = nil // An older retained Move has no saved field.
+	must(AcceptMoveOperation(&moving, false))
+	loadedMove, err = LoadMoveOperation(owned.ID)
+	must(err)
+	if loadedMove.SourceReport != nil {
+		t.Fatalf("legacy retry recorded a source report: %+v", loadedMove.SourceReport)
 	}
 }

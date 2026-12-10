@@ -227,7 +227,7 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 			if err != nil {
 				return false, err
 			}
-			failure, err := c.RollbackFailedResume(ctx, id, previous, sourceEnvironment, false, cause, executor)
+			failure, err := c.RollbackFailedResume(ctx, id, previous, sourceEnvironment, false, cause, executor, operation.SourceReport)
 			if err != nil {
 				return false, err
 			}
@@ -1013,7 +1013,16 @@ func (c *Controller) executeInPlaceReload(ctx context.Context, operation *core.M
 func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, preparation *core.MovePreparation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sourceRelay *MoveSourceRelay) error {
 	id := operation.Selection.SessionID
 	capturedNow := false
-	if core.CrossTargetMoveCapturesSource(c.State.Sessions.Index(id).State) &&
+	state := c.State.Sessions.Index(id).State
+	retained := false
+	if state == core.SessionStateParked && operation.RecoverySession != nil {
+		var err error
+		retained, err = moveCheckpointRetained(operation)
+		if err != nil {
+			return err
+		}
+	}
+	if core.CrossTargetMoveCapturesSource(state) && !retained &&
 		operation.DestinationTarget == nil {
 		// Cross-target Move stops child sessions before source capture.
 		if err := executor.BeginResumableWork(); err != nil {

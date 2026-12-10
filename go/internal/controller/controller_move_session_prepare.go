@@ -750,7 +750,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		operation.CaptureContainerSettings(&source)
 		core.MoveMachineStep(&operation, core.MoveMachineEventAccepted(&checked, request.AcknowledgeInterruption))
-		if err := store.AcceptMoveOperation(&operation); err != nil {
+		if err := store.AcceptMoveOperation(&operation, retry == nil); err != nil {
 			return none, err
 		}
 		onAccepted()
