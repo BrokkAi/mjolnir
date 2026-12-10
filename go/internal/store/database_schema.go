@@ -5808,6 +5808,33 @@ PRAGMA user_version=%[1]d;`, reviewCheckinCardsRevision))
 		}
 	}
 
+	// Compatible: adds one table of report counters, an index over it and
+	// triggers that only write that table. Older daemons neither read nor
+	// write the table, their writes to the watched tables fire the same
+	// triggers (so the counters stay correct whichever build writes), and
+	// their deletes of a child cascade into it. The compatibility floor stays
+	// where it is. O(1) on the large tables: the triggers add one keyed
+	// `UPDATE` per watched write and nothing runs over existing rows except
+	// one row per sub-agent child in the new table.
+	if version < subagentReportMarksRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(subagentReportMarksSQL() + fmt.Sprintf(`
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, subagentReportMarksRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
