@@ -114,6 +114,16 @@ type PreparedHarnessLaunch struct {
 	managedNode *harnessinstall.ManagedNodeRuntime
 }
 
+// harnessInstallRoot is the directory this launch's harness executables
+// were installed under, or "" for a launch Mjolnir did not manage (the
+// harness's own install, whose root nobody names).
+func (l *PreparedHarnessLaunch) harnessInstallRoot() string {
+	if l == nil || l.managed == nil {
+		return ""
+	}
+	return l.managed.InstallRoot()
+}
+
 // Release drops the installation leases this preparation holds.
 func (l *PreparedHarnessLaunch) Release() {
 	if l.managed != nil {

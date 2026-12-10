@@ -250,6 +250,7 @@ func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, hookAck b
 	if update, ok := event.Observation.(core.RelayObservationSessionUpdate); ok {
 		r.observeCommittedTools(&update.Update, event.RecordedAtMs)
 	}
+	r.observeCommittedNativeAgentTools(event.Observation, event.RecordedAtMs)
 	if !relayOptionalStringEqual(r.snapshot.NativeSessionID, previousNativeSessionID) {
 		r.forgetAntigravityState()
 	}
@@ -419,11 +420,55 @@ func (r *DurableRelay) observeCommittedTools(update *acpschema.SessionUpdate, re
 		if step := r.stepClock.StartedAtMs(); step != nil {
 			started = *step
 		}
-		r.foregroundTools.ObserveForOwner(update, started, owner)
+		// The recorded instant stays apart from the step start it reports:
+		// a finishing call went quiet when this update was recorded, not
+		// when its step began.
+		r.foregroundTools.ObserveForOwnerRecorded(update, started, recordedAtMs, owner)
 	}
 	if r.backgroundWork == BackgroundWorkPolicyKimiTasks {
 		r.trackAgentTerminalToolCall(update)
 		r.trackKimiBackgroundAgent(update)
+	}
+}
+
+// observeCommittedNativeAgentTools feeds a native child session's tool
+// calls into the same in-flight owner as the parent's. The bridge
+// publishes a native sub-agent (a Codex spawn_agent thread, a Claude Task
+// agent) as its own ACP session, so its updates are journaled as native
+// agent events and never reach observeCommittedTools — yet its exec
+// commands are children of the same harness process, and a child that
+// keeps running tools after the parent's own calls finish must keep tool
+// activity from reading quiet, or the work-facts scan would hide the
+// child's lingering commands as the harness's own. Replay is skipped:
+// it rebuilds transcripts from history on a fresh connection, and no
+// tool it replays is running now. A child that ends retires its calls.
+func (r *DurableRelay) observeCommittedNativeAgentTools(observation core.RelayObservation, recordedAtMs int64) {
+	native, ok := observation.(core.RelayObservationNativeAgent)
+	if !ok {
+		return
+	}
+	switch event := native.Event.(type) {
+	case core.NativeAgentEventUpdate:
+		if r.snapshot.NativeAgentReplay != nil ||
+			r.snapshot.Execution == core.RelayExecutionStateClosing ||
+			r.snapshot.Execution == core.RelayExecutionStateClosed {
+			return
+		}
+		update := event.Update
+		r.foregroundTools.ObserveNativeAgentTool(event.SessionID, &update, recordedAtMs)
+	case core.NativeAgentEventState:
+		if event.State != core.NativeAgentStateRunning {
+			r.foregroundTools.RetireNativeAgent(event.SessionID)
+		}
+	case core.NativeAgentEventReplayBegin, core.NativeAgentEventDisconnected:
+		// A replay or a disconnect ends every child session this
+		// connection knew: its calls are no longer evidence of work.
+		for id := range r.snapshot.NativeAgents {
+			r.foregroundTools.RetireNativeAgent(id)
+		}
+	case core.NativeAgentEventAvailability, core.NativeAgentEventReplayCommit, core.NativeAgentEventSpawned:
+		// No tool calls of their own: a spawn opens none, and a replay
+		// commit only closes the skipped reconstruction above.
 	}
 }
 

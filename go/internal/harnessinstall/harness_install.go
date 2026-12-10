@@ -107,6 +107,20 @@ type ManagedHarness struct {
 	CacheRoot   *string
 	lease       *core.FileLock
 	managedNode *ManagedNodeRuntime
+	// installRoot is this launch's install directory: the directory the
+	// lease file sits in for a leased install, the baked directory
+	// otherwise. The managed Node.js runtime is installed separately and
+	// is never under it.
+	installRoot string
+}
+
+// InstallRoot is the directory this launch's harness executables were
+// installed under, or "" when the launch names none.
+func (m *ManagedHarness) InstallRoot() string {
+	if m == nil {
+		return ""
+	}
+	return m.installRoot
 }
 
 // Release is Rust's Drop: it releases the installation's lease and the
@@ -918,6 +932,7 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 		CacheRoot:     cacheRoot,
 		lease:         lease,
 		managedNode:   managedNode,
+		installRoot:   install,
 	}, nil
 }
 

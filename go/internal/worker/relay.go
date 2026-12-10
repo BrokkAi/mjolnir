@@ -417,6 +417,17 @@ type DurableRelay struct {
 	// instant to tell the harness's own processes, which exist by then, from
 	// work the agent started, so the two cannot disagree.
 	harnessReadyMs *atomic.Int64
+	// harnessInstallRoot is this launch's managed harness install root,
+	// promoted from harnessInstallRootPending when the harness session is
+	// configured (beside harnessReadyMs) and cleared while it is not: the
+	// work-facts scan reads it to tell a lazily spawned harness helper —
+	// running the harness's own installed executables under a harness
+	// parent — from the agent's work. The pointer is shared with the
+	// scan, like harnessReadyMs; the pending value is written under the
+	// relay lock at preparation time, before the bridge that will be
+	// configured from it has started.
+	harnessInstallRoot        *atomic.Pointer[string]
+	harnessInstallRootPending string
 	// sessionSetup: a bridge has connected and its session is not open yet:
 	// the load or new-session request and the model and mode applied after
 	// it. Output in this window answers no prompt (R8-4). Never recovered
@@ -1337,6 +1348,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		relayVersion:                  relayVersion,
 		workerBuild:                   &workerBuild,
 		harnessReadyMs:                new(atomic.Int64),
+		harnessInstallRoot:            new(atomic.Pointer[string]),
 		checkpointOnly:                checkpointOnly,
 		pendingParkedMove:             pendingParkedMove,
 		reviewerAdmissions:            map[uint64]string{},
@@ -1739,12 +1751,45 @@ func (r *DurableRelay) setAcpReady(ready bool) {
 	} else if !ready {
 		r.harnessReadyMs.Store(0)
 	}
+	if ready {
+		// The install root follows readiness: a reconfiguration promotes
+		// the root its preparation recorded, and while no harness is
+		// configured there is no root to judge provenance against.
+		r.storeHarnessInstallRoot(r.harnessInstallRootPending)
+	} else {
+		r.storeHarnessInstallRoot("")
+	}
+}
+
+func (r *DurableRelay) storeHarnessInstallRoot(root string) {
+	if r.harnessInstallRoot == nil {
+		return
+	}
+	if root == "" {
+		r.harnessInstallRoot.Store(nil)
+		return
+	}
+	r.harnessInstallRoot.Store(&root)
 }
 
 // HarnessReadyClock is the instant the harness session was last configured,
 // shared with connections that observe work.
 func (r *DurableRelay) HarnessReadyClock() *atomic.Int64 {
 	return r.harnessReadyMs
+}
+
+// SetHarnessInstallRoot records this launch's managed harness install root
+// ("" when the launch managed none) for promotion when the harness session
+// is configured. Written under the relay lock at preparation time, so a
+// root is never read before the readiness it belongs to.
+func (r *DurableRelay) SetHarnessInstallRoot(root string) {
+	r.harnessInstallRootPending = root
+}
+
+// HarnessInstallRootClock is this launch's managed harness install root,
+// shared with connections that observe work.
+func (r *DurableRelay) HarnessInstallRootClock() *atomic.Pointer[string] {
+	return r.harnessInstallRoot
 }
 
 // ClearAcpReadiness: a stopped bridge cannot become ready again until its
