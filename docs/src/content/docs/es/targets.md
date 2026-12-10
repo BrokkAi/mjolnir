@@ -1,7 +1,7 @@
 ---
 title: Destinos
 description: Comparar los destinos de ejecución locales, de contenedor, SSH y AWS, y elegir el modelo adecuado de aislamiento, proyecto, recursos y ciclo de vida.
-sourceHash: "2588d968f7a0"
+sourceHash: "16e33c9e7aa4"
 ---
 
 Un entorno de ejecución es una plantilla de ejecución con nombre en
@@ -19,9 +19,10 @@ equipo hasta que le das a Mjolnir otro sitio donde ejecutarlas.
 
 ## Ejecutar en otra máquina
 
-Elige **Agregar una máquina** e introduce la dirección SSH de la máquina:
-`user@host`, o un `Host` de tu configuración SSH. **Agregar una máquina** está
-en cada lugar que muestra dónde puede ejecutarse una sesión:
+Elige **Agregar una máquina** e introduce la dirección SSH de la máquina, como
+la escribirías después de `ssh`: `user@host`, `host:port`, una dirección
+`ssh://user@host:port` o un `Host` de tu configuración SSH. **Agregar una
+máquina** está en cada lugar que muestra dónde puede ejecutarse una sesión:
 
 - en el panel Destinos del tablero, a la derecha de su fila de encabezado, y en
   el menú bajo su título (**Agregar una máquina…**);
@@ -34,11 +35,11 @@ en cada lugar que muestra dónde puede ejecutarse una sesión:
   la lista de destinos de Nueva sesión.
 
 La dirección es todo lo que Mjolnir necesita. Pone a la máquina el nombre del
-host (`builder` para `ubuntu@builder.example.com`) y rellena el host y el
-usuario. La conexión es OpenSSH sin más, así que las claves, los puertos y los
-hosts de salto vienen de tu configuración SSH; la página de la máquina en
-**Configuración → Máquinas** también tiene un archivo de clave y argumentos SSH
-adicionales.
+host (`builder` para `ubuntu@builder.example.com`) y rellena el host, el
+usuario y, cuando lo indicas, el puerto. La conexión es OpenSSH sin más, así que
+las claves y los hosts de salto vienen de tu configuración SSH; la página de la
+máquina en **Configuración → Máquinas** también tiene un archivo de clave y
+argumentos SSH adicionales.
 
 Mjolnir pregunta a la máquina qué puede ejecutar en cuanto introduces la
 dirección, con una sola llamada SSH, y la página de la máquina muestra la
@@ -51,25 +52,28 @@ corregido.
 
 Guarda, y los nuevos entornos de ejecución aparecen en el panel Destinos y en
 los asistentes. Un asistente que dejaste para agregar la máquina se vuelve a
-abrir en su paso de destino. A una máquina guardada antes de que respondiera se
-le vuelve a preguntar en segundo plano, y un aviso indica qué ejecuta o por qué
-no ejecuta nada.
+abrir en su paso de destino; en la interfaz web y la aplicación de escritorio,
+**Volver a Nueva sesión** o **Volver a Destinos** te devuelve allí una vez
+guardada la máquina. Cada vez que la configuración gana una máquina, desde
+cualquiera de estos lugares o al editar `config.toml`, el daemon le pregunta en
+segundo plano qué ejecuta, y un aviso indica qué ejecuta o por qué no ejecuta
+nada.
 
 ## Usar otro entorno de ejecución en este equipo
 
 Instala Podman o Docker (o Apple container en macOS 26 con Apple silicon).
 Mjolnir encuentra el motor en su siguiente comprobación y lista un entorno de
 ejecución para él; no hay nada que configurar. Hasta entonces, el asistente de
-nueva sesión indica que no se encontró ningún motor de contenedores aquí y que
-basta con instalar uno. **prefix+s
+nueva sesión y la página Destinos indican que no se encontró ningún motor de
+contenedores aquí y que basta con instalar uno. **prefix+s
 Configuración → Entornos de ejecución** cambia la imagen, el tamaño y los
 permisos de un entorno de ejecución, y lo desactiva.
 
 ## Qué comprueba Mjolnir
 
 Mjolnir comprueba lo que hay cuando arranca el tablero, cada vez que abres el
-selector de nueva sesión o de reanudación, y cuando Configuración guarda una
-máquina nueva, en segundo plano. Mira este equipo directamente y cada máquina
+selector de nueva sesión o de reanudación, y cuando la configuración gana una
+máquina, en segundo plano. Mira este equipo directamente y cada máquina
 SSH con una sola llamada SSH, y agrega lo que es
 nuevo: un entorno de ejecución por cada motor que una máquina ejecuta por
 primera vez (Podman, Docker, Apple container o un worker bare), en todas las
