@@ -1,5 +1,29 @@
 {
   "contexts": {
+    "cached tokens": {
+      "Read": {
+        "in": [
+          "web/src/features/usage/UsageView.tsx"
+        ]
+      },
+      "Thought": {
+        "in": [
+          "web/src/features/usage/UsageView.tsx"
+        ]
+      },
+      "Write": {
+        "in": [
+          "web/src/features/usage/UsageView.tsx"
+        ]
+      }
+    },
+    "capacity reading": {
+      "Stale": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      }
+    },
     "checkpoint": {
       "None": {
         "in": [
@@ -19,6 +43,13 @@
       "present": {
         "in": [
           "desktop/src/app/SidePanel.tsx"
+        ]
+      }
+    },
+    "container size": {
+      "None": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
         ]
       }
     },
@@ -67,6 +98,33 @@
         "in": [
           "web/src/features/new-session/NewSessionView.tsx",
           "web/src/features/resume/SuspendedSessions.tsx"
+        ]
+      }
+    },
+    "menu": {
+      "Edit": {
+        "in": [
+          "desktop/electron/main.ts"
+        ]
+      },
+      "File": {
+        "in": [
+          "desktop/electron/main.ts"
+        ]
+      },
+      "Help": {
+        "in": [
+          "desktop/electron/main.ts"
+        ]
+      },
+      "View": {
+        "in": [
+          "desktop/electron/main.ts"
+        ]
+      },
+      "Window": {
+        "in": [
+          "desktop/electron/main.ts"
         ]
       }
     },
@@ -200,6 +258,23 @@
         ]
       }
     },
+    "storage condition": {
+      "Full": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      },
+      "Low": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      },
+      "OK": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      }
+    },
     "sub-agent policy": {
       "Native": {
         "in": [
@@ -241,6 +316,23 @@
         ]
       }
     },
+    "target availability": {
+      "Available": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      },
+      "Missing": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      },
+      "Unknown": {
+        "in": [
+          "web/src/features/targets/TargetsView.tsx"
+        ]
+      }
+    },
     "theme": {
       "Dark": {
         "in": [
@@ -270,6 +362,27 @@
           "web/src/features/conversation/LiveActivityBars.tsx"
         ]
       }
+    },
+    "usage filter": {
+      "All": {
+        "in": [
+          "web/src/features/usage/UsageView.tsx"
+        ]
+      }
+    },
+    "usage forecast": {
+      "idle": {
+        "in": [
+          "web/src/features/usage/usageMath.ts"
+        ]
+      }
+    },
+    "usage pace": {
+      "unknown": {
+        "in": [
+          "web/src/features/usage/UsageView.tsx"
+        ]
+      }
     }
   },
   "messages": {
@@ -284,6 +397,11 @@
       ],
       "other": " · %d attached directories"
     },
+    "%d / %d total": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "%d CPU and %s GiB RAM": {
       "in": [
         "web/src/features/move/MoveView.tsx",
@@ -291,17 +409,41 @@
       ],
       "other": "%d CPUs and %s GiB RAM"
     },
+    "%d CPU · %s RAM": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ],
+      "other": "%d CPUs · %s RAM"
+    },
+    "%d CPU · %s default": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ],
+      "other": "%d CPUs · %s default"
+    },
     "%d account": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
       ],
       "other": "%d accounts"
     },
+    "%d active": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ],
+      "other": "%d active"
+    },
     "%d agent": {
       "in": [
         "desktop/src/app/Sidebar.tsx"
       ],
       "other": "%d agents"
+    },
+    "%d available": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ],
+      "other": "%d available"
     },
     "%d awaiting you": {
       "in": [
@@ -356,6 +498,12 @@
         "web/src/features/resume/WikiPanel.tsx"
       ],
       "other": "%d messages"
+    },
+    "%d missing": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ],
+      "other": "%d missing"
     },
     "%d needs attention": {
       "in": [
@@ -442,6 +590,12 @@
       ],
       "other": "%d reviewers"
     },
+    "%d selected hour": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ],
+      "other": "%d selected hours"
+    },
     "%d session": {
       "in": [
         "desktop/src/app/Chrome.tsx",
@@ -452,6 +606,11 @@
     "%d staged · %d unstaged · %d untracked (%s)": {
       "in": [
         "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "%d sub · %d/%d turns": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "%d sub-agent": {
@@ -478,11 +637,23 @@
       ],
       "other": "%d suspended sessions"
     },
+    "%d target": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ],
+      "other": "%d targets"
+    },
     "%d unanswered": {
       "in": [
         "web/src/features/elicitation/ElicitationSheet.tsx"
       ],
       "other": "%d unanswered"
+    },
+    "%d unreported": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ],
+      "other": "%d unreported"
     },
     "%d untracked": {
       "in": [
@@ -519,6 +690,11 @@
         "desktop/src/app/Chrome.tsx"
       ],
       "other": "%d working"
+    },
+    "%d%% share": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
     },
     "%dd": {
       "in": [
@@ -649,6 +825,16 @@
       ],
       "other": "%s allows at most %d selections."
     },
+    "%s answered, but not as a Mjolnir daemon (HTTP %d).": {
+      "in": [
+        "desktop/electron/connections.ts"
+      ]
+    },
+    "%s available": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "%s does not match the required format.": {
       "in": [
         "web/src/features/elicitation/elicitationLogic.ts"
@@ -737,6 +923,11 @@
         "desktop/src/app/Away.tsx"
       ]
     },
+    "%s reserved": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "%s runs a shell command in this session": {
       "in": [
         "web/src/features/conversation/CommandPalette.tsx"
@@ -745,6 +936,11 @@
     "%s stays on this machine but stops tracking this session. Push the branch or move the session back to bring changes home.": {
       "in": [
         "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "%s storage": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "%s suggestions": {
@@ -782,6 +978,11 @@
         "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
+    "%s%%": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "%s, collapse": {
       "in": [
         "web/src/features/conversation/ToolCard.tsx"
@@ -800,7 +1001,8 @@
     "%s: %s": {
       "in": [
         "web/src/features/conversation/LiveActivityBars.tsx",
-        "web/src/features/conversation/TranscriptRow.tsx"
+        "web/src/features/conversation/TranscriptRow.tsx",
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "%s: %s tracks missing remote %s. Set its tracking remote to %s.": {
@@ -888,6 +1090,11 @@
         "desktop/src/app/Away.tsx"
       ]
     },
+    "About %s": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Access": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
@@ -925,6 +1132,11 @@
         "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
+    "Actual Size": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Add Mjolnir on another computer": {
       "in": [
         "desktop/src/app/Pages.tsx"
@@ -942,7 +1154,8 @@
     },
     "Add machine": {
       "in": [
-        "desktop/src/app/Runtimes.tsx"
+        "desktop/src/app/Runtimes.tsx",
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Add machine…": {
@@ -1004,7 +1217,8 @@
     },
     "Allocation": {
       "in": [
-        "web/src/features/conversation/SessionInfoSheet.tsx"
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Answer": {
@@ -1137,7 +1351,8 @@
     "Attention": {
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx",
-        "web/src/features/notifications/notificationsLogic.ts"
+        "web/src/features/notifications/notificationsLogic.ts",
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Auto (%s)": {
@@ -1173,6 +1388,11 @@
     "Availability is the daemon's last check.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Availability notes": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Back": {
@@ -1274,6 +1494,11 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
+    "Bring All to Front": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Bring a stopped session back, or restore a conversation from session history.": {
       "in": [
         "web/src/features/resume/ResumeView.tsx"
@@ -1329,6 +1554,11 @@
     "CPUs must be a positive whole number.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Cached": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Cancel": {
@@ -1447,6 +1677,11 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Check availability": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "Check the project and target, then retry. Details are in the daemon logs.": {
       "in": [
         "web/src/features/dashboard/DashboardView.tsx"
@@ -1551,10 +1786,16 @@
     },
     "Close": {
       "in": [
+        "desktop/electron/main.ts",
         "desktop/src/app/Pages.tsx",
         "desktop/src/app/PhoneDialog.tsx",
         "web/src/features/conversation/OverlaySheet.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Close Window": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Close dialog": {
@@ -1588,6 +1829,11 @@
         "web/src/features/auth/LoginView.tsx"
       ]
     },
+    "Collapse %s": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
     "Collapse %s accounts": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -1598,6 +1844,11 @@
         "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
+    "Command Palette…": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Command palette": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -1606,6 +1857,16 @@
     "Commands": {
       "in": [
         "web/src/features/conversation/CommandPalette.tsx"
+      ]
+    },
+    "Committed CPUs": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Committed RAM": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Configuration": {
@@ -1683,6 +1944,16 @@
         "desktop/src/app/App.tsx"
       ]
     },
+    "Container capacity": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Container host limits": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "Container image replacement": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -1727,6 +1998,12 @@
       ],
       "other": "Container: %d CPUs · %s GiB RAM"
     },
+    "Containers on this target may use up to %d CPU and %s RAM.": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ],
+      "other": "Containers on this target may use up to %d CPUs and %s RAM."
+    },
     "Conversation": {
       "in": [
         "web/src/components/shell/routeMeta.ts"
@@ -1749,6 +2026,7 @@
     },
     "Copy": {
       "in": [
+        "desktop/electron/main.ts",
         "desktop/src/app/PhoneDialog.tsx",
         "web/src/components/MarkdownContent.tsx"
       ]
@@ -1808,6 +2086,16 @@
     "Could not dismiss the notification: %s": {
       "in": [
         "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Could not download the Mjolnir installer (HTTP %d from %s).": {
+      "in": [
+        "desktop/electron/installer.ts"
+      ]
+    },
+    "Could not download the Mjolnir installer: %s": {
+      "in": [
+        "desktop/electron/installer.ts"
       ]
     },
     "Could not end AFK: %s": {
@@ -1878,9 +2166,24 @@
         "desktop/src/terminal/main.ts"
       ]
     },
+    "Could not reach %s: %s": {
+      "in": [
+        "desktop/electron/connections.ts"
+      ]
+    },
     "Could not reach the Mjolnir daemon: %s": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Could not reach the daemon: %s": {
+      "in": [
+        "desktop/electron/proxy.ts"
+      ]
+    },
+    "Could not reach the local daemon: %s": {
+      "in": [
+        "desktop/electron/connections.ts"
       ]
     },
     "Could not read the Git identity: %s": {
@@ -1907,6 +2210,16 @@
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Could not run %s: %s": {
+      "in": [
+        "desktop/electron/installer.ts"
+      ]
+    },
+    "Could not run `%s`: %s": {
+      "in": [
+        "desktop/electron/daemon.ts"
       ]
     },
     "Could not save the Git identity: %s": {
@@ -1941,6 +2254,11 @@
         "web/src/features/conversation/dictation.ts"
       ]
     },
+    "Coverage": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
     "Create a workspace first: run `mj workspaces create <name>`.": {
       "in": [
         "desktop/src/app/App.tsx",
@@ -1966,6 +2284,11 @@
     "Ctrl/Cmd+Enter submits.": {
       "in": [
         "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "Cut": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Daemon": {
@@ -1998,6 +2321,11 @@
         "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
+    "Default candidate": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "Default for the target": {
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx"
@@ -2006,6 +2334,11 @@
     "Delegation": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Delete": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Delete bundle %s": {
@@ -2075,7 +2408,8 @@
     },
     "Detect runtimes": {
       "in": [
-        "desktop/src/app/Runtimes.tsx"
+        "desktop/src/app/Runtimes.tsx",
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Detect runtimes…": {
@@ -2162,6 +2496,11 @@
     "Discover projects": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Disk": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Dismiss": {
@@ -2283,6 +2622,11 @@
         "web/src/features/auth/LoginView.tsx"
       ]
     },
+    "Est $": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
     "Estimated transfer: %d bytes of session state, %d bytes of keep directory, %d bytes of Git delta.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -2366,9 +2710,19 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Exit": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Expand": {
       "in": [
         "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Expand %s": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Expand %s accounts": {
@@ -2379,6 +2733,11 @@
     "Expand preview": {
       "in": [
         "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "External / untracked": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
       ]
     },
     "Failed": {
@@ -2436,6 +2795,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Forecast / Models": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
     "Form waiting": {
       "in": [
         "web/src/features/notifications/NotificationItem.tsx"
@@ -2481,8 +2845,14 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Give the daemon a name and an address.": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Go AFK": {
       "in": [
+        "desktop/electron/main.ts",
         "desktop/src/app/Away.tsx",
         "desktop/src/app/Chrome.tsx",
         "web/src/features/notifications/NotificationsView.tsx"
@@ -2534,6 +2904,16 @@
         "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
+    "Hide %s": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Hide Others": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Hide detail": {
       "in": [
         "web/src/features/conversation/TranscriptFeed.tsx"
@@ -2574,6 +2954,11 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
+    "Host capacity": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "Host capacity is not available; the daemon still enforces its provisioning limits.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -2604,6 +2989,11 @@
     "Host: %s. RAM left is unavailable until the capacity probe answers.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Hour %s": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "How to set it up": {
@@ -2723,6 +3113,16 @@
         "desktop/src/app/Sidebar.tsx"
       ]
     },
+    "Include suspended sessions": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
+    "Incomplete": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "Info": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -2735,7 +3135,8 @@
     },
     "Input": {
       "in": [
-        "web/src/features/conversation/ToolCard.tsx"
+        "web/src/features/conversation/ToolCard.tsx",
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Input needed": {
@@ -2816,6 +3217,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Keyboard Shortcuts": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Keyboard shortcuts": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -2824,6 +3230,16 @@
     "Keyboard shortcuts (%s)": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Last 24 hours": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
+    "Last 24h": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Launch": {
@@ -2963,6 +3379,11 @@
         "web/src/features/settings/SettingsView.tsx"
       ]
     },
+    "Loading targets…": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "Loading the archived session…": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
@@ -2981,7 +3402,8 @@
     "Loading…": {
       "in": [
         "web/src/features/conversation/SessionDiffSheet.tsx",
-        "web/src/features/conversation/SubagentsSheet.tsx"
+        "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Local %d%% · Stage 2 %d%% · %s": {
@@ -3006,14 +3428,29 @@
         "web/src/features/lifecycle/DestroyDialog.tsx"
       ]
     },
+    "Logical cores": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "Looking for Mjolnir on this computer…": {
       "in": [
         "desktop/src/app/App.tsx"
       ]
     },
+    "MJ_BIN is set to %s, which is not an executable file.": {
+      "in": [
+        "desktop/electron/daemon.ts"
+      ]
+    },
     "Managed by policy: %s": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Memory": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Memory (GiB)": {
@@ -3067,9 +3504,24 @@
         "web/src/features/conversation/dictation.ts"
       ]
     },
+    "Minimize": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Mjolnir Documentation": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Mjolnir cannot compute the RAM left on this host because a live container has no recorded size.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Mjolnir is not installed on this computer: no `mj` command was found.": {
+      "in": [
+        "desktop/electron/daemon.ts"
       ]
     },
     "Mjolnir is upgrading. Your requests will go through when it is back.": {
@@ -3092,6 +3544,11 @@
         "desktop/src/app/Pages.tsx"
       ]
     },
+    "Mjolnir on this computer is older than this app, and cannot sign it in. Update Mjolnir, and the app connects.": {
+      "in": [
+        "desktop/electron/daemon.ts"
+      ]
+    },
     "Mjolnir on this computer is older than this app, so the app cannot sign in to it. Updating downloads the latest release from GitHub and replaces the %s command in your user account. It does not need administrator rights. Your sessions keep running.": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -3100,6 +3557,11 @@
     "Mjolnir this window shows: choose to switch to Mjolnir on another computer": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Mjolnir update ready": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Model": {
@@ -3257,6 +3719,11 @@
         "desktop/src/app/Sidebar.tsx"
       ]
     },
+    "New Session": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "New session": {
       "in": [
         "desktop/src/app/App.tsx",
@@ -3367,6 +3834,11 @@
         "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
+    "No host capacity has been sampled yet.": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "No matching passages.": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
@@ -3414,6 +3886,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "No providers over 100%": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
     "No recovery copy is saved; only the session history can be resumed.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -3442,6 +3919,11 @@
     "No sessions here yet": {
       "in": [
         "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "No sessions match these filters.": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "No sessions yet": {
@@ -3474,6 +3956,11 @@
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
+    "No targets are configured.": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "No targets configured": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx",
@@ -3503,6 +3990,11 @@
     "Not connected": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Not reported": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Nothing is waiting for you. Start a new session or check on a workspace.": {
@@ -3613,6 +4105,11 @@
         "web/src/components/shell/MobileHeader.tsx"
       ]
     },
+    "Open on Your Phone…": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Open on phone": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -3676,7 +4173,8 @@
     },
     "Oracle": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Oracle effort": {
@@ -3696,9 +4194,15 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Oracles": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
     "Orchestrators": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
+        "web/src/features/new-session/NewSessionView.tsx",
+        "web/src/features/usage/usageMath.ts"
       ]
     },
     "Other / Custom answer": {
@@ -3707,9 +4211,29 @@
         "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
+    "Other subagents": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
+    "Output": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
+    "Over 100%:": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
     "Override container size": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Pace": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Parent conversation": {
@@ -3720,6 +4244,16 @@
     "Parked": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Paste": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Paste and Match Style": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Peek transcript": {
@@ -3814,6 +4348,11 @@
         "desktop/src/app/Chrome.tsx"
       ]
     },
+    "Primary agents": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
     "Priority": {
       "in": [
         "desktop/src/app/Chrome.tsx",
@@ -3833,6 +4372,11 @@
       ],
       "other": "Priority, %d need attention"
     },
+    "Probe failed": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "Profile": {
       "in": [
         "desktop/src/app/SidePanel.tsx",
@@ -3840,7 +4384,8 @@
         "web/src/features/move/MoveView.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/resume/SuspendedSessions.tsx",
-        "web/src/features/resume/WikiPanel.tsx"
+        "web/src/features/resume/WikiPanel.tsx",
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Profile (subscription)": {
@@ -3889,6 +4434,11 @@
     "Prompt history scope": {
       "in": [
         "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Provider": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Provider unavailable · retrying in %s": {
@@ -3952,6 +4502,16 @@
     "Quick Reply": {
       "in": [
         "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Quit": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Quit %s": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Quota": {
@@ -4027,17 +4587,38 @@
         "web/src/components/shell/UpgradeBanner.tsx"
       ]
     },
+    "Redo": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Refresh": {
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx",
-        "web/src/features/settings/GuardianStatsCard.tsx"
+        "web/src/features/settings/GuardianStatsCard.tsx",
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
+    "Refresh capacity": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Refresh capacity for %s": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Refresh changes": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Refreshing": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Refuse this request once": {
@@ -4050,14 +4631,34 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Reload": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Reload Mjolnir": {
       "in": [
         "web/src/components/shell/RouteOutlet.tsx"
       ]
     },
+    "Remaining CPUs": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Remaining RAM": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "Remember this size for this host": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Remembered container size": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Remove": {
@@ -4140,6 +4741,21 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Requires a project directory.": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Reserved CPUs": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Reserved RAM": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "Resource overrides": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
@@ -4199,6 +4815,11 @@
     "Resume & History": {
       "in": [
         "web/src/features/resume/ResumeView.tsx"
+      ]
+    },
+    "Resume Session…": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Resume a suspended session…": {
@@ -4336,7 +4957,8 @@
         "web/src/components/shell/routeMeta.ts",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/usage/usageMath.ts"
       ]
     },
     "Reviewers (%d)": {
@@ -4347,6 +4969,16 @@
     "Reviewing": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Role changes on timeline": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
+    "Routine": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Run queued work after the destination is ready": {
@@ -4364,6 +4996,11 @@
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
+    "Runtime missing": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
     "Runtimes": {
       "in": [
         "desktop/src/app/Runtimes.tsx"
@@ -4372,6 +5009,11 @@
     "Same host — no network transfer": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Sampled": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Save": {
@@ -4439,6 +5081,11 @@
         "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
+    "Select All": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Select a session": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -4485,12 +5132,22 @@
         "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
+    "Services": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Session": {
       "in": [
         "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/PromptHistoryModal.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Session / Model": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Session ID copied": {
@@ -4569,12 +5226,18 @@
     "Sessions": {
       "in": [
         "desktop/src/app/Sidebar.tsx",
-        "web/src/components/shell/NavContent.tsx"
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Sessions commit as this host's global Git author.": {
       "in": [
         "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "Sessions run on this computer or on any machine you can SSH to, directly or in its Podman or Docker. Adding a machine lists what it can run here; Detect runtimes adds one installed since.": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Sessions run on this computer. They can also run on any computer you can SSH to, or you can use Mjolnir that is already running on another computer.": {
@@ -4602,6 +5265,11 @@
     "Settings saved. %s": {
       "in": [
         "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Settings…": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Shell command (!command)…": {
@@ -4632,6 +5300,16 @@
     "Shells (%d)": {
       "in": [
         "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Show All": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Show all 24h": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Show all files": {
@@ -4743,6 +5421,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Speech": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Split view (%s)": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -4753,6 +5436,11 @@
         "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
+    "Start Speaking": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Start a new session in this workspace to see it here.": {
       "in": [
         "web/src/features/dashboard/DashboardView.tsx"
@@ -4761,6 +5449,11 @@
     "Start an agent on a project. It keeps running when this window closes.": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Start or Stop Dictation": {
+      "in": [
+        "desktop/electron/main.ts"
       ]
     },
     "Start or stop dictation": {
@@ -4836,6 +5529,11 @@
         "web/src/features/conversation/LiveActivityBars.tsx"
       ]
     },
+    "Stop Speaking": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Stop background task: %s": {
       "in": [
         "web/src/features/conversation/LiveActivityBars.tsx"
@@ -4874,7 +5572,13 @@
     },
     "Storage": {
       "in": [
-        "web/src/features/conversation/SessionInfoSheet.tsx"
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Straightforward": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
       ]
     },
     "Straightforward effort": {
@@ -4909,7 +5613,8 @@
         "web/src/components/shell/routeMeta.ts",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Sub-agents & reviewers": {
@@ -4958,6 +5663,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Subtle subagents": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
     "Suspend": {
       "in": [
         "web/src/features/conversation/ConversationHeader.tsx"
@@ -4990,7 +5700,8 @@
         "desktop/src/app/model.ts",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/dashboard/SessionCard.tsx",
-        "web/src/features/notifications/NotificationsView.tsx"
+        "web/src/features/notifications/NotificationsView.tsx",
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Suspended sessions": {
@@ -5060,6 +5771,11 @@
         "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
+    "Tank / Share": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
     "Target": {
       "in": [
         "desktop/src/app/SidePanel.tsx",
@@ -5083,7 +5799,8 @@
       "in": [
         "desktop/src/app/Chrome.tsx",
         "web/src/components/shell/NavContent.tsx",
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Terminal": {
@@ -5106,9 +5823,29 @@
         "web/src/features/auth/LoginView.tsx"
       ]
     },
+    "That is not a valid address. Use the form https://host:port.": {
+      "in": [
+        "desktop/electron/connections.ts"
+      ]
+    },
     "That shell has ended.": {
       "in": [
         "desktop/src/terminal/main.ts"
+      ]
+    },
+    "The Mjolnir daemon is not reachable.": {
+      "in": [
+        "desktop/electron/proxy.ts"
+      ]
+    },
+    "The Mjolnir installer failed (exit %d).": {
+      "in": [
+        "desktop/electron/installer.ts"
+      ]
+    },
+    "The Mjolnir installer was stopped by a signal.": {
+      "in": [
+        "desktop/electron/installer.ts"
       ]
     },
     "The Web UI could not start on %s: %s": {
@@ -5129,6 +5866,11 @@
     "The code is printed by `mj daemon status` on the daemon's machine.": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "The daemon at %s refused to sign this app in (HTTP %d).": {
+      "in": [
+        "desktop/electron/daemon.ts"
       ]
     },
     "The daemon can isolate this directory into a session-owned checkout.": {
@@ -5305,7 +6047,8 @@
     },
     "This computer": {
       "in": [
-        "desktop/src/app/Runtimes.tsx"
+        "desktop/src/app/Runtimes.tsx",
+        "desktop/src/app/bridge.ts"
       ]
     },
     "This conversation is moving between states. The transcript resumes automatically.": {
@@ -5552,6 +6295,36 @@
         "desktop/src/app/Pages.tsx"
       ]
     },
+    "Toggle Changes Panel": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Toggle Developer Tools": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Toggle Full Screen": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Toggle Sidebar": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Toggle Split View": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Toggle Terminal": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Toggle changes, review and agents": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -5575,6 +6348,11 @@
     "Toggle terminal": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Tokens": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Too many incorrect codes. Wait a moment and try again.": {
@@ -5633,6 +6411,11 @@
         "web/src/features/conversation/ToolCard.tsx"
       ]
     },
+    "Total %s · %s · estimated API USD": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
     "Tracked and untracked changes are copied into the container. Ignored files such as build output, .env, and node_modules are not.": {
       "in": [
         "web/src/features/resume/RawConversionPreview.tsx"
@@ -5676,6 +6459,16 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Unavailable: ": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
+      ]
+    },
+    "Unclassified subagents": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
     "Uncommitted changes found": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -5686,9 +6479,21 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Undo": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "Unknown": {
       "in": [
-        "desktop/src/app/model.ts"
+        "desktop/src/app/model.ts",
+        "web/src/features/usage/UsageView.tsx",
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
+    "Unknown model": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Unlock Mjolnir": {
@@ -5781,7 +6586,8 @@
     "Usage Dashboard": {
       "in": [
         "web/src/components/shell/NavContent.tsx",
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "Use Mjolnir on another computer…": {
@@ -5809,9 +6615,19 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Version %s installs when you quit Mjolnir.": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "View Activity (%d)": {
       "in": [
         "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Virtual machines": {
+      "in": [
+        "web/src/features/targets/TargetsView.tsx"
       ]
     },
     "Wait for every attachment to finish uploading.": {
@@ -5839,6 +6655,11 @@
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
         "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Weekly Pace": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "When not typing": {
@@ -5920,6 +6741,21 @@
         "desktop/src/terminal/main.ts"
       ]
     },
+    "Zoom": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Zoom In": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
+    "Zoom Out": {
+      "in": [
+        "desktop/electron/main.ts"
+      ]
+    },
     "[file attachment]": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -5928,6 +6764,21 @@
     "[image attachment]": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "`%s` failed:\n%s": {
+      "in": [
+        "desktop/electron/daemon.ts"
+      ]
+    },
+    "`%s` printed no local API address.": {
+      "in": [
+        "desktop/electron/daemon.ts"
+      ]
+    },
+    "`%s` printed something other than JSON:\n%s": {
+      "in": [
+        "desktop/electron/daemon.ts"
       ]
     },
     "and %d more": {
@@ -5980,9 +6831,29 @@
         "web/src/features/resume/RawConversionPreview.tsx"
       ]
     },
+    "dry in %dd %dh": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
+    "dry in %dh %dm": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
+    "dry now": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
     "exit %d": {
       "in": [
         "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "exit status %d": {
+      "in": [
+        "desktop/electron/daemon.ts"
       ]
     },
     "failed": {
@@ -6020,6 +6891,16 @@
         "desktop/src/app/model.ts"
       ]
     },
+    "on pace · safe": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
+    "over pace": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
     "p50 %s · avg %s": {
       "in": [
         "web/src/features/settings/GuardianStatsCard.tsx"
@@ -6028,6 +6909,11 @@
     "parent": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "payg": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
       ]
     },
     "plan mode": {
@@ -6066,6 +6952,11 @@
         "desktop/src/app/SidePanel.tsx"
       ]
     },
+    "slack · ~%d%% unused": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
+      ]
+    },
     "started %s": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
@@ -6074,6 +6965,11 @@
     "stash %s (%s)": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "stopped by %s": {
+      "in": [
+        "desktop/electron/daemon.ts"
       ]
     },
     "sub-agent": {
@@ -6090,6 +6986,16 @@
     "this computer": {
       "in": [
         "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "thought: %s": {
+      "in": [
+        "web/src/features/usage/UsageView.tsx"
+      ]
+    },
+    "tight · safe 7d": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
       ]
     },
     "tool": {
@@ -6116,7 +7022,8 @@
     },
     "unavailable": {
       "in": [
-        "desktop/src/app/Runtimes.tsx"
+        "desktop/src/app/Runtimes.tsx",
+        "web/src/features/usage/usageMath.ts"
       ]
     },
     "unknown time": {
@@ -6132,6 +7039,11 @@
     "upgrading…": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "usage-billed": {
+      "in": [
+        "web/src/features/usage/usageMath.ts"
       ]
     },
     "verdict": {
