@@ -195,10 +195,22 @@ The QR code is a credential: anyone who scans it can run your sessions. See
 | `Ctrl`/`⌘` `Shift` `M` | Start or stop dictation |
 | `Ctrl`/`⌘` `,` | Settings |
 | `Ctrl`/`⌘` `/` | This list, in the app |
+| `Ctrl`/`⌘` `L` | Go AFK |
 | `Esc` | Close a screen and return to the conversation |
 
 The single-letter keys apply when the cursor is not in a text field. The **?**
 button at the right of the title bar shows the same list.
+
+## Going AFK
+
+**Go AFK** in the title bar (or `Ctrl`/`⌘` `L`, or the command palette) tells
+your agents you are away: one that asks a question or needs permission is
+asked to do other useful work first, and if it asks again the request waits
+for you. While you are away a screen covers the window and lists the sessions
+waiting for you, however AFK was turned on: from this window, another client,
+`mj daemon afk on`, or [auto-AFK](/notifications/#going-afk). Press `Enter` or
+`Esc`, or click **I'm back**, to return. Any key or click in the window counts
+as activity for auto-AFK.
 
 ## Notifications
 

@@ -4,6 +4,7 @@ import type { SessionRow } from '@/api/types';
 import { useAttentionCount } from '@/components/shell/useSessionSelectors';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore, type Route, type Theme } from '@/stores/useUiStore';
+import { AwayButton, goAfk } from './Away';
 import { bridge, isMac, MOD, type ConnectionState } from './bridge';
 import { lastActivityMs, projectOf, rank } from './model';
 import { useDesktop } from './store';
@@ -34,6 +35,7 @@ export const SHORTCUTS: Shortcut[] = [
   { command: 'dictate', key: 'm', mod: true, shift: true, label: 'Start or stop dictation' },
   { command: 'settings', key: ',', mod: true, label: 'Open settings' },
   { command: 'shortcuts', key: '/', mod: true, label: 'Show keyboard shortcuts' },
+  { command: 'go-afk', key: 'l', mod: true, label: 'Go AFK' },
   { command: 'new-session', key: 'n', label: 'New session' },
   { command: 'next-session', key: 'j', label: 'Next session in the sidebar' },
   { command: 'previous-session', key: 'k', label: 'Previous session in the sidebar' },
@@ -78,6 +80,7 @@ export function TitleBar() {
         <Search size={13} aria-hidden /> Search sessions and commands
         <span className="ml-auto"><kbd>{shortcutKeys('palette')}</kbd></span>
       </button>
+      <AwayButton shortcut={shortcutKeys('go-afk')} />
       <span className="relative">
         <IconButton title="Priority" active={route === 'priority'} onClick={() => navigate({ name: 'priority' })}><Bell size={15} /></IconButton>
         {attention > 0 && <span className="pointer-events-none absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-danger px-1 text-center text-[10px] font-semibold leading-4 text-white">{attention}</span>}
@@ -183,6 +186,7 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
     const emit = (name: string) => window.dispatchEvent(new CustomEvent('mj-command', { detail: name }));
     const actions: Command[] = [
       { id: 'new', label: 'New session…', hint: shortcutKeys('new-session'), run: () => emit('new-session') },
+      { id: 'afk', label: 'Go AFK', hint: shortcutKeys('go-afk'), run: goAfk },
       { id: 'resume', label: 'Resume a suspended session…', run: () => emit('resume-session') },
       { id: 'split', label: 'Toggle split view', hint: shortcutKeys('toggle-split'), run: () => emit('toggle-split') },
       { id: 'terminal', label: 'Toggle terminal', hint: shortcutKeys('toggle-terminal'), run: () => emit('toggle-terminal') },

@@ -10,6 +10,8 @@ import { startTranscriptSync } from '@/stores/useTranscriptStore';
 import { installUiListeners, useUiStore } from '@/stores/useUiStore';
 import { LoginView } from '@/features/auth/LoginView';
 import { DICTATE_EVENT } from '@/features/conversation/dictation';
+import { operatorAwayShown, useOperatorActivity } from '@/features/notifications/operatorPresence';
+import { AwayScreen, goAfk } from './Away';
 import { bridge, type ConnectionState } from './bridge';
 import { CommandPalette, SHORTCUTS, ShortcutsDialog, shortcutKeys, StatusBar, TitleBar } from './Chrome';
 import { Conversation, useSplitConversation } from './Conversation';
@@ -29,6 +31,9 @@ function workspaceForNewSession(): string | undefined {
 }
 
 function runCommand(name: string): void {
+  // The AFK screen owns the window: menu items and their accelerators, which
+  // arrive here from the main process past its key handler, wait too.
+  if (operatorAwayShown()) return;
   const desktop = useDesktop.getState();
   const ui = useUiStore.getState();
   const mainId = ui.route.name === 'conversation' ? ui.route.sessionId : null;
@@ -76,6 +81,10 @@ function runCommand(name: string): void {
       break;
     case 'shortcuts':
       desktop.set({ paletteOpen: false, shortcutsOpen: !desktop.shortcutsOpen });
+      break;
+    case 'go-afk':
+      desktop.set({ paletteOpen: false, shortcutsOpen: false });
+      goAfk();
       break;
     case 'session-menu': {
       // The menu of the session in the focused pane, as `.` opens it on the terminal dashboard.
@@ -318,6 +327,8 @@ export function App() {
   }, [loaded, implicit, route.name]);
   useShortcuts();
   useSystemAttention();
+  // Input anywhere in the window counts as presence for auto-AFK.
+  useOperatorActivity();
 
   const back = () => {
     const ui = useUiStore.getState();
@@ -393,6 +404,7 @@ export function App() {
       {phoneOpen && <PhoneDialog onClose={() => set({ phoneOpen: false })} />}
       {shortcutsOpen && <ShortcutsDialog />}
       {connections}
+      <AwayScreen />
     </div>
   );
 }
