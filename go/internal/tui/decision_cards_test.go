@@ -18,12 +18,17 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
+// decisionFixtureNow is the fixed render clock paired with decisionFixtureCard
+// so consecutive fixture cards share an exact CreatedAtMs instead of racing
+// across millisecond boundaries.
+var decisionFixtureNow = time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+
 func decisionFixtureCard(id, sessionID string) core.DecisionCard {
 	return core.DecisionCard{
 		DecisionID:     id,
 		SessionID:      sessionID,
 		Status:         core.DecisionCardStatusOpen,
-		CreatedAtMs:    time.Now().Add(-5*time.Minute - 20*time.Second).UnixMilli(),
+		CreatedAtMs:    decisionFixtureNow.Add(-5*time.Minute - 20*time.Second).UnixMilli(),
 		Headline:       "Which storage backend should the cache use?",
 		Summary:        "Both pass the load test; they differ in what they cost to run.",
 		Recommendation: "Postgres, because it is one fewer service to operate.",
@@ -53,7 +58,7 @@ func decisionFixtureCard(id, sessionID string) core.DecisionCard {
 // open Decision Cards, and a failed session "f1" that also has one.
 func decisionFixtureDashboard() *DashboardState {
 	dashboard := publishedDashboard()
-	dashboard.nowFunc = nil
+	dashboard.nowFunc = func() time.Time { return decisionFixtureNow }
 	for _, fixture := range []struct {
 		id, title string
 		attention core.SessionAttention
@@ -458,8 +463,7 @@ func TestDecisionContextKeysRemainIndependent(t *testing.T) {
 // session that keeps its `×`, and the suspended state.
 func TestGoldenDecisionCards(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
-	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	dashboard.nowFunc = func() time.Time { return now }
+	now := decisionFixtureNow
 	primary := decisionFixtureCard("dec_1", "d1")
 	primary.CreatedAtMs = now.Add(-5*time.Minute - 10*time.Second).UnixMilli()
 	suspended := decisionFixtureCard("dec_2", "d2")

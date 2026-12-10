@@ -355,7 +355,7 @@ func TestAReviewCheckinHasNoDismissal(t *testing.T) {
 	dashboard := priorityDashboard()
 	checkin := reviewCheckinCard()
 	// The check-in is the newest card, so it is the expanded one.
-	checkin.CreatedAtMs = time.Now().UnixMilli()
+	checkin.CreatedAtMs = decisionFixtureNow.UnixMilli()
 	dashboard.SetDecisionCards([]core.DecisionCard{checkin, decisionFixtureCard("dec_plain", "d2")})
 	dashboard.focus = FocusNotifications
 	lines := drawn(dashboard, 140, 70)
