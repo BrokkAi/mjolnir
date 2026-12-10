@@ -377,8 +377,3 @@ func quiescedCloneWithAnUnpushedCommit(t *testing.T) *liveClone {
 		state:          state,
 	}
 }
-
-// liveSkipOnWindows skips a test of a unix-only Rust test.
-func liveSkipOnWindows(t *testing.T) {
-	t.Helper()
-}

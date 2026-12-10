@@ -46,10 +46,6 @@ func transportSHA256(payload []byte) string {
 	return core.LowerHex(sum[:])
 }
 
-func skipOnWindowsBash(t *testing.T) {
-	t.Helper()
-}
-
 func transportWrite(t *testing.T, path string, data []byte) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -87,7 +83,6 @@ func TestPreviewRouteIsReadOnlyAndClassifiesSameVsCrossHost(t *testing.T) {
 }
 
 func TestSameHostPipeTransfersOver128KiBAndVerifiesSha256(t *testing.T) {
-	skipOnWindowsBash(t)
 	dir := t.TempDir()
 	srcArchive := filepath.Join(dir, "src.hel.zip")
 	dstArchive := filepath.Join(dir, "dst/dst.hel.zip")
@@ -142,7 +137,6 @@ func (p twoHostLocalStreamPipe) PipeCaptureStdout(source *core.CommandSpec, dest
 }
 
 func TestDaemonStreamFallbackTransfersOver128KiBWithZeroDaemonDiskFiles(t *testing.T) {
-	skipOnWindowsBash(t)
 	dir := t.TempDir()
 	srcArchive := filepath.Join(dir, "src.hel.zip")
 	dstArchive := filepath.Join(dir, "dst.hel.zip")
@@ -328,7 +322,6 @@ func TestSshNitroUsesMicrovmEngineShellWords(t *testing.T) {
 }
 
 func TestProcessStreamPipeAppliesEnvCwdAndRemoteSpecsCarrySshSession(t *testing.T) {
-	skipOnWindowsBash(t)
 	dir := t.TempDir()
 	dstFile := filepath.Join(dir, "env-out.txt")
 

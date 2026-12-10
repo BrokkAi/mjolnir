@@ -31,6 +31,7 @@ func (r *RuntimeState) recordFailedClose(ctx context.Context, sessionID string, 
 }
 
 func TestSuspensionIntentSurvivesRestartAndMissingWorkerReportsFailure(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_SUSPENSION_RESTART_CHILD"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).

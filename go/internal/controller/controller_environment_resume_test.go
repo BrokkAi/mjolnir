@@ -253,6 +253,7 @@ func (h *hostShell) run(command *core.CommandSpec) (core.CommandOutput, error) {
 
 // Hard-won: 4c7ea3e31 review: a reachable bare host hid a deleted worker root from archive recovery.
 func TestResumeDistinguishesAbsentBareRootsFromEmptyOrUnknownRoots(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	if !isolatedResumeChild(t, "MJ_RESUME_BARE_ROOT_TEST", "controller::resume::tests") {
 		return
 	}

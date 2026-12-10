@@ -702,6 +702,7 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 }
 
 func TestInPlaceSubagentPromptRosterUsesLatestChildState(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	const child = "MJ_IN_PLACE_ROSTER_FRESHNESS_TEST_CHILD"
 	if _, inChild := os.LookupEnv(child); !inChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::resume::tests", t.Name())).

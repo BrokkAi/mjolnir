@@ -440,6 +440,7 @@ func TestInitialWorkerReceiptsSettleAfterTheFirstTurnHasAlreadyParked(t *testing
 }
 
 func TestChildStartupFailureWaitsForConfirmedWorkerDeath(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	const (
 		parentID = "parent-startup"
 		cause    = "provider refused required seeded model"

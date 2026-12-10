@@ -197,7 +197,6 @@ func managedExportRecord(fixture *exportFixture, record *core.SessionRecord) {
 }
 
 func TestAStoppedSessionWithEditsAndNoCommitsExportsAPatchThatAppliesToItsBase(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, false)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
 	// The record names the launch base, as every managed checkout's does.
@@ -232,7 +231,6 @@ func TestAStoppedSessionWithEditsAndNoCommitsExportsAPatchThatAppliesToItsBase(t
 }
 
 func TestAStoppedSessionExportsItsCommitsAndEditsFromTheBaseTheCheckpointRecorded(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
 
@@ -251,7 +249,6 @@ func TestAStoppedSessionExportsItsCommitsAndEditsFromTheBaseTheCheckpointRecorde
 }
 
 func TestACheckpointWithNoRecordedBaseExportsEditsFromItsSavedHeadAndSaysSo(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	// An archive written before the base was recorded, for a session whose
 	// record names none either.
@@ -289,7 +286,6 @@ func TestACheckpointWithNoRecordedBaseExportsEditsFromItsSavedHeadAndSaysSo(t *t
 }
 
 func TestAStoppedSessionWithALegacyCheckpointExportsItsPatch(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	repository, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, fixture.work, &checkpoint.GitCollectionSpec{
 		ID:                  "project",
@@ -366,7 +362,6 @@ func (c cancelAfterClone) Execute(command *core.CommandSpec) (core.CommandOutput
 
 // Hard-won: d2a0f9806: only the clone ran through the cancellable executor, so archive verification, restore and diff ran on after a disconnect.
 func TestACancelledExportStopsBeforeItRestoresOrReadsTheWork(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
 
@@ -414,7 +409,6 @@ func TestACancelledExportStopsBeforeItRestoresOrReadsTheWork(t *testing.T) {
 
 // Hard-won: d2a0f9806: the scratch restore appended `/.mj/clones/` to the user's own `.git/info/exclude`.
 func TestAnExportLeavesTheSourceRepositorysExcludeFileAlone(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, false)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
 	managedExportRecord(&fixture, &record)
@@ -437,7 +431,6 @@ func TestAnExportLeavesTheSourceRepositorysExcludeFileAlone(t *testing.T) {
 
 // Hard-won: d2a0f9806: export ran Git in the recorded checkout subdirectory, which a restore does not create when it holds nothing tracked.
 func TestAnExportWorksWhenTheSessionsSubdirectoryWasNotRestored(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	repository := exportOriginDeltaRepository(t, &fixture, fixture.base)
 	subdirectory := "ignored-or-empty"
@@ -626,7 +619,6 @@ func TestMirrorOnlyCheckpointExportsAFetchableGitBundle(t *testing.T) {
 }
 
 func TestAStoppedSessionExportsABundleOfItsCommitsWithoutItsStashOrEdits(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	// One commit is already on origin, a second is not, a stash holds one
 	// edit, and the rest stay as uncommitted edits.
@@ -667,7 +659,6 @@ func TestAStoppedSessionExportsABundleOfItsCommitsWithoutItsStashOrEdits(t *test
 }
 
 func TestAStoppedSessionWithOnlyEditsIsRefusedABundleAndPointedAtThePatch(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	// #1674: the commit-free session whose bundle export used to fail.
 	fixture := newExportFixture(t, false)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
@@ -699,7 +690,6 @@ func TestAStoppedSessionWithOnlyEditsIsRefusedABundleAndPointedAtThePatch(t *tes
 }
 
 func TestAnOlderCheckpointWithNoBaseBundlesTheCommitsOriginLacks(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
 	head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
@@ -727,7 +717,6 @@ func exportLegacyRepository(t *testing.T, fixture *exportFixture, id string) che
 
 // Hard-won: b5c722d: a legacy checkpoint's bundle was rebuilt through a scratch checkout, which needs origin and refuses several repositories.
 func TestALegacyCheckpointExportsItsStoredBundleWithoutOriginOrACheckout(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	record := stoppedExportSessionOf(t, &fixture, []checkpoint.RepositorySnapshot{
 		exportLegacyRepository(t, &fixture, "project"),
@@ -778,7 +767,6 @@ func seedGainsACommitAndTag(t *testing.T, fixture *exportFixture) {
 // Bundling every branch and tag of the seeded scratch checkout would export
 // what origin gained after the session stopped.
 func TestABundleHoldsOnlyTheRefsTheSessionSavedNotWhatItsSeedGained(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
 	head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
@@ -812,7 +800,6 @@ func TestABundleHoldsOnlyTheRefsTheSessionSavedNotWhatItsSeedGained(t *testing.T
 // A tag the seed gained after suspend must not make a session with no
 // commits of its own look like it has a bundle to export.
 func TestASessionWithNoCommitsIsRefusedABundleEvenWhenItsSeedGainedATag(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, false)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
 	managedExportRecord(&fixture, &record)
