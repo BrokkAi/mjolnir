@@ -211,15 +211,20 @@ func (d *relayDB) commitBatchInner(working *core.RelaySnapshot, events []core.Re
 	}
 	committedTx = true
 	if relayDBVerifyCommits && !d.skipVerify {
-		reloaded, err := relayDBLoadSnapshot(d.conn)
-		if err != nil {
-			panic(fmt.Sprintf("reload committed snapshot: %v", err))
-		}
-		if !core.ValueEqual(reloaded, *working) {
-			panic("the committed snapshot differs from what was committed")
-		}
+		d.verifyCommittedSnapshot(working)
 	}
 	return snapshotDiff, nil
+}
+
+// verifyCommittedSnapshot checks that the durable state matches the committed state.
+func (d *relayDB) verifyCommittedSnapshot(expected *core.RelaySnapshot) {
+	reloaded, err := relayDBLoadSnapshot(d.conn)
+	if err != nil {
+		panic(fmt.Sprintf("reload committed snapshot: %v", err))
+	}
+	if !core.ValueEqual(reloaded, *expected) {
+		panic("the committed snapshot differs from what was committed")
+	}
 }
 
 // relayOutboxPage is a run of retained events and the cursor it ends at.

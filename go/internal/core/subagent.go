@@ -358,9 +358,17 @@ const eligibilityNote = "Mjolnir does not substitute another model, effort, or l
 // SubagentOptions are choices before a parent session exists, using the
 // same eligibility as spawn.
 type SubagentOptions struct {
-	Models      []SessionConfigChoice `json:"models"`
-	Efforts     []SessionConfigChoice `json:"efforts"`
-	Unavailable []string              `json:"unavailable"`
+	Models  []SessionConfigChoice `json:"models"`
+	Efforts []SessionConfigChoice `json:"efforts"`
+	// Unavailable is one English sentence for each profile that could not
+	// contribute. Pending and Failed say which kind each is, so no reader
+	// looks for words in the sentences: Pending names the profiles whose
+	// discovery has not finished, Failed holds the sentences of those whose
+	// discovery failed. Both are absent from the wire when empty, so readers
+	// that predate them still decode the value.
+	Unavailable []string `json:"unavailable"`
+	Pending     []string `json:"pending,omitempty"`
+	Failed      []string `json:"failed,omitempty"`
 }
 
 func (o *SubagentOptions) UnmarshalJSON(data []byte) error {

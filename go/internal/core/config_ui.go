@@ -155,25 +155,28 @@ func (t UiTheme) GoString() string {
 	return name.String()
 }
 
-// Label is the palette's name as the interface shows it. Mjolnir's own
+// Label is the palette's name in this process's language.
+func (t UiTheme) Label() string { return t.LabelIn(l10n.Current()) }
+
+// LabelIn is the palette's name as the interface shows it, in l's language. Mjolnir's own
 // palettes are named in the interface's language; a published color scheme
 // (Darcula, Catppuccin, Campbell, One Half, Solarized) keeps its own name.
-func (t UiTheme) Label() string {
+func (t UiTheme) LabelIn(l l10n.Localizer) string {
 	switch t {
 	case UiThemeMidnight:
-		return l10n.Tc("theme", "Midnight")
+		return l.Tc("theme", "Midnight")
 	case UiThemeLight:
-		return l10n.Tc("theme", "Light")
+		return l.Tc("theme", "Light")
 	case UiThemeDarcula:
 		return "Darcula"
 	case UiThemeHighContrast:
-		return l10n.Tc("theme", "High Contrast")
+		return l.Tc("theme", "High Contrast")
 	case UiThemeHighContrastLight:
-		return l10n.Tc("theme", "High Contrast Light")
+		return l.Tc("theme", "High Contrast Light")
 	case UiThemeColorblindDark:
-		return l10n.Tc("theme", "Colorblind Dark")
+		return l.Tc("theme", "Colorblind Dark")
 	case UiThemeColorblindLight:
-		return l10n.Tc("theme", "Colorblind Light")
+		return l.Tc("theme", "Colorblind Light")
 	case UiThemeCatppuccinMocha:
 		return "Catppuccin Mocha"
 	case UiThemeCatppuccinLatte:
@@ -189,11 +192,11 @@ func (t UiTheme) Label() string {
 	case UiThemeSolarizedLight:
 		return "Solarized Light"
 	case UiThemeTerminalDark:
-		return l10n.Tc("theme", "Terminal Dark")
+		return l.Tc("theme", "Terminal Dark")
 	case UiThemeTerminalLight:
-		return l10n.Tc("theme", "Terminal Light")
+		return l.Tc("theme", "Terminal Light")
 	case UiThemeMono:
-		return l10n.Tc("theme", "Monochrome")
+		return l.Tc("theme", "Monochrome")
 	}
 	return string(t)
 }
@@ -230,7 +233,9 @@ func (t *UiTheme) UnmarshalText(text []byte) error {
 //sumtype:decl
 type ThemeChoice interface {
 	isThemeChoice()
+	// Label is the choice's name in this process's language, LabelIn in l's.
 	Label() string
+	LabelIn(l l10n.Localizer) string
 	MarshalJSON() ([]byte, error)
 }
 
@@ -241,8 +246,11 @@ type ThemeChoiceFixed struct{ Value UiTheme }
 func (ThemeChoiceAuto) isThemeChoice()  {}
 func (ThemeChoiceFixed) isThemeChoice() {}
 
-func (ThemeChoiceAuto) Label() string    { return l10n.Tc("theme", "Auto") }
-func (t ThemeChoiceFixed) Label() string { return t.Value.Label() }
+func (c ThemeChoiceAuto) Label() string  { return c.LabelIn(l10n.Current()) }
+func (t ThemeChoiceFixed) Label() string { return t.LabelIn(l10n.Current()) }
+
+func (ThemeChoiceAuto) LabelIn(l l10n.Localizer) string    { return l.Tc("theme", "Auto") }
+func (t ThemeChoiceFixed) LabelIn(l l10n.Localizer) string { return t.Value.LabelIn(l) }
 
 func (ThemeChoiceAuto) MarshalJSON() ([]byte, error)    { return []byte(`"auto"`), nil }
 func (t ThemeChoiceFixed) MarshalJSON() ([]byte, error) { return json.Marshal(string(t.Value)) }

@@ -402,6 +402,64 @@ func (s *ProfileCapabilitiesSnapshot) OrphanedModelUses(before, after *Config) [
 	return orphaned
 }
 
+// DiscoveryBlockerKind is why a profile cannot yet say what it offers.
+type DiscoveryBlockerKind int
+
+const (
+	// DiscoveryBlockerPending: discovery of the profile's models has not finished.
+	DiscoveryBlockerPending DiscoveryBlockerKind = iota
+	// DiscoveryBlockerEffortPending: the profile offers the model but discovery
+	// of that model's efforts has not finished.
+	DiscoveryBlockerEffortPending
+	// DiscoveryBlockerFailed: discovery failed with DiscoveryBlocker.Error.
+	DiscoveryBlockerFailed
+)
+
+// DiscoveryBlocker is one profile whose choices are not fully known. Readers
+// decide by Kind; String is the English sentence shown to a person and kept on
+// the wire for readers that predate the typed lists.
+type DiscoveryBlocker struct {
+	Profile string
+	Kind    DiscoveryBlockerKind
+	// Error is why discovery failed (Kind DiscoveryBlockerFailed).
+	Error string
+}
+
+// Pending is whether discovery has not finished, as opposed to having failed.
+func (b DiscoveryBlocker) Pending() bool { return b.Kind != DiscoveryBlockerFailed }
+
+func (b DiscoveryBlocker) String() string {
+	switch b.Kind {
+	case DiscoveryBlockerPending:
+		return b.Profile + ": discovery pending"
+	case DiscoveryBlockerEffortPending:
+		return b.Profile + ": effort discovery pending"
+	default:
+		return b.Profile + ": " + b.Error
+	}
+}
+
+// TakeEffortsFrom makes o describe the model efforts and the discovery state
+// that for describes. The two always travel together: a reader of Pending or
+// Failed is told about the efforts' discovery, not the models'.
+func (o *SubagentOptions) TakeEffortsFrom(from *SubagentOptions) {
+	o.Efforts = from.Efforts
+	o.Unavailable = from.Unavailable
+	o.Pending = from.Pending
+	o.Failed = from.Failed
+}
+
+// Note records b in options: its sentence in Unavailable, and under Pending or
+// Failed so no reader has to look for words in the sentence.
+func (o *SubagentOptions) Note(b DiscoveryBlocker) {
+	o.Unavailable = append(o.Unavailable, b.String())
+	if b.Pending() {
+		o.Pending = append(o.Pending, b.Profile)
+	} else {
+		o.Failed = append(o.Failed, b.String())
+	}
+}
+
 // Options: completed profiles contribute choices while pending profiles
 // remain unknown. Nil means no profile has completed discovery yet.
 func (s *ProfileCapabilitiesSnapshot) Options(config *Config, model *string) *SubagentOptions {
@@ -415,15 +473,15 @@ func (s *ProfileCapabilitiesSnapshot) Options(config *Config, model *string) *Su
 	for id, profile := range config.EnabledProfiles() {
 		entry, ok := s.Profiles[profile.CapabilitiesKey(id)]
 		if !ok {
-			options.Unavailable = append(options.Unavailable, id+": discovery pending")
+			options.Note(DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerPending})
 			continue
 		}
 		switch entry.Choices.Kind {
 		case CapabilityStatePending:
-			options.Unavailable = append(options.Unavailable, id+": discovery pending")
+			options.Note(DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerPending})
 		case CapabilityStateFailed:
 			completed = true
-			options.Unavailable = append(options.Unavailable, id+": "+entry.Choices.Error)
+			options.Note(DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerFailed, Error: entry.Choices.Error})
 		case CapabilityStateReady:
 			completed = true
 			choices := entry.Choices.Value
@@ -442,11 +500,11 @@ func (s *ProfileCapabilitiesSnapshot) Options(config *Config, model *string) *Su
 			efforts, ok := entry.Efforts[offer.Value]
 			switch {
 			case !ok || efforts.Kind == CapabilityStatePending:
-				options.Unavailable = append(options.Unavailable, id+": effort discovery pending")
+				options.Note(DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerEffortPending})
 			case efforts.Kind == CapabilityStateReady:
 				mergeEfforts(&options.Efforts, efforts.Value)
 			case efforts.Kind == CapabilityStateFailed:
-				options.Unavailable = append(options.Unavailable, id+": "+efforts.Error)
+				options.Note(DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerFailed, Error: efforts.Error})
 			}
 		}
 	}
@@ -475,18 +533,18 @@ func (s *ProfileCapabilitiesSnapshot) ModelOffers(config *Config, usagePriced fu
 // has not finished discovery (it may offer the model), or one that offers the
 // model whose effort discovery is pending or failed. A profile whose own
 // discovery failed is not listed: nothing shows that it offers the model.
-func (s *ProfileCapabilitiesSnapshot) EffortBlockers(config *Config, model string) []string {
+func (s *ProfileCapabilitiesSnapshot) EffortBlockers(config *Config, model string) []DiscoveryBlocker {
 	identity := s.ModelID(config, model)
-	blockers := []string{}
+	blockers := []DiscoveryBlocker{}
 	for id, profile := range config.EnabledProfiles() {
 		entry, ok := s.Profiles[profile.CapabilitiesKey(id)]
 		if !ok {
-			blockers = append(blockers, id+": discovery pending")
+			blockers = append(blockers, DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerPending})
 			continue
 		}
 		switch entry.Choices.Kind {
 		case CapabilityStatePending:
-			blockers = append(blockers, id+": discovery pending")
+			blockers = append(blockers, DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerPending})
 		case CapabilityStateFailed:
 		case CapabilityStateReady:
 			offer, ok := Offer(entry.Choices.Value.Models, identity, model)
@@ -496,9 +554,9 @@ func (s *ProfileCapabilitiesSnapshot) EffortBlockers(config *Config, model strin
 			efforts, ok := entry.Efforts[offer.Value]
 			switch {
 			case !ok || efforts.Kind == CapabilityStatePending:
-				blockers = append(blockers, id+": effort discovery pending")
+				blockers = append(blockers, DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerEffortPending})
 			case efforts.Kind == CapabilityStateFailed:
-				blockers = append(blockers, id+": "+efforts.Error)
+				blockers = append(blockers, DiscoveryBlocker{Profile: id, Kind: DiscoveryBlockerFailed, Error: efforts.Error})
 			}
 		}
 	}

@@ -309,9 +309,11 @@ func TestCurrentTurnWorkReceiptSurvivesAcknowledgedControlFloodAndRestart(t *tes
 			Worktree: core.ObservedUnavailable[core.WorktreeFacts]("not inspected"),
 		},
 	})
-	for index := 0; index <= core.RelayRetryIDRetention; index++ {
-		submitRelay(relay, fmt.Sprintf("work-notice-%d", index), core.RelayCommandRecordNotice{Text: "later notice"})
-	}
+	withoutRelayCommitVerify(relay.db, func() {
+		for index := 0; index <= core.RelayRetryIDRetention; index++ {
+			submitRelay(relay, fmt.Sprintf("work-notice-%d", index), core.RelayCommandRecordNotice{Text: "later notice"})
+		}
+	})
 	through := relay.LatestOrdinal()
 	acknowledgeRelay(relay, "ack-work-notices", through)
 	rtNoErr(relay.flushForCleanShutdown())
@@ -653,12 +655,14 @@ func TestOnlyTheNewestTerminalCommandIDsSurviveCollection(t *testing.T) {
 	relay := journalTestOpen(t, temp, session, "1.0.0")
 	oldest := completePrompt(relay, "oldest-command")
 	second := completePrompt(relay, "second-command")
-	for n := range retainedTerminalCommands - 1 {
-		commandID := fmt.Sprintf("filler-command-%d", n)
-		submitRelay(relay, commandID, prompt(strings.Repeat("x", 25*1024)))
-		journalTestClaim(t, relay)
-		journalTestComplete(t, relay, commandID, journalTestEndTurn())
-	}
+	withoutRelayCommitVerify(relay.db, func() {
+		for n := range retainedTerminalCommands - 1 {
+			commandID := fmt.Sprintf("filler-command-%d", n)
+			submitRelay(relay, commandID, prompt(strings.Repeat("x", 25*1024)))
+			journalTestClaim(t, relay)
+			journalTestComplete(t, relay, commandID, journalTestEndTurn())
+		}
+	})
 	coverWithCheckpoint(relay, "ring-barrier")
 	if _, found := relay.snapshot.HandledCommands["oldest-command"]; found {
 		t.Fatal("the oldest terminal ID beyond the retained count is pruned")
@@ -803,9 +807,11 @@ func TestFailedGCPersistenceKeepsCommandIdempotencyInMemory(t *testing.T) {
 	relay := journalTestOpen(t, temp, session, "1.0.0")
 	accepted := completePrompt(relay, "keep-idempotent")
 	// Enough newer terminal commands that this one is due for pruning.
-	for n := range retainedTerminalCommands {
-		completePrompt(relay, fmt.Sprintf("newer-command-%d", n))
-	}
+	withoutRelayCommitVerify(relay.db, func() {
+		for n := range retainedTerminalCommands {
+			completePrompt(relay, fmt.Sprintf("newer-command-%d", n))
+		}
+	})
 	terminal := relay.LatestOrdinal()
 	digest := relay.LatestDigest()
 	relay.snapshot.AcknowledgedThrough = terminal
@@ -1689,6 +1695,11 @@ func TestRestartContinuationMovesAMaximumRequestWithMoreThan16MibQueued(t *testi
 	submitRelay(relay, "maximum-request", original)
 	journalTestClaim(t, relay)
 	queued := 17
+	// The loop reopens the database three times, each of which reloads the
+	// snapshot. Verify once after all the commits instead of after each one.
+	previousSkipVerify := relay.db.skipVerify
+	relay.db.skipVerify = true
+	defer func() { relay.db.skipVerify = previousSkipVerify }()
 	for index := range queued {
 		submitRelay(relay, fmt.Sprintf("queued-large-request-%d", index), original)
 	}
@@ -1703,8 +1714,11 @@ func TestRestartContinuationMovesAMaximumRequestWithMoreThan16MibQueued(t *testi
 	}
 	// Claim is durable, but ACP never received this request.
 	for range 3 {
+		relay.db.skipVerify = previousSkipVerify
 		relay.Shutdown()
 		relay = journalTestOpen(t, temp, session, "1.0.0")
+		previousSkipVerify = relay.db.skipVerify
+		relay.db.skipVerify = true
 		journalTestSessionConfigured(t, relay)
 		recovered := journalTestClaim(t, relay)
 		if len(recovered) != 1 {
@@ -1723,6 +1737,9 @@ func TestRestartContinuationMovesAMaximumRequestWithMoreThan16MibQueued(t *testi
 		if len(blocks) != 1 {
 			t.Fatalf("%d recovered blocks", len(blocks))
 		}
+	}
+	if relayDBVerifyCommits && !previousSkipVerify {
+		relay.db.verifyCommittedSnapshot(relay.db.committedSnapshot())
 	}
 }
 

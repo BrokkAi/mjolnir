@@ -17,7 +17,7 @@ Done and on `master`: the mechanism (Milestone 1), the terminal (Milestones 2 an
 Not done, in the order to do them:
 
 1. (Done 2026-12-10, second agent.) The forgotten-text checks.
-2. Work through GitHub issue #1948, the cleanup found along the way. Its items are copied into "Remaining work" below so this plan stands alone. The owner considers new polish found while working to be scope creep: add it to #1948 (or a new issue) rather than widening the current step.
+2. (Done 2026-12-10, second agent.) GitHub issue #1948, the cleanup found along the way: every item is done or answered in the issue; what the work found is listed there under "Found while doing the above". The owner considers new polish found while working to be scope creep: add it to #1948 (or a new issue) rather than widening the current step.
 3. Milestone 4, the `mj` command line.
 4. Milestone 6, the daemon's own messages.
 5. Milestone 7, automatic detection.
@@ -37,7 +37,7 @@ No questions are open for the owner. Documenting the MiniMax Code harness is out
 - [x] (2026-12-10) Glossary settled: about 120 terms, the number rule and the hint rule in `.agents/docs/translation-glossary.md`.
 - [x] (2026-12-10) French catalogs (terminal and web) aligned with the glossary and with each other (2f83a89e7). Spanish and Portuguese not yet (Remaining work).
 - [x] (2026-12-10) Catch forgotten text. The Go check (`go/scripts/l10ncheck/drawing.go`, 456060129) and the web check (`collectUntranslated` in `web/scripts/l10ncheck.mjs`, 5e6d7dacc; its 23 findings were product names, commands, example paths and key names, each opted out with its reason) both pass on master. The pseudo-language `l10n.Pseudo` (`en-XA`, `go/internal/l10n/pseudo.go`) marks, accents and lengthens every message; `TestDashboardInPseudoLanguageGolden` (`go/internal/tui/pseudo_language_test.go`, golden `dashboard-pseudo.txt`) draws the dashboard, palette, a working session, the narrow screen, a resuming session, the welcome dialog and four settings pages in it, and `web/src/__tests__/pseudo-language.test.tsx` draws the five viewer screens in the web's equivalent (`web/src/l10n/__tests__/pseudo.ts`) and fails on any text outside the marks. Neither found forgotten text; what stays plain is data the fixtures supply and glyph or value names (`mic`, `scan`). `AGENTS.md` "Interface text" says how the checks fail and how to opt out.
-- [ ] Remaining cleanup from issue #1948 (listed under "Remaining work").
+- [x] (2026-12-10) Cleanup from issue #1948, ticked in the issue with the commits: the docs and catalogs of Spanish and Portuguese aligned with the glossary (four workers, disjoint files), the three contexts (`%s (current)`, `Launch`, the web's `Straightforward subagents`), the open glossary choices decided, the typed reasons that code matched by their English (import scan, discovery blockers, quota provider placeholders), Localizer forms for theme and pull-policy labels, the English singulars, and the two wrong English docs sentences. The flaky web tests: the part that was a defect (first import of a lazy screen counted in a test's wait) is fixed; see Surprises & Discoveries.
 - [ ] Milestone 4: the `mj` command line (help text and runtime messages).
 - [ ] Milestone 6: text the daemon writes for a person (refusals, notices, setup checks, transcript system lines).
 - [ ] Milestone 7: turn on automatic detection for the finished languages; add further languages.
@@ -75,6 +75,26 @@ No questions are open for the owner. Documenting the MiniMax Code harness is out
   Evidence: commits fd1dd4ee4 through 53967002c.
 
 ## Decision Log
+
+- Decision: Spanish *refrescar* means refresh (read the data again) and *actualizar* means upgrade and update; credential refreshes are *renovar*.
+  Rationale: *actualizar* did both jobs, so "Refresh" and "Upgrade container" could not be told apart; *recargar* was rejected because "recargar la cuota" reads as topping up a prepaid balance. Upgrades are fewer than refreshes in the interface but *actualizar* is the standard Spanish word for them.
+  Date/Author: 2026-12-10, Claude.
+
+- Decision: "Skip" is one word in each language everywhere (*Passer*, *Omitir*, *Pular*), never *Ignorar*; the web's "Quiet" session group follows the glossary's "quiet" (*Au repos*, *Sin actividad*, *Inativas*) instead of staying a named exception; "raw checkout" follows "raw target" (*copie de travail sans isolation*, *copia de trabajo sin aislamiento*, *cópia de trabalho sem isolamento*).
+  Rationale: the pt-BR web catalog had Skip as *Ignorar*, which is "Ignore" beside "Ignore session"; a second word for the same state is the inconsistency the glossary exists to prevent.
+  Date/Author: 2026-12-10, Claude.
+
+- Decision: "%s (current)" takes the contexts `workspace` (terminal) and `target` (web); the terminal's operation kind "Launch" the context `session operation`; the web's usage group label "Straightforward" is now the English "Straightforward subagents", like its siblings, rather than a context.
+  Rationale: French gender differs between a workspace (*actuel*) and a target (*actuelle*); a noun-versus-button "Launch" needs two words in French and Spanish; the English fix removes a context where the English itself was the problem.
+  Date/Author: 2026-12-10, Claude.
+
+- Decision: code that matched a reason by its English text reads a typed fact instead: `ImportSessionOption.MissingGitRepo`; `core.DiscoveryBlocker` with `SubagentOptions.Pending` and `Failed` beside the unchanged English `Unavailable`; `QuotaProviderOther.Placeholder`. The English sentences stay on the wire and the new fields are `omitempty`, so older readers keep working (decoding allows unknown fields); `UnmarshalQuotaProviderJSON` is the one place that reads the old `(resolving)` / `(provider unavailable)` suffix.
+  Rationale: one owner decides each fact and every reader asks it, instead of searching sentences that translation would change.
+  Date/Author: 2026-12-10, Claude.
+
+- Decision: web tests that open a lazily imported screen warm the screens in `beforeAll(loadScreens, 60_000)`; the 1 s `findBy` default is not raised.
+  Rationale: the first import transforms a screen's module graph inside the test's timed wait, which is a defect of the test; a wait that is simply slower because the machine is saturated is the machine's, and AGENTS.md says to treat flaky tests as defects rather than loosen them.
+  Date/Author: 2026-12-10, Claude.
 
 - Decision: the English text in the source is the lookup key (the gettext model), not a symbolic identifier.
   Rationale: English output stays byte-identical with no catalog involved, so the 91 terminal golden files, the 240 command-line golden files captured from the retired Rust build, and several hundred assertions on English text keep passing untouched. The source stays readable, and a string with no translation shows English instead of an identifier.
@@ -151,6 +171,18 @@ No questions are open for the owner. Documenting the MiniMax Code harness is out
 - Decision: cleanup found while doing this work (wording consistency, fixes to English the translators noticed, refactors of code that matched English, flaky tests) goes into GitHub issue #1948 instead of new parallel work.
   Rationale: the owner called the growing set of cleanup passes scope creep and asked for an issue.
   Date/Author: 2026-12-10, Claude, at the owner's request.
+
+- Observation: the French settings golden `go/internal/server/testdata/tests/golden/viewer-settings-exchange.txt` was stale on master after the French alignment commit (`Guardian` is now *Gardien*, *points de sauvegarde* is *points de contrôle*), and its theme was still English (`Midnight · barre latérale gauche`).
+  Evidence: `TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel` failed after a pull; regenerated, and the theme now reads *Minuit* because the labels take the request's Localizer. When a catalog changes, run the packages whose goldens render French (`internal/server`, `internal/tui`, `internal/chat`), not only `internal/l10n`.
+
+- Observation: on this 8-CPU machine the Go checker takes 6 to 8 minutes even when idle (it type-checks the module for three operating systems), and `go test ./internal/core` as a whole exceeds its 10-minute limit while anything else runs.
+  Evidence: `time go -C go/scripts/l10ncheck run . -update ../..` real 5m55s, 7m35s; `go test ./internal/core` panicked "test timed out after 10m0s". Batch conversions so the checker runs once per batch, and run `core` by `-run` filter.
+
+- Observation: workers on isolated git worktrees finished the Spanish and Portuguese docs and catalogs in 4 to 18 minutes each and pushed with `git push origin HEAD:master`; the shared merge driver setting was not honoured in one worktree and its merges ran as text, which was clean because the files were disjoint.
+  Evidence: worker reports 2026-12-10.
+
+- Observation: `pkill -f '<pattern>'` run from a tool shell kills the shell itself (the pattern is in its own command line); a command that starts background loops and then pkills them exits 144.
+  Evidence: two lost shells while reproducing the flaky web tests; find the pid with `ps -eo pid,args | grep '[w]hile'` instead.
 
 ## Outcomes & Retrospective
 
@@ -237,6 +269,11 @@ Terminal catalogs: check, or rewrite after changing any message (each run type-c
 
     go -C go/scripts/l10ncheck run . ../..
     go -C go/scripts/l10ncheck run . -update ../..
+
+While converting some packages, check just those on Linux (about 40 seconds instead of 6 to 8 minutes); the run reads and writes only the files of those packages, so several workers on disjoint packages can run it at once. The full run stays what CI does and is the last word:
+
+    go -C go/scripts/l10ncheck run . -only internal/cli,internal/setup ../..
+    go -C go/scripts/l10ncheck run . -only internal/cli,internal/setup -update ../..
 
 After `-update`, fill every empty entry in `go/internal/l10n/catalogs/{fr,es,pt-BR}.json` following the glossary. A new counted message gets only an `"other"` slot from `-update`; add `"one"` by hand. Then:
 
