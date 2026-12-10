@@ -399,11 +399,6 @@ func (r *runtimeRevisions) publishAllocated(revision uint64) {
 	})
 }
 
-func (r *runtimeRevisions) notifier() func() {
-	revisions := *r
-	return func() { revisions.publish() }
-}
-
 func (r *runtimeRevisions) subscribe() *async.WatchReceiver[uint64] {
 	return r.published.Subscribe()
 }
