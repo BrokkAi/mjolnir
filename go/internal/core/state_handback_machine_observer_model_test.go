@@ -190,6 +190,7 @@ func (m observerModel) Key(s obsState) string { return modelKey(s) }
 func (m observerModel) ValueKey(s obsState) any { return s }
 
 func TestObserverReplacementProperties(t *testing.T) {
+	t.Parallel()
 	model := observerModel{}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)

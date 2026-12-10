@@ -25,13 +25,15 @@ shift 3
 # -list builds the test binary with the same flags the run uses, so the run
 # below reuses that build. Its other output lines ("ok  pkg  0.01s") do not
 # start with Test or Example.
-names="$(go test "$@" -list '^(Test|Example)' "$package" | grep -E '^(Test|Example)' | sort |
+list_flags=()
+for flag in "$@"; do
+  [[ "$flag" == -json ]] || list_flags+=("$flag")
+done
+names="$(go test "${list_flags[@]}" -list '^(Test|Example)' "$package" | grep -E '^(Test|Example)' | sort |
   awk -v n="$shards" -v k="$shard" '(NR - 1) % n == k')"
 if [ -z "$names" ]; then
   echo "shard $shard of $shards has no tests in $package" >&2
   exit 1
 fi
-count="$(printf '%s\n' "$names" | wc -l)"
-echo "shard $shard of $shards runs $count tests of $package" >&2
 run="^($(printf '%s\n' "$names" | paste -sd '|' -))\$"
 exec go test "$@" -run "$run" "$package"

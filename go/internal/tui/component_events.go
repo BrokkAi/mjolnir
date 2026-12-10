@@ -135,7 +135,7 @@ func (d *DashboardState) componentModalOpen() bool {
 // ComponentPointerCaptured reports whether an already pressed dashboard
 // control owns its drag and release.
 func (d *DashboardState) ComponentPointerCaptured() bool {
-	return d.surfaceForm.CapturesPointer() || d.workspaceScrollbar.IsDragging()
+	return d.surfaceForm.CapturesPointer() || d.workspaceScrollbar.IsDragging() || d.notifications.scrollbar.IsDragging()
 }
 
 // ComponentHandlesMouse reports whether a form owns this pointer event, ahead
@@ -155,7 +155,7 @@ func (d *DashboardState) ComponentHandlesMouse(mouse tea.MouseMsg) bool {
 	}
 	position := mouse.Mouse()
 	if _, dashboard := d.mode.(ModeDashboard); dashboard {
-		return d.surfaceForm.CapturesPointer() ||
+		return d.priorityScrollbarHandlesMouse(mouse) || d.surfaceForm.CapturesPointer() ||
 			d.surfaceForm.Contains(position.X, position.Y) ||
 			(d.workspacePaneArea != nil && uv.Pos(position.X, position.Y).In(*d.workspacePaneArea))
 	}
@@ -163,18 +163,34 @@ func (d *DashboardState) ComponentHandlesMouse(mouse tea.MouseMsg) bool {
 	return modal != nil && modal.handlesMouse(position.X, position.Y)
 }
 
+func (d *DashboardState) priorityScrollbarHandlesMouse(mouse tea.MouseMsg) bool {
+	if d.notifications.scrollbar.IsDragging() {
+		return true
+	}
+	click, ok := mouse.(tea.MouseClickMsg)
+	if !ok || click.Button != tea.MouseLeft {
+		return false
+	}
+	geometry, ok := d.notifications.scrollbar.Geometry()
+	return ok && geometry.MaxScroll > 0 && uv.Pos(click.X, click.Y).In(geometry.Track)
+}
+
 // CancelComponentPointer releases any pressed dashboard control. Global
 // shortcuts use this when they take ownership of a pointer gesture; clearing
 // an armed control is itself a visible change and therefore requests a
 // repaint.
 func (d *DashboardState) CancelComponentPointer() bool {
+	priorityDragging := d.notifications.scrollbar.IsDragging()
+	if priorityDragging {
+		d.notifications.scrollbar.CancelPointer()
+	}
 	workspaceDragging := d.workspaceScrollbar.IsDragging()
 	if workspaceDragging {
 		d.workspaceScrollbar.Clear()
 	}
 	changed := d.surfaceForm.CapturesPointer()
 	d.surfaceForm.CancelPointer()
-	changed = changed || workspaceDragging
+	changed = changed || workspaceDragging || priorityDragging
 	if modal := d.activeModalMut(); modal != nil {
 		changed = modal.cancelPointer() || changed
 	}

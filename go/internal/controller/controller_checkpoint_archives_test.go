@@ -43,7 +43,7 @@ func archiveTestMoveHolding(checkpointArg core.CheckpointMetadata, phase core.Mo
 		SourceCheckpointOnly:         false,
 		OperationID:                  "move-purge",
 		Selection: core.MoveSelection{
-			Oracle:                  nil,
+
 			OracleChoice:            nil,
 			Subagents:               nil,
 			Consent:                 core.SuspendConsent{},

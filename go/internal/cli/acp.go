@@ -94,9 +94,9 @@ func (args *acpArgs) bind(cmd *cobra.Command, run func() error) {
 		args.onExit = exitPolicy(raw)
 		return nil
 	}, valueEnum(
-		[2]string{string(exitPolicyKeep), "Leave every session as it is, for a consumer a person follows up on"},
-		[2]string{string(exitPolicySuspend), "Checkpoint each session and release its worker and target, leaving a session a person can resume"},
-		[2]string{string(exitPolicyDestroy), "Destroy each session once its turn has stopped, for a scheduler that takes its answer from the turn and wants nothing left behind"},
+		enumVariant{string(exitPolicyKeep), "Leave every session as it is, for a consumer a person follows up on"},
+		enumVariant{string(exitPolicySuspend), "Checkpoint each session and release its worker and target, leaving a session a person can resume"},
+		enumVariant{string(exitPolicyDestroy), "Destroy each session once its turn has stopped, for a scheduler that takes its answer from the turn and wants nothing left behind"},
 	), defaultValue(string(exitPolicyKeep)))
 	leaf(cmd, run)
 }

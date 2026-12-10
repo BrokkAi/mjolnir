@@ -94,7 +94,7 @@ func insertSessionFixtureS1(controllerArg *controller.Controller, record core.Se
 func phoneSessionS1(id string, viewedThroughEventOrdinal uint64) core.SessionRecord {
 	title := "Phone launch"
 	return core.SessionRecord{
-		Oracle:                    true,
+
 		WorkspaceID:               core.DefaultWorkspaceID,
 		ID:                        id,
 		Title:                     title,

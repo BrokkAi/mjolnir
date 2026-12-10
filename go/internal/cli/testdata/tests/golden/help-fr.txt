@@ -1,0 +1,152 @@
+=== mj --help (exit 0) ===
+Plan de contrôle des sessions ACP
+
+Utilisation : mj [OPTIONS] [COMMAND]
+
+Commandes :
+  image              Construire et inspecter les images de session du projet à partir des recettes mise
+  go                 Travailler dans un dossier avec les paramètres de compte et de cible mémorisés
+  simple             Ouvrir une session locale minimale avec des commandes directes par touches Ctrl
+  app                Ouvrir l'application de bureau Mjolnir, en téléchargeant d'abord son programme d'installation lorsqu'elle n'est pas installée
+  workspaces         Ouvrir le sélecteur d'espaces de travail même lorsque Mjolnir pourrait se rattacher automatiquement, ou lister et créer des espaces de travail sans terminal
+  daemon             Inspecter ou contrôler le démon persistant propre à chaque utilisateur
+  migrate            Déplacer ce stockage Mjolnir vers un autre hôte Unix
+  acp                Servir l'Agent Client Protocol sur l'entrée et la sortie standard, en exécutant chaque session qu'il crée via ce démon
+  doctor             Diagnostiquer les prérequis de la plateforme et de la configuration
+  ec2                Créer, lister ou détruire des hôtes EC2 persistants avec Podman sans root
+  import             Adopter une session native d'agent de code comme session Mjolnir arrêtée
+  recover            Trouver, adopter ou détruire explicitement les workers gérés absents de l'état
+  move               Déplacer une session vers un autre profil configuré et/ou une autre cible configurée
+  upgrade-container  Prévisualiser ou mettre explicitement en file d'attente une mise à niveau de conteneur qui préserve le stockage
+  move-sources       Inspecter les sources arrêtées conservées par un déplacement, ou en supprimer une explicitement
+  login              Connecter un profil, en installant son harness épinglé si nécessaire. Les sessions actives récupèrent les nouveaux identifiants
+  new                Créer une session via l'API et afficher son ID
+  prompt             Envoyer un prompt en tant qu'utilisateur et attendre la fin de son tour
+  clear-queue        Annuler les prompts en file d'attente en préservant la session et son tour en cours
+  event              Mettre un événement externe en file d'attente dans la boîte aux lettres durable d'une session
+  message            Envoyer un message et rendre la main : depuis votre shell, un prompt ; dans une session, un message à une autre session ou à l'un de vos sous-agents
+  wait               Attendre la fin d'un tour et afficher comment il s'est terminé
+  transcript         Parcourir la transcription d'une session page par page
+  usage              Lire l'utilisation de tokens enregistrée et sa couverture
+  events             Suivre les événements durables des sessions en JSON délimité par lignes
+  put-file           Envoyer de façon atomique un fichier dans l'espace de travail d'une session inactive
+  fetch              Copier un fichier, ou un répertoire sous forme d'archive zip, de la cible d'une session vers le répertoire temporaire de cette machine et afficher où il a été déposé
+  elicitations       Lister les demandes de saisie structurée d'une session
+  respond            Répondre à une demande de saisie structurée
+  diff               Résumer les modifications d'une session ou afficher le diff de chemins choisis
+  export             Extraire le travail d'une session sous forme de patch, de branche envoyée par push ou de bundle git
+  sessions           Lister les sessions que détient le démon
+  suspend            Enregistrer une copie de récupération et libérer l'environnement en vue d'une reprise ultérieure
+  purge-untracked    Retirer le contenu non suivi des anciens points de contrôle des sessions arrêtées
+  destroy            Détruire définitivement une session, son environnement et son archive de récupération
+  notices            Lire les avis de nettoyage récents, y compris après la destruction d'une session
+  resume             Reprendre une session arrêtée à partir de son point de contrôle
+  restart            Redémarrer l'agent d'une session en cours d'exécution (remplace sur place les workers de préversion)
+  interrupt-turn     Annuler le tour qu'une session exécute
+  review             Relire le travail commité d'une session, ou afficher la relecture qu'elle a ouverte
+  stop-task          Arrêter une tâche en arrière-plan d'une session, ou toutes celles que le worker peut arrêter
+  api-info           Afficher l'URL de base de l'API
+  api-token          Afficher uniquement le bearer token de l'API pour les clients HTTP externes
+  github-token       Afficher un jeton GitHub App valide pour un propriétaire ou un dépôt
+  ui                 Modifier ce qu'affiche le tableau de bord de la personne : tailles des volets, session ouverte, ou Paramètres avec des modifications préparées pour qu'elle les enregistre
+  models             Découvrir les modèles et les efforts disponibles pour un profil
+  quota              Afficher le quota restant de chaque profil selon la dernière lecture du démon
+  hosts              Afficher le CPU, la RAM et l'espace disque de chaque hôte selon la dernière lecture du démon
+  set-config         Appliquer un paramètre de configuration de session
+  mcp                Ajouter, lister ou retirer les serveurs MCP que reçoit chaque session
+  help               Afficher ce message ou l'aide de la ou des sous-commandes indiquées
+
+Options :
+  -i, --instance <NAME>   Isoler la configuration, la base de données, le démon et les journaux sous `instances/<name>`. C'est un autre monde `mj`, et non un profil de harness ; les `MJ_CONFIG_DIR`/`MJ_DATA_DIR` explicites restent prioritaires [env : MJ_INSTANCE=]
+      --no-splash         Démarrer le tableau de bord sans l'écran d'accueil animé, par exemple sur une connexion distante lente [env : MJ_NO_SPLASH=]
+      --workspace <NAME>  Ouvrir le tableau de bord dans cet espace de travail, par son nom. Indiquée avant une commande, l'option s'applique à cette commande lorsque celle-ci travaille dans un espace de travail
+  -h, --help              Afficher l'aide
+  -V, --version           Afficher la version
+=== mj acp --help (exit 0) ===
+Servir l'Agent Client Protocol sur l'entrée et la sortie standard, en exécutant chaque session qu'il crée via ce démon
+
+Utilisation : mj acp [OPTIONS]
+
+Options :
+  -i, --instance <NAME>
+          Isoler la configuration, la base de données, le démon et les journaux sous `instances/<name>`. C'est un autre monde `mj`, et non un profil de harness ; les `MJ_CONFIG_DIR`/`MJ_DATA_DIR` explicites restent prioritaires
+          
+          [env : MJ_INSTANCE=]
+
+      --profile <PROFILE>
+          Profil à partir duquel la session exécute son harness
+
+      --no-splash
+          Démarrer le tableau de bord sans l'écran d'accueil animé, par exemple sur une connexion distante lente
+          
+          [env : MJ_NO_SPLASH=]
+
+      --target <TARGET>
+          Modèle de cible sur lequel la session est provisionnée
+
+      --bundle <BUNDLE>
+          Bundle existant à exécuter. Sans bundle, le répertoire de travail du client est le projet, ce dont une cible locale a besoin
+
+      --at <SHA>
+          Démarrer l'espace de travail avec cet ID de commit complet extrait dans le dépôt principal du bundle
+
+      --branch <BRANCH>
+          Avec --at, la nouvelle branche à y créer ; sinon, la branche existante à extraire
+
+      --base <REV>
+          Enregistrer cette révision Git comme base de comparaison, quand la base ne doit pas être --at
+
+      --workspace <NAME>
+          Espace de travail dans lequel travailler, par son nom. `mj new` et `mj acp` l'exigent. `mj sessions` et `mj events` n'affichent que cet espace de travail lorsqu'il est indiqué, et tous les espaces de travail dans le cas contraire. `mj import`, et `mj resume --history` lorsqu'il importe la session d'un autre outil, y placent la session, et en ont besoin lorsque l'instance compte plus d'un espace de travail
+
+      --on-exit <ON_EXIT>
+          Ce qu'il advient des sessions créées par ce processus lorsqu'il se termine
+
+          Valeurs possibles :
+          - keep:    Laisser chaque session telle quelle, pour un client dont une personne assure le suivi
+          - suspend: Créer un point de contrôle de chaque session et libérer son worker et sa cible, en laissant une session qu'une personne peut reprendre
+          - destroy: Détruire chaque session une fois son tour arrêté, pour un planificateur qui tire sa réponse du tour et ne veut rien laisser derrière lui
+          
+          [par défaut : keep]
+
+  -h, --help
+          Afficher l'aide (voir un résumé avec '-h')
+=== mj sessions -h (exit 0) ===
+Lister les sessions que détient le démon
+
+Utilisation : mj sessions [OPTIONS]
+
+Options :
+  -i, --instance <NAME>    Isoler la configuration, la base de données, le démon et les journaux sous `instances/<name>`. C'est un autre monde `mj`, et non un profil de harness ; les `MJ_CONFIG_DIR`/`MJ_DATA_DIR` explicites restent prioritaires [env : MJ_INSTANCE=]
+      --session <SESSION>  Afficher une session, y compris la façon dont son dernier tour s'est terminé
+      --all                Inclure les sous-agents en plus des sessions de premier niveau
+      --no-splash          Démarrer le tableau de bord sans l'écran d'accueil animé, par exemple sur une connexion distante lente [env : MJ_NO_SPLASH=]
+      --target <TARGET>    Lister uniquement les sessions de cette cible, selon le nom que `mj hosts` donne à ses cibles. C'est ainsi que l'on sélectionne les instances d'une flotte
+      --host <HOST>        Lister uniquement les sessions de cette machine, selon le nom que `mj hosts` donne à ses hôtes
+      --json               Afficher la réponse au format JSON plutôt qu'en texte
+      --workspace <NAME>   Espace de travail dans lequel travailler, par son nom. `mj new` et `mj acp` l'exigent. `mj sessions` et `mj events` n'affichent que cet espace de travail lorsqu'il est indiqué, et tous les espaces de travail dans le cas contraire. `mj import`, et `mj resume --history` lorsqu'il importe la session d'un autre outil, y placent la session, et en ont besoin lorsque l'instance compte plus d'un espace de travail
+  -h, --help               Afficher l'aide
+=== mj nosuch (exit 2) ===
+--- standard error ---
+erreur : sous-commande 'nosuch' non reconnue
+
+Utilisation : mj [OPTIONS] [COMMAND]
+
+Pour plus d'informations, essayez '--help'.
+=== mj prompt (exit 2) ===
+--- standard error ---
+erreur : les arguments obligatoires suivants n'ont pas été fournis :
+  --session <SESSION>
+
+Utilisation : mj prompt --session <SESSION> [TEXT]
+
+Pour plus d'informations, essayez '--help'.
+=== mj sessions --workspce (exit 2) ===
+--- standard error ---
+erreur : argument inattendu '--workspce' trouvé
+
+  astuce : un argument similaire existe : '--workspace'
+
+Utilisation : mj sessions --workspace <NAME>
+
+Pour plus d'informations, essayez '--help'.

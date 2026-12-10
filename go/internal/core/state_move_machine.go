@@ -893,10 +893,16 @@ const (
 	RecoveryContinuationExplicitRetry
 )
 
+// CrossTargetMoveCapturesSource identifies source states inventoried and captured
+// during a cross-target Move, including recovery before capture completes.
+func CrossTargetMoveCapturesSource(state SessionState) bool {
+	return state == SessionStateRunning || state == SessionStateDisconnected || state == SessionStateParked
+}
+
 func RecoveryContinuationOf(operation *MoveOperation, sessionState SessionState) RecoveryContinuation {
 	sourceLive := sessionState == SessionStateRunning || sessionState == SessionStateDisconnected
 	switch {
-	case operation.Phase == MovePhaseCapturing && operation.IsActive() && sourceLive && !operation.CancellationRequested:
+	case operation.Phase == MovePhaseCapturing && operation.IsActive() && (sourceLive || (!operation.InPlace && CrossTargetMoveCapturesSource(sessionState))) && !operation.CancellationRequested:
 		return RecoveryContinuationResumeCapture
 	case operation.Phase == MovePhaseCapturing && operation.InPlace && sourceLive && operation.CancellationRequested:
 		return RecoveryContinuationCancelBeforeInterruption

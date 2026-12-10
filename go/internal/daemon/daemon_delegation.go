@@ -1093,8 +1093,8 @@ func completeChild(ctx context.Context, state *RuntimeState, backend *ApiBackend
 // only syncs through the daemon later. Judging the turn from SQLite first
 // would send a bogus `HandbackReminder`, or report the following turn while
 // an offline turn's handback was never stored. `record_subagent_handback`
-// keys each report by its carried turn and never lets a newer turn overwrite
-// an older one.
+// keys each report by its carried turn; the journal owns the report for
+// each turn, including when an older daemon stored a conflicting report.
 func syncChildHandbacksFromView(ctx context.Context, childID string, operational *core.RelayOperationalState) error {
 	var handbacks []core.SubagentHandback
 	if operational != nil {
@@ -1103,13 +1103,27 @@ func syncChildHandbacksFromView(ctx context.Context, childID string, operational
 	if len(handbacks) == 0 {
 		return nil
 	}
-	synced, err := joinBlocking(ctx, func() (int, error) {
-		return store.SyncSubagentHandbacks(childID, handbacks)
+	stored, err := joinBlocking(ctx, func() (map[string]core.SubagentHandback, error) {
+		return store.LoadSubagentTurnHandbacks(childID, handbacks)
 	})
 	if err != nil {
 		return err
 	}
-	slog.Log(ctx, slog.LevelDebug-4, "synced worker-recorded handbacks", "child_session_id", childID, "synced", synced)
+	var changed []core.SubagentHandback
+	for _, kept := range handbacks {
+		old, found := stored[core.CarriedCommand(kept.CommandID)]
+		if !found || old.Message != kept.Message || old.RecordedAtMs != kept.RecordedAtMs {
+			changed = append(changed, kept)
+		}
+	}
+	if len(changed) != 0 {
+		if _, err := joinBlocking(ctx, func() (struct{}, error) {
+			return struct{}{}, store.MirrorSubagentHandbacks(childID, changed)
+		}); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 

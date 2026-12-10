@@ -333,6 +333,7 @@ func (m parkGateModel) Key(s pgState) string { return modelKey(s) }
 func (m parkGateModel) ValueKey(s pgState) any { return s }
 
 func TestParentFactsGateParking(t *testing.T) {
+	t.Parallel()
 	m := parkGateModel{mutant: false}
 	modelAssertAcyclic(t, m)
 	c := modelCheck(m, 0)
@@ -341,6 +342,7 @@ func TestParentFactsGateParking(t *testing.T) {
 }
 
 func TestUndeliveredReportIsIgnoredMutant(t *testing.T) {
+	t.Parallel()
 	m := parkGateModel{mutant: true}
 	c := modelCheck(m, 0)
 	for _, p := range c.model.Properties() {

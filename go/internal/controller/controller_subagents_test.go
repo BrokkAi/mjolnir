@@ -140,6 +140,13 @@ func requireDirectory(t *testing.T, path string) {
 func runPrepareScript(t *testing.T, directory string, excludeIn *string) string {
 	t.Helper()
 	argv := prepareReportDirArgv(directory, excludeIn)
+	// The script runs on the session's POSIX target; here a POSIX shell on
+	// this machine plays it.
+	if argv[0] == "sh" {
+		shell, err := core.POSIXShell()
+		requireNoError(t, err)
+		argv[0] = shell
+	}
 	command := exec.Command(argv[0], argv[1:]...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
@@ -147,7 +154,9 @@ func runPrepareScript(t *testing.T, directory string, excludeIn *string) string 
 	if err := command.Run(); err != nil {
 		t.Fatalf("%v\n%s", err, stderr.String())
 	}
-	return strings.TrimRight(stdout.String(), " \t\n\r")
+	printed, err := core.POSIXShellPathOnHost(strings.TrimRight(stdout.String(), " \t\n\r"))
+	requireNoError(t, err)
+	return printed
 }
 
 // A bare project's report root is inside the project, so the script
@@ -604,9 +613,6 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 	}
 	if owns, known := controller.State.OwnsEnvironment(sup.ChildSessionID); !known || owns {
 		t.Fatalf("owns = %v, known = %v", owns, known)
-	}
-	if controller.State.Sessions.Index(sup.ChildSessionID).Oracle {
-		t.Fatal("the orchestrator may consult an oracle")
 	}
 	if controller.State.Sessions.Index(sup.ChildSessionID).OracleChoice != nil {
 		t.Fatal("the orchestrator has an oracle choice")

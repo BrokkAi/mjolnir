@@ -82,7 +82,7 @@ func actionsPopulatedDashboard() *tui.DashboardState {
 	for _, entry := range [][2]string{{"session-1", "First"}, {"session-2", "Second"}} {
 		id, title := entry[0], entry[1]
 		state.Sessions.Insert(id, core.SessionRecord{
-			Oracle:           true,
+
 			WorkspaceID:      core.DefaultWorkspaceID,
 			ID:               id,
 			Title:            title,

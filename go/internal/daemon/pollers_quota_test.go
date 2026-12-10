@@ -275,7 +275,11 @@ func hangingCodexProfile(t *testing.T, directory, profileID string) (accounts.Qu
 	request.CodexSource = core.CodexQuotaSourceChatGptLogin{}
 	request.SourceHome = directory
 	request.Cwd = directory
-	request.Environment = map[string]string{"PATH": directory + ":/usr/bin:/bin"}
+	// The stand-in's shell finds sleep in the system directories; on Windows
+	// Git's shell, which runs the stand-in there, puts its own tools on PATH.
+	request.Environment = map[string]string{
+		"PATH": strings.Join([]string{directory, "/usr/bin", "/bin"}, string(os.PathListSeparator)),
+	}
 	started := func() int {
 		text, err := os.ReadFile(starts)
 		if err != nil {

@@ -10,7 +10,6 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -61,14 +60,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		if selection.Subagents == nil {
 			selection.Subagents = prepareClonePolicy(retained.Selection.Subagents)
 		}
-		if selection.Oracle == nil {
-			selection.Oracle = retained.Selection.Oracle
-		}
 		if selection.OracleChoice == nil {
 			selection.OracleChoice = prepareCloneChoice(retained.Selection.OracleChoice)
-		}
-		if retained.Selection.Oracle == nil && selection.Oracle != nil && *selection.Oracle == source.Oracle {
-			selection.Oracle = nil
 		}
 		if retained.Selection.OracleChoice == nil && prepareChoiceEqual(selection.OracleChoice, source.OracleChoice) {
 			selection.OracleChoice = nil
@@ -168,8 +161,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		if selection.Subagents == nil {
 			selection.Subagents = prepareClonePolicy(sealed.Subagents)
 		}
-		if selection.Oracle == nil && selection.OracleChoice == nil {
-			selection.Oracle = sealed.Oracle
+		if selection.OracleChoice == nil {
 			selection.OracleChoice = prepareCloneChoice(sealed.OracleChoice)
 		}
 		if !core.MatchesMoveRetrySelection(retained, &selection) {
@@ -199,31 +191,12 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if nonOrchestrator {
 		sourcePolicy := prepareUnwrapOrDefaultPolicy(source.Subagents)
 		unchanged := (selection.Subagents == nil || preparePolicyEqual(*selection.Subagents, sourcePolicy)) &&
-			(selection.Oracle == nil || *selection.Oracle == source.Oracle) &&
 			(selection.OracleChoice == nil || (source.OracleChoice != nil && reflect.DeepEqual(*selection.OracleChoice, *source.OracleChoice)))
 		if !unchanged {
 			return none, core.RefusalPrecondition("sub-agent sessions cannot change delegation or oracle settings")
 		}
 		selection.Subagents = nil
-		selection.Oracle = nil
 		selection.OracleChoice = nil
-	}
-	requestedOracle := source.Oracle
-	if selection.Oracle != nil {
-		requestedOracle = *selection.Oracle
-	}
-	explicitOracle := (selection.Oracle != nil && *selection.Oracle) || selection.OracleChoice != nil
-	if requestedOracle && explicitOracle {
-		choice := selection.OracleChoice
-		if choice == nil {
-			choice = source.OracleChoice
-		}
-		if (choice == nil || strings.TrimSpace(choice.Model) == "") && !c.Config.Subagents.OracleConfigured() {
-			off := false
-			selection.Oracle = &off
-			selection.OracleChoice = nil
-			executor.NotifyNotice(core.OracleUnavailableNotice)
-		}
 	}
 	policy := moveSubagentPolicy(source, &selection)
 	// An unchanged delegation policy on the same target mode has already
@@ -296,7 +269,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err != nil {
 		return none, err
 	}
-	if !(!isSubagent || (inPlace && targetID == source.TargetTemplateID)) {
+	standaloneOrchestrator := subagentRecord != nil && subagentRecord.Orchestrator && ownsEnvironmentKnown(&c.State, source.ID)
+	if isSubagent && !standaloneOrchestrator && !(inPlace && targetID == source.TargetTemplateID) {
 		detail := "environment unavailable"
 		if targetID != source.TargetTemplateID {
 			detail = "target changed"
@@ -457,7 +431,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	var suspendPreflight *core.SuspendPreflight
 	var skipKeepSizes []core.SkipKeepSize
 	if !keepsWorkspace &&
-		(source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected) &&
+		core.CrossTargetMoveCapturesSource(source.State) &&
 		source.Target != nil {
 		keep, err := c.moveKeepSelection(source, &selection, executor)
 		var preflight core.SuspendPreflight
@@ -643,7 +617,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		checked.StopsSubagents = prepared.StopsSubagents
 		source := *c.State.Sessions.Index(id)
 		if !checked.InPlace && !checked.SourceUnavailable && source.Target != nil &&
-			(source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected) {
+			core.CrossTargetMoveCapturesSource(source.State) {
 			if checked.SuspendPreflight == nil {
 				return none, errors.New("Move could not inventory the source checkout; restore access and prepare Move again")
 			}
@@ -749,7 +723,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		operation.CaptureContainerSettings(&source)
 		core.MoveMachineStep(&operation, core.MoveMachineEventAccepted(&checked, request.AcknowledgeInterruption))
-		if err := store.AcceptMoveOperation(&operation); err != nil {
+		if err := store.AcceptMoveOperation(&operation, retry == nil); err != nil {
 			return none, err
 		}
 		onAccepted()

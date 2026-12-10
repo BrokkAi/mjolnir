@@ -3982,26 +3982,28 @@ func (p ImagePullPolicy) AtLaunch(image string) ImagePullPolicy {
 	return p.Resolve(image)
 }
 
-// Describe is what this policy does to image, in the words a settings screen
+// Describe is DescribeIn in this process's language.
+func (p ImagePullPolicy) Describe(image string) string { return p.DescribeIn(l10n.Current(), image) }
+
+// DescribeIn is what this policy does to image, in the words a settings screen
 // can show. Auto is derived rather than an alias, so it names the launch
 // behavior and the background refresh it implies, from the same image
-// reading Resolve uses. It is in the interface's language; only settings
-// show it.
-func (p ImagePullPolicy) Describe(image string) string {
+// reading Resolve uses. It is in l's language; only settings show it.
+func (p ImagePullPolicy) DescribeIn(l l10n.Localizer, image string) string {
 	switch p {
 	case ImagePullPolicyAlways:
-		return l10n.T("Pull every launch")
+		return l.T("Pull every launch")
 	case ImagePullPolicyNewer:
-		return l10n.T("Pull when the registry is newer")
+		return l.T("Pull when the registry is newer")
 	case ImagePullPolicyMissing:
-		return l10n.T("Pull only if missing")
+		return l.T("Pull only if missing")
 	case ImagePullPolicyNever:
-		return l10n.T("Never pull")
+		return l.T("Never pull")
 	case ImagePullPolicyAuto, "": // the zero value is Rust's default, Auto
 		if p.Resolve(image) == ImagePullPolicyNewer {
-			return l10n.T("Pull if missing at launch; refresh :latest in background")
+			return l.T("Pull if missing at launch; refresh :latest in background")
 		}
-		return l10n.T("Pull if missing")
+		return l.T("Pull if missing")
 	}
 	panic(fmt.Sprintf("unclassified image pull policy %v", p))
 }

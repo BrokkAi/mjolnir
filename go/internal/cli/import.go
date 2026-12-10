@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
@@ -86,9 +87,10 @@ type nativeImportArgs struct {
 func (args *importArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
 	for _, harness := range []struct {
-		name, about string
-		kind        core.HarnessKind
-		aliases     []string
+		name    string
+		about   l10n.Text
+		kind    core.HarnessKind
+		aliases []string
 	}{
 		{"claude", "Import a session created by vanilla Claude Code", core.HarnessKindClaude, nil},
 		{"codex", "Import a session created by vanilla Codex", core.HarnessKindCodex, nil},

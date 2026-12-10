@@ -4,7 +4,6 @@ package targets
 
 import (
 	"context"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -29,9 +28,6 @@ func TestFirstThenRepeatedSignalTransitionsToForce(t *testing.T) {
 }
 
 func TestSuppressedInterruptDoesNotAdvanceShutdown(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only, as in Rust")
-	}
 	interruptSuppressionTestLock.Lock()
 	defer interruptSuppressionTestLock.Unlock()
 	coordinator := terminationTestCoordinator()

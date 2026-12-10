@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -160,9 +159,6 @@ func TestCommandFailureDoesNotReplaceExistingPair(t *testing.T) {
 }
 
 func TestPersistedPrivateKeyIsOwnerOnly(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only, as in Rust")
-	}
 	directory := t.TempDir()
 	executor := newTailscaleFakeExecutor([]core.CommandOutput{
 		tailscaleOutput(0, `{"BackendState":"Running","CertDomains":["host.ts.net"]}`, ""),

@@ -22,7 +22,7 @@ func FileSHA256(path string) (string, error) {
 	}
 	defer file.Close()
 	digest := sha256.New()
-	if _, err := io.CopyBuffer(digest, file, make([]byte, 1024*1024)); err != nil {
+	if _, err := io.Copy(digest, file); err != nil {
 		return "", fmt.Errorf("hash file %s: %w", path, err)
 	}
 	return LowerHex(digest.Sum(nil)), nil

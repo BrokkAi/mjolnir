@@ -142,19 +142,13 @@ func TestAskOracleRefusesAChildAndASessionWithoutAnOracle(t *testing.T) {
 	if !child.IsError || !strings.Contains(child.Message, "workspace owners") {
 		t.Fatalf("child = %#v", child)
 	}
-	for _, spec := range []struct{ oracle, choice bool }{{false, true}, {true, false}} {
-		primary := apiParentRecord("parent-1", "parent")
-		primary.Oracle = spec.oracle
-		if spec.choice {
-			primary.OracleChoice = &core.SubagentChoice{Model: "luna"}
-		}
-		exports.mu.Lock()
-		exports.records["parent-1"] = primary
-		exports.mu.Unlock()
-		answer := call("parent-1", askOracleRequest("p", "Help?"))
-		if !answer.IsError || !strings.Contains(answer.Message, "The oracle is not configured for this session.") {
-			t.Fatalf("answer = %#v", answer)
-		}
+	primary := apiParentRecord("parent-1", "parent")
+	exports.mu.Lock()
+	exports.records["parent-1"] = primary
+	exports.mu.Unlock()
+	answer := call("parent-1", askOracleRequest("p", "Help?"))
+	if !answer.IsError || !strings.Contains(answer.Message, "The oracle is not configured for this session.") {
+		t.Fatalf("answer = %#v", answer)
 	}
 	if len(exports.captured()) != 0 {
 		t.Fatal("oracle was started")

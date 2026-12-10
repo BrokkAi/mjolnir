@@ -310,11 +310,12 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		return nil, errors.New("missing quota completion")
 	}
 	type sessionFacts struct {
-		profileID  string
-		profile    core.HarnessProfile
-		child      bool
-		ownedChild bool
-		handedBack bool
+		profileID         string
+		profile           core.HarnessProfile
+		child             bool
+		ownedChild        bool
+		handedBack        bool
+		checkStoredReport bool
 	}
 	facts, err := func() (sessionFacts, error) {
 		owner := state.owner()
@@ -331,20 +332,26 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		_, child := current.State.Subagents.Get(id)
 		owns, known := current.State.OwnsEnvironment(id)
 		handedBack := false
+		checkStoredReport := false
 		if committed := owner.committed(); committed != nil {
-			if report, reported := committed.SubagentReports.Get(id); reported && report.Handback != nil {
-				handedBack = report.Handback.Answers(turn.Key)
+			if store.SubagentReportRetained(committed.State.Sessions.GetShared(id)) {
+				if report, reported := committed.SubagentReports.Get(id); reported && report.Handback != nil {
+					handedBack = report.Handback.Answers(turn.Key)
+				}
+			} else if child {
+				checkStoredReport = true
 			}
 		}
 		handedBack = handedBack || slices.ContainsFunc(snapshot.Operational.Get().RecordedHandbacks, func(handback core.SubagentHandback) bool {
 			return handback.Answers(turn.Key)
 		})
 		return sessionFacts{
-			profileID:  session.LastProfile,
-			profile:    profile,
-			child:      child,
-			ownedChild: known && owns && child,
-			handedBack: handedBack,
+			profileID:         session.LastProfile,
+			profile:           profile,
+			child:             child,
+			ownedChild:        known && owns && child,
+			handedBack:        handedBack,
+			checkStoredReport: checkStoredReport && !handedBack,
 		}, nil
 	}()
 	if err != nil {
@@ -356,14 +363,34 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			turnProfile    string
 			currentProfile string
 			found          bool
+			handedBack     bool
+			deleted        bool
 		}
 		read, err := spawnBlockingJoin(ctx, "load quota turn profile", func() (provenance, error) {
 			turnProfile, currentProfile, found, err := store.LoadSessionTurnProfileCurrent(id, turn.Key)
-			return provenance{turnProfile, currentProfile, found}, err
+			if err != nil {
+				return provenance{}, err
+			}
+			storedHandback := false
+			if facts.checkStoredReport {
+				record, report, err := store.LoadSubagentWithReport(id)
+				if err != nil {
+					return provenance{}, err
+				}
+				if record == nil {
+					return provenance{deleted: true}, nil
+				}
+				storedHandback = report.Handback != nil && report.Handback.Answers(turn.Key)
+			}
+			return provenance{turnProfile, currentProfile, found, storedHandback, false}, nil
 		})
 		if err != nil {
 			return nil, err
 		}
+		if read.deleted {
+			return planObsolete{}, nil
+		}
+		handedBack = handedBack || read.handedBack
 		if read.found && read.turnProfile != read.currentProfile {
 			slog.Info("quota recovery assessment is obsolete after profile change", "session", id,
 				"turn_profile", read.turnProfile, "current_profile", read.currentProfile)

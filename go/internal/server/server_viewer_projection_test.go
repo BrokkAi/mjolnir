@@ -230,6 +230,28 @@ func TestAParentListsItsReviewersApartFromItsOtherChildren(t *testing.T) {
 	if string(encoded) != `["reviewer"]` {
 		t.Fatalf("reviewer_session_ids = %s, want [\"reviewer\"]", encoded)
 	}
+
+	// Summary rows carry `notifications_ignored` so muted suspended sessions
+	// reconcile cleanly across clients without fetching detail rows.
+	muted := stopped
+	mutedParent := *stopped.Sessions.GetShared("session-1")
+	mutedParent.NotificationsIgnored = true
+	muted.Sessions = stopped.Sessions
+	muted.Sessions.Insert("session-1", mutedParent)
+	mutedSnapshot := ViewerSnapshotFromConfigState(&config, &muted, 2)
+	mutedWire, err := WireRowOf(row(&mutedSnapshot, "session-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail, _ := mutedWire.Row.Get("detail"); detail != false {
+		t.Fatalf("muted detail = %v, want false", detail)
+	}
+	if ignored, _ := mutedWire.Row.Get("notifications_ignored"); ignored != true {
+		t.Fatalf("muted summary notifications_ignored = %v, want true", ignored)
+	}
+	if _, present := wire.Row.Get("notifications_ignored"); present {
+		t.Fatal("unmuted summary should omit notifications_ignored")
+	}
 }
 
 func TestPublicSnapshotExposesOnlyReviewStatusConfiguration(t *testing.T) {

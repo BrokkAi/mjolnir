@@ -732,7 +732,7 @@ func TestOperatorBackDecisionReconciliation(t *testing.T) {
 func TestDecisionResponseMustFitTheWorkerMailboxBudget(t *testing.T) {
 	for _, kind := range []core.DecisionResponseKind{core.DecisionResponseKindNote, core.DecisionResponseKindOption} {
 		t.Run(string(kind), func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "db.sqlite")
+			path := dtSeededDatabase(t, "db.sqlite")
 			r := session("lead", "project")
 			if err := SaveSessionTo(path, &r); err != nil {
 				t.Fatal(err)

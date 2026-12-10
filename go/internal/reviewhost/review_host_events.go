@@ -977,9 +977,17 @@ func (s *ReviewSlot) TakeRetryDelay() time.Duration {
 	return delay
 }
 
+func (s *HostState) initialRetryDelay() time.Duration {
+	if s.retryDelay != 0 {
+		return s.retryDelay
+	}
+	return time.Second
+}
+
 // HostState is everything the host's task owns. Only the host loop goroutine
 // reads or writes it.
 type HostState struct {
+	retryDelay  time.Duration
 	Control     sessionruntime.SessionManagerControl
 	Config      ReviewConfigSource
 	Environment ReviewEnvironment

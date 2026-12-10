@@ -3,8 +3,6 @@
 // live syncs that a session actor schedules, finalizes and replays across
 // leases.
 
-//go:build unix
-
 package sessionruntime
 
 import (
@@ -13,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -334,19 +331,12 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	proxy := `import os,select,socket,sys
-s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1])
-while True:
-    ready,_,_=select.select([0,s],[],[])
-    for source in ready:
-        data=os.read(0,65536) if source==0 else s.recv(65536)
-        if not data: sys.exit(0)
-        if source==0: s.sendall(data)
-        else:
-            while data:
-                n=os.write(1,data);data=data[n:]
-`
-	spec := core.NewCommandSpec("python3", []string{"-u", "-c", proxy, filepath.Join(root, "control.sock")})
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := core.NewCommandSpec(executable, []string{"-test.run=^TestLiveSyncProxyHelper$"})
+	spec.Env["MJ_TEST_LIVE_SYNC_PROXY"] = filepath.Join(root, "control.sock")
 	target := sessiontypes.RelaySessionTarget{SessionID: SessionID, Spec: spec}
 	slot := &core.ProjectMemorySyncSlot{}
 	started := make(chan struct{}, 1)
@@ -506,7 +496,7 @@ while True:
 	}
 	// Half-close a real socket and wait for the worker to close its end. The
 	// worker closes it after dropping the prepared sync and releasing its permit.
-	stream, err := net.Dial("unix", filepath.Join(root, "control.sock"))
+	stream, err := core.ConnectLocalStream(filepath.Join(root, "control.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +548,7 @@ while True:
 	if _, err := stream.Write(append(disconnecting, '\n')); err != nil {
 		t.Fatal(err)
 	}
-	if err := stream.(*net.UnixConn).CloseWrite(); err != nil {
+	if err := stream.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.ReadAll(reader); err != nil {
@@ -831,4 +821,22 @@ while True:
 		t.Fatal("the attach sync carried no Git pack")
 	}
 	actor.retire(t)
+}
+
+// TestLiveSyncProxyHelper bridges the client subprocess to the worker's local stream.
+func TestLiveSyncProxyHelper(t *testing.T) {
+	path := os.Getenv("MJ_TEST_LIVE_SYNC_PROXY")
+	if path == "" {
+		return
+	}
+	stream, err := core.ConnectLocalStream(path)
+	if err != nil {
+		os.Exit(1)
+	}
+	go func() { _, _ = io.Copy(stream, os.Stdin); _ = stream.(interface{ CloseWrite() error }).CloseWrite() }()
+	_, err = io.Copy(os.Stdout, stream)
+	if err != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
 }

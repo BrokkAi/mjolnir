@@ -55,7 +55,6 @@ func TestSession(id, bundle string) core.SessionRecord {
 	acpSessionTitle := "Agent title"
 	lastCheckpointError := "temporary recovery failure"
 	return core.SessionRecord{
-		Oracle:             true,
 		WorkspaceID:        core.DefaultWorkspaceID,
 		ID:                 id,
 		Title:              "test session",

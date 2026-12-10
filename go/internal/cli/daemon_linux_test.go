@@ -328,14 +328,19 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 		t.Fatalf("the service lacks OOMPolicy=continue: %q", args)
 	}
 	// The environment arguments Rust builds for a restored login: every name
-	// of the login environment plus the client's MJ_CONFIG_DIR, MJ_DATA_DIR
-	// and MJ_INSTANCE and the selected runtime and bus, in key order; the
-	// only removal is MJ_INSTANCE when it is not set.
+	// of the login environment plus the client's MJ_CONFIG_DIR, MJ_DATA_DIR,
+	// MJ_INSTANCE, and MJ_DAEMON_PPROF_ADDR (when nonempty) and the selected
+	// runtime and bus, in key order; MJ_INSTANCE and MJ_DAEMON_PPROF_ADDR are
+	// explicitly unset when absent.
 	names := slices.Collect(maps.Keys(environment))
 	names = append(names, "MJ_CONFIG_DIR", "MJ_DATA_DIR")
 	_, instanceSet := os.LookupEnv("MJ_INSTANCE")
 	if instanceSet {
 		names = append(names, "MJ_INSTANCE")
+	}
+	names = slices.DeleteFunc(names, func(name string) bool { return name == "MJ_DAEMON_PPROF_ADDR" })
+	if os.Getenv("MJ_DAEMON_PPROF_ADDR") != "" {
+		names = append(names, "MJ_DAEMON_PPROF_ADDR")
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
@@ -347,6 +352,9 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 	}
 	if !instanceSet {
 		wantEnvironment = append(wantEnvironment, "-p", "UnsetEnvironment=MJ_INSTANCE")
+	}
+	if os.Getenv("MJ_DAEMON_PPROF_ADDR") == "" {
+		wantEnvironment = append(wantEnvironment, "-p", "UnsetEnvironment=MJ_DAEMON_PPROF_ADDR")
 	}
 	start := slices.Index(args, "Type=exec")
 	end := slices.Index(args, "--working-directory="+waiter.Dir)

@@ -46,7 +46,6 @@ The first review item.
 The second item arrives in the same acknowledgment.
 23: Mailbox events:
   - Review comment on your PR #4623 by gina: A late review note arrives mid-turn.
-25: Responding after delivery.
 27: Not shown because you were away: Claude Code requests permission: touch afk-created.txt
 28: Mailbox events:
   - Told the agent you are back

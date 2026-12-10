@@ -622,31 +622,16 @@ func queryStoredTranscriptItems(connection Queryer, sessionID string, query stri
 		return nil, err
 	}
 	defer rows.Close()
-	type stored struct {
-		item core.TranscriptItem
-		body string
-	}
-	var bodies []stored
+	items := []*core.TranscriptItem{}
 	for rows.Next() {
-		var row stored
-		if err := rows.Scan(&row.item.StableID, &row.item.Position, &row.item.LatestContentEventOrdinal,
-			&row.item.CreatedAtMs, &row.item.LastChangedAtMs, &row.body); err != nil {
-			return nil, err
-		}
-		bodies = append(bodies, row)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	items := make([]*core.TranscriptItem, 0, len(bodies))
-	for i := range bodies {
-		body, err := decodeTranscriptBody(bodies[i].body, sessionID)
+		item, err := scanStoredTranscriptItem(rows.Scan, sessionID)
 		if err != nil {
 			return nil, err
 		}
-		item := bodies[i].item
-		item.Body = body
-		items = append(items, &item)
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return items, nil
 }
@@ -3818,7 +3803,12 @@ func projectedTurnSummaries(connection Queryer, sessionID string) ([]projectedTu
 
 func turnHandbacks(connection Queryer, sessionID string) (map[string]core.SubagentHandback, error) {
 	reports := map[string]core.SubagentHandback{}
-	rows, err := connection.Query("SELECT root_command_id,message,recorded_at_ms FROM subagent_turn_handbacks WHERE session_id=?1", sessionID)
+	rows, err := connection.Query(`SELECT command_id,message,recorded_at_ms FROM (
+		SELECT root_command_id AS command_id,message,recorded_at_ms,0 AS priority FROM subagent_turn_handbacks WHERE session_id=?1
+		UNION ALL
+		SELECT handback_command_id,handback_message,handback_recorded_at_ms,1 FROM subagent_handbacks
+		WHERE child_session_id=?1 AND handback_command_id IS NOT NULL AND handback_message IS NOT NULL AND handback_recorded_at_ms IS NOT NULL
+	) ORDER BY priority`, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -3828,23 +3818,13 @@ func turnHandbacks(connection Queryer, sessionID string) (map[string]core.Subage
 		if err := rows.Scan(&handback.CommandID, &handback.Message, &handback.RecordedAtMs); err != nil {
 			return nil, err
 		}
-		reports[handback.CommandID] = handback
+		root := core.CarriedCommand(handback.CommandID)
+		if _, exists := reports[root]; !exists {
+			reports[root] = handback
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
-	}
-	var old core.SubagentHandback
-	err = connection.QueryRow("SELECT handback_command_id,handback_message,handback_recorded_at_ms FROM subagent_handbacks WHERE child_session_id=?1 AND handback_command_id IS NOT NULL AND handback_message IS NOT NULL AND handback_recorded_at_ms IS NOT NULL", sessionID).
-		Scan(&old.CommandID, &old.Message, &old.RecordedAtMs)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-	case err != nil:
-		return nil, err
-	default:
-		root := core.CarriedCommand(old.CommandID)
-		if _, ok := reports[root]; !ok {
-			reports[root] = old
-		}
 	}
 	return reports, nil
 }

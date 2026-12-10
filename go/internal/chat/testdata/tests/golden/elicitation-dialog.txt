@@ -640,7 +640,7 @@ display fields=3
 
 === unanswered warning keeps the same three actions (100x20) ===
 ╭ × Unanswered questions ──────────────────────────────────────────────────────────────────────────╮
-│Submit with 1 unanswered questions?                                                               │
+│Submit with 1 unanswered question?                                                                │
 │                                                                                                  │
 │1. Question 1                                                                                     │
 │                                                                                                  │
@@ -662,7 +662,7 @@ display fields=3
 
 === cancel remains available from the unanswered warning (100x20) ===
 ╭ × Unanswered questions ──────────────────────────────────────────────────────────────────────────╮
-│Submit with 1 unanswered questions?                                                               │
+│Submit with 1 unanswered question?                                                                │
 │                                                                                                  │
 │1. Question 1                                                                                     │
 │                                                                                                  │

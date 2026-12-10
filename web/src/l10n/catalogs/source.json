@@ -2330,6 +2330,12 @@
         "web/src/features/conversation/dictation.ts"
       ]
     },
+    "Could not update notifications: %s": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Coverage": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
@@ -2539,11 +2545,6 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
-    "Disabled": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
     "Discard": {
       "in": [
         "web/src/features/settings/SettingsView.tsx"
@@ -2587,7 +2588,8 @@
     "Dismiss": {
       "in": [
         "web/src/components/shell/ToastContainer.tsx",
-        "web/src/features/notifications/DecisionCardItem.tsx"
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Dismiss error": {
@@ -2613,6 +2615,11 @@
     "Dismiss notification prompt": {
       "in": [
         "web/src/features/push/PushBanner.tsx"
+      ]
+    },
+    "Dismissing…": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Draft not saved — will retry when online": {
@@ -2660,17 +2667,6 @@
     "Enable plan mode": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
-      ]
-    },
-    "Enable the oracle tool": {
-      "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
-    "Enabled": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Enabled on this device": {
@@ -3776,6 +3772,19 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Mute": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Muted": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
     "Name": {
       "in": [
         "desktop/src/app/Pages.tsx",
@@ -4344,25 +4353,7 @@
     },
     "Oracle": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/targets/TargetsView.tsx"
-      ]
-    },
-    "Oracle effort": {
-      "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
-    "Oracle model": {
-      "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
-    "Oracle preference": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Oracles": {
@@ -4566,7 +4557,6 @@
     },
     "Profile default": {
       "in": [
-        "web/src/features/move/MoveView.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/resume/WikiPanel.tsx"
       ]
@@ -4667,7 +4657,7 @@
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
         "web/src/features/elicitation/ElicitationDock.tsx",
-        "web/src/features/notifications/InlineElicitationCard.tsx"
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Queue choice locked to %s: the previous destination already admitted it.": {
@@ -5273,6 +5263,11 @@
     "Save container settings": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Saving…": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Search": {
@@ -6247,11 +6242,6 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
-    "The target does not advertise an oracle; the choice is left to the profile.": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
     "The target image is not cached yet.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -6339,6 +6329,11 @@
     "This message is truncated.": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "This notification cannot be dismissed.": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "This parent session is no longer available.": {
@@ -6751,6 +6746,13 @@
         "web/src/features/auth/LoginView.tsx"
       ]
     },
+    "Unmute": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
     "Unpublished commits and uncommitted local changes are excluded from the isolated workspace; only commits reachable from the published remote are used.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -6856,11 +6858,6 @@
       ]
     },
     "Use the launch default": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
-    "Use the selected provider's default": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
       ]

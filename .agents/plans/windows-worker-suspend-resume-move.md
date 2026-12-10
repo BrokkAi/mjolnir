@@ -1,0 +1,178 @@
+# Checkpoint, suspend and resume sessions on Windows workers
+
+This ExecPlan is a living document. The sections `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` must be kept up to date as work proceeds. It is maintained in accordance with `.agents/PLANS.md` at the repository root. It implements the checkpoint and suspend/resume part of GitHub issue #1795; Move and recovery onto another host follow in a separate plan (see Decision Log).
+
+
+## Purpose / Big Picture
+
+Mjolnir keeps a live copy (a "checkpoint mirror") of every session's checkout and agent state, so that a session can be suspended and resumed later, moved to another computer, or recovered after its computer is lost. Sessions on a Windows computer reached over SSH (an SSH target with `os = "windows"`) refuse all of this today: `mj suspend`, resume, `mj move` and checkpointing all fail with a "not supported on Windows targets" refusal, so the only way to stop such a session is to destroy it.
+
+After this plan, a Windows session keeps a live checkpoint mirror like any other session, and can be suspended and resumed on the same Windows computer with its conversation and checkout intact. A move or resume between Windows and a Linux or macOS computer keeps refusing, with a clear notice naming issue #1957. To see it working: in a Windows session, make an uncommitted edit, run `mj suspend <session>`, confirm the worker process is gone, resume, and send a prompt that asks about the earlier conversation; the agent remembers it and the edit is still in the checkout.
+
+
+## Progress
+
+- [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/4f6d9df8b86e711e8d817cf586085b72/recon.md`, not checked in); cross-OS follow-up filed as #1957; plan written.
+- [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/27342692a3c8d865007f67dad37256ce/findings.md` of that session's clone) and reconnaissance of #1791 (`.mj/agents/a22b64e458b0ee714ce7ec4d80a97315/recon.md`). Move and recovery split out.
+- [x] (2026-12-11) Milestone 1: capture and real-worker live-sync tests ported and passed natively on Windows; SQLite and large-append tests passed.
+- [ ] Milestone 2: live check pending managed-harness Milestone 2; running checkpoints (mirror publication) enabled for Windows sessions, including the raw launch record; live proof (after the managed-harness track's Milestone 2 is on `master`).
+- [ ] Milestone 3: live checks pending managed-harness Milestone 2; suspend and in-place resume on the same Windows target, keeping the user's checkout; native harness state checked against real Claude Code and Codex; daemon-restart and failed-launch-retry cases; cross-OS refusal reworded; crossed Claude-to-Codex resume and Windows Move refusal tests pending.
+
+
+## Surprises & Discoveries
+
+- Observation: the worker's live-capture code is already compiled for Windows. Its file name contains `unix`, but Go reads only a final `_<GOOS>` or `_<GOOS>_<GOARCH>` suffix as a build constraint, so `worker_runtime_unix_live_sync.go` has none.
+  Evidence: `go/internal/worker/worker_runtime_unix_live_sync.go` has no `//go:build` line; its prepare, read and release handlers (around `go/internal/worker/worker_runtime_unix.go:4282`) contain no Windows refusal.
+- Observation: most checkpoint tests already pass natively on Windows. `go/internal/checkpoint/snapshot_test.go` and `live_sync_test.go` have no build constraint, and foundev's comments on #1942 report all 304 checkpoint tests passing on the Windows lane. What is still Unix-only is `go/internal/worker/worker_runtime_unix_live_sync_test.go` (constraint at line 3) and `go/internal/sessionruntime/worker_client_live_sync_real_worker_test.go` (line 6).
+- Observation: Move of a Windows session has no existing path. For a checkout attached on an SSH host (every Windows session), the client resolves a Move to in-place (the directory must already exist on the destination; `go/internal/client/target.go:103-129`, `go/internal/controller/controller_move_session_settle.go:523-529`) or to a daemon decision that Move refuses (settle :513-518); converting to a managed workspace is offered only when the previous target was local, and a managed workspace on a Windows target is refused (`go/internal/targets/targets_provision.go:139`, issue #1791).
+- Observation: `restoreTargetPath` treats only a leading `/` as absolute and prefixes everything else with `~/` (`go/internal/controller/controller_resume_restore.go:345-355`), so a Windows path `C:\...` would become `~/C:\...`.
+- Observation: Windows skips deleting the raw launch record (`go/internal/controller/controller_lifecycle.go:4221` and `4245-4249`, called at 3744 and 4185) because the launch never wrote one; enabling the record without fixing this leaks records.
+
+
+## Decision Log
+
+- Decision: refuse all Move operations with a Windows endpoint, including same-target and Windows-to-Windows, before state changes; explain that same-target suspend/resume is supported. Move still uses POSIX commands.
+  Date/Author: 2026-12-11, parent after advisor review.
+- Decision: resume under a different profile or harness is in scope. Trace and port cross-harness target operations, and validate Claude-to-Codex resume with checkout edits. If disproportionately large, report scope to parent before implementing.
+  Date/Author: 2026-12-11, parent after advisor review.
+
+- Decision: use the Windows volume serial and full 128-bit file ID from the open file as the append-log identity. The former non-Unix implementation supplied no identity, forcing every append to transfer in full.
+  Date/Author: 2026-12-11, implementer.
+
+- Decision: use the one live, incremental checkpoint mechanism that POSIX sessions use (worker capture, bulk relay of changed ranges, daemon publication). Add no quiescing step and no separate full-snapshot path for Windows.
+  Rationale: the repository owner's standing rule for checkpoints is "live, one mechanism, deltas" (`.agents/plans/live-delta-checkpoints.md`).
+  Date/Author: 2026-12-10, parent session.
+- Decision: this plan delivers checkpoints and same-target suspend/resume. Move to another Windows host and recovery onto another host are a separate plan, written after this one's Milestone 3 lands, combined with issue #1791 (managed workspaces and clones on Windows). That plan needs managed-workspace provisioning on Windows, a new resume decision that converts a remotely attached checkout to a managed workspace, and a durable record of each managed target's operating system.
+  Rationale: the advisor's review and the #1791 reconnaissance showed Move has no path without that work, and it touches this plan's files, so it follows this plan rather than running beside it.
+  Date/Author: 2026-12-10, parent session after advisor review.
+- Decision: every path between a Windows host and a POSIX host keeps the existing refusal, reworded so it says what is unsupported, why, and what the user can do instead (for example, resume on a Windows target), and names issue #1957.
+  Rationale: line endings, executable bits, symlinks, names one side cannot represent, and absolute paths inside harness state have not been proven across operating systems; a silent loss of bytes would be worse than a clear refusal.
+  Date/Author: 2026-12-10, parent session.
+- Decision: a Windows session's checkout follows the existing POSIX rules for an "attached" checkout (a session working directly in the user's own directory, `core.CheckoutAttached`). Suspend exports it with the origin-delta raw policy (`go/internal/controller/controller_lifecycle.go` around 1058); in-place resume validates and reuses the existing directory and never restores over it (`go/internal/controller/controller_resume_in_place.go` around 611). Cleanup and rollback never delete an attached checkout.
+  Rationale: Windows sessions are always attached today, and the POSIX rules already protect the user's directory.
+  Date/Author: 2026-12-10, parent session.
+- Decision: the Antigravity workspace URI item of #1942 is out of scope; Antigravity is not supported on Windows workers until issue #1825.
+  Date/Author: 2026-12-10, parent session.
+
+
+## Outcomes & Retrospective
+
+None yet.
+
+
+## Context and Orientation
+
+Read `AGENTS.md` at the repository root first, especially "Control plane and data plane" and the testing rules.
+
+Mjolnir's daemon (`go/internal/daemon`, `go/internal/controller`) owns session records and lifecycle operations (checkpoint, suspend, resume, Move, recovery). Each session's worker (`mj-worker`, `go/internal/worker`) runs on the target and owns the relay journal (its durable log of messages to the daemon) and the capture side of checkpoints. On a Windows target the worker is `hel.exe`, run from `%USERPROFILE%\.local\share\hel\workers\<session>\hel.exe`, launched inside a Windows Job Object and stopped by terminating that job. The session's staged profile home is `...\hel\profiles\<session>` (`go/internal/core/targets.go:5175-5184`, `go/internal/targets/targets_profile_home.go:48-61`).
+
+How checkpoints work today: the session manager (`go/internal/sessionruntime/session_manager_actor.go:135,654-710`) serializes mirror syncs and negotiates the relay version; `session_manager_live_sync_run.go:176-205,254-357` asks the worker to prepare a capture, reads the changed ranges over the bulk relay, materializes and publishes them, then releases the capture. On the worker, `worker_runtime_unix_live_sync.go:68-280,370-427` prepares files and Git state with Go file operations and the local Git (`checkpoint.SystemGit`), not remote shell or `tar`. `go/internal/checkpoint/snapshot.go` around 3659 is the live Git capture; `go/internal/checkpoint/live_sync*` holds the delta engine. The final capture of suspend goes through the same mechanism (`controller_lifecycle.go:745,2196`). An ordinary stopped resume resets the worker root and profile and restores selected artifacts from the mirror (`go/internal/controller/controller_resume_restore.go:190-213, 394-400`); suspend deletes both roots (`go/internal/targets/targets_cleanup.go:149-156`, which already has a Windows cleanup command). The destination worker runs its `restore-checkpoint` command (`go/internal/worker/checkpoint.go:429`), which calls `checkpoint.RestoreCheckpointWithNativeState` (`go/internal/checkpoint/checkpoint_restore.go:89,231,908`).
+
+The risky part of resume is the harness's own state. Claude Code keeps transcripts in a directory named after the working directory, with every non-alphanumeric character replaced (`go/internal/checkpoint/checkpoint_harness_paths.go:267-279`), and restore relocates those names (`checkpoint_restore.go:1365-1376`). Nobody has compared that with what real Claude Code or Codex writes for a `C:\...` working directory.
+
+The Windows refusals and gaps to handle: the central operating-system check in `go/internal/controller/controller.go:899-917`, used by checkpoint export (`controller_checkpoint_mirror_source.go:323`), checkpoint and suspend preflight and execution (`controller_lifecycle.go:1307,1752,1956`), Move prepare and commit (`controller_move_session_prepare.go:31,519`), controller resume (`controller_resume_session.go:172`), daemon suspend (`go/internal/daemon/daemon_close.go:635`) and daemon resume (`go/internal/daemon/daemon_resume.go:345`); the daemon's resume handles a failed first launch before checkpoint resume (`daemon_resume.go:315-339`), and that order must stay. `go/internal/targets/targets_worker_daemon.go:413` refuses clearing relay state and `:500` refuses an in-place root reset on Windows. The raw launch record (a checkpoint baseline) is suppressed for Windows at `go/internal/workerlaunch/worker_launch.go:1080`, and its deletion skipped at `controller_lifecycle.go:4221, 4245-4249`. POSIX commands on the resume path include `restoreTargetPath` (`controller_resume_restore.go:345-355`) and `mkdir -p` (`controller_resume_restore.go:379-389`); find any others by running the path live. A Windows target refuses generic POSIX command builders (`go/internal/core/targets_windows_ssh.go` classifies builder kinds, not programs, so a new worker subcommand needs no change there); that file also provides the Windows direct-command and PowerShell encoded-command builders. `ControlScript.MapScript` (`targets_worker_daemon.go:157-160`) drops a control command's Windows form when it composes a script, so never compose scripts for a Windows target. The worker's subcommands are declared and dispatched in `go/internal/workerbin/cli.go` and `go/internal/workerbin/main.go`.
+
+Windows facts that matter here (from `.agents/plans/native-windows-worker-mvp.md`): raw binary data passes through Windows OpenSSH unchanged, but PowerShell 5.1 reading standard input stalls after about 4 KiB, which is why uploads use `C:\WINDOWS\system32\tar.exe`; `cmd.exe` expands `%VAR%` even inside quotes and limits a command line to 8,191 characters; PowerShell does not stop on a failing native command unless `$LASTEXITCODE` is checked. Prefer streaming through `hel.exe` itself and the existing bulk relay.
+
+The Windows test computer is `jbell@minastirith.lan` (Windows 11 x64, OpenSSH 9.5 with `cmd.exe` as default shell, Git for Windows, no Go).
+
+
+## Parallel work and file ownership
+
+This plan is one of four carried out at the same time by different implementers, each in its own Git worktree: this plan (#1795), `.agents/plans/windows-worker-mjolnir-tools.md` (#1798 and #1796), `.agents/plans/windows-worker-managed-harnesses.md` (#1792), and `.agents/plans/windows-worker-upgrade.md` (#1793).
+
+This plan owns the operating-system check in `go/internal/controller/controller.go` (899-917) and its call sites; `controller_lifecycle.go`; `controller_checkpoint_mirror_source.go`; `controller_resume_*.go`; `go/internal/daemon/daemon_close.go`; `go/internal/daemon/daemon_resume.go`; the relay-clearing and root-reset code in `go/internal/targets/targets_worker_daemon.go` (around 413 and 500); `go/internal/targets/targets_cleanup.go` except borrowed-child cleanup (around 259), which the tools track owns; the live-sync code in `go/internal/worker/worker_runtime_unix_live_sync.go` and `go/internal/checkpoint/live_sync*`; and the raw launch record gate at `go/internal/workerlaunch/worker_launch.go:1080`. `go/internal/workerbin/cli.go` and `main.go` are shared with the upgrade track: add only your own subcommand declarations and dispatch entries. Do not edit `go/internal/checkpoint/snapshot*.go` (including `snapshot_test.go`) or the restore-fidelity code that foundev is changing for #1942; if you find a defect there, describe it in a comment on #1942. The upgrade track owns `go/internal/controller/controller_worker_restart.go` and worker staging; reuse its stop and launch primitives. Do not edit the Windows notice in `go/internal/controller/controller_worktree.go`; the tools track owns it. Leave `controller_move_session*.go` to the later Move plan except where the operating-system check's call sites are.
+
+No fake harness can stand in for a real one on Windows: the only Go fake bridge depends on the host-`PATH` launch that the managed-harness track deletes. Write code and native tests now; run this plan's live checks once that track's Milestone 2 is on `master`. Never install a harness or bridge on `minastirith`'s `PATH`. Merge conflicts in shared files are resolved by whoever pushes second.
+
+
+## Plan of Work
+
+Milestone 1 finishes proving capture on Windows. Port `go/internal/worker/worker_runtime_unix_live_sync_test.go` and `go/internal/sessionruntime/worker_client_live_sync_real_worker_test.go` so they run on Windows: remove each Unix build constraint that exists only because of a fixture, and make the fixture portable. Run them natively, together with the SQLite page-delta and large-append tests in `go/internal/checkpoint/live_sync_test.go` (around 174 and 277), and fix any platform defect they find. If no existing test reads ranges larger than 64 KiB and then a later delta from a real worker capture, add one.
+
+Milestone 2 enables running checkpoints. Narrow the operating-system check so that a Windows source with a Windows (or no) destination passes, and remove the checkpoint refusal at its call sites in `controller_checkpoint_mirror_source.go` and `controller_lifecycle.go`. Find out what the raw launch record (`worker_launch.go:1080`) records and whether a Windows checkpoint baseline needs it; if it does, remove the gate and make its deletion at `controller_lifecycle.go:4221` and `4245-4249` run on Windows too. Prove live that a Windows session's mirror is published and that a later edit produces a delta, not a full copy.
+
+Milestone 3 enables suspend and in-place resume. Remove the suspend and resume refusals (`controller_lifecycle.go`, `controller_resume_session.go`, `daemon_close.go:635`, `daemon_resume.go:345`), keeping the failed-launch retry first. Fix `restoreTargetPath` to use the target-path helpers in `go/internal/core/target_path.go` (a Windows drive or UNC path is absolute; home expansion uses the Windows form), and give `mkdir -p` and every other target-side step on the suspend and resume paths a Windows form: prefer a `hel.exe` subcommand started with the direct-command builder; use the PowerShell builder only for a step no worker executable can do. Make relay clearing and the in-place root reset in `targets_worker_daemon.go` work on Windows if these paths need them. Follow the attached-checkout rules in the Decision Log. Check native harness state: in a live Windows session with real Claude Code, and then with Codex, list the directories each harness writes for the session's `C:\...` working directory, compare them with the names `checkpoint_harness_paths.go` computes and `checkpoint_restore.go` relocates, and fix any mismatch (outside `snapshot*.go`) before claiming resume works. Reword the cross-OS refusal per the Decision Log and add a test that resume between a Windows target and a Linux target refuses, in both directions, before any state changes. Prove it live (Validation).
+
+
+## Concrete Steps
+
+Work in your own worktree, created once from the repository root (no new branch; a detached worktree):
+
+    cd /home/jonathan/Projects/mjolnir/.mj/clones/68dca3b00a2dc2768c9e8bf23a9c0eff
+    git fetch origin
+    git worktree add --detach .mj/worktrees/win-suspend origin/master
+    cd .mj/worktrees/win-suspend
+
+Run every `ssh`, `scp`, `curl`, `gh` and `go test` command outside the restricted sandbox (with escalated permissions). If you cannot escalate, stop and report that to the parent.
+
+Fast checks on Linux, from `go/`:
+
+    scripts/go-dev build ./...
+    scripts/go-dev test ./internal/checkpoint ./internal/controller ./internal/daemon ./internal/worker ./internal/sessionruntime -run '<filter>' -count=1
+    scripts/go-dev vet ./internal/checkpoint ./internal/controller ./internal/daemon ./internal/worker ./internal/sessionruntime ./internal/targets
+    GOOS=windows go vet ./internal/checkpoint ./internal/controller ./internal/daemon ./internal/worker ./internal/sessionruntime ./internal/targets
+    GOOS=darwin go vet ./internal/checkpoint ./internal/controller ./internal/daemon ./internal/worker ./internal/sessionruntime ./internal/targets
+    gofmt -l internal/
+    mise exec -- golangci-lint run ./...
+
+Native Windows tests (no Go on `minastirith`): build one test binary per package, from `go/`:
+
+    GOOS=windows GOARCH=amd64 go test -c -o bin/wintest/worker.test.exe ./internal/worker
+    GOOS=windows GOARCH=amd64 go test -c -o bin/wintest/sessionruntime.test.exe ./internal/sessionruntime
+    GOOS=windows GOARCH=amd64 go test -c -o bin/wintest/checkpoint.test.exe ./internal/checkpoint
+    ssh jbell@minastirith.lan "mkdir %TEMP%\mj-win-suspend-1"
+    scp bin/wintest/*.test.exe jbell@minastirith.lan:AppData/Local/Temp/mj-win-suspend-1/
+    ssh jbell@minastirith.lan "cd /d %TEMP%\mj-win-suspend-1 && worker.test.exe -test.run \"LiveSync\" -test.v -test.count=1"
+
+Copy each package's `testdata` directory too when it has one, and run each binary with a filter naming the tests you mean (for the checkpoint package, include the SQLite page-delta and large-append tests). Check that each filter ran tests. Delete the scratch directory afterward.
+
+A Windows worker for live tests:
+
+    cd go
+    scripts/build.sh
+    GOOS=windows GOARCH=amd64 MJ_GO_PACKAGES=./cmd/mj-worker MJ_GO_OUTPUT="$PWD/bin/windows" scripts/build.sh
+    cp bin/windows/mj-worker.exe bin/mj-worker-x86_64-pc-windows-msvc.exe
+
+(the daemon looks for `mj-worker-<triple>.exe` beside `mj`; `go/internal/workerstaging/worker_binary_binary_source.go:163-170`). Use an isolated instance named `win-suspend` for every live command, with the session shell's overrides cleared:
+
+    env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance win-suspend ...
+
+Add a bare SSH target for `jbell@minastirith.lan` with `os = "windows"` to that instance's `config.toml` (keys in `go/internal/core/config_targets.go`; `.agents/plans/native-windows-worker-mvp.md` Milestone 4 shows the target used before), and, for the cross-OS refusal test, a Linux target (localhost). Use a scratch Git repository under `%TEMP%` with a local bare repository as its `origin`. Use the user's real profile names for Claude and Codex; never create a second profile name pointing at an existing login. Stop the instance's daemon when done and confirm its process exited.
+
+Other tracks use `minastirith` at the same time with their own instance names. Never delete anything under `%USERPROFILE%\.local\share\hel` by hand; remove your sessions with `mj destroy`.
+
+Commit each milestone in the worktree when its checks pass, then call `request_review` for the worktree root. Fix findings you agree are real. If you believe a finding should be declined, send the parent your reason and wait for its decision before calling `override_review`. After a clean review, push with `git push origin HEAD:master`. If the push is rejected, run `git fetch origin && git merge origin/master`. A merge without conflicts may be pushed after you rebuild and rerun your focused tests; a merge in which you resolved conflicts or edited anything needs `request_review` again before the push hook accepts it. Never rebase and never skip hooks. After a push that changes Windows code, dispatch the native lane: `gh workflow run go-windows.yml --ref master -f isolate="./internal/checkpoint ./internal/worker ./internal/sessionruntime ./internal/controller"`. If three review rounds in a row are not clean, stop and report to the parent; do not request a fourth. Update this plan's living sections in the same commits as the work they describe.
+
+Interface text: refusal and notice strings the daemon writes stay plain English strings for now (daemon-written text is not yet translated; `.agents/plans/interface-languages.md` Milestone 6). Anything you add to the TUI, CLI or web viewer must use `l10n` as `AGENTS.md` "Interface text" describes, with every catalog filled in the same commit.
+
+
+## Validation and Acceptance
+
+Milestone 1 is accepted when the ported worker and session-runtime live-sync tests and the named checkpoint tests pass natively on `minastirith`.
+
+Milestone 2 is accepted when, in a live Windows session in `win-suspend` running the managed harness, the daemon publishes a mirror (the session's checkpoint status shows a recent sync) and a one-line edit afterward produces a sync that transfers only changed ranges (the daemon log reports the sizes).
+
+Milestone 3 is accepted with this live run, once with Claude Code and once with Codex: in a Windows session, send "Remember the word PELICAN", make an uncommitted edit to a tracked file, run `mj --instance win-suspend suspend <session>`, and confirm no `hel.exe` for that session remains (`tasklist /fi "imagename eq hel.exe"`); edit an unrelated file in the checkout by hand; restart the isolated daemon; resume the session; ask "What word did I ask you to remember?" and get PELICAN; confirm both edits are present and nothing else in the checkout changed (`git status` and a byte comparison of the edited files). Also confirm a resume whose first launch is made to fail (for example by making the worker executable temporarily unreadable) is retried and succeeds, and that resume between the Windows target and the Linux target is refused in both directions with the reworded message, before any state changes. Record the harness-state comparison in Artifacts and Notes.
+
+
+## Idempotence and Recovery
+
+Live tests use only the isolated instance and scratch directories under `%TEMP%`, which can be deleted and recreated. If a session is left broken, destroy it with `mj --instance win-suspend destroy <id>`. A scratch repository's `origin` is a local bare repository, so no push leaves the Windows computer. Stop the isolated daemon at the end.
+
+
+## Artifacts and Notes
+
+- Native minastirith: `TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles`, `TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging`, `TestLiveSyncSqlitePageDeltaReconstructsALiveWalSnapshot`, and `TestLiveSyncLargeAppendReadsOnlyTailAndNewBytes` passed.
+
+Record here the target-side commands given Windows forms, the harness-state directory comparison for Claude Code and Codex, the native test output, and short transcripts of the live acceptance runs.
+
+
+## Interfaces and Dependencies
+
+At the end of this plan the operating-system check in `go/internal/controller/controller.go` refuses only paths that cross between Windows and POSIX (with a message naming #1957) and every Move with a Windows endpoint (until the later Move plan); the suspend, resume and checkpoint paths have no other Windows refusal; `restoreTargetPath` handles Windows paths. No new Go package is created.
+
+
+Revision note (2026-12-10, first version): written by the parent session from the Track A reconnaissance and the parent's reading of the attached-checkout code.
+
+Revision note (2026-12-10, second version): folded in the MJ Advisor review and the #1791 reconnaissance. Split Move and recovery into a later plan combined with #1791, because Move of an SSH-attached checkout has no existing path; removed the unsafe two-names Move test; narrowed Milestone 1 to the tests still compiled out and fixed its recipe; added the raw launch record leak, `restoreTargetPath`, `mkdir -p` and the native harness-state comparison; moved borrowed-child cleanup to the tools track; named `go/internal/workerbin` for subcommands; corrected the allowlist wording and noted `MapScript`; removed the fake-harness option and tied live checks to the managed-harness track's Milestone 2; added the darwin vet and lint checks, the re-review rule for conflict merges, and the interface-text rule.
