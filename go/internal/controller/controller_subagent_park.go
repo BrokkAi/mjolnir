@@ -215,7 +215,7 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 		if err != nil {
 			return ParkOutcomeNotRunning, err
 		}
-		lease, acquired, err := idleWorkspaceLeaseAcquireForReplacement(ctx, admission, handle, session.HarnessKind, core.WorkerReplacementOther)
+		lease, acquired, err := idleWorkspaceLeaseAcquireForReplacement(ctx, admission, handle, session.HarnessKind, core.WorkerReplacementIdlePark)
 		if err != nil {
 			return ParkOutcomeNotRunning, err
 		}

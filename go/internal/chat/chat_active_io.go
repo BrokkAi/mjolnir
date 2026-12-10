@@ -382,8 +382,8 @@ func probeVoiceAvailability(ctx context.Context, preferred string) VoiceUpdateAv
 	if available {
 		return VoiceUpdateAvailability{}
 	}
-	needsProfile := dictationNeedsACodexProfile
-	return VoiceUpdateAvailability{Unavailable: &needsProfile}
+	noTranscriber := dictationHasNoTranscriber
+	return VoiceUpdateAvailability{Unavailable: &noTranscriber}
 }
 
 func (c *ActiveChat) applyVoiceUpdate(update VoiceUpdate) {
@@ -512,6 +512,9 @@ func (c *ActiveChat) finishSessionReconnect(session client.SessionHandle, err er
 // dictationNotChecked is shown until the first availability probe answers.
 // A conversation opened without its session's settings never probes, so this
 // also covers that.
-const dictationNotChecked = "Dictation is unavailable until Mjolnir has checked for the voice helper and a Codex sign-in. Try again in a moment."
+const dictationNotChecked = "Dictation is unavailable until Mjolnir has checked for the voice helper and for something to transcribe with. Try again in a moment."
 
-const dictationNeedsACodexProfile = "Dictation is unavailable. It transcribes through a Codex profile signed in with a ChatGPT account, and the daemon has no Codex profile signed in that way. Sign a daemon Codex profile in with ChatGPT."
+// dictationHasNoTranscriber: the daemon transcribes with a ChatGPT login, an
+// OpenAI API key or its own local speech engine, and here it has none of the
+// three (the engine has no build for its machine).
+const dictationHasNoTranscriber = "Dictation is unavailable. The daemon has no Codex profile signed in with ChatGPT or holding an OpenAI API key, and its machine cannot run the local speech engine. Sign a daemon Codex profile in with ChatGPT."

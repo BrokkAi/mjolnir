@@ -51,6 +51,7 @@ import type {
   SuspendPreflight,
   SuspendPreflightQuery,
   ToolCallDetailResponse,
+  TranscriptionStatus,
   UploadedAttachment,
   ViewerClientState,
   ViewerSnapshotWire,
@@ -357,9 +358,9 @@ export function uploadAttachment(
 export const getWebAccess = (signal?: AbortSignal) =>
   apiFetch<WebViewerAccess>('/api/v1/viewer/web-access', { signal });
 
-/** Whether the daemon has a login it can transcribe speech with; `profile` is tried first. */
-export const getTranscriptionAvailable = (profile: string, signal?: AbortSignal) =>
-  apiFetch<boolean>('/api/v1/viewer/audio/transcription-available', {
+/** What the daemon would transcribe speech with; `profile`'s own login is tried first. */
+export const getTranscriptionStatus = (profile: string, signal?: AbortSignal) =>
+  apiFetch<TranscriptionStatus>('/api/v1/viewer/audio/transcription-status', {
     query: { preferred_profile: profile },
     signal,
   });

@@ -127,19 +127,26 @@ export function PhoneDialog({ onClose }: { onClose: () => void }) {
       window.clearTimeout(timer);
     };
   }, []);
+  useEffect(() => {
+    // Captured at the window so Escape closes this dialog and nothing under it.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
   return (
     <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[10vh]" onMouseDown={onClose}>
       <div
         role="dialog"
         aria-label="Open on your phone"
-        className="h-fit w-[620px] rounded-lg border border-line bg-surface p-4 shadow-2xl"
+        // Focused so keys typed while it is open do not reach the message box behind it.
+        tabIndex={-1}
+        ref={node => node?.focus()}
+        className="h-fit w-[620px] rounded-lg border border-line bg-surface p-4 shadow-2xl outline-none"
         onMouseDown={event => event.stopPropagation()}
-        onKeyDown={event => {
-          if (event.key === 'Escape') {
-            event.stopPropagation();
-            onClose();
-          }
-        }}
       >
         <h2 className="text-[15px] font-semibold">Open on your phone</h2>
         <div className="mt-3">

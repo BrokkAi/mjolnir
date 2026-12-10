@@ -258,6 +258,10 @@ type RelayCell struct {
 	// quiesceShutdown seals the replies a quiescing worker still owes and
 	// holds the suspend request it accepted. Rust keeps it on Unix only.
 	quiesceShutdown *quiesceShutdown
+	// terminals is the session terminal's shells (session_terminal.go), set
+	// once by the daemon body before it accepts a connection. Nil where no
+	// daemon body runs, which then hosts no terminal.
+	terminals *SessionTerminals
 }
 
 func NewRelayCell(relay *DurableRelay) *RelayCell {
@@ -439,6 +443,15 @@ type DurableRelay struct {
 	// reviewerAdmissions: live reviewer leases share this owner's atomic
 	// checkpoint decision.
 	reviewerAdmissions map[uint64]string
+	// sessionTerminals is the live shells of the session terminal (see
+	// session_terminal.go). They share this owner's decision on a
+	// replacement nobody asked for, which a shell must not be killed for.
+	sessionTerminals int
+	// sessionTerminalJobs counts the session terminals with a command in
+	// the foreground: work a suspend would cut short. Nil where no terminal
+	// is hosted. It asks the registry, which never waits for this owner
+	// while it answers.
+	sessionTerminalJobs func() int
 	// activeMonitors are the utility monitors that are running, by task id.
 	activeMonitors        map[string]ActiveMonitor
 	nextReviewerAdmission uint64
