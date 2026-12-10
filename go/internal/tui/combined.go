@@ -680,7 +680,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		// shrinks below its own minimum, and Sessions' minimum frame always wins.
 		contentWidth := max(sidebarArea.Dx()-2, 0)
 		_, hasSyncLine := dashboard.sessionsSyncLine(contentWidth)
-		minListRows := sessionsMinimumListRows(dashboard, *dashboard.sessionsFilter.Get() != nil, len(sessionsLayout.shapes) > 0, contentWidth)
+		minListRows := sessionsMinimumListRows(dashboard, &sessionsLayout, dashboard.SessionsMinimized(), *dashboard.sessionsFilter.Get() != nil, contentWidth)
 		sessionsFloor := sessionsMinimumHeight(dashboard.prioritySidebarHeight(), priorityRowSpacing, hasSyncLine, minListRows)
 		workspaceHeight = min(
 			min(workspaceTarget, max(max(sidebarHeight-sessionsFloor, 0), paneMinimum)),

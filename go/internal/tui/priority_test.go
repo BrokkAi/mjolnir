@@ -2024,8 +2024,13 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	stacked.SetPaneSize(SupportPaneQuota, core.PaneSizeMinimized)
 	// Hard minimum: Sessions compact (3 session rows + actions + Priority + 2 borders = 7)
 	// + Workspaces minimum (3) + transcript (3) + prompt (3) + Targets (1) + Quota (1) + footer (1) = 19.
-	if out := strings.Join(drawn(stacked, 60, 19), "\n"); strings.Contains(out, "Terminal too small") {
-		t.Fatalf("optional Priority gap broke stacked hard minimum:\n%s", out)
+	// The blank Priority spacer must yield so the compact session's status line stays visible.
+	stackedOut := strings.Join(drawn(stacked, 60, 19), "\n")
+	if strings.Contains(stackedOut, "Terminal too small") {
+		t.Fatalf("optional Priority gap broke stacked hard minimum:\n%s", stackedOut)
+	}
+	if !strings.Contains(stackedOut, "ACP pretty name") || !strings.Contains(stackedOut, "Idle  podman  codex-1") {
+		t.Fatalf("Priority gap clipped compact session status line at 60x19 stacked minimum:\n%s", stackedOut)
 	}
 	// Empty-state instructions keep all their lines before the optional gap is drawn:
 	// a 6-row empty Sessions pane shows both "No sessions yet" and its guidance.

@@ -1479,11 +1479,15 @@ func sessionsEmptyStateParagraph(dashboard *DashboardState, clear bool) chat.Par
 }
 
 // sessionsMinimumListRows is the fewest list rows the Sessions pane tries to
-// preserve below Priority before drawing the optional blank spacer: a project
-// heading plus one clickable session row when sessions exist, or the wrapped
-// empty-state instructions when none are shown.
-func sessionsMinimumListRows(dashboard *DashboardState, clear bool, hasSessions bool, contentWidth int) int {
-	if hasSessions {
+// preserve below Priority before drawing the optional blank spacer: a compact
+// session's full height (heading, title, and status) when minimized, a project
+// heading plus one clickable session title when full, or the wrapped
+// empty-state instructions when no sessions are shown.
+func sessionsMinimumListRows(dashboard *DashboardState, layout *SessionsLayout, minimized bool, clear bool, contentWidth int) int {
+	if len(layout.shapes) > 0 {
+		if minimized {
+			return max(layout.presentation(0, true).height(), 2)
+		}
 		return 2
 	}
 	if contentWidth <= 0 {
@@ -1527,18 +1531,18 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	syncLine, hasSyncLine := dashboard.sessionsSyncLine(content.Dx())
 	// While a filter is in force, the title ends with a chip that clears it.
 	clear := *dashboard.sessionsFilter.Get() != nil
+	minimized := dashboard.SessionsMinimized()
 	headerHeight := sessionActionsHeight
 	if hasSyncLine {
 		headerHeight++
 	}
-	minListRows := sessionsMinimumListRows(dashboard, clear, len(layout.shapes) > 0, content.Dx())
+	minListRows := sessionsMinimumListRows(dashboard, layout, minimized, clear, content.Dx())
 	priorityRows, priorityGap := priorityHeaderLayout(area.Dy(), dashboard.prioritySidebarHeight(), hasSyncLine, minListRows)
 	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRows))
 	headerHeight += priorityRows + priorityGap
 	rowsArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), max(content.Dy()-headerHeight, 0))
 	// Rust debug-asserts here that layout.width == content.Dx(): the
 	// Sessions layout must be made for this width.
-	minimized := dashboard.SessionsMinimized()
 	rowHeights := layout.heights(minimized)
 	focused := dashboard.Focus() == FocusSessions
 	maximizeEnabled := dashboard.paneMaximizeEnabled(SupportPaneSessions)
