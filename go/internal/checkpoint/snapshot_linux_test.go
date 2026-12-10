@@ -13,6 +13,7 @@ import (
 
 // Hard-won: #1635: snapshot packing failed with EXDEV when repository and capture directory were on different filesystems.
 func TestSnapshotAndEstimatePackAcrossDifferentFilesystems(t *testing.T) {
+	t.Parallel()
 	device := func(path string) (uint64, bool) {
 		info, err := os.Stat(path)
 		if err != nil {

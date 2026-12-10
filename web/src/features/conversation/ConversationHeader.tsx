@@ -24,7 +24,7 @@ import { useTranscriptStore } from '../../stores/useTranscriptStore';
 import { useUiStore, type Route } from '../../stores/useUiStore';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { describeError } from './format';
-import { t, tf, tn } from '../../l10n';
+import { t, tc, tf, tn } from '../../l10n';
 
 /**
  * The conversation title bar. On phones the action buttons portal into the
@@ -57,10 +57,10 @@ function statusOf(session: SessionRow): { label: string; dot: string } {
   if (session.transitioning) return { label: t('Transitioning'), dot: 'bg-warn' };
   if (session.verdict.working) return { label: t('Working'), dot: 'bg-ok animate-pulse' };
   if (session.attention === 'failed' || session.attention === 'unreachable') {
-    return { label: t('Failed'), dot: 'bg-danger' };
+    return { label: tc('session state', 'Failed'), dot: 'bg-danger' };
   }
   if (session.lifecycle === 'suspended') return { label: t('Suspended'), dot: 'bg-muted' };
-  if (session.lifecycle === 'live') return { label: t('Live'), dot: 'bg-ok' };
+  if (session.lifecycle === 'live') return { label: tc('session state', 'Live'), dot: 'bg-ok' };
   return { label: session.lifecycle, dot: 'bg-muted' };
 }
 
