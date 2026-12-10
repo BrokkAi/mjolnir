@@ -26,9 +26,12 @@ func TestAChildHandsBackOneReportPerTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	view := continuationTestView("child-1", false)
+	protocol := core.RelayProtocolVersion
+	view.Snapshot.Operational.Mut().RelayProtocolVersion = &protocol
 	accepted := uint64(3)
 	view.Snapshot.Materialized.ActiveTurn = &core.MaterializedTurn{CommandID: "task", AcceptedOrdinal: &accepted, TurnStartPosition: 3, StartedAtMs: 1}
 	backendFor := func(id string) *ApiBackend {
+		view := core.DeepClone(view)
 		script := &parkingScript{submitted: async.NewUnbounded[parkingSubmission]()}
 		session := &parkingScriptedSession{parkingViewSession: parkingViewSession{id: id, view: view}, script: script, ordinal: 1}
 		backend := NewApiBackend(client.NewSessionControl(parkingScriptedControl{session: session}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, newParkingTestExports(core.SessionStateRunning, nil, false))

@@ -2543,6 +2543,81 @@ func TestSyncSubagentHandbacksWritesOnlyMissingTurnsAndReadsFirst(t *testing.T) 
 	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, []core.SubagentHandback{second})), 0)
 }
 
+func TestMirrorSubagentHandbacksAtomic(t *testing.T) {
+	path := dtDatabase(t, "mirror-handbacks.sqlite3")
+	_, child := subagentPair(t, path)
+	old := core.SubagentHandback{CommandID: "turn-a", Message: "old", RecordedAtMs: 1}
+	if recorded, err := recordSubagentHandbackTo(path, child.ID, &old); err != nil || !recorded {
+		t.Fatalf("seed: %v, %v", recorded, err)
+	}
+	connection := dtOpen(t, path)
+	_, err := connection.Exec(`CREATE TRIGGER reject_handback BEFORE INSERT ON subagent_turn_handbacks WHEN NEW.message='fail' BEGIN SELECT RAISE(ABORT,'test failure'); END`)
+	dtOK(t, err)
+	winner := core.SubagentHandback{CommandID: "turn-a", Message: "winner", RecordedAtMs: 2}
+	failure := core.SubagentHandback{CommandID: "turn-b", Message: "fail", RecordedAtMs: 3}
+	tx, err := connection.BeginWith(TransactionImmediate)
+	dtOK(t, err)
+	if err := mirrorSubagentHandbacksIn(tx, child.ID, []core.SubagentHandback{winner, failure}); err == nil {
+		t.Fatal("batch should fail")
+	}
+	dtOK(t, tx.Rollback())
+	stored, err := loadSubagentTurnHandbacks(connection, child.ID, []core.SubagentHandback{old, failure})
+	dtOK(t, err)
+	if len(stored) != 1 || stored["turn-a"] != old {
+		t.Fatalf("failed batch changed reports: %#v", stored)
+	}
+	_, err = connection.Exec("DROP TRIGGER reject_handback")
+	dtOK(t, err)
+	newer := core.SubagentHandback{CommandID: "turn-b", Message: "new", RecordedAtMs: 3}
+	tx, err = connection.BeginWith(TransactionImmediate)
+	dtOK(t, err)
+	dtOK(t, mirrorSubagentHandbacksIn(tx, child.ID, []core.SubagentHandback{winner, newer}))
+	dtOK(t, tx.Commit())
+	stored, err = loadSubagentTurnHandbacks(connection, child.ID, []core.SubagentHandback{winner, newer})
+	dtOK(t, err)
+	if len(stored) != 2 || stored["turn-a"] != winner || stored["turn-b"] != newer {
+		t.Fatalf("committed reports: %#v", stored)
+	}
+	var latest core.SubagentHandback
+	dtOK(t, connection.QueryRow("SELECT handback_command_id,handback_message,handback_recorded_at_ms FROM subagent_handbacks WHERE child_session_id=?1", child.ID).Scan(&latest.CommandID, &latest.Message, &latest.RecordedAtMs))
+	if latest != newer {
+		t.Fatalf("latest = %#v, want %#v", latest, newer)
+	}
+}
+
+func TestLoadSubagentTurnHandbacksSelectsRequestedLegacyTurns(t *testing.T) {
+	path := dtDatabase(t, "selected-handbacks.sqlite3")
+	_, child := subagentPair(t, path)
+	connection := dtOpen(t, path)
+	legacy := core.SubagentHandback{CommandID: "auto-continue-restart-2-turn-a", Message: "legacy", RecordedAtMs: 12}
+	_, err := connection.Exec(`INSERT INTO subagent_handbacks(child_session_id,handback_command_id,handback_message,handback_recorded_at_ms) VALUES (?1,?2,?3,?4)`, child.ID, legacy.CommandID, legacy.Message, legacy.RecordedAtMs)
+	dtOK(t, err)
+	_, err = connection.Exec(`INSERT INTO subagent_turn_handbacks(session_id,root_command_id,message,recorded_at_ms) VALUES (?1,'historical','history',1)`, child.ID)
+	dtOK(t, err)
+	load := func(ids ...string) map[string]core.SubagentHandback {
+		t.Helper()
+		reports := make([]core.SubagentHandback, 0, len(ids))
+		for _, id := range ids {
+			reports = append(reports, core.SubagentHandback{CommandID: id})
+		}
+		result, err := loadSubagentTurnHandbacks(connection, child.ID, reports)
+		dtOK(t, err)
+		return result
+	}
+	if got := load("turn-a"); len(got) != 1 || got["turn-a"] != legacy {
+		t.Fatalf("legacy continuation = %#v", got)
+	}
+	if got := load("a"); len(got) != 0 {
+		t.Fatalf("unrelated suffix matched = %#v", got)
+	}
+	if got := load(); len(got) != 0 {
+		t.Fatalf("empty selection = %#v", got)
+	}
+	if got := load("missing"); len(got) != 0 {
+		t.Fatalf("historical report included = %#v", got)
+	}
+}
+
 func TestSupersededProtocolAndToolSpillLeaveReplacementStateIntact(t *testing.T) {
 	const child = "MJ_TEST_SUPERSEDED_PROTOCOL_SPILL"
 	if _, ok := os.LookupEnv(child); !ok {

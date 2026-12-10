@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -339,19 +338,14 @@ func TestSupersededMachineCompletionClosesConnectionAndReapsSSH(t *testing.T) {
 		return
 	}
 	root := t.TempDir()
-	started := filepath.Join(root, "started")
-	script := filepath.Join(root, "proxy.sh")
-	if err := os.WriteFile(script, []byte(
-		"head -c 131072 /dev/zero >&2\nprintf '%s' $$ > "+core.PosixQuote(started)+"\nexec /bin/sleep 600\n"), 0o666); err != nil {
-		t.Fatal(err)
-	}
+	proxy := installBlockingStandIn(t, root, "ssh-proxy", root)
 	api := startTestHTTPAPI(t, testRuntimeState(t))
 	machine := core.MachineSsh{
 		SSH: core.SshConnection{
 			Host: "machine-cancellation.invalid",
 			ExtraArgs: []string{
 				"-o",
-				"ProxyCommand=sh " + core.PosixQuote(script),
+				"ProxyCommand=" + proxyCommandProgram(t, proxy),
 				"-o",
 				"ControlMaster=no",
 				"-o",
@@ -367,17 +361,15 @@ func TestSupersededMachineCompletionClosesConnectionAndReapsSSH(t *testing.T) {
 		_, err := api.HTTP.ResolveSetupPath(requestCtx, machine, "~/projects")
 		requestEnded <- err
 	}()
-	startedPID, startedErr := func() (uint32, error) {
+	processes, startedErr := func() ([]uint32, error) {
 		deadline := time.After(30 * time.Second)
 		for {
-			if text, err := os.ReadFile(started); err == nil {
-				if pid, err := strconv.ParseUint(string(text), 10, 32); err == nil {
-					return uint32(pid), nil
-				}
+			if processes, started := blockingStandInProcesses(t, root); started {
+				return processes, nil
 			}
 			select {
 			case <-deadline:
-				return 0, errors.New("OpenSSH proxy never started")
+				return nil, errors.New("OpenSSH proxy never started")
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
@@ -394,19 +386,9 @@ func TestSupersededMachineCompletionClosesConnectionAndReapsSSH(t *testing.T) {
 	if startedErr != nil {
 		t.Fatal(startedErr)
 	}
-	reaped := func() error {
-		deadline := time.After(30 * time.Second)
-		for client.ProcessIsAlive(startedPID) {
-			select {
-			case <-deadline:
-				return errors.New("superseded completion left its SSH proxy alive")
-			case <-time.After(10 * time.Millisecond):
-			}
-		}
-		return nil
-	}()
+	survivor := blockingStandInSurvivor(processes, 30*time.Second)
 	api.Stop(t)
-	if reaped != nil {
-		t.Fatal(reaped)
+	if survivor != 0 {
+		t.Fatalf("superseded completion left its SSH proxy alive: process %d", survivor)
 	}
 }

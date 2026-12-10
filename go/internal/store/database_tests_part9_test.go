@@ -465,7 +465,7 @@ func TestWriterConnectionsWaitForAConcurrentWriterInsteadOfFailing(t *testing.T)
 	dtEqual(t, stored, activity)
 }
 
-// The `cfg(test)` `open_reader` alias must stay DEFERRED: fixture reads may
+// Reader transactions must stay DEFERRED: fixture reads may
 // not take the write lock, or a reader would block the writer under test.
 func TestTestReaderConnectionsKeepDeferredTransactions(t *testing.T) {
 	database := dtDatabase(t, "hel.sqlite3")

@@ -251,6 +251,7 @@ func (m holdModel) Key(s holdState) string { return modelKey(s) }
 func (m holdModel) ValueKey(s holdState) any { return s }
 
 func TestHeldChildIsRecoveredAfterDaemonCrash(t *testing.T) {
+	t.Parallel()
 	model := holdModel{forgetOnCrash: false}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -260,6 +261,7 @@ func TestHeldChildIsRecoveredAfterDaemonCrash(t *testing.T) {
 }
 
 func TestDaemonRestartForgetsHeldChildMutant(t *testing.T) {
+	t.Parallel()
 	checker := modelCheck(holdModel{forgetOnCrash: true}, 0)
 	hbAssertFaultWitnesses(t, checker)
 	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
