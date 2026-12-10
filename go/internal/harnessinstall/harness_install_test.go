@@ -2855,3 +2855,38 @@ func TestWindowsManagedNodePathPreservesQuotedEntries(t *testing.T) {
 		t.Fatalf("second prepend = %q, want %q", got, want)
 	}
 }
+
+func TestWindowsManagedNodePathQuotesSemicolonInCacheRoot(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows PATH")
+	}
+	bin := filepath.Join(t.TempDir(), "cache;root", "node")
+	original := `"C:\tools;extra";C:\more`
+	environment := map[string]string{"Path": original}
+	if err := prependPath(environment, bin); err != nil {
+		t.Fatal(err)
+	}
+	want := `"` + bin + `";` + original
+	if got := environment["Path"]; got != want {
+		t.Fatalf("Path = %q, want %q", got, want)
+	}
+	if err := prependPath(environment, strings.ToUpper(bin)); err != nil {
+		t.Fatal(err)
+	}
+	if got := environment["Path"]; got != want {
+		t.Fatalf("second prepend = %q, want %q", got, want)
+	}
+}
+
+func TestWindowsNodeMirrorKeyIsCaseInsensitive(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows environment keys")
+	}
+	got, err := nodeDistributionURL(map[string]string{"NodeJS_Org_Mirror": "https://mirror.example"}, "node.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(got, "https://mirror.example/") {
+		t.Fatalf("mirror ignored: %s", got)
+	}
+}

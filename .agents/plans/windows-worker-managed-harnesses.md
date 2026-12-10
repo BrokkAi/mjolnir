@@ -25,6 +25,9 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Surprises & Discoveries
 
+- Review round 4 found speech shares the harness cache helper but must retain its shipped XDG/HOME location on Windows. Speech now uses the legacy base; harness and Node alone use LocalAppData. Other callers are harness preparation, quota prewarming (controller layering is #1966), Linux-only mise, and tests.
+- Windows environment-read audit: harness installation now uses `core.LookupEnvironment` for HOME, PATH, GROK_HOME, mirror overrides, proxy/no-proxy and test artifact/baked-root overrides; program lookup does so for PATH and HOME. Worker harness launch uses it for temporary-directory selection, PATH, CODEX_PATH and cache settings. The two remaining literal PATH reads in `login_environment.go` are Unix-only shell discovery and its Unix shell-output parser. Direct map writes remain assignments; exact-key reads while iterating a map serialize or compare the specific key rather than select a variable. Manifest and script-status maps are JSON, not process environments. Managed Node PATH output keeps the selected spelling. A semicolon in the Node directory is quoted; inherited PATH is otherwise unchanged.
+
 - Review round 2 found nondeterministic duplicate Windows environment keys. After the third review check-in, worker cache and PATH use deterministic lookup; existing controller quota layering remains in #1966.
 - Review round 1: the Windows checksum fixture explicitly checks its zip and node.exe layout. Controller environment layering is deferred to #1966 after the third review check-in.
 - The existing cache-root API accepted only XDG/HOME strings, so it could not honor the supplied Windows environment; all callers now pass their environment map, including the account quota lookup.

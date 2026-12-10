@@ -611,7 +611,7 @@ func isNotFound(err error) bool {
 // targetNativeHarnessIsAvailable reports whether the target carries the
 // native harness its built-in launch script looks for.
 func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[string]string) (bool, error) {
-	home, hasHome := environment["HOME"]
+	home, hasHome := core.LookupEnvironment(environment, "HOME")
 	var command string
 	switch harness {
 	case core.HarnessKindKimi:
@@ -625,7 +625,7 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 	default:
 		return false, nil
 	}
-	if _, ok := environment["PATH"]; !ok {
+	if _, ok := core.LookupEnvironment(environment, "PATH"); !ok {
 		return false, nil
 	}
 	if _, found, err := FindCommand(command, environment); err != nil {
@@ -648,7 +648,7 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 	}
 	if harness == core.HarnessKindGrok {
 		var homes []string
-		if grokHome := environment["GROK_HOME"]; grokHome != "" {
+		if grokHome, _ := core.LookupEnvironment(environment, "GROK_HOME"); grokHome != "" {
 			homes = append(homes, grokHome)
 		}
 		if hasHome {
@@ -688,7 +688,7 @@ func FindCommandPath(command string, environment map[string]string) (string, boo
 		if harnessPathComponents(command) != 1 {
 			return "", false, errors.New("relative runtime command is ambiguous")
 		}
-		path, ok := environment["PATH"]
+		path, ok := core.LookupEnvironment(environment, "PATH")
 		if !ok {
 			return "", false, errors.New("runtime PATH is unavailable")
 		}
@@ -893,12 +893,12 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 		maps.Copy(launchEnvironment, dshEnvironment)
 	}
 	if managedNode != nil {
-		path, ok := environment["PATH"]
+		key, path, ok := core.LookupEnvironmentKey(environment, "PATH")
 		if !ok {
 			dropLease()
 			return nil, errors.New("managed Node runtime did not produce PATH")
 		}
-		launchEnvironment["PATH"] = path
+		launchEnvironment[key] = path
 	}
 	// The managed Muse install provides only the native server; the adapter
 	// itself comes from its pinned npm package.
@@ -1681,16 +1681,16 @@ func downloadVerifiedInner(ctx context.Context, rawURL, destination string, envi
 		Proxy:               nil,
 	}
 	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
-		proxy := environment[name]
+		proxy, _ := core.LookupEnvironment(environment, name)
 		if proxy == "" {
 			continue
 		}
 		if _, err := url.Parse(proxy); err != nil {
 			return fmt.Errorf("configure artifact download proxy from %s: %w", name, err)
 		}
-		noProxy, ok := environment["NO_PROXY"]
+		noProxy, ok := core.LookupEnvironment(environment, "NO_PROXY")
 		if !ok {
-			noProxy = environment["no_proxy"]
+			noProxy, _ = core.LookupEnvironment(environment, "no_proxy")
 		}
 		config := httpproxy.Config{HTTPProxy: proxy, HTTPSProxy: proxy, NoProxy: noProxy}
 		proxyFor := config.ProxyFunc()
@@ -1900,7 +1900,7 @@ var bakedHarnessRootForTests bool
 // have none.
 func bakedHarnessStoreRoot(environment map[string]string) (string, bool) {
 	if bakedHarnessRootForTests {
-		root := environment["MJ_TEST_BAKED_HARNESS_ROOT"]
+		root, _ := core.LookupEnvironment(environment, "MJ_TEST_BAKED_HARNESS_ROOT")
 		return root, root != ""
 	}
 	return core.BakedHarnessRoot, true
@@ -1953,7 +1953,7 @@ func ensureNodeRuntimeWithRange(ctx context.Context, environment map[string]stri
 	baked, hasBaked := bakedNodeDir(environment, metadata)
 	if hasBaked {
 		first := ""
-		if path, ok := environment["PATH"]; ok {
+		if path, ok := core.LookupEnvironment(environment, "PATH"); ok {
 			if entries := filepath.SplitList(path); len(entries) > 0 {
 				first = entries[0]
 			}
@@ -2205,7 +2205,7 @@ func nodeDistributionURL(environment map[string]string, file string) (string, er
 	// NVM_NODEJS_ORG_MIRROR.
 	setting, base := "the default mirror", defaultNodeDistURL
 	for _, name := range []string{"NODEJS_ORG_MIRROR", "NVM_NODEJS_ORG_MIRROR"} {
-		if value, ok := environment[name]; ok {
+		if value, ok := core.LookupEnvironment(environment, name); ok {
 			if value != "" {
 				setting, base = name, value
 			}
@@ -2265,7 +2265,7 @@ func nodeMajorVersion(version string) (uint64, bool) {
 }
 
 func systemNodeIsCompatibleWithMaximum(ctx context.Context, environment map[string]string, minimumVersion string, maximumMajorExclusive, excludedMajor *uint64) bool {
-	path, hasPath := environment["PATH"]
+	path, hasPath := core.LookupEnvironment(environment, "PATH")
 	if _, ok := FindProgramOnPath("node", path, hasPath); !ok {
 		return false
 	}
@@ -2372,7 +2372,7 @@ func managedNodeHealth(ctx context.Context, install string, environment map[stri
 func harnessCommand(program string, args []string, environment map[string]string) *exec.Cmd {
 	resolved := program
 	if !strings.ContainsRune(program, os.PathSeparator) && !strings.ContainsRune(program, '/') {
-		if path, ok := environment["PATH"]; ok {
+		if path, ok := core.LookupEnvironment(environment, "PATH"); ok {
 			if found, ok := FindExecutableOnPath(program, path, true); ok {
 				resolved = found
 			}
@@ -2462,11 +2462,18 @@ func prependPath(environment map[string]string, bin string) error {
 		if !ok {
 			key = "PATH"
 		}
-		first, _, _ := strings.Cut(path, ";")
-		if strings.EqualFold(first, bin) {
+		entry := bin
+		if strings.ContainsRune(bin, ';') {
+			entry = `"` + bin + `"`
+		}
+		first := path
+		if len(path) >= len(entry) && strings.EqualFold(path[:len(entry)], entry) && (len(path) == len(entry) || path[len(entry)] == ';') {
+			first = entry
+		}
+		if strings.EqualFold(first, entry) {
 			return nil
 		}
-		value := bin
+		value := entry
 		if path != "" {
 			value += ";" + path
 		}
@@ -2828,14 +2835,14 @@ func extractZstdFile(cancellation context.Context, archive, destination string) 
 }
 
 func kimiArtifactBase(environment map[string]string) string {
-	if base, ok := environment["MJ_TEST_KIMI_ARTIFACT_BASE"]; ok && testing.Testing() {
+	if base, ok := core.LookupEnvironment(environment, "MJ_TEST_KIMI_ARTIFACT_BASE"); ok && testing.Testing() {
 		return base
 	}
 	return KimiPrimaryBase
 }
 
 func grokArtifactBase(environment map[string]string) string {
-	if base, ok := environment["MJ_TEST_GROK_ARTIFACT_BASE"]; ok && testing.Testing() {
+	if base, ok := core.LookupEnvironment(environment, "MJ_TEST_GROK_ARTIFACT_BASE"); ok && testing.Testing() {
 		return base
 	}
 	return GrokPrimaryBase

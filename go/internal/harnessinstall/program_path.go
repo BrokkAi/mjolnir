@@ -116,7 +116,7 @@ func FindAntigravityProgram(ctx context.Context, environment map[string]string) 
 		search[key] = value
 	}
 	result, err := core.SpawnBlockingIn(ctx, func() found {
-		path, pathOK := search["PATH"]
+		path, pathOK := core.LookupEnvironment(search, "PATH")
 		if !pathOK {
 			path, pathOK = os.LookupEnv("PATH")
 		}
@@ -127,7 +127,7 @@ func FindAntigravityProgram(ctx context.Context, environment map[string]string) 
 			}
 			return found{path: resolved, ok: true}
 		}
-		home, homeOK := search["HOME"]
+		home, homeOK := core.LookupEnvironment(search, "HOME")
 		if !homeOK {
 			home, homeOK = core.UserHome()
 		}
