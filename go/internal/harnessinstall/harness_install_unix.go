@@ -11,6 +11,14 @@ import (
 	"syscall"
 )
 
+func harnessOpenLock(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+}
+
+func harnessOpenExistingLock(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDWR, 0600)
+}
+
 // harnessTryLock takes file's lock without waiting; locked is false when
 // another open file description holds a conflicting one.
 func harnessTryLock(file *os.File, shared bool) (locked bool, err error) {

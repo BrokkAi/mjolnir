@@ -819,11 +819,13 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 			return baked, nil
 		}
 		if _, err := os.Lstat(install); err == nil {
-			if err := repairLocked(install, harnessRoot, "managed harness", func() error {
+			oldLease, err := repairLocked(install, harnessRoot, "managed harness", func() error {
 				return fmt.Errorf("managed harness repair deferred: %s is still in use", install)
-			}, "lock invalid managed harness for repair"); err != nil {
+			}, "lock invalid managed harness for repair")
+			if err != nil {
 				return nil, err
 			}
+			defer oldLease.Drop()
 		}
 		if err := installInto(ctx, harnessRoot, install, harness, selected, environment); err != nil {
 			return nil, err
@@ -964,23 +966,26 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 
 // repairLocked takes the exclusive lease of the unusable installation at
 // install and sets it aside; busy explains a lease another process holds.
-func repairLocked(install, parent, what string, busy func() error, lockFailure string) error {
+func repairLocked(install, parent, what string, busy func() error, lockFailure string) (*core.FileLock, error) {
 	leaseFile, err := openLock(filepath.Join(install, core.LeaseFile))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	locked, err := harnessTryLock(leaseFile, false)
 	if err != nil {
 		leaseFile.Close()
-		return fmt.Errorf("%s: %w", lockFailure, err)
+		return nil, fmt.Errorf("%s: %w", lockFailure, err)
 	}
 	if !locked {
 		leaseFile.Close()
-		return busy()
+		return nil, busy()
 	}
 	lease := core.NewFileLock(leaseFile)
-	defer lease.Drop()
-	return setAsideIncomplete(parent, install, what)
+	if err := setAsideIncomplete(parent, install, what); err != nil {
+		lease.Drop()
+		return nil, err
+	}
+	return lease, nil
 }
 
 func lockFile(ctx context.Context, file *os.File, shared bool, purpose string) (*core.FileLock, error) {
@@ -1058,6 +1063,17 @@ func warnLeftoverTree(path, what string, outcome core.RemoveOutcome, err error) 
 // the tree being deleted. A directory that cannot be deleted now is left for
 // the next sweep.
 func setAsideIncomplete(parent, install, what string) error {
+	if runtime.GOOS == "windows" {
+		// Remove the published lease name first. A failed cleanup cannot leave
+		// a partially deleted installation available to a new supervisor.
+		if err := os.Remove(filepath.Join(install, core.LeaseFile)); err != nil {
+			return fmt.Errorf("unpublish incomplete %s lease: %w", what, err)
+		}
+		if err := core.RemoveDirAllChecked(install); err != nil {
+			return fmt.Errorf("remove incomplete %s %s: %w", what, install, err)
+		}
+		return nil
+	}
 	aside, err := os.MkdirTemp(parent, ".install-abandoned-")
 	if err != nil {
 		return fmt.Errorf("create set-aside directory in %s: %w", parent, err)
@@ -2065,11 +2081,13 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 			if !unusable {
 				reason = "the installation is missing or incomplete"
 			}
-			if err := repairLocked(install, root, "managed Node.js", func() error {
+			oldLease, err := repairLocked(install, root, "managed Node.js", func() error {
 				return fmt.Errorf("managed Node.js repair deferred: %s is still in use; the cached installation is unusable: %s", install, reason)
-			}, "lock invalid managed Node.js for repair"); err != nil {
+			}, "lock invalid managed Node.js for repair")
+			if err != nil {
 				return nil, err
 			}
+			defer oldLease.Drop()
 		}
 		if err := publishManagedNode(ctx, root, install, folder, artifact, environment, minimumVersion); err != nil {
 			return nil, err
@@ -2192,6 +2210,13 @@ func gcLeasedDirectories(root, keep, what string) error {
 			continue
 		}
 		lease := core.NewFileLock(leaseFile)
+		if runtime.GOOS == "windows" {
+			if err := os.Remove(filepath.Join(path, core.LeaseFile)); err != nil {
+				slog.Warn("could not unpublish obsolete "+what+" lease", "error", err, "path", path)
+				lease.Drop()
+				continue
+			}
+		}
 		outcome, err := core.RemoveDirAll(path)
 		warnLeftoverTree(path, "obsolete "+what, outcome, err)
 		lease.Drop()
@@ -2924,7 +2949,7 @@ func EntrypointIsExecutable(path string) bool {
 }
 
 func openLock(path string) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := harnessOpenLock(path)
 	if err != nil {
 		return nil, fmt.Errorf("open managed harness lock %s: %w", path, err)
 	}
@@ -2963,7 +2988,27 @@ func gcHarnessRoot(root, keepInstallID string) error {
 }
 
 func AcquireSupervisorLease(path string) (*core.FileLock, error) {
-	lease, err := openLock(path)
+	if runtime.GOOS == "windows" {
+		// Serialize with repair and collection from opening the published lease
+		// until its shared lock is held; a deleted directory cannot be leased.
+		installRoot := filepath.Dir(filepath.Dir(path))
+		file, err := openLock(filepath.Join(installRoot, installLockFile))
+		if err != nil {
+			return nil, err
+		}
+		lock, err := lockFile(context.Background(), file, false, "managed runtime installer")
+		if err != nil {
+			return nil, err
+		}
+		defer lock.Drop()
+	}
+	var lease *os.File
+	var err error
+	if runtime.GOOS == "windows" {
+		lease, err = harnessOpenExistingLock(path)
+	} else {
+		lease, err = openLock(path)
+	}
 	if err != nil {
 		return nil, err
 	}

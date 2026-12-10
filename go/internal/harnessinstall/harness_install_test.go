@@ -2890,3 +2890,209 @@ func TestWindowsNodeMirrorKeyIsCaseInsensitive(t *testing.T) {
 		t.Fatalf("mirror ignored: %s", got)
 	}
 }
+
+func TestWindowsRepairMissingManagedNode(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows filesystem semantics")
+	}
+	temp := t.TempDir()
+	archive, metadata := harnessTestFakeNodeArchive(t, temp, 0)
+	_, environment := harnessTestFakeNodeServer(t, archive, temp)
+	root := filepath.Join(temp, "node")
+	first, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := first.Path()
+	first.Release()
+	if err := os.Remove(filepath.Join(install, "node.exe")); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repaired.Release()
+	if _, err := os.Stat(filepath.Join(repaired.Path(), "node.exe")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWindowsCollectObsoleteManagedNodeWithoutLiveLease(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows filesystem semantics")
+	}
+	root := t.TempDir()
+	obsolete := filepath.Join(root, "node-old")
+	if err := os.MkdirAll(obsolete, 0777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(obsolete, "data"), []byte("old"), 0666); err != nil {
+		t.Fatal(err)
+	}
+	f, err := openLock(filepath.Join(obsolete, core.LeaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	lease, err := AcquireSupervisorLease(filepath.Join(obsolete, core.LeaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gcNodeRoot(root, "node-current"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(obsolete); err != nil {
+		t.Fatalf("live lease not protected: %v", err)
+	}
+	lease.Drop()
+	if err := gcNodeRoot(root, "node-current"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(obsolete); !os.IsNotExist(err) {
+		t.Fatalf("obsolete install remains: %v", err)
+	}
+}
+
+func TestWindowsDirectoryRenameWithOpenLease(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows")
+	}
+	root := t.TempDir()
+	dir := filepath.Join(root, "old")
+	if err := os.Mkdir(dir, 0777); err != nil {
+		t.Fatal(err)
+	}
+	f, err := openLock(filepath.Join(dir, core.LeaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := os.Rename(dir, filepath.Join(root, "new")); err == nil {
+		t.Fatal("Windows unexpectedly renamed a directory with an open lease")
+	}
+}
+
+func TestWindowsRepairSerializesResolutionAndSupervisorLease(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows filesystem semantics")
+	}
+	temp := t.TempDir()
+	archive, metadata := harnessTestFakeNodeArchive(t, temp, 0)
+	_, environment := harnessTestFakeNodeServer(t, archive, temp)
+	root := filepath.Join(temp, "node")
+	first, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := first.Path()
+	first.Release()
+	if err := os.Remove(filepath.Join(install, "node.exe")); err != nil {
+		t.Fatal(err)
+	}
+	reached := make(chan struct{})
+	resume := make(chan struct{})
+	var once sync.Once
+	registerNodeExtractionHook(root, func(index int) {
+		if index == 0 {
+			once.Do(func() { close(reached); <-resume })
+		}
+	})
+	type result struct {
+		runtime *ManagedNodeRuntime
+		err     error
+	}
+	repair := make(chan result, 1)
+	go func() {
+		v, err := installManagedNode(context.Background(), root, maps.Clone(environment), metadata, core.NodeMinimumVersion)
+		repair <- result{v, err}
+	}()
+	<-reached
+	competing := make(chan result, 1)
+	go func() {
+		v, err := installManagedNode(context.Background(), root, maps.Clone(environment), metadata, core.NodeMinimumVersion)
+		competing <- result{v, err}
+	}()
+	supervisor := make(chan *core.FileLock, 1)
+	supervisorErr := make(chan error, 1)
+	go func() {
+		lease, err := AcquireSupervisorLease(filepath.Join(install, core.LeaseFile))
+		if err != nil {
+			supervisorErr <- err
+			return
+		}
+		supervisor <- lease
+	}()
+	select {
+	case v := <-competing:
+		t.Fatalf("resolution passed while repair was incomplete: %v", v.err)
+	case err := <-supervisorErr:
+		t.Fatalf("supervisor failed during repair: %v", err)
+	case <-supervisor:
+		t.Fatal("supervisor leased an incomplete install")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(resume)
+	a := <-repair
+	if a.err != nil {
+		t.Fatal(a.err)
+	}
+	defer a.runtime.Release()
+	b := <-competing
+	if b.err != nil {
+		t.Fatal(b.err)
+	}
+	defer b.runtime.Release()
+	select {
+	case lease := <-supervisor:
+		lease.Drop()
+	case err := <-supervisorErr:
+		t.Fatal(err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("supervisor lease did not complete")
+	}
+}
+
+func TestWindowsInterruptedRepairCannotLeasePartialInstallAndRetries(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows filesystem semantics")
+	}
+	temp := t.TempDir()
+	archive, metadata := harnessTestFakeNodeArchive(t, temp, 0)
+	_, environment := harnessTestFakeNodeServer(t, archive, temp)
+	root := filepath.Join(temp, "node")
+	first, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := first.Path()
+	first.Release()
+	if err := os.Remove(filepath.Join(install, "node.exe")); err != nil {
+		t.Fatal(err)
+	}
+	blockerPath := filepath.Join(install, "blocker")
+	if err := os.WriteFile(blockerPath, []byte("held"), 0666); err != nil {
+		t.Fatal(err)
+	}
+	blocker, err := os.Open(blockerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion); err == nil {
+		blocker.Close()
+		t.Fatal("repair unexpectedly removed open file")
+	}
+	if lease, err := AcquireSupervisorLease(filepath.Join(install, core.LeaseFile)); err == nil {
+		lease.Drop()
+		blocker.Close()
+		t.Fatal("partially removed install could be leased")
+	}
+	if err := blocker.Close(); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := installManagedNode(context.Background(), root, environment, metadata, core.NodeMinimumVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repaired.Release()
+}
