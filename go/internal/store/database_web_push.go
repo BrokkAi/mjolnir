@@ -302,7 +302,7 @@ func PushReconcile(runtime *wiretypes.RuntimeProjection) ([]PushDelivery, *int64
 
 func pushHasActiveStateWith(queryer Queryer) (bool, error) {
 	var active bool
-	err := queryer.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices) OR EXISTS(SELECT 1 FROM push_entry_deliveries WHERE accepted IN (0,3))").Scan(&active)
+	err := queryer.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices)").Scan(&active)
 	return active, err
 }
 
