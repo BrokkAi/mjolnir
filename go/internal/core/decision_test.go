@@ -117,7 +117,7 @@ func TestOperatorBackDecisionWireAndRender(t *testing.T) {
 }
 
 func TestReviewCheckinResponseDeliveryBudget(t *testing.T) {
-	card := DecisionCard{Kind: DecisionCardKindReviewCheckin, DecisionID: "dec_test", Options: ReviewCheckinDefaultOptions()}
+	card := DecisionCard{Kind: DecisionCardKindReviewCheckin, DecisionID: "dec_test", Options: []DecisionOption{{ID: "continue", Label: "Continue"}}}
 	for _, tc := range []struct {
 		kind         DecisionResponseKind
 		option, note string
@@ -282,5 +282,25 @@ func TestDecisionResponseTranscriptLabelFallbackAndMalformed(t *testing.T) {
 	parent := MailboxEvent{Body: MailboxEventBodyParentMessage{Text: "parent text"}}
 	if parent.IsDecisionResponse() {
 		t.Fatal("a parent message misclassified")
+	}
+}
+
+func TestDecisionProposalReviewCheckin(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  bool
+	}{
+		{`{}`, false},
+		{`{"review_checkin":true}`, true},
+		{`{"review_root":" /repo/ "}`, true},
+		{`{"review_root":"  "}`, false},
+	} {
+		var proposal DecisionProposalInput
+		if err := json.Unmarshal([]byte(tc.input), &proposal); err != nil {
+			t.Fatal(err)
+		}
+		if got := proposal.IsReviewCheckin(); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.input, got, tc.want)
+		}
 	}
 }
