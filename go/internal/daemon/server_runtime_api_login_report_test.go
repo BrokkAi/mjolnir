@@ -309,7 +309,7 @@ func TestPendingChildLoginReconciliationBlocksReportingUntilCurrentLoginIsRefuse
 		t.Fatalf("queued = %#v", queued)
 	}
 	backend := f.backend(t)
-	_, children, err := backend.notificationChildren(t.Context(), "parent-1")
+	_, children, err := backend.notificationChildren(t.Context(), "parent-1", nil)
 	if err != nil || len(children) == 0 || children[0].state != "running" {
 		t.Fatalf("children = %#v, %v", children, err)
 	}
@@ -384,7 +384,7 @@ func TestFailedWakeRequiresTypedEvidenceForTheCurrentLogin(t *testing.T) {
 		if err := store.SaveSession(&record); err != nil {
 			t.Fatal(err)
 		}
-		_, children, err := backend.notificationChildren(t.Context(), "parent-1")
+		_, children, err := backend.notificationChildren(t.Context(), "parent-1", nil)
 		if err != nil || len(children) == 0 {
 			t.Fatalf("children = %#v, %v", children, err)
 		}
