@@ -2858,6 +2858,10 @@ func TestEmptyTreeIDDiffsWithoutWritingAnObjectInEitherGitObjectFormat(t *testin
 		git(root, "init", "-q", "--object-format="+format)
 		git(root, "config", "user.name", "Mjolnir Test")
 		git(root, "config", "user.email", "test@example.com")
+		// As in initializeRepository: the commit's detached maintenance
+		// would add and remove objects/maintenance.lock under the listing.
+		git(root, "config", "maintenance.auto", "false")
+		git(root, "config", "gc.auto", "0")
 		commitFile(t, root, "tracked.txt", []byte("base\n"), "base")
 
 		current := gitLine(root, "rev-parse", "HEAD^{tree}")
