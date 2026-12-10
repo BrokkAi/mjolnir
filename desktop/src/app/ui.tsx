@@ -1,12 +1,31 @@
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { Box, Cloud, Laptop, Server } from 'lucide-react';
 import type { SessionAttention } from '@/api/types';
 import { ATTENTION_LABEL } from './model';
 
+/**
+ * A translated sentence with elements in the places of its `%s` (or, when a
+ * translation reorders them, `%[n]s`) directives: what `tf` does for text,
+ * for a sentence that holds a styled word such as a command.
+ */
+export function withElements(sentence: string, ...elements: ReactNode[]): ReactNode {
+  const parts: ReactNode[] = [];
+  let next = 0;
+  let from = 0;
+  for (const match of sentence.matchAll(/%(?:\[(\d+)\])?s/g)) {
+    const position = match[1] ? Number(match[1]) - 1 : next;
+    next = position + 1;
+    parts.push(sentence.slice(from, match.index), <Fragment key={parts.length}>{elements[position]}</Fragment>);
+    from = match.index + match[0].length;
+  }
+  parts.push(sentence.slice(from));
+  return <>{parts}</>;
+}
+
 /** One glyph per attention state. Shape carries the meaning as well as colour. */
 export function AttentionGlyph({ attention }: { attention: SessionAttention }) {
   const base = 'inline-flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold leading-none';
-  const title = ATTENTION_LABEL[attention];
+  const title = ATTENTION_LABEL[attention]();
   switch (attention) {
     case 'needs_input':
       return <span title={title} className={`${base} bg-warn text-accent-fg`}>?</span>;
