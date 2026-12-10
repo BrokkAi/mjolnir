@@ -87,7 +87,11 @@ type snapRepo struct {
 func newSnapRepo(t *testing.T) *snapRepo { return newSnapRepoWithFormat(t, "sha1") }
 
 func newSnapRepoWithFormat(t *testing.T, format string) *snapRepo {
-	temp := t.TempDir()
+	return newSnapRepoIn(t.TempDir(), format)
+}
+
+// newSnapRepoIn is newSnapRepo in temp.
+func newSnapRepoIn(temp string, format string) *snapRepo {
 	origin := filepath.Join(temp, "origin.git")
 	checkout := filepath.Join(temp, "source")
 	snapGit(temp, "init", "--bare", "--initial-branch=main", "--object-format="+format, origin)
@@ -3085,7 +3089,12 @@ func TestKeepDirScanDetectsSameLengthRestoredMtimeEdit(t *testing.T) {
 }
 
 func TestLiveCaptureManagedSubmodulesRestoreInExternalWorktree(t *testing.T) {
-	root := newSnapRepo(t)
+	// A short directory: the restore adds the external worktree as
+	// .mj/worktrees/external-<64 hex digits>, so its Git directory under a
+	// directory named after the test is about 229 characters on a Windows
+	// runner, and Git refuses a $GIT_DIR longer than PATH_MAX - 40 (setup.c,
+	// setup_explicit_git_dir), 220 on Windows whatever core.longpaths says.
+	root := newSnapRepoIn(core.ShortTempDir(t), "sha1")
 	module := newSnapRepo(t)
 	addSubmodule(root, module)
 	commit := snapGit(filepath.Join(root.checkout, "sub"), "rev-parse", "HEAD")

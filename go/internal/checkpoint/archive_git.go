@@ -918,20 +918,20 @@ func absoluteGitPath(repository string, output []byte) (string, error) {
 // repository's common one, which are the same directory in the main
 // worktree.
 func gitDirectories(runner GitCommandRunner, repository string) (gitDir string, commonDir string, err error) {
-	gitDirOutput, err := gitBytes(runner, repository, []string{"rev-parse", "--absolute-git-dir"}, nil,
-		"locate Git directory")
+	// One Git process prints a line for each.
+	output, err := gitBytes(runner, repository, []string{"rev-parse", "--absolute-git-dir", "--git-common-dir"}, nil,
+		"locate the Git directories")
 	if err != nil {
 		return "", "", err
 	}
-	commonOutput, err := gitBytes(runner, repository, []string{"rev-parse", "--git-common-dir"}, nil,
-		"locate common Git directory")
-	if err != nil {
+	lines := bytes.Split(bytes.TrimSuffix(output, []byte("\n")), []byte("\n"))
+	if len(lines) != 2 {
+		return "", "", fmt.Errorf("git rev-parse printed %d lines for 2 Git directories; a path holds a line break", len(lines))
+	}
+	if gitDir, err = absoluteGitPath(repository, lines[0]); err != nil {
 		return "", "", err
 	}
-	if gitDir, err = absoluteGitPath(repository, gitDirOutput); err != nil {
-		return "", "", err
-	}
-	if commonDir, err = absoluteGitPath(repository, commonOutput); err != nil {
+	if commonDir, err = absoluteGitPath(repository, lines[1]); err != nil {
 		return "", "", err
 	}
 	return gitDir, commonDir, nil
@@ -1716,12 +1716,17 @@ func collectStagedPatch[B repositoryPayloadBody](runner GitCommandRunner, reposi
 // collectUnstagedPatch is the patch from the index to the working tree, which
 // carries each changed file as its bytes on disk (raw_worktree.go).
 func collectUnstagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repository string, unmergedPaths []string, payloads capturePayloads[B]) (B, error) {
-	index, work, err := unstagedTrees(runner, repository, unmergedPaths)
+	var empty B
+	objects, err := objectQuarantineCreate(runner, repository)
 	if err != nil {
-		var empty B
 		return empty, err
 	}
-	command := GitCommand{Arguments: []string{"diff-tree", "-p", "--binary", "--no-renames", index, work}}
+	defer objects.close()
+	index, work, err := unstagedTrees(runner, repository, unmergedPaths, objects.env)
+	if err != nil {
+		return empty, err
+	}
+	command := GitCommand{Arguments: []string{"diff-tree", "-p", "--binary", "--no-renames", index, work}, Env: objects.env}
 	return payloads.git(runner, repository, command, "collect unstaged Git patch")
 }
 
@@ -1729,8 +1734,9 @@ func collectUnstagedPatch[B repositoryPayloadBody](runner GitCommandRunner, repo
 // trees, leaving the unmerged paths out of both. The working tree is the
 // index with every path Git reports changed, staged or not, recorded as
 // `git stash create` records it, and then each changed file's blob replaced
-// by its bytes on disk (rawWorktreeTree).
-func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []string) (index string, work string, err error) {
+// by its bytes on disk (rawWorktreeTree). The new objects go where env
+// says.
+func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []string, env [][2]string) (index string, work string, err error) {
 	temporary, err := privateIndex(runner, repository)
 	if err != nil {
 		return "", "", err
@@ -1738,7 +1744,7 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 	defer temporary.remove()
 	private := func(arguments []string, stdin []byte, action string) ([]byte, error) {
 		return gitSuccess(runner, repository, &GitCommand{
-			Arguments: arguments, Stdin: stdin, Env: [][2]string{{"GIT_INDEX_FILE", temporary.path}},
+			Arguments: arguments, Stdin: stdin, Env: append([][2]string{{"GIT_INDEX_FILE", temporary.path}}, env...),
 		}, action)
 	}
 	if len(unmergedPaths) > 0 {
@@ -1784,7 +1790,7 @@ func unstagedTrees(runner GitCommandRunner, repository string, unmergedPaths []s
 	if work, err = trimOutput(output, "decode the working tree id"); err != nil {
 		return "", "", err
 	}
-	work, err = rawWorktreeTree(runner, repository, "HEAD", index, work)
+	work, err = rawWorktreeTree(runner, repository, env, "HEAD", index, work)
 	return index, work, err
 }
 
@@ -3051,9 +3057,14 @@ func restorePatches(runner GitCommandRunner, directory string, staged []byte, un
 		return err
 	}
 	defer temporary.remove()
+	objects, err := objectQuarantineCreate(runner, directory)
+	if err != nil {
+		return err
+	}
+	defer objects.close()
 	private := func(arguments []string, stdin []byte, action string) (string, error) {
 		output, err := gitSuccess(runner, directory, &GitCommand{
-			Arguments: arguments, Stdin: stdin, Env: [][2]string{{"GIT_INDEX_FILE", temporary.path}},
+			Arguments: arguments, Stdin: stdin, Env: append([][2]string{{"GIT_INDEX_FILE", temporary.path}}, objects.env...),
 		}, action)
 		if err != nil {
 			return "", err
@@ -3074,7 +3085,7 @@ func restorePatches(runner GitCommandRunner, directory string, staged []byte, un
 			return err
 		}
 	}
-	return writeRawWorktreeFiles(runner, directory, "HEAD", index, work)
+	return writeRawWorktreeFiles(runner, directory, objects.env, "HEAD", index, work)
 }
 
 // restoreLinkedWorktreeState applies a linked worktree's dirty state,

@@ -43,7 +43,7 @@ prête, saisissez un prompt et appuyez sur `Enter`. Les images de conteneur se t
 arrière-plan sans bloquer le tableau de bord ni les sessions sur cette machine.
 Pour exécuter des sessions sur un autre ordinateur, choisissez **Ajouter une machine** dans le volet
 Cibles et saisissez sa destination SSH, par exemple `user@host` ; consultez
-[Exécuter sur une autre machine](/fr/targets/#run-on-another-machine). **prefix+s Paramètres**
+[Exécuter sur une autre machine](/fr/targets/#exécuter-sur-une-autre-machine). **prefix+s Paramètres**
 modifie les options d'exécution.
 
 Un simple lancement de `mj` ajoute des profils pour les agents nouvellement installés et conserve vos
@@ -227,7 +227,7 @@ si vous exécutiez l'agent vous-même. Le volet Profils indique ce qui reste. Le
 démarrent des instances dans votre compte AWS, et AWS vous les facture jusqu'à ce que la
 session soit suspendue ou détruite. Rien d'autre n'est facturé.
 
-Par défaut, Mjolnir envoie le texte des prompts et des réponses récents à Jev, un classifieur hébergé (GLiDE de Fastino, joint via un proxy Brokk). Pour le désactiver, décochez **Paramètres → Confidentialité → Jev (service hébergé)** ou définissez `[jev] enabled = false` dans `config.toml`. [Limites de sécurité](/fr/security/#what-leaves-this-machine-by-default) liste tout ce qui quitte votre machine.
+Par défaut, Mjolnir envoie le texte des prompts et des réponses récents à Jev, un classifieur hébergé (GLiDE de Fastino, joint via un proxy Brokk). Pour le désactiver, décochez **Paramètres → Confidentialité → Jev (service hébergé)** ou définissez `[jev] enabled = false` dans `config.toml`. [Limites de sécurité](/fr/security/#ce-qui-quitte-cette-machine-par-défaut) liste tout ce qui quitte votre machine.
 
 ## Importer une session depuis un autre outil (facultatif)
 
@@ -238,7 +238,7 @@ et pour DSH sur les enregistrements de session de dsh-acp. L'import laisse
 votre dépôt inchangé. Pour un projet Git bare, la boîte de dialogue affiche les éventuelles
 modifications non commitées et propose **Créer une copie de travail isolée**. Cochez-la pour
 reprendre dans un clone géré propre, ou décochez-la pour utiliser la copie de travail d'origine
-avec ses fichiers actuels. Consultez [les sessions](/fr/sessions/#import-a-native-harness-session).
+avec ses fichiers actuels. Consultez [les sessions](/fr/sessions/#importer-une-session-native-dun-harness).
 
 ## Arrêter et désinstaller
 
