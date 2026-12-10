@@ -1172,7 +1172,7 @@ for line in sys.stdin:
                       {'id':'default','name':'Default'},{'id':'auto','name':'Auto'}]}}
     elif method == 'session/set_config_option':
         value = params['value']
-        with open(log, 'a') as output:
+        with open(log, 'a', newline='\n') as output:
             output.write(value + '\n')
         value = resolved.get(value, value)
         if value in [v for v,_ in choices]:

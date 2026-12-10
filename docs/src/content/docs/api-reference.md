@@ -95,7 +95,7 @@ Messages are written for you, the owner of the daemon, and they name real
 profiles, targets, and git errors. Treat them as diagnostics, not as strings to
 match on.
 
-Web UI Settings routes require an authenticated viewer session cookie; the agent bearer token does not grant Settings access. Terminal and dashboard routes are private internal client surfaces. Some bearer-router draft and receipt routes additionally require terminal authentication, as noted below.
+Web UI Settings routes and the `/viewer` routes (phone sign-in details, dictation, and the desktop app's terminal) require an authenticated viewer session cookie; the agent bearer token does not grant access to them. Terminal and dashboard routes are private internal client surfaces. Some bearer-router draft and receipt routes additionally require terminal authentication, as noted below.
 
 ## Routes
 

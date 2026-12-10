@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1072,6 +1073,9 @@ func TestRestoredRelayRebuildsAQueuedConfigurationChange(t *testing.T) {
 // no journal behind it, and no later resume could reopen that.
 // Hard-won: 2e7f5ec9: a detached worker recreated a closed session root and broke the next resume.
 func TestRelayWritesFailInsteadOfRecreatingADeletedWorkerRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not remove a root whose relay.db is open, so teardown cannot delete it under a live relay")
+	}
 	temp := t.TempDir()
 	root := filepath.Join(temp, "worker-root")
 	relay := journalTestOpen(t, root, session, "1.0.0")

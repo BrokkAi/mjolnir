@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 
@@ -164,6 +165,11 @@ func TestAntigravityTaskDataVersionTracksWalCommitsAndRejectedCursors(t *testing
 	follower.CommitRefresh(accepted)
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		// Windows does not rename or remove a database the follower holds
+		// open, so agy cannot replace one under it there.
+		return
 	}
 	if err := os.Rename(path, filepath.Join(filepath.Dir(path), "c1.old")); err != nil {
 		t.Fatal(err)

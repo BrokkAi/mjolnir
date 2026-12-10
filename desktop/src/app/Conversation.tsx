@@ -1,12 +1,7 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import {
-  AlertTriangle, Bot, Copy, Eye, FileDiff, FolderInput, GitBranch, LoaderCircle, MoreHorizontal, MoveRight,
-  PauseCircle, Pencil, Play, RefreshCw, RotateCcw, SlidersHorizontal, Trash2, Upload, X,
-} from 'lucide-react';
-import { apiFetch } from '@/api/client';
+import { useCallback, useEffect, useMemo, type ReactNode } from 'react';
+import { AlertTriangle, Bot, Eye, FileDiff, GitBranch, LoaderCircle, Play, RefreshCw, X } from 'lucide-react';
 import { isSummaryRow } from '@/api/types';
-import type { ControllerAction, SessionRow, ViewerSession } from '@/api/types';
-import { copySessionId } from '@/components/copySessionId';
+import type { SessionRow, ViewerSession } from '@/api/types';
 import { Composer } from '@/features/conversation/Composer';
 import { LiveActivityBars } from '@/features/conversation/LiveActivityBars';
 import { TranscriptFeed } from '@/features/conversation/TranscriptFeed';
@@ -14,11 +9,11 @@ import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion }
 import { describeError } from '@/features/conversation/format';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
-import { useLifecycleModal } from '@/features/lifecycle/useLifecycleModal';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore, visibleOlderItems } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { ATTENTION_LABEL, configValue, projectOf, targetKind } from './model';
+import { SessionMenuButton } from './SessionMenu';
 import { useDesktop } from './store';
 import { AttentionGlyph, Button, Chip, IconButton, TargetIcon } from './ui';
 
@@ -53,146 +48,6 @@ function notLiveMessage(session: ViewerSession): string {
   }
 }
 
-interface MenuItem {
-  id: string;
-  label: string;
-  icon: ReactNode;
-  run: () => void;
-  danger?: boolean;
-  divider?: boolean;
-}
-
-/**
- * Push the session's current commit to a branch on the repository's push
- * remote, through the daemon's export route. The daemon refuses when the
- * session is mid-turn or has no remote, and says why; that reason is shown.
- */
-function PushBranchDialog({ session, onClose }: { session: SessionRow; onClose: () => void }) {
-  const current = session.detail === false ? undefined : session.branch;
-  const [branch, setBranch] = useState(current ?? '');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const push = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await apiFetch<{ branch: string; remote: string }>(`/api/v1/sessions/${encodeURIComponent(session.id)}/export`, {
-        method: 'POST',
-        json: { kind: 'branch', branch: branch.trim() },
-      });
-      useUiStore.getState().pushToast('success', `Pushed ${result.branch} to ${result.remote}.`);
-      onClose();
-    } catch (failure) {
-      setError(describeError(failure));
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[16vh]" onMouseDown={onClose}>
-      <form
-        role="dialog"
-        aria-label="Push branch"
-        className="h-fit w-[440px] rounded-lg border border-line bg-surface p-4 shadow-2xl"
-        onMouseDown={event => event.stopPropagation()}
-        onSubmit={event => {
-          event.preventDefault();
-          void push();
-        }}
-      >
-        <h2 className="text-[15px] font-semibold">Push branch</h2>
-        <p className="mt-1 text-[12px] text-muted">
-          Pushes the session's committed work to this branch on the repository's push remote. Uncommitted changes stay in the session.
-        </p>
-        <input
-          autoFocus
-          value={branch}
-          onChange={event => setBranch(event.target.value)}
-          placeholder="Branch name, for example fix/login"
-          aria-label="Branch name"
-          className="mt-3 h-8 w-full rounded border border-line bg-bg px-2 font-mono text-[12px] outline-none focus:border-accent"
-        />
-        {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
-        <div className="mt-3 flex justify-end gap-2">
-          <Button onClick={onClose}>Cancel</Button>
-          <button type="submit" disabled={busy || !branch.trim()} className="inline-flex h-7 items-center gap-1.5 rounded bg-accent px-3 text-[12px] font-medium text-accent-fg disabled:opacity-50">
-            {busy && <LoaderCircle size={13} className="animate-spin" aria-hidden />} Push
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-}
-
-function ActionsMenu({ session }: { session: SessionRow }) {
-  const [open, setOpen] = useState(false);
-  const [pushing, setPushing] = useState(false);
-  const id = session.id;
-  const capabilities = session.capabilities;
-  const transitioning = Boolean(session.transitioning || session.verdict.transition);
-  const run = (action: ControllerAction, failure: string) =>
-    void useSessionStore
-      .getState()
-      .dispatchAction(action)
-      .catch(error => useUiStore.getState().pushToast('error', `${failure}: ${describeError(error)}`));
-  const modal = (kind: 'rename' | 'change-workspace' | 'container-settings' | 'suspend' | 'destroy') =>
-    useLifecycleModal.getState().openModal({ kind, sessionId: id });
-
-  // Every gate below is a capability or verdict the daemon sent; the client never derives one.
-  const items: (MenuItem | false | undefined)[] = [
-    capabilities.open && !transitioning && { id: 'review', label: 'Start review', icon: <Eye size={14} />, run: () => run({ action: 'start-review', session_id: id }, 'Could not start a review') },
-    {
-      id: 'refresh', label: 'Refresh', icon: <RefreshCw size={14} />,
-      run: () => {
-        const store = useSessionStore.getState();
-        if (store.sessionsById[id]?.detail === false) void store.ensureSessionDetail(id).catch(() => {});
-        void useTranscriptStore.getState().syncConversation(id, { force: true });
-      },
-    },
-    session.lifecycle === 'live' && capabilities.open && { id: 'push', label: 'Push branch…', icon: <Upload size={14} />, divider: true, run: () => setPushing(true) },
-    capabilities.move_session && session.verdict.move_session === 'ready' && session.workspace_id
-      ? { id: 'move', label: 'Move to another target…', icon: <MoveRight size={14} />, run: () => useUiStore.getState().navigate({ name: 'move', workspaceId: session.workspace_id ?? '', sessionId: id }) }
-      : undefined,
-    capabilities.rename && { id: 'rename', label: 'Rename…', icon: <Pencil size={14} />, run: () => modal('rename') },
-    capabilities.change_workspace && session.verdict.change_workspace === 'ready' && { id: 'workspace', label: 'Change workspace…', icon: <FolderInput size={14} />, run: () => modal('change-workspace') },
-    capabilities.container_settings && session.lifecycle === 'live' && { id: 'container', label: 'Container settings…', icon: <SlidersHorizontal size={14} />, run: () => modal('container-settings') },
-    capabilities.restart && session.verdict.restart === 'ready' && { id: 'restart', label: 'Restart', icon: <RotateCcw size={14} />, divider: true, run: () => run({ action: 'restart', session_id: id }, 'Could not restart') },
-    capabilities.suspend && session.lifecycle === 'live' && { id: 'suspend', label: 'Suspend…', icon: <PauseCircle size={14} />, run: () => modal('suspend') },
-    capabilities.destroy && { id: 'destroy', label: 'Destroy…', icon: <Trash2 size={14} />, danger: true, run: () => modal('destroy') },
-    { id: 'copy', label: 'Copy session ID', icon: <Copy size={14} />, divider: true, run: () => void copySessionId(id) },
-  ];
-
-  return (
-    <div className="relative">
-      <IconButton title="Session actions" active={open} onClick={() => setOpen(!open)}><MoreHorizontal size={15} /></IconButton>
-      {open && (
-        <>
-          <div className="fixed inset-0 z-30" aria-hidden onClick={() => setOpen(false)} />
-          <div role="menu" aria-label="Session actions" className="absolute right-0 top-8 z-40 w-56 rounded-md border border-line bg-surface py-1 shadow-xl">
-            {items.filter((item): item is MenuItem => Boolean(item)).map(item => (
-              <div key={item.id}>
-                {item.divider && <div className="my-1 border-t border-line" />}
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setOpen(false);
-                    item.run();
-                  }}
-                  className={`flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-raised ${item.danger ? 'text-danger' : ''}`}
-                >
-                  <span className="text-muted" aria-hidden>{item.icon}</span>
-                  {item.label}
-                </button>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-      {pushing && <PushBranchDialog session={session} onClose={() => setPushing(false)} />}
-    </div>
-  );
-}
-
 function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split' }) {
   const meta = useSessionStore(state => state.meta);
   const { set, closeSplit, focus } = useDesktop.getState();
@@ -222,7 +77,7 @@ function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split'
           <IconButton title="Changes" onClick={() => showPanel('changes')}><FileDiff size={15} /></IconButton>
           <IconButton title="Review" onClick={() => showPanel('review')}><Eye size={15} /></IconButton>
           {kids > 0 && <IconButton title={`Sub-agents and reviewers (${kids})`} onClick={() => showPanel('agents')}><Bot size={15} /></IconButton>}
-          <ActionsMenu session={session} />
+          <SessionMenuButton sessionId={session.id} from="header" size={15} className="inline-flex size-7 shrink-0 items-center justify-center rounded hover:bg-raised" />
           {pane === 'split' && <IconButton title="Close this pane" onClick={closeSplit}><X size={15} /></IconButton>}
         </div>
       </div>

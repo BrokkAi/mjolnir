@@ -158,7 +158,7 @@ func LoginTerminalServeChannels(
 	pty, process, err := startLoginTerminal(command, cols, rows)
 	if err != nil {
 		select {
-		case output <- client.TerminalOutputFailed{Message: fmt.Sprintf("Start login terminal: %v", err)}:
+		case output <- client.TerminalOutputFailed{Message: fmt.Sprintf("Start the terminal: %v", err)}:
 		case <-outputClosed:
 		}
 		return nil

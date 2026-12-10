@@ -47,11 +47,13 @@ the daemon sends an encrypted push payload through the browser's push service;
 it contains a title, body, and session link for the browser to display. See
 [Notifications](/notifications/).
 
-Voice dictation captures microphone audio on the terminal client with
-`mj-voice-worker`. The client uploads the WAV to the daemon, which sends it
+Voice dictation captures microphone audio on the client: the terminal uses
+`mj-voice-worker`, and the desktop app and Web UI record in the page. The
+client uploads the WAV to the daemon when you finish, which sends it
 to Codex transcription using a daemon Codex profile signed in with a ChatGPT
 account. The returned text goes into the prompt. Audio therefore leaves the
-client and daemon for that service; transcription is not a local engine.
+client and daemon for that service; transcription is not a local engine. A
+recording you discard is never uploaded.
 See [Voice dictation](/terminal-surface/#voice-dictation).
 
 [GitHub Watch](/github-watch/) describes GitHub API polling for watched issues and pull requests.
@@ -315,8 +317,9 @@ session already runs with your account's authority: it can read your files,
 your credentials, and Mjolnir's data directory directly, so a narrower API token
 would not contain it. Each worker's control socket follows the same rule: any
 process running as the same user on the worker's machine can connect to it and
-use every method it serves. The `/api/v1/settings` routes require a signed web
-viewer cookie. Profiles, targets, and other settings in `config.toml` can be
+use every method it serves. The `/api/v1/settings` and `/api/v1/viewer` routes
+require a signed web viewer cookie and refuse the token: Settings, the phone
+sign-in details, dictation, and the desktop app's terminal. Profiles, targets, and other settings in `config.toml` can be
 changed through the dashboard, Web UI settings, or the file itself.
 
 Sessions in containers and on remote targets are not given the `api-token`
@@ -526,6 +529,14 @@ controller and the selected harness as prompt content. Treat it exactly like
 any other data disclosed to the agent and model provider.
 
 ## Web-viewer authentication and transport
+
+A signed-in viewer is you. Besides prompts, lifecycle commands and Settings, it
+can read the Web UI's address, six-digit code and QR login URL (the desktop
+app's **Open on your phone**), and it can open a shell in a live session's
+working directory on that session's target (the desktop app's terminal). On a
+bare local or SSH target that shell runs as your account there. The daemon
+ends the shell when the viewer closes it, when the session stops, or when the
+daemon itself stops.
 
 The personal Web UI is enabled by default. `mj daemon status` prints its
 URL and a six-digit login code. The code is exchanged for a signed session

@@ -54,6 +54,7 @@ import type {
   UploadedAttachment,
   ViewerClientState,
   ViewerSnapshotWire,
+  WebViewerAccess,
   WikiBrief,
   WikiHitTranscript,
   WikiRestoreBody,
@@ -351,6 +352,27 @@ export function uploadAttachment(
     signal,
   });
 }
+
+/** How a phone or another computer signs in to this daemon's Web UI. */
+export const getWebAccess = (signal?: AbortSignal) =>
+  apiFetch<WebViewerAccess>('/api/v1/viewer/web-access', { signal });
+
+/** Whether the daemon has a login it can transcribe speech with; `profile` is tried first. */
+export const getTranscriptionAvailable = (profile: string, signal?: AbortSignal) =>
+  apiFetch<boolean>('/api/v1/viewer/audio/transcription-available', {
+    query: { preferred_profile: profile },
+    signal,
+  });
+
+/** Transcribe a WAV recording through the daemon. */
+export const transcribeAudio = (profile: string, wav: Blob, signal?: AbortSignal) =>
+  apiFetch<{ text: string }>('/api/v1/viewer/audio/transcribe', {
+    method: 'POST',
+    body: wav,
+    headers: { 'content-type': 'audio/wav' },
+    query: { preferred_profile: profile },
+    signal,
+  });
 
 export const getPromptHistory = (
   id: string,

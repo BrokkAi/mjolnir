@@ -299,7 +299,9 @@ func TestExclusiveWALBlocksOtherConnectionsWithoutSHM(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "relay.db-shm")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a shared-memory file exists: %v", err)
 	}
-	if info := dbMust(os.Stat(filepath.Join(root, "relay.db"))); info.Mode().Perm() != 0o600 {
+	// Windows has no file modes (Go reports every writable file as 0666);
+	// an owner-only ACL there is #1788.
+	if info := dbMust(os.Stat(filepath.Join(root, "relay.db"))); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %o", info.Mode().Perm())
 	}
 }
@@ -369,6 +371,11 @@ func TestBatchFailurePreservesCommittedSnapshot(t *testing.T) {
 	page := dbMust(db.readOutboxPage(0, next.LatestDigest, 0))
 	if len(page.events) != 0 || page.throughOrdinal != 0 || page.throughDigest != next.LatestDigest {
 		t.Fatalf("page = %+v", page)
+	}
+	if runtime.GOOS == "windows" {
+		// Windows does not remove a root whose relay.db is open, so a commit
+		// never finds its root gone there.
+		return
 	}
 	dbNoErr(os.RemoveAll(root))
 	_, err = db.commitBatch(&next, nil, nil)
