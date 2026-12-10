@@ -347,6 +347,7 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 	}{
 		{"kimi", "kimi", core.SubagentPolicyMjolnir, core.SubagentPolicyNative, "does not support Mjolnir delegation", ""},
 		{"antigravity", "antigravity", core.SubagentPolicyNative, core.SubagentPolicyNone, "Disabled native sub-agents", ""},
+		{"antigravity", "antigravity", core.SubagentPolicyMjolnir, core.SubagentPolicyNone, "Mjolnir delegation is unavailable", ""},
 	} {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -415,5 +416,80 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 				t.Fatalf("remembered policy changed: %+v -> %+v", old, current)
 			}
 		}
+	}
+}
+
+// With no quota reports Antigravity is unknown (tier 1) and OpenCode is
+// usage-priced (tier 5), so the original Mjolnir draw always chose Antigravity.
+func TestCopiedPlacementPrefersNativeWhenMjolnirUnavailable(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	project := t.TempDir()
+	config := core.DefaultConfig()
+	config.Profiles["a-antigravity"] = core.NewHarnessProfile(core.HarnessKindAntigravity, filepath.Join(core.CurrentDataLayout().Root(), "anti"))
+	openCodeHome := filepath.Join(core.CurrentDataLayout().Root(), "opencode")
+	if err := os.MkdirAll(openCodeHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(openCodeHome, "opencode.json"), []byte(`{"model":"google/gemini"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config.Profiles["z-opencode"] = core.NewHarnessProfile(core.HarnessKindOpenCode, openCodeHome)
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	config.Subagents.Straightforward = nil
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("copied native preference")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := state.cancelAndWaitLifecycles(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	if !state.profileCatalog.Set(catalog) {
+		t.Fatal("catalog already set")
+	}
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	backend = backend.WithProfileCatalog(catalog)
+	state.installReportBackend(&backend)
+	source := "a-antigravity"
+	no := false
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	registered, err := state.startCreateSession(t.Context(), client.CreateSessionRequest{ProviderOfProfile: &source, Subagents: &policy, CreateManagedWorktree: &no, WorkspaceID: workspace.ID, BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "localhost", AdditionalMounts: []core.AdditionalMount{}, Title: "copied native"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notices []string
+	state.notices.With(func(entries *[]surfaceNotice) {
+		for _, entry := range *entries {
+			if entry.notice.SessionID == registered.Session.ID {
+				notices = append(notices, entry.notice.Text)
+			}
+		}
+	})
+	if registered.Session.LastProfile != "z-opencode" || registered.Session.Subagents == nil || registered.Session.Subagents.Mode != core.SubagentPolicyNative {
+		t.Fatalf("profile=%s policy=%+v notices=%q", registered.Session.LastProfile, registered.Session.Subagents, notices)
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0], "Mjolnir delegation is unavailable") || !strings.Contains(notices[0], "native") {
+		t.Fatalf("downgrade notice: %q", notices)
 	}
 }
