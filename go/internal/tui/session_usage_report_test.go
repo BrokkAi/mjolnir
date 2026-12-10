@@ -93,7 +93,7 @@ func TestUsageForecastCountsUnusedInitialBalances(t *testing.T) {
 		{90, []usageForecastAccount{{left: 90.0, reset: usageReset(86_400), weight: 1.0}}, "slack · ~77% unused"},
 		{60, []usageForecastAccount{{left: 100.0, reset: usageReset(604_800), weight: 1.0}}, "slack · ~40% unused"},
 	} {
-		if got := forecast(entry.pace, entry.projections, 0); got != entry.want {
+		if got, _ := forecast(entry.pace, entry.projections, 0); got != entry.want {
 			t.Fatalf("forecast(%d, %v) = %q, want %q", entry.pace, entry.projections, got, entry.want)
 		}
 	}
@@ -109,7 +109,7 @@ func TestUsageStaggeredResetsChangePooledForecast(t *testing.T) {
 		{110, []usageForecastAccount{{left: 90.0, reset: usageReset(86_400), weight: 1.0}, {left: 90.0, reset: usageReset(345_600), weight: 1.0}}, "tight · safe 7d"},
 		{120, nil, "over pace"},
 	} {
-		if got := forecast(entry.pace, entry.projections, 0); got != entry.want {
+		if got, _ := forecast(entry.pace, entry.projections, 0); got != entry.want {
 			t.Fatalf("forecast(%d, %v) = %q, want %q", entry.pace, entry.projections, got, entry.want)
 		}
 	}
@@ -120,14 +120,14 @@ func TestUsageStaggeredResetsChangePooledForecast(t *testing.T) {
 // Hard-won: review-group-e0d8539b: pace ≤ 105% short-circuited to "on pace · safe" without simulating exhaustion.
 func TestUsageForecastReportsExhaustionAtASafePace(t *testing.T) {
 	const now int64 = 1_700_000_000
-	note := forecast(100, []usageForecastAccount{{left: 10.0, reset: usageReset(now + 3*86_400), weight: 1.0}}, now)
+	note, _ := forecast(100, []usageForecastAccount{{left: 10.0, reset: usageReset(now + 3*86_400), weight: 1.0}}, now)
 	if !strings.HasPrefix(note, "dry in") {
 		t.Fatalf("pace 100%% with 10%% left and a reset 3d away runs dry: %s", note)
 	}
-	if note := forecast(100, []usageForecastAccount{{left: 0.0, reset: usageReset(now + 3*86_400), weight: 1.0}}, now); note != "dry now" {
+	if note, _ := forecast(100, []usageForecastAccount{{left: 0.0, reset: usageReset(now + 3*86_400), weight: 1.0}}, now); note != "dry now" {
 		t.Fatalf("note = %q", note)
 	}
-	if note := forecast(100, []usageForecastAccount{{left: 0.0, reset: usageReset(now + 86_400), weight: 1.0}, {left: 100.0, reset: nil, weight: 1.0}}, now); note == "dry now" {
+	if note, _ := forecast(100, []usageForecastAccount{{left: 0.0, reset: usageReset(now + 86_400), weight: 1.0}, {left: 100.0, reset: nil, weight: 1.0}}, now); note == "dry now" {
 		t.Fatalf("an account with no known reset still has balance: %q", note)
 	}
 }

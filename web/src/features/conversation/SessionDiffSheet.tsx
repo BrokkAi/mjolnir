@@ -5,6 +5,7 @@ import type { SessionDiff } from '../../api/types';
 import { UnifiedDiffView } from './UnifiedDiffView';
 import { OverlaySheet } from './OverlaySheet';
 import { describeError } from './format';
+import { t, tf } from '../../l10n';
 
 /**
  * The session's working-tree diff, filtered by file. The tracked file list is
@@ -48,8 +49,8 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
 
   return (
     <OverlaySheet
-      title="Session diff"
-      subtitle={selectedPath ? `Filtered to ${selectedPath}` : 'Working tree changes'}
+      title={t('Session diff')}
+      subtitle={selectedPath ? tf('Filtered to %s', selectedPath) : t('Working tree changes')}
       onClose={onClose}
       testId="session-diff-sheet"
       footer={
@@ -57,11 +58,11 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
           <span>
             {diff ? (
               <>
-                <span className="font-mono">{diff.base || 'base'}</span> →{' '}
-                <span className="font-mono">{diff.head || 'working tree'}</span>
+                <span className="font-mono">{diff.base || t('base')}</span> →{' '}
+                <span className="font-mono">{diff.head || t('working tree')}</span>
               </>
             ) : (
-              'Loading…'
+              t('Loading…')
             )}
           </span>
           <button
@@ -71,7 +72,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
             className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line px-2 py-1 text-[11px] text-fg disabled:opacity-60"
           >
             <RotateCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden />
-            Refresh
+            {t('Refresh')}
           </button>
         </div>
       }
@@ -79,13 +80,13 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
       {loading && !diff && (
         <p className="flex items-center gap-2 py-6 text-sm text-muted" role="status">
           <LoaderCircle className="size-4 animate-spin" aria-hidden />
-          Loading diff…
+          {t('Loading diff…')}
         </p>
       )}
       {error && (
         <div className="rounded-lg border border-danger/40 bg-danger/10 p-3">
           <p role="alert" className="text-sm text-danger">
-            Could not load the diff: {error}
+            {tf('Could not load the diff: %s', error)}
           </p>
           <button
             type="button"
@@ -93,7 +94,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
             className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2 py-1 text-xs text-fg"
           >
             <RotateCw className="size-3.5" aria-hidden />
-            Try again
+            {t('Try again')}
           </button>
         </div>
       )}
@@ -101,7 +102,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
         <div className="space-y-4">
           {diff.head_descends_from_base === false && (
             <p className="rounded-md border border-warn/40 bg-warn/10 px-2.5 py-1.5 text-[12px] text-warn">
-              The head does not descend from the base commit.
+              {t('The head does not descend from the base commit.')}
             </p>
           )}
 
@@ -109,7 +110,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
             <section>
               <div className="mb-1 flex items-center justify-between gap-2">
                 <h3 className="text-[11px] uppercase tracking-wide text-muted">
-                  Tracked files ({tracked.length})
+                  {tf('Tracked files (%d)', tracked.length)}
                 </h3>
                 {selectedPath && (
                   <button
@@ -117,7 +118,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
                     onClick={() => setSelectedPath(null)}
                     className="rounded border border-line px-2 py-0.5 text-[11px] text-muted hover:text-fg"
                   >
-                    Show all files
+                    {t('Show all files')}
                   </button>
                 )}
               </div>
@@ -137,7 +138,7 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
                         <FileDiff className="size-3.5 shrink-0 text-muted" aria-hidden />
                         <span className="min-w-0 flex-1 truncate font-mono">{file.path}</span>
                         {file.binary ? (
-                          <span className="shrink-0 text-[10px] text-muted">binary</span>
+                          <span className="shrink-0 text-[10px] text-muted">{t('binary')}</span>
                         ) : (
                           <span className="shrink-0 space-x-1 tabular-nums">
                             <span className="text-ok">+{file.insertions ?? 0}</span>
@@ -155,9 +156,9 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
           {untracked.length > 0 && (
             <section>
               <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">
-                Untracked files{typeof diff.untracked_total === 'number' && diff.untracked_total > untracked.length
-                  ? ` (${untracked.length} of ${diff.untracked_total})`
-                  : ` (${untracked.length})`}
+                {typeof diff.untracked_total === 'number' && diff.untracked_total > untracked.length
+                  ? tf('Untracked files (%d of %d)', untracked.length, diff.untracked_total)
+                  : tf('Untracked files (%d)', untracked.length)}
               </h3>
               <ul className="space-y-1">
                 {untracked.map(path => (
@@ -173,12 +174,12 @@ export function SessionDiffSheet({ sessionId, onClose }: SessionDiffSheetProps) 
           )}
 
           <section>
-            <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">Diff</h3>
+            <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">{t('Diff')}</h3>
             {diff.diff.trim() ? (
               <UnifiedDiffView text={diff.diff} />
             ) : (
               <p className="rounded-md border border-line bg-surface px-3 py-2 text-[13px] text-muted">
-                No tracked changes{selectedPath ? ' for this file' : ''}.
+                {selectedPath ? t('No tracked changes for this file.') : t('No tracked changes.')}
               </p>
             )}
           </section>

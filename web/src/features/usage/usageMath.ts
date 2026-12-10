@@ -1,7 +1,18 @@
 import type { CostUsdTicks, ModelUsageEstimate, SessionUsageReport, ViewerProfile } from '../../api/types';
+import { activeLocale, t, tc, tf } from '../../l10n';
+
+/** An amount in US dollars: the dollar sign first, then the active language's decimal mark (`$3.00`, `$3,00`). */
+export function usd(dollars: number, digits = 2): string {
+  const amount = dollars.toLocaleString(activeLocale(), {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+    useGrouping: false,
+  });
+  return `$${amount}`;
+}
 
 export const ticks = (cost: CostUsdTicks) => 'Ok' in cost ? cost.Ok : 0;
-export const money = (cost: CostUsdTicks) => 'Ok' in cost ? `$${(cost.Ok / 1e10).toFixed(2)}` : 'Unknown';
+export const money = (cost: CostUsdTicks) => 'Ok' in cost ? usd(cost.Ok / 1e10) : t('Unknown');
 
 export function providerName(id: string, profiles: ViewerProfile[], profileProviders?: Record<string, string>): string {
   const profile = profiles.find(p => p.id === id);
@@ -46,10 +57,10 @@ function mergeModels(models: ModelUsageEstimate[]): ModelUsageEstimate[] {
   return [...merged.values()];
 }
 
-const roleLabels: Record<string, string> = {
-  primary: 'Primary agents', orchestrator: 'Orchestrators', subtle: 'Subtle subagents',
-  straightforward: 'Straightforward', oracle: 'Oracles', reviewer: 'Reviewers',
-  subagent: 'Other subagents', unclassified_subagent: 'Unclassified subagents',
+const roleLabels: Record<string, () => string> = {
+  primary: () => t('Primary agents'), orchestrator: () => t('Orchestrators'), subtle: () => t('Subtle subagents'),
+  straightforward: () => t('Straightforward'), oracle: () => t('Oracles'), reviewer: () => t('Reviewers'),
+  subagent: () => t('Other subagents'), unclassified_subagent: () => t('Unclassified subagents'),
 };
 
 export interface ProviderRow {
@@ -61,6 +72,8 @@ export interface ProviderRow {
   partial: boolean;
   tank: number | null;
   forecast: string;
+  /** The forecast says the quota runs dry. */
+  dry: boolean;
   roles: { name: string; share: number; pace: number | null; cost: number; unknownCost: boolean; models: ModelUsageEstimate[] }[];
 }
 
@@ -97,8 +110,9 @@ export function providerRows(report: SessionUsageReport, profiles: ViewerProfile
     const totalWeight = selected.reduce((s, p) => s + weight(p.profile_id), 0);
     const tank = totalWeight ? selected.reduce((s, p) => s + p.remaining_percent * weight(p.profile_id), 0) / totalWeight : null;
     const hasQuota = quotaMembers.length > 0;
-    let forecast = pace === null ? (hasQuota ? 'unavailable' : 'usage-billed') : pace === 0 ? 'idle'
-      : pace < 80 ? `slack · ~${100 - pace}% unused` : pace <= 105 ? 'on pace · safe' : 'over pace';
+    let forecast = pace === null ? (hasQuota ? t('unavailable') : t('usage-billed')) : pace === 0 ? tc('usage forecast', 'idle')
+      : pace < 80 ? tf('slack · ~%d%% unused', 100 - pace) : pace <= 105 ? t('on pace · safe') : t('over pace');
+    let dryForecast = false;
     if (pace !== null && pace > 0 && tank !== null && selected.length > 0) {
       let remaining = tank;
       let last = 0;
@@ -146,23 +160,24 @@ export function providerRows(report: SessionUsageReport, profiles: ViewerProfile
       }
       if (dry !== null) {
         const minutes = Math.ceil(dry * 60);
-        forecast = minutes === 0 ? 'dry now' : minutes >= 1440
-          ? `dry in ${Math.floor(minutes / 1440)}d ${Math.floor(minutes % 1440 / 60)}h`
-          : `dry in ${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+        dryForecast = true;
+        forecast = minutes === 0 ? t('dry now') : minutes >= 1440
+          ? tf('dry in %dd %dh', Math.floor(minutes / 1440), Math.floor(minutes % 1440 / 60))
+          : tf('dry in %dh %dm', Math.floor(minutes / 60), minutes % 60);
       } else {
         for (const p of selected) {
           if (!seenReset.has(p.profile_id)) actualUnused += balances.get(p.profile_id) ?? 0;
         }
         const unused = Math.min(Math.round(actualUnused), Math.round(tank));
-        forecast = pace > 105 ? 'tight · safe 7d'
-          : (unused >= 20 || (pace < 80 && unused > 0)) ? `slack · ~${unused}% unused`
-            : 'on pace · safe';
+        forecast = pace > 105 ? t('tight · safe 7d')
+          : (unused >= 20 || (pace < 80 && unused > 0)) ? tf('slack · ~%d%% unused', unused)
+            : t('on pace · safe');
       }
     }
     const profileUsage = (report.profile_usage ?? []).filter(p => p.profile && members.includes(p.profile));
     const unknown = profileUsage.some(p => 'Err' in p.cost_usd_ticks);
     const isPartial = profileUsage.some(p => p.coverage.full_turn_reports < p.coverage.recorded_turns || (p.coverage.unfinished_turns ?? 0) > 0);
-    const estimatedCost = unknown ? '?' : `$${(profileUsage.reduce((sum, p) => sum + ticks(p.cost_usd_ticks), 0) / 1e10).toFixed(2)}${isPartial ? '+' : ''}`;
+    const estimatedCost = unknown ? '?' : `${usd(profileUsage.reduce((sum, p) => sum + ticks(p.cost_usd_ticks), 0) / 1e10)}${isPartial ? '+' : ''}`;
     const roleMap = new Map<string, { cost: number; tokens: number; subCost: number; subTokens: number; unknownCost: boolean; models: ModelUsageEstimate[] }>();
     for (const role of report.profile_role_usage ?? []) {
       if (!role.profile || !members.includes(role.profile)) continue;
@@ -186,12 +201,12 @@ export function providerRows(report: SessionUsageReport, profiles: ViewerProfile
     const subVals = entries.map(([, r]) => useSubCost ? r.subCost : r.subTokens);
     const paces = pace === null ? null : allocate(subVals, pace);
     const roles = entries.map(([role, r], i) => ({
-      name: roleLabels[role] ?? role.replaceAll('_', ' '), share: shares[i], pace: paces === null ? null : paces[i],
+      name: roleLabels[role]?.() ?? role.replaceAll('_', ' '), share: shares[i], pace: paces === null ? null : paces[i],
       cost: r.cost, unknownCost: r.unknownCost, models: mergeModels(r.models),
     }));
     if (!subVals.some(v => v > 0) && pace !== null && pace > 0) {
-      roles.push({ name: 'External / untracked', share: vals.some(v => v > 0) ? 0 : 100, pace, cost: 0, unknownCost: false, models: [] });
+      roles.push({ name: t('External / untracked'), share: vals.some(v => v > 0) ? 0 : 100, pace, cost: 0, unknownCost: false, models: [] });
     }
-    return { name, pace, partial, tank, forecast, roles, hasQuota, accountCount: quotaMembers.length, estimatedCost };
+    return { name, pace, partial, tank, forecast, dry: dryForecast, roles, hasQuota, accountCount: quotaMembers.length, estimatedCost };
   });
 }

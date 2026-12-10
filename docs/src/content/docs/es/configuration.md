@@ -576,7 +576,7 @@ nunca escribe en tu propio índice. Cada instancia de Mjolnir indexa solo sus
 propias sesiones, y todas las instancias comparten el mismo nombre de
 herramienta, así que una sola búsqueda las abarca todas.
 
-Consulta [Historial de sesiones](/es/sessions/#session-history)
+Consulta [Historial de sesiones](/es/sessions/#historial-de-sesiones)
 para saber qué elimina y qué conserva el archivado, y para la regla de que la
 herramienta de línea de comandos `sessionwiki` debe coincidir con la versión que
 enlaza Mjolnir.
@@ -684,7 +684,7 @@ sesión con el oráculo desactivado y un aviso.
 | `straightforward` | tabla o matriz de tablas | no | vacía | Opciones de modelo y esfuerzo opcional para el trabajo sencillo. |
 | `subtle` | tabla o matriz de tablas | no | vacía | Opciones de modelo y esfuerzo opcional para el trabajo sutil. |
 | `oracle` | tabla o matriz de tablas | no | vacía | Opciones de modelo y esfuerzo opcional para el oráculo de solo lectura. |
-| `max_concurrent` | entero | no | `8` | Entre `1` y `64` plazas. Los workers activos que comparten un entorno cuentan contra su propietario. Cada orquestador activo con su propio entorno usa una plaza de su sesión padre, y sus workers cuentan contra su propio límite. Los workers activos que están inactivos ocupan una plaza. Los [subagentes aparcados](/es/sessions/#parked-sub-agents), los revisores y los oráculos no cuentan. |
+| `max_concurrent` | entero | no | `8` | Entre `1` y `64` plazas. Los workers activos que comparten un entorno cuentan contra su propietario. Cada orquestador activo con su propio entorno usa una plaza de su sesión padre, y sus workers cuentan contra su propio límite. Los workers activos que están inactivos ocupan una plaza. Los [subagentes aparcados](/es/sessions/#subagentes-en-reposo), los revisores y los oráculos no cuentan. |
 
 Un archivo de configuración escrito antes de que existiera la elección por
 sesión puede seguir teniendo aquí una clave `enabled`. Se lee y se ignora, y al
@@ -713,7 +713,7 @@ detenido sigue pudiéndose buscar a través del Historial de sesiones
 (`mj sessions --session <id>`). Cuando la sesión padre se reanuda, se indica a
 su agente qué subagentes se detuvieron y si cada uno había devuelto su informe,
 para que pueda volver a iniciarlos si todavía necesita su trabajo. Consulta
-[Sesiones](/es/sessions/#sub-agents-and-suspend).
+[Sesiones](/es/sessions/#los-subagentes-y-la-suspensión).
 
 ## Perfiles `[profiles.<id>]`
 
@@ -741,14 +741,14 @@ home = "/home/me/.codex-work"
 | `home` | cadena de ruta | sí | ninguno | Directorio personal del harness en el lado del controlador, no vacío. Se recomienda encarecidamente una ruta absoluta. |
 | `environment` | tabla de cadenas o referencias | no | vacía | Entorno que se pasa a los comandos del harness o del perfil. Cada valor es una cadena, `{ from_env = "NAME" }` o `{ from_secret = "NAME" }`; consulta [Secretos](#secretos-secretstoml). Las claves no pueden estar vacías ni contener `=`. Un perfil de Codex cuyo `config.toml` nombra un proveedor de modelos personalizado con `env_key` lee esa variable del entorno con el que se inició Mjolnir, salvo que se defina aquí; cuando no está definida en ninguno de los dos, el perfil no puede iniciarse, la configuración se carga igualmente y `mj doctor` indica cómo proporcionarla. Un perfil de DSH toma `DEEPSEEK_API_KEY` primero de la clave guardada en DSH (`.credentials.yaml` en su directorio personal), después del entorno con el que se inició Mjolnir, después del `.env` de su directorio personal y, solo entonces, de esta tabla. |
 | `context_window_bytes` | entero | no | sin definir (alternativa de `262144` bytes) | Presupuesto conservador en bytes para la compactación de la transcripción entre harness; cuando se define, debe ser al menos `32768`. |
-| `guardian_review_model` | cadena | no | sin definir (`newest-flash`) | Qué modelo revisa las acciones escaladas en el modo guardián de Codex: `newest-flash`, `session` o un identificador del catálogo de modelos del proveedor. Solo es válido en un perfil de Codex cuyo `config.toml` nombra un proveedor de modelos personalizado. Consulta [Perfiles](/es/profiles/#choose-the-guardian-review-model). |
-| `mjolnir_guardian` | booleano | no | `true` | Si el guardián de Mjolnir revisa las solicitudes de permiso de herramientas que llegan a Mjolnir con las aprobaciones configuradas (cuando `[guardian].enabled` también es `true`). Usa el clasificador local cuando está activado y, después, un modelo utilitario directo configurado, con revisión por ACP en el harness y el modelo de la sesión cuando no hay ningún modelo utilitario configurado. `false` envía las solicitudes pendientes al formulario de permiso de la persona. Disponible en todos los perfiles; se aplica a las sesiones nuevas. Consulta [Perfiles](/es/profiles/#turn-off-the-mjolnir-guardian). |
+| `guardian_review_model` | cadena | no | sin definir (`newest-flash`) | Qué modelo revisa las acciones escaladas en el modo guardián de Codex: `newest-flash`, `session` o un identificador del catálogo de modelos del proveedor. Solo es válido en un perfil de Codex cuyo `config.toml` nombra un proveedor de modelos personalizado. Consulta [Perfiles](/es/profiles/#elegir-el-modelo-de-revisión-del-guardián). |
+| `mjolnir_guardian` | booleano | no | `true` | Si el guardián de Mjolnir revisa las solicitudes de permiso de herramientas que llegan a Mjolnir con las aprobaciones configuradas (cuando `[guardian].enabled` también es `true`). Usa el clasificador local cuando está activado y, después, un modelo utilitario directo configurado, con revisión por ACP en el harness y el modelo de la sesión cuando no hay ningún modelo utilitario configurado. `false` envía las solicitudes pendientes al formulario de permiso de la persona. Disponible en todos los perfiles; se aplica a las sesiones nuevas. Consulta [Perfiles](/es/profiles/#desactivar-el-guardián-de-mjolnir). |
 | `codex_profile` | cadena | no | sin definir | Superposición de perfil de Codex tomada del directorio personal del perfil. |
 | `claude_permission_mode` | enumeración de cadenas | no | `"auto"` | Modo de permisos de Claude: `auto`, `accept-edits` o `manual` en los destinos que conservan las aprobaciones. |
 | `load_balancing_may_consume_credits` | booleano | no | `false` | Permitir que un perfil de suscripción agotado use créditos de pago en el reparto de carga. |
 | `third_party_models` | booleano | no | `true` | Disponibilidad de los modelos de terceros y del grupo de cuota de Antigravity. |
 | `aws` | tabla | no | sin definir | Configuración del rol de Bedrock; consulta más abajo. |
-| `models` | matriz de cadenas | no | vacía (se ofrece todo) | Valores exactos de modelo, tal como los lista `mj models --profile <id> --unrestricted`, que Mjolnir ofrece desde este perfil en los selectores de modelo de las sesiones, las opciones de subagentes, las plazas de revisión y Configurar automáticamente. El modelo actual del perfil siempre se ofrece. Los cambios se aplican sin volver a detectar. `mj doctor` avisa cuando un perfil anuncia más de 50 modelos sin esta lista, y de las entradas que el perfil no anuncia. Consulta [Perfiles](/es/profiles/#limit-the-models-a-profile-offers). |
+| `models` | matriz de cadenas | no | vacía (se ofrece todo) | Valores exactos de modelo, tal como los lista `mj models --profile <id> --unrestricted`, que Mjolnir ofrece desde este perfil en los selectores de modelo de las sesiones, las opciones de subagentes, las plazas de revisión y Configurar automáticamente. El modelo actual del perfil siempre se ofrece. Los cambios se aplican sin volver a detectar. `mj doctor` avisa cuando un perfil anuncia más de 50 modelos sin esta lista, y de las entradas que el perfil no anuncia. Consulta [Perfiles](/es/profiles/#limitar-los-modelos-que-ofrece-un-perfil). |
 
 La tabla opcional `[profiles.<id>.aws]` requiere `role_arn` (cadena). Acepta `session_policy` (cadena JSON), `session_policy_arns` (matriz de cadenas, vacía de forma predeterminada), `duration_seconds` (entero; sin definir, usa el valor predeterminado de AWS) y `source_identity` (booleano, `false` de forma predeterminada). Sin políticas, se aplica la política de sesión de Bedrock integrada.
 
@@ -1296,7 +1296,7 @@ en la máquina del entorno de ejecución. Un directorio bare local puede ser una
 carpeta simple y no requiere Git. En `local`, los harness compatibles conservan
 las aprobaciones configuradas porque no hay ningún límite de contenedor ni de
 instancia; el guardián de Muse es la revisión automática de muse-acp; consulta
-[Limitaciones de los harness](/es/profiles/#harness-limitations). En una máquina
+[Limitaciones de los harness](/es/profiles/#limitaciones-de-los-harness). En una máquina
 SSH, el asistente pide por separado un directorio Git remoto absoluto
 existente; cuando **Crear una copia de trabajo aislada** está marcada en la
 revisión final, la nueva copia de trabajo se crea dentro del propio árbol `.mj/clones/` del repositorio. Para los hosts EC2, `mj ec2 create` configura un entorno de ejecución Podman persistente. Consulta
@@ -1551,7 +1551,7 @@ Defínelas en el entorno que inicia el daemon y luego ejecuta
 | `MJ_WORKER_SHA256` | Digest hexadecimal de 64 caracteres obligatorio para `MJ_WORKER_URL`. |
 | `MJ_VOICE_WORKER` | Ruta del programa auxiliar de dictado local. |
 | `MJ_INSTANCE` | Nombre de la instancia; mismo efecto que `--instance`. |
-| `MJ_SSH_CONTROL_MASTER` | Define `0` para desactivar el uso compartido de conexiones SSH (ControlMaster) con fines de diagnóstico. Mjolnir averigua cuántas sesiones lleva cada conexión compartida a partir del rechazo del servidor y no tiene ningún ajuste para ello; consulta la [guía de SSH](/es/ssh/#sharing-connections-per-host). |
+| `MJ_SSH_CONTROL_MASTER` | Define `0` para desactivar el uso compartido de conexiones SSH (ControlMaster) con fines de diagnóstico. Mjolnir averigua cuántas sesiones lleva cada conexión compartida a partir del rechazo del servidor y no tiene ningún ajuste para ello; consulta la [guía de SSH](/es/ssh/#compartir-conexiones-por-host). |
 | `MJ_DEV_RESTART_STALE_DAEMON` | Cuando se define con cualquier valor, un cliente reinicia un daemon en ejecución cuyo ejecutable se reemplazó, o cuyos workers de desarrollo cambiaron, desde que arrancó, salvo que la compilación del daemon sea más reciente que la del cliente. Para copias de trabajo de desarrollo. |
 | `MJ_TURN_STALL_TIMEOUT_MS` | Milisegundos de silencio del harness, sin ninguna llamada a herramienta abierta, tras los cuales el worker termina el turno con el motivo `harness_inactive`. Desactivado salvo que se defina con un valor positivo. |
 | `MJ_TURN_TOOL_STALL_TIMEOUT_MS` | Milisegundos que puede ejecutarse una llamada a herramienta antes de que el worker termine el turno de la misma forma. Desactivado salvo que se defina con un valor positivo. |

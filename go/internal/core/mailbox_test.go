@@ -429,3 +429,34 @@ func mailboxTestDeliveries(prefix string, count int, members string) string {
 }
 
 func mailboxTestPtr[T any](value T) *T { return &value }
+
+func TestReviewCheckinTargetRenderingAndProtocol(t *testing.T) {
+	for _, tc := range []struct {
+		target          ReviewCheckinTarget
+		protocol        uint32
+		present, absent string
+	}{
+		{ReviewCheckinTargetCard, RelayReviewCheckinCardProtocol, "propose_decision", "end your turn"},
+		{ReviewCheckinTargetUser, RelayPushReviewProtocol, "end your turn", "propose_decision"},
+		{ReviewCheckinTargetParent, RelayPushReviewProtocol, "handback", "propose_decision"},
+	} {
+		target := tc.target
+		round := uint32(3)
+		body := MailboxEventBodyReviewVerdict{ReviewID: "review", Repository: "/repo", Verdict: ReviewVerdictFindings{Synthesis: "finding", Evidence: ReviewPassEvidence{ChainRound: &round, Checkin: &target}}}
+		if got := body.MinimumRelayProtocol(); got != tc.protocol {
+			t.Errorf("%s protocol %d, want %d", target, got, tc.protocol)
+		}
+		text := RenderMailboxEvent(&MailboxEvent{Body: body})
+		if !strings.Contains(text, tc.present) || strings.Contains(text, tc.absent) {
+			t.Errorf("%s text: %s", target, text)
+		}
+		encoded, err := json.Marshal(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded ReviewCheckinTarget
+		if err := json.Unmarshal(encoded, &decoded); err != nil || decoded != target {
+			t.Fatalf("%s decode: %s %v", target, decoded, err)
+		}
+	}
+}

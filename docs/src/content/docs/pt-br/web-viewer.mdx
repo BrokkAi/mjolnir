@@ -1,0 +1,317 @@
+---
+title: Interface web
+description: Controlar as sessões duráveis do Mjolnir a partir de um navegador no computador ou do celular.
+sourceHash: "842e21cacdb9"
+---
+
+import { Image } from 'astro:assets';
+import sessionsShot from '../../../assets/screenshots/web-mobile-sessions.png';
+import conversationShot from '../../../assets/screenshots/web-mobile-conversation.png';
+import notificationsShot from '../../../assets/screenshots/web-mobile-notifications.png';
+import newSessionShot from '../../../assets/screenshots/web-mobile-new-session.png';
+
+O daemon do Mjolnir oferece uma interface autenticada no navegador para os mesmos
+espaços de trabalho, sessões e conversas duráveis do terminal. A interface web
+controla o trabalho que continua nos destinos configurados dele; ela não copia
+repositórios para o navegador nem cria um servidor de sessões separado.
+
+## No celular
+
+O layout para celular mantém a lista de sessões em uma única coluna, usa controles
+do tamanho de um toque e reserva espaço para as áreas seguras do navegador e o
+teclado na tela. A barra inferior tem cinco abas: **Prioridade**, **Sessões**,
+**Destinos**, **Cota** e **Configurações**. O menu deslizante acrescenta
+**Dashboard de uso**, a seleção de tema e **Sair**. A navegação para trás volta de
+uma conversa ou de outra tela empilhada para o espaço de trabalho pai ou para a
+Prioridade.
+
+<div class="shot-row">
+  <figure class="shot shot--phone">
+    <a class="shot__zoom" href={sessionsShot.src} aria-label="Abrir a captura de tela em tamanho real de Sessões no celular">
+      <Image src={sessionsShot} alt="Dashboard Sessões do Mjolnir no celular com a seleção de espaço de trabalho, os controles Nova sessão e Retomar, cartões de sessões que precisam de atenção e em trabalho e a navegação inferior" />
+    </a>
+    <figcaption>Sessões mantém ao alcance a seleção de espaço de trabalho e as principais ações de sessão.</figcaption>
+  </figure>
+  <figure class="shot shot--phone">
+    <a class="shot__zoom" href={conversationShot.src} aria-label="Abrir a captura de tela em tamanho real da conversa no celular">
+      <Image src={conversationShot} alt="Conversa do Mjolnir no celular mostrando um prompt do usuário, a resposta do assistente, uma chamada de ferramenta de teste expandida, um rascunho na caixa de mensagem e os seletores de modelo e esforço" />
+    </a>
+    <figcaption>A conversa, os detalhes das ferramentas, os controles de modelo e esforço e um rascunho salvo na caixa de mensagem dividem a tela do celular.</figcaption>
+  </figure>
+</div>
+
+## Abrir a interface web
+
+Peça ao daemon o endereço atual e o código de login de seis dígitos:
+
+```console
+mj daemon status
+```
+
+Abra a URL informada, digite o código, e o Mjolnir o troca por um cookie de sessão
+assinado e HTTP-only. O layout para computador coloca a navegação ao lado da
+visualização atual; os celulares usam um cabeçalho compacto, abas inferiores e uma
+gaveta deslizante.
+
+### Sessões e espaços de trabalho
+
+O dashboard Sessões lista o trabalho ativo em um ou em todos os espaços de trabalho.
+Escolha um espaço de trabalho para filtrar as sessões dele; a seleção é lembrada
+neste navegador. **Nova sessão** e **Retomar** continuam disponíveis acima da lista,
+inclusive quando o espaço de trabalho não tem sessões ativas. Os cartões de sessão
+mostram a atenção, o estado do trabalho, o perfil, o destino e as ações disponíveis.
+Abra uma conversa ativa ou suspensa, renomeie-a, revise o diff dela, suspenda-a ou
+retome-a, ou destrua-a após a confirmação.
+
+**Retomar e histórico** pesquisa as sessões suspensas disponíveis, incluindo registros que um provedor
+arquivou anteriormente. A aba **Histórico de sessões** pesquisa o índice de histórico, lê um briefing
+salvo e restaura esse contexto em uma nova sessão. A pesquisa no índice lista apenas
+as correspondências classificadas dela e fica indisponível até que a primeira
+construção do índice termine; consulte [Histórico de sessões](/pt-br/sessions/#histórico-de-sessões).
+
+### Prioridade e Web Push
+
+A **Prioridade** (`/#priority`) mostra cartões de decisão totalmente expandidos, formulários, atualizações importantes e falhas no fluxo cronológico **Atividade**. A aba **Decisões** agrupa os cartões abertos por sessão; use as setas Anterior / Próxima para passar de um a outro. Escolha uma opção ou envie uma Resposta rápida enquanto os agentes continuam trabalhos independentes, e abra a sessão para ter mais contexto. Os links existentes `/#notifications` e `/#notifications/<id>` continuam como aliases. Consulte [Prioridade e cartões de decisão](/pt-br/notifications/) para mais detalhes.
+
+O banner da Prioridade e **Configurações → Notificações** gerenciam o Web Push para
+o navegador e o dispositivo atuais. Ative as notificações, verifique o status da
+assinatura, desative este dispositivo ou envie uma notificação de teste em
+Configurações. O push exige um contexto seguro no navegador, suporte do navegador a
+notificações e push e um service worker ativo. Use HTTPS para celulares remotos: um
+certificado HTTPS do Tailscale ou um certificado TLS configurado explicitamente o
+fornece. No iOS, abra o site no Safari, escolha **Adicionar à Tela de Início** e
+depois ative as notificações no web app instalado.
+
+<div class="shot-row">
+  <figure class="shot shot--phone">
+    <a class="shot__zoom" href={notificationsShot.src} aria-label="Abrir a captura de tela em tamanho real da Prioridade no celular">
+      <Image src={notificationsShot} alt="Prioridade do Mjolnir no celular com um cartão de decisão, uma notificação, filtros e o banner de ativação do Web Push por dispositivo" />
+    </a>
+    <figcaption>A Prioridade reúne as solicitações e o trabalho concluído, com uma oferta de push separada para este dispositivo.</figcaption>
+  </figure>
+  <figure class="shot shot--phone">
+    <a class="shot__zoom" href={newSessionShot.src} aria-label="Abrir a captura de tela em tamanho real de Nova sessão no celular">
+      <Image src={newSessionShot} alt="Formulário Nova sessão do Mjolnir no celular com um destino pronto, o dimensionamento de CPU e memória do contêiner, os controles de montagens anexadas e um bundle de projeto salvo" />
+    </a>
+    <figcaption>Nova sessão começa com as escolhas de destino, recursos, projeto e perfil antes da revisão e da inicialização.</figcaption>
+  </figure>
+</div>
+
+### Destinos, uso e cota
+
+**Destinos** mostra os destinos de execução configurados, com a disponibilidade e a
+capacidade deles. O botão **Adicionar máquina** dele abre Configurações → Máquinas,
+onde um endereço SSH como `user@host` adiciona outro computador para executar
+sessões. A máquina é consultada imediatamente sobre o que consegue executar, e
+**Testar**, na página dela, pergunta novamente. O botão **Detectar ambientes de
+execução** dele abre Configurações → Ambientes de execução e pergunta a este
+computador e a cada máquina o que eles conseguem executar, adicionando o que for novo
+e dizendo, em uma linha para cada um, por que algo ficou de fora. Nova sessão tem os
+dois links abaixo da lista de destinos e, depois que você salva, **Voltar para Nova
+sessão** retorna a ela. Nova sessão começa no seu destino padrão salvo, ou neste
+computador, quando ele pode executar uma sessão, e, caso contrário, no primeiro
+destino que puder. **Cota** mostra os limites dos perfis e as janelas de redefinição. O **Dashboard de uso**
+está disponível na gaveta de navegação; ele mostra o ritmo dos provedores, papéis
+expansíveis, o custo estimado e uma linha do tempo de uso selecionável de 24 horas.
+Consulte [Uso e cota](/pt-br/usage-and-quota/) para a cobertura dos provedores e o
+escalonamento por cota.
+
+### Criar e retomar sessões
+
+O fluxo reformulado de **Nova sessão** escolhe um destino, a alocação de recursos, o
+projeto ou bundle e o perfil antes de uma verificação prévia e de uma revisão final.
+Os destinos de contêiner permitem dimensionar CPU e memória; os destinos compatíveis
+permitem anexar diretórios do host e selecionar acesso somente leitura,
+copy-on-write ou leitura e gravação. As opções avançadas incluem o título da sessão,
+o ponto de partida no Git, a delegação, a revisão e as exclusões. As escolhas
+configuradas de subagente do Mjolnir e de Oracle podem incluir seletores de modelo e
+esforço. Uma restauração do Histórico de sessões pode selecionar o modelo e o esforço da sessão
+restaurada. O daemon não inicia nada até que você confirme.
+
+### Conversas e ferramentas da sessão
+
+A conversa mantém a caixa de mensagem disponível enquanto a transcrição rola de
+forma independente. Os seletores de modelo e esforço refletem o harness ativo;
+**Configurações da sessão** ou `/config` permitem revisar e alterar o modelo, o
+esforço, a aprovação, a colaboração e outras opções que o harness ativo anuncia. A
+caixa de mensagem salva um rascunho por navegador, coloca prompts na fila enquanto um
+turno está ocupado e pode interromper um turno sem liberar o ambiente dele ou
+cancelar o trabalho de shell, onde houver suporte. Os comandos de barra se limitam
+aos que a sessão aceita. **Mensagens anteriores** e **Carregar a página anterior**
+percorrem o histórico armazenado sem perder o rascunho atual. **Histórico** restaura
+um prompt anterior na caixa de mensagem.
+
+O botão de microfone faz ditado na caixa de mensagem: pressione-o, fale e
+pressione-o novamente para inserir o texto no cursor. O navegador pede acesso ao
+microfone na primeira vez e só oferece o botão em uma página segura (HTTPS, ou no
+próprio computador do daemon). O daemon transcreve com o login do ChatGPT ou a chave
+de API da OpenAI de um perfil do Codex, ou com um mecanismo de fala que ele baixa uma
+vez e executa na própria máquina; consulte
+[O que faz a transcrição](/pt-br/terminal-surface/#o-que-faz-a-transcrição).
+
+O cabeçalho da conversa abre as informações da sessão e o diff dos arquivos
+alterados. A folha de subagentes e revisores dele tem as abas **Subagentes (n)** e
+**Revisores (n)**; escolha uma sessão filha para abrir a conversa dela. Os
+formulários de solicitação de informações pendentes aparecem na área fixa da
+conversa, para que você possa responder a uma pergunta sem sair da sessão. Os
+detalhes da revisão da sessão e do turno continuam acessíveis enquanto o worker
+prossegue em segundo plano.
+
+Para as sessões em contêiner, **Reiniciar o agente** mantém o mesmo contêiner e o
+sistema de arquivos dele. **Fazer upgrade do contêiner e reiniciar…** mostra a imagem
+atual e a de destino e pede que você reconheça a possível perda da camada gravável.
+As montagens do espaço de trabalho e do cache continuam anexadas; os workers ocupados
+concluem o trabalho aceito antes que a substituição comece. As **Configurações do
+contêiner…** salvas se aplicam ao criar um novo ambiente, enquanto a reinicialização
+e o upgrade de imagem mantêm as montagens e os limites existentes.
+
+### Tema e saída
+
+A gaveta de navegação e Configurações oferecem os temas **Sistema**, **Escuro** e
+**Claro**. A escolha é armazenada neste navegador. **Sair** remove a sessão
+autenticada deste navegador; isso não para o daemon nem as sessões dele.
+
+## Confirmação da movimentação
+
+Mover é um fluxo autenticado em duas etapas. Primeiro, a interface web pede ao daemon
+uma preparação somente leitura que resolve o perfil, o destino, a compatibilidade, o
+estado ativo e os comandos na fila. Somente a confirmação envia a preparação
+identificada por impressão digital e o reconhecimento da interrupção. Uma
+movimentação não pode ser implementada combinando Suspender e Retomar, e um destino
+desatualizado é rejeitado antes que a origem seja interrompida.
+
+A confirmação explica o que será reconstruído. Uma movimentação que mantém o mesmo
+destino, os mesmos diretórios anexados e a mesma alocação de recursos substitui
+apenas o harness e o perfil e mantém o ambiente e o espaço de trabalho; uma
+movimentação que muda o destino reconstrói um ambiente novo a partir do ponto de
+controle. Ela avisa antes de interromper um turno ativo, lista os prompts na fila e
+as alterações de configuração e, por padrão, descarta essa fila. Selecionar
+**Executar o trabalho na fila** admite os comandos originais somente depois que o
+destino estiver pronto. O daemon continua a movimentação depois que uma aba do
+navegador é fechada; a linha da sessão informa a fase atual e as orientações de
+recuperação ao reconectar.
+
+O dimensionamento de recursos é herdado, e os diretórios anexados continuam fixados
+ao espaço de trabalho. A confirmação tem uma caixa de seleção explícita **Limpar o
+dimensionamento de recursos herdado** para voltar aos padrões do destino. Se uma
+movimentação falhar ou for cancelada depois de manter o ponto de controle dela, o
+dashboard oferece **Tentar mover novamente**, com o destino registrado, e **Retomar
+com as configurações anteriores**, usando o perfil e o destino de origem. A admissão
+parcial da fila fica fixada ao destino e à escolha de fila originais, para que uma
+nova tentativa não possa reproduzir prompts aceitos em um novo destino.
+
+O botão Voltar do navegador volta de uma conversa para o espaço de trabalho dela.
+Uma perda temporária de rede não transfere a posse da sessão para o navegador: o
+daemon e o destino continuam trabalhando, e a interface web se reconecta ao estado
+atual deles.
+
+## Alterar as configurações
+
+Escolha **Menu → Configurações** para editar perfis de agente, projetos, ambientes de
+execução, máquinas, revisão de código, subagentes, Histórico de sessões, acesso web,
+exibição, privacidade e outras configurações compatíveis diretamente na interface
+web. Cada página nomeia os campos dela; edite os valores e salve, ou descarte para
+recarregar o arquivo atual. Se outro cliente alterou uma configuração depois que você
+a abriu, o salvamento conflitante é recusado e a página informa a alteração. O
+terminal e a interface web veem as configurações salvas um do outro.
+
+Os valores das variáveis de ambiente nunca são enviados ao navegador. Os valores
+literais aparecem ocultos e podem ser substituídos, mas não lidos. Use o terminal
+para a importação de sessões nativas, para **Descartar as alterações desde o ponto
+de controle**, para fazer login em um perfil com `mj login --profile <id>`, para
+configurações que precisam inspecionar um host antes de alterar o cache de
+compilação dele e para escolher o modelo e o esforço de um revisor com o seletor do
+terminal. A página Configurações identifica as ações que precisam do terminal.
+
+## Recuperar-se de um conflito de porta
+
+Pressione **prefix+u** no terminal para abrir **Interface web**. Se a porta dela
+estiver ocupada, a caixa de diálogo mostra o endereço e oferece **Usar outra porta**,
+**Tentar novamente** e **Inspecionar a porta**. O status de inicialização é
+atualizado automaticamente enquanto a caixa de diálogo está aberta.
+
+**Usar outra porta** reserva uma porta disponível e mostra a nova URL e o código de
+login. Ele mantém o mesmo nome de host HTTPS e o mesmo certificado quando o HTTPS
+está configurado. A porta vale até o daemon reiniciar; a configuração salva não
+muda.
+
+**Inspecionar a porta** mostra o processo que está escutando e o PID dele. No Linux,
+um daemon do Mjolnir identificado e pertencente à sua conta pode ser parado com
+**Parar o servidor…** e uma confirmação separada, **Parar e tentar novamente**. Os
+outros clientes que usam esse daemon serão desconectados. O Mjolnir verifica
+novamente a identidade do processo antes de solicitar uma parada ordenada e não passa
+para um encerramento forçado. O daemon atual e aplicativos não relacionados não podem
+ser parados por essa caixa de diálogo. Em outras plataformas, pare você mesmo o
+aplicativo identificado ou use outra porta.
+
+## Acesso local por padrão
+
+Sem uma configuração TLS explícita ou um nó Tailscale utilizável, a interface web
+serve HTTP simples apenas em `127.0.0.1:3765`. Ela só pode ser acessada a partir da
+máquina controladora.
+
+A seção de configuração histórica continua se chamando `[phone]`:
+
+```toml
+[phone]
+enabled = true
+bind = "127.0.0.1:3765"
+tailscale_detect = true
+```
+
+Defina `enabled = false` para desativar a interface web. Um `bind` que não seja de
+loopback é rejeitado, a menos que `tls_cert` e `tls_key` estejam ambos configurados.
+
+## Acessar pelo Tailscale
+
+Quando o nó Tailscale local tem o MagicDNS e os HTTPS Certificates ativados, o
+Mjolnir solicita em segundo plano o certificado `ts.net` confiável do nó e serve
+HTTPS em todas as interfaces, na mesma porta. O primeiro certificado pode levar cerca
+de 30 segundos. O Mjolnir o renova diariamente sem reiniciar o daemon.
+
+Se a detecção não conseguir obter um certificado confiável, `mj daemon status`
+mantém a interface web no loopback e explica por quê. Depois de alterar a
+configuração da tailnet, execute:
+
+```console
+mj daemon restart
+```
+
+Para gerenciar os certificados você mesmo, os caminhos explícitos têm precedência
+sobre a detecção automática:
+
+```toml
+[phone]
+enabled = true
+bind = "0.0.0.0:3765"
+tailscale_detect = false
+tls_cert = "/path/to/fullchain.pem"
+tls_key = "/path/to/private-key.pem"
+```
+
+## Limite de segurança
+
+A interface web foi projetada para um único operador, não como um serviço
+multiusuário para equipes. Trate o código de login, os cookies, a chave privada TLS e
+qualquer transcrição copiada dela como segredos. O repositório e os processos dos
+harness continuam nos destinos configurados deles, mas uma interface web autenticada
+pode enviar prompts e comandos de ciclo de vida com a sua autoridade e alterar a
+configuração por Configurações. Configurações só está disponível para o navegador
+com login feito; o token de API que os agentes usam não consegue acessá-la. O mesmo
+vale para o ditado, para os dados de login no celular que o
+[aplicativo para desktop](/pt-br/desktop/#abrir-no-celular) mostra e para o terminal
+dele.
+
+Consulte [Limites de segurança](/pt-br/security/) para o modelo de confiança
+completo, a [Referência de configuração](/pt-br/configuration/#visualizador-web-phone)
+para cada campo e [Solução de problemas](/pt-br/troubleshooting/) quando a interface
+web continuar apenas no loopback ou o navegador não conseguir abrir.
+
+**Suspender a sessão…** confirma o salvamento de uma cópia de recuperação e a
+liberação do ambiente, avisando sobre o turno atual e sobre quaisquer subagentes
+ainda em trabalho, que a suspensão interrompe. O trabalho aceito continua visível até
+ser concluído ou informar uma falha. **Destruir a sessão…** remove permanentemente o
+registro da sessão, o ambiente e o arquivo de recuperação depois de indexar a
+conversa no índice de histórico. A conversa arquivada pode servir de ponto de partida
+para uma nova sessão, mas não pode recuperar arquivos excluídos do espaço de
+trabalho. Fechar um painel ou uma aba do navegador deixa as sessões em execução.

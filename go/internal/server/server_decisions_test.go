@@ -106,7 +106,7 @@ func TestDecisionRoutesDurableResponses(t *testing.T) {
 		conflict := strings.Replace(body, `"option_id":"a"`, `"option_id":"a","note":"different"`, 1)
 		send(conflict, 409, "conflict")
 	}
-	checkin, err := store.UpsertReviewCheckinCard("lead", "review", "/repo", 3, "findings")
+	checkin, err := makeReviewCheckinCard("lead", "review", "/repo", 3, "findings")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,4 +425,9 @@ func TestDecisionViewerEventsResumeCardsOnlyFromTheCursorTheClientCompleted(t *t
 			}
 		})
 	}
+}
+
+func makeReviewCheckinCard(sessionID, requestID, root string, round uint32, synthesis string) (core.DecisionCard, error) {
+	out, err := store.ProposeReviewCheckinDecision(store.ProposeDecisionInput{SessionID: sessionID, RequestID: requestID, Proposal: core.DecisionProposalInput{Headline: "Review the design", Options: []core.DecisionOption{{ID: "continue", Label: "Continue"}}, Evidence: []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: synthesis}}}}, root, round, nil)
+	return out.Card, err
 }

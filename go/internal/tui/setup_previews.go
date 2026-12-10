@@ -7,7 +7,6 @@
 package tui
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // formatMbxInstallResult is the install's own message, or what failed.
@@ -25,14 +25,14 @@ func formatMbxInstallResult(message string, err error, operation *MbxInstallStat
 	if err == nil {
 		return message
 	}
-	action := "install or upgrade"
-	if operation != nil {
-		action = "install"
-		if operation.upgrading {
-			action = "upgrade"
-		}
+	switch {
+	case operation == nil:
+		return l10n.F("Could not install or upgrade mbx: %s", err.Error())
+	case operation.upgrading:
+		return l10n.F("Could not upgrade mbx: %s", err.Error())
+	default:
+		return l10n.F("Could not install mbx: %s", err.Error())
 	}
-	return fmt.Sprintf("Could not %s mbx: %s", action, err.Error())
 }
 
 // formatCompilerTime is compiler time the cache avoided, in units somebody
@@ -42,13 +42,13 @@ func formatCompilerTime(nanoseconds uint64) string {
 	seconds := nanoseconds / 1_000_000_000
 	switch {
 	case seconds < 60:
-		return fmt.Sprintf("%ds", seconds)
+		return l10n.F("%ds", seconds)
 	case seconds < 3600:
-		return fmt.Sprintf("%dm", seconds/60)
+		return l10n.F("%dm", seconds/60)
 	case seconds < 86_400:
-		return fmt.Sprintf("%dh %dm", seconds/3600, (seconds%3600)/60)
+		return l10n.F("%dh %dm", seconds/3600, (seconds%3600)/60)
 	default:
-		return fmt.Sprintf("%dd %dh", seconds/86_400, (seconds%86_400)/3600)
+		return l10n.F("%dd %dh", seconds/86_400, (seconds%86_400)/3600)
 	}
 }
 
@@ -106,7 +106,7 @@ func (d *SetupDialog) reconcileHostOwnedFields() {
 		}
 	}
 	if len(machines) > 0 {
-		notice := fmt.Sprintf(
+		notice := l10n.F(
 			"Discarded pending build-cache edits for %s: this machine's mbx installation owns its budgets and directory. Mjolnir does not modify them.",
 			strings.Join(slices.Sorted(maps.Keys(machines)), ", "),
 		)
@@ -174,18 +174,18 @@ func (d *SetupDialog) installMbxPageAction() (string, bool, bool) {
 	}
 	if install := d.mbxInstall; install != nil && install.machineID == d.path[1] {
 		if install.upgrading {
-			return "Upgrading mbx…", false, true
+			return l10n.T("Upgrading mbx…"), false, true
 		}
-		return "Installing mbx…", false, true
+		return l10n.T("Installing mbx…"), false, true
 	}
 	offer, ok := d.installMbxOffer()
 	if !ok {
 		return "", false, false
 	}
 	if offer.upgrading {
-		return "Upgrade mbx", true, true
+		return l10n.T("Upgrade mbx"), true, true
 	}
-	return "Install mbx", true, true
+	return l10n.T("Install mbx"), true, true
 }
 
 // buildCacheRowUnavailable is what the machine page's build cache row says
@@ -207,11 +207,11 @@ func (d *SetupDialog) buildCacheRowUnavailable() (string, bool) {
 	case core.BuildCacheOffUnsupportedPlatform:
 		// Only a Mac reports its own mbx while its containers cannot use it.
 		if version := ready.value.NativeMbx; version != nil {
-			return fmt.Sprintf("mbx %s, bare sessions only", *version), true
+			return l10n.F("mbx %s, bare sessions only", *version), true
 		}
-		return "mbx unavailable", true
+		return l10n.T("mbx unavailable"), true
 	case core.BuildCacheOffUnavailable:
-		return "mbx unavailable", true
+		return l10n.T("mbx unavailable"), true
 	default:
 		return "", false
 	}
@@ -256,7 +256,7 @@ func (d *SetupDialog) previewBuildCacheAction() DashboardAction {
 		result:              BuildCachePreviewResultResolving{},
 		installMbxAvailable: false,
 	}
-	notice := "Resolving the build cache defaults on the machine…"
+	notice := l10n.T("Resolving the build cache defaults on the machine…")
 	d.notice = &notice
 	return DashboardActionPreviewBuildCache{
 		Generation: d.generation,
@@ -290,31 +290,31 @@ func (d *SetupDialog) buildCacheAutomaticLabel(field string) (string, bool) {
 				if preview.Directory != nil {
 					return *preview.Directory, true
 				}
-				return "Unknown", true
+				return l10n.T("Unknown"), true
 			// Resolved sizes are shown in the same whole GB the field is
 			// edited in.
 			case "max_total_size":
 				switch limit := preview.MaxTotalSize.(type) {
 				case core.BuildCacheLimitSize:
-					return fmt.Sprintf("%s GB, mj setting", client.BuildCacheGigabytesLabel(limit.Value)), true
+					return l10n.F("%s GB, mj setting", client.BuildCacheGigabytesLabel(limit.Value)), true
 				case core.BuildCacheLimitMjDefault:
-					return fmt.Sprintf("%s GB, mj default", client.BuildCacheGigabytesLabel(limit.Value)), true
+					return l10n.F("%s GB, mj default", client.BuildCacheGigabytesLabel(limit.Value)), true
 				case core.BuildCacheLimitHostConfiguration:
 					switch {
 					case limit.Value == nil:
-						return "Unknown, host mbx config", true
+						return l10n.T("Unknown, host mbx config"), true
 					case *limit.Value == "none":
-						return "Unlimited, host mbx", true
+						return l10n.T("Unlimited, host mbx"), true
 					default:
-						return fmt.Sprintf("%s GB, host mbx config", client.BuildCacheGigabytesLabel(*limit.Value)), true
+						return l10n.F("%s GB, host mbx config", client.BuildCacheGigabytesLabel(*limit.Value)), true
 					}
 				case core.BuildCacheLimitMbxDefault:
 					if limit.Value == nil {
-						return "Unlimited, mbx default", true
+						return l10n.T("Unlimited, mbx default"), true
 					}
-					return fmt.Sprintf("%s GB, mbx default", client.BuildCacheGigabytesLabel(*limit.Value)), true
+					return l10n.F("%s GB, mbx default", client.BuildCacheGigabytesLabel(*limit.Value)), true
 				default:
-					return "Unknown", true
+					return l10n.T("Unknown"), true
 				}
 			default:
 				return "", false
@@ -325,17 +325,17 @@ func (d *SetupDialog) buildCacheAutomaticLabel(field string) (string, bool) {
 		if field == "enabled" {
 			return "", false
 		}
-		return "Not available for this machine", true
+		return l10n.T("Not available for this machine"), true
 	case BuildCachePreviewResultResolving:
 		if field == "enabled" {
 			return "", false
 		}
-		return "Resolving…", true
+		return l10n.T("Resolving…"), true
 	case BuildCachePreviewResultFailed:
 		if field == "enabled" {
 			return "", false
 		}
-		return "Unknown", true
+		return l10n.T("Unknown"), true
 	}
 	return "", false
 }
@@ -359,18 +359,18 @@ func (d *SetupDialog) buildCachePolicyLines() []string {
 	if preview == nil || preview.Directory == nil {
 		return nil
 	}
-	owner := "Mj-managed build cache (mbx)"
+	owner := l10n.T("Mj-managed build cache (mbx)")
 	if preview.UserManaged {
-		owner = "User-managed mbx; mj budgets are inactive"
+		owner = l10n.T("User-managed mbx; mj budgets are inactive")
 	}
 	var status string
 	switch application := preview.Application.(type) {
 	case core.BuildCacheApplicationPending:
-		status = "Pending application"
+		status = l10n.T("Pending application")
 	case core.BuildCacheApplicationApplied:
-		status = "Applied to the machine"
+		status = l10n.T("Applied to the machine")
 	case core.BuildCacheApplicationFailed:
-		status = "Application failed: " + application.Value
+		status = l10n.F("Application failed: %s", application.Value)
 	}
 	lines := []string{owner + " · " + status}
 	if preview.BudgetNote != nil {
@@ -397,9 +397,9 @@ func (d *SetupDialog) buildCacheStatsLine() (string, bool) {
 	}
 	stats := ready.value.Stats
 	if stats.Builds == 0 {
-		return "No build has used this cache yet.", true
+		return l10n.T("No build has used this cache yet."), true
 	}
-	return fmt.Sprintf("%d builds, %d compilations from cache, %s of compiler time saved, %s cloned",
+	return l10n.F("%d builds, %d compilations from cache, %s of compiler time saved, %s cloned",
 		stats.Builds, stats.CachedCompilations, formatCompilerTime(stats.AvoidedCompilerNs),
 		core.FormatResourceBytes(stats.ReflinkedBytes)), true
 }
@@ -498,33 +498,31 @@ func (d *SetupDialog) archiveSpaceEstimate() (string, bool) {
 	}
 	switch result := d.archiveSpacePreview.result.(type) {
 	case ArchiveSpacePreviewResultResolving:
-		return "Resolving…", true
+		return l10n.T("Resolving…"), true
 	case ArchiveSpacePreviewResultFailed:
-		return "Unknown", true
+		return l10n.T("Unknown"), true
 	case ArchiveSpacePreviewResultReady:
 		preview := result.value
 		used := core.FormatResourceBytes(preview.Bytes)
 		total := preview.Sessions
-		noun := "sessions"
-		if total == 1 {
-			noun = "session"
-		}
-		usage := fmt.Sprintf("Sessions use %s (%d %s)", used, total, noun)
+		usage := l10n.Count(total, "Sessions use %s (%d session)", "Sessions use %s (%d sessions)", used, total)
 		switch {
 		case setupDaysEqual(days, d.savedArchiveAfterDays):
 			if days == nil || preview.ReclaimableSessions == 0 {
 				return usage, true
 			}
-			return fmt.Sprintf("%s · %s (%d) awaiting archive", usage,
+			return l10n.F("%s · %s (%d) awaiting archive", usage,
 				core.FormatResourceBytes(preview.ReclaimableBytes), preview.ReclaimableSessions), true
 		case days == nil:
-			return fmt.Sprintf("Keeps all sessions · sessions use %s (%d %s)", used, total, noun), true
+			return l10n.Count(total, "Keeps all sessions · sessions use %s (%d session)",
+				"Keeps all sessions · sessions use %s (%d sessions)", used, total), true
 		case preview.ReclaimableSessions == 0:
-			return usage + " · nothing to reclaim", true
+			return l10n.F("%s · nothing to reclaim", usage), true
 		default:
-			return fmt.Sprintf("Would reclaim %s of %s (%d of %d %s)",
+			return l10n.Count(total, "Would reclaim %s of %s (%d of %d session)",
+				"Would reclaim %s of %s (%d of %d sessions)",
 				core.FormatResourceBytes(preview.ReclaimableBytes), used,
-				preview.ReclaimableSessions, total, noun), true
+				preview.ReclaimableSessions, total), true
 		}
 	}
 	return "", false
