@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -192,27 +193,11 @@ func copyTestBinary(path string) error {
 }
 
 // standInContainerShell is the POSIX shell the stand-in container runs
-// scripts with. On Windows that is the `sh` of Git for Windows, found from
-// git rather than PATH: `git --exec-path` is
-// `<git>/mingw64/libexec/git-core`, and `<git>/bin/sh.exe` starts the shell
-// with Git's own tools (cat, git) on its PATH.
+// scripts with (sessionruntime.POSIXShell).
 func standInContainerShell(t *testing.T) string {
 	t.Helper()
-	if runtime.GOOS != "windows" {
-		shell, err := exec.LookPath("sh")
-		fencedMustNoError(t, "find sh", err)
-		return shell
-	}
-	output, err := core.Capture(t.Context(), exec.Command("git", "--exec-path"))
-	fencedMustNoError(t, "ask git where it is installed", err)
-	if !output.Status.Success() {
-		t.Fatalf("git --exec-path failed: %s", output.Stderr)
-	}
-	execPath := filepath.FromSlash(strings.TrimSpace(string(output.Stdout)))
-	shell := filepath.Join(execPath, "..", "..", "..", "bin", "sh.exe")
-	if _, err := os.Stat(shell); err != nil {
-		t.Fatalf("Git for Windows has no sh beside %s: %v", execPath, err)
-	}
+	shell, err := sessionruntime.POSIXShell()
+	fencedMustNoError(t, "find a POSIX shell", err)
 	return shell
 }
 
