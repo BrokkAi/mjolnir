@@ -406,10 +406,7 @@ func TestListAgentsFiltersByTargetAndLimitKeepsNewest(t *testing.T) {
 // A hidden child's unreadable turn rows must not fail a listing that
 // omits it, and must fail a listing that asks for it by state: the
 // prefilter, not luck, is what keeps the turn, handback, and report
-// reads away. (The one store read a settled parked candidate can
-// still cause is the batched undelivered-outbox existence check;
-// this hidden child is stopped, so it is not even a candidate for
-// that.)
+// reads away.
 func TestListAgentsDoesNotReadOmittedChildrenFromTheStore(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
@@ -747,6 +744,16 @@ func TestListAgentsShowsAFailedResumeByDefault(t *testing.T) {
 		t.Fatalf("failed-resume-1 state = %#v, want error", got)
 	}
 	listingOmitted(t, omitted, "stopped", 2)
+
+	// The newest child, destroyed-1, passes the cheap pre-read skip and
+	// is hidden only once its status computes stopped. The limit counts
+	// visible entries, so it cannot take the one slot and leave the
+	// listing empty.
+	one := 1
+	_, agents, omitted = run(core.SubagentToolActionListAgents{Limit: &one})
+	listingWantIDs(t, agents, "failed-resume-1")
+	listingOmitted(t, omitted, "stopped", 2)
+	listingOmitted(t, omitted, "limit", 1)
 
 	_, agents, omitted = run(core.SubagentToolActionListAgents{IncludeStopped: true})
 	listingWantIDs(t, agents, "child-1", "clean-stopped-1", "failed-resume-1", "destroyed-1")

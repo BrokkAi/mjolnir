@@ -411,8 +411,9 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 // the top-level `omitted`, without reading those children's turns,
 // handbacks, or reports: a parent with a long history lists its living
 // children quickly. Settled parked children are listed: they are one
-// message away from running again. Target and limit narrow further
-// before any per-child read. An explicit state filter, an identity
+// message away from running again. Target and identity filters narrow
+// further before any per-child read; limit keeps the newest entries
+// that survive every filter. An explicit state filter, an identity
 // filter, or include_stopped disables the default hiding; the state
 // filter then filters the computed entries instead. Children actually
 // listed read their turns, handbacks, and mailbox deliveries once,
@@ -561,10 +562,6 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		}
 		candidates = append(candidates, listCandidate{detail: *detail, observation: observation})
 	}
-	if !stateFilter && action.Limit != nil && len(candidates) > *action.Limit {
-		omittedLimit += len(candidates) - *action.Limit
-		candidates = candidates[len(candidates)-*action.Limit:]
-	}
 	childIDs := make([]string, 0, len(candidates))
 	lifecycle := make(map[string]childLifecycleObservation, len(candidates))
 	for _, cand := range candidates {
@@ -633,7 +630,10 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		}
 		prepared = append(prepared, preparedChild{detail: cand.detail, record: cand.observation.record, observation: cand.observation, progress: *progress, state: state, output: output})
 	}
-	if stateFilter && action.Limit != nil && len(prepared) > *action.Limit {
+	// The limit is applied once, to the entries that survived every
+	// filter, so a child hidden only after its status is computed can
+	// never take a slot from a visible one.
+	if action.Limit != nil && len(prepared) > *action.Limit {
 		omittedLimit += len(prepared) - *action.Limit
 		prepared = prepared[len(prepared)-*action.Limit:]
 	}
