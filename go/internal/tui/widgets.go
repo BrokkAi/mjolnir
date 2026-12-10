@@ -77,16 +77,3 @@ func popupHeight(paragraph *chat.Paragraph, widthPercent, nominal int, area uv.R
 func formatResourceBytes(bytes uint64) string {
 	return core.FormatResourceBytes(bytes)
 }
-
-// widgetsCountedNumber is the integer types counted accepts, the same set
-// as core's Counted.
-type widgetsCountedNumber interface {
-	~int | ~int8 | ~int16 | ~int32 | ~int64 |
-		~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~uintptr
-}
-
-// counted is count and the noun that agrees with it. It lives in core so the
-// daemon's and the CLI's messages use it too (launch finding R5-10).
-func counted[T widgetsCountedNumber](count T, singular, plural string) string {
-	return core.Counted(count, singular, plural)
-}
