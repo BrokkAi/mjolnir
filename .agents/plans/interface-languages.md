@@ -22,7 +22,7 @@ Not done, in the order to do them:
 4. Milestone 6, the daemon's own messages.
 5. Milestone 7, automatic detection.
 
-Open questions for the owner (ask; do not decide): whether to document the MiniMax Code harness (`mcode`), which ships but appears on no docs page (the comparison pages say "eight harnesses"); whether "bare" (the runtime) stays untranslated, as the glossary says, now that the French catalogs follow it while Spanish and Portuguese still say *sin contenedor* / *sem contêiner*; whether Brazilian Portuguese is the right Portuguese (no preference stated).
+No questions are open for the owner. Documenting the MiniMax Code harness is out of scope here and tracked in issue #1949.
 
 ## Progress
 
@@ -136,8 +136,12 @@ Open questions for the owner (ask; do not decide): whether to document the MiniM
   Rationale: the owner asked for what suits a small team. Agents write translations in the same commit as the English, so the heavier practice of larger projects (a translation platform, vendor reviewers, string freezes) would add process without adding a reviewer.
   Date/Author: 2026-12-10, Claude.
 
-- Decision: Portuguese ships as Brazilian Portuguese (`pt-BR`) first.
-  Rationale: it has the larger user base, and a `pt-PT` locale falls back to it. A European Portuguese catalog can be added later as its own file. The owner has not stated a preference; change this entry if they do.
+- Decision: Portuguese ships as Brazilian Portuguese (`pt-BR`).
+  Rationale: it has the larger user base, and a `pt-PT` locale falls back to it. The owner confirmed it on 2026-12-10. A European Portuguese catalog can be added later as its own file.
+  Date/Author: 2026-12-10, Claude; confirmed by the owner.
+
+- Decision: "bare", the runtime that runs a session directly on the host without a container, keeps its English name in every language, as the glossary's row already says. Catalogs that translate it (Spanish *sin contenedor*, Portuguese *sem contêiner*) change to "bare" in the #1948 cleanup; a docs sentence that needs to explain it may add the meaning once, for example "bare (sans conteneur)".
+  Rationale: it is the name of a runtime kind beside podman, docker and apple-container, which are names too, and it is the value a person writes in `config.toml` (`kind = "bare"`); one word across the settings screen, the configuration file and the docs lets a person match them. French already follows this (2f83a89e7).
   Date/Author: 2026-12-10, Claude.
 
 - Decision: the glossary is binding and decides between translators. Interface labels quoted in the docs follow the catalogs; when a catalog disagrees with the glossary, the catalog is corrected, not the docs. Feature names that are ordinary words (guardian, oracle) are translated; published colour-scheme names stay.
@@ -207,7 +211,7 @@ Wording. (a) Spanish and Portuguese docs still call a host directory attached to
 
 Terminal text still English or decided by English text. (e) `go/internal/tui/review_settings.go` finds "discovery pending" in English from `core` `ProfileCapabilitiesSnapshot.EffortBlockers`, and `go/internal/server/server_settings.go` with `unavailablePending` in `go/internal/client/settings_discovery.go` read the English of `SubagentOptions.Unavailable` (sent to the web viewer): return typed reasons. (f) `go/internal/tui/resume.go` chooses a button by comparing the scan reason from `go/internal/cli/import_dashboard.go` with "missing Git repo"; hand over a typed reason (this breaks as soon as Milestone 4 translates the CLI, so do it first). (g) Quota provider headings "X (resolving)" and "X (provider unavailable)" are identities matched by suffix (core, `tui/render_quota_pools.go`, `tui/wizards.go`); separate identity from display. (h) `core.QuotedTitles`, the "5H" quota heading, the operation kind in the standby composer (`tui/dashboard_standby.go`), and the `tui/actions.go` description "Add SSH hosts or EC2 launch templates…" (EC2 machines are hosts made with `mj ec2 create`). (i) The web settings pages show English for labels that come from core with the process language: theme names (`UiTheme.Label`), pull-policy descriptions (`ImagePullPolicy.Describe`), `client.DetectionNotice`, `DescribeMachineAnswer`, `MachineLabel`, `UnreachableMachineSentence`, and `CapacityRetry.Status` reaching the web through `client.FormatActivityColumns`; give each a form taking an `l10n.Localizer` and extend `TestSettingsPagesAreDrawnInTheLanguageOfEachRequest`. (j) `tui` `usageHourStart` duplicates `core.FormatDisplayTime`; `formatCompilerTime` (`tui/setup_previews.go`) wraps unit letters one by one. (k) English plurals kept wrong for byte-identity: "1 messages", "(1 items)", "1 bytes", "and 1 more", "Submit with 1 unanswered questions?"; the `l10n.Count` calls exist, so fix the English and regenerate only those goldens. Done already: pending-submission statuses (0ffb33406).
 
-English docs. (l) "Apple Container" with a capital C remains on SSH lines in `targets.md` and `workspaces-bundles.md`. (m) `containers.md` says "The optional CLI setup command remains available"; no such command exists. (n) MiniMax Code: ask the owner (Handoff state).
+English docs. (l) "Apple Container" with a capital C remains on SSH lines in `targets.md` and `workspaces-bundles.md`. (m) `containers.md` says "The optional CLI setup command remains available"; no such command exists. (n) MiniMax Code is tracked separately in #1949; not part of this plan.
 
 Flaky tests seen (they fail on untouched code too; investigate as defects, do not loosen): the web App shell test and two "Priority navigation" tests time out at 1 s; two `resume.test.tsx` tests time out at 5 s under load, also alone; `desktop/test/connection.test.ts` "a restarted local daemon is found once…" failed once with "Body has already been read".
 
