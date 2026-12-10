@@ -1085,17 +1085,52 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 	// gave up on recovers (#1224). When this poll started it, another start
 	// would only repeat the failure, so the next poll tries again instead.
 	var failedRotation *string
-	if codexLoginIsNearExpiry(ctx, credentialPath) {
+	rec := refusalRecordFor(core.HarnessKindCodex, credentialPath)
+	seen := rec.version()
+	login, readErr := os.ReadFile(credentialPath)
+	if readErr != nil || len(login) > core.MaxCredentialBytes {
+		login = nil
+	}
+	var spent *uint64
+	var refused *slotRefusal
+	fingerprint, parsed := codexRefreshFingerprint(login)
+	switch {
+	case errors.Is(readErr, fs.ErrNotExist):
+		// A login confirmed missing is a sign-out: the record ends with it.
+		rec.endRecordOnSignOut(seen)
+	case parsed:
+		spent = fingerprint
+		refused = rec.observe(seen, spent)
+	default:
+		// A read that failed, or a document that does not parse, says
+		// nothing about whether the refused token is still stored: the
+		// record stays.
+		refused = rec.refused()
+	}
+	decision := codexLoginDecision(login, spent, refused.fingerprintOf())
+	if spent != nil && refused != nil && *spent == refused.fingerprint {
+		reason := refused.kind.describe()
+		failedRotation = &reason
+		logger.Warn("renewal waits for the Codex login to change", "profile_id", quotaDisplay(profileID), "refusal", quotaDisplay(reason))
+	} else if _, ok := decision.(core.RefreshDecisionExchange); ok {
 		startedHere := *codexClient == nil
 		failure := refreshLoginWithCacheRoot(ctx, logger, codexClient, cwd, maps.Clone(environment), launcher, &prepared)
 		if failure == nil {
+			rec.recordExchange(spent, false, nil)
 			slog.Info("refreshed Codex login ahead of expiry", "profile_id", quotaDisplay(profileID))
 		} else {
+			if failure.Refusal != nil {
+				recordCodexRefusal(rec, credentialPath, spent, failure.Refusal)
+			}
+			if failure.Refusal != nil || failure.ClientRejected {
+				reason := failure.Reason
+				failedRotation = &reason
+			}
 			slog.Warn("could not refresh the Codex login ahead of expiry",
 				"profile_id", quotaDisplay(profileID),
 				"error", quotaDisplay(failure.Detail),
 			)
-			if *codexClient == nil {
+			if *codexClient == nil && failedRotation == nil {
 				if startedHere {
 					reason := failure.Reason
 					failedRotation = &reason
@@ -1124,7 +1159,11 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 	if failedRotation != nil {
 		status = CodexUsageStatusUnavailable{Reason: *failedRotation}
 	} else {
-		status = refreshWithCacheRoot(ctx, logger, codexClient, cwd, environment, launcher, &prepared)
+		var failure *LoginRefreshFailure
+		status, failure = refreshWithCacheRoot(ctx, logger, codexClient, cwd, environment, launcher, &prepared)
+		if failure != nil && failure.Refusal != nil {
+			recordCodexRefusal(rec, credentialPath, spent, failure.Refusal)
+		}
 	}
 	credentialGuard.Release()
 	credentialGuard = nil
@@ -1135,6 +1174,37 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 		return CodexUsageReport{}, errors.New(status.Reason)
 	}
 	panic(fmt.Sprintf("unknown Codex usage status %T", status))
+}
+
+func codexRefreshFingerprint(login []byte) (*uint64, bool) {
+	var tokens struct {
+		Tokens struct {
+			RefreshToken string `json:"refresh_token"`
+		} `json:"tokens"`
+	}
+	if len(login) == 0 || len(login) > core.MaxCredentialBytes || json.Unmarshal(login, &tokens) != nil {
+		return nil, false
+	}
+	if tokens.Tokens.RefreshToken == "" {
+		return nil, true
+	}
+	fp := core.RefreshTokenFingerprint(tokens.Tokens.RefreshToken)
+	return &fp, true
+}
+
+// A concurrent login outside the sidecar lock may have replaced the token.
+func recordCodexRefusal(rec *refusalRecord, path string, spent *uint64, kind RefusalKind) {
+	if spent == nil {
+		return
+	}
+	login, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	current, ok := codexRefreshFingerprint(login)
+	if ok && current != nil && *current == *spent {
+		rec.recordExchange(spent, true, kind)
+	}
 }
 
 // recentQuotaHistory is this profile's probes saved since since, newest
@@ -1156,14 +1226,10 @@ func recentQuotaHistory(ctx context.Context, identity string, profileID string, 
 	return history
 }
 
-// codexLoginIsNearExpiry is whether the profile's Codex login is close
+// codexLoginDecision determines whether the profile's Codex login is close
 // enough to expiry that a container copy of it could reach the single-use
 // refresh race before the next poll.
-func codexLoginIsNearExpiry(ctx context.Context, marker string) bool {
-	bytes, err := os.ReadFile(marker)
-	if err != nil || len(bytes) > core.MaxCredentialBytes {
-		return false
-	}
+func codexLoginDecision(bytes []byte, fingerprint, refused *uint64) core.RefreshDecision {
 	var expiry, refreshed *int64
 	if value, ok := core.CredentialExpiry(core.HarnessKindCodex, bytes); ok {
 		expiry = &value
@@ -1171,7 +1237,7 @@ func codexLoginIsNearExpiry(ctx context.Context, marker string) bool {
 	if value, ok := core.CredentialFreshness(core.HarnessKindCodex, bytes); ok {
 		refreshed = &value
 	}
-	return codexLoginNeedsRefresh(expiry, refreshed, time.Now().UnixMilli())
+	return codexRefreshDecision(expiry, refreshed, time.Now().UnixMilli(), fingerprint, refused)
 }
 
 // codexLoginNeedsRefresh: the margin is the larger of one hour and a tenth
@@ -1180,22 +1246,28 @@ func codexLoginIsNearExpiry(ctx context.Context, marker string) bool {
 // hour. The rule is HarnessKind.RefreshRule; the login is read under the
 // sidecar lock, so this reading is the one that decides.
 func codexLoginNeedsRefresh(expiryMillis *int64, lastRefreshMillis *int64, nowMillis int64) bool {
+	_, exchange := codexRefreshDecision(expiryMillis, lastRefreshMillis, nowMillis, nil, nil).(core.RefreshDecisionExchange)
+	return exchange
+}
+
+func codexRefreshDecision(expiryMillis, lastRefreshMillis *int64, nowMillis int64, fingerprint, refused *uint64) core.RefreshDecision {
 	rule, ok := core.HarnessKindCodex.RefreshRule()
 	if !ok {
-		return false
+		panic("Codex refresh rule missing")
 	}
 	facts := core.GrantFacts{
-		Refreshable:   true,
-		ExpiresAtMs:   expiryMillis,
-		Refusal:       core.RefreshRefusalNone,
-		AccessPresent: true,
+		RefreshFingerprint: fingerprint,
+		RefusedFingerprint: refused,
+		Refreshable:        true,
+		ExpiresAtMs:        expiryMillis,
+		Refusal:            core.RefreshRefusalNone,
+		AccessPresent:      true,
 	}
 	if expiryMillis != nil && lastRefreshMillis != nil {
 		lifetime := core.SaturatingSubInt64(*expiryMillis, *lastRefreshMillis)
 		facts.LifetimeMs = &lifetime
 	}
-	_, exchange := core.RefreshDecisionOf(rule, &facts, nowMillis, core.RefreshAdmissionOpen, &facts).(core.RefreshDecisionExchange)
-	return exchange
+	return core.RefreshDecisionOf(rule, &facts, nowMillis, core.RefreshAdmissionOpen, &facts)
 }
 
 func credentialMarkerFingerprint(ctx context.Context, path string) (*string, error) {
@@ -1336,9 +1408,25 @@ func (c *kimiCredentials) differsFrom(other *kimiCredentials) bool {
 		c.ExpiresAt != other.ExpiresAt
 }
 
-// grantFacts is what a refresher knows about this pair. The login's own
-// arithmetic counts seconds: `expires_at == 0` names no expiry.
-func (c *kimiCredentials) grantFacts(refusal core.RefreshRefusal) core.GrantFacts {
+// fingerprint is the fingerprint of the pair's refresh token, which the
+// slot's refusal record is keyed on; nil without one.
+func (c *kimiCredentials) fingerprint() *uint64 {
+	if c.RefreshToken == "" {
+		return nil
+	}
+	f := core.RefreshTokenFingerprint(c.RefreshToken)
+	return &f
+}
+
+// kimiRefusalError is the error for a refresh token the provider refused.
+func kimiRefusalError(kind RefusalKind) error {
+	return fmt.Errorf("Kimi Code login: %s; run `kimi login`", kind.describe())
+}
+
+// grantFacts is what a refresher knows about this pair, with the slot's
+// recorded refusal. The login's own arithmetic counts seconds:
+// `expires_at == 0` names no expiry.
+func (c *kimiCredentials) grantFacts(refusal core.RefreshRefusal, recorded *slotRefusal) core.GrantFacts {
 	var expiresAtMs *int64
 	if c.ExpiresAt != 0 {
 		ms := saturatingMulSeconds(c.ExpiresAt)
@@ -1346,11 +1434,13 @@ func (c *kimiCredentials) grantFacts(refusal core.RefreshRefusal) core.GrantFact
 	}
 	lifetime := saturatingMulSeconds(c.ExpiresIn)
 	return core.GrantFacts{
-		Refreshable:   true,
-		ExpiresAtMs:   expiresAtMs,
-		LifetimeMs:    &lifetime,
-		Refusal:       refusal,
-		AccessPresent: true,
+		Refreshable:        true,
+		RefreshFingerprint: c.fingerprint(),
+		RefusedFingerprint: recorded.fingerprintOf(),
+		ExpiresAtMs:        expiresAtMs,
+		LifetimeMs:         &lifetime,
+		Refusal:            refusal,
+		AccessPresent:      true,
 	}
 }
 
@@ -1415,6 +1505,8 @@ func EnsureFreshKimiToken(ctx context.Context, httpClient *http.Client, auth *Ki
 	// Kimi counts seconds. Each decision is judged at the moment its login was
 	// read: the wait for the lock can outlast the margin.
 	nowMs := func() int64 { return saturatingMulSeconds(time.Now().Unix()) }
+	rec := refusalRecordFor(core.HarnessKindKimi, auth.CredentialsPath)
+	seen := rec.version()
 	initial, err := readKimiCredentials(ctx, auth.CredentialsPath)
 	if err != nil {
 		return "", err
@@ -1423,9 +1515,13 @@ func EnsureFreshKimiToken(ctx context.Context, httpClient *http.Client, auth *Ki
 	if force {
 		initialRefusal = core.RefreshRefusalRefused
 	}
-	first := initial.grantFacts(initialRefusal)
-	if _, wait := core.RefreshDecisionOf(rule, &first, nowMs(), core.RefreshAdmissionOpen, nil).(core.RefreshDecisionWait); wait {
+	recorded := rec.observe(seen, initial.fingerprint())
+	first := initial.grantFacts(initialRefusal, recorded)
+	switch core.RefreshDecisionOf(rule, &first, nowMs(), core.RefreshAdmissionOpen, nil).(type) {
+	case core.RefreshDecisionWait:
 		return initial.AccessToken, nil
+	case core.RefreshDecisionRefused:
+		return "", kimiRefusalError(recorded.kind)
 	}
 
 	// Held until this function returns.
@@ -1434,6 +1530,7 @@ func EnsureFreshKimiToken(ctx context.Context, httpClient *http.Client, auth *Ki
 		return "", err
 	}
 	defer refreshLock.Release()
+	seen = rec.version()
 	active, err := readKimiCredentials(ctx, auth.CredentialsPath)
 	if err != nil {
 		return "", err
@@ -1450,8 +1547,13 @@ func EnsureFreshKimiToken(ctx context.Context, httpClient *http.Client, auth *Ki
 	default:
 		refusal = core.RefreshRefusalRefused
 	}
-	activeFacts := active.grantFacts(refusal)
-	if _, exchange := core.RefreshDecisionOf(rule, &first, lockedMs, core.RefreshAdmissionOpen, &activeFacts).(core.RefreshDecisionExchange); !exchange {
+	recorded = rec.observe(seen, active.fingerprint())
+	activeFacts := active.grantFacts(refusal, recorded)
+	switch core.RefreshDecisionOf(rule, &first, lockedMs, core.RefreshAdmissionOpen, &activeFacts).(type) {
+	case core.RefreshDecisionRefused:
+		return "", kimiRefusalError(recorded.kind)
+	case core.RefreshDecisionExchange:
+	default:
 		return active.AccessToken, nil
 	}
 	if active.RefreshToken == "" {
@@ -1475,26 +1577,46 @@ func EnsureFreshKimiToken(ctx context.Context, httpClient *http.Client, auth *Ki
 	defer response.Body.Close()
 	if !quotaStatusSuccess(response.StatusCode) {
 		status := response.StatusCode
+		body, err := readBoundedBody(response)
+		if err != nil {
+			return "", err
+		}
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
 			case <-time.After(100 * time.Millisecond):
 			}
-			recovery, err := readKimiCredentials(ctx, auth.CredentialsPath)
-			if err != nil {
-				return "", err
+			// A reread that fails says nothing about another renewal: the
+			// answer is still classified, and a refusal still recorded.
+			seen = rec.version()
+			if recovery, err := readKimiCredentials(ctx, auth.CredentialsPath); err == nil {
+				rec.observe(seen, recovery.fingerprint())
+				if recovery.RefreshToken != active.RefreshToken && recovery.AccessToken != "" {
+					return recovery.AccessToken, nil
+				}
 			}
-			if recovery.RefreshToken != active.RefreshToken && recovery.AccessToken != "" {
-				return recovery.AccessToken, nil
+		}
+		answer := classifyRefreshAnswer(status, string(body))
+		switch answer.verdict {
+		case refreshVerdictRefused:
+			kind := RefusalKindHTTP{refusalStatus(status)}
+			rec.recordExchange(active.fingerprint(), true, kind)
+			return "", kimiRefusalError(kind)
+		case refreshVerdictClientRejected:
+			code := answer.code
+			if code == "" {
+				code = "client_id"
 			}
+			return "", fmt.Errorf("Kimi Code token refresh rejected client (%s)", code)
 		}
 		return "", fmt.Errorf("Kimi Code token refresh returned HTTP %s", quotaHTTPStatus(status))
 	}
 
-	body, err := io.ReadAll(response.Body)
+	rec.recordExchange(active.fingerprint(), false, nil)
+	body, err := readBoundedBody(response)
 	if err != nil {
-		return "", fmt.Errorf("decode Kimi Code token refresh: %w", err)
+		return "", err
 	}
 	payload, err := jsonvalue.Parse(body)
 	if err != nil {

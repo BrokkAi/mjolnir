@@ -13,7 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -58,7 +60,8 @@ func fakeCodexEnv(temp, script string) (map[string]string, string) {
 
 func codexRefreshInTemp(client **CodexUsageClient, cwd string, env map[string]string) CodexUsageStatus {
 	var prepared *quotaProgram
-	return refreshWithCacheRoot(context.Background(), slog.Default(), client, cwd, env, CodexLauncherHost, &prepared)
+	status, _ := refreshWithCacheRoot(context.Background(), slog.Default(), client, cwd, env, CodexLauncherHost, &prepared)
+	return status
 }
 
 func codexRefreshLoginInTemp(client **CodexUsageClient, cwd string, env map[string]string) *LoginRefreshFailure {
@@ -469,5 +472,301 @@ IFS= read -r line
 	}
 	if last := lines[len(lines)-1]; last != "ERROR failed to refresh token: refresh_token=[redacted] reused" {
 		t.Fatalf("%q", last)
+	}
+}
+
+func TestCodexRefreshStderrClassification(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		verdict refreshVerdict
+		status  int
+	}{
+		{"Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.", refreshVerdictRefused, 401},
+		{"Your access token could not be refreshed because you have since logged out or signed in to another account.", refreshVerdictRetry, 0},
+		{"Failed to refresh token: 400 Bad Request: {\"error\":\"invalid_grant\"}", refreshVerdictRefused, 400},
+		{"Failed to refresh token: 403 Forbidden: forbidden", refreshVerdictRefused, 403},
+		{"Failed to refresh token: 401 Unauthorized:", refreshVerdictRefused, 401},
+		{"Failed to refresh token: 403 Forbidden:", refreshVerdictRefused, 403},
+		{"Failed to refresh token: 400 Bad Request: invalid_client", refreshVerdictClientRejected, 400},
+		{"Failed to refresh token: 429 Too Many Requests: invalid_grant", refreshVerdictRetry, 429},
+		{"Failed to refresh token: 500 Internal Server Error: invalid_grant", refreshVerdictRetry, 500},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			got, status := classifyCodexRefreshStderr(codexFailedRefresh{lines: []string{"timestamp ERROR failed to refresh token while getting account: " + tc.message}, whole: true})
+			if got.verdict != tc.verdict || status != tc.status {
+				t.Fatalf("got %+v %d", got, status)
+			}
+		})
+	}
+}
+
+func TestCodexImplicitRefreshRefusal(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("token_moved_%t", moved), func(t *testing.T) {
+			dir := t.TempDir()
+			writeCodexAuth(t, dir, 10*time.Hour, time.Hour)
+			path := filepath.Join(dir, "auth.json")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replacement := strings.Replace(string(data), `"refresh_token":"refresh"`, `"refresh_token":"replacement"`, 1)
+			if replacement == string(data) {
+				t.Fatal("missing refresh token")
+			}
+			if err := os.WriteFile(filepath.Join(dir, "replacement"), []byte(replacement), 0600); err != nil {
+				t.Fatal(err)
+			}
+			env, log := fakeCodexAppServer(dir, `#!/bin/sh
+printf 'start\n' >> "$CODEX_USAGE_TEST_LOG.starts"
+IFS= read -r line
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r line
+IFS= read -r line
+if [ "$MOVE" = yes ]; then /bin/cp "$REPLACEMENT" "$AUTH"; fi
+printf '%s\n' 'ERROR failed to refresh token while getting account: Failed to refresh token: 403 Forbidden: forbidden' >&2
+printf '%s\n' '{"id":2,"result":{"account":null}}'
+`)
+			env["AUTH"], env["REPLACEMENT"] = path, filepath.Join(dir, "replacement")
+			if moved {
+				env["MOVE"] = "yes"
+			}
+			poll := func() {
+				var client *CodexUsageClient
+				root := managedCodexCacheRoot(dir)
+				_, err := refreshCodexChatGPT(t.Context(), slog.Default(), &client, "test", path, dir, env, &root)
+				if err == nil {
+					t.Fatal("expected refusal")
+				}
+				if client != nil {
+					client.Shutdown(t.Context(), slog.Default())
+				}
+			}
+			poll()
+			record := refusalRecordFor(core.HarnessKindCodex, path).refused()
+			if (record != nil) == moved {
+				t.Fatalf("record = %#v, moved = %v", record, moved)
+			}
+			poll()
+			want := 1
+			if moved {
+				want = 2
+			}
+			if got := codexStarts(log); got != want {
+				t.Fatalf("starts = %d, want %d", got, want)
+			}
+		})
+	}
+}
+
+func TestCodexRefreshRefusalSlotAndRetries(t *testing.T) {
+	for _, tc := range []struct {
+		name, message      string
+		suppressed, client bool
+	}{
+		{"permanent", "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.", true, false},
+		{"invalid grant", "Failed to refresh token: 400 Bad Request: {\"error\":\"invalid_grant\"}", true, false},
+		{"forbidden", "Failed to refresh token: 403 Forbidden: forbidden", true, false},
+		{"empty unauthorized", "Failed to refresh token: 401 Unauthorized: ", true, false},
+		{"server", "Failed to refresh token: 500 Internal Server Error: failure", false, false},
+		{"rate", "Failed to refresh token: 429 Too Many Requests: failure", false, false},
+		{"no stderr", "", false, false},
+		{"invalid client", "Failed to refresh token: 400 Bad Request: invalid_client", false, true},
+		{"unauthorized client", "Failed to refresh token: 400 Bad Request: unauthorized_client", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeCodexAuth(t, dir, 10*time.Minute, time.Hour)
+			env, log := fakeCodexAppServer(dir, `#!/bin/sh
+printf 'start\n' >> "$CODEX_USAGE_TEST_LOG.starts"
+IFS= read -r line
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r line
+IFS= read -r line
+if [ -n "$FAILURE" ]; then printf 'ERROR failed to refresh token while getting account: %s\n' "$FAILURE" >&2; fi
+printf '%s\n' '{"id":2,"result":{"account":null}}'
+`)
+			env["FAILURE"] = tc.message
+			poll := func() error {
+				var client *CodexUsageClient
+				root := managedCodexCacheRoot(dir)
+				_, err := refreshCodexChatGPT(t.Context(), slog.Default(), &client, "test", filepath.Join(dir, "auth.json"), dir, env, &root)
+				if client != nil {
+					client.Shutdown(t.Context(), slog.Default())
+				}
+				return err
+			}
+			if err := poll(); err == nil || (tc.client && !strings.Contains(err.Error(), "OAuth client")) {
+				t.Fatalf("first: %v", err)
+			}
+			if err := poll(); err == nil {
+				t.Fatal("second succeeded")
+			}
+			want := 2
+			if tc.suppressed {
+				want = 1
+			}
+			if got := codexStarts(log); got != want {
+				t.Fatalf("starts = %d, want %d", got, want)
+			}
+			if tc.suppressed {
+				path := filepath.Join(dir, "auth.json")
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// A document that does not parse says nothing about the
+				// stored token: once it reads again unchanged, the refusal
+				// still holds.
+				if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				_ = poll()
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				before := codexStarts(log)
+				_ = poll()
+				if got := codexStarts(log); got != before {
+					t.Fatalf("the refused token was sent again after an unreadable read: starts %d -> %d", before, got)
+				}
+				data = []byte(strings.Replace(string(data), `"refresh_token":"refresh"`, `"refresh_token":"replacement"`, 1))
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				before = codexStarts(log)
+				_ = poll()
+				if got := codexStarts(log); got != before+1 {
+					t.Fatalf("after replacement starts %d -> %d", before, got)
+				}
+			}
+		})
+	}
+}
+
+func TestCodexRefreshRefusalSerializesPerSlot(t *testing.T) {
+	dirs := []string{t.TempDir(), t.TempDir()}
+	envs := make([]map[string]string, 2)
+	logs := make([]string, 2)
+	for i, dir := range dirs {
+		writeCodexAuth(t, dir, 10*time.Minute, time.Hour)
+		envs[i], logs[i] = fakeCodexAppServer(dir, `#!/bin/sh
+printf 'start\n' >> "$CODEX_USAGE_TEST_LOG.starts"
+IFS= read -r line
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r line
+IFS= read -r line
+printf '%s\n' 'ERROR failed to refresh token while getting account: Failed to refresh token: 403 Forbidden: forbidden' >&2
+printf '%s\n' '{"id":2,"result":{"account":null}}'
+`)
+	}
+	poll := func(i int) {
+		var client *CodexUsageClient
+		root := managedCodexCacheRoot(dirs[i])
+		_, _ = refreshCodexChatGPT(t.Context(), slog.Default(), &client, "test", filepath.Join(dirs[i], "auth.json"), dirs[i], envs[i], &root)
+		if client != nil {
+			client.Shutdown(t.Context(), slog.Default())
+		}
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); poll(0) }()
+	}
+	wg.Wait()
+	poll(1)
+	for i, log := range logs {
+		if got := codexStarts(log); got != 1 {
+			t.Fatalf("slot %d starts = %d", i, got)
+		}
+	}
+}
+
+// A refresh failure whose endpoint body spans several stderr lines, more
+// than the tail keeps, is classified from its body, and none of it reaches
+// the log, even once the marker line would have left the tail.
+func TestCodexMultilineRefreshFailureIsClassifiedAndWithheld(t *testing.T) {
+	temp := t.TempDir()
+	env, _ := fakeCodexEnv(temp, `#!/bin/sh
+IFS= read -r line || exit 1
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r line || exit 1
+IFS= read -r line || exit 1
+printf 'before the failure\n' >&2
+printf 'ERROR failed to refresh token while getting account: Failed to refresh token: 401 Unauthorized: {\n' >&2
+printf '  "error": "invalid_client",\n' >&2
+i=0
+while [ "$i" -lt 25 ]; do
+    printf '  "filler_%s": "x",\n' "$i" >&2
+    i=$((i + 1))
+done
+printf '  "opaque": "secret-continuation-value"\n' >&2
+printf '}\n' >&2
+printf '%s\n' '{"id":2,"result":{"account":null}}'
+IFS= read -r line
+`)
+	var logs strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	var codex *CodexUsageClient
+	var prepared *quotaProgram
+	failure := refreshLoginWithCacheRoot(context.Background(), logger, &codex, temp, env, CodexLauncherHost, &prepared)
+	if failure == nil || !failure.ClientRejected || failure.Refusal != nil {
+		t.Fatalf("%#v", failure)
+	}
+	text := logs.String()
+	if strings.Contains(text, "secret-continuation-value") || strings.Contains(text, "invalid_client") {
+		t.Fatalf("the endpoint body reached the log: %s", text)
+	}
+	if !strings.Contains(text, "before the failure") || !strings.Contains(text, "details withheld") {
+		t.Fatalf("diagnostics: %s", text)
+	}
+}
+
+// A refresh failure is classified before the tail's redaction, which would
+// hide a code as long as refresh_token_invalidated.
+func TestCodexRefreshFailureIsClassifiedBeforeRedaction(t *testing.T) {
+	temp := t.TempDir()
+	env, _ := fakeCodexEnv(temp, `#!/bin/sh
+IFS= read -r line || exit 1
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r line || exit 1
+IFS= read -r line || exit 1
+printf 'ERROR failed to refresh token while getting account: Failed to refresh token: 400 Bad Request: refresh_token_invalidated\n' >&2
+printf '%s\n' '{"id":2,"result":{"account":null}}'
+IFS= read -r line
+`)
+	var codex *CodexUsageClient
+	var prepared *quotaProgram
+	failure := refreshLoginWithCacheRoot(context.Background(), slog.Default(), &codex, temp, env, CodexLauncherHost, &prepared)
+	if failure == nil || failure.Refusal != (RefusalKindHTTP{Status: 400}) {
+		t.Fatalf("%#v", failure)
+	}
+}
+
+// An endpoint body longer than the failure buffer may hide a client error or
+// a rate limit past its end: it is retried, never recorded as a refusal.
+func TestCodexTruncatedRefreshFailureIsNotARefusal(t *testing.T) {
+	temp := t.TempDir()
+	env, _ := fakeCodexEnv(temp, `#!/bin/sh
+IFS= read -r line || exit 1
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r line || exit 1
+IFS= read -r line || exit 1
+printf 'ERROR failed to refresh token while getting account: Failed to refresh token: 401 Unauthorized: {\n' >&2
+i=0
+while [ "$i" -lt 25 ]; do
+    printf '  "filler_%s": "x",\n' "$i" >&2
+    i=$((i + 1))
+done
+printf '  "error": "invalid_client"\n' >&2
+printf '}\n' >&2
+printf '%s\n' '{"id":2,"result":{"account":null}}'
+IFS= read -r line
+`)
+	var codex *CodexUsageClient
+	var prepared *quotaProgram
+	failure := refreshLoginWithCacheRoot(context.Background(), slog.Default(), &codex, temp, env, CodexLauncherHost, &prepared)
+	if failure == nil || failure.Refusal != nil || failure.ClientRejected {
+		t.Fatalf("%#v", failure)
 	}
 }

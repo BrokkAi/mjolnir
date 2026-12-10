@@ -1267,10 +1267,16 @@ func (m rmLogin) checkEnded(w *rmWorld, r int) {
 	}
 }
 
-// recordsRefusals: only Claude's production path records a refused refresh
-// token (#1832): the daemon's Codex, Kimi and Muse renewals pass no refused
-// fingerprint, so they send a refused token again, here as in production.
-func (m rmLogin) recordsRefusals() bool { return m.env.kind == HarnessKindClaude }
+// recordsRefusals: every modelled harness's production path records a
+// refused refresh token: Claude's since #1832, Codex, Kimi and Muse since
+// #1860.
+func (m rmLogin) recordsRefusals() bool {
+	switch m.env.kind {
+	case HarnessKindClaude, HarnessKindCodex, HarnessKindKimi, HarnessKindMuse:
+		return true
+	}
+	return false
+}
 
 // wantsRefresh is whether refresher r may start a refresh now.
 func (m rmLogin) wantsRefresh(s rmState, r int) (rmGrant, rmDecisionKind, bool) {
@@ -2548,15 +2554,10 @@ func TestLoginRefreshMachineWithAFaultOffIsRefused(t *testing.T) {
 var rmKinds = [4]HarnessKind{HarnessKindClaude, HarnessKindCodex, HarnessKindKimi, HarnessKindMuse}
 
 // rmKnownRetries is what the harness's production path does with a refused
-// refresh token: only Claude's records it (#1832). The others send it again,
-// which the model shows as this property failing; see
-// TestLoginRefreshMachineKnownDefectOtherHarnessesRetryARefusedToken.
-func rmKnownRetries(kind HarnessKind) []string {
-	if kind == HarnessKindClaude {
-		return nil
-	}
-	return []string{"refused_refresh_token_is_not_retried"}
-}
+// refresh token: every modelled harness records it (Claude #1832; Codex,
+// Kimi and Muse #1860), so none sends it again; see
+// TestLoginRefreshMachineOtherHarnessesDoNotRetryARefusedToken.
+func rmKnownRetries(HarnessKind) []string { return nil }
 
 func TestLoginRefreshMachineRefreshScenario(t *testing.T) {
 	for _, kind := range rmKinds {
@@ -2833,16 +2834,15 @@ func TestLoginRefreshMachineKnownDefectALoginDuringARenewalIsOverwritten(t *test
 	}
 }
 
-// Known defect (#1860): the daemon's Codex, Kimi and Muse renewals pass no
-// refused fingerprint, so they send a refused refresh token again at every
-// interval. Flip this test when they record it.
-func TestLoginRefreshMachineKnownDefectOtherHarnessesRetryARefusedToken(t *testing.T) {
+// Fixed defect (#1860): the daemon's Codex, Kimi and Muse renewals record a
+// refused refresh token, so they no longer send it again at every interval.
+func TestLoginRefreshMachineOtherHarnessesDoNotRetryARefusedToken(t *testing.T) {
 	for _, kind := range rmKinds {
 		if kind == HarnessKindClaude {
 			continue
 		}
 		checker := rmRun(rmSchedule(kind, rmMutantNone))
-		if _, found := checker.Discovery("refused_refresh_token_is_not_retried"); !found {
+		if _, found := checker.Discovery("refused_refresh_token_is_not_retried"); found {
 			t.Errorf("%v", kind)
 		}
 	}

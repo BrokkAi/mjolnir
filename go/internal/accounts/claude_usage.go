@@ -751,35 +751,16 @@ func (RefusalKindSignInPolicy) describe() string {
 	return "the provider's sign-in policy refused the renewed login, which consumed the refresh token"
 }
 
-// claudeSlot is a login slot: who may renew it, and the one record of it. The
-// record is the refresh token the provider refused, and how; it lives in this
-// process's memory, so a restarted daemon (an upgrade that fixed a client ID,
-// say) tries once more and records it again.
+// claudeSlot is a login slot: who may renew it, and the one record of the
+// refresh token the provider refused (shared with the other harnesses'
+// renewals, refusalRecord).
 type claudeSlot struct {
 	// owner is held by whoever is renewing. The hold moves into the
 	// goroutine that runs `claude auth login`, so the renewal outlives a
 	// caller that is cancelled, and its outcome is recorded before the slot
 	// is free.
-	owner  chan struct{}
-	mutex  sync.Mutex
-	record claudeRecord
-}
-
-// claudeRecord is the refusal record, with a version that grows on every
-// change. A reader that observes the stored login snapshots the version first
-// and may change the record afterwards only if the version is still the one
-// it saw: an observation that another change overtook (a refusal recorded
-// for a newer login while this read was in flight) cannot change the record.
-// The lock is held for the snapshot and the compare-and-change, never across
-// a read of the login.
-type claudeRecord struct {
-	refused *claudeRefusal
-	version uint64
-}
-
-type claudeRefusal struct {
-	fingerprint uint64
-	kind        RefusalKind
+	owner chan struct{}
+	refusalRecord
 }
 
 func newClaudeSlot() *claudeSlot {
@@ -796,57 +777,6 @@ func (s *claudeSlot) lockOwner(ctx context.Context) (func(), error) {
 	}
 }
 
-func (s *claudeSlot) version() uint64 {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	return s.record.version
-}
-
-// refused is the refusal as it stands now: the token and how it was refused,
-// read together so an answer built from it agrees with itself.
-func (s *claudeSlot) refused() *claudeRefusal {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	if s.record.refused == nil {
-		return nil
-	}
-	refused := *s.record.refused
-	return &refused
-}
-
-// setRefused sets the record, whatever it was: for the exchange's own outcome
-// and for tests. Every change bumps the version.
-func (s *claudeSlot) setRefused(refused *claudeRefusal) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	s.record.refused = refused
-	s.record.version++
-}
-
-// endRecordOnSignOut: a login confirmed missing ends the record, if nothing
-// changed it since seen, the version before the read.
-func (s *claudeSlot) endRecordOnSignOut(seen uint64) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	if s.record.version == seen && s.record.refused != nil {
-		s.record.refused = nil
-		s.record.version++
-	}
-}
-
-// endRecordIfLoginChanged: a changed login is not the one that was refused:
-// the record ends, if nothing changed it since seen, the version before the
-// read.
-func (s *claudeSlot) endRecordIfLoginChanged(seen uint64, current *uint64) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	if s.record.version == seen && s.record.refused != nil &&
-		(current == nil || *current != s.record.refused.fingerprint) {
-		s.record.refused = nil
-		s.record.version++
-	}
-}
-
 // recordOutcome is what the exchange left: a refusal is recorded against the
 // token that was spent, a success ends the record, and a failure that is not
 // a refusal (a network error, a server error) leaves it as it was.
@@ -856,13 +786,9 @@ func (s *claudeSlot) recordOutcome(output core.CommandOutput, executeErr error, 
 	}
 	switch err := refreshOutcome(output).(type) {
 	case nil:
-		s.setRefused(nil)
+		s.recordExchange(spent, false, nil)
 	case ClaudeUsageErrorRefreshRefused:
-		if spent != nil {
-			s.setRefused(&claudeRefusal{fingerprint: *spent, kind: err.Kind})
-		} else {
-			s.setRefused(nil)
-		}
+		s.recordExchange(spent, true, err.Kind)
 	default:
 	}
 }
@@ -877,15 +803,7 @@ var (
 // it. Holding its lock is holding the slot's renewal: the daemon has one
 // place that can spend a Claude refresh token, whichever path asked.
 func slotRecord(source LoginSource) *claudeSlot {
-	directory := filepath.Dir(source.marker())
-	canonical, err := filepath.EvalSymlinks(directory)
-	if err != nil {
-		canonical = directory
-	}
-	key := canonical
-	if spec, err := core.LockSlot(core.HarnessKindClaude, canonical); err == nil {
-		key = spec.Home
-	}
+	key := refusalSlotKey(core.HarnessKindClaude, source.marker())
 	claudeSlotsMutex.Lock()
 	defer claudeSlotsMutex.Unlock()
 	slot, ok := claudeSlots[key]
@@ -971,13 +889,8 @@ func renewSlot(ctx context.Context, slot *claudeSlot, source LoginSource, reason
 			RefusedFingerprint: refused,
 		}
 	}
-	refusalFingerprint := func(record *claudeRefusal) *uint64 {
-		if record == nil {
-			return nil
-		}
-		return &record.fingerprint
-	}
-	refusalKind := func(record *claudeRefusal) RefusalKind {
+	refusalFingerprint := func(record *slotRefusal) *uint64 { return record.fingerprintOf() }
+	refusalKind := func(record *slotRefusal) RefusalKind {
 		if record == nil {
 			return RefusalKindHTTP{Status: 0}
 		}

@@ -337,9 +337,27 @@ func (c *CodexUsageClient) stop(ctx context.Context, logger *slog.Logger) *core.
 
 // codexStderrTail is the last lines app-server wrote to stderr, cleaned of
 // terminal controls and anything that looks like a token.
+//
+// A failed token refresh is split off as it is read: from the line that
+// logs it (codexRefreshFailureMarker) on, app-server is writing the token
+// endpoint's answer, which can hold secrets the redaction misses and can span
+// several lines. Those lines are kept apart, unredacted, only to classify the
+// failure; the tail gets one withheld line in their place. Deciding here,
+// before redaction and before the tail can drop the marker, means neither
+// can hide the answer from the classification or leak it into the log.
 type codexStderrTail struct {
 	mu    sync.Mutex
 	lines []string
+	// refreshFailure is the failed refresh's message, from the marker line
+	// on, at most codexStderrTailLines lines (the tail's own bound); nil
+	// when app-server logged none.
+	refreshFailure []string
+	// refreshCut: the message is not whole: a line of it was longer than
+	// codexStderrLineBytes, or it ran past codexStderrTailLines lines.
+	refreshCut bool
+	// closed: stderr reached its end, so nothing more of the message is
+	// still in the pipe.
+	closed bool
 }
 
 // captureCodexStderrTail keeps reading stderr until app-server closes it.
@@ -349,6 +367,8 @@ func captureCodexStderrTail(stderr targets.ProxyReader) (*codexStderrTail, *core
 	reader := core.Spawn(func() struct{} {
 		buffered := bufio.NewReader(stderr)
 		line := []byte{}
+		// cut: the line being read is longer than codexStderrLineBytes.
+		cut := false
 		for {
 			chunk, err := buffered.ReadSlice('\n')
 			newline := len(chunk) > 0 && chunk[len(chunk)-1] == '\n'
@@ -357,32 +377,73 @@ func captureCodexStderrTail(stderr targets.ProxyReader) (*codexStderrTail, *core
 				content = chunk[:len(chunk)-1]
 			}
 			room := max(codexStderrLineBytes-len(line), 0)
+			cut = cut || len(content) > room
 			line = append(line, content[:min(len(content), room)]...)
 			if newline {
-				tail.push(line)
-				line = line[:0]
+				tail.push(line, cut)
+				line, cut = line[:0], false
 			}
 			if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
 				break
 			}
 		}
-		tail.push(line)
+		tail.push(line, cut)
+		tail.close()
 		return struct{}{}
 	})
 	return tail, reader
 }
 
-func (t *codexStderrTail) push(line []byte) {
-	text := strings.TrimSpace(core.RedactSecrets(core.SanitizeTerminalText(strings.ToValidUTF8(string(line), "�"))))
-	if text == "" {
+func (t *codexStderrTail) push(line []byte, cut bool) {
+	clean := strings.TrimSpace(core.SanitizeTerminalText(strings.ToValidUTF8(string(line), "�")))
+	if clean == "" {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	switch {
+	case t.refreshFailure != nil:
+		if len(t.refreshFailure) < codexStderrTailLines {
+			t.refreshFailure = append(t.refreshFailure, clean)
+		} else {
+			cut = true
+		}
+		t.refreshCut = t.refreshCut || cut
+		return
+	case strings.Contains(clean, codexRefreshFailureMarker):
+		t.refreshFailure = []string{clean}
+		t.refreshCut = cut
+		clean = "Codex token refresh failed (details withheld)"
+	default:
+		clean = strings.TrimSpace(core.RedactSecrets(clean))
+	}
 	if len(t.lines) == codexStderrTailLines {
 		t.lines = t.lines[1:]
 	}
-	t.lines = append(t.lines, text)
+	t.lines = append(t.lines, clean)
+}
+
+func (t *codexStderrTail) close() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.closed = true
+}
+
+// codexFailedRefresh is a failed refresh's message as app-server wrote it,
+// for classification only: never log it. whole is false when some of it may
+// be missing (cut at a bound, or still in a pipe that never closed).
+type codexFailedRefresh struct {
+	lines []string
+	whole bool
+}
+
+func (t *codexStderrTail) failedRefresh() codexFailedRefresh {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return codexFailedRefresh{
+		lines: append([]string(nil), t.refreshFailure...),
+		whole: !t.refreshCut && t.closed,
+	}
 }
 
 func (t *codexStderrTail) snapshot() []string {
@@ -474,16 +535,20 @@ func codexUsagePrepare(ctx context.Context, client **CodexUsageClient) (*CodexUs
 
 // discardFailedClient drops a client the failure says is no longer usable,
 // logging what its app-server wrote to stderr so the cause is not lost with
-// the process.
-func discardFailedClient(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, replaceable bool) {
+// the process, and returns the message of a failed token refresh it logged
+// (for classification only), if any.
+func discardFailedClient(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, replaceable bool) codexFailedRefresh {
 	stale := *client
 	if !replaceable || stale == nil {
-		return
+		return codexFailedRefresh{}
 	}
 	*client = nil
+	// The tail already withholds a failed refresh's answer
+	// (codexStderrTail); the answer itself is returned only to classify it.
 	if diagnostics := stale.shutdownWithDiagnostics(ctx, logger); len(diagnostics) > 0 {
 		logger.Warn("Codex quota process diagnostics before restart", "stderr", strings.Join(diagnostics, "\n"))
 	}
+	return stale.stderr.failedRefresh()
 }
 
 // codexRequestOutcome is how a bounded app-server request ended: err is its
@@ -530,7 +595,7 @@ func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **Code
 // refreshWithCacheRoot refreshes a persistent app-server client, recreating
 // it after transport or protocol failures. Calls are made serially by the
 // session worker.
-func refreshWithCacheRoot(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram) CodexUsageStatus {
+func refreshWithCacheRoot(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram) (CodexUsageStatus, *LoginRefreshFailure) {
 	var report CodexUsageReport
 	outcome := codexBoundedRequest(ctx, logger, client, cwd, env, launcher, prepared, func(ctx context.Context, ready *CodexUsageClient) error {
 		var err error
@@ -539,15 +604,16 @@ func refreshWithCacheRoot(ctx context.Context, logger *slog.Logger, client **Cod
 	})
 	if outcome.timedOut {
 		logger.Warn("codex quota query timed out")
-		return CodexUsageStatusUnavailable{Reason: "request timed out"}
+		return CodexUsageStatusUnavailable{Reason: "request timed out"}, nil
 	}
 	if outcome.err != nil {
 		failure := codexAsQueryError(outcome.err)
-		discardFailedClient(ctx, logger, client, failure.needsFreshClient())
+		failed := discardFailedClient(ctx, logger, client, failure.needsFreshClient())
 		logger.Warn("codex quota query failed: " + failure.Error())
-		return CodexUsageStatusUnavailable{Reason: failure.unavailableReason()}
+		result := codexLoginRefreshFailure(failure, failed)
+		return CodexUsageStatusUnavailable{Reason: result.Reason}, result
 	}
-	return CodexUsageStatusAvailable{Report: report}
+	return CodexUsageStatusAvailable{Report: report}, nil
 }
 
 // codexAsQueryError is err as the QueryError every client step returns.
@@ -567,7 +633,9 @@ type LoginRefreshFailure struct {
 	Detail string
 	// Reason is the failure as refreshWithCacheRoot would report it to the
 	// user.
-	Reason string
+	Reason         string
+	Refusal        RefusalKind
+	ClientRejected bool
 }
 
 func (f *LoginRefreshFailure) Error() string { return f.Detail }
@@ -588,10 +656,85 @@ func refreshLoginWithCacheRoot(ctx context.Context, logger *slog.Logger, client 
 	}
 	if outcome.err != nil {
 		failure := codexAsQueryError(outcome.err)
-		discardFailedClient(ctx, logger, client, failure.needsFreshClient())
-		return &LoginRefreshFailure{Detail: failure.Error(), Reason: failure.unavailableReason()}
+		failed := discardFailedClient(ctx, logger, client, failure.needsFreshClient())
+		return codexLoginRefreshFailure(failure, failed)
 	}
 	return nil
+}
+
+func codexLoginRefreshFailure(failure codexQueryError, failed codexFailedRefresh) *LoginRefreshFailure {
+	result := &LoginRefreshFailure{Detail: failure.Error(), Reason: failure.unavailableReason()}
+	if failure.kind == codexQueryNotSignedIn {
+		answer, status := classifyCodexRefreshStderr(failed)
+		switch answer.verdict {
+		case refreshVerdictRefused:
+			result.Refusal = RefusalKindHTTP{Status: refusalStatus(status)}
+			result.Reason = result.Refusal.describe()
+		case refreshVerdictClientRejected:
+			result.ClientRejected = true
+			result.Reason = "the provider rejected Codex's OAuth client"
+			if answer.code != "" {
+				result.Reason += " (" + answer.code + ")"
+			}
+		}
+	}
+	return result
+}
+
+// codexRefreshFailureMarker begins app-server's log of a failed token
+// refresh (codex 0.170.0); the error follows it, with the token endpoint's
+// body, which may continue on the following lines.
+const codexRefreshFailureMarker = "failed to refresh token while getting account: "
+
+// classifyCodexRefreshStderr reads only the fixed app-server refresh error
+// forms in a failed refresh's message (codexStderrTail.failedRefresh): the
+// marker line, then the rest of the endpoint's body. Codex's own permanent
+// messages are whole in their line; an endpoint body that may be missing a
+// part (a client error or a rate limit further on) is never read as a
+// refusal, only retried.
+func classifyCodexRefreshStderr(failed codexFailedRefresh) (refreshAnswer, int) {
+	lines := failed.lines
+	if len(lines) == 0 {
+		return refreshAnswer{verdict: refreshVerdictRetry}, 0
+	}
+	index := 0
+	_, first, ok := strings.Cut(lines[index], codexRefreshFailureMarker)
+	if !ok {
+		return refreshAnswer{verdict: refreshVerdictRetry}, 0
+	}
+	if rest, ok := strings.CutPrefix(first, "Failed to refresh token: "); ok {
+		statusText, rest, ok := strings.Cut(rest, " ")
+		if !ok {
+			return refreshAnswer{verdict: refreshVerdictRetry}, 0
+		}
+		status, err := strconv.Atoi(statusText)
+		if err != nil || status < 100 || status > 599 {
+			return refreshAnswer{verdict: refreshVerdictRetry}, 0
+		}
+		// The stderr tail is trimmed, so an empty body leaves the line
+		// ending at the reason phrase's colon.
+		_, body, ok := strings.Cut(rest, ":")
+		if !ok {
+			return refreshAnswer{verdict: refreshVerdictRetry}, 0
+		}
+		body = strings.Join(append([]string{body}, lines[index+1:]...), "\n")
+		answer := classifyRefreshAnswer(status, strings.TrimSpace(body))
+		if answer.verdict == refreshVerdictRefused && !failed.whole {
+			return refreshAnswer{verdict: refreshVerdictRetry}, status
+		}
+		return answer, status
+	}
+	for _, permanent := range []string{
+		"Your access token could not be refreshed because your refresh token has expired.",
+		"Your access token could not be refreshed because your refresh token was already used.",
+		"Your access token could not be refreshed because your refresh token was revoked.",
+		"Your access token could not be refreshed. Please log out and sign in again.",
+	} {
+		if strings.HasPrefix(first, permanent) {
+			return refreshAnswer{verdict: refreshVerdictRefused}, 401
+		}
+	}
+	return refreshAnswer{verdict: refreshVerdictRetry}, 0
 }
 
 // spawnAppServer starts `codex app-server` from launcher, with the

@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -1121,5 +1122,385 @@ func TestOpencodeStaysUnreportedWhenAStoredLoginIsOauth(t *testing.T) {
 	outcome, _ := refreshProfileWithCacheRoot(t.Context(), slog.Default(), request, nil, nil)
 	if outcome.Report.Extra == nil || *outcome.Report.Extra != NotReportedLabel {
 		t.Fatalf("extra = %v", outcome.Report.Extra)
+	}
+}
+
+func TestClassifyRefreshAnswerContract(t *testing.T) {
+	cases := []struct {
+		status  int
+		body    string
+		verdict refreshVerdict
+		code    string
+	}{
+		{408, `invalid_grant`, refreshVerdictRetry, ""}, {429, `invalid_grant`, refreshVerdictRetry, ""}, {500, `invalid_grant`, refreshVerdictRetry, ""},
+		{400, `invalid_client`, refreshVerdictClientRejected, "invalid_client"}, {400, `unauthorized_client`, refreshVerdictClientRejected, "unauthorized_client"}, {400, `client_id missing`, refreshVerdictClientRejected, ""},
+		{400, `invalid_grant`, refreshVerdictRefused, "invalid_grant"}, {401, `refresh expired`, refreshVerdictRefused, ""}, {403, `refresh revoked`, refreshVerdictRefused, ""}, {400, `grant reused`, refreshVerdictRefused, ""},
+		{401, ``, refreshVerdictRefused, ""}, {403, ``, refreshVerdictRefused, ""}, {401, `temporarily_unavailable`, refreshVerdictRetry, ""}, {401, `rate limit`, refreshVerdictRetry, ""}, {400, `bad request`, refreshVerdictRetry, ""},
+		{400, `{"error_description":"refresh grant rejected: invalid client_id"}`, refreshVerdictClientRejected, ""},
+		{400, `{"error":"invalid_grant","error_description":"missing client_id"}`, refreshVerdictClientRejected, ""},
+		// Review examples: the fixed precedence keeps mixed answers retryable
+		// and ties each phrase to what it describes.
+		{403, `Refresh request rejected: rate limit already used`, refreshVerdictRetry, ""},
+		{401, `{"error":"invalid_grant","error_description":"refresh temporarily unavailable; try again"}`, refreshVerdictRetry, ""},
+		{400, `{"error":"invalid_grant","error_description":"Invalid refresh token for this client ID"}`, refreshVerdictRefused, "invalid_grant"},
+		{400, `Invalid client ID for refresh grant`, refreshVerdictClientRejected, ""},
+		{400, `{"error_description":"The refresh token has expired"}`, refreshVerdictRefused, ""},
+		{401, `{"error":"refresh_token_reused"}`, refreshVerdictRefused, "refresh_token_reused"},
+		{400, `{"error":"invalid_request","error_description":"refresh_token parameter is required"}`, refreshVerdictRetry, ""},
+		{404, `invalid_grant`, refreshVerdictRetry, ""},
+		{401, `The provided client ID was not recognized`, refreshVerdictClientRejected, ""},
+		{403, `No client ID was provided`, refreshVerdictClientRejected, ""},
+		{400, `{"error":"invalid_grant","error_description":"Please sign in and try again"}`, refreshVerdictRefused, "invalid_grant"},
+		{400, `refresh grant was used with an unsupported authentication method`, refreshVerdictRetry, ""},
+		{400, `refresh token is not expired`, refreshVerdictRetry, ""},
+		{400, `the refresh token was already used`, refreshVerdictRefused, ""},
+		{401, `The client ID has been rejected`, refreshVerdictClientRejected, ""},
+		{400, `{"error":"refresh_token_revoked"}`, refreshVerdictRefused, ""},
+		{400, `{"error":"refresh_token_consumed"}`, refreshVerdictRefused, ""},
+		{400, `{"error":"unsupported_grant_type"}`, refreshVerdictClientRejected, "unsupported_grant_type"},
+		{401, `Missing required parameter: client_id`, refreshVerdictClientRejected, ""},
+		{400, `Invalid request for refresh grant`, refreshVerdictRetry, ""},
+		{400, `The refresh token you provided has expired`, refreshVerdictRefused, ""},
+		{400, `The refresh token has not been revoked`, refreshVerdictRetry, ""},
+		{400, `The refresh token isn't expired`, refreshVerdictRetry, ""},
+		{400, `Invalid refresh token`, refreshVerdictRefused, ""},
+	}
+	for _, c := range cases {
+		got := classifyRefreshAnswer(c.status, c.body)
+		if got.verdict != c.verdict || got.code != c.code {
+			t.Errorf("%d %q: got %+v", c.status, c.body, got)
+		}
+	}
+}
+
+func TestKimiMuseRefreshRefusalRecords(t *testing.T) {
+	for _, harness := range []string{"kimi", "muse"} {
+		t.Run(harness, func(t *testing.T) {
+			for _, tc := range []struct {
+				name    string
+				status  int
+				body    string
+				refused bool
+				client  bool
+			}{
+				{"invalid_grant", 400, `{"error":"invalid_grant"}`, true, false}, {"401", 401, "", true, false}, {"403", 403, "", true, false},
+				{"500", 500, "", false, false}, {"429", 429, "", false, false}, {"invalid_client", 400, `{"error":"invalid_client"}`, false, true}, {"unauthorized_client", 400, `{"error":"unauthorized_client"}`, false, true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					var hits atomic.Int32
+					var success atomic.Bool
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						hits.Add(1)
+						if success.Load() {
+							io.WriteString(w, `{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}`)
+							return
+						}
+						w.WriteHeader(tc.status)
+						io.WriteString(w, tc.body)
+					}))
+					defer server.Close()
+					home := t.TempDir()
+					path := filepath.Join(home, "auth.json")
+					if harness == "kimi" {
+						path = filepath.Join(home, "credentials", "kimi-code.json")
+						if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+							t.Fatal(err)
+						}
+					}
+					write := func(token string) {
+						t.Helper()
+						var body string
+						if harness == "kimi" {
+							body = fmt.Sprintf(`{"access_token":"old-access","refresh_token":%q,"expires_at":1,"expires_in":900}`, token)
+						} else {
+							body = fmt.Sprintf(`{"providers":{"meta":{"access_token":"old-access","refresh_token":%q,"expires_at":1}}}`, token)
+						}
+						if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					renew := func(ctx context.Context) error {
+						if harness == "kimi" {
+							_, err := EnsureFreshKimiToken(ctx, server.Client(), &KimiRuntimeAuth{CredentialsPath: path, OAuthHost: server.URL}, true, nil)
+							return err
+						}
+						rejected := "old-access"
+						_, err := freshAccessToken(ctx, slog.Default(), server.Client(), home, server.URL, &rejected)
+						return err
+					}
+					write("old-refresh")
+					err := renew(t.Context())
+					if err == nil {
+						t.Fatal("expected error")
+					}
+					if tc.client && !strings.Contains(err.Error(), tc.name) {
+						t.Fatalf("client error: %v", err)
+					}
+					_ = renew(t.Context())
+					want := int32(2)
+					if tc.refused {
+						want = 1
+					}
+					if got := hits.Load(); got != want {
+						t.Fatalf("hits %d want %d", got, want)
+					}
+					write("replacement")
+					success.Store(true)
+					if err := renew(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					if hits.Load() != want+1 {
+						t.Fatal("replacement did not refresh")
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestKimiMuseConcurrentRefusalAndIndependentSlots(t *testing.T) {
+	for _, harness := range []string{"kimi", "muse"} {
+		t.Run(harness, func(t *testing.T) {
+			var hits atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				w.WriteHeader(400)
+				io.WriteString(w, `{"error":"invalid_grant"}`)
+			}))
+			defer server.Close()
+			makeRenew := func() func(context.Context) error {
+				home := t.TempDir()
+				path := filepath.Join(home, "auth.json")
+				if harness == "kimi" {
+					path = filepath.Join(home, "credentials", "kimi-code.json")
+					if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				body := `{"access_token":"old","refresh_token":"refresh","expires_at":1,"expires_in":900}`
+				if harness == "muse" {
+					body = `{"providers":{"meta":{"access_token":"old","refresh_token":"refresh","expires_at":1}}}`
+				}
+				if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+				return func(ctx context.Context) error {
+					if harness == "kimi" {
+						_, err := EnsureFreshKimiToken(ctx, server.Client(), &KimiRuntimeAuth{CredentialsPath: path, OAuthHost: server.URL}, true, nil)
+						return err
+					}
+					rejected := "old"
+					_, err := freshAccessToken(ctx, slog.Default(), server.Client(), home, server.URL, &rejected)
+					return err
+				}
+			}
+			a, b := makeRenew(), makeRenew()
+			var wg sync.WaitGroup
+			for i := 0; i < 8; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if err := a(t.Context()); err == nil {
+						t.Error("expected refusal")
+					}
+				}()
+			}
+			wg.Wait()
+			if hits.Load() != 1 {
+				t.Fatalf("same slot hits %d", hits.Load())
+			}
+			if err := b(t.Context()); err == nil {
+				t.Fatal("expected refusal")
+			}
+			if hits.Load() != 2 {
+				t.Fatalf("separate slot hits %d", hits.Load())
+			}
+		})
+	}
+}
+
+func TestKimiMuseTransportAndCancellationRetry(t *testing.T) {
+	for _, harness := range []string{"kimi", "muse"} {
+		for _, failure := range []string{"drop", "cancel"} {
+			t.Run(harness+"/"+failure, func(t *testing.T) {
+				var hits atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if hits.Add(1) == 1 && failure == "drop" {
+						conn, _, err := w.(http.Hijacker).Hijack()
+						if err == nil {
+							conn.Close()
+						}
+						return
+					}
+					io.WriteString(w, `{"access_token":"new","refresh_token":"new-refresh","expires_in":3600}`)
+				}))
+				defer server.Close()
+				home := t.TempDir()
+				path := filepath.Join(home, "auth.json")
+				if harness == "kimi" {
+					path = filepath.Join(home, "credentials", "kimi-code.json")
+					if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				body := `{"access_token":"old","refresh_token":"refresh","expires_at":1,"expires_in":900}`
+				if harness == "muse" {
+					body = `{"providers":{"meta":{"access_token":"old","refresh_token":"refresh","expires_at":1}}}`
+				}
+				if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+				renew := func(ctx context.Context) error {
+					if harness == "kimi" {
+						_, err := EnsureFreshKimiToken(ctx, server.Client(), &KimiRuntimeAuth{CredentialsPath: path, OAuthHost: server.URL}, true, nil)
+						return err
+					}
+					rejected := "old"
+					_, err := freshAccessToken(ctx, slog.Default(), server.Client(), home, server.URL, &rejected)
+					return err
+				}
+				ctx := t.Context()
+				if failure == "cancel" {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithCancel(ctx)
+					cancel()
+				}
+				if err := renew(ctx); err == nil {
+					t.Fatal("expected failure")
+				}
+				if err := renew(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				want := int32(2)
+				if failure == "cancel" {
+					want = 1
+				}
+				if hits.Load() != want {
+					t.Fatalf("hits %d want %d", hits.Load(), want)
+				}
+			})
+		}
+	}
+}
+
+// A proactive Muse renewal whose refresh token is refused keeps using the
+// unexpired access token, without resending the token, until the mint
+// endpoint rejects that access token too.
+func TestMuseRefusedProactiveRefreshKeepsTheUnexpiredAccessToken(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	home := t.TempDir()
+	expiresAt := time.Now().Add(30 * time.Second).Unix()
+	body := fmt.Sprintf(`{"providers":{"meta":{"access_token":"current","refresh_token":"refused","expires_at":%d}}}`, expiresAt)
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		token, err := freshAccessToken(t.Context(), slog.Default(), server.Client(), home, server.URL, nil)
+		if err != nil || token != "current" {
+			t.Fatalf("attempt %d: %q, %v", attempt, token, err)
+		}
+	}
+	rejected := "current"
+	if _, err := freshAccessToken(t.Context(), slog.Default(), server.Client(), home, server.URL, &rejected); !errors.As(err, new(loginRejected)) {
+		t.Fatalf("rejected access token: %v", err)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("token endpoint hits %d, want 1", got)
+	}
+}
+
+// Kimi keeps one credential file per deployment under one home: a refusal
+// of one deployment's token is not cleared by renewing another's.
+func TestKimiDeploymentsInOneHomeKeepSeparateRefusals(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if err := r.ParseForm(); err != nil {
+			t.Error(err)
+		}
+		if r.PostForm.Get("refresh_token") == "refused" {
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"error":"invalid_grant"}`)
+			return
+		}
+		io.WriteString(w, `{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}`)
+	}))
+	defer server.Close()
+	home := t.TempDir()
+	credentials := filepath.Join(home, "credentials")
+	if err := os.MkdirAll(credentials, 0700); err != nil {
+		t.Fatal(err)
+	}
+	renew := func(name, refresh string) error {
+		t.Helper()
+		path := filepath.Join(credentials, name+".json")
+		if refresh != "" {
+			body := fmt.Sprintf(`{"access_token":"old","refresh_token":%q,"expires_at":1,"expires_in":900}`, refresh)
+			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := EnsureFreshKimiToken(t.Context(), server.Client(), &KimiRuntimeAuth{CredentialsPath: path, OAuthHost: server.URL}, false, nil)
+		return err
+	}
+	if err := renew("deployment-a", "refused"); err == nil {
+		t.Fatal("deployment A's refused token renewed")
+	}
+	if err := renew("deployment-b", "usable"); err != nil {
+		t.Fatalf("deployment B: %v", err)
+	}
+	if err := renew("deployment-a", ""); err == nil {
+		t.Fatal("deployment A renewed")
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("token endpoint hits %d, want 2: deployment A's refused token was sent again", got)
+	}
+}
+
+// A refused Kimi token is recorded even when the reread that looks for
+// another process's renewal fails, and whichever spelling of the
+// credential path the next renewal uses, it reads the same record.
+func TestKimiRefusalSurvivesAFailedRereadAndAnotherPathSpelling(t *testing.T) {
+	home := t.TempDir()
+	credentials := filepath.Join(home, "credentials")
+	if err := os.MkdirAll(credentials, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(credentials, "kimi-code.json")
+	login := []byte(`{"access_token":"old","refresh_token":"refused","expires_at":1,"expires_in":900}`)
+	if err := os.WriteFile(path, login, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		// The reread after this answer finds a file that does not parse.
+		if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	renew := func(credentialsPath string) error {
+		_, err := EnsureFreshKimiToken(t.Context(), server.Client(), &KimiRuntimeAuth{CredentialsPath: credentialsPath, OAuthHost: server.URL}, false, nil)
+		return err
+	}
+	if err := renew(path); err == nil {
+		t.Fatal("the refused token renewed")
+	}
+	if err := os.WriteFile(path, login, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(home)
+	if err := renew(filepath.Join("credentials", "kimi-code.json")); err == nil {
+		t.Fatal("the refused token renewed")
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("token endpoint hits %d, want 1", got)
 	}
 }
