@@ -35,6 +35,7 @@ func smFileLines(t *testing.T, path string) int {
 func TestSuppressedRecoveryPreservesHelloBackoff(t *testing.T) {
 	const child = "MJ_TEST_SUPPRESSED_HELLO_CHILD"
 	if !smIsChild(child) {
+		t.Parallel()
 		smRunInIsolatedChild(t, child, "TestSuppressedRecoveryPreservesHelloBackoff")
 		return
 	}
@@ -45,8 +46,9 @@ func TestSuppressedRecoveryPreservesHelloBackoff(t *testing.T) {
 	root := t.TempDir()
 	attempts := filepath.Join(root, "attempts")
 	probed := filepath.Join(root, "probed")
-	probe := core.NewCommandSpec("sh", []string{"-c", `touch "$PROBED"; printf starting`}).WithPurpose("record recovery probe")
+	probe := core.NewCommandSpec("sh", []string{"-c", `wc -l < "$ATTEMPTS" > "$PROBED.tmp"; mv "$PROBED.tmp" "$PROBED"; printf starting`}).WithPurpose("record recovery probe")
 	probe.Env["PROBED"] = probed
+	probe.Env["ATTEMPTS"] = attempts
 	spec := core.NewCommandSpec("sh", []string{"-c", `echo attempt >> "$ATTEMPTS"; exit 1`}).WithPurpose("failed relay hello")
 	spec.Env["ATTEMPTS"] = attempts
 	target := sessiontypes.RelaySessionTarget{
@@ -61,7 +63,7 @@ func TestSuppressedRecoveryPreservesHelloBackoff(t *testing.T) {
 			}),
 		},
 	}
-	actor := smStartActor(t, target)
+	actor := smStartActorWithReconnect(t, target, 500*time.Millisecond)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for {
@@ -72,8 +74,8 @@ func TestSuppressedRecoveryPreservesHelloBackoff(t *testing.T) {
 			break
 		}
 	}
-	// Recovery suppression must retain the actor and its two-second delay.
-	time.Sleep(500 * time.Millisecond)
+	// Recovery suppression must retain the actor and its two-interval delay.
+	time.Sleep(250 * time.Millisecond)
 	select {
 	case <-actor.done:
 		t.Fatal("suppression must not respawn a fresh reconnect owner")
@@ -96,8 +98,9 @@ func TestSuppressedRecoveryPreservesHelloBackoff(t *testing.T) {
 		_, err := os.Stat(probed)
 		return err == nil
 	})
-	if got := smFileLines(t, attempts); got != 3 {
-		t.Fatalf("attempts = %d, want 3", got)
+	count, err := os.ReadFile(probed)
+	if err != nil || strings.TrimSpace(string(count)) != "3" {
+		t.Fatalf("attempts when probed = %q, %v; want 3", count, err)
 	}
 	actor.retirement.SendReplace(true)
 	<-actor.done
@@ -176,6 +179,7 @@ func TestForegroundMovePreemptsDelegationDeliveryAndObtainsItsRelayLease(t *test
 func TestLifecycleLeaseStopsDelegationDialsUntilControlReturns(t *testing.T) {
 	const child = "MJ_TEST_LEASE_STOPS_DELEGATION"
 	if !smIsChild(child) {
+		t.Parallel()
 		smRunInIsolatedChild(t, child, "TestLifecycleLeaseStopsDelegationDialsUntilControlReturns")
 		return
 	}
@@ -319,6 +323,7 @@ func (c *smLogCapture) at(level slog.Level) []string {
 func TestWorkerLossWarnsOnceUntilReachableAndWarnsOnTheNextLoss(t *testing.T) {
 	const child = "MJ_TEST_WORKER_LOSS_TRANSITIONS"
 	if !smIsChild(child) {
+		t.Parallel()
 		smRunInIsolatedChild(t, child, "TestWorkerLossWarnsOnceUntilReachableAndWarnsOnTheNextLoss")
 		return
 	}
@@ -328,7 +333,7 @@ func TestWorkerLossWarnsOnceUntilReachableAndWarnsOnTheNextLoss(t *testing.T) {
 	defer slog.SetDefault(previous)
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
-	actor, leaseID, connection := smLeaseALiveActor(t)
+	actor, leaseID, connection := smLeaseALiveActorWithReconnect(t, 100*time.Millisecond)
 	root := actor.relayRoot
 	marker := filepath.Join(root, "worker-unreachable")
 	if err := os.WriteFile(marker, []byte("unexpected worker loss"), 0o644); err != nil {
@@ -346,7 +351,10 @@ func TestWorkerLossWarnsOnceUntilReachableAndWarnsOnTheNextLoss(t *testing.T) {
 		return matched
 	}
 	smEventually(t, 10*time.Second, "the worker loss was reported", func() bool { return len(warnings()) > 0 })
-	time.Sleep(reconnectInterval * 4)
+	beforeRetries := smRelayRequestsLogged(root)
+	smEventually(t, 10*time.Second, "the unreachable worker was retried twice", func() bool {
+		return smRelayRequestsLogged(root) >= beforeRetries+2
+	})
 	if got := warnings(); len(got) != 1 {
 		t.Fatalf("warnings = %v, want one", got)
 	}

@@ -174,7 +174,7 @@ func TestReviewerQuestionsRouteThroughBothRegisteredChildren(t *testing.T) {
 	session := testSessionID("parallel-questions")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host := SpawnIn(manager.control, armedCount(2), environment)
+	host := fastReviewHost(manager.control, armedCount(2), environment)
 	openAReviewToItsFirstPoll(t, manager, host, environment)
 	children := waitForGroupChildren(t, environment, host, session, 2)
 	for _, child := range children {
@@ -220,7 +220,7 @@ func TestAReviewersQuestionIsPublishedWithItsReview(t *testing.T) {
 	session := testSessionID("reviewerform")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host := SpawnIn(manager.control, armed(), environment)
+	host := fastReviewHost(manager.control, armed(), environment)
 	child := openAReviewToItsFirstPoll(t, manager, host, environment)
 	message := "claude-fable-5-1 declined this request (cyber). Retry with claude-opus-4-8?"
 	observeQuestion(t, host, child, message)
@@ -257,7 +257,7 @@ func TestAReviewAskedForWhileTheOpenOneWaitsOnAQuestionSaysSo(t *testing.T) {
 	session := testSessionID("openwaiting")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host := SpawnIn(manager.control, armed(), environment)
+	host := fastReviewHost(manager.control, armed(), environment)
 	child := openAReviewToItsFirstPoll(t, manager, host, environment)
 	observeQuestion(t, host, child, "Retry with claude-opus-4-8?")
 	waitUntil(t, "the question is published", func() bool {
@@ -296,7 +296,7 @@ func TestTheHostReportsASessionWithARunningReviewAsOpenUntilItCloses(t *testing.
 	session := testSessionID("openquery")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host := SpawnIn(manager.control, armed(), environment)
+	host := fastReviewHost(manager.control, armed(), environment)
 	// Before startup recovery finishes the host cannot know, and says so.
 	var first bool
 	var firstErr error
@@ -345,10 +345,10 @@ func TestAReviewerHandbackArrivingAfterRestartCompletesTheSavedGroup(t *testing.
 	session := testSessionID("reattachreview")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	old := SpawnIn(manager.control, armed(), environment)
+	old := fastReviewHost(manager.control, armed(), environment)
 	child := openAReviewToItsFirstPoll(t, manager, old, environment)
 	groupBShutdown(t, old)
-	restarted := SpawnIn(manager.control, armed(), environment)
+	restarted := fastReviewHost(manager.control, armed(), environment)
 	idle := view(t, session, core.MaterializedExecutionStateIdle{})
 	restarted.Observe(session, &idle)
 	noFindings := "No findings."
@@ -376,7 +376,7 @@ func TestRestartBetweenReviewerRegistrationAndIDSaveKeepsTheAdoptedChild(t *test
 	environment := newFakeEnvironment()
 	gate := newSaveGate()
 	environment.groupBSetRegisteredGate(gate)
-	old := SpawnIn(manager.control, armed(), environment)
+	old := fastReviewHost(manager.control, armed(), environment)
 	finishATurn(t, manager, old)
 	_, _, reply := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
 		_, isCapture := action.(client.ReviewerActionCaptureDelta)
@@ -411,7 +411,7 @@ func TestRestartBetweenReviewerRegistrationAndIDSaveKeepsTheAdoptedChild(t *test
 
 	groupBShutdown(t, old)
 	environment.groupBSetRegisteredGate(nil)
-	restarted := SpawnIn(manager.control, armed(), environment)
+	restarted := fastReviewHost(manager.control, armed(), environment)
 	child := waitForChild(t, environment, restarted, session)
 	if child != relation.ChildSessionID {
 		t.Fatalf("the new host adopted %q, want %q", child, relation.ChildSessionID)
@@ -457,7 +457,7 @@ func TestStartupRestoresGroupBeforePushOrOverrideAdmission(t *testing.T) {
 	})
 	environment.setOwner(session)
 	gate := environment.blockSweep()
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	gate.awaitEntered(t)
 	push := make(chan pushOutcome, 1)
 	go func() {
@@ -541,7 +541,7 @@ func TestStartupReapsSettledAndOrphanedReviewersButPreservesTheirBusyPeer(t *tes
 			Registrations: registrations,
 		},
 	}}})
-	host := SpawnIn(manager.control, armed(), environment)
+	host := fastReviewHost(manager.control, armed(), environment)
 	waitUntil(t, "only the role still awaiting an outcome survives startup", func() bool {
 		closed := environment.closedList()
 		started := environment.startedList()
@@ -576,7 +576,7 @@ func TestStartupSweepClosesFinishedReviewersConcurrentlyWithinItsWidthPastAFaili
 		})
 	}
 	environment.groupBSetCloseError("worker unreachable")
-	host := SpawnIn(manager.control, armed(), environment)
+	host := fastReviewHost(manager.control, armed(), environment)
 	// The bound is ten seconds in Rust: the failed close retries after a delay.
 	deadline := time.Now().Add(10 * time.Second)
 	for len(environment.closedList()) < 200 {
@@ -597,7 +597,7 @@ func TestARestoredReviewerThatEndsWithoutAnOutcomeLeavesAnIncompleteReview(t *te
 	session := testSessionID("restored-ended")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host, children := restoreBusyGroup(t, manager, environment, 2)
+	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 
 	host.ChildEnded(children[0], "the reviewer's session ended (stopped)")
 	realDefect := "real defect"
@@ -629,7 +629,7 @@ func TestARestoredReviewerWhoseSessionAlreadyEndedFailsItsRole(t *testing.T) {
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	environment.setStanding("busy-child-1", ChildStanding{Ended: strPtr("stopped")})
-	host, children := restoreBusyGroup(t, manager, environment, 2, "busy-child-1")
+	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond, "busy-child-1")
 
 	realDefect := "real defect"
 	finishChild(t, host, environment, session, children[1], &realDefect)
@@ -658,7 +658,7 @@ func TestARestoredReviewerWhoseStandingCannotBeReadWaitsAndReadsAgain(t *testing
 	environment := newFakeEnvironment()
 	environment.failNextStandingRead("busy-child-1", "database is locked")
 	environment.setStanding("busy-child-1", ChildStanding{Ended: strPtr("stopped")})
-	host, children := restoreBusyGroup(t, manager, environment, 2, "busy-child-1")
+	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond, "busy-child-1")
 
 	// The unread child is neither started nor failed while the read fails.
 	if _, shown := host.View(session); !shown {
@@ -669,7 +669,7 @@ func TestARestoredReviewerWhoseStandingCannotBeReadWaitsAndReadsAgain(t *testing
 	}
 	realDefect := "real defect"
 	finishChild(t, host, environment, session, children[1], &realDefect)
-	// The read is repeated on the review's retry delay (1 s first), and
+	// The read is repeated on the review's retry delay (50 ms first), and
 	// then the ended session settles the role.
 	waitUntilReviewResolves(t, host, session)
 
@@ -694,7 +694,7 @@ func TestAnEndedReviewerWhoseStandingCannotBeReadIsReadAgainBeforeItSettles(t *t
 	session := testSessionID("ended-unread")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host, children := restoreBusyGroup(t, manager, environment, 2)
+	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 	environment.failNextStandingRead(children[0], "database is locked")
 	environment.setStanding(children[0], ChildStanding{
 		Ended:    strPtr("stopped"),
@@ -723,7 +723,7 @@ func TestAnEndedReviewersFailureIsAppliedAfterAFailedOutcomeSave(t *testing.T) {
 	session := testSessionID("ended-during-save")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host, children := restoreBusyGroup(t, manager, environment, 2)
+	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 
 	// Reviewer 1's outcome is saving, and the save will fail.
 	gate := environment.blockSaves()
@@ -767,7 +767,7 @@ func TestAReviewerThatEndedBehindAFailingSaveIsSettledFromItsStanding(t *testing
 	session := testSessionID("ended-queued-save-fails")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host, children := restoreBusyGroup(t, manager, environment, 2)
+	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 	environment.setStanding(children[1], ChildStanding{Ended: strPtr("stopped")})
 
 	// Reviewer 1's outcome is saving, and both it and the next save fail.
@@ -819,7 +819,7 @@ func TestAnEndedReviewersHandbackForAnotherCommandIsNotItsAnswer(t *testing.T) {
 	session := testSessionID("ended-other-command")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host, children := restoreBusyGroup(t, manager, environment, 2)
+	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 	stale := storedHandback(t, environment, "reviewer-1", "an earlier task's report")
 	stale.CommandID = "another-command"
 	environment.setStanding(children[0], ChildStanding{Ended: strPtr("stopped"), Handback: stale})
@@ -849,7 +849,7 @@ func TestALiveRestoredReviewerThatFailsToStartIsNotFailed(t *testing.T) {
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	environment.groupBSetStartError("relay not ready")
-	host, children := restoreBusyGroup(t, manager, environment, 2)
+	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 
 	time.Sleep(200 * time.Millisecond)
 	if _, shown := host.View(session); !shown {
@@ -872,7 +872,7 @@ func TestAReviewWhoseRequesterWasDestroyedIsDroppedWithoutRetrying(t *testing.T)
 	session := testSessionID("restored-destroyed")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host, children := restoreBusyGroup(t, manager, environment, 2)
+	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 	environment.ownerDeleted.Store(true)
 
 	for _, child := range children {
@@ -880,8 +880,8 @@ func TestAReviewWhoseRequesterWasDestroyedIsDroppedWithoutRetrying(t *testing.T)
 	}
 	waitUntilReviewResolves(t, host, session)
 
-	// The first retry would come after one second.
-	time.Sleep(1500 * time.Millisecond)
+	// The first retry would come after 50 milliseconds.
+	time.Sleep(150 * time.Millisecond)
 	attempts := environment.deletedOwnerSaves.Load()
 	if attempts < 1 {
 		t.Fatalf("the verdict was never attempted: %d saves", attempts)
@@ -889,7 +889,7 @@ func TestAReviewWhoseRequesterWasDestroyedIsDroppedWithoutRetrying(t *testing.T)
 	if _, shown := host.View(session); shown {
 		t.Fatal("the review of a destroyed requester is still shown")
 	}
-	time.Sleep(1500 * time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
 	if after := environment.deletedOwnerSaves.Load(); after != attempts {
 		t.Fatalf("the undeliverable verdict is not attempted again: %d saves, then %d", attempts, after)
 	}
@@ -901,7 +901,7 @@ func TestAReviewerEndingUnderADestroyedRequesterDropsTheReview(t *testing.T) {
 	session := testSessionID("restored-destroyed-reviewer")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host, children := restoreBusyGroup(t, manager, environment, 2)
+	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 	environment.ownerDeleted.Store(true)
 
 	// One reviewer ends; the other is still running, so the group has not
@@ -914,8 +914,8 @@ func TestAReviewerEndingUnderADestroyedRequesterDropsTheReview(t *testing.T) {
 	waitUntilPersistenceCatchesUp(t, host, environment)
 
 	attempts := environment.deletedOwnerSaves.Load()
-	// The end-report retry would come after one second.
-	time.Sleep(1500 * time.Millisecond)
+	// The end-report retry would come after 50 milliseconds.
+	time.Sleep(150 * time.Millisecond)
 	if after := environment.deletedOwnerSaves.Load(); after != attempts {
 		t.Fatalf("an ended reviewer's report is not retried for a destroyed requester: %d saves, then %d", attempts, after)
 	}
@@ -927,7 +927,7 @@ func TestAReviewerThatEndsWithAnUndeliveredHandbackResolvesWithIt(t *testing.T) 
 	session := testSessionID("restored-handback")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host, children := restoreBusyGroup(t, manager, environment, 2)
+	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 	handback := storedHandback(t, environment, "reviewer-1", "real defect")
 	recovered := core.RestartContinuationID(handback.CommandID)
 	original := *handback
@@ -957,7 +957,7 @@ func TestARestoredReviewerCanHandBackItsPreloadedPrompt(t *testing.T) {
 	session := testSessionID("restored-preloaded-handback")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host, children := restoreBusyGroup(t, manager, environment, 2)
+	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 	handback := storedHandback(t, environment, "reviewer-1", "real defect")
 	startupKey := core.SubagentKindReviewer.StartupRequestKey("key-" + children[0])
 	group := core.GeneratedPromptSubagentSpawnID(startupKey)
@@ -980,7 +980,7 @@ func TestAReviewerEndingAfterItsOutcomeOrTwiceFailsNothingMore(t *testing.T) {
 	session := testSessionID("restored-idempotent")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host, children := restoreBusyGroup(t, manager, environment, 2)
+	host, children := restoreBusyGroupWithRetry(t, manager, environment, 2, 50*time.Millisecond)
 
 	realDefect := "real defect"
 	if err := host.ReviewerFinished(testContext(t), session, children[0], &realDefect); err != nil {
@@ -1019,7 +1019,7 @@ func TestAReviewerChildStartsWithoutTakingItsParentsReviewerLease(t *testing.T) 
 	session := testSessionID("startrefuse")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host := SpawnIn(manager.control, armed(), environment)
+	host := fastReviewHost(manager.control, armed(), environment)
 	child := openAReviewToItsFirstPoll(t, manager, host, environment)
 	shown, ok := host.View(session)
 	if !ok {
@@ -1048,7 +1048,7 @@ func TestAReviewerWithoutAHandbackFailsWithoutAdvancingTheBaseline(t *testing.T)
 	session := testSessionID("nohandback")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host := SpawnIn(manager.control, armed(), environment)
+	host := fastReviewHost(manager.control, armed(), environment)
 	child := openAReviewToItsFirstPoll(t, manager, host, environment)
 	finishChild(t, host, environment, session, child, nil)
 	waitUntil(t, "failed reviewer resolves itself", func() bool {
@@ -1066,7 +1066,7 @@ func TestAReviewerWithoutAHandbackFailsWithoutAdvancingTheBaseline(t *testing.T)
 func TestTheEndOfATurnArmsNoReview(t *testing.T) {
 	session := testSessionID("noturnarm")
 	manager := newFakeManager(t, session)
-	host := SpawnIn(manager.control, pushConfig(), newFakeEnvironment())
+	host := fastReviewHost(manager.control, pushConfig(), newFakeEnvironment())
 	for _, promptDriven := range []bool{true, false} {
 		for _, execution := range []core.MaterializedExecutionState{
 			core.MaterializedExecutionStateRunning{StartedAtMs: 0},
@@ -1085,4 +1085,14 @@ func TestTheEndOfATurnArmsNoReview(t *testing.T) {
 		t.Fatal("a view armed a review")
 	}
 	groupBShutdown(t, host)
+}
+
+func TestReviewRetryDelayDefaultsAndDoubles(t *testing.T) {
+	state := &HostState{}
+	slot := &ReviewSlot{RetryDelay: state.initialRetryDelay()}
+	for _, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second} {
+		if got := slot.TakeRetryDelay(); got != want {
+			t.Fatalf("retry delay = %v, want %v", got, want)
+		}
+	}
 }

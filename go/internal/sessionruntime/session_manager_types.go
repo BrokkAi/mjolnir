@@ -28,13 +28,17 @@ func (e *ProjectionAdvancedError) Error() string {
 // `failures` consecutive failures. Doubles from `reconnectInterval` up to the
 // ceiling.
 func ReconnectDelay(failures uint32) time.Duration {
+	return reconnectDelay(reconnectInterval, failures)
+}
+
+func reconnectDelay(interval time.Duration, failures uint32) time.Duration {
 	doubling := uint32(0)
 	if failures > 0 {
 		doubling = min(failures-1, 31)
 	}
 	// One second shifted at most 31 places is 2.1e18 ns, inside int64, so the
 	// product never overflows before the ceiling applies.
-	return min(reconnectInterval*(time.Duration(1)<<doubling), reconnectBackoffCeiling)
+	return min(interval*(time.Duration(1)<<doubling), reconnectBackoffCeiling)
 }
 
 // StartingSessions are the sessions whose create the manager guards before
