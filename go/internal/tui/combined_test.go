@@ -964,7 +964,7 @@ func TestGoldenCombinedDashboardRender(t *testing.T) {
 		Form: &wiretypes.CardForm{
 			Source:     wiretypes.CardFormSourceElicitation,
 			RaisedAtMs: 2,
-			RequestID:  "mixed-question",
+			RequestID:  request.ID,
 			Message:    "Choose a path",
 		},
 	})

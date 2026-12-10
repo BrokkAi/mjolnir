@@ -24,6 +24,13 @@ export interface ElicitationHostProps {
    */
   autoOpenPhone?: boolean;
   /**
+   * Whether passively mounted inline sheets autofocus their free-text input.
+   * Defaults to true for a single conversation above the composer; Priority
+   * passes false so newly arriving cards never steal focus from another draft.
+   * Explicitly opened modal sheets always autofocus.
+   */
+  autoFocusInline?: boolean;
+  /**
    * When set, restrict the rendered and answerable requests to this exact
    * published request id (e.g. a person-owned elicitation on a subagent that
    * also has a parent-routed request). Draft pruning still observes the full
@@ -32,7 +39,12 @@ export interface ElicitationHostProps {
   requestId?: string;
 }
 
-export function ElicitationHost({ session, autoOpenPhone = true, requestId }: ElicitationHostProps) {
+export function ElicitationHost({
+  session,
+  autoOpenPhone = true,
+  autoFocusInline = true,
+  requestId,
+}: ElicitationHostProps) {
   const isPhone = !useMediaQuery('(min-width: 640px)');
   const [expanded, setExpanded] = useState(false);
   const [activeId, setActiveId] = useState<string | undefined>(
@@ -131,6 +143,7 @@ export function ElicitationHost({ session, autoOpenPhone = true, requestId }: El
           pendingIndex={pendingIndex}
           pendingTotal={visible.length}
           variant="modal"
+          autoFocus
           onPeek={() => setExpanded(false)}
           onSubmitted={onSubmitted}
         />
@@ -143,6 +156,7 @@ export function ElicitationHost({ session, autoOpenPhone = true, requestId }: El
             pendingIndex={pendingIndex}
             pendingTotal={visible.length}
             variant="inline"
+            autoFocus={autoFocusInline}
             onPeek={() => setExpanded(false)}
             onExpand={() => setExpanded(true)}
             onSubmitted={onSubmitted}

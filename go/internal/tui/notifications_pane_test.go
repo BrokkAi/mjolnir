@@ -155,15 +155,27 @@ func formChat(session string, request core.ElicitationRequest) (*chat.ActiveChat
 	return formChatWithError(session, request, nil)
 }
 
+func formChatRequests(session string, requests ...core.ElicitationRequest) (*chat.ActiveChat, *async.Unbounded[historyAnswer]) {
+	return formChatWithRequestsAndError(session, requests, nil)
+}
+
 func formChatWithError(
 	session string,
 	request core.ElicitationRequest,
 	responseError *string,
 ) (*chat.ActiveChat, *async.Unbounded[historyAnswer]) {
+	return formChatWithRequestsAndError(session, []core.ElicitationRequest{request}, responseError)
+}
+
+func formChatWithRequestsAndError(
+	session string,
+	requests []core.ElicitationRequest,
+	responseError *string,
+) (*chat.ActiveChat, *async.Unbounded[historyAnswer]) {
 	fixture := client.NewReplacementSessionTestFixture(session, 1)
 	answers := async.NewUnbounded[historyAnswer]()
 	materialized := core.MaterializedSessionEmpty(session)
-	materialized.PendingElicitations = []core.ElicitationRequest{request}
+	materialized.PendingElicitations = slices.Clone(requests)
 	relay := core.NewRelaySnapshot(session)
 	view := client.ManagedSessionView{
 		Connected:            true,
@@ -724,6 +736,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	}
 	// Hard-won: 1f62bc101: changing the selected item left the retained chat's notification button armed.
 	request := booleanQuestion("q2", true)
+	request.ID = "request"
 	active, answers := formChat("q2", request)
 	chats := map[string]*chat.ActiveChat{"q2": active}
 	current := "q2"

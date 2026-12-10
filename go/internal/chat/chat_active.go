@@ -749,9 +749,9 @@ func (c *ActiveChat) RestoreElicitationDraft(draft ChatElicitationDraft) bool {
 	if c.ChatState.restoreElicitationDraft(draft) {
 		return true
 	}
-	if c.pendingReviewerMatches(&draft) {
-		// The review projection is present, but its native form has not
-		// yet been surfaced by surfaceReviewerElicitations.
+	if c.pendingReviewerMatches(&draft) || (!draft.reviewer && containsElicitationRequest(c.pendingElicitations, draft.request())) {
+		// The request is still pending, just not the currently shown dialog;
+		// keep its draft until that request is selected or ends.
 		deferDraft()
 		return true
 	}

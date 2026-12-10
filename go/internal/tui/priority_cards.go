@@ -300,16 +300,23 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 		)
 	})
 
-	// The form is answered inline only on the active card, and only when it
-	// fits the viewport.
+	// The form is answered inline only on the active card, only when the
+	// holder chat has the published request selected, and only when it fits
+	// the viewport.
 	formOpen, inlineForm := false, false
 	formHeight := 0
 	if active && formRequested && c.activeChat != nil {
-		var natural int
-		natural, formOpen = c.activeChat.ElicitationHeight(c.width)
-		if formOpen && c.height >= priorityFormChrome+priorityFormMinimum {
-			inlineForm = true
-			formHeight = min(max(natural, priorityFormMinimum), max(c.height-priorityFormChrome-2, priorityFormMinimum))
+		publishedRequestID := ""
+		if entry.published != nil && entry.published.Form != nil {
+			publishedRequestID = entry.published.Form.RequestID
+		}
+		if c.activeChat.SelectElicitationRequest(publishedRequestID) {
+			var natural int
+			natural, formOpen = c.activeChat.ElicitationHeight(c.width)
+			if formOpen && c.height >= priorityFormChrome+priorityFormMinimum {
+				inlineForm = true
+				formHeight = min(max(natural, priorityFormMinimum), max(c.height-priorityFormChrome-2, priorityFormMinimum))
+			}
 		}
 	}
 	if inlineForm {

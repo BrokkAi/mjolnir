@@ -51,7 +51,9 @@ export function hasLiveElicitation(row: SessionRow): boolean {
 /** When the live elicitation was raised; the key Decisions orders it by. */
 export function elicitationTimestamp(row: SessionRow): number {
   const card = row.notification_card;
-  return card?.form?.raised_at_ms ?? card?.since_ms ?? sessionTimestamp(row);
+  if (card?.form?.raised_at_ms && card.form.raised_at_ms > 0) return card.form.raised_at_ms;
+  if (card?.since_ms && card.since_ms > 0) return card.since_ms;
+  return sessionTimestamp(row);
 }
 
 /** The Decisions entry id for a session's elicitation. */

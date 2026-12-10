@@ -8,6 +8,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // cancelDictation stops any dictation thread. The thread reports Finished,
@@ -83,6 +85,63 @@ func (c *ActiveChat) ElicitationPointerSurface() (ElicitationSurface, bool) {
 		return none, false
 	}
 	return c.elicitation.pointerSurface()
+}
+
+// SelectElicitationRequest ensures the chat's active elicitation matches
+// requestID (when non-empty), switching from another pending request if
+// needed while preserving any unsent draft on the displaced request. It
+// reports whether the active elicitation now matches requestID.
+func (c *ActiveChat) SelectElicitationRequest(requestID string) bool {
+	if requestID == "" {
+		return c.elicitation != nil
+	}
+	if c.elicitation != nil && c.elicitation.request().ID == requestID {
+		return true
+	}
+	var matched *core.ElicitationRequest
+	matchedReviewer := false
+	var matchedRole *string
+	for index := range c.pendingElicitations {
+		if c.pendingElicitations[index].ID == requestID {
+			req := c.pendingElicitations[index]
+			matched = &req
+			break
+		}
+	}
+	if matched == nil {
+		for index := range c.turnReviews {
+			for _, question := range c.turnReviews[index].pendingElicitations() {
+				role := question.Role
+				if question.Request.ID == requestID && !core.IsPlanReviewID(question.Request.ID) &&
+					!c.reviewerAnswerPending(&role, &question.Request) {
+					req := question.Request
+					matched = &req
+					matchedReviewer = true
+					matchedRole = &role
+					break
+				}
+			}
+			if matched != nil {
+				break
+			}
+		}
+	}
+	if matched == nil {
+		return false
+	}
+	if prev := c.elicitationDraft(); prev != nil {
+		identity := prev.identity()
+		c.deferredElicitationDrafts = slices.DeleteFunc(c.deferredElicitationDrafts, func(saved ChatElicitationDraft) bool {
+			return saved.identity().equal(identity)
+		})
+		c.deferredElicitationDrafts = append(c.deferredElicitationDrafts, *prev)
+	}
+	c.elicitation = newElicitationDialog(*matched)
+	c.elicitationIsReviewers = matchedReviewer
+	c.elicitationRole = matchedRole
+	c.applyDeferredElicitationDraft()
+	c.applyDeferredFormResults()
+	return true
 }
 
 // ElicitationHeight: the chat, including reviewer routing, owns which form

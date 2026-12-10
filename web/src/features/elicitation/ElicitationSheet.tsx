@@ -37,6 +37,8 @@ export interface ElicitationSheetProps {
   pendingIndex: number;
   pendingTotal: number;
   variant: 'modal' | 'inline';
+  /** Whether a mounted alternative free-text companion autofocuses. Defaults to true. */
+  autoFocus?: boolean;
   /** Collapse back to the dock (phone) or inline card (desktop). */
   onPeek: () => void;
   /** Desktop inline card to the expanded modal. */
@@ -63,6 +65,7 @@ export function ElicitationSheet({
   pendingIndex,
   pendingTotal,
   variant,
+  autoFocus = true,
   onPeek,
   onExpand,
   onSubmitted,
@@ -281,7 +284,7 @@ export function ElicitationSheet({
             onChange={value => setValue(current.companion!.id, value)}
             error={errors[current.companion.id]}
             disabled={disabled}
-            autoFocus={current.role !== 'alongside'}
+            autoFocus={autoFocus && current.role !== 'alongside'}
             onShortcut={() => void submitAccept()}
           />
         )}

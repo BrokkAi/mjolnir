@@ -2695,3 +2695,62 @@ func TestPriorityLayoutAndTextCachesInvalidateOnChanges(t *testing.T) {
 		t.Fatalf("scrolling Priority rebuilt selectable text: gen %d -> %d", gen1, dashboard.notifications.textGeneration)
 	}
 }
+
+func TestDecisionsInlineFormBindsToPublishedRequestID(t *testing.T) {
+	dashboard := priorityDashboard()
+	reqFirst := booleanQuestion("req-first", false)
+	reqFirst.Message = "First older question"
+	reqSecond := booleanQuestion("req-second", false)
+	reqSecond.Message = "Second published question"
+
+	// Warm chat receives BOTH pending requests; ActiveChat opens req-first by default.
+	activeChat, _ := formChatRequests("q1", reqFirst, reqSecond)
+	if msg, ok := activeChat.ElicitationMessageText(); !ok || !strings.Contains(msg, "First older question") {
+		t.Fatalf("expected chat to start on req-first, got %q (%v)", msg, ok)
+	}
+
+	// Daemon publishes the newest request (req-second) in notification_card.Form.
+	formSecond := wiretypes.CardFormElicitation(&reqSecond, 200)
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	cards.Insert("q1", wiretypes.NotificationCard{
+		SinceMs: 100,
+		Badge:   core.NotificationKindNeedsInput,
+		Form:    &formSecond,
+	})
+	dashboard.SetNotificationCards(&cards)
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.focus = FocusNotifications
+
+	chats := map[string]*chat.ActiveChat{"q1": activeChat}
+	terminal := newRatatuiTestTerminal(120, 44)
+	lines := terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("expected inline form to render for matching published request")
+	}
+	if msg, ok := activeChat.ElicitationMessageText(); !ok || !strings.Contains(msg, "Second published question") {
+		t.Fatalf("Decisions inline form did not switch to published request: got %q (%v)", msg, ok)
+	}
+	if !anyLineContains(lines, "Second published question") || anyLineContains(lines, "First older question") {
+		t.Fatalf("expected only published request inline:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// When the daemon publishes a request ID not yet present in the chat,
+	// do not draw the mismatched open form inline.
+	reqThird := booleanQuestion("req-third", false)
+	reqThird.Message = "Unseen third question"
+	formThird := wiretypes.CardFormElicitation(&reqThird, 300)
+	cards.Insert("q1", wiretypes.NotificationCard{
+		SinceMs: 100,
+		Badge:   core.NotificationKindNeedsInput,
+		Form:    &formThird,
+	})
+	dashboard.SetNotificationCards(&cards)
+	lines = terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea != nil {
+		t.Fatal("mismatched open form must not claim inline formArea")
+	}
+	if !anyLineContains(lines, "Waiting for the session's form update") {
+		t.Fatalf("expected waiting hint for unseen published request:\n%s", strings.Join(lines, "\n"))
+	}
+}

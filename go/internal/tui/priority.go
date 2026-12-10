@@ -433,8 +433,20 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 			}
 		}
 	}
-	// Each entry's skip rank is computed once, before any sorting: the
-	// comparators below read the map instead of rescanning the skips.
+	byRecency := func(a, b NotificationEntry) int {
+		return cmp.Or(
+			cmp.Compare(b.recency, a.recency),
+			cmp.Compare(combinedFlag(a.decision == nil), combinedFlag(b.decision == nil)),
+			strings.Compare(a.sortID(), b.sortID()),
+		)
+	}
+	if tab != PriorityTabDecisions {
+		slices.SortStableFunc(entries, byRecency)
+		return entries
+	}
+	// Each Decisions entry's skip rank is computed once, before sorting: the
+	// comparators below read the map instead of rescanning the skips. Activity
+	// never defers cards, so it skips this work entirely.
 	ranks := make(map[priorityCardKey]int, len(entries))
 	for index := range entries {
 		entry := &entries[index]
@@ -447,17 +459,6 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 			return rank
 		}
 		return -1
-	}
-	byRecency := func(a, b NotificationEntry) int {
-		return cmp.Or(
-			cmp.Compare(b.recency, a.recency),
-			cmp.Compare(combinedFlag(a.decision == nil), combinedFlag(b.decision == nil)),
-			strings.Compare(a.sortID(), b.sortID()),
-		)
-	}
-	if tab != PriorityTabDecisions {
-		slices.SortStableFunc(entries, byRecency)
-		return entries
 	}
 	// Within a group a skipped card follows the unskipped ones.
 	slices.SortStableFunc(entries, func(a, b NotificationEntry) int {

@@ -836,6 +836,172 @@ describe('Decisions tab', () => {
     });
   });
 
+  it('does not steal focus on desktop when a Priority elicitation mounts an alternative free-text field', async () => {
+    // Simulate a desktop viewport (>= 640px) so ElicitationHost mounts the inline sheet.
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('min-width: 640px'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    try {
+      useUiStore.setState({ priorityTab: 'decisions' });
+      const cardRow = liveRow('s1', {
+        title: 'Decider',
+        notification_card: null,
+        last_message_at_ms: NOW - 2_000,
+      });
+      const elicitRow = liveRow('s2', {
+        title: 'Asker',
+        notification_card: {
+          since_ms: NOW - 500,
+          badge: 'needs_input',
+          entries: [],
+          dismissal: null,
+          holder: 's2',
+          form: { source: 'elicitation', request_id: 'e-alt', message: 'Pick or write custom', raised_at_ms: NOW - 500 },
+        },
+        pending_elicitations: [
+          {
+            id: 'e-alt',
+            message: 'Pick or write custom',
+            fields: [
+              {
+                id: 'choice',
+                title: 'Approach',
+                kind: 'single_select',
+                required: false,
+                default: 'custom',
+                options: [
+                  { value: 'a', title: 'Option A' },
+                  { value: 'custom', title: 'Other' },
+                ],
+              },
+              {
+                id: 'choice_other',
+                title: 'Custom approach',
+                kind: 'text',
+                required: false,
+                custom_answer_for: 'choice',
+                custom_answer_option: 'custom',
+              },
+            ],
+          },
+        ],
+        last_message_at_ms: NOW - 500,
+      });
+      hydrate([cardRow], [decision('d1', 's1', NOW - 2_000)]);
+      render(<NotificationsView />);
+
+      const replyInput = screen.getByLabelText('Quick Reply');
+      replyInput.focus();
+      expect(replyInput).toHaveFocus();
+
+      // A new elicitation with an already-visible alternative companion arrives.
+      act(() => {
+        useSessionStore.setState(state => ({
+          sessionsById: { ...state.sessionsById, s2: elicitRow },
+        }));
+      });
+      // Passive inline mount must NOT steal focus from the user's Quick Reply draft.
+      expect(replyInput).toHaveFocus();
+      expect(screen.getByLabelText(/Custom approach/)).not.toHaveFocus();
+
+      // Explicitly clicking Expand opens the modal sheet, which DOES autofocus.
+      fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+
+  it('routes fallback Open/Resume using the elicitation holder instead of the ancestor', () => {
+    useUiStore.setState({ priorityTab: 'decisions', route: { name: 'priority' } });
+    const parent = liveRow('parent-1', {
+      title: 'Live Parent',
+      workspace_id: 'ws-parent',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'child-1',
+        form: { source: 'elicitation', request_id: 'e1', message: 'Child question?', raised_at_ms: NOW - 1_000 },
+      },
+      last_message_at_ms: NOW - 1_000,
+    });
+    const suspendedChild = liveRow('child-1', {
+      title: 'Suspended Child',
+      workspace_id: 'ws-child',
+      subagent_parent_id: 'parent-1',
+      lifecycle: 'suspended',
+      capabilities: {
+        open: false,
+        resume: true,
+        suspend: false,
+        destroy: false,
+        move: false,
+        rename: false,
+        read_history: false,
+      } as unknown as ViewerSession['capabilities'],
+      notification_card: null,
+      pending_elicitations: [
+        {
+          id: 'e1',
+          message: 'Child question?',
+          fields: [{ id: 'colour', title: 'Colour', kind: 'text', required: false }],
+        },
+      ],
+    });
+    hydrate([parent, suspendedChild], []);
+    render(<NotificationsView />);
+
+    const card = screen.getByTestId('elicitation-card-parent-1');
+    expect(within(card).getByText('Resume the session to answer.')).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole('button', { name: 'Resume' }));
+    expect(useUiStore.getState().route).toMatchObject({
+      name: 'resume',
+      workspaceId: 'ws-child',
+      sessionId: 'child-1',
+      from: 'priority',
+    });
+  });
+
+  it('treats raised_at_ms: 0 as missing and falls back to since_ms in Decisions ordering', () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const olderDecision = decision('d-old', 's1', NOW - 5_000);
+    const s1 = liveRow('s1', { title: 'Older Decision', notification_card: null, last_message_at_ms: NOW - 5_000 });
+    const s2 = liveRow('s2', {
+      title: 'Zero Raise Time',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 's2',
+        form: { source: 'elicitation', request_id: 'e-zero', message: 'Zero ts?', raised_at_ms: 0 },
+      },
+      pending_elicitations: [
+        {
+          id: 'e-zero',
+          message: 'Zero ts?',
+          fields: [{ id: 'x', title: 'X', kind: 'text', required: false }],
+        },
+      ],
+      last_message_at_ms: NOW - 1_000,
+    });
+    hydrate([s1, s2], [olderDecision]);
+    render(<NotificationsView />);
+
+    const items = Array.from(document.querySelectorAll('[data-decision-id]')).map(el => el.getAttribute('data-decision-id'));
+    expect(items).toEqual(['elicitation:s2', 'd-old']);
+  });
+
   it('steps Previous and Next across session groups, lands on headers, focuses cards, and recovers when the active card resolves', () => {
     const restore = fakeLayout({ stack: true });
     try {

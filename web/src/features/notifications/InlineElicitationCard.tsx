@@ -77,7 +77,8 @@ export function InlineElicitationCard({
     };
   }, [attempt, holderId, needsDetail]);
 
-  const resume = openRouteFor(row) === 'resume';
+  const targetRow = holderRow ?? row;
+  const resume = openRouteFor(targetRow) === 'resume';
   const publishedRequestId = row.notification_card?.form?.request_id;
   const pending = detail?.pending_elicitations ?? [];
   const matchingPending = publishedRequestId
@@ -96,10 +97,11 @@ export function InlineElicitationCard({
     '';
 
   const open = () => {
-    if (resume && row.workspace_id) {
-      navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' });
+    const workspaceId = targetRow.workspace_id ?? row.workspace_id;
+    if (resume && workspaceId) {
+      navigate({ name: 'resume', workspaceId, sessionId: holderId, from: 'priority' });
     } else {
-      navigate({ name: 'conversation', sessionId: row.id, from: 'priority' });
+      navigate({ name: 'conversation', sessionId: holderId, from: 'priority' });
     }
   };
 
@@ -108,7 +110,12 @@ export function InlineElicitationCard({
     'min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50';
 
   const body = detail && canAnswer ? (
-    <ElicitationHost session={detail} autoOpenPhone={false} requestId={publishedRequestId} />
+    <ElicitationHost
+      session={detail}
+      autoOpenPhone={false}
+      autoFocusInline={false}
+      requestId={publishedRequestId}
+    />
   ) : needsDetail ? (
     <div className="min-w-0">
       {publishedMessage && (
@@ -165,7 +172,7 @@ export function InlineElicitationCard({
           <span>
             {resume
               ? 'Suspended — resume to answer'
-              : row.attention === 'working'
+              : targetRow.attention === 'working'
                 ? '● working'
                 : 'Idle'}
           </span>
