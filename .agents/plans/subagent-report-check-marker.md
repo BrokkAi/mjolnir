@@ -36,6 +36,8 @@ You can see it working through the tests under Validation, which drive real chil
 
 - Observation: trigger write cost, measured with a throwaway test (50,000 single-row `UPDATE materialized_sessions` statements in one transaction, best of five, in-process `modernc.org/sqlite`): 83.8 microseconds with the triggers against 49.3 without for a child's row, and 77.0 against 47.5 for a session that is nobody's child. A projection page runs up to a handful of such statements and then commits (milliseconds), so the added cost is about 30 microseconds per statement, mostly the trigger program, not the counter update.
 
+- Observation: on the live store 44 parked children whose suspension or move failed stayed unchecked. Cause: `childState` marked every failed wake (a parked session with `last_error`) as reading daemon memory, but only the branch with authentication evidence reads the rejected-login record and the login on disk. Any other failed wake is a plain failure decided from the stored error alone. The rule is narrowed to the authentication branch; `TestReportReconcileRecordsAParkedChildWhoseSuspensionFailed` covers the case.
+
 - Observation: the planner does not pick the partial index for the all-parents query on a store without statistics, so `UncheckedSubagentReportParents` names the index (`INDEXED BY`).
 
 

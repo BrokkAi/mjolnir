@@ -287,3 +287,40 @@ func TestReportSweepAlwaysIncludesParentsThatMayHaveAQueue(t *testing.T) {
 		t.Fatalf("a parked parent has no worker and no queue: %q", got)
 	}
 }
+
+// A parked child whose suspension or move failed carries the failure in its
+// session row. Its verdict reads only that stored error, so once the failure
+// is reported the child is recorded as checked and not loaded again.
+func TestReportReconcileRecordsAParkedChildWhoseSuspensionFailed(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, exports := parkedReportedChildren(t, "child-1", "child-2")
+	failed := "the suspension did not finish: Suspension could not save its recovery checkpoint"
+	record := apiParentRecord("child-1", "helper")
+	record.State = core.SessionStateParked
+	record.LastError = &failed
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	exports.mu.Lock()
+	exports.records["child-1"] = record
+	exports.mu.Unlock()
+
+	reconcileReports(t, backend, 3)
+	if got := reportsByChild(t); got["child-1"] < 1 || got["child-2"] != 1 {
+		t.Fatalf("reports = %v", got)
+	}
+	reported := reportsByChild(t)["child-1"]
+	if parents := unreviewedParents(t); len(parents) != 0 {
+		t.Fatalf("a reported failed parked child stays unchecked: %v", parents)
+	}
+	exports.loaded()
+	reconcileReports(t, backend, 2)
+	if loaded := exports.loaded(); len(loaded) != 0 {
+		t.Fatalf("settled children were loaded: %v", loaded)
+	}
+	if got := reportsByChild(t)["child-1"]; got != reported {
+		t.Fatalf("child-1 reported %d times, then %d", reported, got)
+	}
+}

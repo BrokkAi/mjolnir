@@ -1889,7 +1889,9 @@ func (a *ApiBackend) childState(ctx context.Context, id string, progress *childP
 			a.rejectedLogins.Unlock()
 			return childStateFromLoginVerdict(evidence.ProfileID, verdict, detail), true, nil
 		}
-		return childStateRetryableFailure{reason: detail}, true, nil
+		// Any other failed wake is a plain failure: its verdict reads only the
+		// stored error.
+		return childStateRetryableFailure{reason: detail}, false, nil
 	}
 	var turn *core.MaterializedTurnOutcome
 	var failureMessage *string
