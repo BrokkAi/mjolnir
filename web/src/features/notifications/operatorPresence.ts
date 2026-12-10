@@ -152,13 +152,13 @@ export function useOperatorActivity(): void {
   useEffect(() => {
     if (!enabled) return;
     let lastSent = 0;
-    let inFlight = false;
+    let sending = false;
     let dirty = false;
-    let failed = false;
+    let failing = false;
     let timer: number | undefined;
 
     function schedule() {
-      if (!dirty || inFlight || failed || timer !== undefined) return;
+      if (!dirty || sending || timer !== undefined) return;
       const wait = Math.max(0, 1000 - (Date.now() - lastSent));
       timer = window.setTimeout(() => {
         timer = undefined;
@@ -167,26 +167,30 @@ export function useOperatorActivity(): void {
     }
 
     function send() {
-      if (!dirty || inFlight || failed) return;
+      if (!dirty || sending) return;
       if (navigator.onLine === false) return;
       dirty = false;
-      inFlight = true;
+      sending = true;
       lastSent = Date.now();
       useSessionStore
         .getState()
         .dispatchAction({ action: 'record-operator-activity' })
-        .catch(() => {
-          // A failed background signal must not surface once per keystroke.
-          failed = true;
+        .then(() => {
+          failing = false;
+        })
+        .catch((error: unknown) => {
+          // The next input reports again, as during a daemon restart; say
+          // so once per run of failures, not once per keystroke.
+          if (!failing) console.warn('Could not report activity for auto-AFK:', error);
+          failing = true;
         })
         .finally(() => {
-          inFlight = false;
+          sending = false;
           schedule();
         });
     }
 
     const note = () => {
-      if (failed) return;
       dirty = true;
       schedule();
     };

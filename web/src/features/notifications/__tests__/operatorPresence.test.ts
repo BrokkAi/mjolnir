@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SnapshotMetadata } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { metadata, mockFetch } from '../../../test-utils';
-import { setOperatorAway, useOperatorAway } from '../operatorPresence';
+import { noteFrameActivity, setOperatorAway, useOperatorActivity, useOperatorAway } from '../operatorPresence';
 
 function signIn(overrides: Partial<SnapshotMetadata>) {
   useSessionStore.getState().handleSignedOut();
@@ -80,6 +80,22 @@ describe('operator presence', () => {
       expect(await back).toBeNull();
     });
     expect(result.current.away).toBe(false);
+  });
+
+  it('reports activity again after a report fails, as across a daemon restart', async () => {
+    signIn({ auto_afk_minutes: 5, operator_away: false, operator_away_revision: 40 });
+    const answers = [500, 202];
+    const fetchMock = mockFetch({ '/api/v1/actions': () => new Response(null, { status: answers.shift() ?? 202 }) });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    renderHook(() => useOperatorActivity());
+
+    act(() => noteFrameActivity());
+    await vi.waitFor(() => expect(fetchMock.calls).toHaveLength(1));
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
+    act(() => noteFrameActivity());
+    await vi.waitFor(() => expect(fetchMock.calls).toHaveLength(2), { timeout: 3000 });
+    expect(JSON.parse(String(fetchMock.calls[1].init?.body))).toEqual({ action: 'record-operator-activity' });
+    warn.mockRestore();
   });
 
   it('shows AFK again, with the reason, when the daemon refuses the return', async () => {
