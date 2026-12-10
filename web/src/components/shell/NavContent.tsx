@@ -83,9 +83,9 @@ export function NavContent() {
     <div className="flex h-full flex-col gap-4 p-3">
       <div className="flex items-center gap-2 px-2 pt-1">
         <img src="/icon.svg" alt="" className="size-7" />
-        <span className="text-base font-semibold tracking-tight">Mjolnir</span>
+        <span className="text-base font-semibold tracking-tight">Mjolnir</span> {/* l10n-ignore: the product name */}
       </div>
-      <nav aria-label="Mjolnir" className="flex flex-col gap-0.5">
+      <nav aria-label="Mjolnir" className="flex flex-col gap-0.5"> {/* l10n-ignore: the product name */}
         {NAV_ITEMS.map(item => {
           const Icon = item.icon;
           const current = active === item.name;
@@ -116,7 +116,7 @@ export function NavContent() {
           <LogOut className="size-[18px]" aria-hidden />
           {t('Sign out')}
         </button>
-        <p className="px-3 text-xs text-muted">{version ? `Mjolnir v${version}` : 'Mjolnir'}</p>
+        <p className="px-3 text-xs text-muted">{version ? `Mjolnir v${version}` : 'Mjolnir'}</p> {/* l10n-ignore: the product name */}
       </div>
     </div>
   );

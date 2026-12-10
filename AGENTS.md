@@ -503,6 +503,18 @@ and measure a label's width instead of assuming the English one. Text for the
 agent (prompts, tool descriptions), logs, and anything a person types or a
 file stores stay English.
 
+Both checkers also fail on text nobody marked: a plain string literal passed
+to a call that draws text (in Go, the calls in the table in
+`go/scripts/l10ncheck/drawing.go`; on the web, JSX text and the `aria-label`,
+`title`, `placeholder`, `alt` and `label` attributes). Wrap it in `l10n.T` or
+`t`, or, when it is a name, a command, a path or a key that stays as written,
+end its line with `//l10n:ignore <why>` (web: `// l10n-ignore: <why>`, or
+`{/* l10n-ignore: <why> */}` among JSX children). The pseudo-language
+(`l10n.Pseudo`; `TestDashboardInPseudoLanguageGolden` and
+`web/src/__tests__/pseudo-language.test.tsx`) draws screens with every message
+marked: when their golden changes, read the diff for plain English outside the
+brackets that is not data a fixture supplies.
+
 A docs page is translated into `docs/src/content/docs/<locale>/` following
 `.agents/docs/docs-translation.md`. An English docs edit does not need its
 translations in the same commit; they show as stale until refreshed.

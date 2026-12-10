@@ -173,8 +173,7 @@ its availability in the background and blocks unavailable choices. Start a
 stopped service, then press **prefix+shift+r** to recheck.
 
 Use **prefix+s Settings → Runtimes** to override the container image,
-resource defaults, or environment, or to add an SSH or EC2 connection. The
-optional CLI setup command remains available.
+resource defaults, or environment, or to add an SSH or EC2 connection.
 
 A plain image such as `ubuntu:24.04` still works if you enter it here: Mjolnir
 installs Git and GitHub CLI through the image package manager and downloads

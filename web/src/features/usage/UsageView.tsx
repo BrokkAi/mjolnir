@@ -263,7 +263,7 @@ export default function UsageView() {
                 next.has(row.name) ? next.delete(row.name) : next.add(row.name);
                 return next;
               })} className={`${columns} w-full text-left text-sm`}>
-                <span>{expanded.has(row.name) ? '▾' : '▸'} {row.name} <span className="text-muted">{row.hasQuota ? `×${row.accountCount}` : 'API'}</span></span>
+                <span>{expanded.has(row.name) ? '▾' : '▸'} {row.name} <span className="text-muted">{row.hasQuota ? `×${row.accountCount}` : 'API'}</span></span> {/* l10n-ignore: API is written the same in every language */}
                 <Gauge pace={row.pace} payg={!row.hasQuota} />
                 <span>{row.pace === null ? (row.hasQuota ? tc('usage pace', 'unknown') : t('payg')) : `${row.partial ? '~' : ''}${row.pace}%`}</span>
                 <span>{row.tank === null ? (row.hasQuota ? '—' : '∞') : `${Math.round(row.tank)}%`}</span>

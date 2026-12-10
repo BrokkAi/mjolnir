@@ -411,7 +411,7 @@ ciclo de vida.
 ## Bundles, clones y raíces del espacio de trabajo
 
 Los destinos gestionados —Podman, Docker, Apple container, Podman por SSH,
-Docker por SSH, Apple Container por SSH— clonan un bundle configurado en un
+Docker por SSH, Apple container por SSH— clonan un bundle configurado en un
 nuevo espacio de trabajo de sesión. `primary_repo` es el directorio de trabajo
 del agente y cada uno de los demás repositorios es una raíz adicional del
 espacio de trabajo de ACP. Cada repositorio clona la rama predeterminada de su

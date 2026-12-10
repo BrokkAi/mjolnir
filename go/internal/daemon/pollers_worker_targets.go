@@ -29,6 +29,10 @@ func DashboardWorkerTargets(controllerArg *controller.Controller) []WorkerPollTa
 }
 
 func workerPollTarget(controllerArg *controller.Controller, session *core.SessionRecord, operation async.Result[*core.MoveOperation]) (WorkerPollTarget, bool) {
+	return workerPollTargetWithResolver(controllerArg, session, operation, nil)
+}
+
+func workerPollTargetWithResolver(controllerArg *controller.Controller, session *core.SessionRecord, operation async.Result[*core.MoveOperation], resolver *core.CodexProviderResolver) (WorkerPollTarget, bool) {
 	spec, err := controllerArg.ReconnectCommand(session.ID)
 	if err != nil {
 		slog.Warn("could not build worker poll target", "session_id", session.ID, "error", errorChainText(err))
@@ -40,7 +44,7 @@ func workerPollTarget(controllerArg *controller.Controller, session *core.Sessio
 	recoveryErr := operation.Err
 	if recoveryErr == nil {
 		var plan sessiontypes.WorkerRecoveryPlan
-		plan, recoveryErr = controllerArg.WorkerRecoveryPlan(context.Background(), session.ID, operation.Value)
+		plan, recoveryErr = controllerArg.WorkerRecoveryPlanWithResolver(context.Background(), session.ID, operation.Value, resolver)
 		if recoveryErr == nil {
 			target.WorkerRecovery = &plan
 		}

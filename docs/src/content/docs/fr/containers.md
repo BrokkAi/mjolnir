@@ -1,7 +1,7 @@
 ---
 title: Cibles conteneur
 description: Configurer une cible conteneur jetable pour Mjolnir et démarrer votre première session isolée.
-sourceHash: "df00f2853e2b"
+sourceHash: "712c3a0d6979"
 ---
 
 ## Ce qu'apportent les cibles conteneur
@@ -202,8 +202,7 @@ les choix indisponibles. Démarrez un service arrêté, puis appuyez sur
 
 Utilisez **prefix+s Paramètres → Environnements d'exécution** pour remplacer
 l'image de conteneur, les ressources par défaut ou l'environnement, ou pour
-ajouter une connexion SSH ou EC2. La commande de configuration facultative de la
-CLI reste disponible.
+ajouter une connexion SSH ou EC2.
 
 Une image simple comme `ubuntu:24.04` fonctionne toujours si vous la saisissez
 ici : Mjolnir installe Git et GitHub CLI via le gestionnaire de paquets de

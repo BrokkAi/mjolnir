@@ -72,7 +72,7 @@ export function CommandPalette({ items, selected, onHover, onPick }: CommandPale
       </ul>
       <p className="border-t border-line px-2.5 py-1 text-[10.5px] text-muted">
         {beforeCommand}
-        <span className="font-mono text-fg">!command</span>
+        <span className="font-mono text-fg">!command</span> {/* l10n-ignore: the syntax a person types */}
         {afterCommand}
       </p>
     </div>

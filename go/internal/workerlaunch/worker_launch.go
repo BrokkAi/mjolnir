@@ -832,6 +832,10 @@ func DiagnoseWorkerControlled(config *core.Config, state *core.StateState, sessi
 // files. The session manager runs both off its async actor. ctx carries the
 // session's worker permit, when there is one (see WorkerPlacement).
 func WorkerRecoveryPlan(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, operation *core.MoveOperation) (sessiontypes.WorkerRecoveryPlan, error) {
+	return WorkerRecoveryPlanWithResolver(ctx, config, state, sessionID, operation, nil)
+}
+
+func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, state *core.StateState, sessionID string, operation *core.MoveOperation, resolver *core.CodexProviderResolver) (sessiontypes.WorkerRecoveryPlan, error) {
 	fail := func(err error) (sessiontypes.WorkerRecoveryPlan, error) {
 		return sessiontypes.WorkerRecoveryPlan{}, err
 	}
@@ -839,7 +843,7 @@ func WorkerRecoveryPlan(ctx context.Context, config *core.Config, state *core.St
 	if err != nil {
 		return fail(err)
 	}
-	launch, err := WorkerLaunchConfigForMove(config, state, sessionID, &backend, operation)
+	launch, err := workerLaunchConfigForMoveWithResolver(config, state, sessionID, &backend, operation, resolver)
 	if err != nil {
 		return fail(err)
 	}
@@ -900,6 +904,10 @@ func WorkerRecoveryPlan(ctx context.Context, config *core.Config, state *core.St
 // relaunch use this, so a relaunched worker keeps its delegation tools and a
 // relaunched child keeps its parent's workspace.
 func SessionLaunchConfig(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, history workerstaging.LaunchHistory) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
+	return sessionLaunchConfigWithResolver(config, state, sessionID, backend, history, nil)
+}
+
+func sessionLaunchConfigWithResolver(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, history workerstaging.LaunchHistory, resolver *core.CodexProviderResolver) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
 	fail := func(err error) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
 		return core.WorkerLaunchConfig{}, nil, "", err
 	}
@@ -919,11 +927,11 @@ func SessionLaunchConfig(config *core.Config, state *core.StateState, sessionID 
 	if err != nil {
 		return fail(err)
 	}
-	awsSource, err := targets.SourceForStagedProfile(&profile, backend, targetEnvironment, session.StagedAwsProfile)
+	awsSource, err := targets.SourceForStagedProfileWithResolver(&profile, backend, targetEnvironment, session.StagedAwsProfile, resolver)
 	if err != nil {
 		return fail(err)
 	}
-	return sessionLaunchConfigWithSource(config, state, sessionID, backend, history, targetEnvironment, awsSource)
+	return sessionLaunchConfigWithSourceAndResolver(config, state, sessionID, backend, history, targetEnvironment, awsSource, resolver)
 }
 
 // sessionLaunchConfigWithSource is SessionLaunchConfig with the AWS
@@ -931,6 +939,10 @@ func SessionLaunchConfig(config *core.Config, state *core.StateState, sessionID 
 // and targetEnvironment, the target environment resolved once for this
 // launch.
 func sessionLaunchConfigWithSource(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, history workerstaging.LaunchHistory, targetEnvironment map[string]string, awsSource *core.AwsCredentialSource) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
+	return sessionLaunchConfigWithSourceAndResolver(config, state, sessionID, backend, history, targetEnvironment, awsSource, nil)
+}
+
+func sessionLaunchConfigWithSourceAndResolver(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, history workerstaging.LaunchHistory, targetEnvironment map[string]string, awsSource *core.AwsCredentialSource, resolver *core.CodexProviderResolver) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
 	fail := func(err error) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
 		return core.WorkerLaunchConfig{}, nil, "", err
 	}
@@ -984,7 +996,7 @@ func sessionLaunchConfigWithSource(config *core.Config, state *core.StateState, 
 	if err != nil {
 		return fail(err)
 	}
-	launch, projectMemory, targetProfileHome, err := workerstaging.WorkerLaunchConfigWithCheckout(
+	launch, projectMemory, targetProfileHome, err := workerstaging.WorkerLaunchConfigWithCheckoutAndResolver(
 		session,
 		checkout,
 		&profile,
@@ -1002,6 +1014,7 @@ func sessionLaunchConfigWithSource(config *core.Config, state *core.StateState, 
 		config,
 		awsSource,
 		pinnedMemoryKey,
+		resolver,
 	)
 	if err != nil {
 		return fail(err)
@@ -1225,11 +1238,15 @@ func CurrentWorkerLaunchConfig(config *core.Config, state *core.StateState, sess
 // (nil when there is none): a checkpoint-only move of the session's own
 // source runs the worker in checkpoint-only mode.
 func WorkerLaunchConfigForMove(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, operation *core.MoveOperation) (core.WorkerLaunchConfig, error) {
+	return workerLaunchConfigForMoveWithResolver(config, state, sessionID, backend, operation, nil)
+}
+
+func workerLaunchConfigForMoveWithResolver(config *core.Config, state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, operation *core.MoveOperation, resolver *core.CodexProviderResolver) (core.WorkerLaunchConfig, error) {
 	session := state.Sessions.GetShared(sessionID)
 	if session == nil {
 		return core.WorkerLaunchConfig{}, fmt.Errorf("unknown session %s", sessionID)
 	}
-	launch, _, _, err := SessionLaunchConfig(config, state, sessionID, backend, workerstaging.LaunchHistoryStored{})
+	launch, _, _, err := sessionLaunchConfigWithResolver(config, state, sessionID, backend, workerstaging.LaunchHistoryStored{}, resolver)
 	if err != nil {
 		return core.WorkerLaunchConfig{}, err
 	}

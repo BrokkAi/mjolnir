@@ -71,7 +71,9 @@ func TestEveryCatalogTranslatesEveryMessageOfTheSource(t *testing.T) {
 	if len(catalogs()) == 0 {
 		t.Fatal("no catalog is embedded")
 	}
-	for _, catalog := range catalogs() {
+	// The pseudo-language is built from the source, so it must hold to the
+	// same rules: it is how a test sees text that bypasses the catalogs.
+	for _, catalog := range append(slices.Clone(catalogs()), pseudoCatalog()) {
 		// The plural categories whole numbers take in this language. A
 		// counted message needs each of the ordinary ones; `many` in French,
 		// Spanish and Portuguese is only for millions and may be left to

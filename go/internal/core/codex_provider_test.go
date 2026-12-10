@@ -174,3 +174,55 @@ func TestUserSuppliedModelCatalogPathIsReported(t *testing.T) {
 		t.Fatalf("catalog %v", provider.ModelCatalogJSON)
 	}
 }
+
+func TestCodexProviderResolverPass(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "config.toml")
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("model_provider = \"ollama\"\n")
+	resolver := NewCodexProviderResolver()
+	first, err := resolver.Resolve(home, nil)
+	if err != nil || first == nil || first.ID() != "ollama" {
+		t.Fatalf("first: %v %v", first, err)
+	}
+	write("model_provider = \"lmstudio\"\n")
+	cached, err := resolver.Resolve(home, nil)
+	if err != nil || cached.ID() != "ollama" {
+		t.Fatalf("cached: %v %v", cached, err)
+	}
+	fresh, err := NewCodexProviderResolver().Resolve(home, nil)
+	if err != nil || fresh.ID() != "lmstudio" {
+		t.Fatalf("fresh: %v %v", fresh, err)
+	}
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "config.toml"), []byte("model_provider = \"amazon-bedrock\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	distinct, err := resolver.Resolve(other, nil)
+	if err != nil || distinct.ID() != "amazon-bedrock" {
+		t.Fatalf("other home: %v %v", distinct, err)
+	}
+	overlay := "other"
+	if err := os.WriteFile(filepath.Join(home, overlay+OverlaySuffix), []byte("model_provider = \"amazon-bedrock\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	layered, err := resolver.Resolve(home, &overlay)
+	if err != nil || layered.ID() != "amazon-bedrock" {
+		t.Fatalf("overlay: %v %v", layered, err)
+	}
+	write("[invalid\n")
+	retry := NewCodexProviderResolver()
+	if _, err := retry.Resolve(home, nil); err == nil {
+		t.Fatal("invalid TOML accepted")
+	}
+	write("model_provider = \"ollama\"\n")
+	fixed, err := retry.Resolve(home, nil)
+	if err != nil || fixed.ID() != "ollama" {
+		t.Fatalf("error cached: %v %v", fixed, err)
+	}
+}
