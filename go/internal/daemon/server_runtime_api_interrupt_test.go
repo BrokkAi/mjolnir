@@ -50,7 +50,7 @@ func TestRecoveredLegacyInterruptIsRejectedAndCachedWithoutCancellingATurn(t *te
 	if _, err := store.PrepareDelegation("parent-1", store.PreparedDelegation{Request: request, TurnTarget: &target}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.DelegationDelivering("parent-1", request.RequestID); err != nil {
+	if _, err := store.DelegationDelivering("parent-1", request.RequestID); err != nil {
 		t.Fatal(err)
 	}
 	backend, script := legacyInterruptBackend(true)

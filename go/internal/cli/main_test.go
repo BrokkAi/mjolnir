@@ -157,7 +157,7 @@ func TestWorkspaceHelpSaysWhichCommandsRequireItAndWhichFilter(t *testing.T) {
 	if argument == nil {
 		t.Fatal("the --workspace option")
 	}
-	help := argument.help
+	help := string(argument.help)
 	if help == "" {
 		t.Fatal("the --workspace help")
 	}
