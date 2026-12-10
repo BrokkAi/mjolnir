@@ -7,7 +7,7 @@ sourceHash: "2588d968f7a0"
 Um ambiente de execução é um modelo de execução nomeado em `[targets.<id>]` e
 indica a máquina em que é executado em `[machines.<id>]`. Uma sessão combina um
 [perfil](/pt-br/profiles/), um destino e um
-[bundle](/pt-br/workspaces-bundles/#bundles-define-managed-projects) configurado
+[bundle](/pt-br/workspaces-bundles/#os-bundles-definem-projetos-gerenciados) configurado
 ou um diretório de projeto existente. O destino decide onde o trabalho é
 executado, qual isolamento contém as ações irrestritas do agente, como o espaço
 de trabalho é criado e o que é removido depois de uma parada verificada.
@@ -529,7 +529,7 @@ workers delas.
 Não grave segredos em nenhuma das tabelas como strings simples: o `config.toml`
 é copiado e lido como configuração comum. Escreva `{ from_secret = "NAME" }`
 para ler o `secrets.toml` ao lado dele ou `{ from_env = "NAME" }` para ler o
-ambiente do daemon; consulte [Segredos](/pt-br/configuration/#secrets-secretstoml).
+ambiente do daemon; consulte [Segredos](/pt-br/configuration/#segredos-secretstoml).
 Use o fluxo de login do harness para as credenciais do provedor e o fluxo de
 token do GitHub do controlador para o acesso ao GitHub. Consulte
 [Perfis e harness](/pt-br/profiles/).

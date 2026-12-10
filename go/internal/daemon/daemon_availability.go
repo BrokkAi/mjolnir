@@ -98,12 +98,19 @@ func (r *RuntimeState) requestAvailabilityCheck() error {
 }
 
 func run(ctx context.Context, state *RuntimeState, cancellation context.Context) error {
+	requested := notifySignals(cancellation, state.availabilityRequested)
+	gained := notifySignals(cancellation, state.machineGained)
 	for {
-		if cancellation.Err() != nil {
+		select {
+		case <-cancellation.Done():
 			return nil
-		}
-		if err := state.availabilityRequested.Notified(cancellation); err != nil {
-			return nil
+		case <-requested:
+		case <-gained:
+			// The configuration gained a machine (installConfig): ask it what
+			// it runs, as a picker opening would.
+			if err := state.requestAvailabilityCheck(); err != nil {
+				slog.Debug("a new machine waits for the next availability check", "error", err)
+			}
 		}
 		for cancellation.Err() == nil && state.startAvailabilityCheck() {
 			cancelled := new(atomic.Bool)
@@ -206,6 +213,24 @@ type installedEngines struct {
 	path          *string
 	missing       map[string]bool
 	checkedReport *setup.AvailabilityReport
+}
+
+func currentEnvPath() *string {
+	pathValue, pathSet := os.LookupEnv("PATH")
+	if !pathSet {
+		return nil
+	}
+	return &pathValue
+}
+
+func (i *installedEngines) isFresh(report *setup.AvailabilityReport, path *string) bool {
+	if report != nil && i.checkedReport != report {
+		return false
+	}
+	if i.checkedAt == nil {
+		return true
+	}
+	return optionalStringEqual(i.path, path) && time.Since(*i.checkedAt) < CapacityPollInterval
 }
 
 func (i *installedEngines) observeCheck(report *setup.AvailabilityReport) {
@@ -364,17 +389,24 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		projection.Profiles[id] = verdict
 	}
 	unreachable := map[string]*unreachableMachine{}
-	pathValue, pathSet := os.LookupEnv("PATH")
-	var path *string
-	if pathSet {
-		path = &pathValue
-	}
+	path := currentEnvPath()
+	hasLocalEngine := false
+	// Whether a local container engine is installed, decided over every
+	// local container runtime below: none of them, and at least one.
+	localContainers, localEngineInstalled := 0, false
 	for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
 		target := config.Targets[id]
 		engine := localEngineName(target)
+		if _, found := targets.LocalEngineCommand(target); found {
+			hasLocalEngine = true
+		}
 		installedMissing := engines.runtimeMissing(target, path)
 		if installedMissing {
 			projection.UninstalledEngines[id] = struct{}{}
+		}
+		if engine != nil {
+			localContainers++
+			localEngineInstalled = localEngineInstalled || !installedMissing
 		}
 		var finding targetFinding
 		if refusal, refused := target.LaunchRefusal(); refused {
@@ -435,6 +467,7 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		}
 		projection.Targets[id] = verdict
 	}
+	projection.NoContainerEngine = localContainers > 0 && !localEngineInstalled
 	for _, machine := range slices.Sorted(maps.Keys(unreachable)) {
 		group := unreachable[machine]
 		brief := fmt.Sprintf("%s; not listing %s.", sshFailure(&machine, group.answeredNothing), strings.Join(group.ids, ", "))
@@ -482,6 +515,11 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		})
 		projection.MachinesWithoutRuntime[name] = reason
 		projection.TargetNotes = append(projection.TargetNotes, note)
+	}
+	if !hasLocalEngine {
+		engines.checkedAt = nil
+		engines.path = nil
+		engines.missing = nil
 	}
 	return projection
 }

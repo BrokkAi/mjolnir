@@ -86,7 +86,7 @@ todos los destinos al iniciar, reiniciar, reanudar y en la sincronización de
 credenciales habitual. El archivo se lee en el host del daemon; un archivo que
 falta o no es válido informa de un error sin recurrir a una alternativa. Esto no
 cambia los tokens de la App que devuelve `mj github-token`.
-Consulta [Configuración](/es/configuration/#session-github-token-github).
+Consulta [Configuración](/es/configuration/#token-de-github-de-las-sesiones-github).
 
 Sin este reemplazo ni `[github.app]`, Mjolnir sigue usando `GH_TOKEN`, `GITHUB_TOKEN` o
 `gh auth token`. La clave privada y los tokens de instalación no se guardan en la

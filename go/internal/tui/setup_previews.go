@@ -20,20 +20,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func machineHostLabel(machineID string, machine core.Machine) string {
-	switch machine := machine.(type) {
-	case core.MachineLocal:
-		return "the local machine"
-	case core.MachineSsh:
-		if machine.SSH.User != nil {
-			return *machine.SSH.User + "@" + machine.SSH.Host
-		}
-		return machine.SSH.Host
-	default:
-		return machineID
-	}
-}
-
 // formatMbxInstallResult is the install's own message, or what failed.
 func formatMbxInstallResult(message string, err error, operation *MbxInstallState) string {
 	if err == nil {

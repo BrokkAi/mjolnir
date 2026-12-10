@@ -190,7 +190,7 @@ produisent une erreur de préservation avant l'arrêt du worker.
 
 Utilisez `mj upgrade-container --session <id>` pour afficher un aperçu, ajoutez
 `--acknowledge-writable-layer-loss` pour mettre la demande en file d'attente, ou
-utilisez `--cancel` pour annuler une demande en attente. L'[API HTTP](/fr/api-reference/#container-upgrades)
+utilisez `--cancel` pour annuler une demande en attente. L'[API HTTP](/fr/api-reference/#mises-à-niveau-des-conteneurs)
 expose la même sémantique d'aperçu, d'acquittement et d'annulation.
 
 ## Choisir un environnement d'exécution dans l'interface

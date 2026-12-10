@@ -24,14 +24,7 @@ import (
 // Only publication calls this rule. Raw owner views are compared before attention
 // is overlaid, so the overlay cannot make an unchanged input appear dirty.
 func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjection, committed *store.CommittedState) {
-	global := !previous.Metadata.Config.Equal(next.Metadata.Config, deepEqualValues[core.Config]) ||
-		!slices.EqualFunc(previous.Metadata.Reviews, next.Metadata.Reviews, func(a, b wiretypes.RuntimeReviewView) bool {
-			return reflect.DeepEqual(a, b)
-		}) ||
-		!slices.EqualFunc(previous.Metadata.Lifecycles, next.Metadata.Lifecycles, func(a, b wiretypes.RuntimeLifecycleView) bool {
-			return reflect.DeepEqual(a, b)
-		}) ||
-		!previous.Subagents.Equal(next.Subagents, deepEqualValues[core.SubagentMetadata])
+	global := !previous.Metadata.Config.Equal(next.Metadata.Config, deepEqualValues[core.Config])
 	ids := map[string]struct{}{}
 	if global {
 		for _, keys := range []iter.Seq[string]{
@@ -45,6 +38,7 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 	} else {
 		for _, changes := range []iter.Seq[string]{
 			changedKeys(previous.Records.Changes(next.Records, deepEqualValues[core.SessionRecord])),
+			changedKeys(previous.Subagents.Changes(next.Subagents, deepEqualValues[core.SubagentMetadata])),
 			changedKeys(previous.Sessions.Changes(next.Sessions, wiretypes.RuntimeSessionViewEqual)),
 			changedKeys(previous.Transcripts.Changes(next.Transcripts, sessionTailsEqual)),
 			changedKeys(previous.NativeAgents.Changes(next.NativeAgents, deepEqualValues[core.NativeAgentSummary])),
@@ -52,6 +46,30 @@ func update(previous *wiretypes.RuntimeProjection, next *wiretypes.RuntimeProjec
 		} {
 			for id := range changes {
 				ids[id] = struct{}{}
+			}
+		}
+		if !reflect.DeepEqual(previous.Metadata.Lifecycles, next.Metadata.Lifecycles) {
+			for _, operations := range [][]wiretypes.RuntimeLifecycleView{previous.Metadata.Lifecycles, next.Metadata.Lifecycles} {
+				for _, operation := range operations {
+					ids[operation.SessionID] = struct{}{}
+				}
+			}
+		}
+		if !reflect.DeepEqual(previous.Metadata.Reviews, next.Metadata.Reviews) {
+			before := projectActivityReviewsBySession(previous.Metadata.Reviews)
+			after := projectActivityReviewsBySession(next.Metadata.Reviews)
+			for _, group := range []map[string][]*wiretypes.RuntimeReviewView{before, after} {
+				for id, reviews := range group {
+					if reflect.DeepEqual(before[id], after[id]) {
+						continue
+					}
+					ids[id] = struct{}{}
+					for _, review := range reviews {
+						for _, question := range review.Questions {
+							ids[question.Role] = struct{}{}
+						}
+					}
+				}
 			}
 		}
 		type busy struct {
@@ -246,6 +264,7 @@ func pruneReadNotifications(ctx context.Context, state *RuntimeState, cancellati
 			return held{records, views, closing, changed, eligible}
 		})
 		records, views, closing := current.records, current.views, current.closing
+
 		for _, id := range slices.Sorted(maps.Keys(current.changed)) {
 			var commandID string
 			var command core.RelayCommand
