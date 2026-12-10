@@ -4,13 +4,13 @@
 ╰──────────────────────────────────────╯│┃ Loading form…                       │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│┃ Which approach should we take?      │
 │ Create   Open   Filter: _____________││┃ The question stays here until you   │
-│› ? Priority                2 sessions││┃ answer or clear it.                 │
-│  <age>       Newest question         ││┃  Go to Session   Clear & Next       │
+│› ? Priority                 1 session││┃ answer or clear it.                 │
+│  <age>       Newest question  1 open ││┃  Go to Session                      │
 │                                      ││                                      │
 │hel ──────────────────────────────────│││ ! Important update · hel · a 1 of 1 │
 │  ! Important update                ⋯ │││ Important update                    │
 │  Idle  podman [1]  codex-1           │││ Quick reply:                  Send  │
-│  │ No messages yet                   │││  Go to Session   Clear & Next       │
+│  │ No messages yet                   │││  Go to Session                      │
 │  │                                   ││                                      │
 │                                      ││                                      │
 │  ? Newest question                 ⋯ ││                                      │
@@ -42,19 +42,19 @@
 │OPENAI                                                                        │
 │ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Alt+n next · Alt+↑ scroll │ ctrl+b then : / ? palette
+Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then : / ? palette
 === multi-entry question notification card (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (2) ────────────────────────────────── Activity (2)   Decisions (0) ╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (2) ────────────────────────────────── Activity (2)   Decisions (1) ╮
 │ default ?1                         ≡ ││┃ ? Newest question · hel · age unknown                2 of 2 Previous  Next  │
 ╰──────────────────────────────────────╯│┃ Loading form…                                                               │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Which approach should we take?                                              │
 │ Create   Open   Filter: _____________││┃ The question stays here until you answer or clear it.                       │
-│› ? Priority                2 sessions││┃  Go to Session   Clear & Next   Ignore Session                              │
-│  <age>       Newest question         ││                                                                              │
+│› ? Priority                 1 session││┃  Go to Session                                                              │
+│  <age>       Newest question  1 open ││                                                                              │
 │                                      │││ ! Important update · hel · age unknown                               1 of 1 │
 │hel ──────────────────────────────────│││ Important update                                                            │
 │  ! Important update                ⋯ │││ Quick reply:                                                          Send  │
-│  Idle  podman [1]  codex-1           │││  Go to Session   Clear & Next   Ignore Session                              │
+│  Idle  podman [1]  codex-1           │││  Go to Session                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
@@ -87,7 +87,7 @@ Alt+g session · Alt+n next · Alt+↑ scroll │ ctrl+b then : / ? palette
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-Alt+g session · Alt+n next · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?1) · : / ? palette
+Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?1) · b panes · : / ? palette
 notification header color: Rgb(158, 194, 238)
 open Rename action: None
 === Rename modal over dashboard (120x30) ===

@@ -122,7 +122,9 @@ func TestDecisionCardsLeadNotificationsAndSkipIsForTheDecisionsTab(t *testing.T)
 	// The Decisions tab defers the card behind the others.
 	dashboard.SetPriorityTab(PriorityTabDecisions)
 	dashboard.HandleKey(altKey('s'))
-	if got, want := entryIDs(dashboard), []string{"dec_2", "dec_1"}; !slices.Equal(got, want) {
+	// q1's published elicitation sits on Decisions too, in its own session
+	// group; the skipped dec_1 falls behind every unskipped group.
+	if got, want := entryIDs(dashboard), []string{"dec_2", "q1", "dec_1"}; !slices.Equal(got, want) {
 		t.Fatalf("after Skip on Decisions %q, want %q", got, want)
 	}
 	dashboard.SetPriorityTab(PriorityTabActivity)
@@ -252,11 +254,11 @@ func TestDecisionCardQuickReplyAndDismissNeverBecomeAPrompt(t *testing.T) {
 	}
 	dashboard.DecisionResponseFinished("dec_1", note.CommandID, fmt.Errorf("daemon unreachable"))
 
-	dismiss, ok := dashboard.HandleKey(altKey('n')).(DashboardActionRespondDecision)
+	dismiss, ok := dashboard.notificationAction(CommandIdNotificationClear).(DashboardActionRespondDecision)
 	if !ok || dismiss.Kind != core.DecisionResponseKindDismiss || dismiss.DecisionID != "dec_1" || dismiss.Note != "" {
 		t.Fatalf("dismiss %#v", dismiss)
 	}
-	requireDashboardAction(t, dashboard.HandleKey(altKey('n')), DashboardActionNone{}, "dismiss is in flight")
+	requireDashboardAction(t, dashboard.notificationAction(CommandIdNotificationClear), DashboardActionNone{}, "dismiss is in flight")
 }
 
 func TestSuspendedDecisionCardCannotBeAnswered(t *testing.T) {
@@ -273,7 +275,7 @@ func TestSuspendedDecisionCardCannotBeAnswered(t *testing.T) {
 	}
 	dashboard.decisionReplyMut("dec_1", "d2").editor.SetSingleLinePromptText("note")
 	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionNone{}, "suspended Enter")
-	requireDashboardAction(t, dashboard.HandleKey(altKey('n')), DashboardActionNone{}, "suspended dismiss")
+	requireDashboardAction(t, dashboard.notificationAction(CommandIdNotificationClear), DashboardActionNone{}, "suspended dismiss")
 	requireDashboardAction(t, dashboard.activateSurfaceControl(SurfaceControlDecision{DecisionID: "dec_1", Kind: decisionControlOption, Index: 0}),
 		DashboardActionNone{}, "suspended option click")
 	text := strings.Join(drawn(dashboard, 120, 70), "\n")
