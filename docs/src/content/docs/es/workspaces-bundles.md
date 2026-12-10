@@ -321,7 +321,7 @@ Para cada archivo de memoria que no sea de Claude, guarda un hecho en un documen
 frontmatter para `name`, `description` y `metadata.type`. Agrega en `MEMORY.md` una referencia de una línea
 a cada archivo. Actualiza una nota existente en lugar de
 duplicarla, y elimina las notas incorrectas. Claude Code mantiene sus convenciones nativas
-de memoria. Consulta [Limitaciones de los harness](/es/profiles/#harness-limitations).
+de memoria. Consulta [Limitaciones de los harness](/es/profiles/#limitaciones-de-los-harness).
 
 Una sesión puede empezar sin nada de esto. `mj new --no-project-memory` (o
 `"no_project_memory": true` en la API de creación de sesiones) no agrega contexto

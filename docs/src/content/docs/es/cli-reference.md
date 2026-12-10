@@ -570,7 +570,7 @@ mj new --workspace eval --bundle product --target builder \
   `secrets.toml`. Las sesiones nuevas recogen un cambio automáticamente;
   aplícalo a una sesión en ejecución con `mj restart` o a una detenida con
   `mj resume`. Un servidor debe estar instalado en el destino de la sesión.
-  Consulta los [servidores MCP](/es/profiles/#mcp-servers).
+  Consulta los [servidores MCP](/es/profiles/#servidores-mcp).
 - `mj ui` cambia lo que muestra un tablero abierto, como si hubieras pulsado las
   teclas, para que un agente al que pidas «maximiza el panel Perfiles» o
   «desactiva la campana» pueda hacerlo por ti. `pane` establece el tamaño de un

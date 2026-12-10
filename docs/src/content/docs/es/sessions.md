@@ -534,7 +534,7 @@ En Codex, el archivo incluye el hilo principal y los resultados de los agentes h
 
 ## Importar una sesión nativa de un harness
 
-El selector de `prefix+g` también tiene una vista Importar para las sesiones creadas fuera de
+El selector de `prefix+g` también tiene una vista Importación para las sesiones creadas fuera de
 Mjolnir. La importación admite sesiones rollout de Codex, Claude Code, Kimi Code, Grok
 Build, Muse Code, sesiones SQLite de OpenCode, registros dsh-acp de DSH y
 conversaciones de Antigravity CLI. Las sesiones de OpenCode deben haberse migrado a SQLite;
@@ -542,7 +542,7 @@ los registros del almacén de la CLI de DSH y las sesiones del IDE de Antigravit
 de Muse conservan sus ID de sesión nativos y admiten la reubicación del espacio de trabajo. Muse
 acepta una raíz de espacio de trabajo.
 
-La vista Importar y `mj import` leen el directorio personal de cada perfil activado. Una sesión que ejecuta Mjolnir escribe su historial nativo en su propio directorio personal preparado, tanto en esta máquina como en cualquier otro destino, así que nunca aparece en la vista Importar, y el propio comando de reanudación de tu harness, como `codex resume` o `claude --resume`, tampoco la enumera. Búscala en la pestaña **Mjolnir** o **Archivadas**. Consulta [Historial nativo de las sesiones](/es/profiles/#native-session-history).
+La vista Importación y `mj import` leen el directorio personal de cada perfil activado. Una sesión que ejecuta Mjolnir escribe su historial nativo en su propio directorio personal preparado, tanto en esta máquina como en cualquier otro destino, así que nunca aparece en la vista Importación, y el propio comando de reanudación de tu harness, como `codex resume` o `claude --resume`, tampoco la enumera. Búscala en la pestaña **Mjolnir** o **Archivadas**. Consulta [Historial nativo de las sesiones](/es/profiles/#historial-nativo-de-las-sesiones).
 
 Para scripts, selecciona un UUID nativo concreto o la sesión más reciente:
 

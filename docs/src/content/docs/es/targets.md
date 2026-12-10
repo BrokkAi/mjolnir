@@ -174,7 +174,7 @@ revisión con el sandbox activado.
 Codex, Claude Code, Grok Build, Muse Code y Antigravity llevan su propio
 guardián a los destinos sin aislamiento. El guardián de Claude Code es su modo
 Auto, salvo que el perfil establezca
-[`claude_permission_mode`](/es/profiles/#choose-claudes-permission-mode)
+[`claude_permission_mode`](/es/profiles/#elegir-el-modo-de-permisos-de-claude)
 en Accept edits o Manual. Kimi Code pregunta antes de usar herramientas según
 sus reglas de permisos, OpenCode pregunta antes de cada llamada a herramienta
 que pueda llegar fuera del espacio de trabajo (un hook que agrega Mjolnir; el
