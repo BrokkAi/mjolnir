@@ -87,15 +87,6 @@ jobs:
         go -C voice-worker vet ./...
         go -C voice-worker test -count=1 ./...
 
-    # The fake ACP adapters of the worker's tests are Python scripts started
-    # as `python3`, which a Windows runner's Python does not provide: it
-    # installs `python.exe` alone.
-    - name: Provide python3
-      run: |
-        $python = (Get-Command python).Source
-        Copy-Item $python (Join-Path (Split-Path $python) 'python3.exe')
-        python3 --version
-
     # Every package of the module except the ones named here, so a new
     # package is covered without editing this file. The excluded packages are
     # the controller and daemon side and the session importers: their tests
