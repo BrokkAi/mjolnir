@@ -134,7 +134,7 @@ func TestBindingChangesPublishIndependentlyOfSessionAndRelationRows(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(withB.State.EnvironmentOwners, loaded.EnvironmentOwners) {
+	if !withB.State.EnvironmentOwners.Equal(loaded.EnvironmentOwners, func(a, b *string) bool { return *a == *b }) {
 		t.Fatal("published owners differ from the store")
 	}
 	if err := owner.Shutdown(); err != nil {
