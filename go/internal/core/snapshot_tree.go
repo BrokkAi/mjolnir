@@ -2,6 +2,7 @@ package core
 
 import (
 	"cmp"
+	"slices"
 	"sort"
 )
 
@@ -87,19 +88,32 @@ func refresh(n *snapshotNode) {
 		n.keys[i] = c.keys[0]
 	}
 }
-func insertAny(s []any, i int, v any) []any {
-	s = append(s, nil)
-	copy(s[i+1:], s[i:])
-	s[i] = v
-	return s
-}
-func insertChild(s []*snapshotNode, i int, v *snapshotNode) []*snapshotNode {
-	s = append(s, nil)
-	copy(s[i+1:], s[i:])
-	s[i] = v
-	return s
+func insertSlice[T any](s []T, i int, v T, owned bool) []T {
+	if owned {
+		if len(s) < cap(s) {
+			s = append(s, v)
+			copy(s[i+1:], s[i:])
+			s[i] = v
+			return s
+		}
+		next := min(max(cap(s)*2, 4), snapshotMaxEntries)
+		if next <= len(s) {
+			next = len(s) + 1
+		}
+		out := make([]T, len(s)+1, next)
+		copy(out, s[:i])
+		out[i] = v
+		copy(out[i+1:], s[i:])
+		return out
+	}
+	out := make([]T, len(s)+1)
+	copy(out, s[:i])
+	out[i] = v
+	copy(out[i+1:], s[i:])
+	return out
 }
 func insertNode(r *snapshotRoot, n *snapshotNode, key, value any, owner *snapshotOwner) (*snapshotNode, *snapshotNode, bool, bool) {
+	owned := owner != nil && n.owner == owner
 	if len(n.children) == 0 {
 		i := nodeIndex(r, n, key)
 		if i < len(n.keys) && r.compare(n.keys[i], key) == 0 {
@@ -110,40 +124,53 @@ func insertNode(r *snapshotRoot, n *snapshotNode, key, value any, owner *snapsho
 			n.values[i] = value
 			return n, nil, false, true
 		}
-		n = cloneNode(n, owner)
-		n.keys = insertAny(n.keys, i, key)
-		n.values = insertAny(n.values, i, value)
+		if owned {
+			n.keys = insertSlice(n.keys, i, key, true)
+			n.values = insertSlice(n.values, i, value, true)
+		} else {
+			n = &snapshotNode{
+				keys:   insertSlice(n.keys, i, key, false),
+				values: insertSlice(n.values, i, value, false),
+				owner:  owner,
+			}
+		}
 	} else {
 		i := childIndex(r, n, key)
 		c, split, added, changed := insertNode(r, n.children[i], key, value, owner)
 		if !changed {
 			return n, nil, false, false
 		}
-		n = cloneNode(n, owner)
-		n.children[i] = c
-		if split != nil {
-			n.children = insertChild(n.children, i+1, split)
-			n.keys = insertAny(n.keys, i+1, split.keys[0])
+		if split == nil {
+			n = cloneNode(n, owner)
+			n.children[i] = c
+		} else if owned {
+			n.children[i] = c
+			n.children = insertSlice(n.children, i+1, split, true)
+			n.keys = insertSlice(n.keys, i+1, split.keys[0], true)
+		} else {
+			children := insertSlice(n.children, i+1, split, false)
+			children[i] = c
+			n = &snapshotNode{
+				keys:     insertSlice(n.keys, i+1, split.keys[0], false),
+				children: children,
+				owner:    owner,
+			}
 		}
 		refresh(n)
 		if len(n.keys) <= snapshotMaxEntries {
 			return n, nil, added, true
 		}
-		right := &snapshotNode{keys: append([]any(nil), n.keys[snapshotMinEntries:]...), children: append([]*snapshotNode(nil), n.children[snapshotMinEntries:]...), owner: owner}
-		clear(n.keys[snapshotMinEntries:])
-		clear(n.children[snapshotMinEntries:])
-		n.keys = n.keys[:snapshotMinEntries]
-		n.children = n.children[:snapshotMinEntries]
+		right := &snapshotNode{keys: slices.Clone(n.keys[snapshotMinEntries:]), children: slices.Clone(n.children[snapshotMinEntries:]), owner: owner}
+		n.keys = slices.Clone(n.keys[:snapshotMinEntries])
+		n.children = slices.Clone(n.children[:snapshotMinEntries])
 		return n, right, added, true
 	}
 	if len(n.keys) <= snapshotMaxEntries {
 		return n, nil, true, true
 	}
-	right := &snapshotNode{keys: append([]any(nil), n.keys[snapshotMinEntries:]...), values: append([]any(nil), n.values[snapshotMinEntries:]...), owner: owner}
-	clear(n.keys[snapshotMinEntries:])
-	clear(n.values[snapshotMinEntries:])
-	n.keys = n.keys[:snapshotMinEntries]
-	n.values = n.values[:snapshotMinEntries]
+	right := &snapshotNode{keys: slices.Clone(n.keys[snapshotMinEntries:]), values: slices.Clone(n.values[snapshotMinEntries:]), owner: owner}
+	n.keys = slices.Clone(n.keys[:snapshotMinEntries])
+	n.values = slices.Clone(n.values[:snapshotMinEntries])
 	return n, right, true, true
 }
 func treeSet(t snapshotTree, key, value any, owner *snapshotOwner) snapshotTree {
@@ -235,17 +262,14 @@ func deleteNode(r *snapshotRoot, n *snapshotNode, key any) (*snapshotNode, bool)
 			n.keys = n.keys[:len(n.keys)-1]
 		} else {
 			mid := len(a.keys) / 2
-			b.keys = append([]any(nil), a.keys[mid:]...)
-			clear(a.keys[mid:])
-			a.keys = a.keys[:mid]
+			b.keys = slices.Clone(a.keys[mid:])
+			a.keys = slices.Clone(a.keys[:mid])
 			if len(a.children) > 0 {
-				b.children = append([]*snapshotNode(nil), a.children[mid:]...)
-				clear(a.children[mid:])
-				a.children = a.children[:mid]
+				b.children = slices.Clone(a.children[mid:])
+				a.children = slices.Clone(a.children[:mid])
 			} else {
-				b.values = append([]any(nil), a.values[mid:]...)
-				clear(a.values[mid:])
-				a.values = a.values[:mid]
+				b.values = slices.Clone(a.values[mid:])
+				a.values = slices.Clone(a.values[:mid])
 			}
 			n.children[left] = a
 			n.children[left+1] = b
