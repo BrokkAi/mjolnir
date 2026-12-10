@@ -1401,7 +1401,7 @@ func summarizeShellInvocation(shell string, arguments []invocationArgument, nest
 func isSummaryExecutable(basename string) bool {
 	switch basename {
 	case "git", "gh", "cargo", "rustup", "npm", "pnpm", "yarn", "bun", "uv", "pip", "pip3",
-		"docker", "podman", "nice", "timeout", "ssh", "mbx", "mj", "tmux":
+		"docker", "podman", "nice", "timeout", "ssh", "mbx", "mj", "tmux", "go-dev":
 		return true
 	}
 	return false
