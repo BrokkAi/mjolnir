@@ -25,7 +25,7 @@ type checkedChildrenExports struct {
 	onClose func(child string)
 }
 
-func (e *checkedChildrenExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool) {
+func (e *checkedChildrenExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
 	e.counts.Lock()
 	e.loads[id]++
 	e.counts.Unlock()
