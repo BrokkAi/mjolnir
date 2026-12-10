@@ -1162,7 +1162,7 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 		style := Style{}.Foreground(palette.Muted)
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       "Mjolnir",
+			label:       "Mjolnir", //l10n:ignore the product's name
 			headerStyle: style,
 			bodyStyle:   style,
 			railStyle:   style,

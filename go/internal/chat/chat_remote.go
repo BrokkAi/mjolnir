@@ -329,7 +329,7 @@ func finishReviewerAnswer(chat *ChatState, draft *ChatElicitationDraft, result e
 	message := result.Error()
 	if strings.Contains(message, "is no longer pending") {
 		if draft != nil {
-			chat.conversationNotice("The reviewer's request had already ended (answered elsewhere, withdrawn, or expired), so this answer was not delivered.")
+			chat.conversationNotice(l10n.T("The reviewer's request had already ended (answered elsewhere, withdrawn, or expired), so this answer was not delivered."))
 		}
 		return
 	}

@@ -1919,9 +1919,9 @@ func permissionBadge(mode *core.PermissionMode) *chat.Span {
 	var span chat.Span
 	switch *mode {
 	case core.PermissionModeGuardian:
-		span = chat.StyledSpan("[G]", chat.Style{}.Foreground(chat.ThemePalette().Success).Bold())
+		span = chat.StyledSpan("[G]", chat.Style{}.Foreground(chat.ThemePalette().Success).Bold()) //l10n:ignore a badge, the mode's initial
 	case core.PermissionModeYolo:
-		span = chat.StyledSpan("[Y]", chat.Style{}.Foreground(chat.ThemePalette().Error).Bold())
+		span = chat.StyledSpan("[Y]", chat.Style{}.Foreground(chat.ThemePalette().Error).Bold()) //l10n:ignore a badge, the mode's initial
 	default:
 		return nil
 	}

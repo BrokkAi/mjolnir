@@ -9296,6 +9296,13 @@
         "internal/tui/resume.go"
       ]
     },
+    "The EC2 instance will be created and checked after you confirm Move.": {
+      "in": [
+        "internal/cli/main.go",
+        "internal/core/state_session_move.go",
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "The Mjolnir daemon is not reachable; the text remains in Prompt history": {
       "in": [
         "internal/chat/chat_history.go"
@@ -9445,6 +9452,11 @@
     "The reviewer's question is no longer active": {
       "in": [
         "internal/chat/chat_active_reviewer.go"
+      ]
+    },
+    "The reviewer's request had already ended (answered elsewhere, withdrawn, or expired), so this answer was not delivered.": {
+      "in": [
+        "internal/chat/chat_remote.go"
       ]
     },
     "The session command queue could not accept the resend; try again": {

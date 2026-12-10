@@ -923,7 +923,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		))
 	}
 	if moving && view.destinationChecksPending {
-		lines = append(lines, blank, chat.StyledLine(core.EC2MovePreparationNotice, muted))
+		lines = append(lines, blank, chat.StyledLine(core.EC2MovePreparationNotice.T(), muted))
 	}
 	if moving && view.inPlaceMove {
 		lines = append(lines, blank, chat.StyledLine(

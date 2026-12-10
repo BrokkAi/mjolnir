@@ -305,7 +305,9 @@ func formatConversionBytes(bytes uint64) string {
 	return l10n.F("%.1f MB", value/mb)
 }
 
-const EC2MovePreparationNotice = "The EC2 instance will be created and checked after you confirm Move."
+// EC2MovePreparationNotice tells a person when a Move to EC2 checks its
+// destination.
+const EC2MovePreparationNotice l10n.Text = "The EC2 instance will be created and checked after you confirm Move."
 
 type DestinationChecks string
 
