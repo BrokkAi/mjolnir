@@ -35,6 +35,7 @@ func smFileLines(t *testing.T, path string) int {
 func TestSuppressedRecoveryPreservesHelloBackoff(t *testing.T) {
 	const child = "MJ_TEST_SUPPRESSED_HELLO_CHILD"
 	if !smIsChild(child) {
+		t.Parallel()
 		smRunInIsolatedChild(t, child, "TestSuppressedRecoveryPreservesHelloBackoff")
 		return
 	}
@@ -176,6 +177,7 @@ func TestForegroundMovePreemptsDelegationDeliveryAndObtainsItsRelayLease(t *test
 func TestLifecycleLeaseStopsDelegationDialsUntilControlReturns(t *testing.T) {
 	const child = "MJ_TEST_LEASE_STOPS_DELEGATION"
 	if !smIsChild(child) {
+		t.Parallel()
 		smRunInIsolatedChild(t, child, "TestLifecycleLeaseStopsDelegationDialsUntilControlReturns")
 		return
 	}
@@ -319,6 +321,7 @@ func (c *smLogCapture) at(level slog.Level) []string {
 func TestWorkerLossWarnsOnceUntilReachableAndWarnsOnTheNextLoss(t *testing.T) {
 	const child = "MJ_TEST_WORKER_LOSS_TRANSITIONS"
 	if !smIsChild(child) {
+		t.Parallel()
 		smRunInIsolatedChild(t, child, "TestWorkerLossWarnsOnceUntilReachableAndWarnsOnTheNextLoss")
 		return
 	}
@@ -328,7 +331,7 @@ func TestWorkerLossWarnsOnceUntilReachableAndWarnsOnTheNextLoss(t *testing.T) {
 	defer slog.SetDefault(previous)
 	writer := store.InstallIsolatedTestWriter()
 	defer writer.Shutdown()
-	actor, leaseID, connection := smLeaseALiveActor(t)
+	actor, leaseID, connection := smLeaseALiveActorWithReconnect(t, 100*time.Millisecond)
 	root := actor.relayRoot
 	marker := filepath.Join(root, "worker-unreachable")
 	if err := os.WriteFile(marker, []byte("unexpected worker loss"), 0o644); err != nil {
@@ -346,7 +349,13 @@ func TestWorkerLossWarnsOnceUntilReachableAndWarnsOnTheNextLoss(t *testing.T) {
 		return matched
 	}
 	smEventually(t, 10*time.Second, "the worker loss was reported", func() bool { return len(warnings()) > 0 })
-	time.Sleep(reconnectInterval * 4)
+	// The stand-in logs the first request and exits on an unreachable worker,
+	// so each reconnect contributes exactly one line. The third new request
+	// starts only after the actor has handled the preceding two failures.
+	beforeRetries := smRelayRequestsLogged(root)
+	smEventually(t, 10*time.Second, "two reconnect failures were handled", func() bool {
+		return smRelayRequestsLogged(root) >= beforeRetries+3
+	})
 	if got := warnings(); len(got) != 1 {
 		t.Fatalf("warnings = %v, want one", got)
 	}

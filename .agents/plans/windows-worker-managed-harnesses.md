@@ -1,0 +1,187 @@
+# Run every harness on a Windows worker from Mjolnir's managed, pinned installation
+
+This ExecPlan is a living document. The sections `Progress`, `Surprises & Discoveries`, `Decision Log`, and `Outcomes & Retrospective` must be kept up to date as work proceeds. It is maintained in accordance with `.agents/PLANS.md` at the repository root. It implements GitHub issue #1792.
+
+
+## Purpose / Big Picture
+
+Mjolnir runs coding agents ("harnesses" such as Claude Code, Codex and Kimi Code) inside sessions. A session can run on a Windows computer that the Mjolnir daemon reaches over SSH: an SSH target whose configuration says `os = "windows"`. Today such a session starts whatever harness program it finds on the Windows computer's `PATH`. The user must install Node.js and the exact agent bridge packages by hand, at versions Mjolnir never checks, and Mjolnir's guarantees about each harness (tested only against the pinned version) do not hold.
+
+After this plan, a Windows session gets its harness the same way a Linux or macOS SSH session does: the session's worker downloads Mjolnir's pinned Node.js and pinned harness packages into a cache on the Windows computer, verifies their checksums, and starts them directly. Nothing has to be installed on the Windows computer except Git for Windows. To see it working: on a Windows computer that has no Node.js and no `claude` or `codex` program, create a session with a Claude profile on that Windows target, send a prompt, and get an answer; the worker log names the managed Node.js and bridge under the Windows cache directory; a second session starts without downloading again.
+
+This plan is the critical path for three other plans running in parallel: their live tests need a real harness on Windows, which exists only after Milestone 2 of this plan is on `master`. Push Milestone 2 as soon as it is accepted.
+
+
+## Progress
+
+- [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/66414dddf1921dc29a7ef9093860ef1b/recon.md`, not checked in) and the parent's artifact checks; plan written.
+- [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/1285b37b007a2bf3321e0f89ee21c094/findings.md` of that session's clone).
+- [ ] Milestone 1: managed Node.js on Windows (zip archive, cache root from the passed environment, npm through `node.exe`), with Windows test fixtures and native runs.
+- [ ] Milestone 2: Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
+- [ ] Milestone 3: Kimi Code, Grok and native Muse from pinned Windows artifacts.
+- [ ] Milestone 4: managed preparation for worker upgrade on Windows (un-stub `PrepareManagedHarness`, remove the two upgrade skips, Windows space probe). Starts only after the upgrade track's Milestone 2 is on `master`.
+- [ ] Milestone 5: Claude stripped-credentials check ported to Windows and run.
+
+
+## Surprises & Discoveries
+
+- Observation: every harness Mjolnir manages publishes a Windows x64 build at its pinned version, so no harness needs the host-installed launch.
+  Evidence (parent, 2026-12-10, plain HTTPS requests): `https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-1.0.89-windows-x86_64.exe.zst` returned 200 (`windows-x86_64` without `.exe` returned 404); `https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.28-R10562.1&file=muse-x86-windows.exe` returned 206 (`x86-windows` without `.exe` returned 404); the Kimi Code 2.6.3, OpenCode 2.2.7 and Antigravity 1.5.16 GitHub releases list win32 x64 archives; `https://nodejs.org/dist/v24.22.1/SHASUMS256.txt` lists `d2046d28c2c3dcd211ac5145c0bf30e2047ef9dfb306693c8c6e2eccd8b95fa5  node-v24.22.1-win-x64.zip`.
+- Observation: the Claude and Codex lockfiles already contain the win32 platform packages, and both bridges are plain JavaScript (`dist/index.js`), not platform binaries.
+  Evidence: `go/internal/harnessinstall/assets/harnesses/claude/package-lock.json` (claude-code platform entries near lines 301-324, SDK near 162-185) and `.../codex/package-lock.json` (near 130-158 and 252-280).
+- Observation: the installer tests that look like "real archive, real npm" tests are not. All of `TestMissingNodeIsDownloadedVerifiedAndPrependedOnce`, `TestManagedNodeChecksumFailureNeverPublishesAnInstall`, `TestConcurrentFirstUsePublishesOneManagedNodeInstall`, `TestConcurrentFirstUsePublishesOneCompleteInstall`, `TestCancellingAnInstallStopsNpmAndLeavesACacheTheNextInstallCompletes` and `TestDirectKimiArtifactInstallsThePinnedExecutable` skip Windows and use a fake tar, a local HTTP server, a shell-script npm, symlinks, `sleep` and `ps` (`go/internal/harnessinstall/harness_install_test.go` around 65-120, 295-303, 1124-1128, 1355-1383, 1486-1491, 1555-1563). Windows fixtures must be written.
+- Observation: `PrepareManagedHarness`, which worker upgrade uses to prepare a harness before swapping, is a refusal stub on Windows (`go/internal/worker/worker_runtime_windows.go:21-24`; the implementation is `go/internal/worker/worker_runtime_managed_harness_unix.go`, Unix-only), and the pre-upgrade free-space check composes a POSIX cache path as text (`go/internal/targets/target_storage.go:441-448`, used at `go/internal/workerstaging/worker_binary_upgrade.go:313-315` and `485-487`).
+- Observation: text such as `win-x64` in some runtime manifests is part of `darwin-x64`; no manifest except the speech runtime has a Windows entry today.
+
+
+## Decision Log
+
+- Decision: on a Windows SSH target the managed installation is the only way a harness starts. Delete the host-`PATH` launch (`core.WindowsAmbientLaunch`, the Windows branch of `worker.prepareWindowsLaunch`) and add no "use the host's bridge if compatible" check.
+  Rationale: the repository owner decided that supporting both host-installed and Mjolnir-owned bridges is not acceptable ("one mechanism per job" in `AGENTS.md`). The bridges are the programs the worker speaks the Agent Client Protocol with, and their behavior is verified only at the pinned versions.
+  Date/Author: 2026-12-10, repository owner and parent session.
+- Decision: Node.js on a Windows worker is always the managed, pinned Node.js. The installer's reuse of a compatible host Node.js (`go/internal/harnessinstall/harness_install.go` around 1970-1971) does not apply on Windows. POSIX behavior is unchanged.
+  Rationale: the same reasoning as for bridges; Windows starts with no users relying on host Node.js, so there is nothing to keep compatible.
+  Date/Author: 2026-12-10, parent session.
+- Decision: OpenCode, Antigravity and DSH stay refused on Windows in this plan, with their existing messages, and are left to issue #1825.
+  Rationale: each needs launcher work beyond installation (OpenCode imports its login before `opencode acp`; Antigravity takes an absolute home directory; DSH's launcher prepares its home and checks its version). Issue #1825 tracks exactly that.
+  Date/Author: 2026-12-10, parent session.
+- Decision: Windows ARM64 is out of scope. Add only x64 Windows entries.
+  Rationale: releases build only the amd64 Windows worker (`go/scripts/package-release.sh:117`, `.github/workflows/release.yml:481-484`); an ARM64 worker exists only if someone places one by hand. The parent notes this on #1799.
+  Date/Author: 2026-12-10, parent session after advisor review.
+- Decision: start every Node program on Windows as `node.exe <script>` with the script path taken from the package's `package.json` `bin` field, and run npm as `node.exe <npm>\bin\npm-cli.js`. Never start `.cmd` or `.ps1` shims and never go through `cmd.exe` or PowerShell.
+  Rationale: Windows has no shebang lines, npm's shims are batch files, and `cmd.exe` expands `%VAR%` even inside quotes and has no backslash escaping (verified in the Windows worker MVP). Go's `os/exec` quotes arguments correctly for `CreateProcess`.
+  Date/Author: 2026-12-10, parent session.
+- Decision: on a Windows worker, `core.ManagedHarnessCacheRoot` and `core.ManagedNodeCacheRoot` read `LocalAppData` (case-insensitively) from the environment map they are passed and use the same subdirectory layout the POSIX cache uses below its root. They do not call `os.UserCacheDir()`.
+  Rationale: the callers pass an environment map on purpose (`go/internal/accounts/quota_harness.go:218`, `go/internal/harnessinstall/speech_runtime.go:136`, `harness_install.go:734, 1819, 1973`), which is how account isolation and tests point at a fresh cache; `os.UserCacheDir()` reads the process environment and would bypass that. `%LocalAppData%` is the per-user, non-roaming cache location and survives sessions, unlike a staged profile home.
+  Date/Author: 2026-12-10, parent session after advisor review.
+
+
+## Outcomes & Retrospective
+
+None yet.
+
+
+## Context and Orientation
+
+Read `AGENTS.md` at the repository root first; its rules on testing, subprocesses, Git and review apply to every step here.
+
+Mjolnir's product is the Go module under `go/`. The daemon (`mj daemon-run`, packages `go/internal/daemon` and `go/internal/controller`) runs on the user's main computer and owns session records. Each session has a worker (`mj-worker`, package `go/internal/worker`) running on the session's target computer. On a Windows target the worker executable is uploaded as `hel.exe` under `%USERPROFILE%\.local\share\hel\`. The worker starts the harness. For Claude, Codex, Muse, DSH and Mcode the harness is reached through a bridge: an npm package that speaks the Agent Client Protocol (ACP, JSON messages over the bridge's standard input and output) on one side and drives the real agent program on the other. Kimi Code and Grok speak ACP themselves.
+
+A "harness runtime policy" (`core.HarnessRuntimePolicy`, `go/internal/core/worker_launch.go:84-127`) says where the worker gets the harness: `Managed` (Mjolnir downloads pinned versions into a cache on the target), `Ambient` (the target's own bridge when present and compatible, else the managed one), or `Image` (programs baked into a container image). `workerstaging.HarnessRuntimePolicy` in `go/internal/workerstaging/worker_binary_launch.go:606-619` returns `Managed` for every SSH target except a Windows one, which gets `Ambient`, and lines 293-305 of the same file choose the Windows launch command. On Windows, `Ambient` is narrower than on POSIX: `core.WindowsAmbientLaunch` (`go/internal/core/harness_runtime.go:612-643`) gives a bare program name, and `prepareWindowsLaunch` (`go/internal/worker/worker_runtime_harness_launch.go`, after `PrepareHarnessLaunch`) looks it up on `PATH` with no version check. `PrepareHarnessLaunch` in the same file refuses `Managed` on Windows near line 157 ("managed harness installation is not yet supported on Windows workers") and sends Windows to `prepareWindowsLaunch` near line 196. `PreflightHarness` (`go/internal/workerstaging/worker_binary_harness.go:65-84`) only checks Git on a Windows target. Worker upgrade preparation skips managed preparation on Windows at `go/internal/workerstaging/worker_binary_upgrade.go:303-307` and `:479-483`.
+
+The tool-cache and build-cache steps in `PrepareHarnessLaunch` are guarded by `supportsToolCache()` (`go/internal/worker/worker_runtime.go`), which is false on Windows; the parent landed that guard (commit 604a5d68f) so that this plan can move Windows onto the common path without touching it. Leave those guards as they are.
+
+The managed installer is `go/internal/harnessinstall`. It runs on the target, inside the worker. `harnessinstall.Locate` (`harness_install.go` around lines 280-620) resolves a harness for a policy; `resolveWithEnvironment` and `resolveAtAsync` (around 297-325 and 733-855) take a lock, stage an installation into the cache, verify the manifest, pins and download checksums, publish it atomically and hand out a lease so a running harness's install is never removed. `installInto` (around 1072-1162) runs `npm ci` from the embedded lockfile (`go/internal/harnessinstall/assets/harnesses/<harness>/package.json` and `package-lock.json`) or downloads a native artifact. `installNpm` (around 1235-1288) checks that npm reports no blocked install scripts (the `allowScripts` lists in those `package.json` files). Node.js has its own download, checksum, extraction, health check and lease (around 2010-2157), described by `assets/node/runtime.json`; `runtime_manifests.go:160-208` builds the artifact URLs and archive layouts (Node as `tar.gz` with `bin/node`), and extraction handles gzip tar only (around `harness_install.go:1510` and `:2531`). `buildManagedHarness` (around 878-965) sets `CODEX_PATH`, `CLAUDE_CODE_EXECUTABLE` and `MUSE_CLI` and resolves the final command; on POSIX it starts `node_modules/.bin/<name>`, which works through the script's shebang line. `freezeNodeEntrypoints` returns early on Windows (around `worker_runtime_harness_launch.go:369`). Other POSIX assumptions in the installer that Windows must not hit: the execute-bit check (around `harness_install.go:2788-2790`), the Grok `agent` symlink (around 2657-2661), symlink rewriting (around 1163-1203) and the `bin` directory layout (around 1934 and 2319). `harness_install_windows.go` already implements the installer's file locks with `LockFileEx`, and `program_path.go` already understands `PATHEXT`.
+
+Credentials are staged separately from the harness install: the daemon builds a staged profile home and login marker (`worker_binary_launch.go` around 253, 362-407, 482-526) and the daemon is the only process that refreshes a login; session copies of a Claude login carry no refresh token. The managed launch must keep that flow unchanged.
+
+Path length matters: with a short user name the deepest installed package directory is about 157 characters before file names, staging directories and npm's cache are added. Go handles long absolute paths itself; npm and Node mostly do; measure the longest installed path in Milestone 2 and record it.
+
+The Windows test computer is `jbell@minastirith.lan`: Windows 11 x64, OpenSSH 9.5 with `cmd.exe` as its default shell, Git for Windows, and no Go or Node.js. Facts about Windows OpenSSH, `cmd.exe` and PowerShell 5.1 quoting are in `.agents/plans/native-windows-worker-mvp.md` ("Surprises & Discoveries" and "Decision Log"); that plan was written for the since-removed Rust build, but its Windows facts hold.
+
+
+## Parallel work and file ownership
+
+This plan is one of four carried out at the same time by different implementers, each in its own Git worktree: `.agents/plans/windows-worker-suspend-resume-move.md` (#1795), `.agents/plans/windows-worker-mjolnir-tools.md` (#1798 and #1796), this plan (#1792), and `.agents/plans/windows-worker-upgrade.md` (#1793).
+
+This plan owns: `go/internal/harnessinstall/**`; `go/internal/core/harness_runtime.go`; `go/internal/workerstaging/worker_binary_harness.go`; the runtime-policy and launch-command code in `go/internal/workerstaging/worker_binary_launch.go` (around lines 293-305 and 606-619); the harness preparation path in `go/internal/worker/worker_runtime_harness_launch.go` (`PrepareHarnessLaunch`, `prepareWindowsLaunch`, `freezeNodeEntrypoints`), but not the `supportsToolCache()` guards or the review-preparation section; `PrepareManagedHarness` in `go/internal/worker/worker_runtime_windows.go` and `go/internal/worker/worker_runtime_managed_harness_unix.go`; the harness check in `go/internal/controller/controller.go` (around lines 1153-1158; 1160-1167 is the managed-clone refusal, not yours); the cache-path composition in `go/internal/targets/target_storage.go` (around 441-448); and the two managed-preparation skips in `go/internal/workerstaging/worker_binary_upgrade.go` (lines 303-307 and 479-483; the rest of that file belongs to the upgrade track). Do not edit the Windows notice in `go/internal/controller/controller_worktree.go`; the tools track owns it.
+
+Ordering with the upgrade track: your Milestone 4 starts only after the upgrade track's Milestone 2 (Windows target command forms) is on `master`, and the upgrade track's Milestone 3 (turning Windows upgrade on) waits for your Milestone 4. Ask the parent for the upgrade implementer's session ID and agree on the function that builds a Windows target command running a worker subcommand. The upgrade track's Milestone 3 live run is the joint acceptance for both.
+
+Merge conflicts in shared files are resolved by whoever pushes second.
+
+
+## Plan of Work
+
+Milestone 1 makes Node.js installable on a Windows worker. Add a `windows-x86_64` entry to `go/internal/harnessinstall/assets/node/runtime.json` with target `win-x64` and the SHA-256 recorded above. Teach `runtime_manifests.go` that a Windows Node artifact is `node-v<version>-win-x64.zip` whose top directory holds `node.exe` and `node_modules\npm\bin\npm-cli.js` (there is no `bin` directory). Add zip extraction to the installer beside the existing tar extraction, with the same safety rules: reject absolute names, drive letters, `..` components and links; extract into the staging directory; publish atomically; honor cancellation. Make the Node health check and the "prepend Node to `PATH`" step use the Windows layout (the environment variable is `Path` in any letter case on Windows; reuse the existing case-insensitive handling in `go/internal/worker/worker_runtime_harness_launch.go`). Make the cache roots follow the Decision Log. Make npm run as `node.exe npm-cli.js ...` everywhere the installer runs npm, and skip the host-Node reuse on Windows. Then write Windows fixtures for the Node tests named in Surprises & Discoveries: the local HTTP server works as is; replace the shell-script npm with the test binary itself in a helper mode (a `TestMain` that, when an environment variable is set, behaves as the fake npm and exits); replace `sleep` and `ps` with a helper-mode process and Go's own process handling; serve a real zip. Add a test that the zip extractor rejects traversal, absolute names and links (a security boundary, one of the kinds `AGENTS.md` allows).
+
+Milestone 2 moves the bridge harnesses to the managed installation. In `workerstaging.HarnessRuntimePolicy`, return `Managed` for Windows SSH targets, and remove the Windows launch-command branch at `worker_binary_launch.go:293-305`. Delete `core.WindowsAmbientLaunch` and `prepareWindowsLaunch`; Windows then goes through the same `PrepareHarnessLaunch` path as POSIX, with Windows-specific code only where the platform truly differs. Remove the refusal near `worker_runtime_harness_launch.go:157`. In `buildManagedHarness`, on Windows resolve each bridge's entry script from its `package.json` `bin` field and return `node.exe` as the command with the script as the first argument; the npx fallback for Muse must not exist on Windows. Find out what each provider variable must name on Windows (`CLAUDE_CODE_EXECUTABLE`, `CODEX_PATH`, `MUSE_CLI`): read the pinned bridge sources in the installed `node_modules` to see how they start the provider (a native `.exe` from a platform package, or a `.js` file started with Node), and set the variable to what that code accepts; record the answer in Artifacts and Notes. Check that Claude Code's approved install script (`allowScripts` in `assets/harnesses/claude/package.json`) succeeds on Windows and leaves a runnable program. Make the CLI version probe start the real program instead of a POSIX `.bin` path. Keep the installer's POSIX-only steps (execute bit, symlinks, `bin` layout) off the Windows path. Rewrite `PreflightHarness` for Windows so it keeps the Git check and refuses only OpenCode, Antigravity and DSH, moving their three messages from `core.WindowsAmbientLaunch` into it. Write Windows fixtures for `TestConcurrentFirstUsePublishesOneCompleteInstall` and `TestCancellingAnInstallStopsNpmAndLeavesACacheTheNextInstallCompletes` using the helper-mode npm. Prove the result live (Validation), measure the longest installed path, and push.
+
+Milestone 3 adds the native harnesses. Add Windows entries to `assets/kimi/runtime.json`, `assets/grok/runtime.json` and `assets/muse/runtime.json` with targets and SHA-256 values taken from the upstream artifacts (download each once and hash it; Kimi's release lists digests). Extend the artifact layouts in `runtime_manifests.go`: Grok is `grok-<version>-windows-x86_64.exe.zst` (a zstd-compressed executable), native Muse is `muse-x86-windows.exe` (a plain executable), Kimi publishes `.zip` and `.tar.gz` (use the zip support from Milestone 1 or the format the Kimi path already handles). Each installed executable must end in `.exe`. Grok's `agent` symlink must not be created on Windows; find what it is for and give Windows an equivalent that is not a symlink, or show that Windows does not need it. Mcode and npm Muse are npm packages covered by Milestone 2.
+
+Milestone 4 lets worker upgrade prepare the managed harness on Windows. It starts after the upgrade track's Milestone 2 is on `master`. Implement `PrepareManagedHarness` for Windows (move the Unix implementation to a shared file if it has no POSIX dependency, otherwise add a Windows one) so the worker can prepare the pinned harness on request without starting it. Remove the two Windows skips in `worker_binary_upgrade.go` (303-307 and 479-483). Give the free-space probe in `target_storage.go` a Windows form that measures the Windows cache root, using the upgrade track's Windows command function. The upgrade track's Milestone 3 live run proves this milestone.
+
+Milestone 5 ports the Claude stripped-credentials check. `tests/e2e/claude_stripped_credentials.py` cannot simply be adapted: it imports `fcntl` (line 40), requires `unshare` or `sandbox-exec` to isolate the network and refuses other systems (lines 70-78), assumes the POSIX cache and `.bin` paths (lines 100-113), and Python must run on the computer where Claude Code runs. Find out whether `minastirith` has Python (`where python py`); if not, ask the parent before installing anything. For network isolation on Windows without administrator rights, route Claude Code through a local proxy (`HTTPS_PROXY`) that refuses the token endpoint, first checking that the pinned Claude Code honors the proxy; if it does not, propose another method to the parent. The checks to reproduce are the script's: a session login without a refresh token is never refreshed or rewritten by Claude Code; a 401 leaves the file intact; Claude Code rereads a login file the daemon replaces; and a positive control with a refresh token does refresh (issues #1490 and #1491; `AGENTS.md` "Harness pins").
+
+
+## Concrete Steps
+
+Work in your own worktree, created once from the repository root (no new branch; a detached worktree):
+
+    cd /home/jonathan/Projects/mjolnir/.mj/clones/68dca3b00a2dc2768c9e8bf23a9c0eff
+    git fetch origin
+    git worktree add --detach .mj/worktrees/win-harness origin/master
+    cd .mj/worktrees/win-harness
+
+Run every `ssh`, `scp`, `curl`, `gh` and `go test` command outside the restricted sandbox (with escalated permissions); the sandbox blocks the network and loopback sockets. If you cannot escalate, stop and report that to the parent.
+
+Fast checks on Linux, from `go/`:
+
+    scripts/go-dev build ./...
+    scripts/go-dev test ./internal/harnessinstall -run '<filter>' -count=1
+    scripts/go-dev vet ./internal/harnessinstall ./internal/worker ./internal/workerstaging ./internal/core
+    GOOS=windows go vet ./internal/harnessinstall ./internal/worker ./internal/workerstaging ./internal/core
+    GOOS=darwin go vet ./internal/harnessinstall ./internal/worker ./internal/workerstaging ./internal/core
+    gofmt -l internal/
+    mise exec -- golangci-lint run ./...
+
+Native Windows tests: there is no Go on `minastirith`, so cross-compile a package's test binary, copy it with the package's `testdata` directory, and run it there. From `go/`:
+
+    GOOS=windows GOARCH=amd64 go test -c -o bin/wintest/harnessinstall.test.exe ./internal/harnessinstall
+    ssh jbell@minastirith.lan "mkdir %TEMP%\mj-win-harness-1"
+    scp -r bin/wintest/harnessinstall.test.exe internal/harnessinstall/testdata jbell@minastirith.lan:AppData/Local/Temp/mj-win-harness-1/
+    ssh jbell@minastirith.lan "cd /d %TEMP%\mj-win-harness-1 && harnessinstall.test.exe -test.run \"<filter>\" -test.v -test.count=1"
+
+Check that the filter ran tests (Go prints `testing: warning: no tests to run` otherwise). Delete the scratch directory when done (`rmdir /s /q %TEMP%\mj-win-harness-1`). `cmd.exe` limits a command line to 8,191 characters; copy long scripts as files instead of passing them inline.
+
+A Windows worker for live tests: build the Linux `mj` and the Windows worker, and put the worker beside `mj` under the name the daemon looks for (`go/internal/workerstaging/worker_binary_binary_source.go:163-170`):
+
+    cd go
+    scripts/build.sh
+    GOOS=windows GOARCH=amd64 MJ_GO_PACKAGES=./cmd/mj-worker MJ_GO_OUTPUT="$PWD/bin/windows" scripts/build.sh
+    cp bin/windows/mj-worker.exe bin/mj-worker-x86_64-pc-windows-msvc.exe
+
+Then use an isolated daemon instance named `win-harness` for every live command, with the session shell's overrides cleared (`AGENTS.md` "Testing Guidelines"):
+
+    env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID go/bin/mj --instance win-harness doctor
+
+Add a bare SSH target for `jbell@minastirith.lan` with `os = "windows"` to that instance's `config.toml` (the target keys are in `go/internal/core/config_targets.go`; `.agents/plans/native-windows-worker-mvp.md` Milestone 4 shows the target used before). Use the user's real profile names for Claude and Codex in the isolated instance; never create a second profile name that points at an existing login. Stop the daemon when done (`... mj --instance win-harness daemon stop`) and confirm its process exited.
+
+Other tracks use the same Windows computer at the same time with their own instance names. The shared worker store under `%USERPROFILE%\.local\share\hel` belongs to all of them; never delete anything there by hand; remove your sessions with `mj destroy`. The managed cache under `%LocalAppData%` is shared too; to test a first download, give the test its own `LocalAppData` in the environment map instead of deleting the shared cache. Never install Node.js, a bridge or a harness on `minastirith`'s `PATH`: the other tracks rely on there being none.
+
+Commit each milestone in the worktree when its checks pass, then call `request_review` for the worktree root. Fix findings you agree are real. If you believe a finding should be declined, send the parent your reason and wait for its decision before calling `override_review`. After a clean review, push with `git push origin HEAD:master`. If the push is rejected, run `git fetch origin && git merge origin/master`. A merge without conflicts may be pushed after you rebuild and rerun your focused tests; a merge in which you resolved conflicts or edited anything needs `request_review` again before the push hook accepts it. Never rebase and never skip hooks. After a push that changes Windows code, dispatch the native lane for your packages: `gh workflow run go-windows.yml --ref master -f isolate="./internal/harnessinstall ./internal/worker"`. If three review rounds in a row are not clean, stop and report to the parent; do not request a fourth. Update this plan's living sections in the same commits as the work they describe.
+
+Interface text: refusal and notice strings the daemon writes stay plain English strings for now (daemon-written text is not yet translated; `.agents/plans/interface-languages.md` Milestone 6). Anything you add to the TUI, CLI or web viewer must use `l10n` as `AGENTS.md` "Interface text" describes, with every catalog filled in the same commit.
+
+
+## Validation and Acceptance
+
+Milestone 1 is accepted when the Windows fixtures of the three Node tests pass natively on `minastirith`, and the new zip-rejection test fails before the rejection code exists and passes after.
+
+Milestone 2 is accepted with this live run in the `win-harness` instance against `minastirith`, which has no Node.js and no `claude`, `codex` or bridge programs on `PATH` (check with `where node claude claude-agent-acp codex-acp`; each must print "Could not find files"): create a Claude session in a scratch Git repository on the Windows target, send "Reply with the word WINDOWS-MANAGED-OK", and see that reply; the worker's log shows `node.exe` and the bridge script under `%LocalAppData%`; repeat with a Codex profile; create a second Claude session and see that no download happens (the log reports a cache hit). The Windows fixtures of the concurrent-first-use and cancellation tests pass natively, and the longest installed path is recorded.
+
+Milestone 3 is accepted when a Kimi session and a Grok session each answer a prompt on `minastirith` from the managed artifacts, and a Windows fixture of `TestDirectKimiArtifactInstallsThePinnedExecutable` passes natively.
+
+Milestone 4 is accepted by the upgrade track's Milestone 3 live run: an idle Windows session's worker is replaced and the managed harness is prepared before the old worker stops, with no download after the swap.
+
+Milestone 5 is accepted when the ported stripped-credentials check passes against the managed Claude Code on `minastirith`, including the positive control, and `rg -n "WindowsAmbientLaunch|HarnessRuntimePolicyAmbient" go/internal` shows no Windows-specific use left.
+
+
+## Idempotence and Recovery
+
+The installer is designed to be rerun: a failed or cancelled install leaves no published entry, and the next run completes it. Live tests create sessions in the isolated instance only; destroy them with `mj --instance win-harness destroy <id>` and stop the daemon. Scratch directories on `minastirith` are uniquely named under `%TEMP%` and can be deleted at any time. Never edit the user's default instance or its live profiles.
+
+
+## Artifacts and Notes
+
+Record here the provider-variable values chosen in Milestone 2, the longest installed path, the Windows artifact SHA-256 values used in Milestone 3, the network-isolation method of Milestone 5, and short transcripts of the live acceptance runs.
+
+
+## Interfaces and Dependencies
+
+At the end of this plan, `core.WindowsAmbientLaunch` and `worker.prepareWindowsLaunch` no longer exist, `workerstaging.HarnessRuntimePolicy` returns `core.HarnessRuntimePolicyManaged` for every SSH bare target, `worker.PrepareHarnessLaunch` has no Windows refusal, `worker.PrepareManagedHarness` works on Windows, and `go/internal/harnessinstall/assets/{node,kimi,grok,muse}/runtime.json` have Windows x64 entries. The upgrade track (#1793) provides the Windows target command function used by Milestone 4. No new Go package is created.
+
+
+Revision note (2026-12-10, first version): written by the parent session from the Track C reconnaissance and the parent's artifact checks.
+
+Revision note (2026-12-10, second version): folded in the MJ Advisor review. Marked this plan as the critical path and told the implementer never to install anything on the test computer's `PATH`; added the host-Node rule; replaced `os.UserCacheDir()` with `LocalAppData` from the passed environment; dropped Windows ARM64; listed the installer's POSIX assumptions and the path-length concern; stated that the named tests need Windows fixtures and how to fake npm; split upgrade preparation into its own milestone with the un-stub, both skips and the space probe, ordered after the upgrade track's Milestone 2; made the stripped-credentials work a port with a network-isolation step; corrected the `controller.go` range; handed the Windows notice to the tools track; added the darwin vet and lint checks, the re-review rule for conflict merges, and the interface-text rule.
