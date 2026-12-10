@@ -7,6 +7,13 @@
         ]
       }
     },
+    "decision option": {
+      "Recommended": {
+        "in": [
+          "web/src/features/notifications/DecisionCardItem.tsx"
+        ]
+      }
+    },
     "file list": {
       "None": {
         "in": [
@@ -36,12 +43,20 @@
       },
       "Failed": {
         "in": [
-          "web/src/features/dashboard/SessionCard.tsx"
+          "web/src/features/dashboard/SessionCard.tsx",
+          "web/src/features/notifications/notificationsLogic.ts"
         ]
       },
       "Live": {
         "in": [
           "web/src/features/dashboard/SessionCard.tsx"
+        ]
+      }
+    },
+    "show message": {
+      "Read": {
+        "in": [
+          "web/src/features/notifications/NotificationItem.tsx"
         ]
       }
     },
@@ -95,6 +110,18 @@
       ],
       "other": "%d CPUs and %s GiB RAM"
     },
+    "%d awaiting you": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ],
+      "other": "%d awaiting you"
+    },
+    "%d decision": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ],
+      "other": "%d decisions"
+    },
     "%d keep-dir entry (%s)": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -112,6 +139,12 @@
         "web/src/features/move/MoveView.tsx"
       ],
       "other": "%d nested repositories"
+    },
+    "%d other item needs you.": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ],
+      "other": "%d other items need you."
     },
     "%d queued": {
       "in": [
@@ -175,7 +208,8 @@
     },
     "%dd ago": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/SuspendDialog.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
       ],
       "other": "%dd ago"
     },
@@ -186,7 +220,8 @@
     },
     "%dh ago": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/SuspendDialog.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
       ],
       "other": "%dh ago"
     },
@@ -207,7 +242,8 @@
     },
     "%dm ago": {
       "in": [
-        "web/src/features/lifecycle/SuspendDialog.tsx"
+        "web/src/features/lifecycle/SuspendDialog.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
       ],
       "other": "%dm ago"
     },
@@ -312,6 +348,16 @@
         "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
+    "Activity": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Activity (%d)": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
     "Add mount": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -320,6 +366,11 @@
     "After the destination is provisioned": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "All caught up": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "All workspaces": {
@@ -351,6 +402,11 @@
     "Attachments": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Attention": {
+      "in": [
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Back": {
@@ -545,6 +601,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Confirm selection": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
     "Confirming interrupts the active turn and checkpoints the session.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -673,6 +734,11 @@
         "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
+    "Could not load the question: %s": {
+      "in": [
+        "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
     "Could not load the translation: %s": {
       "in": [
         "web/src/App.tsx"
@@ -681,6 +747,11 @@
     "Could not load this session: %s": {
       "in": [
         "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Could not read the message: %s": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Could not restart %s: %s": {
@@ -701,6 +772,26 @@
     "Could not transcribe the recording: %s": {
       "in": [
         "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "Decision": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Decision navigation": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Decisions": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Decisions (%d)": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Delivery may already have occurred; retrying can deliver it twice.": {
@@ -792,7 +883,8 @@
     },
     "Dismiss": {
       "in": [
-        "web/src/components/shell/ToastContainer.tsx"
+        "web/src/components/shell/ToastContainer.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
     "Dismiss error": {
@@ -826,6 +918,11 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Elicitation": {
+      "in": [
+        "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
     "Enable plan mode": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -834,6 +931,21 @@
     "Enable the oracle tool": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "End AFK": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "End AFK: questions go to you again.": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Ending AFK…": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Enter both CPUs and memory, or leave both empty for the target default.": {
@@ -938,9 +1050,44 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Form waiting": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
     "From %s / %s to %s / %s.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Go AFK": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Go AFK: %s": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Going AFK…": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Hide": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Hide form message": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Hide full message": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "History": {
@@ -986,7 +1133,10 @@
     },
     "Idle": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "If environment cleanup fails, the session is still removed and a warning reports any resources that may remain. This cannot be undone.": {
@@ -1001,12 +1151,14 @@
     },
     "Important": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Important update": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "In place: only the harness and profile are replaced. The environment and workspace stay.": {
@@ -1092,6 +1244,16 @@
         "web/src/App.tsx"
       ]
     },
+    "Loading message…": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Loading question…": {
+      "in": [
+        "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
     "Loading session details…": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -1142,6 +1304,11 @@
     "Message": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Message not available.": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Message the agent…": {
@@ -1234,7 +1401,8 @@
     },
     "Needs input": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Needs recovery": {
@@ -1251,6 +1419,11 @@
       "in": [
         "web/src/components/shell/routeMeta.ts",
         "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Next ›": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "No additional directories are attached.": {
@@ -1271,6 +1444,11 @@
     "No container sizing recorded.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "No decisions waiting": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "No microphone was found.": {
@@ -1318,6 +1496,16 @@
         "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
       ]
     },
+    "Nothing is waiting for you. Start a new session or check on a workspace.": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Nothing needs you right now.": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
     "Notices": {
       "in": [
         "web/src/components/shell/ToastContainer.tsx",
@@ -1339,14 +1527,32 @@
         "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
+    "Open Session ↗": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Open Workspaces": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
     "Open conversation": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Open menu": {
       "in": [
         "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Operator away is on. New questions are skipped once so the agent can keep moving; they still wait here for you.": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Options": {
@@ -1412,7 +1618,13 @@
     "Priority": {
       "in": [
         "web/src/components/shell/NavContent.tsx",
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Priority views": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Priority, %d needs attention": {
@@ -1453,12 +1665,18 @@
     },
     "Question waiting": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx"
       ]
     },
     "Queue choice locked to %s: the previous destination already admitted it.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Quick Reply": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
     "Quota": {
@@ -1556,12 +1774,21 @@
     "Resume": {
       "in": [
         "web/src/components/shell/routeMeta.ts",
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
     "Resume session": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Resume the session to answer.": {
+      "in": [
+        "web/src/features/notifications/InlineElicitationCard.tsx"
       ]
     },
     "Resuming": {
@@ -1579,9 +1806,30 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Retry": {
+      "in": [
+        "web/src/features/notifications/InlineElicitationCard.tsx",
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
     "Retry queued prompt": {
       "in": [
         "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Review check-in": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Review check-in · Round %d": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Review findings": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Reviewers": {
@@ -1623,7 +1871,8 @@
     },
     "Send": {
       "in": [
-        "web/src/features/conversation/Composer.tsx"
+        "web/src/features/conversation/Composer.tsx",
+        "web/src/features/notifications/DecisionCardItem.tsx"
       ]
     },
     "Session": {
@@ -1696,6 +1945,16 @@
     "Shell commands cannot carry attachments.": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Show form message": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Show full message": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Sign out": {
@@ -1828,7 +2087,14 @@
     },
     "Suspended": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Suspended — resume to answer": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx"
       ]
     },
     "Suspending": {
@@ -1948,9 +2214,19 @@
         "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
+    "This question is no longer waiting.": {
+      "in": [
+        "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
     "This screen could not load.": {
       "in": [
         "web/src/components/shell/RouteOutlet.tsx"
+      ]
+    },
+    "This session cannot be answered here.": {
+      "in": [
+        "web/src/features/notifications/InlineElicitationCard.tsx"
       ]
     },
     "This session cannot take messages.": {
@@ -1961,6 +2237,11 @@
     "This session cannot take prompts right now.": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "This session failed and may need a retry.": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "This session is no longer available, so the action cannot be prepared.": {
@@ -1976,6 +2257,11 @@
     "This session is transitioning…": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "This session needs a person.": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "This target allows at most %d CPU per container.": {
@@ -2034,9 +2320,19 @@
         "web/src/features/auth/LoginView.tsx"
       ]
     },
+    "Unreachable": {
+      "in": [
+        "web/src/features/notifications/notificationsLogic.ts"
+      ]
+    },
     "Untracked stashes": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Updated %s": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Upgrade container": {
@@ -2060,6 +2356,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "View Activity (%d)": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
     "Wait for every attachment to finish uploading.": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -2067,7 +2368,8 @@
     },
     "Waiting for your input": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "When the workspace can be retained, applying changed settings requires replacing the container. Otherwise the settings apply the next time a new environment is created.": {
@@ -2078,6 +2380,11 @@
     "When this session delegates work, its children appear here.": {
       "in": [
         "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "While you are away, an agent that asks a question or needs permission is told that you are away and asked to do other useful work first. If it asks the same thing again, the request waits for you.": {
+      "in": [
+        "web/src/features/notifications/operatorPresence.ts"
       ]
     },
     "Working": {
@@ -2128,6 +2435,11 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "just now": {
+      "in": [
+        "web/src/features/notifications/notificationsLogic.ts"
+      ]
+    },
     "relative keep path to skip": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -2146,6 +2458,18 @@
     "unauthorized": {
       "in": [
         "web/src/api/client.ts"
+      ]
+    },
+    "‹ Previous": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "● working": {
+      "in": [
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/InlineElicitationCard.tsx",
+        "web/src/features/notifications/NotificationsView.tsx"
       ]
     }
   }

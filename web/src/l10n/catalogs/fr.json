@@ -3,6 +3,9 @@
     "current workspace": {
       "Current": "Actuel"
     },
+    "decision option": {
+      "Recommended": "Recommandée"
+    },
     "file list": {
       "None": "Aucun"
     },
@@ -16,6 +19,9 @@
       "Closed": "Fermée",
       "Failed": "En échec",
       "Live": "Active"
+    },
+    "show message": {
+      "Read": "Lire"
     },
     "sign in": {
       "Enter": "Valider"
@@ -40,6 +46,14 @@
       "one": "%d CPU et %s GiB de RAM",
       "other": "%d CPU et %s GiB de RAM"
     },
+    "%d awaiting you": {
+      "one": "%d vous attend",
+      "other": "%d vous attendent"
+    },
+    "%d decision": {
+      "one": "%d décision",
+      "other": "%d décisions"
+    },
     "%d keep-dir entry (%s)": {
       "one": "%d entrée du répertoire de conservation (%s)",
       "other": "%d entrées du répertoire de conservation (%s)"
@@ -51,6 +65,10 @@
     "%d nested repository": {
       "one": "%d dépôt imbriqué",
       "other": "%d dépôts imbriqués"
+    },
+    "%d other item needs you.": {
+      "one": "%d autre élément vous attend.",
+      "other": "%d autres éléments vous attendent."
     },
     "%d queued": {
       "one": "%d en attente",
@@ -131,14 +149,18 @@
     "A turn was running when this check ran. Select \"Interrupt active work\" below to stop active work, or leave it unchecked to suspend only if idle.": "Un tour était en cours lors de cette vérification. Cochez « Interrompre le travail en cours » ci-dessous pour arrêter le travail en cours, ou laissez la case décochée pour ne suspendre que si la session est inactive.",
     "Access": "Accès",
     "Actions for %s": "Actions pour %s",
+    "Activity": "Activité",
+    "Activity (%d)": "Activité (%d)",
     "Add mount": "Ajouter un montage",
     "After the destination is provisioned": "Après le provisionnement de la destination",
+    "All caught up": "Tout est à jour",
     "All workspaces": "Tous les espaces de travail",
     "Apply queued": "Appliquer la file d'attente",
     "Attach file": "Joindre un fichier",
     "Attach image": "Joindre une image",
     "Attached directories": "Répertoires attachés",
     "Attachments": "Pièces jointes",
+    "Attention": "Attention",
     "Back": "Retour",
     "Back to %s": "Retour à %s",
     "Back to settings": "Retour aux paramètres",
@@ -179,6 +201,7 @@
     "Code": "Code",
     "Commands": "Commandes",
     "Confirm move": "Confirmer le déplacement",
+    "Confirm selection": "Confirmer la sélection",
     "Confirming interrupts the active turn and checkpoints the session.": "Confirmer interrompt le tour en cours et crée un point de contrôle de la session.",
     "Connection connecting": "Connexion en cours",
     "Connection idle": "Connexion inactive",
@@ -207,12 +230,18 @@
     "Could not load Mjolnir: %s": "Impossible de charger Mjolnir : %s",
     "Could not load prompt history: %s": "Impossible de charger l'historique des prompts : %s",
     "Could not load the parent session: %s": "Impossible de charger la session parente : %s",
+    "Could not load the question: %s": "Impossible de charger la question : %s",
     "Could not load the translation: %s": "Impossible de charger la traduction : %s",
     "Could not load this session: %s": "Impossible de charger cette session : %s",
+    "Could not read the message: %s": "Impossible de lire le message : %s",
     "Could not restart %s: %s": "Impossible de redémarrer %s : %s",
     "Could not sign out: %s": "Impossible de se déconnecter : %s",
     "Could not start recording: %s": "Impossible de démarrer l'enregistrement : %s",
     "Could not transcribe the recording: %s": "Impossible de transcrire l'enregistrement : %s",
+    "Decision": "Décision",
+    "Decision navigation": "Navigation entre les décisions",
+    "Decisions": "Décisions",
+    "Decisions (%d)": "Décisions (%d)",
     "Delivery may already have occurred; retrying can deliver it twice.": "Le prompt a peut-être déjà été remis ; réessayer peut le remettre deux fois.",
     "Destination": "Destination",
     "Destination checks": "Vérifications de la destination",
@@ -240,8 +269,12 @@
       "other": "EC2 : %s (%d vCPU · %s GiB de RAM)"
     },
     "Effort": "Effort",
+    "Elicitation": "Question",
     "Enable plan mode": "Activer le mode plan",
     "Enable the oracle tool": "Activer l'outil oracle",
+    "End AFK": "Mettre fin à l'absence",
+    "End AFK: questions go to you again.": "Mettre fin à l'absence : les questions vous parviennent de nouveau.",
+    "Ending AFK…": "Fin de l'absence…",
     "Enter both CPUs and memory, or leave both empty for the target default.": "Saisissez à la fois les CPU et la mémoire, ou laissez les deux vides pour utiliser la valeur par défaut de la cible.",
     "Enter the six-digit code shown by %s or in the dashboard’s Web viewer dialog.": "Saisissez le code à six chiffres affiché par %s ou dans la fenêtre Visionneuse web du tableau de bord.",
     "Estimated transfer: %d bytes of session state, %d bytes of keep directory, %d bytes of Git delta.": "Transfert estimé : %d octets d'état de session, %d octets du répertoire de conservation, %d octets de delta Git.",
@@ -268,7 +301,14 @@
     "Existing checkpoint, verified.": "Point de contrôle existant, vérifié.",
     "Files": "Fichiers",
     "Fix: %s": "Solution : %s",
+    "Form waiting": "Formulaire en attente",
     "From %s / %s to %s / %s.": "De %s / %s vers %s / %s.",
+    "Go AFK": "S'absenter",
+    "Go AFK: %s": "S'absenter : %s",
+    "Going AFK…": "Passage en absence…",
+    "Hide": "Masquer",
+    "Hide form message": "Masquer le message du formulaire",
+    "Hide full message": "Masquer le message complet",
     "History": "Historique",
     "Host limit: %d CPU and %s RAM per container.": {
       "one": "Limite de l'hôte : %d CPU et %s de RAM par conteneur.",
@@ -301,6 +341,8 @@
     "Live sub-agents are stopped before the source closes. The session is told which when it resumes.": "Les sous-agents actifs sont arrêtés avant la fermeture de la source. La session apprend lesquels à sa reprise.",
     "Loading": "Chargement",
     "Loading Mjolnir…": "Chargement de Mjolnir…",
+    "Loading message…": "Chargement du message…",
+    "Loading question…": "Chargement de la question…",
     "Loading session details…": "Chargement des détails de la session…",
     "Loading sessions…": "Chargement des sessions…",
     "Loading session…": "Chargement de la session…",
@@ -311,6 +353,7 @@
     "Memory must be a positive number of GiB.": "La mémoire doit être un nombre positif de GiB.",
     "Memory must be at least %s GiB.": "La mémoire doit être d'au moins %s GiB.",
     "Message": "Message",
+    "Message not available.": "Message indisponible.",
     "Message the agent…": "Message pour l'agent…",
     "Microphone access was refused. Allow it for this app in your system or browser settings, then try again.": "L'accès au microphone a été refusé. Autorisez-le pour cette application dans les paramètres de votre système ou de votre navigateur, puis réessayez.",
     "Mjolnir is upgrading. Your requests will go through when it is back.": "Mjolnir est en cours de mise à niveau. Vos demandes seront transmises dès son retour.",
@@ -332,10 +375,12 @@
     "Needs recovery": "Récupération nécessaire",
     "Nested repositories": "Dépôts imbriqués",
     "New session": "Nouvelle session",
+    "Next ›": "Suivante ›",
     "No additional directories are attached.": "Aucun répertoire supplémentaire n'est attaché.",
     "No compatible targets": "Aucune cible compatible",
     "No container engine was found on this computer. Install Podman or Docker to run sessions in a container here; its runtime is then listed.": "Aucun moteur de conteneurs n'a été trouvé sur cet ordinateur. Installez Podman ou Docker pour exécuter ici des sessions dans un conteneur ; son environnement d'exécution apparaîtra alors dans la liste.",
     "No container sizing recorded.": "Aucun dimensionnement de conteneur n'est enregistré.",
+    "No decisions waiting": "Aucune décision en attente",
     "No microphone was found.": "Aucun microphone n'a été trouvé.",
     "No paths reported.": "Aucun chemin signalé.",
     "No profiles configured": "Aucun profil configuré",
@@ -345,12 +390,17 @@
     "No sessions here yet": "Aucune session ici pour l'instant",
     "No sub-agents yet": "Aucun sous-agent pour l'instant",
     "No workspaces are available.": "Aucun espace de travail n'est disponible.",
+    "Nothing is waiting for you. Start a new session or check on a workspace.": "Rien ne vous attend. Démarrez une nouvelle session ou jetez un œil à un espace de travail.",
+    "Nothing needs you right now.": "Rien ne vous attend pour l'instant.",
     "Notices": "Avis",
     "Offline. Showing the last state received.": "Hors ligne. Affichage du dernier état reçu.",
     "Older prompts are not shown.": "Les prompts plus anciens ne sont pas affichés.",
     "Open": "Ouvrir",
+    "Open Session ↗": "Ouvrir la session ↗",
+    "Open Workspaces": "Ouvrir les espaces de travail",
     "Open conversation": "Ouvrir la conversation",
     "Open menu": "Ouvrir le menu",
+    "Operator away is on. New questions are skipped once so the agent can keep moving; they still wait here for you.": "L'absence de l'opérateur est activée. Les nouvelles questions sont ignorées une fois pour que l'agent puisse avancer ; elles vous attendent toujours ici.",
     "Options": "Options",
     "Oracle effort": "Effort de l'oracle",
     "Oracle model": "Modèle de l'oracle",
@@ -364,6 +414,7 @@
     "Previous move %s.": "Déplacement précédent : %s.",
     "Previous move %s: %s": "Déplacement précédent : %s : %s",
     "Priority": "Priorité",
+    "Priority views": "Vues de Priorité",
     "Priority, %d needs attention": {
       "one": "Priorité, %d demande votre attention",
       "other": "Priorité, %d demandent votre attention"
@@ -376,6 +427,7 @@
     "Provider unavailable · retrying in %s": "Fournisseur indisponible · nouvel essai dans %s",
     "Question waiting": "Question en attente",
     "Queue choice locked to %s: the previous destination already admitted it.": "Choix de file d'attente verrouillé sur %s : la destination précédente l'a déjà admis.",
+    "Quick Reply": "Réponse rapide",
     "Quota": "Quota",
     "Quota limit · reset time unknown": "Limite de quota · heure de réinitialisation inconnue",
     "Quota limit · resumes %s": "Limite de quota · reprise le %s",
@@ -396,10 +448,15 @@
     "Restart agent": "Redémarrer l'agent",
     "Resume": "Reprendre",
     "Resume session": "Reprendre la session",
+    "Resume the session to answer.": "Reprenez la session pour répondre.",
     "Resuming": "Reprise",
     "Retained mounts": "Montages conservés",
     "Retained mounts: %s": "Montages conservés : %s",
+    "Retry": "Réessayer",
     "Retry queued prompt": "Réessayer le prompt en file d'attente",
+    "Review check-in": "Point d'étape de relecture",
+    "Review check-in · Round %d": "Point d'étape de relecture · cycle %d",
+    "Review findings": "Constats de relecture",
     "Reviewers": "Relecteurs",
     "Reviewing": "Relecture en cours",
     "Run queued work after the destination is ready": "Exécuter le travail en file d'attente une fois la destination prête",
@@ -422,6 +479,8 @@
     "Shell commands are not available in this session right now.": "Les commandes shell ne sont pas disponibles dans cette session pour le moment.",
     "Shell commands are unavailable": "Commandes shell indisponibles",
     "Shell commands cannot carry attachments.": "Les commandes shell ne peuvent pas avoir de pièces jointes.",
+    "Show form message": "Afficher le message du formulaire",
+    "Show full message": "Afficher le message complet",
     "Sign out": "Se déconnecter",
     "Skip": "Ignorer",
     "Skip large .mj/keep paths that the destination should not copy. Changing this list prepares the move again.": "Ignorer les gros chemins de .mj/keep que la destination ne doit pas copier. Modifier cette liste prépare à nouveau le déplacement.",
@@ -448,6 +507,7 @@
     "Suspend with history only": "Suspendre avec l'historique seulement",
     "Suspend without a checkpoint": "Suspendre sans point de contrôle",
     "Suspended": "Suspendue",
+    "Suspended — resume to answer": "Suspendue — reprenez-la pour répondre",
     "Suspending": "Suspension",
     "Suspending also suspends %d child with their own environment and drops their untracked files.": {
       "one": "La suspension suspend aussi %d session enfant disposant de son propre environnement et abandonne ses fichiers non suivis.",
@@ -474,12 +534,16 @@
     "Theme": "Thème",
     "This daemon is too old for dictation. Update Mjolnir on its machine.": "Ce démon est trop ancien pour la dictée. Mettez à niveau Mjolnir sur sa machine.",
     "This parent session is no longer available.": "Cette session parente n'est plus disponible.",
+    "This question is no longer waiting.": "Cette question n'est plus en attente.",
     "This screen could not load.": "Cet écran n'a pas pu se charger.",
+    "This session cannot be answered here.": "Impossible de répondre à cette session ici.",
     "This session cannot take messages.": "Cette session ne peut pas recevoir de messages.",
     "This session cannot take prompts right now.": "Cette session ne peut pas recevoir de prompts pour le moment.",
+    "This session failed and may need a retry.": "Cette session a échoué et devra peut-être être relancée.",
     "This session is no longer available, so the action cannot be prepared.": "Cette session n'est plus disponible, l'action ne peut donc pas être préparée.",
     "This session is not live.": "Cette session n'est pas active.",
     "This session is transitioning…": "Cette session change d'état…",
+    "This session needs a person.": "Cette session a besoin d'une personne.",
     "This target allows at most %d CPU per container.": {
       "one": "Cette cible autorise au plus %d CPU par conteneur.",
       "other": "Cette cible autorise au plus %d CPU par conteneur."
@@ -494,15 +558,19 @@
     "Type the command after “!”.": "Tapez la commande après « ! ».",
     "Unconfirmed": "Non confirmé",
     "Unlock Mjolnir": "Déverrouiller Mjolnir",
+    "Unreachable": "Injoignable",
     "Untracked stashes": "Stashes non suivis",
+    "Updated %s": "Mis à jour %s",
     "Upgrade container": "Mettre à niveau le conteneur",
     "Uploading": "Téléversement en cours",
     "Usage Dashboard": "Tableau de bord d'utilisation",
     "Use the destination's default resource sizing": "Utiliser le dimensionnement des ressources par défaut de la destination",
+    "View Activity (%d)": "Voir l'activité (%d)",
     "Wait for every attachment to finish uploading.": "Attendez la fin du téléversement de toutes les pièces jointes.",
     "Waiting for your input": "En attente de votre réponse",
     "When the workspace can be retained, applying changed settings requires replacing the container. Otherwise the settings apply the next time a new environment is created.": "Lorsque l'espace de travail peut être conservé, appliquer les paramètres modifiés exige de remplacer le conteneur. Sinon, les paramètres s'appliquent à la prochaine création d'un environnement.",
     "When this session delegates work, its children appear here.": "Quand cette session délègue du travail, ses sessions enfants apparaissent ici.",
+    "While you are away, an agent that asks a question or needs permission is told that you are away and asked to do other useful work first. If it asks the same thing again, the request waits for you.": "Pendant votre absence, un agent qui pose une question ou demande une autorisation apprend que vous êtes absent et est invité à faire d'abord un autre travail utile. S'il redemande la même chose, la demande vous attend.",
     "Working": "Au travail",
     "Workspace": "Espace de travail",
     "Workspaces": "Espaces de travail",
@@ -515,10 +583,13 @@
     "code": "code",
     "destination default": "valeur par défaut de la destination",
     "failed": "a échoué",
+    "just now": "à l'instant",
     "relative keep path to skip": "chemin relatif de .mj/keep à ignorer",
     "stash %s (%s)": "stash %s (%s)",
     "the clipboard is not available in this browser context": "le presse-papiers n'est pas disponible dans ce contexte du navigateur",
-    "unauthorized": "non autorisé"
+    "unauthorized": "non autorisé",
+    "‹ Previous": "‹ Précédente",
+    "● working": "● au travail"
   },
   "name": "Français"
 }
