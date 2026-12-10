@@ -2408,6 +2408,9 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		switch child.progress.Report.(type) {
 		case core.ReportStatePending, core.ReportStateHeld:
 			reconciledChildren.memory[id] = struct{}{}
+		case core.ReportStateDelivered, core.ReportStateFallback:
+			// A delivered or fallen-back report is settled: it rests on
+			// the stored handback and last turn, which the counters cover.
 		}
 		if child.progress.memoryDependent {
 			reconciledChildren.memory[id] = struct{}{}
