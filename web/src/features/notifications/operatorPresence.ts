@@ -7,11 +7,15 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import type { SnapshotMetadata } from '../../api/types';
+import { t } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 
 /** What AFK does, worded as the terminal dashboard's AFK dialog words it. */
-export const AFK_EXPLANATION =
-  'While you are away, an agent that asks a question or needs permission is told that you are away and asked to do other useful work first. If it asks the same thing again, the request waits for you.';
+export function afkExplanation(): string {
+  return t(
+    'While you are away, an agent that asks a question or needs permission is told that you are away and asked to do other useful work first. If it asks the same thing again, the request waits for you.',
+  );
+}
 
 interface PresenceRequest {
   away: boolean;

@@ -12,10 +12,11 @@ import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore, visibleOlderItems } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
+import { t, tf } from '@/l10n';
 import { ATTENTION_LABEL, configValue, projectOf, targetKind } from './model';
 import { SessionMenuButton } from './SessionMenu';
 import { useDesktop } from './store';
-import { AttentionGlyph, Button, Chip, IconButton, TargetIcon } from './ui';
+import { AttentionGlyph, Button, Chip, IconButton, TargetIcon, withElements } from './ui';
 
 function Centered({ children }: { children: ReactNode }) {
   return <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-center text-muted">{children}</div>;
@@ -28,7 +29,7 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
         <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
         <span className="min-w-0 flex-1 break-words">{message}</span>
       </p>
-      <div className="mt-2"><Button onClick={onRetry}><RefreshCw size={13} aria-hidden /> Try again</Button></div>
+      <div className="mt-2"><Button onClick={onRetry}><RefreshCw size={13} aria-hidden /> {t('Try again')}</Button></div>
     </div>
   );
 }
@@ -36,15 +37,15 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
 function notLiveMessage(session: ViewerSession): string {
   switch (session.lifecycle) {
     case 'suspended':
-      return 'This session is suspended.';
+      return t('This session is suspended.');
     case 'starting':
-      return 'This session is starting. The conversation appears once it is live.';
+      return t('This session is starting. The conversation appears once it is live.');
     case 'suspending':
-      return 'This session is suspending. Its conversation is paused.';
+      return t('This session is suspending. Its conversation is paused.');
     case 'failed':
-      return session.launch_error || 'This session failed to launch.';
+      return session.launch_error || t('This session failed to launch.');
     default:
-      return 'This session is not accepting messages right now.';
+      return t('This session is not accepting messages right now.');
   }
 }
 
@@ -52,7 +53,7 @@ function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split'
   const meta = useSessionStore(state => state.meta);
   const { set, closeSplit, focus } = useDesktop.getState();
   const transition = session.verdict.transition;
-  const status = transition ? transition : session.lifecycle === 'suspended' ? 'suspended' : ATTENTION_LABEL[session.attention];
+  const status = transition ? transition : session.lifecycle === 'suspended' ? t('Suspended') : ATTENTION_LABEL[session.attention]();
   const kids = (session.subagent_session_ids?.length ?? 0) + (session.reviewer_session_ids?.length ?? 0) +
     (session.detail === false ? 0 : session.native_subagents?.length ?? 0);
   const branch = session.detail === false ? undefined : session.branch;
@@ -71,24 +72,24 @@ function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split'
         <div className="flex shrink-0 items-center gap-1">
           {resumable && (
             <Button primary onClick={() => useUiStore.getState().navigate({ name: 'resume', workspaceId: session.workspace_id ?? '', sessionId: session.id })}>
-              <Play size={13} aria-hidden /> Resume
+              <Play size={13} aria-hidden /> {t('Resume')}
             </Button>
           )}
-          <IconButton title="Changes" onClick={() => showPanel('changes')}><FileDiff size={15} /></IconButton>
-          <IconButton title="Review" onClick={() => showPanel('review')}><Eye size={15} /></IconButton>
-          {kids > 0 && <IconButton title={`Sub-agents and reviewers (${kids})`} onClick={() => showPanel('agents')}><Bot size={15} /></IconButton>}
+          <IconButton title={t('Changes')} onClick={() => showPanel('changes')}><FileDiff size={15} /></IconButton>
+          <IconButton title={t('Review')} onClick={() => showPanel('review')}><Eye size={15} /></IconButton>
+          {kids > 0 && <IconButton title={tf('Sub-agents and reviewers (%d)', kids)} onClick={() => showPanel('agents')}><Bot size={15} /></IconButton>}
           <SessionMenuButton sessionId={session.id} from="header" size={15} className="inline-flex size-7 shrink-0 items-center justify-center rounded hover:bg-raised" />
-          {pane === 'split' && <IconButton title="Close this pane" onClick={closeSplit}><X size={15} /></IconButton>}
+          {pane === 'split' && <IconButton title={t('Close this pane')} onClick={closeSplit}><X size={15} /></IconButton>}
         </div>
       </div>
       <div className="flex items-center gap-1.5 overflow-hidden">
-        <Chip title="Project">{projectOf(session)}</Chip>
-        <Chip title="Target the session runs on"><TargetIcon kind={targetKind(meta, session.target_id)} />{session.target_id}</Chip>
-        {branch && <Chip title="Branch"><GitBranch size={11} aria-hidden />{branch}</Chip>}
-        {model && <Chip title="Model">{model}</Chip>}
-        <Chip title="Profile (subscription)">{session.profile_id}</Chip>
-        {session.verdict.review_working && <Chip tone="accent">review running</Chip>}
-        {session.detail !== false && session.plan_mode_active && <Chip tone="warn">plan mode</Chip>}
+        <Chip title={t('Project')}>{projectOf(session)}</Chip>
+        <Chip title={t('Target the session runs on')}><TargetIcon kind={targetKind(meta, session.target_id)} />{session.target_id}</Chip>
+        {branch && <Chip title={t('Branch')}><GitBranch size={11} aria-hidden />{branch}</Chip>}
+        {model && <Chip title={t('Model')}>{model}</Chip>}
+        <Chip title={t('Profile (subscription)')}>{session.profile_id}</Chip>
+        {session.verdict.review_working && <Chip tone="accent">{t('review running')}</Chip>}
+        {session.detail !== false && session.plan_mode_active && <Chip tone="warn">{t('plan mode')}</Chip>}
       </div>
     </header>
   );
@@ -139,26 +140,26 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     </Centered>
   );
   if (!session) {
-    body = <Centered><p>This session no longer exists.</p></Centered>;
+    body = <Centered><p>{t('This session no longer exists.')}</p></Centered>;
   } else if (isSummaryRow(session)) {
-    body = detailError ? <ErrorCard message={detailError} onRetry={retry} /> : loading('Loading session details…');
+    body = detailError ? <ErrorCard message={detailError} onRetry={retry} /> : loading(t('Loading session details…'));
   } else if (!cached) {
-    body = loading('Loading conversation…');
+    body = loading(t('Loading conversation…'));
   } else {
     body = (
       <div className="flex min-h-0 flex-1 flex-col">
         {cached.blocked && (
           <p role="status" className="border-b border-line bg-raised/60 px-3 py-1.5 text-[12px] text-muted">
             {cached.blocked === 'transitioning'
-              ? 'This conversation is moving between states. The transcript resumes automatically.'
-              : 'The daemon cannot serve this conversation right now. It recovers when the session is live.'}
+              ? t('This conversation is moving between states. The transcript resumes automatically.')
+              : t('The daemon cannot serve this conversation right now. It recovers when the session is live.')}
           </p>
         )}
         {cached.hasLoaded && cached.error && (
           <p role="alert" className="flex items-center gap-2 border-b border-danger/40 bg-danger/10 px-3 py-1.5 text-[12px] text-danger">
             <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1 break-words">{cached.error}</span>
-            <Button onClick={retry}>Retry</Button>
+            <Button onClick={retry}>{t('Retry')}</Button>
           </p>
         )}
         {cached.hasLoaded ? (
@@ -172,7 +173,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
         ) : cached.error ? (
           <ErrorCard message={cached.error} onRetry={retry} />
         ) : (
-          loading(cached.loading ? 'Loading conversation…' : 'Waiting for the transcript…')
+          loading(cached.loading ? t('Loading conversation…') : t('Waiting for the transcript…'))
         )}
       </div>
     );
@@ -190,7 +191,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
       {parent && (
         <button type="button" onClick={() => open(parent.id)} className="flex shrink-0 items-center gap-2 border-b border-line bg-bg px-3 py-1 text-left text-[12px] text-muted hover:text-fg">
           <Bot size={12} className="shrink-0" aria-hidden />
-          <span className="truncate">Sub-agent of <span className="text-fg">{parent.title}</span></span>
+          <span className="truncate">{withElements(t('Sub-agent of %s'), <span className="text-fg">{parent.title}</span>)}</span>
         </button>
       )}
       {body}
@@ -203,10 +204,10 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
       ) : (
         <p className="shrink-0 border-t border-line bg-surface px-3 py-3 text-center text-[12px] text-muted">
           {session && isHistoryOnly(session)
-            ? 'This session has stopped. Its stored history is shown read-only.'
+            ? t('This session has stopped. Its stored history is shown read-only.')
             : detail
               ? notLiveMessage(detail)
-              : 'This session is not live.'}
+              : t('This session is not live.')}
         </p>
       )}
     </section>
