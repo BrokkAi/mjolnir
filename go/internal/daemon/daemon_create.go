@@ -108,25 +108,11 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 				return client.RegisteredSession{}, err
 			}
 			config = current
-			selected, notice, err := server.ResolveCopiedSessionPlacement(ctx, backend, &config, *request.ProviderOfProfile, request.Subagents, request.TargetTemplateID)
-			// The draw keeps Mjolnir on any harness with delegation tools,
-			// but admission can still rule the copied policy out (no
-			// straightforward choice, a pinned model no longer offered).
-			// Ask admission's own check now, and if it refuses, draw again
-			// as Native so the downgrade can still prefer native
-			// sub-agents; admission then downgrades with its notice.
-			if err == nil && request.Subagents != nil && request.Subagents.UsesMjolnir() {
-				validation := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, selected.ProfileID, request.Subagents, request.TargetTemplateID)
-				if refusal, refused := core.RefusalOf(validation); refused {
-					if code, coded := refusal.Code(); coded && code == core.ChoiceUnavailableCode {
-						selected.Reservation.Release()
-						native := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
-						selected, notice, err = server.ResolveCopiedSessionPlacement(ctx, backend, &config, *request.ProviderOfProfile, &native, request.TargetTemplateID)
-					}
-				}
-			}
+			selected, notice, err := server.ResolveCopiedSessionPlacementValidated(ctx, backend, &config, *request.ProviderOfProfile, request.Subagents, request.TargetTemplateID, func(profileID string) error {
+				return profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, profileID, request.Subagents, request.TargetTemplateID)
+			})
 			if err != nil {
-				return client.RegisteredSession{}, errors.New(apiFailureMessage(err))
+				return client.RegisteredSession{}, err
 			}
 			providerReservation = selected.Reservation
 			if notice != nil {
@@ -757,7 +743,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		if policy.IsNative() {
 			mode = "native"
 		}
-		notice := fmt.Sprintf("Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s", mode, refusal.Message())
+		notice := l10n.F("Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s", mode, refusal.Message())
 		if !kind.SupportsDelegationTools() {
 			notice = l10n.F("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
 		}

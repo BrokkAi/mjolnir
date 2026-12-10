@@ -5768,6 +5768,11 @@
         "internal/tui/setup_previews.go"
       ]
     },
+    "Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
     "Mjolnir guardian": {
       "in": [
         "internal/client/settings_schema.go"

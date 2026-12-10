@@ -237,3 +237,23 @@ func TestViewerOnlyRoutesAnswerACookieAndRefuseTheAPITokenAndTheLoopbackCredenti
 		}
 	}
 }
+
+type unavailableCopyBackend struct{ *profileBackend }
+
+func (b *unavailableCopyBackend) TerminalStartCreateSession(ctx context.Context, req client.CreateSessionRequest) (client.RegisteredSession, error) {
+	config := core.DefaultConfig()
+	_, _, err := ResolveCopiedSessionPlacement(ctx, &fakeSelectionBackend{}, &config, *req.ProviderOfProfile, req.Subagents, req.TargetTemplateID)
+	return client.RegisteredSession{}, err
+}
+
+func TestCopiedCreateHandlerReportsUnavailableProfilesAsConflict(t *testing.T) {
+	backend := &unavailableCopyBackend{profileBackend: &profileBackend{}}
+	fixture := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: backend}, nil, absentPreferencesPath(t), nil)
+	fixture.options.SetLoopbackToken("terminal-token")
+	source := "missing"
+	body := string(mustMarshal(t, client.CreateSessionRequest{ProviderOfProfile: &source, AdditionalMounts: []core.AdditionalMount{}}))
+	response := request(serve(fixture.options), http.MethodPost, "/api/v1/sessions/create", map[string]string{"Authorization": "Bearer terminal-token", "Content-Type": "application/json"}, body)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "No profile can start") {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+}

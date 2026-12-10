@@ -1536,3 +1536,27 @@ func TestCopiedPlacementLeavesOutProfilesTheTargetCannotLaunch(t *testing.T) {
 	}
 	selected.Reservation.Release()
 }
+
+func TestCopiedPlacementTriesOtherProfilesBeforeDowngrade(t *testing.T) {
+	config := core.DefaultConfig()
+	backend := &fakeSelectionBackend{}
+	for _, id := range []string{"one", "two"} {
+		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+		candidate := profileCandidate(id, percentLeft(90), "model")
+		candidate.Harness = core.HarnessKindCodex
+		backend.candidates.Offered = append(backend.candidates.Offered, candidate)
+	}
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Straightforward: &core.SubagentChoice{Model: "pinned"}}
+	var checked []string
+	selected, notice, err := ResolveCopiedSessionPlacementValidated(t.Context(), backend, &config, "one", &policy, "", func(id string) error {
+		checked = append(checked, id)
+		if len(checked) == 1 {
+			return core.RefusalPrecondition("model unavailable").WithCode(core.ChoiceUnavailableCode)
+		}
+		return nil
+	})
+	if err != nil || notice != nil || len(checked) != 2 || checked[0] == checked[1] || selected.ProfileID != checked[1] {
+		t.Fatalf("selected=%+v notice=%v err=%v checked=%v", selected, notice, err, checked)
+	}
+	selected.Reservation.Release()
+}

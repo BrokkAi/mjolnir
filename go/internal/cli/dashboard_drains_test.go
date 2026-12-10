@@ -182,6 +182,13 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 			if got == nil || !strings.Contains(*got, "Launching") || strings.Contains(*got, explanation) != tc.wantExplanation {
 				t.Fatalf("registered notice %v, want Launching and explanation=%t", drainsTestDescribe(got), tc.wantExplanation)
 			}
+			c.applyLifecycleReloaded(&lifecycleReloaded{reload: lifecycleReload{update: dashboardLifecycleUpdate{
+				sessionID: "created", success: daemonfeed.LifecycleSuccessCreated{},
+			}}})
+			got = drainsTestNotice(dashboard)
+			if got == nil || !strings.Contains(*got, "is ready") || strings.Contains(*got, explanation) != tc.wantExplanation {
+				t.Fatalf("ready notice %v, want explanation=%t", drainsTestDescribe(got), tc.wantExplanation)
+			}
 		})
 	}
 }

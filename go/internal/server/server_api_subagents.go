@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -514,6 +515,15 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, matchi
 // targetID is the destination runtime; profiles that cannot launch there are
 // left out of every draw.
 func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend, config *core.Config, sourceProfile string, subagents *core.SubagentPolicy, targetID string) (ProviderSessionSelection, *string, error) {
+	return resolveCopiedSessionPlacement(ctx, backend, config, sourceProfile, subagents, targetID, nil)
+}
+
+// ResolveCopiedSessionPlacementValidated checks each drawn Mjolnir profile before downgrading.
+func ResolveCopiedSessionPlacementValidated(ctx context.Context, backend SubagentBackend, config *core.Config, sourceProfile string, subagents *core.SubagentPolicy, targetID string, validate func(string) error) (ProviderSessionSelection, *string, error) {
+	return resolveCopiedSessionPlacement(ctx, backend, config, sourceProfile, subagents, targetID, validate)
+}
+
+func resolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend, config *core.Config, sourceProfile string, subagents *core.SubagentPolicy, targetID string, validate func(string) error) (ProviderSessionSelection, *string, error) {
 	target := config.Targets[targetID]
 	type pools struct {
 		provider      core.QuotaProvider
@@ -554,15 +564,34 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 		var selected ProviderSessionSelection
 		var err error
 		for _, policy := range attempts {
-			selected, err = drawSessionProfilePool(ctx, backend, pool, name, policy, target)
+			remaining := maps.Clone(pool)
+			for {
+				selected, err = drawSessionProfilePool(ctx, backend, remaining, name, policy, target)
+				if err != nil || validate == nil || policy == nil || !policy.UsesMjolnir() {
+					break
+				}
+				validation := validate(selected.ProfileID)
+				if validation == nil {
+					break
+				}
+				selected.Reservation.Release()
+				refusal, refused := core.RefusalOf(validation)
+				if !refused {
+					return ProviderSessionSelection{}, validation
+				}
+				code, coded := refusal.Code()
+				if !coded || code != core.ChoiceUnavailableCode {
+					return ProviderSessionSelection{}, validation
+				}
+				delete(remaining, selected.ProfileID)
+			}
 			if _, refused := err.(poolRefusal); !refused {
 				break
 			}
 		}
 		return selected, err
 	}
-	// A provider whose configuration cannot be read (or is still resolving)
-	// names no pool: every unreadable profile would share its placeholder.
+	// A provider whose configuration cannot be read names no pool.
 	resolvable := false
 	if resolved.configured {
 		_, resolvable = resolved.provider.LaunchPreferenceKey()

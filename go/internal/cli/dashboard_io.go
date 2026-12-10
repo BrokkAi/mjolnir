@@ -2230,7 +2230,11 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	}
 	switch success := update.success.(type) {
 	case daemonfeed.LifecycleSuccessCreated:
-		c.dashboard.SetNotice(fmt.Sprintf("Session %s is ready", name))
+		ready := fmt.Sprintf("Session %s is ready", name)
+		if changed, ok := c.reportedSessionNotice(sessionID); ok {
+			ready += " " + changed
+		}
+		c.dashboard.SetNotice(ready)
 		// No quota probe here. Creating, resuming or moving a session reads
 		// the quota already held; only the explicit Refresh and the
 		// scheduled poll ask the usage endpoint.

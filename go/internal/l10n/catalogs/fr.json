@@ -1400,6 +1400,7 @@
     "MiniMax OAuth login": "Connexion OAuth MiniMax",
     "Missing Git origin": "Origine Git manquante",
     "Mj-managed build cache (mbx)": "Cache de compilation géré par mj (mbx)",
+    "Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s": "La délégation Mjolnir est indisponible. Le mode de sous-agent %s est utilisé pour cette session. %s",
     "Mjolnir guardian": "Gardien de Mjolnir",
     "Mjolnir never destroys a harness's own session.": "Mjolnir ne détruit jamais la session propre d'un harness.",
     "Mjolnir sub-agents need a Claude, Codex, DSH, or OpenCode profile": "Les sous-agents Mjolnir nécessitent un profil Claude, Codex, DSH ou OpenCode",

@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -495,5 +498,42 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 				t.Fatalf("remembered policy changed: %+v -> %+v", old, current)
 			}
 		}
+	}
+}
+
+func TestCopiedCreatePreservesUnavailableProfilesConflict(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	catalog := profilecatalog.NewProfileCatalog(t.Context())
+	catalog.SyncNow(t.Context(), &config)
+	if !state.profileCatalog.Set(catalog) {
+		t.Fatal("catalog already set")
+	}
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	backend = backend.WithProfileCatalog(catalog)
+	state.installReportBackend(&backend)
+	source := "missing"
+	_, err = state.TerminalStartCreateSession(t.Context(), client.CreateSessionRequest{ProviderOfProfile: &source})
+	var failure *server.ApiFailure
+	if !errors.As(err, &failure) || failure.Status != http.StatusConflict {
+		t.Fatalf("expected conflict, got %v", err)
+	}
+	api := startTestDashboardHTTPAPI(t, state)
+	defer api.Stop(t)
+	_, err = api.HTTP.StartCreateSession(t.Context(), client.CreateSessionRequest{ProviderOfProfile: &source, AdditionalMounts: []core.AdditionalMount{}})
+	var httpFailure *client.HttpApiError
+	if !errors.As(err, &httpFailure) || httpFailure.Status != http.StatusConflict {
+		t.Fatalf("HTTP create: expected conflict, got %v", err)
 	}
 }
