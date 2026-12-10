@@ -313,7 +313,9 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 	defer func() {
 		stopDaemon()
 		if !daemonExited {
-			<-daemon
+			if err := <-daemon; err != nil {
+				t.Errorf("real worker: %v", err)
+			}
 		}
 	}()
 	accepting := time.Now().Add(10 * time.Second)

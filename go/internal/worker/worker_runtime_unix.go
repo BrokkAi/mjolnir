@@ -1421,9 +1421,13 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *async.Wat
 		go func() { released <- releases.Changed(waitCtx) }()
 		timedOut := false
 		select {
-		case <-released:
+		case err := <-released:
 			stopWait()
 			stopJev()
+			// Only ctx ending stops the watch early: end as its own case does.
+			if err != nil {
+				return nil, err
+			}
 			continue
 		case <-generationsChanged:
 		case <-preparationChanged:
@@ -1435,14 +1439,14 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *async.Wat
 		case <-ctx.Done():
 			stopWait()
 			stopJev()
-			<-released
+			<-released //nolint:errcheck // waits for the watcher to end; ctx is done, so its result is moot
 			return nil, ctx.Err()
 		}
 		// The release watcher reads the receiver's mark; it ends before the
 		// next look marks it again.
 		stopWait()
 		stopJev()
-		<-released
+		<-released //nolint:errcheck // waits for the watcher to end; the next look sees any release it caught
 		if timedOut {
 			return observed, nil
 		}
@@ -5412,7 +5416,7 @@ func awaitLiveBaseline(relay *RelayCell, frames <-chan connectionFrame, envelope
 		}
 		stopWait()
 		if !changedDone {
-			<-released
+			<-released //nolint:errcheck // waits for the watcher; a frame or cut won and decides below
 		}
 		switch {
 		case frameErr != nil:

@@ -54,7 +54,8 @@ func newTranscribeServer(t *testing.T, status int, contentType, body string) *tr
 			w.Header().Set("Content-Type", contentType)
 		}
 		w.WriteHeader(status)
-		io.WriteString(w, body)
+		// A failed write reaches the client as a short body.
+		_, _ = io.WriteString(w, body)
 	}))
 	t.Cleanup(server.Close)
 	return server

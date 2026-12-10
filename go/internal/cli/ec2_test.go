@@ -87,7 +87,7 @@ func ec2TestInventory(t *testing.T, root string) ([]jsonvalue.Object, bool) {
 }
 
 // ec2TestMustFail is the error of a call that must fail
-// (`.unwrap_err()`).
+// (`.unwrap_err()`). A caller that only needs the failure discards it.
 func ec2TestMustFail(t *testing.T, err error) error {
 	t.Helper()
 	if err == nil {
@@ -232,7 +232,7 @@ func TestSpotLostLaunchResponseIsCleanableByOperation(t *testing.T) {
 	ec2FixtureWrite(t, filepath.Join(bin, "lost-launch-response"), "")
 	args := ec2TestCreateArgs()
 	args.spot = true
-	ec2TestMustFail(t, ec2Create(args, root))
+	_ = ec2TestMustFail(t, ec2Create(args, root))
 	record := ec2TestLatest(t, root)
 	if !record.Spot || record.InstanceID != nil {
 		t.Fatalf("record spot %v instance %v", record.Spot, record.InstanceID)
@@ -264,7 +264,7 @@ func TestDefinitiveLaunchRejectionsRemainCleanable(t *testing.T) {
 			})))
 			args := ec2TestCreateArgs()
 			args.spot = spot
-			ec2TestMustFail(t, ec2Create(args, root))
+			_ = ec2TestMustFail(t, ec2Create(args, root))
 			record := ec2TestLatest(t, root)
 			if record.LaunchUncertain {
 				t.Fatalf("%s spot=%v", code, spot)
@@ -293,7 +293,7 @@ func TestUncertainLaunchRetainsRecordUntilDiscoveryOrExplicitForget(t *testing.T
 		ec2FixtureWrite(t, filepath.Join(bin, "lost-launch-response"), "")
 		args := ec2TestCreateArgs()
 		args.spot = true
-		ec2TestMustFail(t, ec2Create(args, root))
+		_ = ec2TestMustFail(t, ec2Create(args, root))
 		record := ec2TestLatest(t, root)
 		ec2FixtureWrite(t, filepath.Join(bin, "hide-instances"), "")
 		ec2FixtureWrite(t, filepath.Join(bin, "hide-spot"), "")
@@ -320,7 +320,7 @@ func TestUncertainLaunchRetainsRecordUntilDiscoveryOrExplicitForget(t *testing.T
 			// Termination is confirmed before a later step fails, so the
 			// retry proceeds after EC2 stops listing the terminated VM.
 			ec2FixtureWrite(t, filepath.Join(bin, "fail-group-delete"), "")
-			ec2TestMustFail(t, ec2TestDestroy(root, record.Operation, false))
+			_ = ec2TestMustFail(t, ec2TestDestroy(root, record.Operation, false))
 			if ec2TestRecords(t, root)[0].LaunchUncertain {
 				t.Fatal("the confirmed termination left the launch uncertain")
 			}
@@ -328,7 +328,7 @@ func TestUncertainLaunchRetainsRecordUntilDiscoveryOrExplicitForget(t *testing.T
 			ec2FixtureWrite(t, filepath.Join(bin, "hide-instances"), "")
 		case "tags":
 			ec2FixtureRemove(t, filepath.Join(bin, "hide-spot"))
-			ec2TestMustFail(t, ec2TestDestroy(root, record.Operation, false))
+			_ = ec2TestMustFail(t, ec2TestDestroy(root, record.Operation, false))
 			if !ec2TestRecords(t, root)[0].SpotRequestResolved {
 				t.Fatal("the spot request was not resolved")
 			}
@@ -463,7 +463,7 @@ func TestForgetUncertainAcceptsAnInstanceEc2DidNotList(t *testing.T) {
 	}
 
 	ec2FixtureWrite(t, filepath.Join(bin, "hide-instances"), "")
-	ec2TestMustFail(t, ec2TestDestroy(root, "builder", false))
+	_ = ec2TestMustFail(t, ec2TestDestroy(root, "builder", false))
 	check(t, ec2TestDestroy(root, "builder", true))
 	if len(ec2TestRecords(t, root)) != 0 {
 		t.Fatal("the record remains")
@@ -485,7 +485,7 @@ func TestForgetUncertainRefusesAnInstanceEc2ListsWithoutOperationTags(t *testing
 	root := core.Ec2RecordsDir()
 	check(t, ec2Create(ec2TestCreateArgs(), root))
 	ec2FixtureWrite(t, filepath.Join(bin, "hide-instances"), "")
-	ec2TestMustFail(t, ec2TestDestroy(root, "builder", false))
+	_ = ec2TestMustFail(t, ec2TestDestroy(root, "builder", false))
 	if !ec2TestRecords(t, root)[0].InstanceMissing {
 		t.Fatal("the instance was not recorded as missing")
 	}
@@ -528,7 +528,7 @@ func TestForgetUncertainRechecksAMissingInstanceEc2ListsAgain(t *testing.T) {
 	root := core.Ec2RecordsDir()
 	check(t, ec2Create(ec2TestCreateArgs(), root))
 	ec2FixtureWrite(t, filepath.Join(bin, "hide-instances"), "")
-	ec2TestMustFail(t, ec2TestDestroy(root, "builder", false))
+	_ = ec2TestMustFail(t, ec2TestDestroy(root, "builder", false))
 	if !ec2TestRecords(t, root)[0].InstanceMissing {
 		t.Fatal("the instance was not recorded as missing")
 	}
@@ -962,7 +962,7 @@ func TestDestroyResolvesAReplacedTargetRecordAfterTakingOwnership(t *testing.T) 
 	bin := filepath.Join(fixture, "bin")
 	root := core.Ec2RecordsDir()
 	ec2FixtureWrite(t, filepath.Join(bin, "fail-launch"), "")
-	ec2TestMustFail(t, ec2Create(ec2TestCreateArgs(), root))
+	_ = ec2TestMustFail(t, ec2Create(ec2TestCreateArgs(), root))
 	superseded := ec2TestLatest(t, root)
 	args := ec2CommandDestroy{host: "builder"}
 	location, err := ec2LocateHost(args, root)
@@ -1536,7 +1536,7 @@ func TestRefusedLaunchIsCleanedAndHistoryDoesNotBlockAnotherCreate(t *testing.T)
 		t.Fatal("the refused attempt kept its cloud resources")
 	}
 	// The history survives, but does not force a manual destroy before retry.
-	ec2TestMustFail(t, ec2Create(ec2TestCreateArgs(), root))
+	_ = ec2TestMustFail(t, ec2Create(ec2TestCreateArgs(), root))
 	if len(ec2TestRecords(t, root)) != 1 {
 		t.Fatalf("%d records", len(ec2TestRecords(t, root)))
 	}

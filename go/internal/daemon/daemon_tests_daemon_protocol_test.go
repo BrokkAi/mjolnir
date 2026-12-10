@@ -394,7 +394,7 @@ func TestStopIsAcknowledgedBeforeTheEpilogueClosesTheConnection(t *testing.T) {
 		t.Fatal("the acknowledged stop did not stop the daemon")
 	}
 	select {
-	case <-served:
+	case <-served: //nolint:errcheck // the task was aborted; only that it ends matters
 	case <-time.After(5 * time.Second):
 		t.Fatal("the aborted client task did not finish")
 	}

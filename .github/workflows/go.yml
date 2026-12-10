@@ -110,25 +110,15 @@ jobs:
         go -C scripts/sumcheck build -o "$RUNNER_TEMP/sumcheck" .
         go vet -vettool="$RUNNER_TEMP/sumcheck" ./...
         CGO_ENABLED=1 go -C voice-worker vet -vettool="$RUNNER_TEMP/sumcheck" ./...
-    # golangci-lint runs the linters in .golangci.yml: its standard set
-    # (errcheck, govet, ineffassign, staticcheck, unused) and the checks above
-    # (exhaustive, gochecksumtype, gofmt). The code predates it and still has
-    # about 200 unchecked errors (errcheck), so a push or pull request fails
-    # only on issues in the lines it changes (--new-from-rev); the steps above
-    # still check the whole tree for what they cover. A call from release.yml
-    # or a manual run lints nothing new: its commit was linted when it was
-    # pushed. The build is the one mise.lock pins, checked against its
-    # checksum.
-    - name: golangci-lint (changed lines)
-      if: github.event_name == 'push' || github.event_name == 'pull_request'
+    # golangci-lint runs the linters in .golangci.yml over both modules: its
+    # standard set (errcheck, govet, ineffassign, staticcheck, unused) and the
+    # checks above (exhaustive, gochecksumtype, gofmt). Any finding fails the
+    # job; a line where a linter is wrong carries `//nolint:<linter> // why`.
+    # The build is the one mise.lock pins, checked against its checksum.
+    - name: golangci-lint
       env:
         CGO_ENABLED: "0"
-        BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
       run: |
-        if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
-          echo "No earlier commit to compare with (a new branch); nothing to lint."
-          exit 0
-        fi
         read -r url checksum < <(python3 - <<'PY'
         import tomllib
         with open("../mise.lock", "rb") as lock:
@@ -141,9 +131,10 @@ jobs:
         echo "$checksum  $archive" | sha256sum -c -
         mkdir -p "$RUNNER_TEMP/golangci-lint"
         tar -xzf "$archive" -C "$RUNNER_TEMP/golangci-lint" --strip-components=1
-        git fetch --depth=1 --no-tags origin "$BASE"
-        "$RUNNER_TEMP/golangci-lint/golangci-lint" run --new-from-rev="$BASE" \
-          --max-issues-per-linter=0 --max-same-issues=0 ./...
+        lint="$RUNNER_TEMP/golangci-lint/golangci-lint"
+        "$lint" run --max-issues-per-linter=0 --max-same-issues=0 ./...
+        cd voice-worker
+        CGO_ENABLED=1 "$lint" run --max-issues-per-linter=0 --max-same-issues=0 ./...
     - name: cross-compile mj and mj-worker
       env:
         CGO_ENABLED: "0"

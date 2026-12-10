@@ -5367,9 +5367,9 @@ func TestRelayV1ClientDisconnectDoesNotOwnCommandExecution(t *testing.T) {
 		},
 	})
 	client.Close()
-	// The response write may win or lose the close race; command
-	// execution must not depend on it.
-	runtimeRelayJoin(t, serverTask, "serve the relay connection")
+	// The response write may win or lose the close race, so the server's
+	// result is not checked; command execution must not depend on it.
+	_ = runtimeRelayJoin(t, serverTask, "serve the relay connection")
 
 	assertPrompt(t, runtimeRelayCommandWithin(t, commands, time.Second), "prompt-1", "continues offline")
 	runtimeRelayEmit(t, events, core.RuntimeEventCommandRejected{
@@ -6160,12 +6160,16 @@ func TestAcpSupervisorHoldsTheManagedNodeLeaseForTheProcessTree(t *testing.T) {
 	stopped, joinErr := task.Join(stopCtx)
 	if joinErr != nil {
 		unrelatedInput.Close()
-		unrelated.Wait()
+		if err := unrelated.Wait(); err != nil {
+			t.Errorf("the unrelated child failed: %v", err)
+		}
 		t.Fatalf("supervisor did not stop after its input closed: %v", joinErr)
 	}
 	if stopped != nil {
 		unrelatedInput.Close()
-		unrelated.Wait()
+		if err := unrelated.Wait(); err != nil {
+			t.Errorf("the unrelated child failed: %v", err)
+		}
 		t.Fatal(stopped)
 	}
 

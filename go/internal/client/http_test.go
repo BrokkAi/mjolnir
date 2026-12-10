@@ -871,7 +871,9 @@ func httpTestCountReplays(listener net.Listener) *atomic.Int64 {
 				continue
 			}
 			replays.Add(1)
-			httpTestRespond(request, "204 No Content", "")
+			// The replay is already counted; the answer only keeps the
+			// client from hanging.
+			_ = httpTestRespond(request, "204 No Content", "")
 		}
 	}()
 	return replays

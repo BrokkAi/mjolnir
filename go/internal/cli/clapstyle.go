@@ -837,7 +837,8 @@ func writeHelp(out io.Writer, cmd *cobra.Command, useLong bool) {
 	sections = append(sections, section.String())
 
 	b.WriteString("\n\n" + strings.Join(sections, "\n\n"))
-	io.WriteString(out, strings.TrimRight(b.String(), " \t\n")+"\n")
+	// Help has no caller to report a failed write to.
+	_, _ = io.WriteString(out, strings.TrimRight(b.String(), " \t\n")+"\n")
 }
 
 // reportError prints err the way the Rust mj does and returns the exit code.

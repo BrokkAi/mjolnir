@@ -7,6 +7,7 @@ package microvm
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -39,6 +40,8 @@ type microvmFakeS3 struct {
 	reads   []string
 }
 
+// ServeHTTP discards its write errors: a failed write reaches the client as a
+// short body, which the test reading it reports.
 func (f *microvmFakeS3) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	key := request.URL.EscapedPath()
 	body, err := io.ReadAll(request.Body)
@@ -47,17 +50,17 @@ func (f *microvmFakeS3) ServeHTTP(w http.ResponseWriter, request *http.Request) 
 	}
 	switch {
 	case request.Method == http.MethodPut && key == "/latest/api/token":
-		io.WriteString(w, "fixture-token")
+		_, _ = io.WriteString(w, "fixture-token")
 		return
 	case request.Method == http.MethodGet && key == "/latest/meta-data/iam/security-credentials/":
-		io.WriteString(w, "fixture-role")
+		_, _ = io.WriteString(w, "fixture-role")
 		return
 	case request.Method == http.MethodGet && key == "/latest/meta-data/iam/security-credentials/fixture-role":
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"Code":"Success","AccessKeyId":"fixture-id","SecretAccessKey":"fixture-secret","Token":"fixture-token","Expiration":"2099-01-01T00:00:00Z"}`)
+		_, _ = io.WriteString(w, `{"Code":"Success","AccessKeyId":"fixture-id","SecretAccessKey":"fixture-secret","Token":"fixture-token","Expiration":"2099-01-01T00:00:00Z"}`)
 		return
 	case request.Method == http.MethodGet && key == "/latest/meta-data/placement/region":
-		io.WriteString(w, "us-east-1")
+		_, _ = io.WriteString(w, "us-east-1")
 		return
 	}
 	if !strings.HasPrefix(request.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") {
@@ -73,17 +76,17 @@ func (f *microvmFakeS3) ServeHTTP(w http.ResponseWriter, request *http.Request) 
 		f.reads = append(f.reads, key)
 		if strings.Contains(key, "/denied/") {
 			w.WriteHeader(http.StatusForbidden)
-			io.WriteString(w, "<Error><Code>AccessDenied</Code></Error>")
+			_, _ = io.WriteString(w, "<Error><Code>AccessDenied</Code></Error>")
 			return
 		}
 		object, ok := f.objects[key]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
-			io.WriteString(w, "<Error><Code>NoSuchKey</Code></Error>")
+			_, _ = io.WriteString(w, "<Error><Code>NoSuchKey</Code></Error>")
 			return
 		}
 		w.Header().Set("ETag", `"fixture-etag"`)
-		w.Write(object)
+		_, _ = w.Write(object)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
@@ -406,8 +409,14 @@ func TestMbxProxyDeviceBinding(t *testing.T) {
 		}
 		app := microvmMbxTestProxy(t, endpoint, "cache", []string{namespace}, cache, nil)
 		server := &http.Server{Handler: app}
-		t.Cleanup(func() { server.Close() })
-		go server.Serve(listener)
+		served := make(chan error, 1)
+		go func() { served <- server.Serve(listener) }()
+		t.Cleanup(func() {
+			server.Close()
+			if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+				t.Errorf("serve the mbx proxy: %v", err)
+			}
+		})
 	}
 	fetch := func(netns string, host int, namespace string, source string) core.ProcessOutput {
 		args := []string{

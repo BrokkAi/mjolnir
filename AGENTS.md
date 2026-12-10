@@ -466,9 +466,9 @@ Write idiomatic Go formatted by gofmt (CI fails on `gofmt -l`). A closed set of
 variants is a sealed interface marked `//sumtype:decl`, and every switch over
 one must be exhaustive (`go/scripts/sumcheck`, run in CI). golangci-lint
 (pinned in `mise.toml`, configured in `go/.golangci.yml`) runs its standard
-linters and these checks; CI fails a change on findings in the lines it
-changes, so run `golangci-lint run --new-from-rev=origin/master ./...` from
-`go/` before pushing. Prefer clear package boundaries that match the existing runtime/UI split. Name Go files with `snake_case`. Keep comments short and useful, especially around async runtime behavior, terminal ownership, or protocol edge cases. Repository-facing text, code comments, and documentation should be written in English.
+linters and these checks over `go/` and `go/voice-worker`, and CI fails on any
+finding, so run `golangci-lint run ./...` from `go/` before pushing. Where a
+linter is wrong about a line, mark it `//nolint:<linter> // <why>`. Prefer clear package boundaries that match the existing runtime/UI split. Name Go files with `snake_case`. Keep comments short and useful, especially around async runtime behavior, terminal ownership, or protocol edge cases. Repository-facing text, code comments, and documentation should be written in English.
 
 ## Testing Guidelines
 

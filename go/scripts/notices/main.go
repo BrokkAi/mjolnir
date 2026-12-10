@@ -160,12 +160,14 @@ func check(input io.Reader, report io.Writer) error {
 	for _, m := range modules {
 		for _, file := range files[m] {
 			if licenseText.MatchString(file.name) {
-				fmt.Fprintf(report, "%s\t%s\t%s\n", m, file.name, orNone(file.licenses))
+				if _, err := fmt.Fprintf(report, "%s\t%s\t%s\n", m, file.name, orNone(file.licenses)); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	fmt.Fprintf(report, "%d modules: every license file is accepted by the policy\n", len(modules))
-	return nil
+	_, err = fmt.Fprintf(report, "%d modules: every license file is accepted by the policy\n", len(modules))
+	return err
 }
 
 // accepted sorts modules and returns each one's license and notice files from

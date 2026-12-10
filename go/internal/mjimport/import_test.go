@@ -1954,7 +1954,11 @@ func TestCodexLookupByIDReportsADirectoryItCannotRead(t *testing.T) {
 	if err := os.Chmod(day, 0o000); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(day, 0o755) })
+	t.Cleanup(func() {
+		if err := os.Chmod(day, 0o755); err != nil {
+			t.Error(err)
+		}
+	})
 	// Root ignores the mode, so there is nothing to observe there.
 	if _, err := os.ReadDir(day); err == nil {
 		return
