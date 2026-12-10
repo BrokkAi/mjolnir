@@ -459,10 +459,8 @@ func Observe(ctx context.Context, profileID string, workerBuild string, state co
 		}
 		// Worker observations do not carry authentication provenance.
 		// Claude's setup-token and login catalogues differ, so only probes
-		// may cache it. Muse catalogues are never cached at all: its models
-		// and efforts change server-side without a managed-pin bump, so a
-		// cached copy hides options people expect.
-		if profile.Kind == core.HarnessKindClaude || profile.Kind == core.HarnessKindMuse || profile.Kind == core.HarnessKindMuseNative {
+		// may cache it.
+		if profile.Kind == core.HarnessKindClaude {
 			return choices, nil
 		}
 		fingerprint := fingerprint(&profile)
@@ -562,17 +560,6 @@ func discoverWithProvenance(config *core.Config, profileID string, model *string
 		environment = map[string]string{}
 	}
 	_ = workerstaging.ApplyClaudeSetupToken(environment, profile.Kind, core.ClaudeOauthTokenPath(profileID))
-	// Muse models and efforts change server-side without a managed-pin bump,
-	// so a cached catalogue hides options people expect. There is no point
-	// caching it: always probe the installation that actually runs, and
-	// never write the result back.
-	if profile.Kind.IsMuse() {
-		choices, err := probeProfile(profileID, &profile, environment, model, cancelled)
-		if err != nil {
-			return Discovery{}, err
-		}
-		return Discovery{Choices: choices, Probed: true}, nil
-	}
 	fingerprint := fingerprint(&profile)
 	return resolveCachedDiscovery(
 		refresh,

@@ -373,7 +373,7 @@ func TestLiveOpencodeProfileDiscoveryOffersLoginsFromItsDatabase(t *testing.T) {
 func TestUnpinnedSessionSubagentsSkipCatalogProbesForUnavailableGlobalChoices(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Profiles["parent"] = core.NewHarnessProfile(core.HarnessKindCodex, "/fixture/parent")
-	// Muse requires live discovery, so admission must not reach its probe.
+	// A configured Muse profile must not draw admission into probing it either.
 	config.Profiles["muse"] = core.NewHarnessProfile(core.HarnessKindMuse, "/fixture/muse")
 	unavailable := core.SubagentChoice{Model: "unavailable-model", Effort: nil}
 	config.Subagents.Straightforward = []core.SubagentChoice{unavailable}
@@ -951,17 +951,15 @@ func TestResolveCachedDiscoveryReportsWhetherTheHarnessRan(t *testing.T) {
 	}
 }
 
-// Muse models and efforts change server-side without a managed-pin bump, so
-// caching a worker's observed catalogue hides options people expect. Muse
-// observations must leave the cache untouched while other harnesses keep
-// caching theirs.
-func TestMuseWorkerObservationsAreNeverCached(t *testing.T) {
-	const child = "MJ_TEST_MUSE_OBSERVATIONS_UNCACHED"
+// Muse worker observations are cached like those of other harnesses. Only
+// Claude's are skipped, because its setup-token and login catalogues differ.
+func TestMuseWorkerObservationsAreCachedLikeOtherHarnesses(t *testing.T) {
+	const child = "MJ_TEST_MUSE_OBSERVATIONS_CACHED"
 	if _, ok := os.LookupEnv(child); !ok {
 		root := t.TempDir()
-		targets.NewIsolatedTest(targets.TestName("mj_profile_catalog::profile_config::tests", "TestMuseWorkerObservationsAreNeverCached")).
+		targets.NewIsolatedTest(targets.TestName("mj_profile_catalog::profile_config::tests", "TestMuseWorkerObservationsAreCachedLikeOtherHarnesses")).
 			Env(child, "1").
-			Env("MJ_INSTANCE", "muse-observations-uncached-test").
+			Env("MJ_INSTANCE", "muse-observations-cached-test").
 			IsolatedStore(root).
 			Run()
 		return
@@ -1030,52 +1028,21 @@ func TestMuseWorkerObservationsAreNeverCached(t *testing.T) {
 		}
 	}
 
-	// A stale row from before the bypass must survive the observation
-	// byte-identical: nothing may refresh it, and no model-keyed row may
-	// appear beside it.
-	stale := core.ProfileConfig{
-		Model:      configStringPointer("stale-model"),
-		Models:     []core.SessionConfigChoice{},
-		Efforts:    []core.SessionConfigChoice{},
-		ObservedAt: 1,
-	}
-	museProfile, ok := config.EnabledProfile("muse")
-	if !ok {
-		t.Fatal("the muse profile is not enabled")
-	}
-	museFingerprint := fingerprint(&museProfile)
-	storeChoices("muse", museFingerprint, nil, &stale)
-	cachedBefore, hadBefore := loadChoices("muse", nil, museFingerprint)
-
-	stored, err := Observe(ctx, "muse", "", core.NewSharedSnapshot(observed()), ObservationCheckNoProbe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored {
-		t.Fatal("a Muse observation caches nothing")
-	}
-	cachedAfter, hadAfter := loadChoices("muse", nil, museFingerprint)
-	if hadAfter != hadBefore || !reflect.DeepEqual(cachedAfter, cachedBefore) {
-		t.Fatalf("the stale row changed: %+v (%v), want %+v (%v)", cachedAfter, hadAfter, cachedBefore, hadBefore)
-	}
-	if _, ok := loadChoices("muse", configStringPointer("muse-spark-1.3-contributor"), museFingerprint); ok {
-		t.Fatal("a Muse observation stores no model-keyed row either")
-	}
-
-	// Other harnesses still cache worker observations.
-	stored, err = Observe(ctx, "codex", "", core.NewSharedSnapshot(observed()), ObservationCheckNoProbe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !stored {
-		t.Fatal("a Codex observation cached nothing")
-	}
-	codexProfile, ok := config.EnabledProfile("codex")
-	if !ok {
-		t.Fatal("the codex profile is not enabled")
-	}
-	if _, ok := loadChoices("codex", nil, fingerprint(&codexProfile)); !ok {
-		t.Fatal("the Codex observation is not cached")
+	for _, id := range []string{"muse", "codex"} {
+		stored, err := Observe(ctx, id, "", core.NewSharedSnapshot(observed()), ObservationCheckNoProbe)
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if !stored {
+			t.Fatalf("%s: the observation cached nothing", id)
+		}
+		profile, ok := config.EnabledProfile(id)
+		if !ok {
+			t.Fatalf("the %s profile is not enabled", id)
+		}
+		if _, ok := loadChoices(id, nil, fingerprint(&profile)); !ok {
+			t.Fatalf("%s: the observation is not cached", id)
+		}
 	}
 }
 

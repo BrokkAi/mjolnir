@@ -9,6 +9,7 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { startTranscriptSync } from '@/stores/useTranscriptStore';
 import { installUiListeners, useUiStore } from '@/stores/useUiStore';
 import { LoginView } from '@/features/auth/LoginView';
+import { DICTATE_EVENT } from '@/features/conversation/dictation';
 import { useOperatorActivity } from '@/features/notifications/operatorPresence';
 import { AwayScreen, goAfk } from './Away';
 import { bridge, type ConnectionState } from './bridge';
@@ -16,9 +17,12 @@ import { CommandPalette, SHORTCUTS, ShortcutsDialog, shortcutKeys, StatusBar, Ti
 import { Conversation, useSplitConversation } from './Conversation';
 import { rank } from './model';
 import { ConnectionsDialog, isPageRoute, Page } from './Pages';
+import { PhoneDialog } from './PhoneDialog';
+import { openSessionMenuFromHeader, SessionMenuHost } from './SessionMenu';
 import { Sidebar, visibleSessionIds } from './Sidebar';
 import { SidePanel } from './SidePanel';
 import { useDesktop, useFocusedSessionId } from './store';
+import { TerminalDrawer } from './TerminalDrawer';
 import { Button, Divider } from './ui';
 
 function workspaceForNewSession(): string | undefined {
@@ -56,6 +60,18 @@ function runCommand(name: string): void {
     case 'palette':
       desktop.set({ paletteOpen: !desktop.paletteOpen, shortcutsOpen: false });
       break;
+    case 'toggle-terminal':
+      desktop.set({ terminalOpen: !desktop.terminalOpen });
+      break;
+    case 'phone':
+      desktop.set({ phoneOpen: true });
+      break;
+    case 'dictate': {
+      // The composer of the pane the person is working in.
+      const focusedId = desktop.focused === 'split' && desktop.splitId ? desktop.splitId : mainId;
+      if (focusedId) window.dispatchEvent(new CustomEvent(DICTATE_EVENT, { detail: focusedId }));
+      break;
+    }
     case 'settings':
       desktop.set({ paletteOpen: false, shortcutsOpen: false });
       ui.navigate({ name: 'settings', path: [] });
@@ -67,6 +83,12 @@ function runCommand(name: string): void {
       desktop.set({ paletteOpen: false, shortcutsOpen: false });
       goAfk();
       break;
+    case 'session-menu': {
+      // The menu of the session in the focused pane, as `.` opens it on the terminal dashboard.
+      const current = desktop.focused === 'split' && desktop.splitId ? desktop.splitId : mainId;
+      if (current) openSessionMenuFromHeader(current);
+      break;
+    }
     case 'next-session':
     case 'previous-session': {
       // Walk the sidebar in the order it is shown.
@@ -94,9 +116,14 @@ function useShortcuts(): void {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
-      const shortcut = SHORTCUTS.find(item => item.key === key && Boolean(item.mod) === mod);
+      const shortcut = SHORTCUTS.find(
+        item =>
+          (item.code ? event.code === item.code : item.key === key) &&
+          Boolean(item.shift) === event.shiftKey &&
+          (item.ctrl ? event.ctrlKey && !event.metaKey : Boolean(item.mod) === mod),
+      );
       if (mod) {
-        if (!shortcut || event.shiftKey || event.altKey) return;
+        if (!shortcut || event.altKey) return;
         event.preventDefault();
         runCommand(shortcut.command);
         return;
@@ -263,6 +290,7 @@ export function App() {
   const panel = useDesktop(state => state.panel);
   const splitId = useDesktop(state => state.splitId);
   const paletteOpen = useDesktop(state => state.paletteOpen);
+  const phoneOpen = useDesktop(state => state.phoneOpen);
   const shortcutsOpen = useDesktop(state => state.shortcutsOpen);
   const set = useDesktop(state => state.set);
   const [connectionsOpen, setConnectionsOpen] = useState(false);
@@ -337,32 +365,40 @@ export function App() {
             <Divider onDrag={x => set({ sidebarWidth: Math.max(220, Math.min(520, x)) })} />
           </>
         )}
-        {page ? (
-          <Page route={page} onBack={back} />
-        ) : (
-          <>
-            <div className="flex min-w-0 flex-1">
-              {mainId ? <Conversation key={mainId} sessionId={mainId} pane="main" /> : <Welcome />}
-              {mainId && splitId && (
-                <>
-                  <div className="w-px shrink-0 bg-line" aria-hidden />
-                  <Conversation key={splitId} sessionId={splitId} pane="split" />
-                </>
-              )}
-            </div>
-            {panel && focusedId && (
+        {/* The terminal drawer keeps its place in the tree whatever is above
+            it, so opening a screen such as Settings does not end the shells. */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-h-0 flex-1">
+            {page ? (
+              <Page route={page} onBack={back} />
+            ) : (
               <>
-                <Divider onDrag={x => set({ panelWidth: Math.max(320, Math.min(900, window.innerWidth - x)) })} />
-                <SidePanel sessionId={focusedId} />
+                {mainId ? <Conversation key={mainId} sessionId={mainId} pane="main" /> : <Welcome />}
+                {mainId && splitId && (
+                  <>
+                    <div className="w-px shrink-0 bg-line" aria-hidden />
+                    <Conversation key={splitId} sessionId={splitId} pane="split" />
+                  </>
+                )}
               </>
             )}
+          </div>
+          {/* Under a screen such as Settings, it still shows the shell of the conversation that screen was opened over. */}
+          <TerminalDrawer sessionId={focusedId ?? (page ? lastConversation.current : null)} />
+        </div>
+        {!page && panel && focusedId && (
+          <>
+            <Divider onDrag={x => set({ panelWidth: Math.max(320, Math.min(900, window.innerWidth - x)) })} />
+            <SidePanel sessionId={focusedId} />
           </>
         )}
       </div>
       <StatusBar onConnections={() => setConnectionsOpen(true)} />
+      <SessionMenuHost />
       <SessionActionModal />
       <ToastContainer />
       {paletteOpen && <CommandPalette onConnections={() => setConnectionsOpen(true)} />}
+      {phoneOpen && <PhoneDialog onClose={() => set({ phoneOpen: false })} />}
       {shortcutsOpen && <ShortcutsDialog />}
       {connections}
       <AwayScreen />

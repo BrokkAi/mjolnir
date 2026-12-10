@@ -1,0 +1,20 @@
+/* The terminal frame is its own document, so that xterm.js, which writes
+   inline styles, does not loosen the content policy of the window around it. */
+@import '@xterm/xterm/css/xterm.css';
+
+html,
+body,
+#terminal {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--terminal-bg, #0b0d12);
+}
+
+#terminal {
+  box-sizing: border-box;
+  padding: 6px 0 0 8px;
+}
