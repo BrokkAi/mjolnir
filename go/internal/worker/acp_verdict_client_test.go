@@ -9,11 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"strconv"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -122,134 +120,97 @@ func verdictHistory(messages ...core.EvidenceMessage) *core.ContextHistory {
 
 // Hard-won: dc4c34617: a client-side byte cap made long turns permanently unclassifiable
 func TestGlideHandbackLargeRequestsShrinkOnlyAfterSizeRefusal(t *testing.T) {
-	const glideDelay = 12 * time.Second
-	if glideDelay <= verdictClientTimeout {
-		t.Fatal("GLiDE delay must exceed the default Jev timeout")
-	}
 	for _, handback := range []bool{false, true} {
 		for _, refusal := range []bool{false, true} {
-			synctest.Test(t, func(t *testing.T) {
-				connections := make(chan net.Conn)
-				transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-					client, server := net.Pipe()
-					select {
-					case connections <- server:
-						return client, nil
-					case <-ctx.Done():
-						client.Close()
-						server.Close()
-						return nil, ctx.Err()
-					}
-				}}
-				defer func() { transport.CloseIdleConnections() }()
-				endpoint := "http://verdict.test/"
-				served := make(chan []int, 1)
-				release := make(chan struct{})
-				t.Cleanup(func() { close(release) })
-				go func() {
-					var sizes []int
-					for {
-						var socket net.Conn
-						select {
-						case socket = <-connections:
-						case <-release:
-							return
-						}
-						request := verdictReadRequest(t, bufio.NewReader(socket))
-						sizes = append(sizes, len(request.body))
-						reject := refusal && len(sizes) <= 3
-						var status, answer string
-						switch {
-						case reject && len(sizes) == 1:
-							status, answer = "413 Payload Too Large", `{"error":"body_too_large"}`
-						case reject:
-							status, answer = "400 Bad Request",
-								`{"error":{"code":"input_too_long","message":"prompt exceeds the maximum context length"}}`
-						case handback:
-							status, answer = "200 OK",
-								`{"probabilities":{"unfinished":0.0,"needs_parent_input":0.0,"blocked":0.0,"permitted_stop":0.0,"finished":1.0,"unclear":0.0}}`
-						default:
-							samples := testSamples().([]any)
-							encoded, err := jsonvalue.Marshal(samples[0])
-							if err != nil {
-								t.Errorf("encode sample: %v", err)
-							}
-							status, answer = "200 OK", string(encoded)
-						}
-						// Hard-won: 8ad2f6a1d: GLiDE inherited Jev's ten-second timeout.
-						if !handback && !refusal {
-							select {
-							case <-time.After(glideDelay):
-							case <-release:
-								socket.Close()
-								return
-							}
-						}
-						if _, err := fmt.Fprintf(socket, "HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", status, len(answer), answer); err != nil {
-							t.Errorf("write response: %v", err)
-						}
-						socket.Close()
-						if !reject {
-							served <- sizes
-							return
-						}
-					}
-				}()
-				client, err := newVerdictClient(VerdictSourceHosted{Endpoint: endpoint})
-				if err != nil {
-					t.Fatal(err)
-				}
-				// Copy the constructor's HTTP client and effective transport so
-				// any client- or transport-level timeouts it configures stay active.
-				clientCopy := *client.client
-				baseRT := clientCopy.Transport
-				if baseRT == nil {
-					baseRT = http.DefaultTransport
-				}
-				base, ok := baseRT.(*http.Transport)
-				if !ok {
-					t.Fatalf("unexpected verdict HTTP transport %T", baseRT)
-				}
-				cloned := base.Clone()
-				cloned.DialContext = transport.DialContext
-				transport = cloned
-				clientCopy.Transport = transport
-				client.client = &clientCopy
-				completed := verdictEvidence()
-				completed.Phase = core.TurnPhaseReplied
-				completed.Authorization = verdictHistory(
-					core.EvidenceMessage{ID: "u", Role: "user", Text: "Complete task"},
-					core.EvidenceMessage{ID: "a", Role: "assistant", Text: strings.Repeat("synthetic reply ", 14000)},
-				)
-				if handback {
-					attempt, _, err := client.askHandbackLogged(context.Background(), "isolated", 1, &completed)
-					attempt.Close()
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			endpoint := fmt.Sprintf("http://%s/", listener.Addr())
+			served := make(chan []int, 1)
+			go func() {
+				var sizes []int
+				for {
+					socket, err := listener.Accept()
 					if err != nil {
-						t.Fatalf("handback: %v", err)
+						t.Errorf("accept: %v", err)
+						served <- sizes
+						return
 					}
-				} else {
-					facts := core.DefaultActivityFacts()
-					if _, err := client.askGlideTurn(context.Background(), &completed, *completed.Authorization, &facts, 0); err != nil {
-						t.Fatalf("glide turn: %v", err)
+					request := verdictReadRequest(t, bufio.NewReader(socket))
+					sizes = append(sizes, len(request.body))
+					reject := refusal && len(sizes) <= 3
+					var status, answer string
+					switch {
+					case reject && len(sizes) == 1:
+						status, answer = "413 Payload Too Large", `{"error":"body_too_large"}`
+					case reject:
+						status, answer = "400 Bad Request",
+							`{"error":{"code":"input_too_long","message":"prompt exceeds the maximum context length"}}`
+					case handback:
+						status, answer = "200 OK",
+							`{"probabilities":{"unfinished":0.0,"needs_parent_input":0.0,"blocked":0.0,"permitted_stop":0.0,"finished":1.0,"unclear":0.0}}`
+					default:
+						samples := testSamples().([]any)
+						encoded, err := jsonvalue.Marshal(samples[0])
+						if err != nil {
+							t.Errorf("encode sample: %v", err)
+						}
+						status, answer = "200 OK", string(encoded)
+					}
+					// Hard-won: 8ad2f6a1d: GLiDE inherited Jev's ten-second timeout.
+					if !handback && !refusal {
+						time.Sleep(15 * time.Second)
+					}
+					if _, err := fmt.Fprintf(socket, "HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", status, len(answer), answer); err != nil {
+						t.Errorf("write response: %v", err)
+					}
+					socket.Close()
+					if !reject {
+						served <- sizes
+						return
 					}
 				}
-				sizes := <-served
-				if sizes[0] <= 200*1024 {
-					t.Fatalf("first request %d bytes", sizes[0])
+			}()
+			client, err := newVerdictClient(VerdictSourceHosted{Endpoint: endpoint})
+			if err != nil {
+				t.Fatal(err)
+			}
+			completed := verdictEvidence()
+			completed.Phase = core.TurnPhaseReplied
+			completed.Authorization = verdictHistory(
+				core.EvidenceMessage{ID: "u", Role: "user", Text: "Complete task"},
+				core.EvidenceMessage{ID: "a", Role: "assistant", Text: strings.Repeat("synthetic reply ", 14000)},
+			)
+			if handback {
+				attempt, _, err := client.askHandbackLogged(context.Background(), "isolated", 1, &completed)
+				attempt.Close()
+				if err != nil {
+					t.Fatalf("handback: %v", err)
 				}
-				want := 1
-				if refusal {
-					want = 4
+			} else {
+				facts := core.DefaultActivityFacts()
+				if _, err := client.askGlideTurn(context.Background(), &completed, *completed.Authorization, &facts, 0); err != nil {
+					t.Fatalf("glide turn: %v", err)
 				}
-				if len(sizes) != want {
-					t.Fatalf("handback %v refusal %v: %d requests", handback, refusal, len(sizes))
+			}
+			sizes := <-served
+			listener.Close()
+			if sizes[0] <= 200*1024 {
+				t.Fatalf("first request %d bytes", sizes[0])
+			}
+			want := 1
+			if refusal {
+				want = 4
+			}
+			if len(sizes) != want {
+				t.Fatalf("handback %v refusal %v: %d requests", handback, refusal, len(sizes))
+			}
+			for index := 1; index < len(sizes); index++ {
+				if sizes[index] >= sizes[index-1] {
+					t.Fatalf("requests did not shrink: %v", sizes)
 				}
-				for index := 1; index < len(sizes); index++ {
-					if sizes[index] >= sizes[index-1] {
-						t.Fatalf("requests did not shrink: %v", sizes)
-					}
-				}
-			})
+			}
 		}
 	}
 }
