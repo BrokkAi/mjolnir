@@ -1472,10 +1472,14 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		headerHeight++
 	}
 	priorityRows := dashboard.prioritySidebarHeight()
-	if priorityRows > priorityRowHeight && content.Dy()-headerHeight-priorityRows < 1 {
-		// Preserve at least one row for the session list when Sessions is
-		// squeezed to its minimum height (e.g. full-width support panes on a
-		// short terminal).
+	// Reserve room below Priority for a project heading plus one session title
+	// row when sessions exist, matching sidebarMinimum's floor so the 2-line
+	// Priority preview never crowds out the first visible session hitbox.
+	minListRows := 1
+	if len(layout.shapes) > 0 {
+		minListRows = 2
+	}
+	if priorityRows > priorityRowHeight && content.Dy()-headerHeight-priorityRows < minListRows {
 		priorityRows = priorityRowHeight
 	}
 	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRows))

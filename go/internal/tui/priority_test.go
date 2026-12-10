@@ -1883,41 +1883,42 @@ func TestThePrioritySidebarDetailCutsOnlyTheTitle(t *testing.T) {
 	}
 }
 
-// When Sessions is squeezed to its minimum five-row frame (border + action bar
-// + Priority + one list row), Priority collapses its second detail row so the
-// session list and its hitboxes stay reachable.
+// When Sessions is squeezed to a short pane where a project heading plus one
+// session row needs both list rows, Priority collapses its second detail row
+// so a clickable session title hitbox stays visible.
 func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
 	now := time.Now().UnixMilli()
 	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", now-2*60*1000)})
-	// Exercise the exact 5-row Sessions floor (2 border rows + 1 action row +
-	// 1 Priority row + 1 session list row) where full-width support panes can
-	// squeeze the stacked sidebar to sidebarMinimum (8 rows = Workspaces 3 +
-	// Sessions 5).
-	area := uv.Rect(0, 0, 40, 5)
-	layout := newSessionsLayout(dashboard, area.Dx()-2)
-	terminal := newRatatuiTestTerminal(40, 5)
-	var rendered SessionRowsRendered
-	terminal.draw(func(frame *chat.Frame) {
-		rendered = renderSessions(frame, area, dashboard, &layout)
-	})
-	if rendered.priorityRowArea == nil || rendered.priorityRowArea.Dy() != 1 {
-		t.Fatalf("squeezed 5-row Sessions pane kept Priority area %v, want 1 row", rendered.priorityRowArea)
-	}
-	if len(rendered.sessionRowAreas) == 0 && len(rendered.projectHeadingAreas) == 0 {
-		t.Fatal("squeezed 5-row Sessions pane left zero list rows below Priority")
-	}
-	// With one extra row (6 rows), Priority gets both rows and the list still gets a row.
-	area6 := uv.Rect(0, 0, 40, 6)
-	terminal6 := newRatatuiTestTerminal(40, 6)
-	terminal6.draw(func(frame *chat.Frame) {
-		rendered = renderSessions(frame, area6, dashboard, &layout)
-	})
-	if rendered.priorityRowArea == nil || rendered.priorityRowArea.Dy() != 2 {
-		t.Fatalf("6-row Sessions pane got Priority area %v, want 2 rows", rendered.priorityRowArea)
-	}
-	if len(rendered.sessionRowAreas) == 0 && len(rendered.projectHeadingAreas) == 0 {
-		t.Fatal("6-row Sessions pane left zero list rows below Priority")
+	layout := newSessionsLayout(dashboard, 38)
+	for _, tc := range []struct {
+		height         int
+		wantPriority   int
+		wantSessionRow bool
+	}{
+		// 5-row pane (3 interior rows) only has 1 list row after action + 1-row Priority.
+		{5, 1, false},
+		// 6-row pane (4 interior rows) collapses Priority to 1 row so both the
+		// project heading and a clickable session title row fit.
+		{6, 1, true},
+		// 7-row pane (5 interior rows) fits action + 2-row Priority + heading + session row.
+		{7, 2, true},
+	} {
+		area := uv.Rect(0, 0, 40, tc.height)
+		terminal := newRatatuiTestTerminal(40, tc.height)
+		var rendered SessionRowsRendered
+		terminal.draw(func(frame *chat.Frame) {
+			rendered = renderSessions(frame, area, dashboard, &layout)
+		})
+		if rendered.priorityRowArea == nil || rendered.priorityRowArea.Dy() != tc.wantPriority {
+			t.Fatalf("height %d: Priority area %v, want %d rows", tc.height, rendered.priorityRowArea, tc.wantPriority)
+		}
+		if tc.wantSessionRow && len(rendered.sessionRowAreas) == 0 {
+			t.Fatalf("height %d: Sessions pane left zero clickable session row hitboxes", tc.height)
+		}
+		if !tc.wantSessionRow && len(rendered.sessionRowAreas) == 0 && len(rendered.projectHeadingAreas) == 0 {
+			t.Fatalf("height %d: Sessions pane left zero list rows below Priority", tc.height)
+		}
 	}
 }
 
