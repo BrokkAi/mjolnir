@@ -36,7 +36,7 @@ repreniez ou la redémarriez. Ce à quoi vous renoncez : un tour ne se termine q
 lorsque le harness le termine, de sorte qu'un tour qui devient silencieux
 pendant que l'agent vous attend reste **Au travail** jusqu'à ce que le harness
 signale la fin du tour ; la récupération de quota ne s'exécute pas. Consultez
-[Configuration](/fr/configuration/#hosted-jev-service-jev).
+[Configuration](/fr/configuration/#service-jev-hébergé-jev).
 
 Le code source du proxy se trouve dans `services/jev-proxy/`. Il n'écrit pas le
 corps des requêtes dans les journaux et limite les requêtes par adresse IP
