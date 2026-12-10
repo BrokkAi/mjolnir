@@ -299,9 +299,6 @@ func TestCanonicalWriteIsOwnerOnlyAndReplacesThePreviousFile(t *testing.T) {
 }
 
 func TestCanonicalWriteRefusesASymlinkedDestination(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	home := t.TempDir()
 	elsewhere := filepath.Join(home, "elsewhere.json")
 	if err := os.WriteFile(elsewhere, []byte("{}"), 0o666); err != nil {
@@ -564,9 +561,6 @@ func credentialsMode(t *testing.T, path string) os.FileMode {
 }
 
 func TestGithubTokensAreValidatedFingerprintedAndRemovedSafely(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	if _, err := ValidateGithubToken([]byte("")); err == nil {
 		t.Fatal("empty")
 	}
@@ -608,9 +602,6 @@ func TestGithubTokensAreValidatedFingerprintedAndRemovedSafely(t *testing.T) {
 }
 
 func TestClaudeSetupTokensRoundTripThroughAnOwnerOnlyProfileDirectory(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	if _, err := ValidateClaudeOauthToken([]byte("")); err == nil {
 		t.Fatal("empty")
 	}
@@ -650,9 +641,6 @@ func TestClaudeSetupTokensRoundTripThroughAnOwnerOnlyProfileDirectory(t *testing
 }
 
 func TestClaudeSetupTokenReadsAndWritesRefuseSymlinkDestinations(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	root := t.TempDir()
 	elsewhere := filepath.Join(root, "elsewhere")
 	if err := os.WriteFile(elsewhere, []byte("keep"), 0o666); err != nil {
@@ -684,9 +672,6 @@ func TestAProfileSetupTokenLivesBesideTheConfigurationNotInTheProfileHome(t *tes
 }
 
 func TestGithubTokenInstallAndRemoveRefuseSymlinkDestinations(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	root := t.TempDir()
 	elsewhere := filepath.Join(root, "elsewhere")
 	if err := os.WriteFile(elsewhere, []byte("keep"), 0o666); err != nil {
@@ -1128,9 +1113,6 @@ func TestClaudeInstallsNeverDropTheHostsRefreshTokenAndConvergeCopies(t *testing
 
 // Hard-won: d633dfdbd: signing in a custom Antigravity home used the default account.
 func TestAntigravityLoginKeepsTheDefaultAccountUntouched(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	root := t.TempDir()
 	defaultHome := filepath.Join(root, ".gemini")
 	selected := filepath.Join(root, "other Google account")
