@@ -27,9 +27,17 @@ var (
 	fakeWorkerOnce sync.Once
 	fakeWorkerPath string
 
+	testHooksInitialWD string
+
 	testHooksEnabled    atomic.Bool
 	testFixturesEnabled atomic.Bool
 )
+
+func init() {
+	if wd, err := os.Getwd(); err == nil {
+		testHooksInitialWD = wd
+	}
+}
 
 // EnableTestHooks turns on the crash-boundary hooks for this process.
 func EnableTestHooks() { testHooksEnabled.Store(true) }
@@ -132,11 +140,7 @@ func ReachTestHook(name string) error {
 // FakeCommandDispatcher is the checked-in executable used by fake commands
 // and worker fixtures (testdata/test_hooks/fake-command.sh). Unix only.
 func FakeCommandDispatcher() string {
-	_, source, _, ok := runtime.Caller(0)
-	if !ok {
-		panic("the fake command dispatcher's source directory is unknown")
-	}
-	return filepath.Join(filepath.Dir(source), "testdata", "test_hooks", "fake-command.sh")
+	return testHookDispatcher("fake-command.sh")
 }
 
 // ScriptOnlyFakeDispatcher is a checked-in dispatcher that runs the
@@ -144,11 +148,31 @@ func FakeCommandDispatcher() string {
 // FakeCommandDispatcher (testdata/test_hooks/script-only-command.sh). Unix
 // only.
 func ScriptOnlyFakeDispatcher() string {
-	_, source, _, ok := runtime.Caller(0)
-	if !ok {
-		panic("the script-only dispatcher's source directory is unknown")
+	return testHookDispatcher("script-only-command.sh")
+}
+
+func testHookDispatcher(name string) string {
+	if _, source, _, ok := runtime.Caller(0); ok && filepath.IsAbs(source) {
+		return filepath.Join(filepath.Dir(source), "testdata", "test_hooks", name)
 	}
-	return filepath.Join(filepath.Dir(source), "testdata", "test_hooks", "script-only-command.sh")
+	// Under GOFLAGS=-trimpath (set by toolCachePrepare so checkouts share
+	// GOCACHE), runtime.Caller returns a module-relative path. Walk up from the
+	// startup working directory to find the Go module's checked-in fixture.
+	rel := filepath.Join("internal", "core", "testdata", "test_hooks", name)
+	for dir := testHooksInitialWD; dir != ""; {
+		if mod, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil && mod.Mode().IsRegular() {
+			candidate := filepath.Join(dir, rel)
+			if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+				return candidate
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	panic(fmt.Sprintf("fake command dispatcher %s could not be located from %q", name, testHooksInitialWD))
 }
 
 // FakeWorkerDispatcher is a worker stand-in carrying the build identity a
