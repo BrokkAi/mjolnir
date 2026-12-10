@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -131,15 +133,26 @@ func specWithDirectories(t *testing.T) LaunchSpec {
 		t.Fatal(err)
 	}
 	spec := acpDriveSpec("fake", core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, cwd)
-	spec.Environment = map[string]string{"MJ_TOOL_CACHE_DIR": "/cache/tools"}
+	spec.Environment = map[string]string{"MJ_TOOL_CACHE_DIR": directoriesTestPath("/cache/tools")}
 	spec.ProjectMemory = &core.ProjectMemoryLaunchConfig{
 		ProjectKey:      "project",
-		Root:            "/profile/memory",
+		Root:            directoriesTestPath("/profile/memory"),
 		RepositoryRoots: map[string]string{},
 		MCPDelivery:     core.ProjectMemoryMcpDeliveryAcp,
 	}
-	spec.AdditionalDirectories = []string{"/workspace/second", "/profile/memory", "/cache/tools"}
+	spec.AdditionalDirectories = []string{
+		directoriesTestPath("/workspace/second"), directoriesTestPath("/profile/memory"), directoriesTestPath("/cache/tools"),
+	}
 	return spec
+}
+
+// directoriesTestPath is a path absolute on this machine, which is where a
+// worker reads its directories: a drive path on Windows.
+func directoriesTestPath(path string) string {
+	if runtime.GOOS == "windows" {
+		return `C:` + filepath.FromSlash(path)
+	}
+	return path
 }
 
 // Hard-won: #1433: Grok Build rejects additionalDirectories and the session
@@ -171,9 +184,9 @@ func TestAnAgentWithoutTheAdditionalDirectoriesCapabilityGetsNoneAndThePersonIsT
 		t.Fatal(notice)
 	}
 	for _, named := range []string{
-		"workspace directory /workspace/second",
-		"project memory /profile/memory",
-		"tool cache /cache/tools",
+		"workspace directory " + directoriesTestPath("/workspace/second"),
+		"project memory " + directoriesTestPath("/profile/memory"),
+		"tool cache " + directoriesTestPath("/cache/tools"),
 	} {
 		if !strings.Contains(notice, named) {
 			t.Fatalf("%s missing from: %s", named, notice)
