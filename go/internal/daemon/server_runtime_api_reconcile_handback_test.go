@@ -80,7 +80,8 @@ func TestSyncChildHandbacksReconcilesBatch(t *testing.T) {
 	storeParentAndChild(t, "child-1")
 	matching := core.SubagentHandback{CommandID: "turn-a", Message: "same", RecordedAtMs: 1}
 	conflicting := core.SubagentHandback{CommandID: "turn-b", Message: "old", RecordedAtMs: 2}
-	for _, report := range []core.SubagentHandback{matching, conflicting} {
+	historical := core.SubagentHandback{CommandID: "historical", Message: "old history", RecordedAtMs: 0}
+	for _, report := range []core.SubagentHandback{historical, matching, conflicting} {
 		if recorded, err := store.RecordSubagentHandback("child-1", &report); err != nil || !recorded {
 			t.Fatalf("seed report: %v, %v", recorded, err)
 		}
@@ -91,9 +92,12 @@ func TestSyncChildHandbacksReconcilesBatch(t *testing.T) {
 	if err := syncChildHandbacksFromView(t.Context(), "child-1", op); err != nil {
 		t.Fatal(err)
 	}
-	stored, err := store.LoadSubagentTurnHandbacks("child-1")
+	stored, err := store.LoadSubagentTurnHandbacks("child-1", op.RecordedHandbacks)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, exists := stored[historical.CommandID]; exists {
+		t.Fatalf("historical report included: %#v", stored)
 	}
 	for _, expected := range op.RecordedHandbacks {
 		if got := stored[expected.CommandID]; got != expected {

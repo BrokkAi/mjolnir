@@ -1067,15 +1067,63 @@ func LoadSubagentTurnHandback(childSessionID string, commandID string) (*core.Su
 	return &report, nil
 }
 
-// LoadSubagentTurnHandbacks reads the per-turn reports and the legacy latest
-// report together, keyed by carried turn.
-func LoadSubagentTurnHandbacks(childSessionID string) (map[string]core.SubagentHandback, error) {
+// LoadSubagentTurnHandbacks reads only reports for the supplied carried turns.
+func LoadSubagentTurnHandbacks(childSessionID string, handbacks []core.SubagentHandback) (map[string]core.SubagentHandback, error) {
+	if len(handbacks) == 0 {
+		return map[string]core.SubagentHandback{}, nil
+	}
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
 	}
 	defer connection.Close()
-	return turnHandbacks(connection, childSessionID)
+	return loadSubagentTurnHandbacks(connection, childSessionID, handbacks)
+}
+
+func loadSubagentTurnHandbacks(connection Queryer, childSessionID string, handbacks []core.SubagentHandback) (map[string]core.SubagentHandback, error) {
+	roots := make([]string, 0, len(handbacks))
+	wanted := make(map[string]bool, len(handbacks))
+	for _, handback := range handbacks {
+		root := core.CarriedCommand(handback.CommandID)
+		if !wanted[root] {
+			wanted[root] = true
+			roots = append(roots, root)
+		}
+	}
+	reports := make(map[string]core.SubagentHandback, len(roots))
+	if len(roots) == 0 {
+		return reports, nil
+	}
+	encoded, err := databaseMarshalJSON(roots)
+	if err != nil {
+		return nil, err
+	}
+	// The old latest row can name a restart continuation. Select suffix
+	// candidates here, then use CarriedCommand for the exact match in Go.
+	rows, err := connection.Query(`SELECT command_id,message,recorded_at_ms FROM (
+		SELECT root_command_id AS command_id,message,recorded_at_ms,0 AS priority FROM subagent_turn_handbacks
+		WHERE session_id=?1 AND root_command_id IN (SELECT value FROM json_each(?2))
+		UNION ALL
+		SELECT handback_command_id,handback_message,handback_recorded_at_ms,1 FROM subagent_handbacks
+		WHERE child_session_id=?1 AND handback_command_id IS NOT NULL AND handback_message IS NOT NULL AND handback_recorded_at_ms IS NOT NULL
+		AND EXISTS (SELECT 1 FROM json_each(?2) WHERE handback_command_id=value OR
+			(substr(handback_command_id,1,22)='auto-continue-restart-' AND substr(handback_command_id,-length(value)-1)='-' || value))
+	) ORDER BY priority`, childSessionID, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var report core.SubagentHandback
+		if err := rows.Scan(&report.CommandID, &report.Message, &report.RecordedAtMs); err != nil {
+			return nil, err
+		}
+		root := core.CarriedCommand(report.CommandID)
+		if _, exists := reports[root]; wanted[root] && !exists {
+			reports[root] = report
+		}
+	}
+	return reports, rows.Err()
 }
 
 // SyncSubagentHandbacks records every handback whose carried turn is not

@@ -2543,6 +2543,39 @@ func TestSyncSubagentHandbacksWritesOnlyMissingTurnsAndReadsFirst(t *testing.T) 
 	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, []core.SubagentHandback{second})), 0)
 }
 
+func TestLoadSubagentTurnHandbacksSelectsRequestedLegacyTurns(t *testing.T) {
+	path := dtDatabase(t, "selected-handbacks.sqlite3")
+	_, child := subagentPair(t, path)
+	connection := dtOpen(t, path)
+	legacy := core.SubagentHandback{CommandID: "auto-continue-restart-2-turn-a", Message: "legacy", RecordedAtMs: 12}
+	_, err := connection.Exec(`INSERT INTO subagent_handbacks(child_session_id,handback_command_id,handback_message,handback_recorded_at_ms) VALUES (?1,?2,?3,?4)`, child.ID, legacy.CommandID, legacy.Message, legacy.RecordedAtMs)
+	dtOK(t, err)
+	_, err = connection.Exec(`INSERT INTO subagent_turn_handbacks(session_id,root_command_id,message,recorded_at_ms) VALUES (?1,'historical','history',1)`, child.ID)
+	dtOK(t, err)
+	load := func(ids ...string) map[string]core.SubagentHandback {
+		t.Helper()
+		reports := make([]core.SubagentHandback, 0, len(ids))
+		for _, id := range ids {
+			reports = append(reports, core.SubagentHandback{CommandID: id})
+		}
+		result, err := loadSubagentTurnHandbacks(connection, child.ID, reports)
+		dtOK(t, err)
+		return result
+	}
+	if got := load("turn-a"); len(got) != 1 || got["turn-a"] != legacy {
+		t.Fatalf("legacy continuation = %#v", got)
+	}
+	if got := load("a"); len(got) != 0 {
+		t.Fatalf("unrelated suffix matched = %#v", got)
+	}
+	if got := load(); len(got) != 0 {
+		t.Fatalf("empty selection = %#v", got)
+	}
+	if got := load("missing"); len(got) != 0 {
+		t.Fatalf("historical report included = %#v", got)
+	}
+}
+
 func TestSupersededProtocolAndToolSpillLeaveReplacementStateIntact(t *testing.T) {
 	const child = "MJ_TEST_SUPERSEDED_PROTOCOL_SPILL"
 	if _, ok := os.LookupEnv(child); !ok {

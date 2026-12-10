@@ -1093,7 +1093,7 @@ func syncChildHandbacksFromView(ctx context.Context, childID string, operational
 		return nil
 	}
 	stored, err := joinBlocking(ctx, func() (map[string]core.SubagentHandback, error) {
-		return store.LoadSubagentTurnHandbacks(childID)
+		return store.LoadSubagentTurnHandbacks(childID, handbacks)
 	})
 	if err != nil {
 		return err
