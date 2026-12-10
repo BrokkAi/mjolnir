@@ -22,10 +22,12 @@ After this plan, someone can dispatch the Windows lane on master and see it gree
 - [x] Issue #1942, checkpoint restore fidelity on Windows: the code was completed by a background agent on 2026-12-10 and pushed (byte-exact restore of dirty files 3926725a4, long paths 7c85ce6dc, bracketed submodule paths 521cc1e44, one-separator message 52ddf25d7, scratch objects outside the repository d2296a059, platform home for the home-relative path test 8ca66c757, fewer Git processes per capture 5c09c1c92 and 0b8defbee). The Antigravity workspace URI item stays open (Decision Log).
 - [x] (2026-12-10 18:30Z) Checked #1942's two follow-ups. `internal/controller` `TestCutoffWorkspaceSurvivesProfileMoveAndCheckpointResume` passes on Linux (1.1 s). `internal/checkpoint` did not fit the lane's 20-minute package limit: the normal run 48606292520 at fc55f3280, which already had the fewer-Git-processes commits, timed out in `TestSeededSubmoduleFailuresAreNoticesAndConfigurationIsADeclaredLoss`, while the isolated run 48606287157 passed all 304 tests. The isolated run 48614103727 measured the package's test time on the runner at 869 s. Fix: every checkpoint test but one now calls `t.Parallel` (da6df603e; Linux 121 s to 53 s, clean under `-race`). Remaining: confirm the fit in normal run 48617865035.
 - [x] (2026-12-10 18:20Z) Milestone 1, part one: `go/scripts/test-isolated.sh` runs each test with `-test.v`, lists every skipped test with the lines it logged (its reason), and prints the tests' summed time and the slowest ten (1af649d5d).
-- [ ] Milestone 1, part two: isolated runs of every package at b871f91bd: 48614091805 (worker), 48614097598 (controller, daemon), 48614103727 (checkpoint, sessionruntime, cmd/mj, cmd/mj-worker), 48614109205 (store, core and the rest; still running when this was written). The skip lists are summarised under Artifacts and Notes. Remaining: the audit of every skip against the Decision Log (most of the reasons are new work items; see Surprises).
-- [ ] Milestone 2: remove the two remaining local-bare skips in internal/daemon (delegated to a background agent on 2026-12-10; not yet reported).
+- [x] (2026-12-10 19:50Z) Milestone 1, part two: isolated runs of every package at b871f91bd, 48614091805 (worker), 48614097598 (controller, daemon), 48614103727 (checkpoint, sessionruntime, cmd/mj, cmd/mj-worker), 48614109205 (store, core and the rest; its only failure is the dispatch naming `./scripts/ptysmoke`, which has no Windows files). Every package passed except internal/daemon's #1945 and the stale Windows golden. 792 tests skipped; the audit is under Artifacts and Notes and its work items are Milestones 5 and 6.
+- [x] (2026-12-10 19:40Z) Milestone 2: the two daemon tests run once per placement the host has, local bare on Unix and a stand-in Docker container on every host (a7987c382, merged in 769d047e7). The stand-in is the test binary copied as `docker`; it runs `exec` commands with a real `sh` (on Windows Git's `<git --exec-path>/../../../bin/sh.exe`) and maps `/var/lib/hel` and `/workspace` into the data directory. `skipWithoutLocalBareFixture` is gone from internal/daemon. Remaining: Windows proof in isolated run 48618809155.
 - [x] (2026-12-10 19:00Z) Milestone 3, all four gaps, each with a test that fails before the fix: one file URL interpretation, chosen by the URL's shape on every platform (74fe1812d); the OpenCode index test's home set through `USERPROFILE` too (e8ec81c5b); 8.3 short names spelled long before the session index respells a project path (57cb481e8); `mj new --target <unknown>` refused by naming the targets there are (b90bf13fa). Remaining: their Windows proof in isolated run 48617872226.
-- [ ] Milestone 4: reconcile the Rust-era Windows issues #1291, #1293, #1296, #1297, #1299, #1300 with the Go lane and close or rescope each with evidence.
+- [ ] Milestone 4: reconcile the Rust-era Windows issues #1291, #1293, #1296, #1297, #1299, #1300 (completed: each issue's Rust tests mapped to Go tests and their Windows status, Artifacts and Notes; the four executor tests of #1296/#1297 now run with a portable child (1accb3957); the #1300 skips lifted (751b602eb); remaining: Windows proof in run 48618809155, then the sessionruntime recovery tests of #1296 through the stand-in shell of Milestone 2, then rewrite each issue around the Go tests that still skip).
+- [ ] Milestone 5: remove the 474 skips whose only reason is an inherited "Unix only" (controller 161, daemon 141, core 45, targets 37, cli 29, harnessinstall 9, others), package by package.
+- [ ] Milestone 6: bring the 1,372 test functions behind Unix build constraints onto Windows where the feature exists there (worker 649 first).
 - [x] (2026-12-10 19:10Z) Found on the way: `TestDaemonAPIExchange` failed on Windows because 07d02212f added `unsupported` to rejected runtimes without updating `daemon-api-exchange-windows.txt`; the golden now has it (da6df603e).
 
 ## Surprises & Discoveries
@@ -82,6 +84,22 @@ After this plan, someone can dispatch the Windows lane on master and see it gree
   Date/Author: 2026-12-10, checkpoint agent and parent session.
 
 
+- Decision: make `internal/checkpoint` fit the 20-minute package limit by running its tests in parallel, not by raising the limit.
+  Rationale: the tests share nothing but the `git` binary (each builds repositories in its own temporary directory; one test changes directory and TMPDIR and stays sequential); the limit guards a real failure mode, a hung package. Linux went from 121 s to 53 s and stays clean under `-race`.
+  Date/Author: 2026-12-10, second session.
+
+- Decision: a `file://` URL is read by its shape on every host: a first segment that is a drive (`C:`, `C|`, `c%3A`) gives a Windows path, anything else a POSIX path; a host gives a UNC path on Windows only. `core.FileURLPath` owns this and the session index's Antigravity reader calls it.
+  Rationale: a recorded URL can come from a harness on any platform, so the reading machine's platform must not decide how to spell it. A host names another machine, which only Windows opens, so that part stays platform-dependent.
+  Date/Author: 2026-12-10, second session.
+
+- Decision: a test whose subject is a local bare session on Unix runs once per placement the host has (local bare on Unix, a stand-in container everywhere), as the controller's park tests already did (435618dda); the daemon's stand-in container is the test binary copied as `docker`, not `sessionruntime.StandInProgram`.
+  Rationale: the local bare branch and the container branch are different product code, so both stay covered. On Windows a `.cmd` launcher ends its command line at the first line feed, and every probe script is multi-line.
+  Date/Author: 2026-12-10, Milestone 2 agent and second session.
+
+- Decision: finish Milestones 1 to 4 as written and plan the inherited skips and the build-constraint exclusions as Milestones 5 and 6, rather than expand this session's scope.
+  Rationale: the measured work is an order of magnitude larger than the first version of this plan; the owner was asked (decision card) and was away, and this was the recommended, reversible option.
+  Date/Author: 2026-12-10, second session.
+
 ## Outcomes & Retrospective
 
 As of 2026-12-10 the Windows lane runs the whole module. The pass found real product defects on Windows in process-tree cancellation, the user shell, path handling of recorded session paths, project-key case, a missing file lock for `authorized_keys`, a cron hang on slim zone data, PATH lookups ignoring executable extensions, and checkpoint restore fidelity. The lesson: on Windows, a failing test was a product defect more often than a test defect, and the cheapest fix (a skip or a fixture pin) usually hid it. Remaining work is in the milestones below.
@@ -129,6 +147,10 @@ On Windows, `mj new --target localhost` refuses by asking for a workspace instea
 Milestone 4 reconciles the Rust-era Windows issues. Issues #1291, #1293, #1296, #1297, #1299 and #1300 were written against the removed Rust controller and list Rust test names. For each, find the Go counterparts (search the Go tests for the behaviour each Rust test named), check them in the Milestone 1 skip lists and the latest green Windows lane, and either close the issue with a comment naming the Go tests and the run id, or rewrite it around what is still missing on Windows. Issue #1296 in particular: its cancellation part is done (b95e4cd11); check relay worker recovery and PID records.
 
 
+Milestone 5 removes the skips whose only reason is inherited from the Rust port ("Unix only", "Rust: #[cfg(unix)]", "the Rust test is unix only"): 474 tests, listed by package under Artifacts and Notes. Work package by package, controller and daemon first. For each test, read what it exercises: a local bare session gets a second placement on a stand-in container (Milestone 2's `daemon_stand_in_container_test.go`, the controller's `parkContainer`); a POSIX script that runs on a target runs under the stand-in's real shell (`sh.exe` from Git for Windows); a script that runs on the controller is a product defect on Windows (#1297's class) and gets a Go implementation; symbolic links and permission bits use their Windows forms (privileged or developer-mode symlinks, ACLs). A skip stays only with an issue for a feature Windows lacks. Acceptance: an isolated run of the package lists no skip outside the Decision Log's accepted reasons.
+
+Milestone 6 does the same for the 1,372 test functions in files with a `unix`, `linux` or `!windows` build constraint, which Windows never compiles and no log names. Find them with a scan of `//go:build` lines and `_unix_test.go`/`_linux_test.go` names. internal/worker holds 649 of them; the Windows worker exists (native Windows sessions), so most of its tests should build there. Move a test out of a constrained file when its subject exists on Windows, keeping genuinely platform-only tests (PTY, signals, the Linux-only microvm) where they are. Acceptance: each remaining constrained test file says in a comment which platform feature it needs.
+
 ## Concrete Steps
 
 Work from the repository root unless a step says `go/`. For any Go change, run the focused tests on Linux first (`go/scripts/go-dev test ./internal/<pkg> -run '<names>' -count=1`, from `go/`; confirm the filter matched, because Go prints `[no tests to run]` and still succeeds), then `gofmt -l` on changed files, then `go vet` for the package and also `GOOS=windows go vet` and `GOOS=darwin go vet` (from `go/`). Commit only the files you changed, push to `origin/master`, then dispatch one isolated Windows run for the touched packages. Batch fixes so each Windows round covers several of them; a round takes 10 to 40 minutes depending on the packages.
@@ -148,12 +170,33 @@ Every step is a code change plus a CI run, so each can be repeated. A Windows ru
 
 ## Artifacts and Notes
 
-Windows runs that established the current state: whole lane at d8cb3ead8 and later; isolated runs per package 48581157815 (session index and import), 48581705077 (sessionruntime), 48581257799 (store and small packages), 48582062898 and 48592463730 (controller and daemon), 48584734334 (checkpoint), 48566061638 (worker). The skip lists from Milestone 1 go here.
+Windows runs that established the current state: whole lane at d8cb3ead8 and later; isolated runs per package 48581157815 (session index and import), 48581705077 (sessionruntime), 48581257799 (store and small packages), 48582062898 and 48592463730 (controller and daemon), 48584734334 (checkpoint), 48566061638 (worker). Milestone 1's audit, from the isolated runs at b871f91bd (reasons grouped by a script over the logs; counts are tests):
+
+    474 inherited "Unix only" / "Rust: #[cfg(unix)]" / "Linux only", no missing feature named
+        (controller 161, daemon 141, core 45, targets 37, cli 29, harnessinstall 9) -> Milestone 5
+     52 #1291 local bare (controller 42, daemon 4, workerstaging 3, mjimport 2, sessionruntime 1)
+     46 #1292 a local managed checkout runs mkdir and needs POSIX paths (controller 46)
+     43 #1792 managed harness installation (harnessinstall; 40 of them say only "Unix only")
+     46 opt-in tests that need credentials, Docker, a benchmark flag or network on every platform
+     31 #1293 mbx cache host paths (buildcache 28, setup 2, controller 1)
+     17 symbolic links ("need privileges"); 6 POSIX permission bits; 4 non-UTF-8 file names
+     15 macOS-only features (Apple container, Keychain) - accepted
+     14 the fixture is a POSIX shell script (daemon 6, core 3, controller 2, ...) -> the stand-in shell of Milestone 2
+     12 #1296, 11 #1297, 4 #1300, 1 #1299, 3 #1798, 2 #1795, 1 no shared SSH
+      1 NTFS cannot hold two names differing only in case - accepted
+
+Accepted on the Decision Log's basis: #1792, #1788, #1798, #1795, no shared SSH, macOS-only features, NTFS case-insensitivity, and the opt-in tests (they skip on Linux too). Everything else is a work item. Symbolic links and permission bits are features Windows has in another form (developer-mode or privileged symlinks; ACLs), so they belong to Milestone 5, not to the accepted list.
+
+Milestone 4's mapping of the Rust-era issues to Go tests (Windows status at b871f91bd): #1291's 28 Rust tests: 18 have Go counterparts that still skip (controller network Git, lifecycle, provisioning, recovery scan, resume, worker staging), 3 in workerstaging and mjimport skip, 7 (move preparation, reviewer staging) have no Go test of that name. #1293's 31: the 21 ported buildcache and setup tests all skip under #1293; 10 have no Go test of that name. #1296's 12: the 3 executor tests now run (this plan); 8 sessionruntime recovery tests and the controller exact-checkout retry still skip; the worker daemon PID test was not ported. #1297's 12: the bounded executor test now runs; the git cache GC tests (buildcache), the report directory script (controller) and the dead-worker probe (workerstaging) still skip; the 4 worker daemon tests were not ported. #1299: the Kimi lock tests pass on Windows (df75c9f65); the idle-reader store replacement still skips. #1300: 4 skips lifted (this plan), the review settings tests were not ported.
+
+The skip lists from Milestone 1 go here.
 
 
 ## Interfaces and Dependencies
 
 No new libraries are needed. Windows system calls come from `golang.org/x/sys/windows`, already a dependency. Keep platform code in `_windows.go` and `_unix.go` files beside the shared code, as `go/internal/core/targets_windows.go` and `go/internal/worker/user_shell_windows.go` do, and keep one owner for each fact (for example one function that interprets a file URL).
 
+
+Revision note (2026-12-10 20:00Z, second session): recorded #1942's follow-ups (checkpoint did not fit the package limit; fixed by running its tests in parallel), Milestone 1's skip reporting and the audit of all 792 Windows skips, Milestone 2 and 3 as done, the Rust-era issue mapping for Milestone 4, and two new milestones (5: inherited "Unix only" skips; 6: tests behind Unix build constraints), because the measured skips are an order of magnitude more than the first version assumed. The owner was asked how to scope Milestones 5 and 6; this session proceeded on the recommended option, finishing 1 to 4 and planning 5 and 6.
 
 Revision note (2026-12-10, parent session): first version, written at the end of the session that took every package onto the Windows lane, so that another agent can continue from this file alone.

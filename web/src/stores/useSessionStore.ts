@@ -26,6 +26,7 @@ import {
   logout,
 } from '../api/client';
 import { ViewerEventStream, type StreamStatus } from '../api/events';
+import { t, tf } from '../l10n';
 import {
   resolveSessionInterned,
   type ActionResult,
@@ -234,7 +235,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (generation !== bootGeneration) return;
       if (error instanceof ApiError && error.status === 401) return; // `handleSignedOut` already ran
       set({ auth: 'checking', bootError: error instanceof Error ? error.message : String(error) });
-      useUiStore.getState().pushToast('error', `Could not load Mjolnir: ${describe(error)}`);
+      useUiStore.getState().pushToast('error', tf('Could not load Mjolnir: %s', describe(error)));
     }
   },
 
@@ -247,7 +248,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     try {
       await logout();
     } catch (error) {
-      useUiStore.getState().pushToast('error', `Could not sign out: ${describe(error)}`);
+      useUiStore.getState().pushToast('error', tf('Could not sign out: %s', describe(error)));
       return;
     }
     get().handleSignedOut();
@@ -451,7 +452,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       try {
         const result = await getSessionRow(id);
         if (!result?.row || result.row.id !== id) {
-          throw new Error('The server returned an invalid session detail row');
+          throw new Error(t('The server returned an invalid session detail row'));
         }
         const row = result.row;
         let changedMeanwhile = false;

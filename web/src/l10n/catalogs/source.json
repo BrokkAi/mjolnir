@@ -28,6 +28,30 @@
         ]
       }
     },
+    "session state": {
+      "Closed": {
+        "in": [
+          "web/src/features/dashboard/SessionCard.tsx"
+        ]
+      },
+      "Failed": {
+        "in": [
+          "web/src/features/dashboard/SessionCard.tsx"
+        ]
+      },
+      "Live": {
+        "in": [
+          "web/src/features/dashboard/SessionCard.tsx"
+        ]
+      }
+    },
+    "sign in": {
+      "Enter": {
+        "in": [
+          "web/src/features/auth/LoginView.tsx"
+        ]
+      }
+    },
     "sub-agent policy": {
       "Native": {
         "in": [
@@ -89,11 +113,35 @@
       ],
       "other": "%d nested repositories"
     },
+    "%d queued": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ],
+      "other": "%d queued"
+    },
     "%d queued command": {
       "in": [
         "web/src/features/move/MoveView.tsx"
       ],
       "other": "%d queued commands"
+    },
+    "%d reviewer": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ],
+      "other": "%d reviewers"
+    },
+    "%d session": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ],
+      "other": "%d sessions"
+    },
+    "%d sub-agent": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ],
+      "other": "%d sub-agents"
     },
     "%d sub-agent has not handed back; suspending stops it.": {
       "in": [
@@ -131,11 +179,21 @@
       ],
       "other": "%dd ago"
     },
+    "%dd%sh": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "%dh ago": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ],
       "other": "%dh ago"
+    },
+    "%dh%sm": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
     },
     "%dm": {
       "in": [
@@ -152,6 +210,16 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ],
       "other": "%dm ago"
+    },
+    "%dm%ss": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "%ds": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
     },
     "%ds ago": {
       "in": [
@@ -224,6 +292,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "A session could not be started": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
     "A turn was running when this check ran. Select \"Interrupt active work\" below to stop active work, or leave it unchecked to suspend only if idle.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -234,6 +307,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Actions for %s": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Add mount": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -242,6 +320,11 @@
     "After the destination is provisioned": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "All workspaces": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "Apply queued": {
@@ -275,9 +358,19 @@
         "web/src/components/shell/MobileHeader.tsx"
       ]
     },
+    "Back to %s": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
     "Back to settings": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Breadcrumb": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "CPU cores": {
@@ -376,9 +469,19 @@
         "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
       ]
     },
+    "Change workspace…": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Check again": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Check the project and target, then retry. Details are in the daemon logs.": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "Checked before the move": {
@@ -386,14 +489,29 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Checking response": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Checking the workspace…": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Checkpointing": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Choose a destination profile and target.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Cleaning up": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Close": {
@@ -405,6 +523,16 @@
     "Close dialog": {
       "in": [
         "web/src/features/lifecycle/ModalFrame.tsx"
+      ]
+    },
+    "Closing": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Code": {
+      "in": [
+        "web/src/features/auth/LoginView.tsx"
       ]
     },
     "Commands": {
@@ -478,6 +606,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Container settings…": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Container upgrade cancellation requested.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -494,19 +627,50 @@
         "web/src/components/shell/routeMeta.ts"
       ]
     },
+    "Copied": {
+      "in": [
+        "web/src/components/MarkdownContent.tsx"
+      ]
+    },
+    "Copy": {
+      "in": [
+        "web/src/components/MarkdownContent.tsx"
+      ]
+    },
+    "Copy code": {
+      "in": [
+        "web/src/components/MarkdownContent.tsx"
+      ]
+    },
     "Copy on write": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Copy session ID": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Could not copy session ID %s: %s": {
+      "in": [
+        "web/src/components/copySessionId.ts"
+      ]
+    },
     "Could not load Mjolnir: %s": {
       "in": [
-        "web/src/App.tsx"
+        "web/src/App.tsx",
+        "web/src/stores/useSessionStore.ts"
       ]
     },
     "Could not load prompt history: %s": {
       "in": [
         "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Could not load the parent session: %s": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "Could not load the translation: %s": {
@@ -517,6 +681,16 @@
     "Could not load this session: %s": {
       "in": [
         "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Could not restart %s: %s": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Could not sign out: %s": {
+      "in": [
+        "web/src/stores/useSessionStore.ts"
       ]
     },
     "Could not start recording: %s": {
@@ -554,6 +728,16 @@
       "in": [
         "web/src/features/lifecycle/DestroyDialog.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Destroying": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Destroy…": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Dictate": {
@@ -616,6 +800,16 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Dismiss launch failure": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Dismiss notice": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
     "Draft not saved — will retry when online": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -645,6 +839,11 @@
     "Enter both CPUs and memory, or leave both empty for the target default.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Enter the six-digit code shown by %s or in the dashboard’s Web viewer dialog.": {
+      "in": [
+        "web/src/features/auth/LoginView.tsx"
       ]
     },
     "Estimated transfer: %d bytes of session state, %d bytes of keep directory, %d bytes of Git delta.": {
@@ -785,6 +984,11 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Idle": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "If environment cleanup fails, the session is still removed and a warning reports any resources that may remain. This cannot be undone.": {
       "in": [
         "web/src/features/lifecycle/DestroyDialog.tsx"
@@ -793,6 +997,16 @@
     "Ignored files are never kept.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Important": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Important update": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "In place: only the harness and profile are replaced. The environment and workspace stay.": {
@@ -852,6 +1066,16 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Launch failed": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Launch failures": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
     "Live sub-agents are stopped before the source closes. The session is told which when it resumes.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -871,6 +1095,11 @@
     "Loading session details…": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Loading sessions…": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "Loading session…": {
@@ -967,6 +1196,16 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Move…": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Moving": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Moving %s.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -988,6 +1227,21 @@
         "web/src/components/shell/NavigationDrawer.tsx"
       ]
     },
+    "Needs configuration repair": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Needs input": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Needs recovery": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Nested repositories": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -995,7 +1249,8 @@
     },
     "New session": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "No additional directories are attached.": {
@@ -1006,6 +1261,11 @@
     "No compatible targets": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "No container engine was found on this computer. Install Podman or Docker to run sessions in a container here; its runtime is then listed.": {
+      "in": [
+        "web/src/components/NoContainerEngine.tsx"
       ]
     },
     "No container sizing recorded.": {
@@ -1038,6 +1298,21 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "No reviewers yet": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "No sessions here yet": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "No sub-agents yet": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
     "No workspaces are available.": {
       "in": [
         "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
@@ -1045,7 +1320,8 @@
     },
     "Notices": {
       "in": [
-        "web/src/components/shell/ToastContainer.tsx"
+        "web/src/components/shell/ToastContainer.tsx",
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "Offline. Showing the last state received.": {
@@ -1056,6 +1332,16 @@
     "Older prompts are not shown.": {
       "in": [
         "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Open": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Open conversation": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Open menu": {
@@ -1076,6 +1362,11 @@
     "Oracle model": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Parked": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Permanently remove this session, its environment, and its recovery archive. Work held only in the environment will be lost. This also destroys its sub-agents.": {
@@ -1155,6 +1446,16 @@
         "web/src/features/conversation/PromptHistoryModal.tsx"
       ]
     },
+    "Provider unavailable · retrying in %s": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Question waiting": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Queue choice locked to %s: the previous destination already admitted it.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -1164,6 +1465,16 @@
       "in": [
         "web/src/components/shell/NavContent.tsx",
         "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Quota limit · reset time unknown": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Quota limit · resumes %s": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Raw checkout is kept in place; untracked files and unsupported Git state do not travel with the snapshot.": {
@@ -1227,14 +1538,35 @@
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
     },
+    "Rename…": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Resource sizing": {
       "in": [
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Restart agent": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Resume": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Resume session": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Resuming": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Retained mounts": {
@@ -1254,7 +1586,14 @@
     },
     "Reviewers": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Reviewing": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Run queued work after the destination is ready": {
@@ -1291,6 +1630,11 @@
       "in": [
         "web/src/features/conversation/PromptHistoryModal.tsx",
         "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Session ID copied": {
+      "in": [
+        "web/src/components/copySessionId.ts"
       ]
     },
     "Session destroyed.": {
@@ -1394,9 +1738,24 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Start a new session in this workspace to see it here.": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Starting": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Starting dictation…": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Status: %s": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Steer": {
@@ -1424,6 +1783,11 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Stopping": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Sub-agent policy": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -1431,7 +1795,9 @@
     },
     "Sub-agents": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Sub-agents not handed back": {
@@ -1460,11 +1826,26 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Suspended": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Suspending": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Suspending also suspends %d child with their own environment and drops their untracked files.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ],
       "other": "Suspending also suspends %d children with their own environments and drops their untracked files."
+    },
+    "Suspend…": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
     },
     "Target": {
       "in": [
@@ -1480,6 +1861,11 @@
       "in": [
         "web/src/components/shell/NavContent.tsx",
         "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "That code is not correct. Check the six digits and try again.": {
+      "in": [
+        "web/src/features/auth/LoginView.tsx"
       ]
     },
     "The daemon decides the route when the move starts": {
@@ -1527,6 +1913,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "The server returned an invalid session detail row": {
+      "in": [
+        "web/src/stores/useSessionStore.ts"
+      ]
+    },
     "The source is unavailable. The move recovers its saved data without starting the old harness.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -1550,6 +1941,11 @@
     "This daemon is too old for dictation. Update Mjolnir on its machine.": {
       "in": [
         "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "This parent session is no longer available.": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "This screen could not load.": {
@@ -1603,6 +1999,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Too many incorrect codes. Wait a moment and try again.": {
+      "in": [
+        "web/src/features/auth/LoginView.tsx"
+      ]
+    },
     "Transcribing…": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -1626,6 +2027,11 @@
     "Unconfirmed": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Unlock Mjolnir": {
+      "in": [
+        "web/src/features/auth/LoginView.tsx"
       ]
     },
     "Untracked stashes": {
@@ -1659,19 +2065,36 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Waiting for your input": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "When the workspace can be retained, applying changed settings requires replacing the container. Otherwise the settings apply the next time a new environment is created.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "When this session delegates work, its children appear here.": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Working": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Workspace": {
       "in": [
+        "web/src/features/dashboard/DashboardView.tsx",
         "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
       ]
     },
     "Workspaces": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "[file attachment]": {
@@ -1689,6 +2112,11 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ],
       "other": "and %d more"
+    },
+    "code": {
+      "in": [
+        "web/src/components/MarkdownContent.tsx"
+      ]
     },
     "destination default": {
       "in": [
@@ -1708,6 +2136,11 @@
     "stash %s (%s)": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "the clipboard is not available in this browser context": {
+      "in": [
+        "web/src/components/copySessionId.ts"
       ]
     },
     "unauthorized": {

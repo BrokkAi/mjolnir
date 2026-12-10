@@ -7,6 +7,7 @@ import type { SessionRow, ViewerSession } from '../../api/types';
 import { selectedWorkspaceId } from '../../stores/selectors';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
+import { t, tf, tn } from '../../l10n';
 import { SessionCard } from './SessionCard';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
@@ -122,20 +123,19 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
   );
 
   const chain = subagentParentId ? workspaceChain(subagentParentId, rows) : [];
-  const noun = reviewer ? 'reviewers' : 'sub-agents';
   const heading = subagentParentId
     ? reviewer
-      ? 'Reviewers'
-      : 'Sub-agents'
+      ? t('Reviewers')
+      : t('Sub-agents')
     : workspaceId
-      ? workspaceNames[workspaceId] || 'Workspace'
-      : 'Workspaces';
+      ? workspaceNames[workspaceId] || t('Workspace')
+      : t('Workspaces');
 
   return (
     <div className="mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-4 p-4 pb-8">
       <header className="flex min-w-0 flex-col gap-3">
         {subagentParentId ? (
-          <nav aria-label="Breadcrumb" className="flex min-w-0 flex-wrap items-center gap-1 text-[13px]">
+          <nav aria-label={t('Breadcrumb')} className="flex min-w-0 flex-wrap items-center gap-1 text-[13px]">
             {chain.map((segment, index) => (
               <span key={segment.id} className="flex min-w-0 items-center gap-1">
                 {index > 0 && (
@@ -147,7 +147,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
                   type="button"
                   aria-label={
                     segment.id === subagentParentId
-                      ? `Back to ${segment.row?.title || segment.id}`
+                      ? tf('Back to %s', segment.row?.title || segment.id)
                       : undefined
                   }
                   onClick={() => navigate({ name: 'conversation', sessionId: segment.id })}
@@ -162,7 +162,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
               /
             </span>
             <span aria-current="page" className="break-words font-medium text-fg">
-              {reviewer ? 'Reviewers' : 'Sub-agents'}
+              {reviewer ? t('Reviewers') : t('Sub-agents')}
             </span>
           </nav>
         ) : (
@@ -171,7 +171,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
               <div className="min-w-0">
                 <h1 className="break-words text-xl font-semibold text-fg">{heading}</h1>
                 <p className="mt-0.5 text-sm text-muted">
-                  {visibleSessions.length} session{visibleSessions.length === 1 ? '' : 's'}
+                  {tn(visibleSessions.length, '%d session', '%d sessions', visibleSessions.length)}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -187,7 +187,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
                   }`}
                 >
                   <Plus className="size-4" aria-hidden />
-                  New session
+                  {t('New session')}
                 </a>
                 <a
                   href={actionWorkspace ? `#workspace/${actionWorkspace}/resume` : undefined}
@@ -201,11 +201,11 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
                   }`}
                 >
                   <RotateCw className="size-4" aria-hidden />
-                  Resume
+                  {t('Resume')}
                 </a>
               </div>
             </div>
-            <nav aria-label="Workspaces" className="flex min-w-0 flex-wrap items-center gap-2">
+            <nav aria-label={t('Workspaces')} className="flex min-w-0 flex-wrap items-center gap-2">
               <button
                 type="button"
                 aria-pressed={!workspaceId}
@@ -216,7 +216,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
                     : 'border-line bg-raised text-fg'
                 }`}
               >
-                All workspaces
+                {t('All workspaces')}
               </button>
               {workspaces.map(workspace => (
                 <button
@@ -239,7 +239,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
       </header>
 
       {notices.length > 0 && (
-        <section aria-label="Notices" className="flex min-w-0 flex-col gap-2">
+        <section aria-label={t('Notices')} className="flex min-w-0 flex-col gap-2">
           {notices.map(notice => (
             <div
               key={notice.id}
@@ -250,7 +250,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
               <p className="min-w-0 flex-1 break-words text-[13px] text-fg">{notice.text}</p>
               <button
                 type="button"
-                aria-label="Dismiss notice"
+                aria-label={t('Dismiss notice')}
                 onClick={() =>
                   setDismissedNotices(current => new Set([...current, notice.id]))
                 }
@@ -264,7 +264,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
       )}
 
       {launchFailures.length > 0 && (
-        <section aria-label="Launch failures" className="flex min-w-0 flex-col gap-2">
+        <section aria-label={t('Launch failures')} className="flex min-w-0 flex-col gap-2">
           {launchFailures.map(failure => (
             <div
               key={failure.id}
@@ -274,11 +274,11 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
               <TriangleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden />
               <div className="min-w-0 flex-1">
                 <p className="break-words text-[13px] font-semibold text-fg">
-                  A session could not be started
+                  {t('A session could not be started')}
                 </p>
                 <p className="mt-0.5 break-words text-[13px] text-fg">
                   {failure.error ||
-                    'Check the project and target, then retry. Details are in the daemon logs.'}
+                    t('Check the project and target, then retry. Details are in the daemon logs.')}
                 </p>
               </div>
               {failure.session_id && rows[failure.session_id] && (
@@ -289,12 +289,12 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
                   }
                   className="min-h-11 shrink-0 rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-fg"
                 >
-                  Open
+                  {t('Open')}
                 </button>
               )}
               <button
                 type="button"
-                aria-label="Dismiss launch failure"
+                aria-label={t('Dismiss launch failure')}
                 onClick={() =>
                   setDismissedFailures(current => new Set([...current, failure.id]))
                 }
@@ -309,12 +309,12 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
 
       {subagentParentId && !parent && (
         <p role="alert" className="rounded-xl border border-danger/50 bg-danger/10 p-3 text-sm text-danger">
-          This parent session is no longer available.
+          {t('This parent session is no longer available.')}
         </p>
       )}
       {subagentParentId && parent && (detailLoading || detailError) && visibleSessions.length === 0 && (
         <p className="text-sm text-muted">
-          {detailError ? `Could not load the parent session: ${detailError}` : 'Loading sessions…'}
+          {detailError ? tf('Could not load the parent session: %s', detailError) : t('Loading sessions…')}
         </p>
       )}
 
@@ -322,12 +322,12 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
         <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
           <FolderKanban className="size-9 text-muted" aria-hidden />
           <h2 className="text-lg font-semibold text-fg">
-            {subagentParentId ? `No ${noun} yet` : 'No sessions here yet'}
+            {subagentParentId ? (reviewer ? t('No reviewers yet') : t('No sub-agents yet')) : t('No sessions here yet')}
           </h2>
           <p className="max-w-sm text-sm text-muted">
             {subagentParentId
-              ? 'When this session delegates work, its children appear here.'
-              : 'Start a new session in this workspace to see it here.'}
+              ? t('When this session delegates work, its children appear here.')
+              : t('Start a new session in this workspace to see it here.')}
           </p>
         </section>
       ) : (
